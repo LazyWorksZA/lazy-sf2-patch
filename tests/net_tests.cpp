@@ -9261,9 +9261,7 @@ void jet_frame_tests() {
     {
         SeqExtender old;
         for (uint32_t i = 0; i < 40000; ++i) old.extend(static_cast<uint16_t>(i));  // a peer that flew a long time
-        const uint32_t stale = old.extend(5);  // its slot reused by a peer that starts at 5: behind the old last
-        old.reset();
-        expect(stale < old.last + 1 || old.extend(5) == 5, "seq extender: reset starts a reused slot afresh");
+        old.reset();  // its slot reused by a peer that starts at 5
         expect(old.extend(5) == 5 && old.extend(6) == 6, "seq extender: after reset the new peer's seq is its own");
     }
     {
