@@ -113,6 +113,54 @@ int HostPeers::flush_relay() {
     return n;
 }
 
+bool HostPeers::queue_frame(uint8_t slot, const JetFrame& f) {
+    if (slot >= kMaxClients || !peers_[slot].on) return false;
+    Peer& p = peers_[slot];
+    if (p.frame_fresh) {
+        if (!seq_newer(f.seq, p.frame.seq) && f.seq != p.frame.seq) return false;
+        ++frames_superseded_;
+    }
+    p.frame = f;
+    p.frame.peer = static_cast<uint8_t>(slot + 1);
+    p.frame_fresh = true;
+    return true;
+}
+
+void HostPeers::set_host_frame(const JetFrame& f) {
+    if (host_fresh_) ++frames_superseded_;
+    host_frame_ = f;
+    host_frame_.peer = 0;
+    host_fresh_ = true;
+}
+
+size_t HostPeers::batch_for(int slot, JetFrame out[kPeerFramesMax]) const {
+    size_t n = 0;
+    if (host_fresh_) out[n++] = host_frame_;
+    for (int s = 0; s < kMaxClients && n < kPeerFramesMax; ++s)
+        if (s != slot && peers_[s].on && peers_[s].frame_fresh) out[n++] = peers_[s].frame;
+    return n;
+}
+
+int HostPeers::flush_frames(uint32_t host_ms) {
+    int sent = 0;
+    for (int r = 0; r < kMaxClients; ++r) {
+        Peer& to = peers_[r];
+        if (!to.on) continue;
+        JetFrame batch[kPeerFramesMax];
+        const size_t n = batch_for(r, batch);
+        if (n == 0) continue;
+        uint8_t buf[kPeerFramesMaxWire];
+        const size_t len = encode_peer_frames(to.batch_seq, host_ms, batch, n, buf, sizeof(buf));
+        ++to.batch_seq;
+        if (len && tap_) tap_(buf, len);
+        if (len && core_.send_world(static_cast<uint8_t>(r), to.gen, buf, len, false)) ++sent;
+        else ++send_fail_;
+    }
+    host_fresh_ = false;
+    for (Peer& p : peers_) p.frame_fresh = false;
+    return sent;
+}
+
 int HostPeers::count() const {
     int n = 0;
     for (const Peer& p : peers_) n += p.on ? 1 : 0;

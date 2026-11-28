@@ -9,6 +9,7 @@
 
 #include "net/host_core.h"
 #include "net/protocol.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::net {
 
@@ -85,6 +86,8 @@ private:
     Slot slots_[kSlots];
 };
 
+static_assert(kMaxClients <= static_cast<int>(kPeerFramesMax), "a batch holds the host and every other client");
+
 /// <summary>
 /// The welcomed clients and what the others must hear about them. Game thread only (any single caller in the tests).
 /// Every message goes through HostCore::send; refusals (the out queue is full) are counted for the caller's 1 Hz report.
@@ -115,6 +118,28 @@ public:
     void relay(uint8_t slot, const uint8_t* data, size_t len);
     /// <summary>Sends each slot's pending State to the other welcomed slots, once. Returns the sends queued.</summary>
     int flush_relay();
+    /// <summary>
+    /// Keeps a client's newest JetFrame (the latest wins; one older by seq than the one waiting is refused, false) for
+    /// the next flush_frames(). False too if the slot is not welcomed. The frame's peer is set from the slot.
+    /// </summary>
+    bool queue_frame(uint8_t slot, const JetFrame& f);
+    /// <summary>The host's own jet, for the next flush_frames().</summary>
+    void set_host_frame(const JetFrame& f);
+    /// <summary>
+    /// Once per host send tick: sends every welcomed client one PeerFrames of the frames queued since the last flush,
+    /// the host's included and its own left out. A client with nothing new gets no datagram. Returns the datagrams queued.
+    /// </summary>
+    int flush_frames(uint32_t host_ms);
+    /// <summary>The frames flush_frames() would send the client in the slot: the host's, then each other client's, the slot's own excluded.</summary>
+    size_t batch_for(int slot, JetFrame out[kPeerFramesMax]) const;
+    /// <summary>Called with each PeerFrames datagram just built (the developer's dump), or nullptr.</summary>
+    void set_batch_tap(void (*tap)(const uint8_t*, size_t)) { tap_ = tap; }
+    /// <summary>Frames replaced before a flush, since the last call.</summary>
+    unsigned take_frames_superseded() {
+        const unsigned n = frames_superseded_;
+        frames_superseded_ = 0;
+        return n;
+    }
     /// <summary>States of the slot that flush_relay() has fanned out since the start (one per flush, whatever the recipients).</summary>
     uint32_t relayed_from(uint8_t slot) const { return slot < kMaxClients ? relayed_from_[slot] : 0; }
     /// <summary>States replaced before they were relayed, since the last call.</summary>
@@ -140,6 +165,9 @@ private:
         PeerInfoMsg info{};
         uint8_t pending_len = 0;  // a State waiting for flush_relay(), 0 = none
         uint8_t pending[kMaxMessage] = {};
+        JetFrame frame{};  // the newest JetFrame, waiting for flush_frames()
+        bool frame_fresh = false;
+        uint16_t batch_seq = 0;  // the PeerFrames seq to this client
     };
     template <class M>
     void send(uint8_t slot, uint32_t gen, const M& m, bool reliable);
@@ -149,6 +177,10 @@ private:
     PeerInfoMsg host_{};
     unsigned send_fail_ = 0;
     unsigned superseded_ = 0;
+    JetFrame host_frame_{};
+    bool host_fresh_ = false;
+    unsigned frames_superseded_ = 0;
+    void (*tap_)(const uint8_t*, size_t) = nullptr;
     uint32_t relayed_from_[kMaxClients] = {};
 };
 

@@ -1803,7 +1803,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v9") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v10") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -5519,6 +5519,7 @@ struct FakeHost {
     double t0 = ClientCore::wall_now();
     uint32_t theatre = 0;
     bool answer_hello = true, send_jet = false;
+    bool host_frames = false;  // the host's jet goes in the PeerFrames (v10), not as a State
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
     bool welcomed = false, got_hello = false, got_disconnect = false;
     uint8_t slot = 0;  // the newest connection
@@ -5527,6 +5528,7 @@ struct FakeHost {
     std::vector<StateMsg> states;  // every client's
     std::vector<ByeMsg> byes;
     unsigned send_fail = 0;  // HostPeers sends the core refused
+    unsigned frame_batches = 0;  // PeerFrames datagrams queued
 
     bool start() {
         peers.set_host("HOST", "F-4E");
@@ -5581,10 +5583,14 @@ struct FakeHost {
         }
         peers.flush_relay();
         const double now = time();
-        if (send_jet && peers.count() > 0 && tick.due(now)) {
-            const StateMsg s = host_jet(++seq, now);
-            uint8_t b[128];
-            peers.send_state(b, encode(s, b, sizeof(b)), -1);
+        if (peers.count() > 0 && tick.due(now)) {
+            if (send_jet && host_frames) peers.set_host_frame(frame_pack(host_jet(++seq, now), JetAnimMsg{}));
+            else if (send_jet) {
+                const StateMsg s = host_jet(++seq, now);
+                uint8_t b[128];
+                peers.send_state(b, encode(s, b, sizeof(b)), -1);
+            }
+            frame_batches += static_cast<unsigned>(peers.flush_frames(static_cast<uint32_t>(std::floor(now * 1000.0 + 0.5))));
         }
         send_fail += peers.take_send_fail();
     }
@@ -5602,7 +5608,7 @@ struct FakeHost {
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok || !peers.welcomed(e.slot)) return;
                 states.push_back(state_from_frame(f, f.seq, time()));
-                peers.relay(e.slot, e.data, e.len);
+                peers.queue_frame(e.slot, f);
                 return;
             }
             MsgType t{};
@@ -6078,6 +6084,61 @@ void client_core_hitch_tests() {
     expect(b >= 0 && cc_bye_reason(rx[0].ev[b]) == 2, "the host's Bye of the same step reaches client 1");
     for (auto& cc : c)
         if (cc) cc->stop(false);
+    h.core.stop(false);
+}
+
+// An old PeerFrames (by batch seq) is dropped whole by the client; frames of itself or of an unannounced peer are dropped.
+JetFrame pf_frame(uint8_t peer, uint16_t seq) {
+    StateMsg s{};
+    s.client_id = peer;
+    s.seq = seq;
+    s.game_time = 100.0 + seq * 0.05;
+    s.pos[0] = 10.0 * seq + peer;
+    s.pos[2] = 3000.0;
+    s.vel[0] = 200.0f;
+    return frame_pack(s, JetAnimMsg{});
+}
+
+void peerframes_client_tests() {
+    std::printf("peerframes_old_seq_dropped_whole: a client against HostCore\n");
+    FakeHost h;
+    if (!h.start()) return expect(false, "host core running");
+    auto c = std::make_unique<ClientCore>();
+    expect(c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
+    CcRx rx;
+    const bool welcomed = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::PeerInfo) && c->client_id() == 1; });
+    if (!welcomed) return expect(false, "welcomed, with the host's PeerInfo");
+    auto frame = [&](uint8_t peer, uint16_t seq) {
+        JetFrame f = pf_frame(peer, seq);
+        f.ms = static_cast<uint32_t>(h.time() * 1000.0);
+        return f;
+    };
+    auto send = [&](uint16_t batch, std::initializer_list<JetFrame> fs) {
+        JetFrame arr[kPeerFramesMax];
+        size_t n = 0;
+        for (const JetFrame& f : fs) arr[n++] = f;
+        uint8_t b[kPeerFramesMaxWire];
+        const size_t len = encode_peer_frames(batch, 0, arr, n, b, sizeof(b));
+        h.core.send_world(h.slot, h.gen, b, len, false);
+    };
+    send(10, {frame(0, 100), frame(1, 50), frame(3, 70)});  // the client's own jet and an unannounced peer: dropped
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(9, {frame(0, 99)});    // older batch: dropped whole
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(10, {frame(0, 98)});   // the same seq again: dropped
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(11, {frame(0, 101)});
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    std::vector<uint16_t> seqs;
+    for (const ClientEvent& e : rx.ev) {
+        JetFrame f{};
+        if (e.kind == ClientEvent::State && peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame) &&
+            decode(e.data, e.len, f) == Status::Ok)
+            seqs.push_back(f.seq);
+    }
+    expect(seqs.size() == 2 && seqs[0] == 100 && seqs[1] == 101,
+           "only the frames of the newer batches, and of known peers other than itself, reach the game");
+    c->stop(false);
     h.core.stop(false);
 }
 
@@ -6725,6 +6786,7 @@ void client_core_concurrency_tests() {
 void client_core_tests() {
     client_core_connect_tests();
     client_core_session_tests();
+    peerframes_client_tests();
     client_core_relay_tests();
     client_core_hitch_tests();
     client_core_host_bye_tests();
@@ -6942,6 +7004,57 @@ void bot_relay_tests() {
     expect(rb.peer_infos == 2 && rb.peer_lefts == 1, "BRAVO hears of the host and ALPHA, and of ALPHA leaving");
     expect(rb.relayed_states >= 20 && ra.relayed_states > 0 && rb.dropped_rx < 5,
            "each bot gets the other's States relayed (a late one after the PeerLeft may be refused)");
+    h.core.stop(false);
+}
+
+// Task 3: three bots on one host: each gets at most one PeerFrames per host tick (20 Hz) and still hears every other jet.
+void host_batches_one_datagram_per_client_per_tick() {
+    std::printf("host_batches_one_datagram_per_client_per_tick: 3 bots\n");
+    FakeHost h;
+    h.send_jet = h.host_frames = true;
+    if (!h.start()) return expect(false, "host core running");
+    bot::BotConfig cfg[3];
+    bot::BotResult res[3];
+    const char* names[3] = {"ALPHA", "BRAVO", "CHARLIE"};
+    std::atomic<int> done{0};
+    std::thread th[3];
+    for (int i = 0; i < 3; ++i) {
+        cfg[i].password = kTestPassword;
+        cfg[i].callsign = names[i];
+        cfg[i].rate = 30.0;  // faster than the host's tick: still one batch a tick
+        cfg[i].duration = 5.0;
+        cfg[i].script = bot::Script::Orbit;
+        cfg[i].host = "127.0.0.1:" + std::to_string(h.core.port());
+        cfg[i].log = bot_log;
+    }
+    cfg[2].loss_pct = 10.0;  // the third bot's own jet is lossy and late; the others' batches must not suffer
+    cfg[2].jitter_ms = 30.0;
+    const double t0 = ClientCore::wall_now();
+    for (int i = 0; i < 3; ++i) {
+        th[i] = std::thread([&, i] {
+            res[i] = bot::run_bot(cfg[i]);
+            ++done;
+        });
+        for (int k = 0; k < 300; ++k) {  // the host takes only so many unanswered connections from one address at once
+            h.pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    while (done < 3) {
+        h.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (std::thread& t : th) t.join();
+    const double secs = ClientCore::wall_now() - t0;
+    for (int i = 0; i < 3; ++i) {
+        const double per_s = res[i].peer_frames / (secs > 0 ? secs : 1.0);
+        char what[200];
+        std::snprintf(what, sizeof(what), "bot %d: %u PeerFrames in %.1f s (%.1f/s), %u relayed, %u refused", i + 1,
+                      res[i].peer_frames, secs, per_s, res[i].relayed_states, res[i].dropped_rx);
+        std::printf("    %s\n", what);
+        expect(res[i].code == 0 && per_s <= 21.0 && res[i].peer_frames >= 20 && res[i].dropped_rx < 5, what);
+        expect(res[i].host_states >= 20 && res[i].relayed_states >= 20, "the host's jet and the other two arrive from the batches");
+    }
     h.core.stop(false);
 }
 
@@ -7301,6 +7414,7 @@ void bot_two_player_tests() {
     bot_formation_logic_tests();
     bot_host_traffic_tests();
     bot_relay_tests();
+    host_batches_one_datagram_per_client_per_tick();
     bot_formation_tests();
     bot_serve_tests();
 }
@@ -9094,7 +9208,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     std::printf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 43,
+               kWorldTypeLast == 44,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -9148,8 +9262,8 @@ void jet_frame_tests() {
     std::printf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               kWorldTypeLast == 43,
-           "jetframe_size: 50 bytes after the header, world type 43");
+               kWorldTypeLast == 44,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -9278,6 +9392,74 @@ void jet_frame_tests() {
                x.extend(1) == 65537 && x.extend(3) == 65539,
            "seq extender: grows across the 16-bit wrap, a late one stays behind");
     std::printf("    wire: %zu B a jet (was 78 + 22 in two datagrams)\n", kJetFrameWire);
+}
+
+
+void peerframes_tests() {
+    std::printf("PeerFrames (v10)\n");
+    // peerframes_roundtrip_15
+    JetFrame in[kPeerFramesMax];
+    for (size_t i = 0; i < kPeerFramesMax; ++i) in[i] = pf_frame(static_cast<uint8_t>(i), static_cast<uint16_t>(1000 + i));
+    uint8_t b[1200];
+    const size_t n = encode_peer_frames(65535, 0xfffffff0u, in, kPeerFramesMax, b, sizeof(b));
+    PeerFrames out;
+    expect(n == kPeerFramesHeadWire + 15 * 50 && n == 761 && n <= 1200 && peek_world_type(b, n) == 44,
+           "peerframes_roundtrip_15: 15 frames are 761 B on the wire, under the 1,200 B limit");
+    expect(decode(b, n, out) == Status::Ok && out.seq == 65535 && out.host_ms == 0xfffffff0u && out.count == 15 &&
+               std::memcmp(out.frames, in, sizeof(in)) == 0,
+           "peerframes_roundtrip_15: seq, host time and every frame come back");
+    expect(encode_peer_frames(1, 1, in, 0, b, sizeof(b)) == 0 && encode_peer_frames(1, 1, in, 16, b, 2000) == 0 &&
+               encode_peer_frames(1, 1, in, 15, b, n - 1) == 0,
+           "peerframes: no frames, too many, or a small buffer encode to nothing");
+    expect(decode(b, n - 1, out) == Status::BadLength && decode(b, n - 50, out) == Status::BadLength && decode(b, 5, out) == Status::BadLength,
+           "peerframes: a length that does not match the count is refused");
+    uint8_t c[1200];
+    std::memcpy(c, b, n);
+    c[kPeerFramesHeadWire - 1] = 0;
+    expect(decode(c, n, out) == Status::BadLength, "peerframes: a count of 0 is refused");
+    c[kPeerFramesHeadWire - 1] = 16;
+    expect(decode(c, n, out) == Status::BadLength, "peerframes: a count over 15 is refused");
+    std::memcpy(c, b, n);
+    c[kPeerFramesHeadWire + 50 * 3 + offsetof(JetFrame, flags)] = 0x40 | 0x10;  // engine count 14 (and a flag)
+    expect(decode(c, n, out) == Status::BadType, "peerframes: one bad frame refuses the batch");
+    std::memcpy(c, b, n);
+    c[3] = static_cast<uint8_t>(WorldType::JetFrame);
+    expect(decode(c, n, out) == Status::BadType, "peerframes: another type byte is refused");
+
+    // peerframes_old_seq_dropped_whole: the client's rule on a batch seq
+    expect(seq_newer(5, 4) && !seq_newer(4, 4) && !seq_newer(3, 4) && seq_newer(0, 65535) && !seq_newer(65535, 0),
+           "peerframes_old_seq_dropped_whole: seq order is modular");
+
+    // peerframes_excludes_receiver_own_jet, and the latest frame wins
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        peers.welcome(0, 1, w, "A", "F-4E");
+        peers.welcome(1, 2, w, "B", "F-4E");
+        peers.welcome(2, 3, w, "C", "F-4E");
+        expect(!peers.queue_frame(3, pf_frame(4, 1)), "peerframes: a frame from a slot that is not welcomed is refused");
+        expect(peers.queue_frame(0, pf_frame(1, 1)) && peers.queue_frame(0, pf_frame(1, 2)) && !peers.queue_frame(0, pf_frame(1, 1)) &&
+                   peers.queue_frame(1, pf_frame(7, 5)) && peers.queue_frame(2, pf_frame(3, 9)),
+               "peerframes: the latest frame of a slot wins; an older one is refused; peer is set from the slot");
+        peers.set_host_frame(pf_frame(9, 77));
+        expect(peers.take_frames_superseded() == 1, "peerframes: one frame replaced before a flush");
+        JetFrame bt[kPeerFramesMax];
+        for (int r = 0; r < 3; ++r) {
+            const size_t m = peers.batch_for(r, bt);
+            bool own = false, host = false;
+            for (size_t i = 0; i < m; ++i) {
+                own = own || bt[i].peer == r + 1;
+                host = host || (bt[i].peer == 0 && bt[i].seq == 77);
+            }
+            char what[120];
+            std::snprintf(what, sizeof(what), "peerframes_excludes_receiver_own_jet: client %d gets the host and the other 2, not itself", r + 1);
+            expect(m == 3 && !own && host, what);
+        }
+        expect(peers.flush_frames(5000) == 3, "peerframes: one datagram for each of the 3 clients");
+        expect(peers.batch_for(0, bt) == 0 && peers.flush_frames(5050) == 0, "peerframes: nothing new, no datagram");
+    }
 }
 
 void jet_mirror_tests() {
@@ -10994,7 +11176,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 9 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 10 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -11060,6 +11242,7 @@ int main(int argc, char** argv) {
     jet_controls_tests();
     jet_anim_tests();
     jet_frame_tests();
+    peerframes_tests();
     jet_mirror_tests();
     hit_claim_tests();
     weapon_launch_tests();

@@ -79,6 +79,7 @@ add_library(lazysf2 SHARED
     src/acmi/airfields.cpp
     src/acmi/ini.cpp
     src/hooks/probe_hooks.cpp
+    src/hooks/batch_dump.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
     src/hooks/sim_hooks.cpp
@@ -207,3 +208,10 @@ target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
 target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# Compression check on a net-batches.bin dump from the probe (console, developer tool, not shipped).
+add_executable(lazysf2-netcomp tools/netcomp/main.cpp)
+target_compile_features(lazysf2-netcomp PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netcomp PRIVATE /W4 /permissive-)
+target_link_libraries(lazysf2-netcomp PRIVATE miniz::miniz)
+set_target_properties(lazysf2-netcomp PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")

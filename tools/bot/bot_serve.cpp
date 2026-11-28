@@ -96,6 +96,14 @@ struct Serve {
     std::deque<Ev> in_q;
     std::deque<Out> out_q;
 
+    /// <summary>The host's jet (an encoded JetFrame) to the client, as a one-jet PeerFrames.</summary>
+    void send_host_frame(const uint8_t* data, size_t len) {
+        JetFrame f{};
+        if (decode(data, len, f) != Status::Ok) return;
+        peers.set_host_frame(f);
+        peers.flush_frames(f.ms);
+    }
+
     explicit Serve(const ServeConfig& s) : cfg(s), lag(s.lag_ms * 0.001) {}
 
     // The synthetic world stream (T6): from the client's Welcome on, every aircraft of cfg.world flies straight on at
@@ -751,7 +759,7 @@ struct Serve {
                 if (lag > 0.0) {
                     if (out_q.size() < kMaxQueued) out_q.push_back(o);
                 } else if (o.len) {
-                    peers.send_state(o.data, o.len, -1);
+                    send_host_frame(o.data, o.len);
                 }
                 if (o.len) record(StreamKind::LocalState, m);  // at the step, before any --lag
                 ++res.jet_states;
@@ -911,7 +919,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         }
         while (!sv.out_q.empty() && sv.out_q.front().at <= wall) {
             const Serve::Out& o = sv.out_q.front();
-            if (o.len && sv.c.on) sv.peers.send_state(o.data, o.len, -1);
+            if (o.len && sv.c.on) sv.send_host_frame(o.data, o.len);
             sv.out_q.pop_front();
         }
 

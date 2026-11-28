@@ -380,6 +380,15 @@ int16_t q_angle(double a) {
 float angle_of(int16_t q) { return static_cast<float>(q * (2.0 * 3.14159265358979323846 / 65536.0)); }
 }  // namespace
 
+namespace {
+bool frame_valid(const JetFrame& f) {
+    if (f.flags & ~kFrameKnownFlags) return false;
+    if (((f.flags >> kFrameCountShift) & 0xf) > 8) return false;
+    if (f.config & ~kAvatarConfigMask) return false;
+    return (f.flags & kFrameLook) || (!f.look_yaw && !f.look_pitch);
+}
+}  // namespace
+
 size_t encode(const JetFrame& m, uint8_t* o, size_t c) {
     if (!o || c < kJetFrameWire) return 0;
     const Header h{kMagic, kVersion, static_cast<uint8_t>(WorldType::JetFrame)};
@@ -394,11 +403,37 @@ Status decode(const uint8_t* d, size_t n, JetFrame& out) {
     if (s != Status::Ok) return s;
     JetFrame f;
     std::memcpy(&f, d + sizeof(Header), sizeof(f));
-    if (f.flags & ~kFrameKnownFlags) return Status::BadType;
-    if (((f.flags >> kFrameCountShift) & 0xf) > 8) return Status::BadType;
-    if (f.config & ~kAvatarConfigMask) return Status::BadType;
-    if (!(f.flags & kFrameLook) && (f.look_yaw || f.look_pitch)) return Status::BadType;
+    if (!frame_valid(f)) return Status::BadType;
     out = f;
+    return Status::Ok;
+}
+
+size_t encode_peer_frames(uint16_t seq, uint32_t host_ms, const JetFrame* frames, size_t n, uint8_t* o, size_t c) {
+    if (!o || !frames || n == 0 || n > kPeerFramesMax || c < kPeerFramesHeadWire + n * sizeof(JetFrame)) return 0;
+    const Header h{kMagic, kVersion, static_cast<uint8_t>(WorldType::PeerFrames)};
+    const PeerFramesHead ph{seq, host_ms, static_cast<uint8_t>(n)};
+    std::memcpy(o, &h, sizeof(h));
+    std::memcpy(o + sizeof(h), &ph, sizeof(ph));
+    std::memcpy(o + kPeerFramesHeadWire, frames, n * sizeof(JetFrame));
+    return kPeerFramesHeadWire + n * sizeof(JetFrame);
+}
+
+Status decode(const uint8_t* d, size_t n, PeerFrames& out) {
+    if (!d || n < kPeerFramesHeadWire) return Status::BadLength;
+    const Status s = check(d, n, WorldType::PeerFrames);
+    if (s != Status::Ok) return s;
+    PeerFramesHead ph;
+    std::memcpy(&ph, d + sizeof(Header), sizeof(ph));
+    if (ph.count == 0 || ph.count > kPeerFramesMax || n != kPeerFramesHeadWire + ph.count * sizeof(JetFrame))
+        return Status::BadLength;
+    PeerFrames r;
+    r.seq = ph.seq;
+    r.host_ms = ph.host_ms;
+    r.count = ph.count;
+    std::memcpy(r.frames, d + kPeerFramesHeadWire, ph.count * sizeof(JetFrame));
+    for (size_t i = 0; i < ph.count; ++i)
+        if (!frame_valid(r.frames[i])) return Status::BadType;
+    out = r;
     return Status::Ok;
 }
 

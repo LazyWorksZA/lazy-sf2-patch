@@ -54,6 +54,7 @@ struct BotResult {
     // What the bot received (after --lag).
     uint32_t host_states = 0;     // States of the host's jet (id 0) accepted
     uint32_t relayed_states = 0;  // States of other clients accepted
+    uint32_t peer_frames = 0;     // PeerFrames batches accepted
     uint32_t peer_infos = 0, peer_lefts = 0;
     uint32_t dropped_rx = 0;  // packets refused: malformed, wrong channel or id, out of range, or not announced
     int host_bye = -1;        // the reason of the host's Bye, -1 if none came

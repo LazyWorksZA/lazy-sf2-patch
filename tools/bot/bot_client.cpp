@@ -407,28 +407,54 @@ struct Runner {
             const double rx = wall_now();
             last_rx = rx;
             const size_t len = ev.packet->dataLength;
+            if (peek_world_type(ev.packet->data, len) == static_cast<uint8_t>(WorldType::PeerFrames)) {
+                peer_frames(ev.channelID, ev.packet->data, len, rx);
+                enet_packet_destroy(ev.packet);
+                return;
+            }
             if (const uint8_t wt = peek_world_type(ev.packet->data, len); wt && wt != static_cast<uint8_t>(WorldType::JetFrame)) {
                 if (host_proved) world_packet(wt, ev.packet->data, len);  // any size; never --lag'd
                 enet_packet_destroy(ev.packet);
                 return;
             }
-            if (len > kMaxMessage) {
-                refuse();
-            } else if (lag > 0.0) {
-                if (in_q.size() < kMaxQueued) {
-                    Pkt p;
-                    p.at = rx + lag;
-                    p.channel = ev.channelID;
-                    p.len = static_cast<uint16_t>(len);
-                    std::memcpy(p.data, ev.packet->data, len);
-                    in_q.push_back(p);
-                } else {
-                    refuse();
-                }
-            } else {
-                process(ev.channelID, ev.packet->data, len, rx);
-            }
+            deliver(ev.channelID, ev.packet->data, len, rx);
             enet_packet_destroy(ev.packet);
+        }
+    }
+    /// <summary>A State or JetFrame packet: refused if too long, held for --lag, or handled now.</summary>
+    void deliver(uint8_t channel, const uint8_t* data, size_t len, double rx) {
+        if (len > kMaxMessage) {
+            refuse();
+        } else if (lag > 0.0) {
+            if (in_q.size() < kMaxQueued) {
+                Pkt p;
+                p.at = rx + lag;
+                p.channel = channel;
+                p.len = static_cast<uint16_t>(len);
+                std::memcpy(p.data, data, len);
+                in_q.push_back(p);
+            } else {
+                refuse();
+            }
+        } else {
+            process(channel, data, len, rx);
+        }
+    }
+    bool have_batch = false;  // a PeerFrames was accepted
+    uint16_t batch_seq = 0;
+
+    /// <summary>A PeerFrames: an old batch is dropped whole, each frame goes on as a JetFrame of its own.</summary>
+    void peer_frames(uint8_t channel, const uint8_t* data, size_t len, double rx) {
+        PeerFrames pf;
+        if (!host_proved || !welcomed || host_bye || channel != kChannelUnreliable || decode(data, len, pf) != Status::Ok)
+            return refuse();
+        if (have_batch && !seq_newer(pf.seq, batch_seq)) return refuse();
+        have_batch = true;
+        batch_seq = pf.seq;
+        ++res.peer_frames;
+        for (size_t i = 0; i < pf.count; ++i) {
+            uint8_t b[kJetFrameWire];
+            if (encode(pf.frames[i], b, sizeof(b))) deliver(channel, b, kJetFrameWire, rx);
         }
     }
     void service(int ms) {

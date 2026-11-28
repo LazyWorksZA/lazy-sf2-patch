@@ -12,6 +12,7 @@
 #include <string>
 #include <vector>
 
+#include "hooks/batch_dump.h"
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
@@ -188,16 +189,16 @@ void record_host_state(void* player, double now) {
     if (n) rec(net::StreamKind::HostState, now, buf, n);
 }
 
-// At kSendHz of host time, to every welcomed client: the host's jet as a JetFrame (kinematics and animation inputs).
+// At kSendHz of host time, to every welcomed client: one PeerFrames of the host's jet and the newest frame of every other
+// client (kinematics and animation inputs), the client's own left out.
 void send_host_state(void* player, double now) {
     const net::StateMsg s = host_state(player, now, ++g_send_seq);
     net::JetAnimMsg a{};
     net::JetFrame f = net::frame_pack(s, a);
     if (!world_anim_sample(player, &a)) f.flags |= net::kFrameNoAnim;
     else f = net::frame_pack(s, a);
-    uint8_t buf[net::kMaxMessage];
-    const size_t n = net::encode(f, buf, sizeof(buf));
-    if (n) g_tx_states += static_cast<unsigned>(g_peers->send_state(buf, n, -1));
+    g_peers->set_host_frame(f);
+    g_tx_states += static_cast<unsigned>(g_peers->flush_frames(static_cast<uint32_t>(static_cast<uint64_t>(std::floor(now * 1000.0 + 0.5)))));
 }
 
 void flush_send_fail() {
@@ -606,8 +607,8 @@ bool retake(int slot, const net::StateMsg& s, double now) {
     return true;
 }
 
-// A client's jet: recorded as the State it stands for, relayed as it came (D10; only the newest per slot and step, see
-// the end of pump()), its animation inputs onto its avatar (kept while it has none), and its kinematics to the receiver.
+// A client's jet: recorded as the State it stands for, queued for the next PeerFrames (only the newest per slot and
+// tick, see send_host_state), its animation inputs onto its avatar (kept while it has none), and its kinematics to the receiver.
 void handle_frame(const HostEvent& e, double now) {
     const int slot = e.slot;
     net::JetFrame f;
@@ -618,7 +619,7 @@ void handle_frame(const HostEvent& e, double now) {
     const net::StateMsg s = net::state_from_frame(f, a.frame_seq.extend(f.seq), now);
     uint8_t rb[net::kMaxMessage];
     if (const size_t rn = net::encode(s, rb, sizeof(rb))) rec(net::StreamKind::StateReceived, now, rb, rn);
-    g_peers->relay(static_cast<uint8_t>(slot), e.data, e.len);
+    g_peers->queue_frame(static_cast<uint8_t>(slot), f);
     const bool ready = !a.parked || retake(slot, s, now);
     world_frame_apply(f, a.parked ? nullptr : a.h.obj);  // parked: the AI flies it
     if (!ready) return;
@@ -795,8 +796,8 @@ void pump(void* player, double now) {
 void report(void* player, double /*now*/) {
     double pp[3];
     obj_read(player, kOffPos, pp, 3);
-    LOG("net: host jet: %u State(s) sent to %d client(s), %u relayed (%u older ones not relayed)", g_tx_states,
-        g_peers->count(), g_relayed, g_peers->take_superseded());
+    LOG("net: host jet: %u PeerFrames sent to %d client(s), %u State(s) relayed (%u older ones not sent)", g_tx_states,
+        g_peers->count(), g_relayed, g_peers->take_superseded() + g_peers->take_frames_superseded());
     g_tx_states = g_relayed = 0;
     for (int s = 0; s < net::kMaxClients; ++s) {
         Avatar& a = g_av[s];
@@ -851,6 +852,7 @@ bool world_send_to(int s, const uint8_t* data, size_t len, bool reliable) {
 
 bool world_send(const uint8_t* data, size_t len, bool reliable) {
     if (g_nclients == 0) return true;  // flying alone: the tracker still runs, nobody to send to
+    if (!reliable) batch_dump(data, len);
     bool any = false;
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (!g_av[s].active) continue;
@@ -998,6 +1000,7 @@ bool make_objects() {
     delete g_core;
     g_core = new (std::nothrow) net::HostCore;
     g_peers = g_core ? new (std::nothrow) net::HostPeers(*g_core) : nullptr;
+    if (g_peers && probe_output_dir()) g_peers->set_batch_tap(batch_dump);  // the developer compression check
     if (!g_core || !g_peers || !g_stream || !g_av) {
         LOG("net: host off (out of memory)");
         return false;

@@ -342,6 +342,8 @@ void ClientCore::run() {
     double last_rx = t0, next_ping = 0, bye_at = 0, delivered_at = 0, disconnect_at = 0, next_report = t0 + 1.0;
     uint32_t pongs_this_second = 0;
     uint16_t my_id = 0;
+    bool have_batch = false;  // a PeerFrames was accepted since the Welcome
+    uint16_t batch_seq = 0;   // its seq
     ClientCounters reported{};
     TrafficMeter traffic;
 
@@ -485,6 +487,35 @@ void ClientCore::run() {
                 push_in(fe, jf.peer);  // a refused one is counted; the next will do
                 return;
             }
+            if (wt == static_cast<uint8_t>(WorldType::PeerFrames)) {  // every other jet, one batch: each frame as a JetFrame
+                PeerFrames pf;
+                if (channel != kChannelUnreliable || decode(data, len, pf) != Status::Ok) return drop(n_format_);
+                if (!welcomed || bye_seen) return drop(n_state_);
+                if (have_batch && !seq_newer(pf.seq, batch_seq)) return drop(n_state_);  // an old batch is dropped whole
+                have_batch = true;
+                batch_seq = pf.seq;
+                for (size_t i = 0; i < pf.count; ++i) {
+                    const JetFrame& jf = pf.frames[i];
+                    if (jf.peer > kMaxClients || jf.peer == my_id) {
+                        drop(n_format_);
+                        continue;
+                    }
+                    if (!peer_known[jf.peer]) {
+                        drop(n_state_);
+                        continue;
+                    }
+                    if (!frame_time_ok(jf.ms, clock_.now(rx))) {
+                        drop(n_range_);
+                        continue;
+                    }
+                    ClientEvent fe;
+                    fe.wall_rx = rx;
+                    fe.kind = ClientEvent::State;
+                    fe.len = static_cast<uint16_t>(encode(jf, fe.data, sizeof(fe.data)));
+                    push_in(fe, jf.peer);
+                }
+                return;
+            }
             return handle_world(channel, wt, data, len, rx);
         }
         if (len > kMaxPacket) return drop(n_format_);
@@ -536,6 +567,7 @@ void ClientCore::run() {
                 }
                 welcomed_at = rx;
                 for (bool& k : peer_known) k = false;  // the host announces its peers again after a Welcome
+                have_batch = false;
                 publish_clock();
                 phase_.store(Phase::Welcomed, std::memory_order_release);
                 e.kind = ClientEvent::Welcome;

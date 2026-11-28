@@ -40,8 +40,9 @@ enum class WorldType : uint8_t {
                           // copies' own systems move the surfaces, nosewheel, flaps, nozzle and afterburner (v7)
     JetFrame = 43,        // both ways, unreliable, once per jet per send tick: a player's kinematics and animation
                           // inputs in one quantised message; it replaces State and JetAnim for player jets (v9)
+    PeerFrames = 44,      // host to a client, unreliable, once per host send tick: the latest JetFrame of every other jet (v10)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 43;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 44;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -1047,6 +1048,40 @@ bool frame_time_ok(uint32_t ms, double ref_time);
 StateMsg state_from_frame(const JetFrame& f, uint32_t seq32, double ref_time);
 /// <summary>The animation inputs of a frame as a JetAnim (header fields not set).</summary>
 JetAnimMsg anim_from_frame(const JetFrame& f);
+
+/// <summary>True if batch seq a is newer than b (modular, as SeqExtender reads a seq).</summary>
+inline bool seq_newer(uint16_t a, uint16_t b) { return static_cast<int16_t>(static_cast<uint16_t>(a - b)) > 0; }
+
+#pragma pack(push, 1)
+/// <summary>
+/// The jets a client needs for one host send tick, in one datagram (v10): the Header, then this, then count JetFrames
+/// (50 B each, without a Header of their own). Each client has its own batch seq; a batch older than the newest seen is
+/// dropped whole.
+/// </summary>
+struct PeerFramesHead {
+    uint16_t seq;      // per receiving client, increasing (wraps)
+    uint32_t host_ms;  // host time at the build, milliseconds, modulo 2^32
+    uint8_t count;     // 1..kPeerFramesMax
+};
+#pragma pack(pop)
+static_assert(sizeof(PeerFramesHead) == 7);
+inline constexpr size_t kPeerFramesMax = 15;
+inline constexpr size_t kPeerFramesHeadWire = sizeof(Header) + sizeof(PeerFramesHead);
+inline constexpr size_t kPeerFramesMaxWire = kPeerFramesHeadWire + kPeerFramesMax * sizeof(JetFrame);
+static_assert(kPeerFramesMaxWire <= 1200);
+
+/// <summary>A decoded batch.</summary>
+struct PeerFrames {
+    uint16_t seq = 0;
+    uint32_t host_ms = 0;
+    uint8_t count = 0;
+    JetFrame frames[kPeerFramesMax] = {};
+};
+
+/// <summary>The batch as bytes, or 0 if n is 0 or over kPeerFramesMax or cap is too small.</summary>
+size_t encode_peer_frames(uint16_t seq, uint32_t host_ms, const JetFrame* frames, size_t n, uint8_t* out, size_t cap);
+/// <summary>The length must match the count exactly (BadLength); each frame must pass the JetFrame checks (BadType).</summary>
+Status decode(const uint8_t* data, size_t len, PeerFrames& out);
 
 /// <summary>Widens the 16-bit seq of one sender to the 32-bit one RemoteJet tracks, so a wrap is not a restart.</summary>
 struct SeqExtender {
