@@ -112,7 +112,15 @@ public:
                        joiners_.end());
     }
     void clear() { joiners_.clear(); }
+    /// <summary>A new key table: every joiner still catching up starts over from its first key.</summary>
+    void restart() {
+        for (Joiner& j : joiners_) {
+            j.next = 0;
+            j.refused = 0;
+        }
+    }
     bool empty() const { return joiners_.empty(); }
+    size_t size() const { return joiners_.size(); }
     /// <summary>
     /// One tick. all[0..n) are this tick's streamed states, sorted by key. send(slot, states, count) is true when
     /// taken. done(slot, true) is called once a joiner has had every key, done(slot, false) when it refused kGiveUp
@@ -276,6 +284,13 @@ public:
         }
         building_.insert(building_.end(), s, s + h.count);
         if (++next_ < parts_b_) return false;
+        next_ = kIdle;
+        // The same table again (the host resends it to everyone when a part could not be queued for one client):
+        // nothing new.
+        if (mission_b_ == mission_ && table_b_ == table_ && same_slots(building_, slots_) && !slots_.empty()) {
+            building_.clear();
+            return false;
+        }
         slots_.swap(building_);
         building_.clear();
         mission_ = mission_b_;
@@ -288,6 +303,12 @@ public:
     const std::vector<WorldKeySlot>& slots() const { return slots_; }
 
 private:
+    static bool same_slots(const std::vector<WorldKeySlot>& a, const std::vector<WorldKeySlot>& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].slot != b[i].slot || a[i].members != b[i].members || a[i].hash != b[i].hash) return false;
+        return true;
+    }
     static constexpr uint8_t kIdle = 0xff;
     std::vector<WorldKeySlot> slots_, building_;
     uint32_t mission_ = 0, mission_b_ = 0;

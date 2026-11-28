@@ -34,6 +34,7 @@
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
 #include "hooks/gen_filter.h"
+#include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
@@ -1805,7 +1806,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v11") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v12") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -8722,6 +8723,145 @@ void world_catch_up_tests() {
     expect(gone.empty() && gone_done == 1 && !gone_complete, "catch-up: a joiner that refuses every send is given up once");
 }
 
+// Task 5b: the creation pass keys its spawn draws, so two PCs whose passes draw a different number of times between
+// decisions (another seat, other install content) still spawn the same slots.
+void spawn_slots_match() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    std::printf("spawn draws keyed per slot\n");
+    // A stand-in for RND: 4096 values in [0,1) from the seed, one shared index.
+    struct Rnd {
+        float t[kRndTableSize];
+        uint32_t index = 0;
+        explicit Rnd(uint32_t seed) {
+            uint32_t x = seed * 2654435761u + 1u;
+            for (float& v : t) {
+                x = x * 1664525u + 1013904223u;
+                v = static_cast<float>(x >> 8) / 16777216.0f;
+            }
+        }
+        int chance(int pct) {  // SingleMission's Chance: no draw for 100 or 0
+            if (pct > 99) return 1;
+            if (pct < 1) return 0;
+            const int d = static_cast<int>(t[index++ & 0xfff] * 100.0f);
+            return d <= pct ? 1 : 0;
+        }
+    };
+    const int kSlots = 120;
+    std::vector<int> pct(kSlots);
+    for (int i = 0; i < kSlots; ++i) pct[i] = i == 0 ? 100 : 20 + (i * 37) % 70;
+    // extra[i]: the draws slot i's creation makes on this PC (only for a slot that spawned).
+    auto pass = [&](uint32_t seed, bool keyed, const std::vector<int>& extra, SpawnDrawLog* log) {
+        auto r = std::make_unique<Rnd>(seed);
+        std::vector<bool> spawned(kSlots);
+        r->index += 17;  // draws before the first decision (the help flight's picks)
+        for (int i = 0; i < kSlots; ++i) {
+            if (keyed) {
+                const uint32_t before = r->index, set = spawn_draw_index(seed, SpawnSite::Flight, static_cast<uint32_t>(i));
+                r->index = set;
+                if (log) log->add(i, SpawnSite::Flight, before, set);
+            }
+            spawned[i] = r->chance(pct[i]) != 0;
+            if (spawned[i]) r->index += static_cast<uint32_t>(extra[i]);
+        }
+        return spawn_map(spawned);
+    };
+    std::vector<int> host(kSlots), client(kSlots);
+    for (int i = 0; i < kSlots; ++i) {
+        host[i] = 30 + i % 7;
+        client[i] = host[i] + (i == 0 ? 197 : (i % 11 == 3 ? 4 : 0));  // the client's player flight draws more, and some types
+    }
+    int differ_unkeyed = 0, differ_keyed = 0;
+    std::string map_any;
+    for (uint32_t seed = 1; seed <= 50; ++seed) {
+        differ_unkeyed += pass(seed * 7919u, false, host, nullptr) != pass(seed * 7919u, false, client, nullptr);
+        const std::string a = pass(seed * 7919u, true, host, nullptr), b = pass(seed * 7919u, true, client, nullptr);
+        differ_keyed += a != b;
+        if (seed == 1) map_any = a;
+    }
+    std::printf("    50 seeds: unkeyed passes differ in %d, keyed in %d\n", differ_unkeyed, differ_keyed);
+    expect(differ_unkeyed > 40 && differ_keyed == 0,
+           "spawn_slots_match: with other draw counts per slot, the unkeyed passes spawn other slots and the keyed ones the same");
+    const size_t ones = static_cast<size_t>(std::count(map_any.begin(), map_any.end(), '1'));
+    expect(map_any.size() == kSlots && map_any[0] == '1' && ones > 30 && ones < 110,
+           "spawn_slots_match: the keyed pass still spawns by RandomChance (the 100% slot always, about half of the rest)");
+
+    // The index: in the table, the same for the same inputs, other for another seed, site or slot.
+    bool range = true;
+    int same_neighbour = 0;
+    for (uint32_t k = 0; k < 1000; ++k) {
+        const uint32_t v = spawn_draw_index(42, SpawnSite::Ground, k);
+        range = range && v < kRndTableSize && v == spawn_draw_index(42, SpawnSite::Ground, k);
+        same_neighbour += v == spawn_draw_index(42, SpawnSite::Ground, k + 1);
+    }
+    expect(range && same_neighbour < 5 && spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(2, SpawnSite::Flight, 3) &&
+               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::Ground, 3) &&
+               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::FillerDensity, 3),
+           "spawn draws: the keyed index is in the table, stable, and changes with the seed, the site and the slot");
+
+    // The manifest's per-slot draws: the host and the client name the slot whose creation drew differently.
+    SpawnDrawLog lh, lc;
+    pass(7919u, true, host, &lh);
+    pass(7919u, true, client, &lc);
+    const std::string dh = lh.slot_draws(), dc = lc.slot_draws();
+    const std::string first_h = dh.substr(0, dh.find(' ')), first_c = dc.substr(0, dc.find(' '));
+    expect(lh.decisions() == kSlots && lh.count(SpawnSite::Flight) == kSlots && first_h == "0:30" && first_c == "0:227" &&
+               dh != dc && spawn_map_hash(dh) != spawn_map_hash(dc),
+           "spawn draws: slot_draws gives each slot's creation draws (slot 0: 30 on the host, 227 on the client)");
+    SpawnDrawLog lp;
+    lp.add(-1, SpawnSite::Placed, 5, 9);
+    lp.add(-1, SpawnSite::Placed, 5, 9);
+    lp.add(4, SpawnSite::Ground, 10, 20);
+    expect(lp.placed() == 2 && lp.decisions() == 1 && lp.slot_draws().empty() && spawn_map({true, false, true}) == "101" &&
+               spawn_map_hash("101") != spawn_map_hash("100"),
+           "spawn draws: placed records are only counted; the map is one character per slot, hashed");
+}
+
+// Task 5b review minors: a rebuilt table keeps the joiners that were still catching up, and a table sent again is not
+// taken as a new one.
+void world_table_resend_tests() {
+    std::printf("key table resend and catch-up restart\n");
+    std::vector<WorldObjState2> all(100);
+    for (size_t i = 0; i < all.size(); ++i) all[i].key = static_cast<uint16_t>(i);
+    WorldCatchUp cu;
+    cu.add(2);
+    std::vector<uint16_t> got;
+    auto take = [&](int, const WorldObjState2* r, size_t n) {
+        for (size_t k = 0; k < n; ++k) got.push_back(r[k].key);
+        return true;
+    };
+    size_t done = 0;
+    cu.step(all.data(), all.size(), 1, take, [&](int, bool) { ++done; });
+    const size_t before = got.size();
+    cu.restart();
+    for (int i = 0; i < 10 && !cu.empty(); ++i) cu.step(all.data(), all.size(), 1, take, [&](int, bool) { ++done; });
+    expect(before == kWorldStatesMax && cu.empty() && done == 1 && got.size() == before + all.size() && got[before] == 0,
+           "catch-up: a rebuilt table restarts a joiner that was catching up from its first key instead of dropping it");
+
+    std::vector<WorldKeySlot> slots(200);
+    for (size_t i = 0; i < slots.size(); ++i) slots[i] = {static_cast<uint16_t>(i), 2, static_cast<uint32_t>(i * 3)};
+    auto send_all = [&](KeyTableAssembly& as, uint8_t table, const std::vector<WorldKeySlot>& v) {
+        uint8_t buf[kWorldMaxMessage];
+        const size_t parts = (v.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
+        int completed = 0;
+        for (size_t p = 0; p < parts; ++p) {
+            const size_t first = p * kKeySlotsPerPart, n = (std::min)(kKeySlotsPerPart, v.size() - first);
+            const size_t len = encode_key_table_part(0x1234u, table, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
+                                                     v.data() + first, n, buf, sizeof(buf));
+            WorldKeyTableHead h{};
+            const WorldKeySlot* r = nullptr;
+            if (len && decode_key_table_part(buf, len, h, &r) == Status::Ok && as.add(h, r)) ++completed;
+        }
+        return completed;
+    };
+    KeyTableAssembly as;
+    const int first = send_all(as, 3, slots), again = send_all(as, 3, slots);
+    std::vector<WorldKeySlot> changed = slots;
+    changed[150].members = 0;
+    const int other = send_all(as, 3, changed), next = send_all(as, 4, changed);
+    expect(first == 1 && again == 0 && other == 1 && next == 1 && as.table_id() == 4 && as.slots()[150].members == 0,
+           "keys: the same table again is not new (no second log line); another content or table id is");
+}
+
 void world_stream_tests() {
     std::printf("world stream\n");
     expect(sizeof(WorldObjState) == 35 && sizeof(WorldEventRec) == 8 && kWorldEventsBytes == 525,
@@ -11560,7 +11700,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 11 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 12 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -11621,6 +11761,8 @@ int main(int argc, char** argv) {
     worldobj2_roundtrip();
     parked_object_sent_every_5s_only();
     world_catch_up_tests();
+    spawn_slots_match();
+    world_table_resend_tests();
     world_stream_tests();
     world_seat_rule_tests();
     world_avatar_tests();

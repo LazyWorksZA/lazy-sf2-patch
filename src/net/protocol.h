@@ -11,8 +11,8 @@ inline constexpr uint16_t kMagic = 0x5A4C;  // bytes 'L','Z' on the wire (little
 // v3 adds the shared-world messages (world_proto.h); v4 the jet controls in AvatarState (Phase 5); v5 the session
 // password, proven both ways (AuthChallenge, AuthAnswer, AuthProof), and the lobby (world_proto.h: LobbyStatus,
 // LobbyRoster); v6 the reason in HandoverDone (handover_format.h: kHandover*); v7 JetAnim (world_proto.h: the jet's
-// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). Each version is a clean break: an older peer is refused with BadVersion.
-inline constexpr uint8_t kVersion = 11;
+// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). v12 no new message: the mission start keys its spawn draws on the seed and the slot (world_sync.cpp), so a v11 peer would spawn other flights. Each version is a clean break: an older peer is refused with BadVersion.
+inline constexpr uint8_t kVersion = 12;
 
 /// <summary>ENet channels.</summary>
 inline constexpr uint8_t kChannelReliable = 0;    // Hello, Welcome, PeerInfo, PeerLeft, Bye

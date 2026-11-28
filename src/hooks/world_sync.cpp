@@ -5,11 +5,13 @@
 // Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §10.1, §10.3 and §10.10.
 #include <windows.h>
 
+#include <intrin.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <cmath>
@@ -31,6 +33,7 @@
 #include "hooks/hooks.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/replay_math.h"
+#include "hooks/spawn_draws_logic.h"
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
 #include "log.h"
@@ -59,6 +62,12 @@ constexpr DWORD kRvaMsn = 0xa67c0, kRvaMsnVtable = 0x8b924;
 constexpr DWORD kRvaLoad = 0x4a980, kRvaSave = 0x45c60, kRvaGenerate = 0x9230;
 constexpr DWORD kRvaStart = 0x31a20, kRvaIniGetInt = 0x14ae0, kRvaDensity = 0xb5d1c;
 constexpr DWORD kRvaSlot32 = 0x85e0;  // MSN slot 32: writes the pilot into the player's seat, then runs the start
+// The start's spawn decisions (recon-notes §30): Chance(pct) (cdecl, draws RND only for 1..99), the return addresses
+// of its three calls in the start, and the list cursors they run under (node +0x08 is the record); the placed
+// record's setup (thiscall(record, area + 0x98, ...), ret 0x14), which draws for each placed record.
+constexpr DWORD kRvaChance = 0x16660, kRetFillerDensity = 0x321eb, kRetFlightChance = 0x32203, kRetGroundChance = 0x3248b;
+constexpr size_t kOffFlightCursor = 0x2c0c, kOffGroundCursor = 0x2c20;
+constexpr DWORD kRvaPlacedSetup = 0x3a2c0;
 // The flight list (node +0x00 next, +0x08 record) and the flight record's member count and slot index.
 constexpr size_t kOffFlightHead = 0x2c10, kFlightNodeNext = 0x00, kFlightNodeRec = 0x08;
 constexpr size_t kFlightMembers = 0xe8, kFlightSlot = 0x82;
@@ -1052,6 +1061,120 @@ int __fastcall h_IniGetInt(void* ini, void* edx, const wchar_t* section, const w
     return r;
 }
 
+// ---- keyed spawn draws ----
+
+// The start call's spawn decisions each read RND from an index keyed on the seed and the slot, so a PC whose creation
+// pass drew more or less before (another seat, other install content) still spawns the same slots. Armed by h_Start
+// on its own thread; see lazy-sf2-recon: recon-notes §30.
+struct SpawnKeying {
+    BYTE* rnd = nullptr;
+    const BYTE* msn = nullptr;
+    uintptr_t sm = 0;
+    uint32_t seed = 0;
+    SpawnDrawLog log;
+    int faults = 0;
+};
+SpawnKeying g_spawn;  // the start thread only, while g_start_thread names it
+using Chance_t = int(__cdecl*)(int pct);
+using PlacedSetup_t = void(__fastcall*)(void* rec, void* edx, double* area_pos, float* a2, int* a3, int a4, int a5);
+Chance_t o_Chance = nullptr;
+PlacedSetup_t o_PlacedSetup = nullptr;
+
+bool on_start_thread() {
+    const DWORD t = g_start_thread.load(std::memory_order_acquire);
+    return t != 0 && t == GetCurrentThreadId() && g_spawn.rnd;
+}
+
+// Sets the RND index for one decision. SEH only.
+bool key_index(SpawnSite site, uint32_t key, int slot) {
+    __try {
+        uint32_t before = 0;
+        std::memcpy(&before, g_spawn.rnd + kRndIndex, sizeof(before));
+        const uint32_t set = spawn_draw_index(g_spawn.seed, site, key);
+        std::memcpy(g_spawn.rnd + kRndIndex, &set, sizeof(set));
+        g_spawn.log.add(slot, site, before, set);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The slot index (record +0x82) of the record under a list cursor of the mission. SEH only.
+bool cursor_slot(size_t cursor, int* slot) {
+    __try {
+        const BYTE* node = *reinterpret_cast<const BYTE* const*>(g_spawn.msn + cursor);
+        if (!node) return false;
+        const BYTE* rec = *reinterpret_cast<const BYTE* const*>(node + kFlightNodeRec);
+        if (!rec) return false;
+        int16_t s = 0;
+        std::memcpy(&s, rec + kFlightSlot, sizeof(s));
+        *slot = s;
+        return s >= 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+int __cdecl h_Chance(int pct) {
+    if (on_start_thread()) {
+        const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_spawn.sm;
+        const SpawnSite site = ret == kRetFillerDensity  ? SpawnSite::FillerDensity
+                               : ret == kRetFlightChance ? SpawnSite::Flight
+                               : ret == kRetGroundChance ? SpawnSite::Ground
+                                                         : SpawnSite{};
+        int slot = -1;
+        if (site != SpawnSite{} &&
+            !(cursor_slot(site == SpawnSite::Ground ? kOffGroundCursor : kOffFlightCursor, &slot) &&
+              key_index(site, static_cast<uint32_t>(slot), slot)))
+            ++g_spawn.faults;
+    }
+    return o_Chance(pct);
+}
+
+// The placed record's key (area index << 16 | placed index +0x54), from the area position it is given. SEH only.
+bool placed_key(const void* rec, const double* area_pos, uint32_t* key) {
+    __try {
+        const BYTE* owner = g_spawn.msn + kOffTargets;
+        int count = 0;
+        const BYTE* arr = nullptr;
+        std::memcpy(&count, owner + kOffAreaCount, sizeof(int));
+        std::memcpy(&arr, owner + kOffAreaArray, sizeof(arr));
+        const BYTE* area = reinterpret_cast<const BYTE*>(area_pos) - kAreaPos;
+        if (!arr || count < 1 || count > kMaxAreas || area < arr) return false;
+        const size_t off = static_cast<size_t>(area - arr);
+        if (off % kAreaBytes || off / kAreaBytes >= static_cast<size_t>(count)) return false;
+        int index = 0;
+        std::memcpy(&index, static_cast<const BYTE*>(rec) + kPlacedIndex, sizeof(int));
+        *key = static_cast<uint32_t>(off / kAreaBytes) << 16 | (static_cast<uint32_t>(index) & 0xffffu);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void __fastcall h_PlacedSetup(void* rec, void* edx, double* area_pos, float* a2, int* a3, int a4, int a5) {
+    if (on_start_thread()) {
+        uint32_t key = 0;
+        if (!(placed_key(rec, area_pos, &key) && key_index(SpawnSite::Placed, key, -1))) ++g_spawn.faults;
+    }
+    o_PlacedSetup(rec, edx, area_pos, a2, a3, a4, a5);
+}
+
+// After the start: the slots that spawned, one character each (key_slots' rule: a formation and members).
+std::string read_spawn_map(const void* msn) {
+    SlotTable t{};
+    if (!read_slot_table(msn, &t)) return {};
+    std::vector<bool> v;
+    v.reserve(static_cast<size_t>(t.count));
+    for (int i = 0; i < t.count; ++i) {
+        SlotRaw s{};
+        if (!read_slot(t, i, &s)) break;
+        v.push_back(s.formation != 0xffffffffu && s.members > 0);
+    }
+    return spawn_map(v);
+}
+std::string g_spawn_map, g_spawn_draws;  // the last start's, for its manifest
+
 void write_manifest(const Ctx& c, const Armed& a, int rnd_index, int rnd_seed) {
     std::vector<ManifestEntry> v;
     Om om;
@@ -1170,6 +1293,8 @@ void write_manifest(const Ctx& c, const Armed& a, int rnd_index, int rnd_seed) {
     header.push_back(b);
     std::snprintf(b, sizeof(b), "H rnd_index_after=%d rnd_seed_after=%d", rnd_index, rnd_seed);
     header.push_back(b);
+    header.push_back("H spawn_map=" + g_spawn_map);
+    header.push_back("H slot_draws=" + g_spawn_draws);
     std::snprintf(b, sizeof(b), "H player=%s flight=%d member=%d", player_key.c_str(), h.player_flight,
                   h.player_member);
     header.push_back(b);
@@ -1258,14 +1383,33 @@ int __fastcall h_Start(void* msn) {
     LOG("world: mission start: RND seeded with %lu%s%s; %s", static_cast<unsigned long>(a.seed),
         seeded ? "" : " FAILED", density_reset ? "" : ", density reset FAILED",
         g_mode == Mode::Load ? "forcing the sidecar's density and mission start" : "recording density and start");
+    g_spawn.rnd = o_Chance && o_PlacedSetup ? static_cast<BYTE*>(c.rnd) : nullptr;
+    g_spawn.msn = static_cast<const BYTE*>(msn);
+    g_spawn.sm = reinterpret_cast<uintptr_t>(c.sm);
+    g_spawn.seed = a.seed;
+    g_spawn.log.clear();
+    g_spawn.faults = 0;
     g_start_thread.store(GetCurrentThreadId(), std::memory_order_release);
     const int result = o_Start(msn);
     g_start_thread.store(0, std::memory_order_release);
+    const bool keyed = g_spawn.rnd != nullptr;
+    g_spawn.rnd = nullptr;
     int idx = -1, sd = -1;
     read_rnd(c.rnd, &idx, &sd);
     LOG("world: mission objects created (start returned %d): density %d, mission start %d (-1 = not read), RND seed "
         "%d index %d",
         result, g_seen_density, g_seen_start, sd, idx);
+    g_spawn_map = read_spawn_map(msn);
+    g_spawn_draws = g_spawn.log.slot_draws();
+    const size_t spawned = static_cast<size_t>(std::count(g_spawn_map.begin(), g_spawn_map.end(), '1'));
+    // The same line on every PC that flew this file: equal map hashes mean the same slots spawned. The draws hash
+    // differs where some slot's creation drew more or less (the manifest's slot_draws line names it).
+    LOG("world: spawn draws %s: %zu flight, %zu filler density and %zu ground decisions and %zu placed records keyed "
+        "from seed %lu (%d faults); %zu of %zu slots spawned, map 0x%08lx, creation draws 0x%08lx",
+        keyed ? "keyed" : "NOT keyed (hooks missing)", g_spawn.log.count(SpawnSite::Flight),
+        g_spawn.log.count(SpawnSite::FillerDensity), g_spawn.log.count(SpawnSite::Ground), g_spawn.log.placed(),
+        static_cast<unsigned long>(a.seed), g_spawn.faults, spawned, g_spawn_map.size(),
+        static_cast<unsigned long>(spawn_map_hash(g_spawn_map)), static_cast<unsigned long>(spawn_map_hash(g_spawn_draws)));
     if (g_mode == Mode::Save) {
         a.sidecar.density = g_seen_density;
         a.sidecar.mission_start = g_seen_start;
@@ -1818,21 +1962,26 @@ std::vector<net::WorldKeySlot> key_slots(const SlotTable& t, const Om& om) {
     return out;
 }
 
-// The key table in parts; false if a part could not be queued.
+// The key table in parts, from part *from (0 if null); false if a part could not be queued, and *from is then that
+// part, so a retry sends only what no client took yet (a client that missed a reliable part has been let go).
 template <class Send>
-bool send_key_table(uint32_t mission, uint8_t table, const net::WorldKeyTable& keys, Send&& send) {
+bool send_key_table(uint32_t mission, uint8_t table, const net::WorldKeyTable& keys, Send&& send,
+                    size_t* from = nullptr) {
     const std::vector<net::WorldKeySlot>& s = keys.slots();
     const size_t parts = (s.size() + net::kKeySlotsPerPart - 1) / net::kKeySlotsPerPart;
     if (parts == 0 || parts > net::kKeyTableMaxParts) return false;
     uint8_t buf[net::kWorldMaxMessage];
-    bool ok = true;
-    for (size_t p = 0; p < parts; ++p) {
+    for (size_t p = from ? *from : 0; p < parts; ++p) {
         const size_t first = p * net::kKeySlotsPerPart, n = (std::min)(net::kKeySlotsPerPart, s.size() - first);
         const size_t len = net::encode_key_table_part(mission, table, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
                                                       s.data() + first, n, buf, sizeof(buf));
-        ok = ok && len && send(buf, len);
+        if (!len || !send(buf, len)) {
+            if (from) *from = p;
+            return false;
+        }
     }
-    return ok;
+    if (from) *from = parts;
+    return true;
 }
 
 struct HostStream {
@@ -1848,6 +1997,7 @@ struct HostStream {
     int parked = 0, moving = 0;  // at the last walk
     net::WorldCatchUp catchup;   // joiners still getting every object's state once
     bool table_pending = false, logged_table_fail = false;  // the reset's broadcast of the key table is still owed
+    size_t table_part = 0;  // ... from this part on
     net::WorldEventTracker tracker;
     uint32_t seq = 0, eseq = 0;
     double next_events = 0, next_report = 0, next_waypoints = 0;
@@ -1935,15 +2085,16 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
         ++hs.table;
         if (hs.keys.truncated()) LOG("world: stream: the key table stops at %zu keys; later slots are not streamed",
                                      hs.keys.size());
-        hs.catchup.clear();
+        hs.catchup.restart();  // joiners still catching up get every object again, keyed by the new table
         hs.table_pending = true;
+        hs.table_part = 0;
         hs.logged_table_fail = false;
     }
     // Clients already in the session get a new table now (again at each tick until it is queued); a joiner gets it
     // with its snapshot.
     if (hs.table_pending) {
-        hs.table_pending =
-            !send_key_table(hs.mission, hs.table, hs.keys, [&](const uint8_t* b, size_t n) { return send(b, n, true); });
+        hs.table_pending = !send_key_table(
+            hs.mission, hs.table, hs.keys, [&](const uint8_t* b, size_t n) { return send(b, n, true); }, &hs.table_part);
         if (hs.table_pending && !hs.logged_table_fail) {
             hs.logged_table_fail = true;
             LOG("world: stream: key table %u NOT all queued for the clients; sent again at each tick until it is",
@@ -3674,11 +3825,16 @@ void world_on_modules_loaded() {
          "world: SingleMission mission start", {0x55, 0x8b, 0xec, 0x81, 0xec, 0x34, 0x02, 0x00, 0x00}, 9},
         {kRvaIniGetInt, reinterpret_cast<void*>(&h_IniGetInt), reinterpret_cast<void**>(&o_IniGetInt),
          "world: SingleMission ini int getter", {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x53}, 7},
+        {kRvaChance, reinterpret_cast<void*>(&h_Chance), reinterpret_cast<void**>(&o_Chance),
+         "world: SingleMission spawn chance (keyed spawn draws)", {0x55, 0x8b, 0xec, 0x56, 0x8b, 0x75, 0x08, 0x83, 0xfe}, 9},
+        {kRvaPlacedSetup, reinterpret_cast<void*>(&h_PlacedSetup), reinterpret_cast<void**>(&o_PlacedSetup),
+         "world: SingleMission placed record setup (keyed spawn draws)", {0x55, 0x8b, 0xec, 0xd9, 0xe8, 0x81, 0xec, 0x74, 0x01}, 9},
     };
-    // Only what the switches need: slot 32 for the seat and the remote pass; the start and the getter for save/load.
+    // Only what the switches need: slot 32 for the seat and the remote pass; the start, the getter and the keyed
+    // spawn draws for save/load.
     const bool slot32 = g_seat >= 0 || g_remote;
     const HookDef* sm_defs = slot32 ? kSmAll : kSmAll + 1;
-    const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 2 : 0);
+    const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 4 : 0);
     if (g_mode != Mode::Off)
         hook_image(L"SingleMissionScreen.dll", "SingleMissionScreen.dll", kSmsStamp, kSmsSize, kSms, 2, g_sms,
                    g_sms_bad);
