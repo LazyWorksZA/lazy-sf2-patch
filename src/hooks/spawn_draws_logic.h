@@ -18,6 +18,8 @@ enum class SpawnSite : uint8_t {
     Flight = 2,         // a flight's RandomChance (fillers too, after their density chance)
     Ground = 3,         // a ground group's RandomChance
     Placed = 4,         // a target area's placed record (key: area << 16 | placed index)
+    HelpFlight = 5,     // the help flight's type, skin and name picks (key 0)
+    PlayerCalls = 6,    // the player flight's call setup after the ground spawns (key 0)
 };
 
 /// <summary>

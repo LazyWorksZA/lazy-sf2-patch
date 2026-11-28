@@ -68,6 +68,10 @@ constexpr DWORD kRvaSlot32 = 0x85e0;  // MSN slot 32: writes the pilot into the 
 constexpr DWORD kRvaChance = 0x16660, kRetFillerDensity = 0x321eb, kRetFlightChance = 0x32203, kRetGroundChance = 0x3248b;
 constexpr size_t kOffFlightCursor = 0x2c0c, kOffGroundCursor = 0x2c20;
 constexpr DWORD kRvaPlacedSetup = 0x3a2c0;
+// The help flight's setup (thiscall(mission): type, skin and name picks) and the player flight's call setup that runs
+// after the ground spawns; the help flight's object id once it is created.
+constexpr DWORD kRvaHelpSetup = 0x312f0, kRvaPlayerCalls = 0x516f0;
+constexpr size_t kOffHelpObj = 0x80f8;
 // The flight list (node +0x00 next, +0x08 record) and the flight record's member count and slot index.
 constexpr size_t kOffFlightHead = 0x2c10, kFlightNodeNext = 0x00, kFlightNodeRec = 0x08;
 constexpr size_t kFlightMembers = 0xe8, kFlightSlot = 0x82;
@@ -1152,6 +1156,17 @@ bool placed_key(const void* rec, const double* area_pos, uint32_t* key) {
     }
 }
 
+using MsnVoid_t = void(__fastcall*)(void* msn);
+MsnVoid_t o_HelpSetup = nullptr, o_PlayerCalls = nullptr;
+void __fastcall h_HelpSetup(void* msn) {
+    if (on_start_thread() && !key_index(SpawnSite::HelpFlight, 0, -1)) ++g_spawn.faults;
+    o_HelpSetup(msn);
+}
+void __fastcall h_PlayerCalls(void* msn) {
+    if (on_start_thread() && !key_index(SpawnSite::PlayerCalls, 0, -1)) ++g_spawn.faults;
+    o_PlayerCalls(msn);
+}
+
 void __fastcall h_PlacedSetup(void* rec, void* edx, double* area_pos, float* a2, int* a3, int a4, int a5) {
     if (on_start_thread()) {
         uint32_t key = 0;
@@ -1173,7 +1188,28 @@ std::string read_spawn_map(const void* msn) {
     }
     return spawn_map(v);
 }
-std::string g_spawn_map, g_spawn_draws;  // the last start's, for its manifest
+bool read_help_id(const void* msn, uint32_t* id) {
+    __try {
+        std::memcpy(id, static_cast<const BYTE*>(msn) + kOffHelpObj, sizeof(*id));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The help flight's type after the start ("none" without one, "?" unreadable).
+std::string read_help_type(const void* msn) {
+    uint32_t id = 0xffffffffu;
+    if (!read_help_id(msn, &id)) return "?";
+    if (id == 0xffffffffu) return "none";
+    HMODULE omm = GetModuleHandleW(L"ObjectManager.dll");
+    Om om;
+    ObjRaw r{};
+    if (!omm || !is_expected_build(omm, kOmStamp, kOmSize, "ObjectManager.dll") || !read_om(omm, &om) ||
+        !read_object(om, id, &r))
+        return "?";
+    return r.type;
+}
+std::string g_spawn_map, g_spawn_draws, g_help_type;  // the last start's, for its manifest
 
 void write_manifest(const Ctx& c, const Armed& a, int rnd_index, int rnd_seed) {
     std::vector<ManifestEntry> v;
@@ -1294,6 +1330,7 @@ void write_manifest(const Ctx& c, const Armed& a, int rnd_index, int rnd_seed) {
     std::snprintf(b, sizeof(b), "H rnd_index_after=%d rnd_seed_after=%d", rnd_index, rnd_seed);
     header.push_back(b);
     header.push_back("H spawn_map=" + g_spawn_map);
+    header.push_back("H help_flight=" + g_help_type);
     header.push_back("H slot_draws=" + g_spawn_draws);
     std::snprintf(b, sizeof(b), "H player=%s flight=%d member=%d", player_key.c_str(), h.player_flight,
                   h.player_member);
@@ -1383,7 +1420,7 @@ int __fastcall h_Start(void* msn) {
     LOG("world: mission start: RND seeded with %lu%s%s; %s", static_cast<unsigned long>(a.seed),
         seeded ? "" : " FAILED", density_reset ? "" : ", density reset FAILED",
         g_mode == Mode::Load ? "forcing the sidecar's density and mission start" : "recording density and start");
-    g_spawn.rnd = o_Chance && o_PlacedSetup ? static_cast<BYTE*>(c.rnd) : nullptr;
+    g_spawn.rnd = o_Chance && o_PlacedSetup && o_HelpSetup && o_PlayerCalls ? static_cast<BYTE*>(c.rnd) : nullptr;
     g_spawn.msn = static_cast<const BYTE*>(msn);
     g_spawn.sm = reinterpret_cast<uintptr_t>(c.sm);
     g_spawn.seed = a.seed;
@@ -1401,15 +1438,20 @@ int __fastcall h_Start(void* msn) {
         result, g_seen_density, g_seen_start, sd, idx);
     g_spawn_map = read_spawn_map(msn);
     g_spawn_draws = g_spawn.log.slot_draws();
+    g_help_type = read_help_type(msn);
     const size_t spawned = static_cast<size_t>(std::count(g_spawn_map.begin(), g_spawn_map.end(), '1'));
-    // The same line on every PC that flew this file: equal map hashes mean the same slots spawned. The draws hash
-    // differs where some slot's creation drew more or less (the manifest's slot_draws line names it).
-    LOG("world: spawn draws %s: %zu flight, %zu filler density and %zu ground decisions and %zu placed records keyed "
-        "from seed %lu (%d faults); %zu of %zu slots spawned, map 0x%08lx, creation draws 0x%08lx",
-        keyed ? "keyed" : "NOT keyed (hooks missing)", g_spawn.log.count(SpawnSite::Flight),
-        g_spawn.log.count(SpawnSite::FillerDensity), g_spawn.log.count(SpawnSite::Ground), g_spawn.log.placed(),
-        static_cast<unsigned long>(a.seed), g_spawn.faults, spawned, g_spawn_map.size(),
-        static_cast<unsigned long>(spawn_map_hash(g_spawn_map)), static_cast<unsigned long>(spawn_map_hash(g_spawn_draws)));
+    // The same line on every PC that flew this file: equal map hashes mean the same slots and help flight spawned.
+    // The draws hash differs where some slot's creation drew more or less (the manifest's slot_draws line names it).
+    LOG("world: spawn draws %s: %zu flight, %zu filler density, %zu ground, %zu help flight and %zu player calls "
+        "decisions and %zu placed records keyed from seed %lu, %d faults; %zu of %zu slots spawned, help flight %s, "
+        "map 0x%08lx, creation draws 0x%08lx",
+        !keyed ? "NOT keyed (hooks missing)" : g_spawn.faults ? "PARTLY keyed (faults: some decisions unkeyed)" : "keyed",
+        g_spawn.log.count(SpawnSite::Flight), g_spawn.log.count(SpawnSite::FillerDensity),
+        g_spawn.log.count(SpawnSite::Ground), g_spawn.log.count(SpawnSite::HelpFlight),
+        g_spawn.log.count(SpawnSite::PlayerCalls), g_spawn.log.placed(), static_cast<unsigned long>(a.seed),
+        g_spawn.faults, spawned, g_spawn_map.size(), g_help_type.c_str(),
+        static_cast<unsigned long>(spawn_map_hash(g_spawn_map + "|" + g_help_type)),
+        static_cast<unsigned long>(spawn_map_hash(g_spawn_draws)));
     if (g_mode == Mode::Save) {
         a.sidecar.density = g_seen_density;
         a.sidecar.mission_start = g_seen_start;
@@ -3829,12 +3871,16 @@ void world_on_modules_loaded() {
          "world: SingleMission spawn chance (keyed spawn draws)", {0x55, 0x8b, 0xec, 0x56, 0x8b, 0x75, 0x08, 0x83, 0xfe}, 9},
         {kRvaPlacedSetup, reinterpret_cast<void*>(&h_PlacedSetup), reinterpret_cast<void**>(&o_PlacedSetup),
          "world: SingleMission placed record setup (keyed spawn draws)", {0x55, 0x8b, 0xec, 0xd9, 0xe8, 0x81, 0xec, 0x74, 0x01}, 9},
+        {kRvaHelpSetup, reinterpret_cast<void*>(&h_HelpSetup), reinterpret_cast<void**>(&o_HelpSetup),
+         "world: SingleMission help flight setup (keyed spawn draws)", {0x56, 0x57, 0x8b, 0xf1, 0x8d, 0xbe, 0x00, 0x81, 0x00}, 9},
+        {kRvaPlayerCalls, reinterpret_cast<void*>(&h_PlayerCalls), reinterpret_cast<void**>(&o_PlayerCalls),
+         "world: SingleMission player flight calls setup (keyed spawn draws)", {0x55, 0x8b, 0xec, 0x83, 0xec, 0x14, 0x53, 0x56, 0x57}, 9},
     };
     // Only what the switches need: slot 32 for the seat and the remote pass; the start, the getter and the keyed
     // spawn draws for save/load.
     const bool slot32 = g_seat >= 0 || g_remote;
     const HookDef* sm_defs = slot32 ? kSmAll : kSmAll + 1;
-    const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 4 : 0);
+    const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 6 : 0);
     if (g_mode != Mode::Off)
         hook_image(L"SingleMissionScreen.dll", "SingleMissionScreen.dll", kSmsStamp, kSmsSize, kSms, 2, g_sms,
                    g_sms_bad);

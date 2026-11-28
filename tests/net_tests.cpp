@@ -8795,7 +8795,9 @@ void spawn_slots_match() {
     }
     expect(range && same_neighbour < 5 && spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(2, SpawnSite::Flight, 3) &&
                spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::Ground, 3) &&
-               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::FillerDensity, 3),
+               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::FillerDensity, 3) &&
+               spawn_draw_index(1, SpawnSite::HelpFlight, 0) != spawn_draw_index(1, SpawnSite::Flight, 0) &&
+               spawn_draw_index(1, SpawnSite::PlayerCalls, 0) != spawn_draw_index(1, SpawnSite::HelpFlight, 0),
            "spawn draws: the keyed index is in the table, stable, and changes with the seed, the site and the slot");
 
     // The manifest's per-slot draws: the host and the client name the slot whose creation drew differently.
