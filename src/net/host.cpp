@@ -98,6 +98,7 @@ struct Avatar {
     double next_retake = 0;
     uint32_t flag_clears = 0;  // in the current one-second window
     int seat = -1;  // shared world: the member of the host's flight this client flies (the host assigns it)
+    net::SeqExtender frame_seq;  // the 32-bit seq of its JetFrames
 };
 Avatar* g_av = nullptr;  // net::kMaxClients entries (see above)
 int g_nclients = 0;
@@ -187,11 +188,13 @@ void record_host_state(void* player, double now) {
     if (n) rec(net::StreamKind::HostState, now, buf, n);
 }
 
-// At kSendHz of host time, to every welcomed client.
+// At kSendHz of host time, to every welcomed client: the host's jet as a JetFrame (kinematics and animation inputs).
 void send_host_state(void* player, double now) {
     const net::StateMsg s = host_state(player, now, ++g_send_seq);
+    net::JetAnimMsg a{};
+    world_anim_sample(player, &a);
     uint8_t buf[net::kMaxMessage];
-    const size_t n = net::encode(s, buf, sizeof(buf));
+    const size_t n = net::encode(net::frame_pack(s, a), buf, sizeof(buf));
     if (n) g_tx_states += static_cast<unsigned>(g_peers->send_state(buf, n, -1));
 }
 
@@ -601,6 +604,31 @@ bool retake(int slot, const net::StateMsg& s, double now) {
     return true;
 }
 
+// A client's jet: recorded as the State it stands for, relayed as it came (D10; only the newest per slot and step, see
+// the end of pump()), its animation inputs onto its avatar (kept while it has none), and its kinematics to the receiver.
+void handle_frame(const HostEvent& e, double now) {
+    const int slot = e.slot;
+    net::JetFrame f;
+    if (slot >= net::kMaxClients || !g_av[slot].active || g_av[slot].gen != e.gen ||
+        net::decode(e.data, e.len, f) != net::Status::Ok)
+        return;
+    Avatar& a = g_av[slot];
+    const net::StateMsg s = net::state_from_frame(f, a.frame_seq.extend(f.seq), now);
+    uint8_t rb[net::kMaxMessage];
+    if (const size_t rn = net::encode(s, rb, sizeof(rb))) rec(net::StreamKind::StateReceived, now, rb, rn);
+    g_peers->relay(static_cast<uint8_t>(slot), e.data, e.len);
+    const bool ready = !a.parked || retake(slot, s, now);
+    world_frame_apply(f, a.parked ? nullptr : a.h.obj);  // parked: the AI flies it
+    if (!ready) return;
+    // now is the drain time (this player step), which stands for the arrival time: up to a frame later, so the ages in
+    // the 1 Hz line include up to a frame of queue wait. Predict shows at the step's now.
+    if (a.jet.push(s, now)) {
+        a.got_state = true;
+        a.last_state_t = now;
+        a.last_game_time = s.game_time;
+    }
+}
+
 void handle_message(const HostEvent& e, void* player, double now) {
     const int slot = e.slot;
     if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::AvatarState)) {
@@ -618,13 +646,8 @@ void handle_message(const HostEvent& e, void* player, double now) {
         }
         return;
     }
-    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::JetAnim)) {
-        // A client's jet inputs: onto its avatar here (not while parked: the AI flies it), and on to the other clients.
-        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) {
-            world_anim_apply(e.data, e.len, g_av[slot].parked ? nullptr : g_av[slot].h.obj);
-            for (int s = 0; s < net::kMaxClients; ++s)
-                if (s != slot && g_av[s].active) g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, e.data, e.len, false);
-        }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::JetFrame)) {
+        handle_frame(e, now);
         return;
     }
     {
@@ -848,7 +871,6 @@ void world_tick(void* player, double now) {
         return g_nclients == 0 || world_send(d, n, true);  // alone: kept for the first joiner
     });
     if (g_nclients > 0) {
-        world_anim_tick(player, 0, [](const uint8_t* d, size_t n) { return world_send(d, n, false); });
         stores_tick(player);
         damage_tick(player);
         mission_clock_tick();

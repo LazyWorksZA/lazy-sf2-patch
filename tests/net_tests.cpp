@@ -31,6 +31,7 @@
 #include "acmi/terrain_texture.h"
 #include "net/traffic_line.h"
 #include "hooks/lobby_logic.h"
+#include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
 #include "hooks/gen_filter.h"
 #include "hooks/lobby_splice.h"
@@ -1092,6 +1093,14 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
         for (size_t i = 0; i < n; ++i) {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
+                JetFrame f{};
+                if (decode(e.data, e.len, f) != Status::Ok) continue;
+                if (first_state_at < 0) first_state_at = now;
+                out.states.push_back(state_from_frame(f, f.seq, host_time));
+                out.host_at_rx.push_back(host_time);
+                continue;
+            }
             MsgType t{};
             if (peek_type(e.data, e.len, t) != Status::Ok) continue;
             if (t == MsgType::Hello) {
@@ -1164,7 +1173,7 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
                r.counters.dropped_queue == 0,
            "the host dropped nothing: zero range, format, phase or queue drops");
     // Between consecutive States the position change must match the mean velocity times dt.
-    double worst = 0, worst_dt = 0, max_ahead = -1e9;
+    double worst = 0, worst_dt = 0, max_ahead = -1e9, vmax = 0;
     bool mono = true, headings_ok = true;
     for (size_t i = 0; i < r.states.size(); ++i) {
         const StateMsg& s = r.states[i];
@@ -1175,6 +1184,7 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
         const double dt = s.game_time - p.game_time;
         if (!(dt > 0)) mono = false;
         if (dt > 0.25) continue;  // across a hold the path is still exact, but the trapezoid is coarser
+        vmax = std::fmax(vmax, std::hypot(std::hypot(s.vel[0], s.vel[1]), s.vel[2]));
         for (int k = 0; k < 3; ++k) {
             const double e = std::fabs((s.pos[k] - p.pos[k]) - 0.5 * (static_cast<double>(s.vel[k]) + p.vel[k]) * dt);
             if (e > worst) {
@@ -1185,7 +1195,8 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
     }
     std::printf("    worst |dpos - mean(vel)*dt| %.4f m (dt %.3f s); no State was more than %.3f s ahead of the host clock\n",
                 worst, worst_dt, max_ahead);
-    expect(worst < 0.05, "consecutive States are consistent: |dpos - vel*dt| < 5 cm");
+    // The stamps are whole milliseconds (JetFrame): dt is off by up to 1 ms, which at speed is vmax / 1000 of a metre.
+    expect(worst < 0.05 + 0.001 * vmax, "consecutive States are consistent: |dpos - vel*dt| < 5 cm plus a millisecond at speed");
     expect(mono, "State game times strictly increase");
     expect(headings_ok, "headings stay in (-pi, pi]");
     expect(max_ahead < 0.6, "no State is stamped far beyond the host's game time");
@@ -1792,7 +1803,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v8") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v9") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -5587,6 +5598,13 @@ struct FakeHost {
             peers.leave(e.slot, e.gen, e.reason == 1 ? kPeerLeftTimeout : kPeerLeftLeft);
             if (e.slot == slot) welcomed = false;
         } else {
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // a jet (v9)
+                JetFrame f{};
+                if (decode(e.data, e.len, f) != Status::Ok || !peers.welcomed(e.slot)) return;
+                states.push_back(state_from_frame(f, f.seq, time()));
+                peers.relay(e.slot, e.data, e.len);
+                return;
+            }
             MsgType t{};
             if (peek_type(e.data, e.len, t) != Status::Ok) return;
             if (t == MsgType::Hello) {
@@ -7056,7 +7074,17 @@ struct ServeClient {
                 if (decode(e.data, e.len, p) == Status::Ok) infos.push_back(p);
             } else if (e.kind == ClientEvent::State) {
                 StateMsg s{};
-                if (decode(e.data, e.len, s) == Status::Ok && s.client_id == 0) {
+                JetFrame jf{};
+                double ref = 0;
+                if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
+                    if (core.clock_now(e.wall_rx, &ref) && decode(e.data, e.len, jf) == Status::Ok)
+                        s = state_from_frame(jf, jf.seq, ref);
+                    else
+                        s.client_id = 0xffff;
+                } else if (decode(e.data, e.len, s) != Status::Ok) {
+                    s.client_id = 0xffff;
+                }
+                if (s.client_id == 0) {
                     host.push_back(s);
                     host_wall.push_back(e.wall_rx);
                 }
@@ -9066,8 +9094,8 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     std::printf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 42,
-           "protocol v8: JetAnim is world type 42, 22 bytes");
+               kWorldTypeLast == 43,
+           "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
                axis_to_wire(0.5f) == 64 && axis_to_wire(-0.5f) == -64 && axis_to_wire(3.0f) == 127 &&
@@ -9114,6 +9142,127 @@ void jet_anim_tests() {
     expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType,
            "JetAnim: a state bit outside the configuration mask is refused");
     std::printf("    estimate: 20 B at 20 Hz = 400 B/s per player, each way\n");
+}
+
+void jet_frame_tests() {
+    std::printf("JetFrame (v9)\n");
+    constexpr double kPi = 3.14159265358979323846;
+    expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
+               kWorldTypeLast == 43,
+           "jetframe_size: 50 bytes after the header, world type 43");
+    StateMsg s{};
+    s.client_id = 3;
+    s.seq = 0x12345;
+    s.game_time = 1234.5678;
+    s.pos[0] = 123456.7891;
+    s.pos[1] = -2000.123;
+    s.pos[2] = -8000000.0049;
+    s.vel[0] = 250.37f;
+    s.vel[1] = -3.3f;
+    s.vel[2] = -1000.01f;
+    s.ang[0] = 0.5f;
+    s.ang[1] = 3.0f;
+    s.ang[2] = -2.5f;
+    s.rates[0] = 0.123f;
+    s.rates[1] = -1.5f;
+    s.rates[2] = 31.9f;
+    JetAnimMsg a{};
+    for (int i = 0; i < 6; ++i) a.axis[i] = static_cast<int8_t>(i * 20 - 50);
+    a.throttle = 200;
+    a.engines = 0x3;
+    a.engine_count = 2;
+    a.flags = kAnimGun2 | kAnimLook;
+    a.config = 0x0900;
+    a.look_yaw = -60;
+    a.look_pitch = 20;
+    const JetFrame f = frame_pack(s, a);
+    uint8_t b[96];
+    const size_t n = encode(f, b, sizeof(b));
+    JetFrame r{};
+    expect(n == 54 && peek_world_type(b, n) == 43 && decode(b, n, r) == Status::Ok && std::memcmp(&f, &r, sizeof(f)) == 0 &&
+               r.peer == 3 && r.seq == 0x2345 && r.ms == 1234568,
+           "jetframe_roundtrip: encodes to 54 bytes and decodes the same");
+    const StateMsg t = state_from_frame(r, 0x12345, 1234.5);
+    double perr = 0, verr = 0, aerr = 0, rerr = 0;
+    for (int i = 0; i < 3; ++i) {
+        perr = std::fmax(perr, std::fabs(t.pos[i] - s.pos[i]));
+        verr = std::fmax(verr, std::fabs(t.vel[i] - s.vel[i]));
+        double d = std::fmod(std::fabs(t.ang[i] - s.ang[i]), 2 * kPi);
+        aerr = std::fmax(aerr, std::fmin(d, 2 * kPi - d));
+        rerr = std::fmax(rerr, std::fabs(t.rates[i] - s.rates[i]));
+    }
+    expect(perr <= 0.004 && verr <= 1.0 / 64.0 && aerr <= kPi / 32768.0 && rerr <= 0.0006 && t.client_id == 3 &&
+               t.seq == 0x12345 && std::fabs(t.game_time - 1234.568) < 1e-9,
+           "jetframe_roundtrip: position within 4 mm, velocity within 1/64 m/s, angles within 1 LSB");
+    const JetAnimMsg u = anim_from_frame(r);
+    expect(std::memcmp(u.axis, a.axis, 6) == 0 && u.throttle == 200 && u.engines == 3 && u.engine_count == 2 &&
+               u.flags == (kAnimGun2 | kAnimLook) && u.config == 0x0900 && u.look_yaw == -60 && u.look_pitch == 20 &&
+               u.peer == 3 && u.seq == 0x2345,
+           "jetframe_roundtrip: the animation inputs come back as a JetAnim");
+    for (double deg : {359.99, 0.0, 180.0, -179.99, 90.0}) {
+        StateMsg h{};
+        h.ang[1] = static_cast<float>(deg * kPi / 180.0);
+        JetFrame hf = frame_pack(h, JetAnimMsg{});
+        const double back = state_from_frame(hf, 1, 0.0).ang[1];
+        double d = std::fmod(std::fabs(back - h.ang[1]), 2 * kPi);
+        d = std::fmin(d, 2 * kPi - d);
+        expect(d <= kPi / 32768.0 + 1e-6, "jetframe_heading_wrap: a heading survives modulo a turn");
+    }
+    StateMsg w{};
+    w.ang[1] = static_cast<float>(359.99 * kPi / 180.0);
+    expect(std::fabs(state_from_frame(frame_pack(w, JetAnimMsg{}), 1, 0.0).ang[1] - (-0.01 * kPi / 180.0)) < 2 * kPi / 65536.0,
+           "jetframe_heading_wrap: 359.99 degrees reads as -0.01");
+    StateMsg big{};
+    big.pos[0] = 1e12;
+    big.vel[1] = -5000.0f;
+    big.rates[2] = 99.0f;
+    big.game_time = -4.0;
+    const JetFrame bf = frame_pack(big, JetAnimMsg{});
+    expect(bf.pos[0] == 2147483647 && bf.vel[1] == -32767 && bf.rates[2] == 32767,
+           "jetframe: out-of-range values saturate");
+    expect(frame_time(frame_pack(s, a).ms, 1234.0) == 1234.568 && frame_time_ok(f.ms, 1234.0) &&
+               !frame_time_ok(f.ms, 1234.568 + 3601.0) && !frame_time_ok(f.ms, std::numeric_limits<double>::quiet_NaN()),
+           "jetframe: the time is read against the receiver's own, and refused over an hour away");
+    StateMsg late{};
+    late.game_time = 5.0e6 + 0.25;  // past 2^32 ms (49.7 days): the count wraps, the time comes back
+    expect(std::fabs(frame_time(frame_pack(late, a).ms, 5.0e6 + 10.0) - late.game_time) < 1e-6 &&
+               std::fabs(frame_time(frame_pack(late, a).ms, 1.0e9) - 1.0e9) > 1.0,
+           "jetframe: the time survives the 32-bit millisecond wrap");
+    expect(decode(b, n - 1, r) == Status::BadLength && decode(b, n + 1, r) == Status::BadLength &&
+               decode(b, 0, r) == Status::BadLength,
+           "jetframe_bad_length: any other length is BadLength");
+    uint8_t c[64];
+    std::memcpy(c, b, n);
+    c[2] = 8;
+    expect(decode(c, n, r) == Status::BadVersion, "jetframe: another version is refused");
+    JetFrame bad = f;
+    bad.flags = static_cast<uint8_t>(kFrameLook | (9 << kFrameCountShift));
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: more than 8 engines is refused");
+    bad = f;
+    bad.flags = 0x80;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: an unknown flag is refused");
+    bad = f;
+    bad.config = 0x0001;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: a configuration bit outside the mask is refused");
+    bad = f;
+    bad.flags = kFrameGun1;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: look bytes without the look flag are refused");
+    {
+        float ly = 0, lp = 0;
+        const bool got = LazyWorks::SF2Patch::hooks::pilot_head::target_from_frame(r, &ly, &lp);
+        JetFrame nolook = r;
+        nolook.flags = static_cast<uint8_t>(nolook.flags & ~kFrameLook);
+        nolook.look_yaw = nolook.look_pitch = 0;
+        float y2, p2;
+        expect(got && std::fabs(ly - look_from_wire(-60, kLookYawLimit)) < 1e-6f && std::fabs(lp - look_from_wire(20, kLookPitchLimit)) < 1e-6f &&
+                   !LazyWorks::SF2Patch::hooks::pilot_head::target_from_frame(nolook, &y2, &p2),
+               "jetframe: the pilot head look comes from the frame");
+    }
+    SeqExtender x;
+    expect(x.extend(65534) == 65534 && x.extend(65535) == 65535 && x.extend(0) == 65536 && x.extend(2) == 65538 &&
+               x.extend(1) == 65537 && x.extend(3) == 65539,
+           "seq extender: grows across the 16-bit wrap, a late one stays behind");
+    std::printf("    wire: %zu B a jet (was 78 + 22 in two datagrams)\n", kJetFrameWire);
 }
 
 void jet_mirror_tests() {
@@ -10830,7 +10979,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 8 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 9 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -10895,6 +11044,7 @@ int main(int argc, char** argv) {
     jet_census_tests();
     jet_controls_tests();
     jet_anim_tests();
+    jet_frame_tests();
     jet_mirror_tests();
     hit_claim_tests();
     weapon_launch_tests();

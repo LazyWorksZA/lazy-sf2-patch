@@ -122,6 +122,7 @@ const char* status_name(Status s) {
         case Status::BadMagic: return "bad magic";
         case Status::BadVersion: return "bad version";
         case Status::BadType: return "bad type";
+        case Status::BadLength: return "bad length";
     }
     return "?";
 }

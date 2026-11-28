@@ -614,6 +614,12 @@ struct Serve {
                     static_cast<unsigned>(m.energy));
             return;
         }
+        if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {
+            JetFrame f{};
+            if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, f) != Status::Ok) return;
+            client_state(state_from_frame(f, frame_seq.extend(f.seq), host_t), wall);
+            return;
+        }
         MsgType t{};
         if (peek_type(e.data, e.len, t) != Status::Ok) return;
         if (t == MsgType::Hello) {
@@ -655,55 +661,65 @@ struct Serve {
         } else if (t == MsgType::State) {
             StateMsg s{};
             if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, s) != Status::Ok) return;
-            if (!c.jet.push(s, host_t)) return;  // old or repeated: not recorded either
-            if (rec.is_open()) rec.record(StreamKind::StateReceived, host_t, e.data, e.len);
-            for (int i = 0; i < 3; ++i) c.last_pos[i] = s.pos[i];
-            c.last_state_wall = wall;
-            ++c.rx;
-            ++res.client_states;
-            c.last_game_time = s.game_time;
-            if (!c.got_state && cfg.seat_state) {
-                SeatStateMsg ss{};
-                ss.seat = 1;
-                ss.flags = kSeatAlive | kSeatAirborne;
-                ss.host_ms = static_cast<uint32_t>(host_t * 1000.0);
-                ObjPose op{};
-                const double h = s.ang[1];
-                op.pos[0] = s.pos[0] + 3000.0 * std::sin(h);
-                op.pos[1] = s.pos[1] + 3000.0 * std::cos(h);
-                op.pos[2] = s.pos[2];
-                op.vel[0] = static_cast<float>(200.0 * std::sin(h));
-                op.vel[1] = static_cast<float>(200.0 * std::cos(h));
-                op.ang[1] = s.ang[1];
-                quantise(op, &ss.pose);
-                ss.pose.kind = 1;
-                ss.fuel = fuel_to_wire(2000.0f);
-                ss.n = 1;
-                ss.e[0].station = 1;
-                ss.e[0].weapon = 0xffff;
-                ss.e[0].hash = weapon_name_hash("AIM-9J");
-                ss.e[0].count = 1;
-                uint8_t sb[sizeof(ss)];
-                const size_t sn = encode(ss, sb, sizeof(sb));
-                if (sn && core.send_world(c.slot, c.gen, sb, sn, true)) ++res.seat_states_sent;
-                say("bot serve: client %u: its seat's state sent (airborne 3 km ahead)", static_cast<unsigned>(c.slot + 1));
-            }
-            if (!c.got_state) {
-                c.got_state = true;
-                c.first_state_wall = wall;
-                say("bot serve: client %u first State at (%.0f, %.0f, %.0f) heading %.1f deg", static_cast<unsigned>(c.slot + 1),
-                    s.pos[0], s.pos[1], s.pos[2], static_cast<double>(s.ang[1]) * 180.0 / kPi);
-                if (!res.jet_started) {
-                    const double h = s.ang[1];
-                    const double p[3] = {s.pos[0] + kStartAhead * std::sin(h), s.pos[1] + kStartAhead * std::cos(h), s.pos[2]};
-                    start_jet(p, h);
-                }
-            }
+            client_state(s, wall);
         } else if (t == MsgType::Bye) {
             ByeMsg b{};
             if (c.on && e.slot == c.slot && e.gen == c.gen && decode(e.data, e.len, b) == Status::Ok) {
                 say("bot serve: client %u said Bye (reason %u)", static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(b.reason));
                 leave("Bye", kPeerLeftLeft);
+            }
+        }
+    }
+
+    SeqExtender frame_seq;  // the 32-bit seq of the client's JetFrames
+
+    /// <summary>The client's jet (a State, or a JetFrame as one): into its receiver, the recording and the join.</summary>
+    void client_state(const StateMsg& s, double wall) {
+        if (!c.jet.push(s, host_t)) return;  // old or repeated: not recorded either
+        if (rec.is_open()) {
+            uint8_t rb[kMaxMessage];
+            if (const size_t rn = encode(s, rb, sizeof(rb))) rec.record(StreamKind::StateReceived, host_t, rb, rn);
+        }
+        for (int i = 0; i < 3; ++i) c.last_pos[i] = s.pos[i];
+        c.last_state_wall = wall;
+        ++c.rx;
+        ++res.client_states;
+        c.last_game_time = s.game_time;
+        if (!c.got_state && cfg.seat_state) {
+            SeatStateMsg ss{};
+            ss.seat = 1;
+            ss.flags = kSeatAlive | kSeatAirborne;
+            ss.host_ms = static_cast<uint32_t>(host_t * 1000.0);
+            ObjPose op{};
+            const double h = s.ang[1];
+            op.pos[0] = s.pos[0] + 3000.0 * std::sin(h);
+            op.pos[1] = s.pos[1] + 3000.0 * std::cos(h);
+            op.pos[2] = s.pos[2];
+            op.vel[0] = static_cast<float>(200.0 * std::sin(h));
+            op.vel[1] = static_cast<float>(200.0 * std::cos(h));
+            op.ang[1] = s.ang[1];
+            quantise(op, &ss.pose);
+            ss.pose.kind = 1;
+            ss.fuel = fuel_to_wire(2000.0f);
+            ss.n = 1;
+            ss.e[0].station = 1;
+            ss.e[0].weapon = 0xffff;
+            ss.e[0].hash = weapon_name_hash("AIM-9J");
+            ss.e[0].count = 1;
+            uint8_t sb[sizeof(ss)];
+            const size_t sn = encode(ss, sb, sizeof(sb));
+            if (sn && core.send_world(c.slot, c.gen, sb, sn, true)) ++res.seat_states_sent;
+            say("bot serve: client %u: its seat's state sent (airborne 3 km ahead)", static_cast<unsigned>(c.slot + 1));
+        }
+        if (!c.got_state) {
+            c.got_state = true;
+            c.first_state_wall = wall;
+            say("bot serve: client %u first State at (%.0f, %.0f, %.0f) heading %.1f deg", static_cast<unsigned>(c.slot + 1),
+                s.pos[0], s.pos[1], s.pos[2], static_cast<double>(s.ang[1]) * 180.0 / kPi);
+            if (!res.jet_started) {
+                const double h = s.ang[1];
+                const double p[3] = {s.pos[0] + kStartAhead * std::sin(h), s.pos[1] + kStartAhead * std::cos(h), s.pos[2]};
+                start_jet(p, h);
             }
         }
     }
@@ -731,7 +747,7 @@ struct Serve {
                 m.seq = ++seq;
                 Out o{};
                 o.at = wall + lag;
-                o.len = static_cast<uint8_t>(encode(m, o.data, sizeof(o.data)));
+                o.len = static_cast<uint8_t>(encode(frame_pack(m, JetAnimMsg{}), o.data, sizeof(o.data)));
                 if (lag > 0.0) {
                     if (out_q.size() < kMaxQueued) out_q.push_back(o);
                 } else if (o.len) {

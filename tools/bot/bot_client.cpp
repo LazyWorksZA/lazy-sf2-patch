@@ -106,6 +106,7 @@ struct Remote {
     char aircraft[32] = {};
     RemoteJet jet;
     uint32_t rx = 0, rx_logged = 0;
+    SeqExtender frame_seq;  // the 32-bit seq of its JetFrames
 };
 
 struct Runner {
@@ -241,7 +242,41 @@ struct Runner {
     }
 
     /// <summary>A received packet, checked as ClientCore checks it. rx is the wall time it is handled.</summary>
+    /// <summary>A checked State from a peer the host announced: into its receiver and the counters.</summary>
+    void on_state(const StateMsg& m, Remote& r, double now) {
+        if (!r.jet.push(m, now)) return;  // old or duplicate: counted in the jet's stats
+        ++r.rx;
+        if (m.client_id == 0) {
+            ++res.host_states;
+            host_ages.add(now - m.game_time);
+            if (!host_hist.empty() && !(m.game_time > host_hist.back().t)) host_hist.clear();  // a restart
+            host_hist.push_back(to_samp(m));
+            if (host_hist.size() > kHostHistory) host_hist.pop_front();
+        } else {
+            ++res.relayed_states;
+        }
+        if (r.first) {
+            r.first = false;
+            say("bot: first State from %s %u \"%s\": seq %u, age %.0f ms", m.client_id == 0 ? "the host" : "client",
+                static_cast<unsigned>(m.client_id), r.callsign, static_cast<unsigned>(m.seq), (now - m.game_time) * 1000.0);
+        }
+    }
+
+    /// <summary>A JetFrame (the host's jet, or a relayed client's): checked as a State is, then handled as one.</summary>
+    void process_frame(uint8_t channel, const uint8_t* data, size_t len, double rx) {
+        JetFrame f{};
+        if (channel != kChannelUnreliable || decode(data, len, f) != Status::Ok || f.peer > kMaxClients || !welcomed ||
+            host_bye || f.peer == res.client_id || !host_proved)
+            return refuse();
+        Remote& r = remotes[f.peer];
+        if (!r.known) return refuse();
+        const double now = clock.now(rx);
+        if (!frame_time_ok(f.ms, now)) return refuse();
+        on_state(state_from_frame(f, r.frame_seq.extend(f.seq), now), r, now);
+    }
+
     void process(uint8_t channel, const uint8_t* data, size_t len, double rx) {
+        if (peek_world_type(data, len) == static_cast<uint8_t>(WorldType::JetFrame)) return process_frame(channel, data, len, rx);
         MsgType type{};
         if (peek_type(data, len, type) != Status::Ok) return refuse();
         if (!host_proved && type != MsgType::AuthChallenge && type != MsgType::AuthProof && type != MsgType::Bye)
@@ -336,24 +371,7 @@ struct Runner {
                 if (!r.known) return refuse();
                 const double now = clock.now(rx);
                 if (!state_in_range(m, now)) return refuse();
-                if (!r.jet.push(m, now)) return;  // old or duplicate: counted in the jet's stats
-                ++r.rx;
-                if (m.client_id == 0) {
-                    ++res.host_states;
-                    host_ages.add(now - m.game_time);
-                    if (!host_hist.empty() && !(m.game_time > host_hist.back().t)) host_hist.clear();  // a restart
-                    host_hist.push_back(to_samp(m));
-                    if (host_hist.size() > kHostHistory) host_hist.pop_front();
-                } else {
-                    ++res.relayed_states;
-                }
-                if (r.first) {
-                    r.first = false;
-                    say("bot: first State from %s %u \"%s\": seq %u, age %.0f ms",
-                        m.client_id == 0 ? "the host" : "client", static_cast<unsigned>(m.client_id), r.callsign,
-                        static_cast<unsigned>(m.seq), (now - m.game_time) * 1000.0);
-                }
-                return;
+                return on_state(m, r, now);
             }
             case MsgType::Bye: {
                 ByeMsg b{};
@@ -389,7 +407,7 @@ struct Runner {
             const double rx = wall_now();
             last_rx = rx;
             const size_t len = ev.packet->dataLength;
-            if (const uint8_t wt = peek_world_type(ev.packet->data, len)) {
+            if (const uint8_t wt = peek_world_type(ev.packet->data, len); wt && wt != static_cast<uint8_t>(WorldType::JetFrame)) {
                 if (host_proved) world_packet(wt, ev.packet->data, len);  // any size; never --lag'd
                 enet_packet_destroy(ev.packet);
                 return;
@@ -786,8 +804,8 @@ BotResult run_bot(const BotConfig& cfg) {
                 }
                 ++res.generated;
                 res.final_game_time = m.game_time;
-                std::vector<uint8_t> bytes(sizeof(StateMsg));
-                bytes.resize(encode(m, bytes.data(), bytes.size()));
+                std::vector<uint8_t> bytes(kJetFrameWire);
+                bytes.resize(encode(frame_pack(m, JetAnimMsg{}), bytes.data(), bytes.size()));
                 if (cfg.loss_pct > 0.0 && uni(r.rng) * 100.0 < cfg.loss_pct) {
                     ++res.lost;
                 } else if (cfg.jitter_ms > 0.0) {

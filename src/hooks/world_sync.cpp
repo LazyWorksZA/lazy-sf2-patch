@@ -2167,11 +2167,6 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         if (net::decode(data, len, am) == net::Status::Ok) world_avatar_apply(data, len, client_avatar_object(am.peer));
         return;
     }
-    if (wt == static_cast<uint8_t>(net::WorldType::JetAnim)) {
-        net::JetAnimMsg jm;
-        if (net::decode(data, len, jm) == net::Status::Ok) world_anim_apply(data, len, client_avatar_object(jm.peer));
-        return;
-    }
     if (wt == static_cast<uint8_t>(net::WorldType::WorldStates)) {
         net::WorldStatesHead h;
         const net::WorldObjState* r = nullptr;
@@ -2510,15 +2505,8 @@ struct AnimRx {
 };
 AnimRx g_anim[5];
 uint32_t g_anim_epoch = 0xffffffffu;
-struct AnimTx {
-    uint16_t seq = 0;
-    ULONGLONG next = 0;
-    bool logged = false;
-    uint32_t epoch = 0xffffffffu;
-    bool look_logged = false;
-};
-AnimTx g_anim_tx;
-constexpr ULONGLONG kAnimEveryMs = 50;   // 20 Hz, the State rate
+bool g_look_logged = false;  // our look was sent once this flight
+uint32_t g_look_epoch = 0xffffffffu;
 constexpr ULONGLONG kAnimFreshMs = 1000;  // older: the avatar falls back to the last AvatarState
 
 void anim_epoch_check() {
@@ -2543,21 +2531,19 @@ void anim_write(void* avatar, const net::JetAnimMsg& m) {
 
 }  // namespace
 
-void world_anim_tick(void* player, uint16_t own_peer, AnimSendFn send) {
-    if (!player || !send) return;
-    if (g_anim_tx.epoch != sim_player_epoch()) g_anim_tx = AnimTx{0, 0, false, sim_player_epoch(), false};
-    const ULONGLONG now = GetTickCount64();
-    if (now < g_anim_tx.next) return;
-    g_anim_tx.next = now + kAnimEveryMs;
+bool world_anim_sample(void* player, net::JetAnimMsg* out) {
+    if (!player || !out) return false;
+    if (g_look_epoch != sim_player_epoch()) {
+        g_look_epoch = sim_player_epoch();
+        g_look_logged = false;
+    }
     JetAxes a;
     JetControls c;
     OwnJet j;
     if (!jet_read_axes(player, &a) || !jet_read_controls(player, &c) ||
         !read_own_jet(static_cast<const BYTE*>(player), &j))
-        return;
+        return false;
     net::JetAnimMsg m{};
-    m.peer = own_peer;
-    m.seq = ++g_anim_tx.seq;
     for (size_t i = 0; i < net::kAnimAxes; ++i) m.axis[i] = net::axis_to_wire(a.v[i]);
     m.throttle = net::throttle_to_wire(c.throttle);
     m.engines = c.engines;
@@ -2570,38 +2556,50 @@ void world_anim_tick(void* player, uint16_t own_peer, AnimSendFn send) {
         m.flags |= net::kAnimLook;
         m.look_yaw = net::look_to_wire(ly, net::kLookYawLimit);
         m.look_pitch = net::look_to_wire(lp, net::kLookPitchLimit);
-        if (!g_anim_tx.look_logged) {
-            g_anim_tx.look_logged = true;
+        if (!g_look_logged) {
+            g_look_logged = true;
             LOG("pilot head: our look sent (first: yaw %.1f, pitch %.1f degrees; none while in an external view)",
                 ly * 57.29578f, lp * 57.29578f);
         }
     }
-    uint8_t buf[sizeof(m)];
-    const size_t n = net::encode(m, buf, sizeof(buf));
-    if (!n || !send(buf, n)) return;
-    if (!g_anim_tx.logged) {
-        g_anim_tx.logged = true;
-        LOG("world: jet animation inputs sent at 20 Hz (first: pitch %d, roll %d, yaw %d /127, throttle %u/255, config "
-            "0x%04x)",
+    *out = m;
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LOG("world: jet frames carry our animation inputs (first: pitch %d, roll %d, yaw %d /127, throttle %u/255, "
+            "config 0x%04x)",
             m.axis[0], m.axis[1], m.axis[2], static_cast<unsigned>(m.throttle), static_cast<unsigned>(m.config));
     }
+    return true;
 }
 
-void world_anim_apply(const uint8_t* data, size_t len, void* avatar) {
-    net::JetAnimMsg m;
-    if (net::decode(data, len, m) != net::Status::Ok || m.peer > 4) return;
+void world_frame_apply(const net::JetFrame& f, void* avatar) {
+    const net::JetAnimMsg m = net::anim_from_frame(f);
+    if (m.peer > 4) return;
     anim_epoch_check();
     AnimRx& r = g_anim[m.peer];
     if (r.have && !net::seq16_newer(r.m.seq, m.seq)) return;  // late or repeated: unreliable, any order
     r.m = m;
     r.have = true;
     r.at = GetTickCount64();
-    if (!avatar) return;
+    if (!avatar) {  // kept: applied by the avatar's refresh once it is taken
+        static uint32_t early = 0, early_epoch = 0xffffffffu;
+        if (early_epoch != sim_player_epoch()) {
+            early_epoch = sim_player_epoch();
+            early = 0;
+        }
+        if (!(early & (1u << m.peer))) {
+            early |= 1u << m.peer;
+            LOG("world: jet frame of peer %u arrived before its avatar; kept until it is taken",
+                static_cast<unsigned>(m.peer));
+        }
+        return;
+    }
     if (avatar == world_player_object()) {
         static uint32_t logged_epoch = 0xffffffffu;
         if (logged_epoch != sim_player_epoch()) {
             logged_epoch = sim_player_epoch();
-            LOG("world: ERR jet animation: a peer's inputs target our own jet %p; skipped", avatar);
+            LOG("world: ERR jet frame: a peer's inputs target our own jet %p; skipped", avatar);
         }
         return;
     }
@@ -2609,8 +2607,8 @@ void world_anim_apply(const uint8_t* data, size_t len, void* avatar) {
     anim_write(avatar, m);
     if (!r.logged) {
         r.logged = true;
-        LOG("world: jet animation inputs of peer %u: first received and applied to its avatar %p (pitch %d, roll %d, "
-            "yaw %d /127, throttle %u/255, config 0x%04x)",
+        LOG("world: jet frame of peer %u: first received and applied to its avatar %p (pitch %d, roll %d, yaw %d /127, "
+            "throttle %u/255, config 0x%04x)",
             static_cast<unsigned>(m.peer), avatar, m.axis[0], m.axis[1], m.axis[2], static_cast<unsigned>(m.throttle),
             static_cast<unsigned>(m.config));
     }

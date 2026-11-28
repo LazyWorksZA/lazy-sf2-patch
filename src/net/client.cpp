@@ -132,6 +132,7 @@ struct Remote {
     float shown_a[3] = {};
     double placed[3] = {};  // where the aircraft was put when taken
     uint32_t flag_clears = 0;
+    net::SeqExtender frame_seq;  // the 32-bit seq of its JetFrames
 };
 Remote* g_rm = nullptr;  // kSources entries, indexed by id
 
@@ -522,15 +523,32 @@ bool take(int id, const net::StateMsg& s) {
 }
 
 void handle_state(const ClientEvent& e, double wall) {
-    net::StateMsg s;
-    if (net::decode(e.data, e.len, s) != net::Status::Ok || s.client_id >= kSources || !g_snap_ok) return;
-    const int id = s.client_id;
+    net::StateMsg s{};
+    net::JetFrame f{};
+    const bool frame = net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::JetFrame);
+    if (frame) {
+        if (net::decode(e.data, e.len, f) != net::Status::Ok || f.peer >= kSources) return;
+    } else if (net::decode(e.data, e.len, s) != net::Status::Ok || s.client_id >= kSources) {
+        return;
+    }
+    if (!g_snap_ok) return;
+    const int id = frame ? f.peer : s.client_id;
     Remote& r = g_rm[id];
     if (!r.known) return;  // the core passes only announced ids; this is the game side's own guard
     // Its arrival in host time; never after this step's time (the HostClock may lag the raw estimate while it slews).
     double t_rx = g_snap.now(e.wall_rx);
     if (t_rx > g_now) t_rx = g_now;
-    rec(net::StreamKind::StateReceived, t_rx, e.data, e.len);
+    uint8_t rb[net::kMaxMessage];
+    size_t rn = 0;
+    if (frame) {
+        s = net::state_from_frame(f, r.frame_seq.extend(f.seq), t_rx);
+        world_frame_apply(f, r.h.obj);  // kept while the peer has no avatar here
+        rn = net::encode(s, rb, sizeof(rb));
+    } else {
+        rn = e.len;
+        std::memcpy(rb, e.data, e.len);
+    }
+    rec(net::StreamKind::StateReceived, t_rx, rb, rn);
     // Heard from, with or without an aircraft: the 1 Hz line and the park rule go by this.
     r.last_state_wall = wall;
     r.last_game_time = s.game_time;
@@ -638,7 +656,11 @@ void send_own(void* player) {
     }
     if (!g_tick.due(g_now)) return;
     const net::StateMsg s = own_state(player, g_now, ++g_send_seq);
-    if (!g_core->send_state(s)) {
+    net::JetAnimMsg a{};
+    world_anim_sample(player, &a);
+    uint8_t fb[net::kMaxMessage];
+    const size_t fn = net::encode(net::frame_pack(s, a), fb, sizeof(fb));
+    if (!fn || !g_core->send_world(fb, fn, false)) {
         ++g_tx_fail;
         return;
     }
@@ -830,7 +852,6 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
                 pump_world();
                 if (g_session && world_client_tag()) {
                     world_avatar_tick(aircraft, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
-                    world_anim_tick(aircraft, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n, false); });
                 }
                 if (g_session && world_client_tag()) {
                     stores_tick(aircraft);

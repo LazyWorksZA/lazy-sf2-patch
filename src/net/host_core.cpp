@@ -550,17 +550,20 @@ void HostCore::run() {
             if (!push_in(e, lo)) drop(n_queue_);
             return;
         }
-        if (wt == static_cast<uint8_t>(WorldType::JetAnim)) {  // a client's jet inputs: to the game thread
-            JetAnimMsg jm;
-            if (channel != kChannelUnreliable || decode(data, len, jm) != Status::Ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);
-            jm.peer = static_cast<uint16_t>(slot + 1);  // the connection says who sent it
+        if (wt == static_cast<uint8_t>(WorldType::JetFrame)) {  // a client's jet: to the game thread
+            JetFrame jf;
+            if (channel != kChannelUnreliable || decode(data, len, jf) != Status::Ok) return drop(n_format_);
+            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1) ||
+                !host_time_valid_.load(std::memory_order_acquire))
+                return drop(n_state_);
+            if (!frame_time_ok(jf.ms, host_time_.load(std::memory_order_relaxed))) return drop(n_range_);
             HostEvent e;
             e.kind = HostEvent::Message;
             e.slot = static_cast<uint8_t>(slot);
             e.gen = gens[slot];
             e.channel = channel;
-            e.len = static_cast<uint16_t>(encode(jm, e.data, sizeof(e.data)));
+            jf.peer = static_cast<uint8_t>(slot + 1);  // the connection says who sent it
+            e.len = static_cast<uint16_t>(encode(jf, e.data, sizeof(e.data)));
             e.is_state = 1;  // counts against the slot's quota, as States do
             if (!push_in(e, false)) drop(n_queue_);
             return;

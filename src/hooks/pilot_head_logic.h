@@ -30,6 +30,11 @@ inline bool target_from_anim(const net::JetAnimMsg& m, float* yaw, float* pitch)
     return true;
 }
 
+/// <summary>The same for a JetFrame (protocol v9).</summary>
+inline bool target_from_frame(const net::JetFrame& f, float* yaw, float* pitch) {
+    return target_from_anim(net::anim_from_frame(f), yaw, pitch);
+}
+
 /// <summary>True if a look received at received_ms is still usable at now_ms (older than fresh_ms is not).</summary>
 inline bool look_fresh(uint64_t now_ms, uint64_t received_ms, uint64_t fresh_ms) {
     return now_ms >= received_ms && now_ms - received_ms <= fresh_ms;

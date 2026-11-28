@@ -357,4 +357,115 @@ MissionAssembly::Add MissionAssembly::add(const MissionChunkHead& head, const ui
     return ++have_ == count_ ? Add::Done : Add::Ok;
 }
 
+namespace {
+int32_t q_i32(double v, double scale) {
+    if (!(v == v)) return 0;
+    const double q = std::floor(v * scale + 0.5);
+    if (q >= 2147483647.0) return std::numeric_limits<int32_t>::max();
+    if (q <= -2147483648.0) return std::numeric_limits<int32_t>::min();
+    return static_cast<int32_t>(q);
+}
+int16_t q_i16(double v, double scale) {
+    const int32_t q = q_i32(v, scale);
+    return static_cast<int16_t>(q > 32767 ? 32767 : (q < -32767 ? -32767 : q));
+}
+/// An angle in radians as a modular 16-bit count of 2*pi/65536.
+int16_t q_angle(double a) {
+    if (!(a == a) || a > 1e6 || a < -1e6) return 0;
+    const double turns = a / (2.0 * 3.14159265358979323846);
+    const double frac = turns - std::floor(turns);  // [0,1)
+    const auto u = static_cast<uint32_t>(std::floor(frac * 65536.0 + 0.5)) & 0xffffu;
+    return static_cast<int16_t>(static_cast<uint16_t>(u));
+}
+float angle_of(int16_t q) { return static_cast<float>(q * (2.0 * 3.14159265358979323846 / 65536.0)); }
+}  // namespace
+
+size_t encode(const JetFrame& m, uint8_t* o, size_t c) {
+    if (!o || c < kJetFrameWire) return 0;
+    const Header h{kMagic, kVersion, static_cast<uint8_t>(WorldType::JetFrame)};
+    std::memcpy(o, &h, sizeof(h));
+    std::memcpy(o + sizeof(h), &m, sizeof(m));
+    return kJetFrameWire;
+}
+
+Status decode(const uint8_t* d, size_t n, JetFrame& out) {
+    if (!d || n != kJetFrameWire) return Status::BadLength;
+    const Status s = check(d, n, WorldType::JetFrame);
+    if (s != Status::Ok) return s;
+    JetFrame f;
+    std::memcpy(&f, d + sizeof(Header), sizeof(f));
+    if (f.flags & ~kFrameKnownFlags) return Status::BadType;
+    if (((f.flags >> kFrameCountShift) & 0xf) > 8) return Status::BadType;
+    if (f.config & ~kAvatarConfigMask) return Status::BadType;
+    if (!(f.flags & kFrameLook) && (f.look_yaw || f.look_pitch)) return Status::BadType;
+    out = f;
+    return Status::Ok;
+}
+
+JetFrame frame_pack(const StateMsg& s, const JetAnimMsg& a) {
+    JetFrame f{};
+    f.peer = static_cast<uint8_t>(s.client_id);
+    f.seq = static_cast<uint16_t>(s.seq);
+    f.ms = (s.game_time == s.game_time && s.game_time > -1e12 && s.game_time < 1e12)
+               ? static_cast<uint32_t>(static_cast<uint64_t>(static_cast<int64_t>(std::floor(s.game_time * 1000.0 + 0.5))))
+               : 0;
+    for (int i = 0; i < 3; ++i) {
+        f.pos[i] = q_i32(s.pos[i], 256.0);
+        f.vel[i] = q_i16(s.vel[i], 32.0);
+        f.att[i] = q_angle(s.ang[i]);
+        f.rates[i] = q_i16(s.rates[i], 1000.0);
+    }
+    std::memcpy(f.axis, a.axis, sizeof(f.axis));
+    f.throttle = a.throttle;
+    f.engines = a.engines;
+    const uint8_t count = a.engine_count > 8 ? 8 : a.engine_count;
+    f.flags = static_cast<uint8_t>((a.flags & (kAnimGun1 | kAnimGun2 | kAnimLook)) | (count << kFrameCountShift));
+    f.config = a.config & kAvatarConfigMask;
+    if (a.flags & kAnimLook) {
+        f.look_yaw = a.look_yaw;
+        f.look_pitch = a.look_pitch;
+    }
+    return f;
+}
+
+double frame_time(uint32_t ms, double ref_time) {
+    const auto ref_ms = static_cast<int64_t>(std::floor(ref_time * 1000.0 + 0.5));
+    const auto diff = static_cast<int32_t>(ms - static_cast<uint32_t>(static_cast<uint64_t>(ref_ms)));
+    return static_cast<double>(ref_ms + diff) / 1000.0;
+}
+
+bool frame_time_ok(uint32_t ms, double ref_time) {
+    if (!(ref_time == ref_time) || ref_time > 1e12 || ref_time < -1e12) return false;
+    return std::fabs(frame_time(ms, ref_time) - ref_time) < 3600.0;
+}
+
+StateMsg state_from_frame(const JetFrame& f, uint32_t seq32, double ref_time) {
+    StateMsg s{};
+    s.client_id = f.peer;
+    s.seq = seq32;
+    s.game_time = frame_time(f.ms, ref_time);
+    for (int i = 0; i < 3; ++i) {
+        s.pos[i] = f.pos[i] / 256.0;
+        s.vel[i] = f.vel[i] / 32.0f;
+        s.ang[i] = angle_of(f.att[i]);
+        s.rates[i] = f.rates[i] / 1000.0f;
+    }
+    return s;
+}
+
+JetAnimMsg anim_from_frame(const JetFrame& f) {
+    JetAnimMsg a{};
+    a.peer = f.peer;
+    a.seq = f.seq;
+    std::memcpy(a.axis, f.axis, sizeof(a.axis));
+    a.throttle = f.throttle;
+    a.engines = f.engines;
+    a.engine_count = static_cast<uint8_t>((f.flags >> kFrameCountShift) & 0xf);
+    a.flags = f.flags & (kAnimGun1 | kAnimGun2 | kAnimLook);
+    a.config = f.config;
+    a.look_yaw = f.look_yaw;
+    a.look_pitch = f.look_pitch;
+    return a;
+}
+
 }  // namespace LazyWorks::SF2Patch::net

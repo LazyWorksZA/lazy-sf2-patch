@@ -171,7 +171,11 @@ size_t ClientCore::poll(ClientEvent* out, size_t max) {
         const ClientEvent& e = in_[in_head_];
         if (e.kind == ClientEvent::State) {
             uint16_t src = 0;
-            std::memcpy(&src, e.data + offsetof(StateMsg, client_id), sizeof(src));
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {
+                src = e.data[sizeof(Header)];
+            } else {
+                std::memcpy(&src, e.data + offsetof(StateMsg, client_id), sizeof(src));
+            }
             if (src < kSources && in_states_[src] > 0) --in_states_[src];
         }
         out[n++] = e;
@@ -390,7 +394,6 @@ void ClientCore::run() {
         HandoverDoneMsg hdm;
         CountermeasureMsg cmm;
         ConsumablesMsg com;
-        JetAnimMsg jam;
         const bool ok =
             (wt == static_cast<uint8_t>(WorldType::WorldSnapshot) && channel == kChannelReliable &&
              decode(data, len, snm) == Status::Ok) || (wt == static_cast<uint8_t>(WorldType::WorldStates) && channel == kChannelUnreliable &&
@@ -407,8 +410,6 @@ void ClientCore::run() {
                          decode(data, len, lom) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Consumables) && channel == kChannelUnreliable &&
                          decode(data, len, com) == Status::Ok) ||
-                        (wt == static_cast<uint8_t>(WorldType::JetAnim) && channel == kChannelUnreliable &&
-                         decode(data, len, jam) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::DamageState) && channel == kChannelReliable &&
                          decode(data, len, dsm) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Countermeasure) && channel == kChannelReliable &&
@@ -468,6 +469,22 @@ void ClientCore::run() {
         n_received_.fetch_add(1, std::memory_order_relaxed);
         if (const uint8_t wt = peek_world_type(data, len)) {
             if (!host_proved) return drop(n_state_);  // nothing from a host that has not proven the password
+            if (wt == static_cast<uint8_t>(WorldType::JetFrame)) {  // a peer's jet: the State queue, per source
+                JetFrame jf;
+                if (channel != kChannelUnreliable || decode(data, len, jf) != Status::Ok || jf.peer > kMaxClients ||
+                    (welcomed && jf.peer == my_id))
+                    return drop(n_format_);
+                // As a State: only from a peer the host announced and that has not left.
+                if (!welcomed || bye_seen || !peer_known[jf.peer]) return drop(n_state_);
+                if (!frame_time_ok(jf.ms, clock_.now(rx))) return drop(n_range_);
+                ClientEvent fe;
+                fe.wall_rx = rx;
+                fe.kind = ClientEvent::State;
+                fe.len = static_cast<uint16_t>(len);
+                std::memcpy(fe.data, data, len);
+                push_in(fe, jf.peer);  // a refused one is counted; the next will do
+                return;
+            }
             return handle_world(channel, wt, data, len, rx);
         }
         if (len > kMaxPacket) return drop(n_format_);

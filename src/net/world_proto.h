@@ -38,8 +38,10 @@ enum class WorldType : uint8_t {
                           // session, and again while the roster says the host lacks some)
     JetAnim = 42,         // both ways, unreliable, 20 Hz: a player's control inputs, throttle and configuration, so its
                           // copies' own systems move the surfaces, nosewheel, flaps, nozzle and afterburner (v7)
+    JetFrame = 43,        // both ways, unreliable, once per jet per send tick: a player's kinematics and animation
+                          // inputs in one quantised message; it replaces State and JetAnim for player jets (v9)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 42;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 43;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -993,6 +995,73 @@ private:
     std::vector<uint8_t> bytes_;
     std::vector<uint8_t> got_;
     size_t have_ = 0, count_ = 0;
+};
+
+#pragma pack(push, 1)
+/// <summary>
+/// A player's jet in one message (v9), sent unreliable from the sim step: where it is, how it moves, and the inputs its
+/// copies animate from. On the wire it follows a Header (kJetFrameWire bytes in all). No doubles: the position is in
+/// 1/256 m, so a theatre fits 8,388 km either way. Angles are modular: pitch, roll and heading all use 2*pi/65536.
+/// </summary>
+struct JetFrame {
+    uint8_t peer;      // the owner: 0 the host, k client k (the host sets it from the connection)
+    uint16_t seq;      // per owner, increasing (wraps)
+    uint32_t ms;       // the owner's time in host time, milliseconds, modulo 2^32
+    int32_t pos[3];    // 1/256 m
+    int16_t vel[3];    // 1/32 m/s
+    int16_t att[3];    // in the order of StateMsg::ang
+    int16_t rates[3];  // 1/1000 rad/s
+    int8_t axis[6];    // pitch, roll, yaw, pitch trim, roll trim, yaw trim: -127..127 = -1..1
+    uint8_t throttle;  // 0..255 = 0..1
+    uint8_t engines;   // bit i: engine i runs
+    uint8_t flags;     // kFrameGun1, kFrameGun2, kFrameLook, the engine count in bits 3..6
+    uint16_t config;   // state word & kAvatarConfigMask
+    int8_t look_yaw;    // where the pilot looks, seat-relative (see JetAnimMsg), valid with kFrameLook
+    int8_t look_pitch;
+};
+#pragma pack(pop)
+static_assert(sizeof(JetFrame) == 50);  // 0:1 peer, 1:2 seq, 3:4 ms, 7:12 pos, 19:6 vel, 25:6 att, 31:6 rates, 37:6 axes,
+                                        // 43:1 throttle, 44:1 engines, 45:1 flags, 46:2 config, 48:1 look yaw, 49:1 look pitch
+inline constexpr size_t kJetFrameWire = sizeof(Header) + sizeof(JetFrame);
+inline constexpr uint8_t kFrameGun1 = 0x1, kFrameGun2 = 0x2, kFrameLook = 0x4;
+inline constexpr unsigned kFrameCountShift = 3;  // the engine count (0..8) in bits 3..6
+inline constexpr uint8_t kFrameKnownFlags = 0x7 | (0xf << kFrameCountShift);
+
+size_t encode(const JetFrame& m, uint8_t* out, size_t cap);
+/// <summary>Any length but kJetFrameWire is BadLength. Also refused (BadType): an engine count over 8, an unknown flag
+/// or configuration bit, look bytes without kFrameLook.</summary>
+Status decode(const uint8_t* data, size_t len, JetFrame& out);
+
+/// <summary>The quantised message for a jet: s gives the sender (client_id), seq (low 16 bits), game_time (host time)
+/// and kinematics, a the inputs (its guns, look flag, engine count, axes, throttle, engines, config and look).
+/// Out-of-range values saturate, the time wraps.</summary>
+JetFrame frame_pack(const StateMsg& s, const JetAnimMsg& a);
+/// <summary>A frame's time against a receiver's own host time (a reference within about 24 days): the frame's
+/// milliseconds are a modular count, so the frame is the time nearest to ref_time that has them.</summary>
+double frame_time(uint32_t ms, double ref_time);
+/// <summary>True if the frame's time is within kMaxClockSkew of ref_time (a State's range check, for the time).</summary>
+bool frame_time_ok(uint32_t ms, double ref_time);
+/// <summary>The kinematics of a frame as a State, with the 32-bit seq the receiver tracked (SeqExtender) and the time
+/// read against ref_time (see frame_time).</summary>
+StateMsg state_from_frame(const JetFrame& f, uint32_t seq32, double ref_time);
+/// <summary>The animation inputs of a frame as a JetAnim (header fields not set).</summary>
+JetAnimMsg anim_from_frame(const JetFrame& f);
+
+/// <summary>Widens the 16-bit seq of one sender to the 32-bit one RemoteJet tracks, so a wrap is not a restart.</summary>
+struct SeqExtender {
+    bool have = false;
+    uint32_t last = 0;
+    uint32_t extend(uint16_t s) {
+        if (!have) {
+            have = true;
+            last = s;
+            return last;
+        }
+        const int16_t d = static_cast<int16_t>(static_cast<uint16_t>(s - static_cast<uint16_t>(last)));
+        const uint32_t ext = last + static_cast<uint32_t>(static_cast<int32_t>(d));
+        if (d > 0) last = ext;
+        return ext;
+    }
 };
 
 }  // namespace LazyWorks::SF2Patch::net
