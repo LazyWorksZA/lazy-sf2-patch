@@ -8628,12 +8628,14 @@ void parked_object_sent_every_5s_only() {
     const bool woke = wk.due(5, 4.1, 1000.0, turned, 0.0);
     expect(was_parked && woke && !wk.parked(5, 4.1), "parked: a turn makes it due at once (not parked any more)");
 
-    WorldSendClock jn;
-    for (int i = 0; i <= 40; ++i) jn.due(6, i * 0.1, 1000.0, still, 0.0);
-    const bool quiet = !jn.due(6, 4.1, 1000.0, still, 0.0);
-    jn.send_all_next();
-    expect(quiet && jn.parked(6, 4.1) && jn.due(6, 4.2, 1000.0, still, 0.0) && !jn.due(6, 4.3, 1000.0, still, 0.0),
-           "parked: a join makes every object due once at the next tick");
+    WorldSendClock rf;
+    for (int i = 0; i <= 40; ++i) rf.due(6, i * 0.1, 1000.0, still, 0.0);
+    const bool quiet = !rf.want(6, 4.1, 1000.0, still, 0.0);
+    const bool due_at = rf.want(6, 6.9, 1000.0, still, 0.0);  // 5 s after the last send (1.9 s); its message refused
+    const bool again = rf.want(6, 6.95, 1000.0, still, 0.0);
+    rf.sent(6, 6.95);
+    expect(quiet && due_at && again && !rf.want(6, 7.0, 1000.0, still, 0.0),
+           "clock: a state whose message was refused stays due until one is taken");
     WorldSendClock back;
     expect(back.due(1, 10.0, 1000.0, still, 0.0) && !back.due(1, 10.05, 1000.0, still, 0.0) && back.due(1, 5.0, 1000.0, still, 0.0) &&
                !back.due(1, 5.4, 50000.0, still, 0.0) && back.due(1, 5.5, 50000.0, still, 0.0),
@@ -8658,6 +8660,66 @@ void parked_object_sent_every_5s_only() {
     std::printf("    estimate: GermanyCE mix = %.0f states/s, %.0f bytes/s of states before UDP/ENet headers\n", states / 60.0,
                 bytes / 60.0);
     expect(bytes / 60.0 < 3000.0, "parked: the GermanyCE mix stays under 3 KB/s of states (target 5 KB/s with headers)");
+}
+
+void world_catch_up_tests() {
+    std::printf("world catch-up for joiners\n");
+    // 15 clients join at once into a 1,200-object mission. The host core's states ring (64, HostCore::kWorldStatesCap)
+    // also carries the normal stream, 4 broadcast messages a tick (one entry per client each); the network thread
+    // drains 128 entries a tick. Joiner 3's first two sends are refused (its queue was full then).
+    std::vector<WorldObjState2> all(1200);
+    for (size_t i = 0; i < all.size(); ++i) all[i].key = static_cast<uint16_t>(i * 2);  // keys with gaps
+    const size_t clients = 15, ring_cap = HostCore::kWorldStatesCap;
+    WorldCatchUp cu;
+    for (int s = 0; s < static_cast<int>(clients); ++s) cu.add(s);
+    std::vector<std::vector<uint16_t>> got(clients);
+    size_t ring = 0, refused = 0, completed = 0, gave_up = 0, ticks = 0, refuse3 = 2, max_ring = 0;
+    for (; ticks < 2000 && !cu.empty(); ++ticks) {
+        for (int m = 0; m < 4; ++m) {  // the normal stream first, one entry per client
+            if (ring + clients <= ring_cap) ring += clients;
+            else ++refused;
+        }
+        cu.step(all.data(), all.size(), kCatchUpPerTick,
+                [&](int slot, const WorldObjState2* r, size_t n) {
+                    if (slot == 3 && refuse3 > 0) {
+                        --refuse3;
+                        return false;
+                    }
+                    if (ring >= ring_cap) {
+                        ++refused;
+                        return false;
+                    }
+                    ++ring;
+                    for (size_t k = 0; k < n; ++k) got[static_cast<size_t>(slot)].push_back(r[k].key);
+                    return true;
+                },
+                [&](int, bool complete) { complete ? ++completed : ++gave_up; });
+        max_ring = (std::max)(max_ring, ring);
+        ring = ring > 128 ? ring - 128 : 0;
+    }
+    bool every = true;
+    for (const auto& g : got) {
+        every = every && g.size() == all.size();
+        for (size_t i = 0; every && i < g.size(); ++i) every = g[i] == all[i].key;
+    }
+    std::printf("    catch-up: %zu clients x %zu objects in %zu ticks, the ring at most %zu of %zu\n", clients, all.size(),
+                ticks, max_ring, ring_cap);
+    expect(every && refused == 0 && completed == clients && gave_up == 0 && max_ring <= ring_cap,
+           "catch-up: 15 joiners of a 1,200-object mission each get every state once, in order, none refused or lost");
+    const size_t msgs = clients * ((all.size() + kWorldStatesMax - 1) / kWorldStatesMax);
+    expect(ticks <= msgs / kCatchUpPerTick + 3, "catch-up: at the budget of 4 messages a tick, no tick wasted");
+
+    WorldCatchUp gone;  // a joiner that left: every send refused
+    gone.add(9);
+    size_t gone_done = 0;
+    bool gone_complete = true;
+    for (int i = 0; i < WorldCatchUp::kGiveUp + 5; ++i)
+        gone.step(all.data(), all.size(), kCatchUpPerTick, [](int, const WorldObjState2*, size_t) { return false; },
+                  [&](int, bool c) {
+                      ++gone_done;
+                      gone_complete = c;
+                  });
+    expect(gone.empty() && gone_done == 1 && !gone_complete, "catch-up: a joiner that refuses every send is given up once");
 }
 
 void world_stream_tests() {
@@ -11558,6 +11620,7 @@ int main(int argc, char** argv) {
     world_key_table_same_order();
     worldobj2_roundtrip();
     parked_object_sent_every_5s_only();
+    world_catch_up_tests();
     world_stream_tests();
     world_seat_rule_tests();
     world_avatar_tests();

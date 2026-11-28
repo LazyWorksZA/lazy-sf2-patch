@@ -861,13 +861,17 @@ bool world_send_to(int s, const uint8_t* data, size_t len, bool reliable) {
 bool world_send(const uint8_t* data, size_t len, bool reliable) {
     if (g_nclients == 0) return true;  // flying alone: the tracker still runs, nobody to send to
     if (!reliable) batch_dump(data, len);
-    bool any = false;
+    bool any = false, all = true;
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (!g_av[s].active) continue;
-        if (g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, data, len, reliable)) any = true;
-        else if (reliable) g_world_behind[s] = true;  // an event lost would make its world diverge
+        if (g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, data, len, reliable)) {
+            any = true;
+        } else {
+            all = false;
+            if (reliable) g_world_behind[s] = true;  // an event lost would make its world diverge
+        }
     }
-    return any;
+    return reliable ? any : all;  // states: the stream sends them again unless every client took them
 }
 
 void world_tick(void* player, double now) {
@@ -876,7 +880,7 @@ void world_tick(void* player, double now) {
     obj_read(player, kOffPos, pl[np++], 3);
     for (int s = 0; s < net::kMaxClients; ++s)
         if (g_av[s].active && g_av[s].h.obj) obj_read(g_av[s].h.obj, kOffPos, pl[np++], 3);
-    world_host_tick(now, pl, np, world_send);
+    world_host_tick(now, pl, np, world_send, world_send_to);
     world_avatar_tick(player, 0, [](const uint8_t* d, size_t n) {
         net::AvatarStateMsg m;
         if (net::decode(d, n, m) == net::Status::Ok) g_avatar_states.set(m);

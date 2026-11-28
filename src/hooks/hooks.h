@@ -481,7 +481,8 @@ void world_session_end();
 /// </summary>
 /// members and host_member describe the host's own flight, for the seat rule (net/world_proto.h assign_seat).
 void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int members, int host_member);
-/// <summary>Sends one world message to every welcomed client (reliable: WorldEvents). True if any took it.</summary>
+/// <summary>Sends one world message to every welcomed client (reliable: WorldEvents). True if any took a reliable
+/// one; an unreliable one only if every client took it.</summary>
 using WorldSendFn = bool (*)(const uint8_t* data, size_t len, bool reliable);
 /// <summary>True once this host serves a mission (T5): it then streams its world to its clients (T6).</summary>
 bool world_host_streaming();
@@ -489,9 +490,10 @@ bool world_host_streaming();
 /// Host, game thread, the player's step, with clients: sends the moving mission objects' states (10/2/1 Hz by distance to
 /// the nearest of players[0..n_players)) and, once a second, the events (destroyed, awake, asleep, damage). T6.
 /// </summary>
-void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send);
 /// <summary>Sends one world message to one client slot (reliable: on the events queue).</summary>
 using WorldSendToFn = bool (*)(int slot, const uint8_t* data, size_t len, bool reliable);
+/// <summary>send_to carries a joiner's catch-up (every object's state once, a few messages a tick).</summary>
+void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send, WorldSendToFn send_to);
 /// <summary>
 /// Host, game thread, right after a client's Welcome in a shared world: sends it the late-join snapshot (T8), a
 /// WorldSnapshot head and the current events in WorldEvents messages. False if a part could not be queued.

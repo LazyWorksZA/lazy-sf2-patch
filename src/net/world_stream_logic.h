@@ -34,7 +34,14 @@ inline constexpr double kParkedEvery = 5.0;  // seconds between states of a park
 /// </summary>
 class WorldSendClock {
 public:
+    /// <summary>want() and, if it is due, sent(): for callers that know the send is taken.</summary>
     bool due(uint16_t key, double now, double dist_m, const WorldObjState2& q, double speed) {
+        if (!want(key, now, dist_m, q, speed)) return false;
+        sent(key, now);
+        return true;
+    }
+    /// <summary>Whether a state is due now (stillness is updated); nothing is marked sent.</summary>
+    bool want(uint16_t key, double now, double dist_m, const WorldObjState2& q, double speed) {
         Entry& e = map_[key];
         if (!e.seen || now < e.still_since || !still(e, q, speed)) {
             e.seen = true;
@@ -45,18 +52,17 @@ public:
             }
         }
         const double iv = now - e.still_since >= kParkedAfter - 1e-6 ? kParkedEvery : world_send_interval(dist_m);
-        if (e.sent && now >= e.last && now - e.last < iv - 1e-6) return false;
+        return !(e.sent && now >= e.last && now - e.last < iv - 1e-6);
+    }
+    /// <summary>Its state went out (the message was taken): the next is due after its interval.</summary>
+    void sent(uint16_t key, double now) {
+        Entry& e = map_[key];
         e.sent = true;
         e.last = now;
-        return true;
     }
     bool parked(uint16_t key, double now) const {
         auto it = map_.find(key);
         return it != map_.end() && it->second.seen && now - it->second.still_since >= kParkedAfter - 1e-6;
-    }
-    /// <summary>A joiner: every object is due once at the next tick, parked or not.</summary>
-    void send_all_next() {
-        for (auto& kv : map_) kv.second.sent = false;
     }
     void clear() { map_.clear(); }
     size_t size() const { return map_.size(); }
@@ -80,6 +86,79 @@ private:
         return d2 < kParkedDrift * kParkedDrift;
     }
     std::unordered_map<uint16_t, Entry> map_;
+};
+
+inline constexpr size_t kCatchUpPerTick = 4;  // catch-up messages a tick over all joiners (the host's out ring holds 64)
+
+/// <summary>
+/// The joiners' catch-up: every streamed object's current state once, to the joiner only, in key order, at most
+/// `budget` messages a tick over all joiners (round robin), so the shared out ring is never flooded. A joiner's cursor
+/// moves only past a message its send took; a refused one is tried again at the next tick.
+/// </summary>
+class WorldCatchUp {
+public:
+    static constexpr int kGiveUp = 600;  // refused sends in a row (10 s of ticks at 60 Hz)
+    void add(int slot) {
+        for (Joiner& j : joiners_)
+            if (j.slot == slot) {
+                j.next = 0;
+                j.refused = 0;
+                return;
+            }
+        joiners_.push_back(Joiner{slot, 0, 0});
+    }
+    void forget(int slot) {
+        joiners_.erase(std::remove_if(joiners_.begin(), joiners_.end(), [&](const Joiner& j) { return j.slot == slot; }),
+                       joiners_.end());
+    }
+    void clear() { joiners_.clear(); }
+    bool empty() const { return joiners_.empty(); }
+    /// <summary>
+    /// One tick. all[0..n) are this tick's streamed states, sorted by key. send(slot, states, count) is true when
+    /// taken. done(slot, true) is called once a joiner has had every key, done(slot, false) when it refused kGiveUp
+    /// sends in a row (it left). Returns the messages taken.
+    /// </summary>
+    template <class Send, class Done>
+    size_t step(const WorldObjState2* all, size_t n, size_t budget, Send&& send, Done&& done) {
+        size_t taken = 0;
+        for (bool progress = true; progress && taken < budget && !joiners_.empty();) {
+            progress = false;
+            for (size_t i = 0; i < joiners_.size() && taken < budget;) {
+                Joiner& j = joiners_[i];
+                const WorldObjState2* first = std::lower_bound(all, all + n, j.next, [](const WorldObjState2& s, uint32_t k) {
+                    return s.key < k;
+                });
+                const size_t left = static_cast<size_t>(all + n - first);
+                if (left == 0) {
+                    done(j.slot, true);
+                    joiners_.erase(joiners_.begin() + static_cast<std::ptrdiff_t>(i));
+                    continue;
+                }
+                const size_t k = left < kWorldStatesMax ? left : kWorldStatesMax;
+                if (send(j.slot, first, k)) {
+                    j.next = static_cast<uint32_t>(first[k - 1].key) + 1;
+                    j.refused = 0;
+                    ++taken;
+                    progress = true;
+                } else if (++j.refused >= kGiveUp) {
+                    done(j.slot, false);
+                    joiners_.erase(joiners_.begin() + static_cast<std::ptrdiff_t>(i));
+                    continue;
+                }
+                ++i;
+            }
+        }
+        if (joiners_.size() > 1) std::rotate(joiners_.begin(), joiners_.begin() + 1, joiners_.end());  // fair across ticks
+        return taken;
+    }
+
+private:
+    struct Joiner {
+        int slot;
+        uint32_t next;  // the lowest key not yet sent
+        int refused = 0;
+    };
+    std::vector<Joiner> joiners_;
 };
 
 /// <summary>FNV-1a over a type name in lower case, chained onto h (a slot's hash, in member order; 0 starts one).</summary>

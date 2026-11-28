@@ -1846,6 +1846,8 @@ struct HostStream {
     net::WorldKeyTable keys;
     uint8_t table = 0;  // the key table's id: a new one with every reset
     int parked = 0, moving = 0;  // at the last walk
+    net::WorldCatchUp catchup;   // joiners still getting every object's state once
+    bool table_pending = false, logged_table_fail = false;  // the reset's broadcast of the key table is still owed
     net::WorldEventTracker tracker;
     uint32_t seq = 0, eseq = 0;
     double next_events = 0, next_report = 0, next_waypoints = 0;
@@ -1871,7 +1873,7 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
         const bool keyed = send_key_table(g_hs->mission, g_hs->table, g_hs->keys,
                                           [&](const uint8_t* b, size_t n) { return send(slot, b, n, true); });
         if (!keyed) LOG("world: key table for client %d NOT all queued", slot + 1);
-        g_hs->clock.send_all_next();  // the joiner gets every object's state, the parked ones too, at the next tick
+        g_hs->catchup.add(slot);  // every object's state, the parked ones too, to this joiner over the next ticks
     }
     if (g_hs && g_hs->mission == g_published_id) g_hs->tracker.snapshot(&ev);
     const size_t cap = net::kSnapshotMaxParts * net::kWorldEventsMax;
@@ -1899,8 +1901,8 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
     return ok;
 }
 
-void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send) {
-    if (!g_world_host.load(std::memory_order_acquire) || !send) return;
+void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send, WorldSendToFn send_to) {
+    if (!g_world_host.load(std::memory_order_acquire) || !send || !send_to) return;
     if (!g_hs) g_hs = new (std::nothrow) HostStream;
     if (!g_hs) return;
     HostStream& hs = *g_hs;
@@ -1933,14 +1935,26 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
         ++hs.table;
         if (hs.keys.truncated()) LOG("world: stream: the key table stops at %zu keys; later slots are not streamed",
                                      hs.keys.size());
-        // Clients already in the session get the new table now; a joiner gets it with its snapshot.
-        send_key_table(hs.mission, hs.table, hs.keys, [&](const uint8_t* b, size_t n) { return send(b, n, true); });
+        hs.catchup.clear();
+        hs.table_pending = true;
+        hs.logged_table_fail = false;
+    }
+    // Clients already in the session get a new table now (again at each tick until it is queued); a joiner gets it
+    // with its snapshot.
+    if (hs.table_pending) {
+        hs.table_pending =
+            !send_key_table(hs.mission, hs.table, hs.keys, [&](const uint8_t* b, size_t n) { return send(b, n, true); });
+        if (hs.table_pending && !hs.logged_table_fail) {
+            hs.logged_table_fail = true;
+            LOG("world: stream: key table %u NOT all queued for the clients; sent again at each tick until it is",
+                static_cast<unsigned>(hs.table));
+        }
     }
     const bool have_masks = hs.have_masks;
     const uintptr_t gm = hs.gm, nv = hs.nv;
     const bool event_walk = now >= hs.next_events || now < hs.next_events - 2 * kEventEvery;
     if (event_walk) hs.next_events = now + kEventEvery;
-    std::vector<net::WorldObjState2> out;
+    std::vector<net::WorldObjState2> out, all;  // due now; every streamed object (in key order, for the catch-up)
     std::vector<net::WorldEventRec> ev;
     int movers = 0, statics = 0, parked = 0, streamed = 0;
     for (int i = 0; i < t.count; ++i) {
@@ -1994,10 +2008,11 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
             const double speed = std::sqrt(static_cast<double>(f.pose.vel[0]) * f.pose.vel[0] +
                                            static_cast<double>(f.pose.vel[1]) * f.pose.vel[1] +
                                            static_cast<double>(f.pose.vel[2]) * f.pose.vel[2]);
-            const bool due = hs.clock.due(q.key, now, d, q, speed);
+            const bool due = hs.clock.want(q.key, now, d, q, speed);
             ++streamed;
             if (hs.clock.parked(q.key, now)) ++parked;
             if (due) out.push_back(q);
+            if (!hs.catchup.empty()) all.push_back(q);
         }
     }
     if (event_walk && now >= hs.next_waypoints) {  // every 10 s: the clients' formations cannot drift for long
@@ -2030,13 +2045,27 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
     hs.moving = streamed;
     net::world_batches(out.data(), out.size(), net::kWorldStatesMax, [&](const net::WorldObjState2* r, size_t n) {
         const size_t len = net::encode_world_states(++hs.seq, ms, hs.table, r, n, buf, sizeof(buf));
-        if (len && send(buf, len, false)) {
+        if (len && send(buf, len, false)) {  // taken by every client: only then are these objects sent
+            for (size_t k = 0; k < n; ++k) hs.clock.sent(r[k].key, now);
             hs.state_bytes += len;
             ++hs.msgs;
         } else {
-            ++hs.send_fail;
+            ++hs.send_fail;  // not marked: due again at the next tick
         }
     });
+    hs.catchup.step(
+        all.data(), all.size(), net::kCatchUpPerTick,
+        [&](int slot, const net::WorldObjState2* r, size_t n) {
+            const size_t len = net::encode_world_states(++hs.seq, ms, hs.table, r, n, buf, sizeof(buf));
+            if (!len || !send_to(slot, buf, len, false)) return false;
+            hs.state_bytes += len;
+            ++hs.msgs;
+            return true;
+        },
+        [&](int slot, bool complete) {
+            LOG("world: stream: client %d %s every object's state (%zu objects)", slot + 1,
+                complete ? "has had" : "left before it had", all.size());
+        });
     net::world_batches(ev.data(), ev.size(), net::kWorldEventsMax, [&](const net::WorldEventRec* r, size_t n) {
         const size_t len = net::encode_world_events(++hs.eseq, ms, r, n, buf, sizeof(buf));
         if (!len || !send(buf, len, true)) ++hs.send_fail;
