@@ -2,12 +2,12 @@
 
 #include <windows.h>
 
-#include <cstdio>
 #include <mutex>
 #include <string>
 
 #include "hooks/hooks.h"
 #include "log.h"
+#include "net/batch_dump_file.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -15,7 +15,7 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 constexpr unsigned kKeep = 2000;
 std::mutex g_mx;
-FILE* g_file = nullptr;
+net::BatchDumpFile g_file;
 bool g_tried = false;
 unsigned g_n[2] = {};  // PeerFrames, WorldStates
 }  // namespace
@@ -28,20 +28,16 @@ void batch_dump(const uint8_t* data, size_t len) {
     if (kind < 0 || !probe_output_dir()) return;
     std::lock_guard<std::mutex> lock(g_mx);
     if (g_n[kind] >= kKeep) return;
-    if (!g_file && !g_tried) {
+    if (!g_file.is_open() && !g_tried) {
         g_tried = true;
-        const std::wstring path = std::wstring(probe_output_dir()) + L"\net-batches.bin";
-        if (_wfopen_s(&g_file, path.c_str(), L"wb") != 0) g_file = nullptr;
-        LOG("probe: net batch dump %s", g_file ? "on (first 2000 PeerFrames and 2000 WorldStates)" : "could not open its file");
+        const bool ok = g_file.open(probe_output_dir());
+        LOG("probe: net batch dump %s", ok ? "on (first 2000 PeerFrames and 2000 WorldStates)" : "could not open its file");
     }
-    if (!g_file) return;
-    const uint32_t n = static_cast<uint32_t>(len);
-    std::fwrite(&n, sizeof(n), 1, g_file);
-    std::fwrite(data, 1, len, g_file);
-    if (++g_n[kind] % 100 == 0) std::fflush(g_file);
+    if (!g_file.is_open()) return;
+    g_file.add(data, len);
+    ++g_n[kind];
     if (g_n[0] >= kKeep && g_n[1] >= kKeep) {
-        std::fclose(g_file);
-        g_file = nullptr;
+        g_file.close();
         LOG("probe: net batch dump complete");
     }
 }

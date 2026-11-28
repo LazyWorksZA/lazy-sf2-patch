@@ -62,6 +62,7 @@
 #include "net/client_core.h"
 #include "net/client_logic.h"
 #include "net/host_core.h"
+#include "net/batch_dump_file.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
 #include "net/stream_format.h"
@@ -9426,6 +9427,20 @@ void peerframes_tests() {
     c[3] = static_cast<uint8_t>(WorldType::JetFrame);
     expect(decode(c, n, out) == Status::BadType, "peerframes: another type byte is refused");
 
+    {
+        const std::wstring dir = make_temp_dir();
+        BatchDumpFile d;
+        uint8_t blob[] = {1, 2, 3, 4, 5};
+        const bool ok = !dir.empty() && d.open(dir);
+        d.add(blob, sizeof(blob));
+        d.close();
+        const std::vector<uint8_t> got = ok ? read_file(dir + L"\\net-batches.bin") : std::vector<uint8_t>();
+        expect(ok && got.size() == 4 + sizeof(blob) && got[0] == sizeof(blob) && got[4] == 1 && got[8] == 5,
+               "batch dump: net-batches.bin is written in the folder, length-prefixed");
+        DeleteFileW((dir + L"\\net-batches.bin").c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
+
     // peerframes_old_seq_dropped_whole: the client's rule on a batch seq
     expect(seq_newer(5, 4) && !seq_newer(4, 4) && !seq_newer(3, 4) && seq_newer(0, 65535) && !seq_newer(65535, 0),
            "peerframes_old_seq_dropped_whole: seq order is modular");
@@ -9459,6 +9474,18 @@ void peerframes_tests() {
         }
         expect(peers.flush_frames(5000) == 3, "peerframes: one datagram for each of the 3 clients");
         expect(peers.batch_for(0, bt) == 0 && peers.flush_frames(5050) == 0, "peerframes: nothing new, no datagram");
+        expect(peers.queue_frame(0, pf_frame(1, 10)) && !peers.queue_frame(0, pf_frame(1, 10)) && peers.take_frames_superseded() == 0,
+               "peerframes: a repeated seq is refused, not counted as a replaced frame");
+        // A WorldStates burst filling its ring does not touch the PeerFrames ring: two flushes of 3 clients all go.
+        uint8_t ws[200] = {};
+        unsigned queued = 0;
+        for (int i = 0; i < 200; ++i) queued += core.send_world(0, 1, ws, sizeof(ws), false) ? 1 : 0;
+        expect(queued == HostCore::kWorldStatesCap, "peerframes: the WorldStates ring is full");
+        unsigned sent = static_cast<unsigned>(peers.flush_frames(5100));
+        peers.queue_frame(0, pf_frame(1, 11));
+        sent += static_cast<unsigned>(peers.flush_frames(5150));
+        expect(sent == 4 && peers.take_frames_refused() == 0,
+               "peerframes: with the WorldStates ring full, no PeerFrames is refused (own ring, two ticks)");
     }
 }
 

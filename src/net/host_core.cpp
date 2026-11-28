@@ -188,6 +188,21 @@ HostCounters HostCore::counters() const {
     return c;
 }
 
+bool HostCore::send_peer_frames(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len) {
+    if (slot >= kMaxClients || !data || len == 0 || len > sizeof(WorldOut::data)) return false;
+    std::lock_guard<std::mutex> lock(world_mx_);
+    WorldRing& r = peer_frames_;
+    if (r.n >= r.cap) return false;
+    WorldOut& m = r.buf[(r.head + r.n) % r.cap];
+    m.slot = slot;
+    m.gen = gen;
+    m.reliable = 0;
+    m.len = static_cast<uint16_t>(len);
+    std::memcpy(m.data, data, len);
+    ++r.n;
+    return true;
+}
+
 bool HostCore::send_world(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len, bool reliable) {
     if (slot >= kMaxClients || !data || len == 0 || len > sizeof(WorldOut::data)) return false;
     std::lock_guard<std::mutex> lock(world_mx_);
@@ -1023,7 +1038,7 @@ void HostCore::run() {
             WorldOut m;
             {
                 std::lock_guard<std::mutex> lock(world_mx_);
-                WorldRing& r = world_events_.n ? world_events_ : world_states_;  // events first
+                WorldRing& r = world_events_.n ? world_events_ : peer_frames_.n ? peer_frames_ : world_states_;  // events, then jets
                 if (r.n == 0) return;
                 m = r.buf[r.head];
                 r.head = (r.head + 1) % r.cap;

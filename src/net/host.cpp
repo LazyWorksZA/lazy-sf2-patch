@@ -202,6 +202,8 @@ void send_host_state(void* player, double now) {
 }
 
 void flush_send_fail() {
+    if (const unsigned n = g_peers->take_frames_refused())
+        LOG("net: %u PeerFrames batch(es) could not be queued for the network thread (jet ring full)", n);
     g_send_fail += g_peers->take_send_fail();
     if (!g_send_fail) return;
     LOG("net: %u message(s) to clients could not be queued for the network thread (out queue full)", g_send_fail);

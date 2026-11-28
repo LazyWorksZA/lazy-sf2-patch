@@ -181,7 +181,12 @@ public:
     /// reliable message means the client would diverge: the caller ends that client's session.
     /// </summary>
     bool send_world(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len, bool reliable);
-    static constexpr size_t kWorldStatesCap = 64, kWorldEventsCap = 256;
+    /// <summary>
+    /// Queues a PeerFrames (unreliable) in a ring of its own, so a WorldStates burst cannot starve it nor it them.
+    /// False if the ring is full (kPeerFramesCap) or the message too large.
+    /// </summary>
+    bool send_peer_frames(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len);
+    static constexpr size_t kWorldStatesCap = 64, kWorldEventsCap = 256, kPeerFramesCap = kMaxClients * 2;
     /// <summary>Missions sent in full since start (offers with chunks).</summary>
     uint32_t missions_sent() const { return n_missions_.load(std::memory_order_relaxed); }
     HostCounters counters() const;
@@ -253,7 +258,7 @@ private:
         size_t cap, head = 0, n = 0;
     };
     std::mutex world_mx_;
-    WorldRing world_states_{kWorldStatesCap}, world_events_{kWorldEventsCap};  // under world_mx_
+    WorldRing world_states_{kWorldStatesCap}, world_events_{kWorldEventsCap}, peer_frames_{kPeerFramesCap};  // under world_mx_
     SeatBook seats_;  // under mission_mx_
     bool lobby_ = false;                 // set before start()
     uint32_t content_hash_ = 0;          // set before start()

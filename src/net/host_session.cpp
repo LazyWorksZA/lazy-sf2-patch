@@ -117,7 +117,7 @@ bool HostPeers::queue_frame(uint8_t slot, const JetFrame& f) {
     if (slot >= kMaxClients || !peers_[slot].on) return false;
     Peer& p = peers_[slot];
     if (p.frame_fresh) {
-        if (!seq_newer(f.seq, p.frame.seq) && f.seq != p.frame.seq) return false;
+        if (!seq_newer(f.seq, p.frame.seq)) return false;
         ++frames_superseded_;
     }
     p.frame = f;
@@ -153,8 +153,8 @@ int HostPeers::flush_frames(uint32_t host_ms) {
         const size_t len = encode_peer_frames(to.batch_seq, host_ms, batch, n, buf, sizeof(buf));
         ++to.batch_seq;
         if (len && tap_) tap_(buf, len);
-        if (len && core_.send_world(static_cast<uint8_t>(r), to.gen, buf, len, false)) ++sent;
-        else ++send_fail_;
+        if (len && core_.send_peer_frames(static_cast<uint8_t>(r), to.gen, buf, len)) ++sent;
+        else ++frames_refused_;
     }
     host_fresh_ = false;
     for (Peer& p : peers_) p.frame_fresh = false;

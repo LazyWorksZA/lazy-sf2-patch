@@ -134,6 +134,12 @@ public:
     size_t batch_for(int slot, JetFrame out[kPeerFramesMax]) const;
     /// <summary>Called with each PeerFrames datagram just built (the developer's dump), or nullptr.</summary>
     void set_batch_tap(void (*tap)(const uint8_t*, size_t)) { tap_ = tap; }
+    /// <summary>PeerFrames the core refused (its PeerFrames ring was full) since the last call.</summary>
+    unsigned take_frames_refused() {
+        const unsigned n = frames_refused_;
+        frames_refused_ = 0;
+        return n;
+    }
     /// <summary>Frames replaced before a flush, since the last call.</summary>
     unsigned take_frames_superseded() {
         const unsigned n = frames_superseded_;
@@ -179,7 +185,7 @@ private:
     unsigned superseded_ = 0;
     JetFrame host_frame_{};
     bool host_fresh_ = false;
-    unsigned frames_superseded_ = 0;
+    unsigned frames_superseded_ = 0, frames_refused_ = 0;
     void (*tap_)(const uint8_t*, size_t) = nullptr;
     uint32_t relayed_from_[kMaxClients] = {};
 };
