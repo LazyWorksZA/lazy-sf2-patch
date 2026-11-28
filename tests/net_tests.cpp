@@ -53,6 +53,7 @@
 #include "bot_client.h"
 #include "bot_serve.h"
 #include "net/receiver_math.h"
+#include "net/rate_policy.h"
 #include "net/remote_jet.h"
 #include <miniz.h>
 
@@ -5462,6 +5463,35 @@ void remote_jet_tests() {
         expect(std::fabs(k.a[1] - (175.0 * kDeg)) < 1e-6, "and the other way (-179 -> 179 -> 175)");
         z.reset();
         expect(z.shown(2.0, &k) == Out::None && z.push(jet_state(1, 1.00, 0, 0), 2.0), "reset forgets everything");
+
+        // remote_jet_coasts_250ms_gap: straight flight at 300 m/s, 20 Hz, then 250 ms with no State (a far jet's 5-tick rate)
+        {
+            RemoteJet cj;
+            RemoteJet::Kin ck{};
+            auto st300 = [&](uint32_t seq, double t) {
+                StateMsg m = jet_state(seq, t, 300.0 * t, 0.0);
+                m.vel[0] = 300.0f;
+                return m;
+            };
+            double worst = 0;
+            bool snapped = false;
+            uint32_t seq = 0;
+            double next_state = 0.0;
+            for (double now = 0.0; now < 3.0; now += 1.0 / 60.0) {
+                const bool gap = now >= 1.0 && now < 1.25;
+                while (next_state <= now + 1e-9) {
+                    if (!(next_state >= 1.0 - 1e-9 && gap)) cj.push(st300(++seq, next_state), next_state);
+                    next_state += 0.05;
+                }
+                const Out o = cj.shown(now, &ck);
+                if (o == Out::None || o == Out::Coast) continue;
+                if (now > 0.3 && o == Out::Snap) snapped = true;
+                if (now > 0.3) worst = std::fmax(worst, std::fabs(ck.p[0] - 300.0 * now));
+            }
+            const JetStats cst = cj.take_stats();
+            std::printf("    250 ms gap at 300 m/s: worst error %.3f m, snaps %u, resyncs %u\n", worst, cst.snaps, cst.resyncs);
+            expect(!snapped && cst.resyncs == 0 && worst < 2.0, "remote_jet_coasts_250ms_gap: no re-anchor, error < 2 m");
+        }
     }
 }
 
@@ -9439,6 +9469,49 @@ void peerframes_tests() {
                "batch dump: net-batches.bin is written in the folder, length-prefixed");
         DeleteFileW((dir + L"\\net-batches.bin").c_str());
         RemoveDirectoryW(dir.c_str());
+    }
+
+    // rate_policy_bands
+    expect(frame_interval_ticks(0.0f) == 1 && frame_interval_ticks(4999.0f) == 1 && frame_interval_ticks(5000.0f) == 2 &&
+               frame_interval_ticks(19999.0f) == 2 && frame_interval_ticks(20000.0f) == 5 && frame_interval_ticks(100000.0f) == 5,
+           "rate_policy_bands: 1 under 5,000 m, 2 under 20,000 m, else 5");
+
+    // peerframes_distance_rates: a near jet every tick, a mid one every 2nd, far ones every 5th and staggered
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        for (uint8_t s = 0; s < kMaxClients; ++s) peers.welcome(s, s + 1u, w, "C", "F-4E");
+        auto at = [](uint8_t peer, uint16_t seq, double x) {
+            StateMsg s{};
+            s.client_id = peer;
+            s.seq = seq;
+            s.pos[0] = x;
+            s.pos[2] = 3000.0;
+            return frame_pack(s, JetAnimMsg{});
+        };
+        // Client 1 (slot 0) at 0 m; the host 1 km away; client 2 12 km; clients 3 and 4 40 km.
+        const double xs[kMaxClients] = {0.0, 12000.0, 40000.0, 40000.0};
+        unsigned got[kMaxClients + 1] = {};  // by peer id, as seen by slot 0
+        unsigned per_tick_far[10] = {};
+        for (uint16_t t = 1; t <= 10; ++t) {
+            peers.set_host_frame(at(0, t, 1000.0));
+            for (uint8_t s = 0; s < kMaxClients; ++s) peers.queue_frame(s, at(static_cast<uint8_t>(s + 1), t, xs[s]));
+            JetFrame bt[kPeerFramesMax];
+            const size_t m = peers.batch_for(0, bt);
+            for (size_t i = 0; i < m; ++i) {
+                ++got[bt[i].peer];
+                if (bt[i].peer >= 3 && t > 1) ++per_tick_far[t - 1];  // the first frame of a jet goes at once
+            }
+            peers.flush_frames(t * 50u);
+        }
+        std::printf("    sent to slot 0 over 10 ticks: host %u c2 %u c3 %u c4 %u\n", got[0], got[2], got[3], got[4]);
+        bool even = true;
+        for (unsigned pf : per_tick_far) even = even && pf <= 1;
+        expect(got[0] == 10 && got[2] == 5 && got[3] == 3 && got[4] == 3 && got[1] == 0,
+               "peerframes_distance_rates: near every tick, mid every 2nd, far every 5th after the first, own jet never");
+        expect(even, "peerframes_distance_rates: far jets are staggered, at most one per tick");
     }
 
     // peerframes_old_seq_dropped_whole: the client's rule on a batch seq

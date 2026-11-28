@@ -130,7 +130,12 @@ public:
     /// the host's included and its own left out. A client with nothing new gets no datagram. Returns the datagrams queued.
     /// </summary>
     int flush_frames(uint32_t host_ms);
-    /// <summary>The frames flush_frames() would send the client in the slot: the host's, then each other client's, the slot's own excluded.</summary>
+    /// <summary>
+    /// The frames flush_frames() would send the client in the slot: the host's, then each other client's, the slot's own
+    /// excluded. A jet goes out only if its frame is new to that client and its distance band's interval (see
+    /// frame_interval_ticks, from the client's own jet) allows this tick; the ticks are staggered by jet and client.
+    /// A jet never sent to the client goes at once.
+    /// </summary>
     size_t batch_for(int slot, JetFrame out[kPeerFramesMax]) const;
     /// <summary>Called with each PeerFrames datagram just built (the developer's dump), or nullptr.</summary>
     void set_batch_tap(void (*tap)(const uint8_t*, size_t)) { tap_ = tap; }
@@ -173,8 +178,13 @@ private:
         uint8_t pending[kMaxMessage] = {};
         JetFrame frame{};  // the newest JetFrame, waiting for flush_frames()
         bool frame_fresh = false;
+        bool has_frame = false;  // frame holds a jet (kept across flushes: a distant jet is sent on its own ticks)
         uint16_t batch_seq = 0;  // the PeerFrames seq to this client
+        // What this client was last sent of each jet (index 0 the host, 1 + slot a client), by frame seq.
+        bool sent_valid[kMaxClients + 1] = {};
+        uint16_t sent_seq[kMaxClients + 1] = {};
     };
+    void forget_sent(int slot);  // another jet now owns the slot: every client has not been sent it
     template <class M>
     void send(uint8_t slot, uint32_t gen, const M& m, bool reliable);
 
@@ -184,7 +194,8 @@ private:
     unsigned send_fail_ = 0;
     unsigned superseded_ = 0;
     JetFrame host_frame_{};
-    bool host_fresh_ = false;
+    bool host_fresh_ = false, host_has_ = false;
+    uint32_t tick_ = 0;  // flush_frames() calls so far, for the distance rates
     unsigned frames_superseded_ = 0, frames_refused_ = 0;
     void (*tap_)(const uint8_t*, size_t) = nullptr;
     uint32_t relayed_from_[kMaxClients] = {};

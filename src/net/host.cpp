@@ -21,6 +21,7 @@
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
+#include "net/rate_policy.h"
 #include "net/receiver_math.h"
 #include "net/remote_jet.h"
 #include "net/stream_format.h"
@@ -198,6 +199,11 @@ void send_host_state(void* player, double now) {
     if (!world_anim_sample(player, &a)) f.flags |= net::kFrameNoAnim;
     else f = net::frame_pack(s, a);
     g_peers->set_host_frame(f);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LOG("net: host jet: PeerFrames rates by distance: every tick under %.0f m, every 2nd under %.0f m, every 5th beyond (staggered by jet)", net::kNearM, net::kMidM);
+    }
     g_tx_states += static_cast<unsigned>(g_peers->flush_frames(static_cast<uint32_t>(static_cast<uint64_t>(std::floor(now * 1000.0 + 0.5)))));
 }
 

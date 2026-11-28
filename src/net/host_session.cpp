@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 
+#include "net/rate_policy.h"
+
 namespace LazyWorks::SF2Patch::net {
 
 void join_position(const double host_pos[3], double heading, int slot, double out[3]) {
@@ -68,6 +70,7 @@ bool HostPeers::welcome(uint8_t slot, uint32_t gen, const WelcomeMsg& w, const c
     }
     p.on = true;
     p.gen = gen;
+    forget_sent(slot);
     return true;
 }
 
@@ -75,6 +78,7 @@ void HostPeers::leave(uint8_t slot, uint32_t gen, uint8_t reason, bool announce)
     if (slot >= kMaxClients || !peers_[slot].on || peers_[slot].gen != gen) return;
     core_.set_welcomed(slot, gen, false);
     peers_[slot] = Peer{};
+    forget_sent(slot);
     if (!announce) return;
     PeerLeftMsg m{};
     m.id = static_cast<uint16_t>(slot + 1);
@@ -123,6 +127,7 @@ bool HostPeers::queue_frame(uint8_t slot, const JetFrame& f) {
     p.frame = f;
     p.frame.peer = static_cast<uint8_t>(slot + 1);
     p.frame_fresh = true;
+    p.has_frame = true;
     return true;
 }
 
@@ -131,13 +136,30 @@ void HostPeers::set_host_frame(const JetFrame& f) {
     host_frame_ = f;
     host_frame_.peer = 0;
     host_fresh_ = true;
+    host_has_ = true;
 }
 
 size_t HostPeers::batch_for(int slot, JetFrame out[kPeerFramesMax]) const {
+    const Peer& to = peers_[slot];
+    auto distance = [&](const JetFrame& f) {
+        if (!to.has_frame) return 0.0f;
+        double d2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            const double d = (static_cast<double>(f.pos[i]) - to.frame.pos[i]) / 256.0;
+            d2 += d * d;
+        }
+        return static_cast<float>(std::sqrt(d2));
+    };
+    auto want = [&](int idx, const JetFrame& f) {
+        if (to.sent_valid[idx] && to.sent_seq[idx] == f.seq) return false;
+        if (!to.sent_valid[idx]) return true;
+        const uint32_t interval = static_cast<uint32_t>(frame_interval_ticks(distance(f)));
+        return (tick_ + static_cast<uint32_t>(idx) + static_cast<uint32_t>(slot)) % interval == 0;
+    };
     size_t n = 0;
-    if (host_fresh_) out[n++] = host_frame_;
+    if (host_has_ && want(0, host_frame_)) out[n++] = host_frame_;
     for (int s = 0; s < kMaxClients && n < kPeerFramesMax; ++s)
-        if (s != slot && peers_[s].on && peers_[s].frame_fresh) out[n++] = peers_[s].frame;
+        if (s != slot && peers_[s].on && peers_[s].has_frame && want(s + 1, peers_[s].frame)) out[n++] = peers_[s].frame;
     return n;
 }
 
@@ -149,6 +171,11 @@ int HostPeers::flush_frames(uint32_t host_ms) {
         JetFrame batch[kPeerFramesMax];
         const size_t n = batch_for(r, batch);
         if (n == 0) continue;
+        for (size_t i = 0; i < n; ++i) {
+            const int idx = batch[i].peer;
+            to.sent_valid[idx] = true;
+            to.sent_seq[idx] = batch[i].seq;
+        }
         uint8_t buf[kPeerFramesMaxWire];
         const size_t len = encode_peer_frames(to.batch_seq, host_ms, batch, n, buf, sizeof(buf));
         ++to.batch_seq;
@@ -158,7 +185,12 @@ int HostPeers::flush_frames(uint32_t host_ms) {
     }
     host_fresh_ = false;
     for (Peer& p : peers_) p.frame_fresh = false;
+    ++tick_;
     return sent;
+}
+
+void HostPeers::forget_sent(int slot) {
+    for (Peer& p : peers_) p.sent_valid[slot + 1] = false;
 }
 
 int HostPeers::count() const {
