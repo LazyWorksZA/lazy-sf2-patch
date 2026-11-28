@@ -192,9 +192,11 @@ void record_host_state(void* player, double now) {
 void send_host_state(void* player, double now) {
     const net::StateMsg s = host_state(player, now, ++g_send_seq);
     net::JetAnimMsg a{};
-    world_anim_sample(player, &a);
+    net::JetFrame f = net::frame_pack(s, a);
+    if (!world_anim_sample(player, &a)) f.flags |= net::kFrameNoAnim;
+    else f = net::frame_pack(s, a);
     uint8_t buf[net::kMaxMessage];
-    const size_t n = net::encode(net::frame_pack(s, a), buf, sizeof(buf));
+    const size_t n = net::encode(f, buf, sizeof(buf));
     if (n) g_tx_states += static_cast<unsigned>(g_peers->send_state(buf, n, -1));
 }
 

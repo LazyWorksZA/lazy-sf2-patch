@@ -465,6 +465,7 @@ void handle_peer_info(const ClientEvent& e) {
             LOG("net: peer %u: warning: it flies \"%s\" and we fly \"%s\"; both players should fly the same type",
                 static_cast<unsigned>(m.id), aircraft, g_own_type[0] ? g_own_type : "(type unknown)");
     }
+    if (!r.known || changed) r.frame_seq.reset();
     r.known = true;
     r.announced = true;
     r.seat = m.seat;
@@ -542,7 +543,7 @@ void handle_state(const ClientEvent& e, double wall) {
     size_t rn = 0;
     if (frame) {
         s = net::state_from_frame(f, r.frame_seq.extend(f.seq), t_rx);
-        world_frame_apply(f, r.h.obj);  // kept while the peer has no avatar here
+        if (world_client_tag()) world_frame_apply(f, r.h.obj);  // shared world only; kept while the peer has no avatar here
         rn = net::encode(s, rb, sizeof(rb));
     } else {
         rn = e.len;
@@ -657,9 +658,11 @@ void send_own(void* player) {
     if (!g_tick.due(g_now)) return;
     const net::StateMsg s = own_state(player, g_now, ++g_send_seq);
     net::JetAnimMsg a{};
-    world_anim_sample(player, &a);
+    net::JetFrame f = net::frame_pack(s, a);
+    if (!world_anim_sample(player, &a)) f.flags |= net::kFrameNoAnim;
+    else f = net::frame_pack(s, a);
     uint8_t fb[net::kMaxMessage];
-    const size_t fn = net::encode(net::frame_pack(s, a), fb, sizeof(fb));
+    const size_t fn = net::encode(f, fb, sizeof(fb));
     if (!fn || !g_core->send_world(fb, fn, false)) {
         ++g_tx_fail;
         return;

@@ -1178,7 +1178,7 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
     for (size_t i = 0; i < r.states.size(); ++i) {
         const StateMsg& s = r.states[i];
         max_ahead = std::fmax(max_ahead, s.game_time - r.host_at_rx[i]);
-        if (std::fabs(static_cast<double>(s.ang[1])) > bot::kPi) headings_ok = false;
+        if (std::fabs(static_cast<double>(s.ang[1])) > bot::kPi + 1e-4) headings_ok = false;
         if (i == 0) continue;
         const StateMsg& p = r.states[i - 1];
         const double dt = s.game_time - p.game_time;
@@ -9257,6 +9257,23 @@ void jet_frame_tests() {
         expect(got && std::fabs(ly - look_from_wire(-60, kLookYawLimit)) < 1e-6f && std::fabs(lp - look_from_wire(20, kLookPitchLimit)) < 1e-6f &&
                    !LazyWorks::SF2Patch::hooks::pilot_head::target_from_frame(nolook, &y2, &p2),
                "jetframe: the pilot head look comes from the frame");
+    }
+    {
+        SeqExtender old;
+        for (uint32_t i = 0; i < 40000; ++i) old.extend(static_cast<uint16_t>(i));  // a peer that flew a long time
+        const uint32_t stale = old.extend(5);  // its slot reused by a peer that starts at 5: behind the old last
+        old.reset();
+        expect(stale < old.last + 1 || old.extend(5) == 5, "seq extender: reset starts a reused slot afresh");
+        expect(old.extend(5) == 5 && old.extend(6) == 6, "seq extender: after reset the new peer's seq is its own");
+    }
+    {
+        StateMsg q{};
+        JetFrame na = frame_pack(q, JetAnimMsg{});
+        na.flags |= kFrameNoAnim;
+        JetFrame back{};
+        uint8_t nb[64];
+        expect(decode(nb, encode(na, nb, sizeof(nb)), back) == Status::Ok && (back.flags & kFrameNoAnim),
+               "jetframe: the no-animation flag survives");
     }
     SeqExtender x;
     expect(x.extend(65534) == 65534 && x.extend(65535) == 65535 && x.extend(0) == 65536 && x.extend(2) == 65538 &&

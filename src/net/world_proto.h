@@ -1025,7 +1025,8 @@ static_assert(sizeof(JetFrame) == 50);  // 0:1 peer, 1:2 seq, 3:4 ms, 7:12 pos, 
 inline constexpr size_t kJetFrameWire = sizeof(Header) + sizeof(JetFrame);
 inline constexpr uint8_t kFrameGun1 = 0x1, kFrameGun2 = 0x2, kFrameLook = 0x4;
 inline constexpr unsigned kFrameCountShift = 3;  // the engine count (0..8) in bits 3..6
-inline constexpr uint8_t kFrameKnownFlags = 0x7 | (0xf << kFrameCountShift);
+inline constexpr uint8_t kFrameNoAnim = 0x80;  // the sender could not read its inputs: receivers leave the animation alone
+inline constexpr uint8_t kFrameKnownFlags = 0x87 | (0xf << kFrameCountShift);
 
 size_t encode(const JetFrame& m, uint8_t* out, size_t cap);
 /// <summary>Any length but kJetFrameWire is BadLength. Also refused (BadType): an engine count over 8, an unknown flag
@@ -1051,6 +1052,7 @@ JetAnimMsg anim_from_frame(const JetFrame& f);
 struct SeqExtender {
     bool have = false;
     uint32_t last = 0;
+    void reset() { *this = SeqExtender{}; }
     uint32_t extend(uint16_t s) {
         if (!have) {
             have = true;

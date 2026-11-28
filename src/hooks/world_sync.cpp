@@ -2466,8 +2466,11 @@ void head_bind(int peer, const void* avatar) {
 }
 }  // namespace
 
+void anim_forget(int peer);
+
 void world_avatar_forget(int peer) {
     if (peer >= 0 && peer < 5) {
+        anim_forget(peer);
         g_head_obj[peer] = nullptr;
         g_arx[peer] = net::AvatarStateMsg{};
         g_arx_have[peer] = false;
@@ -2479,6 +2482,7 @@ void world_avatar_session_reset() {
     for (auto& o : g_head_obj) o = nullptr;
     for (auto& p : g_arx) p = net::AvatarStateMsg{};
     for (bool& h : g_arx_have) h = false;
+    for (int p = 0; p < 5; ++p) anim_forget(p);
     hits_session_reset();
 }
 
@@ -2504,9 +2508,16 @@ struct AnimRx {
     ULONGLONG at = 0;  // wall ms of the newest
 };
 AnimRx g_anim[5];
+}  // namespace
+
+void anim_forget(int peer) { g_anim[peer] = AnimRx{}; }  // a rejoining peer's seq starts again
+
+namespace {
 uint32_t g_anim_epoch = 0xffffffffu;
 bool g_look_logged = false;  // our look was sent once this flight
 uint32_t g_look_epoch = 0xffffffffu;
+net::JetAnimMsg g_sample{};  // the last inputs read from our jet this flight
+bool g_sample_have = false;
 constexpr ULONGLONG kAnimFreshMs = 1000;  // older: the avatar falls back to the last AvatarState
 
 void anim_epoch_check() {
@@ -2536,13 +2547,17 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
     if (g_look_epoch != sim_player_epoch()) {
         g_look_epoch = sim_player_epoch();
         g_look_logged = false;
+        g_sample_have = false;
     }
     JetAxes a;
     JetControls c;
     OwnJet j;
     if (!jet_read_axes(player, &a) || !jet_read_controls(player, &c) ||
-        !read_own_jet(static_cast<const BYTE*>(player), &j))
-        return false;
+        !read_own_jet(static_cast<const BYTE*>(player), &j)) {
+        if (!g_sample_have) return false;  // the last good inputs go on, rather than a zeroed set
+        *out = g_sample;
+        return true;
+    }
     net::JetAnimMsg m{};
     for (size_t i = 0; i < net::kAnimAxes; ++i) m.axis[i] = net::axis_to_wire(a.v[i]);
     m.throttle = net::throttle_to_wire(c.throttle);
@@ -2562,7 +2577,8 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
                 ly * 57.29578f, lp * 57.29578f);
         }
     }
-    *out = m;
+    *out = g_sample = m;
+    g_sample_have = true;
     static bool logged = false;
     if (!logged) {
         logged = true;
@@ -2575,7 +2591,7 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
 
 void world_frame_apply(const net::JetFrame& f, void* avatar) {
     const net::JetAnimMsg m = net::anim_from_frame(f);
-    if (m.peer > 4) return;
+    if (m.peer > 4 || (f.flags & net::kFrameNoAnim)) return;
     anim_epoch_check();
     AnimRx& r = g_anim[m.peer];
     if (r.have && !net::seq16_newer(r.m.seq, m.seq)) return;  // late or repeated: unreliable, any order
