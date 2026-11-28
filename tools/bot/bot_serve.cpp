@@ -2,8 +2,11 @@
 
 #include "net/world_proto.h"
 #include "net/handover_format.h"
+#include "net/world_stream_logic.h"
 
+#include <algorithm>
 #include <chrono>
+#include <map>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -118,12 +121,13 @@ struct Serve {
             world_ev_done = 0;
             return;
         }
+        const uint32_t ms = static_cast<uint32_t>(host_t * 1000.0);
+        uint8_t buf[kWorldMaxMessage];
         if (world_t0 < 0) {
             world_t0 = host_t;
             world_next = host_t;
+            if (!cfg.world.empty()) send_key_table(buf);
         }
-        const uint32_t ms = static_cast<uint32_t>(host_t * 1000.0);
-        uint8_t buf[kWorldMaxMessage];
         while (world_ev_done < cfg.world_events.size() && host_t - world_t0 >= cfg.world_events[world_ev_done].at) {
             const auto& e = cfg.world_events[world_ev_done++];
             const WorldEventRec r{e.event, e.kind, e.a, e.b, 0};
@@ -135,8 +139,10 @@ struct Serve {
         if (cfg.world.empty() || host_t < world_next) return;
         world_next = host_t + 0.1;
         const double dt = host_t - world_t0;
-        std::vector<WorldObjState> st;
+        std::vector<WorldObjState2> st;
         for (const auto& o : cfg.world) {
+            const int key = world_keys.key_of(o.a, o.b);
+            if (key < 0) continue;
             ObjPose p{};
             const double sh = std::sin(o.heading), ch = std::cos(o.heading);
             p.vel[0] = static_cast<float>(150.0 * sh);
@@ -145,23 +151,43 @@ struct Serve {
             p.pos[1] = o.pos[1] + p.vel[1] * dt;
             p.pos[2] = o.pos[2];
             p.ang[1] = o.heading;
-            WorldObjState q{};
-            q.kind = o.kind;
-            q.a = o.a;
-            q.b = o.b;
+            WorldObjState2 q{};
+            q.key = static_cast<uint16_t>(key);
             quantise(p, &q);
             st.push_back(q);
         }
+        if (st.empty()) return;
         for (size_t i = 0; i < st.size(); i += kWorldStatesMax) {
             const size_t k = st.size() - i < kWorldStatesMax ? st.size() - i : kWorldStatesMax;
-            const size_t n = encode_world_states(++world_seq, ms, st.data() + i, k, buf, sizeof(buf));
+            const size_t n = encode_world_states(++world_seq, ms, kBotKeyTable, st.data() + i, k, buf, sizeof(buf));
             if (n && core.send_world(c.slot, c.gen, buf, n, false)) ++res.world_msgs;
         }
         if (!world_logged) {
             world_logged = true;
             say("bot serve: world stream on: %zu aircraft at 10 Hz (%zu bytes a second)", st.size(),
                 ((st.size() + kWorldStatesMax - 1) / kWorldStatesMax * sizeof(WorldStatesHead) +
-                 st.size() * sizeof(WorldObjState)) * 10);
+                 st.size() * sizeof(WorldObjState2)) * 10);
+        }
+    }
+
+    // The key table of the synthetic world: one slot per distinct a, its members up to the highest b (no type hash).
+    static constexpr uint8_t kBotKeyTable = 1;
+    WorldKeyTable world_keys;
+    void send_key_table(uint8_t* buf) {
+        std::map<uint16_t, uint8_t> members;
+        for (const auto& o : cfg.world) {
+            uint8_t& m = members[o.a];
+            if (o.b + 1 > m) m = static_cast<uint8_t>(o.b + 1 > 255 ? 255 : o.b + 1);
+        }
+        std::vector<WorldKeySlot> slots;
+        for (const auto& kv : members) slots.push_back(WorldKeySlot{kv.first, kv.second, 0});
+        world_keys.build(slots);
+        const size_t parts = (slots.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
+        for (size_t p = 0; p < parts && p < kKeyTableMaxParts; ++p) {
+            const size_t first = p * kKeySlotsPerPart, k = (std::min)(kKeySlotsPerPart, slots.size() - first);
+            const size_t n = encode_key_table_part(cfg.mission_id, kBotKeyTable, static_cast<uint8_t>(p),
+                                                   static_cast<uint8_t>(parts), slots.data() + first, k, buf, kWorldMaxMessage);
+            if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.world_events;
         }
     }
 

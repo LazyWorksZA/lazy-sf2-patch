@@ -15,6 +15,7 @@
 
 #include "net/host_core.h"
 #include "net/world_proto.h"
+#include "net/world_stream_logic.h"
 #include "net/host_session.h"
 #include "net/receiver_math.h"
 #include "net/remote_jet.h"
@@ -206,6 +207,8 @@ struct Runner {
     }
 
     void refuse() { ++res.dropped_rx; }
+    KeyTableAssembly world_keys_in;  // --world-join: the host's key table, as it last came whole
+    WorldKeyTable world_keys;
     bool seat_known = false;  // --world-join: the host's SeatState for us
     double seat_pos[3] = {}, seat_heading = 0;
 
@@ -221,8 +224,28 @@ struct Runner {
             }
         } else if (wt == static_cast<uint8_t>(WorldType::MissionChunk)) {
             ++res.mission_chunks;
+        } else if (wt == static_cast<uint8_t>(WorldType::WorldKeyTable)) {
+            WorldKeyTableHead h{};
+            const WorldKeySlot* s = nullptr;
+            if (decode_key_table_part(data, len, h, &s) == Status::Ok && world_keys_in.add(h, s)) {
+                world_keys.build(world_keys_in.slots());
+                ++res.world_key_tables;
+                say("bot: key table %u from the host: %zu slots, %zu keys", static_cast<unsigned>(world_keys_in.table_id()),
+                    world_keys.slots().size(), world_keys.size());
+            }
         } else if (wt == static_cast<uint8_t>(WorldType::WorldStates)) {
+            WorldStatesHead h{};
+            const WorldObjState2* r = nullptr;
+            if (decode_world_states(data, len, h, &r) != Status::Ok) return refuse();
             if (res.world_states++ == 0) say("bot: first world states from the host (%zu bytes)", len);
+            if (res.world_key_tables && h.table == world_keys_in.table_id())
+                for (size_t i = 0; i < h.count; ++i) {
+                    WorldObjState2 q;
+                    std::memcpy(&q, &r[i], sizeof(q));
+                    uint16_t slot = 0;
+                    uint8_t member = 0;
+                    if (world_keys.member_of(q.key, &slot, &member)) ++res.world_states_keyed;
+                }
         } else if (wt == static_cast<uint8_t>(WorldType::WorldEvents)) {
             ++res.world_events;
         } else if (wt == static_cast<uint8_t>(WorldType::SeatState)) {
@@ -904,9 +927,10 @@ BotResult run_bot(const BotConfig& cfg) {
           res.generated, res.sent, res.lost, res.held_ticks, res.pings, res.pongs, res.clock_resets, res.offset,
           res.best_rtt * 1000.0);
     if (cfg.world_join)
-        r.say("bot: world join: mission %s (%u chunks), %u world states, %u world events, %u other world messages",
-              res.mission_offered ? "offered" : "NOT offered", res.mission_chunks, res.world_states, res.world_events,
-              res.world_other);
+        r.say("bot: world join: mission %s (%u chunks), %u world states (%u objects keyed by %u key table(s)), %u world "
+              "events, %u other world messages",
+              res.mission_offered ? "offered" : "NOT offered", res.mission_chunks, res.world_states, res.world_states_keyed,
+              res.world_key_tables, res.world_events, res.world_other);
     r.say("bot: received: %u host States (age p90 %.0f ms), %u relayed, %u PeerInfo, %u PeerLeft, %u refused%s",
           res.host_states, res.host_age_p90 * 1000.0, res.relayed_states, res.peer_infos, res.peer_lefts, res.dropped_rx,
           res.host_bye >= 0 ? ", host Bye" : "");

@@ -63,6 +63,7 @@ struct BotResult {
     uint32_t world_tag = 0;
     bool mission_offered = false;
     uint32_t mission_chunks = 0, world_states = 0, world_events = 0, world_other = 0;
+    uint32_t world_key_tables = 0, world_states_keyed = 0;  // v11: key tables made whole, states whose key they name
     // --script formation: each sent State against where the host really was at its time (from the host's States
     // received later) plus the offset.
     // The percentiles come from a uniform sample of at most 65536 values. States sent across a gap in the host's

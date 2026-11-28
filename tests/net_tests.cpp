@@ -1805,7 +1805,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v10") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v11") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -8478,11 +8478,192 @@ void pilot_twist_settings_tests() {
            "settings: the limits themselves are kept");
 }
 
+// Task 5: the v11 world stream (compact keys, parked objects, quantised fields).
+void world_key_table_same_order() {
+    std::printf("world key table\n");
+    std::vector<WorldKeySlot> slots = {{0, 2, 0x11}, {1, 4, 0x22}, {2, 0, 0}, {3, 4, 0x33}, {4, 1, 0x44}};
+    WorldKeyTable a, b;
+    a.build(slots);
+    b.build(slots);
+    bool same = a.size() == b.size() && a.size() == 11;
+    for (uint16_t s = 0; s < 5; ++s)
+        for (int m = 0; m < 5; ++m) same = same && a.key_of(s, m) == b.key_of(s, m);
+    expect(same, "keys: two builds from the same slot list give equal keys (11 members)");
+    uint16_t sl = 0;
+    uint8_t mb = 0;
+    expect(a.key_of(0, 0) == 0 && a.key_of(0, 1) == 1 && a.key_of(1, 0) == 2 && a.key_of(3, 3) == 9 && a.key_of(4, 0) == 10 &&
+               a.key_of(2, 0) == -1 && a.key_of(0, 2) == -1 && a.key_of(9, 0) == -1 && a.member_of(9, &sl, &mb) && sl == 3 &&
+               mb == 3 && a.member_of(10, &sl, &mb) && sl == 4 && mb == 0 && !a.member_of(11, &sl, &mb),
+           "keys: slot order, members in order, absent slots take none; key -> (slot, member) and back");
+    // Ours differs in slot 2 (the host's is absent, ours spawned) and slot 3 (absent here): those fail closed only.
+    std::vector<WorldKeySlot> ours = {{0, 2, 0x11}, {1, 4, 0x22}, {2, 4, 0x55}, {3, 0, 0}, {4, 1, 0x44}};
+    const KeyTableMatch m = match_key_tables(a, ours);
+    expect(m.ok.size() == 5 && m.ok[0] && m.ok[1] && !m.ok[2] && !m.ok[3] && m.ok[4] && m.differing.size() == 2 &&
+               m.differing[0] == 2 && m.differing[1] == 3 && m.keys_ok == 7 && m.keys_off == 4,
+           "keys: a slot whose members or types differ is refused, the others keep their keys");
+    std::vector<WorldKeySlot> typed = slots;
+    typed[1].hash = 0x99;
+    const KeyTableMatch m2 = match_key_tables(a, typed);
+    expect(!m2.ok[1] && m2.keys_off == 4 && m2.differing.size() == 1, "keys: the same member count with other types is refused");
+    expect(world_type_hash(0, "F-105D") == world_type_hash(0, "f-105d") && world_type_hash(0, "F-105D") != world_type_hash(0, "F-105F") &&
+               world_type_hash(world_type_hash(0, "A"), "B") != world_type_hash(world_type_hash(0, "B"), "A"),
+           "keys: the type hash ignores case and keeps member order");
+
+    std::vector<WorldKeySlot> many(300);
+    for (size_t i = 0; i < many.size(); ++i) many[i] = {static_cast<uint16_t>(i), 3, static_cast<uint32_t>(i)};
+    uint8_t buf[kWorldMaxMessage];
+    const size_t parts = (many.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
+    KeyTableAssembly as;
+    bool done = false;
+    for (size_t p = 0; p < parts; ++p) {
+        const size_t first = p * kKeySlotsPerPart, n = (std::min)(kKeySlotsPerPart, many.size() - first);
+        const size_t len = encode_key_table_part(0xabcd1234u, 7, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
+                                                 many.data() + first, n, buf, sizeof(buf));
+        WorldKeyTableHead h{};
+        const WorldKeySlot* r = nullptr;
+        const bool ok = len && len <= kWorldMaxMessage && peek_world_type(buf, len) == 45 &&
+                        decode_key_table_part(buf, len, h, &r) == Status::Ok;
+        if (!ok) break;
+        done = as.add(h, r);
+    }
+    expect(sizeof(WorldKeySlot) == 7 && sizeof(WorldKeyTableHead) == 12 && parts == 3 && done && as.mission() == 0xabcd1234u &&
+               as.table_id() == 7 && as.slots().size() == 300 && as.slots()[299].hash == 299,
+           "keys: a 300-slot table goes as 3 reliable parts and is put back together");
+    KeyTableAssembly skip;
+    WorldKeyTableHead h1{};
+    h1.mission_id = 1;
+    h1.table = 1;
+    h1.part = 1;
+    h1.parts = 2;
+    h1.count = 1;
+    expect(!skip.add(h1, many.data()) && skip.slots().empty(), "keys: a part out of order is not taken");
+}
+
+void worldobj2_roundtrip() {
+    std::printf("world states v11\n");
+    expect(sizeof(WorldObjState2) == 26 && sizeof(WorldStatesHead) == 14 && kWorldStatesMax == 37 && kWorldStatesBytes == 976 &&
+               kWorldStatesBytes < 1024,
+           "states: 26 bytes per object (2 key, 12 pos, 6 vel, 6 att), 37 per datagram = 976 bytes");
+    ObjPose p{{123456.789, -98765.4321, 3048.25}, {250.0f, -31.5f, 4.2f}, {0.2f, 3.1f, -1.4f}, {0.05f, -0.3f, 1.2f}};
+    WorldObjState2 q{};
+    q.key = 513;
+    quantise(p, &q);
+    ObjPose r{};
+    dequantise(q, &r);
+    bool close = q.key == 513;
+    for (int i = 0; i < 3; ++i) {
+        close = close && std::fabs(r.pos[i] - p.pos[i]) <= 0.5 / 256 + 1e-9 && std::fabs(r.vel[i] - p.vel[i]) <= 0.025f &&
+                r.rates[i] == 0.0f;
+        double da = std::fmod(std::fabs(r.ang[i] - p.ang[i]), 6.283185307);
+        if (da > 3.14159265) da = 6.283185307 - da;
+        close = close && da <= 0.0001;
+    }
+    expect(close, "states: within half a step (2 mm, 2.5 cm/s, 0.0001 rad); rates are not sent");
+    ObjPose big{{1e8, -1e8, std::numeric_limits<double>::quiet_NaN()}, {5000, -5000, 0}, {0, 0, 0}, {0, 0, 0}};
+    quantise(big, &q);
+    expect(q.pos[0] == INT32_MAX && q.pos[1] == INT32_MIN && q.pos[2] == 0 && q.vel[0] == INT16_MAX && q.vel[1] == INT16_MIN,
+           "states: out-of-range values clamp (8,388 km), NaN gives 0");
+    std::vector<WorldObjState2> recs(kWorldStatesMax + 1);
+    for (size_t i = 0; i < recs.size(); ++i) recs[i].key = static_cast<uint16_t>(1000 + i);
+    uint8_t b[1100];
+    WorldStatesHead sh{};
+    const WorldObjState2* sr = nullptr;
+    const size_t n = encode_world_states(9, 123456, 4, recs.data(), kWorldStatesMax, b, sizeof(b));
+    expect(n == 976 && peek_world_type(b, n) == 23 && decode_world_states(b, n, sh, &sr) == Status::Ok && sh.count == 37 &&
+               sh.seq == 9 && sh.host_ms == 123456 && sh.table == 4 && sr[36].key == 1036,
+           "states: a full message round-trips with its key table id");
+    expect(encode_world_states(1, 0, 0, recs.data(), kWorldStatesMax + 1, b, sizeof(b)) == 0 &&
+               encode_world_states(1, 0, 0, recs.data(), 0, b, sizeof(b)) == 0 &&
+               decode_world_states(b, n - 1, sh, &sr) == Status::Truncated && decode_world_states(b, n + 1, sh, &sr) == Status::Oversized,
+           "states: 0 or more than 37 refused; the length must match the count");
+    expect(world_states_bytes(60) == 2 * 14 + 60 * 26, "states: 60 states make 2 messages");
+}
+
+void parked_object_sent_every_5s_only() {
+    std::printf("world send clock: parked objects\n");
+    WorldObjState2 still{};
+    still.pos[0] = 256 * 1000;
+    still.ang[1] = 1234;
+    WorldSendClock clk;
+    std::vector<double> sends;
+    for (int i = 0; i <= 300; ++i) {  // 30 s at 10 Hz, 1 km from a player
+        const double t = 100.0 + i * 0.1;
+        WorldObjState2 q = still;
+        q.ang[1] = static_cast<int16_t>(1234 + (i % 3) - 1);  // a jitter of a count or two is still "unchanged"
+        if (clk.due(7, t, 1000.0, q, 0.1)) sends.push_back(t - 100.0);
+    }
+    bool after_ok = true;
+    size_t early = 0;
+    for (size_t i = 0; i < sends.size(); ++i) {
+        if (sends[i] < 2.0 - 1e-6) ++early;
+        else if (i > 0 && sends[i - 1] >= 2.0 - 1e-6) after_ok = after_ok && std::fabs(sends[i] - sends[i - 1] - 5.0) < 1e-6;
+    }
+    expect(early == 20 && after_ok && sends.size() >= 25 && sends.size() <= 27,
+           "parked: today's rate for 2 s, then one state every 5 s");
+
+    WorldSendClock mv;
+    size_t moving = 0;
+    for (int i = 0; i <= 300; ++i) {
+        const double t = i * 0.1;
+        WorldObjState2 q = still;
+        q.pos[0] += static_cast<int32_t>(256 * 40.0 * t);  // 40 m/s
+        if (mv.due(8, t, 1000.0, q, 40.0)) ++moving;
+    }
+    expect(moving == 301, "moving: every tick at 10 Hz within 20 km");
+
+    WorldSendClock tx;  // a vehicle reports no speed: its position still moves it
+    size_t taxi = 0;
+    for (int i = 0; i <= 100; ++i) {
+        WorldObjState2 q = still;
+        q.pos[1] += 256 * i;  // 10 m/s
+        if (tx.due(9, i * 0.1, 1000.0, q, 0.0)) ++taxi;
+    }
+    expect(taxi == 101, "moving: a position change counts as moving even with no speed reported");
+
+    WorldSendClock wk;
+    for (int i = 0; i <= 40; ++i) wk.due(5, i * 0.1, 1000.0, still, 0.0);  // parked from 2 s on
+    WorldObjState2 turned = still;
+    turned.ang[1] = static_cast<int16_t>(still.ang[1] + 500);
+    const bool was_parked = wk.parked(5, 4.0);
+    const bool woke = wk.due(5, 4.1, 1000.0, turned, 0.0);
+    expect(was_parked && woke && !wk.parked(5, 4.1), "parked: a turn makes it due at once (not parked any more)");
+
+    WorldSendClock jn;
+    for (int i = 0; i <= 40; ++i) jn.due(6, i * 0.1, 1000.0, still, 0.0);
+    const bool quiet = !jn.due(6, 4.1, 1000.0, still, 0.0);
+    jn.send_all_next();
+    expect(quiet && jn.parked(6, 4.1) && jn.due(6, 4.2, 1000.0, still, 0.0) && !jn.due(6, 4.3, 1000.0, still, 0.0),
+           "parked: a join makes every object due once at the next tick");
+    WorldSendClock back;
+    expect(back.due(1, 10.0, 1000.0, still, 0.0) && !back.due(1, 10.05, 1000.0, still, 0.0) && back.due(1, 5.0, 1000.0, still, 0.0) &&
+               !back.due(1, 5.4, 50000.0, still, 0.0) && back.due(1, 5.5, 50000.0, still, 0.0),
+           "clock: the distance rates are kept, and a clock going back resets it");
+
+    // The 2026-11-28 GermanyCE mix (114 streamed aircraft, 378 states/s in v10): about 100 parked, the airborne
+    // flights 4 near and 10 far. 60 s of 60 Hz ticks; each tick's due states go in full messages.
+    WorldSendClock gc;
+    size_t states = 0, bytes = 0;
+    for (int i = 0; i < 3600; ++i) {
+        const double t = i / 60.0;
+        size_t due = 0;
+        for (uint16_t k = 0; k < 114; ++k) {
+            WorldObjState2 q = still;
+            const bool moves = k >= 100;
+            if (moves) q.pos[0] += static_cast<int32_t>(256 * 200.0 * t);
+            if (gc.due(k, t, k >= 104 ? 100000.0 : 1000.0, q, moves ? 200.0 : 0.0)) ++due;
+        }
+        states += due;
+        bytes += due ? world_states_bytes(due) : 0;
+    }
+    std::printf("    estimate: GermanyCE mix = %.0f states/s, %.0f bytes/s of states before UDP/ENet headers\n", states / 60.0,
+                bytes / 60.0);
+    expect(bytes / 60.0 < 3000.0, "parked: the GermanyCE mix stays under 3 KB/s of states (target 5 KB/s with headers)");
+}
+
 void world_stream_tests() {
     std::printf("world stream\n");
-    expect(sizeof(WorldObjState) == 35 && sizeof(WorldStatesHead) == 13 && kWorldStatesBytes == 993 &&
-               sizeof(WorldEventRec) == 8 && kWorldEventsBytes == 525 && kWorldStatesBytes < 1024,
-           "stream: sizes (35 per object, 28 per datagram = 993 bytes; events 8 each, 525)");
+    expect(sizeof(WorldObjState) == 35 && sizeof(WorldEventRec) == 8 && kWorldEventsBytes == 525,
+           "stream: sizes (a seat's pose 35; events 8 each, 525)");
     ObjPose p{{123456.789, -98765.4321, 3048.25}, {250.0f, -31.5f, 4.2f}, {0.2f, 3.1f, -1.4f}, {0.05f, -0.3f, 1.2f}};
     WorldObjState q{};
     quantise(p, &q);
@@ -8508,30 +8689,15 @@ void world_stream_tests() {
     expect(std::fabs(std::fabs(r.ang[0]) - 3.14159265f) < 0.001f && std::fabs(r.ang[2] - (7.0f - 6.2831853f)) < 0.001f,
            "stream: angles wrap into -pi..pi");
 
-    std::vector<WorldObjState> recs(kWorldStatesMax + 1);
-    for (size_t i = 0; i < recs.size(); ++i) {
-        recs[i].kind = 1;
-        recs[i].a = static_cast<uint16_t>(i);
-        recs[i].b = 2;
-    }
+    std::vector<WorldObjState2> recs(kWorldStatesMax + 1);
+    for (size_t i = 0; i < recs.size(); ++i) recs[i].key = static_cast<uint16_t>(i);
     uint8_t b[1100];
-    WorldStatesHead sh{};
-    const WorldObjState* sr = nullptr;
-    const size_t n = encode_world_states(9, 123456, recs.data(), kWorldStatesMax, b, sizeof(b));
-    expect(n == 993 && peek_world_type(b, n) == 23 && decode_world_states(b, n, sh, &sr) == Status::Ok && sh.count == 28 &&
-               sh.seq == 9 && sh.host_ms == 123456 && sr[27].a == 27,
-           "stream: a full states message round-trips");
-    expect(encode_world_states(1, 0, recs.data(), kWorldStatesMax + 1, b, sizeof(b)) == 0 &&
-               encode_world_states(1, 0, recs.data(), 0, b, sizeof(b)) == 0,
-           "stream: 0 or more than 28 states are refused");
-    expect(decode_world_states(b, n - 1, sh, &sr) == Status::Truncated && decode_world_states(b, n + 1, sh, &sr) == Status::Oversized,
-           "stream: states length must match the count");
     size_t msgs = 0, total = 0;
-    world_batches(recs.data(), 60, kWorldStatesMax, [&](const WorldObjState*, size_t k) {
+    world_batches(recs.data(), 60, kWorldStatesMax, [&](const WorldObjState2*, size_t k) {
         ++msgs;
         total += k;
     });
-    expect(msgs == 3 && total == 60 && world_states_bytes(60) == 3 * 13 + 60 * 35, "stream: 60 states make 3 messages");
+    expect(msgs == 2 && total == 60, "stream: 60 states make 2 messages");
     WorldEventRec ev[3] = {{kEventDestroyed, 1, 3, 1, 0}, {kEventAwake, 1, 4, 0, 0}, {kEventPlacedDamage, 3, 12, 7, 60}};
     WorldEventsHead eh{};
     const WorldEventRec* er = nullptr;
@@ -8542,11 +8708,6 @@ void world_stream_tests() {
     expect(world_send_interval(5000) == 0.1 && world_send_interval(50000) == 0.5 && world_send_interval(200000) == 1.0 &&
                world_send_interval(std::numeric_limits<double>::quiet_NaN()) == 1.0,
            "stream: 10 Hz near (< 20 km), 2 Hz to 80 km, 1 Hz beyond");
-    WorldSendClock clk;
-    const uint64_t k = world_key(1, 3, 1);
-    expect(clk.due(k, 10.0, 1000) && !clk.due(k, 10.05, 1000) && clk.due(k, 10.1, 1000) && !clk.due(k, 10.5, 50000) &&
-               clk.due(k, 10.6, 50000) && clk.due(k, 5.0, 1000),
-           "stream: the send clock follows the distance, and a clock going back resets it");
 
     WorldEventTracker tr;
     std::vector<WorldEventRec> out;
@@ -8597,7 +8758,7 @@ void world_stream_tests() {
     const bool sent = h.core.send_world(h.slot, h.gen, b, en, true) &&
                       h.core.send_world(h.slot, h.gen, b, 0, false) == false;
     uint8_t sb[1100];
-    const size_t sn = encode_world_states(1, 1000, recs.data(), kWorldStatesMax, sb, sizeof(sb));
+    const size_t sn = encode_world_states(1, 1000, 0, recs.data(), kWorldStatesMax, sb, sizeof(sb));
     const bool sent2 = h.core.send_world(h.slot, h.gen, sb, sn, false);
     WorldPacket got[8];
     size_t ng = 0;
@@ -8606,7 +8767,7 @@ void world_stream_tests() {
         ng = c->poll_world(got, 8);
         for (size_t i = 0; i < ng; ++i) {
             have_e = have_e || peek_world_type(got[i].data, got[i].len) == 24;
-            have_s = have_s || (peek_world_type(got[i].data, got[i].len) == 23 && got[i].len == 993);
+            have_s = have_s || (peek_world_type(got[i].data, got[i].len) == 23 && got[i].len == kWorldStatesBytes);
         }
         return have_e && have_s;
     });
@@ -9265,7 +9426,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     std::printf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 44,
+               kWorldTypeLast == 45,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -9319,8 +9480,8 @@ void jet_frame_tests() {
     std::printf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               kWorldTypeLast == 44,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 45,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -10582,8 +10743,9 @@ void bot_world_join_tests() {
     bc.log = bot_log;
     const bot::BotResult r = bot::run_bot(bc);
     s.finish();
-    expect(r.code == 0 && r.world_tag != 0 && r.mission_offered && r.mission_chunks >= 1 && r.world_states >= 10,
-           "loopback: the bot asks for the mission with a seat tag, Hellos with it, and receives the world stream");
+    expect(r.code == 0 && r.world_tag != 0 && r.mission_offered && r.mission_chunks >= 1 && r.world_states >= 10 &&
+               r.world_key_tables == 1 && r.world_states_keyed >= 9,
+           "loopback: the bot asks for the mission with a seat tag, Hellos with it, and receives the keyed world stream");
 }
 
 
@@ -11336,7 +11498,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 10 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 11 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -11393,6 +11555,9 @@ int main(int argc, char** argv) {
     world_seat_tests();
     world_remote_tests();
     world_mission_tests();
+    world_key_table_same_order();
+    worldobj2_roundtrip();
+    parked_object_sent_every_5s_only();
     world_stream_tests();
     world_seat_rule_tests();
     world_avatar_tests();

@@ -22,20 +22,197 @@ inline uint64_t world_key(uint8_t kind, uint16_t a, uint16_t b) {
     return (static_cast<uint64_t>(kind) << 32) | (static_cast<uint64_t>(a) << 16) | b;
 }
 
-/// <summary>Per object: when it was last sent. Due when the interval for its distance has passed.</summary>
+inline constexpr double kParkedSpeed = 0.5;  // m/s: below it, and not 1 m from where it became still, an object is still
+inline constexpr double kParkedDrift = 1.0;  // metres
+inline constexpr int kParkedAngle = 36;      // 2^-16 turns (0.2 degrees) per axis from where it became still
+inline constexpr double kParkedAfter = 2.0;  // seconds still before it counts as parked
+inline constexpr double kParkedEvery = 5.0;  // seconds between states of a parked object
+
+/// <summary>
+/// Per key: when it was last sent and since when it is still. Due when the interval for its distance has passed or,
+/// parked (still for kParkedAfter), every kParkedEvery. A clock going back sends at once and starts over.
+/// </summary>
 class WorldSendClock {
 public:
-    bool due(uint64_t key, double now, double dist_m) {
-        auto it = last_.find(key);
-        if (it != last_.end() && now - it->second < world_send_interval(dist_m) - 1e-6 && now >= it->second) return false;
-        last_[key] = now;
+    bool due(uint16_t key, double now, double dist_m, const WorldObjState2& q, double speed) {
+        Entry& e = map_[key];
+        if (!e.seen || now < e.still_since || !still(e, q, speed)) {
+            e.seen = true;
+            e.still_since = now;
+            for (int i = 0; i < 3; ++i) {
+                e.pos[i] = q.pos[i];
+                e.ang[i] = q.ang[i];
+            }
+        }
+        const double iv = now - e.still_since >= kParkedAfter - 1e-6 ? kParkedEvery : world_send_interval(dist_m);
+        if (e.sent && now >= e.last && now - e.last < iv - 1e-6) return false;
+        e.sent = true;
+        e.last = now;
         return true;
     }
-    void clear() { last_.clear(); }
-    size_t size() const { return last_.size(); }
+    bool parked(uint16_t key, double now) const {
+        auto it = map_.find(key);
+        return it != map_.end() && it->second.seen && now - it->second.still_since >= kParkedAfter - 1e-6;
+    }
+    /// <summary>A joiner: every object is due once at the next tick, parked or not.</summary>
+    void send_all_next() {
+        for (auto& kv : map_) kv.second.sent = false;
+    }
+    void clear() { map_.clear(); }
+    size_t size() const { return map_.size(); }
 
 private:
-    std::unordered_map<uint64_t, double> last_;
+    struct Entry {
+        bool seen = false, sent = false;
+        double last = 0, still_since = 0;
+        int32_t pos[3] = {};
+        int16_t ang[3] = {};
+    };
+    static bool still(const Entry& e, const WorldObjState2& q, double speed) {
+        if (!(speed < kParkedSpeed)) return false;
+        double d2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            const double d = (static_cast<double>(q.pos[i]) - e.pos[i]) / 256.0;
+            d2 += d * d;
+            const int da = static_cast<int16_t>(static_cast<uint16_t>(static_cast<uint16_t>(q.ang[i]) - static_cast<uint16_t>(e.ang[i])));
+            if (da > kParkedAngle || da < -kParkedAngle) return false;
+        }
+        return d2 < kParkedDrift * kParkedDrift;
+    }
+    std::unordered_map<uint16_t, Entry> map_;
+};
+
+/// <summary>FNV-1a over a type name in lower case, chained onto h (a slot's hash, in member order; 0 starts one).</summary>
+inline uint32_t world_type_hash(uint32_t h, const char* name) {
+    if (h == 0) h = 2166136261u;
+    for (const char* c = name; c && *c; ++c) {
+        const char l = (*c >= 'A' && *c <= 'Z') ? static_cast<char>(*c - 'A' + 'a') : *c;
+        h = (h ^ static_cast<uint8_t>(l)) * 16777619u;
+    }
+    return (h ^ 0x1fu) * 16777619u;  // a separator: "AB" then "C" is not "A" then "BC"
+}
+
+/// <summary>
+/// The v11 stream keys: the members of the slots in the order given (the mission's slot order), numbered from 0. An
+/// absent slot (0 members) takes none. Slots that would pass key 65,535 get none (truncated()).
+/// </summary>
+class WorldKeyTable {
+public:
+    static constexpr size_t kMaxKeys = 65535;
+    void build(const std::vector<WorldKeySlot>& slots) {
+        slots_.clear();
+        base_.clear();
+        by_slot_.clear();
+        truncated_ = false;
+        size_t n = 0;
+        for (const WorldKeySlot& s : slots) {
+            if (n + s.members > kMaxKeys) {
+                truncated_ = true;
+                break;
+            }
+            by_slot_[s.slot] = slots_.size();
+            slots_.push_back(s);
+            base_.push_back(static_cast<uint32_t>(n));
+            n += s.members;
+        }
+        size_ = n;
+    }
+    void clear() { build({}); }
+    /// <summary>The key of member `member` of slot `slot`, or -1.</summary>
+    int key_of(uint16_t slot, int member) const {
+        auto it = by_slot_.find(slot);
+        if (it == by_slot_.end() || member < 0 || member >= slots_[it->second].members) return -1;
+        return static_cast<int>(base_[it->second]) + member;
+    }
+    /// <summary>The slot and member a key names, and the index of its slot in slots().</summary>
+    bool member_of(uint16_t key, uint16_t* slot, uint8_t* member, size_t* entry = nullptr) const {
+        if (key >= size_) return false;
+        size_t i = static_cast<size_t>(std::upper_bound(base_.begin(), base_.end(), static_cast<uint32_t>(key)) - base_.begin());
+        while (i > 0) {  // the last slot starting at or before key that has members past it
+            --i;
+            if (key < base_[i] + slots_[i].members) {
+                *slot = slots_[i].slot;
+                *member = static_cast<uint8_t>(key - base_[i]);
+                if (entry) *entry = i;
+                return true;
+            }
+        }
+        return false;
+    }
+    size_t size() const { return size_; }
+    bool truncated() const { return truncated_; }
+    const std::vector<WorldKeySlot>& slots() const { return slots_; }
+
+private:
+    std::vector<WorldKeySlot> slots_;
+    std::vector<uint32_t> base_;
+    std::unordered_map<uint16_t, size_t> by_slot_;
+    size_t size_ = 0;
+    bool truncated_ = false;
+};
+
+/// <summary>
+/// The host's table against ours, slot by slot: ok[i] when our slot host.slots()[i].slot has the same members and type
+/// hash. The others fail closed (their states are not applied); differing lists them and our slots the host lacks,
+/// sorted.
+/// </summary>
+struct KeyTableMatch {
+    std::vector<uint8_t> ok;
+    std::vector<uint16_t> differing;
+    size_t keys_ok = 0, keys_off = 0;
+};
+inline KeyTableMatch match_key_tables(const WorldKeyTable& host, const std::vector<WorldKeySlot>& ours) {
+    KeyTableMatch m;
+    std::unordered_map<uint16_t, const WorldKeySlot*> mine;
+    for (const WorldKeySlot& s : ours) mine[s.slot] = &s;
+    for (const WorldKeySlot& h : host.slots()) {
+        auto it = mine.find(h.slot);
+        const WorldKeySlot* o = it == mine.end() ? nullptr : it->second;
+        const bool same = o ? (o->members == h.members && o->hash == h.hash) : h.members == 0;
+        m.ok.push_back(same ? 1 : 0);
+        (same ? m.keys_ok : m.keys_off) += h.members;
+        if (!same) m.differing.push_back(h.slot);
+        if (o) mine.erase(it);
+    }
+    for (const auto& kv : mine)
+        if (kv.second->members) m.differing.push_back(kv.first);
+    std::sort(m.differing.begin(), m.differing.end());
+    return m;
+}
+
+/// <summary>A key table's parts, in order (they come on the reliable channel). add() is true when a part completes one.</summary>
+class KeyTableAssembly {
+public:
+    bool add(const WorldKeyTableHead& h, const WorldKeySlot* s) {
+        if (h.part == 0) {
+            building_.clear();
+            mission_b_ = h.mission_id;
+            table_b_ = h.table;
+            parts_b_ = h.parts;
+            next_ = 0;
+        }
+        if (h.part != next_ || h.mission_id != mission_b_ || h.table != table_b_ || h.parts != parts_b_) {
+            next_ = kIdle;  // out of order: wait for a new part 0
+            return false;
+        }
+        building_.insert(building_.end(), s, s + h.count);
+        if (++next_ < parts_b_) return false;
+        slots_.swap(building_);
+        building_.clear();
+        mission_ = mission_b_;
+        table_ = table_b_;
+        next_ = kIdle;
+        return true;
+    }
+    uint32_t mission() const { return mission_; }
+    uint8_t table_id() const { return table_; }
+    const std::vector<WorldKeySlot>& slots() const { return slots_; }
+
+private:
+    static constexpr uint8_t kIdle = 0xff;
+    std::vector<WorldKeySlot> slots_, building_;
+    uint32_t mission_ = 0, mission_b_ = 0;
+    uint8_t table_ = 0, table_b_ = 0, parts_b_ = 0, next_ = kIdle;
 };
 
 /// <summary>What the host saw of an object at one walk.</summary>
@@ -169,7 +346,7 @@ size_t world_batches(const Rec* r, size_t n, size_t per_msg, Emit&& emit) {
 /// <summary>Bytes on the wire for n states sent in full messages (UDP/ENet headers not included).</summary>
 inline size_t world_states_bytes(size_t n) {
     const size_t msgs = (n + kWorldStatesMax - 1) / kWorldStatesMax;
-    return msgs * sizeof(WorldStatesHead) + n * sizeof(WorldObjState);
+    return msgs * sizeof(WorldStatesHead) + n * sizeof(WorldObjState2);
 }
 
 }  // namespace LazyWorks::SF2Patch::net

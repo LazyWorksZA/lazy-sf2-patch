@@ -383,8 +383,10 @@ void ClientCore::run() {
     auto handle_world = [&](uint8_t channel, uint8_t wt, const uint8_t* data, size_t len, double rx) {
         WorldStatesHead sh;
         WorldEventsHead eh;
-        const WorldObjState* sr = nullptr;
+        const WorldObjState2* sr = nullptr;
         const WorldEventRec* er = nullptr;
+        WorldKeyTableHead kth;
+        const WorldKeySlot* ks = nullptr;
         AvatarStateMsg am;
         WorldSnapshotMsg snm;
         HitMsg hm;
@@ -402,6 +404,8 @@ void ClientCore::run() {
                          decode_world_states(data, len, sh, &sr) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::WorldEvents) && channel == kChannelReliable &&
                          decode_world_events(data, len, eh, &er) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::WorldKeyTable) && channel == kChannelReliable &&
+                         decode_key_table_part(data, len, kth, &ks) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::AvatarState) && channel == kChannelReliable &&
                          decode(data, len, am) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::HitApply) && channel == kChannelReliable &&

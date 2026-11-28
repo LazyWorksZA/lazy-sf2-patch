@@ -559,6 +559,15 @@ void* client_avatar_object(int peer);
 bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b);
 /// <summary>The object a key names here (and its id), or null.</summary>
 void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id);
+/// <summary>No v11 stream key (world_key_of).</summary>
+inline constexpr uint16_t kNoWorldKey = 0xffff;
+/// <summary>
+/// The v11 stream key of an object (its index in the key table this PC uses: the host's own, or on a client the host's
+/// where its slot matches ours), or kNoWorldKey.
+/// </summary>
+uint16_t world_key_of(void* obj);
+/// <summary>The object a v11 stream key names here, or null (also for a slot that differs from the host's).</summary>
+void* world_obj_of(uint16_t key);
 /// <summary>The local player's object id, or 0xffffffff.</summary>
 uint32_t world_player_id();
 /// <summary>An object's position, id and whether its damage level is below destroyed. SEH-guarded.</summary>

@@ -256,6 +256,7 @@ T clamp_round(double v, double scale) {
     return static_cast<T>(x < lo ? lo : x > hi ? hi : x);
 }
 constexpr double kPi = 3.14159265358979323846;
+constexpr double kPos2Scale = 256.0;
 constexpr double kPosScale = 100.0, kVelScale = 20.0, kRateScale = 1000.0, kAngScale = 65536.0 / (2.0 * kPi);
 
 int16_t quantise_angle(double a) {
@@ -319,11 +320,63 @@ void dequantise(const WorldObjState& q, ObjPose* p) {
     }
 }
 
-size_t encode_world_states(uint32_t seq, uint32_t host_ms, const WorldObjState* s, size_t n, uint8_t* out, size_t cap) {
-    return encode_batch<WorldStatesHead>(WorldType::WorldStates, seq, host_ms, s, n, kWorldStatesMax, out, cap);
+void quantise(const ObjPose& p, WorldObjState2* q) {
+    for (int i = 0; i < 3; ++i) {
+        q->pos[i] = clamp_round<int32_t>(p.pos[i], kPos2Scale);
+        q->vel[i] = clamp_round<int16_t>(p.vel[i], kVelScale);
+        q->ang[i] = quantise_angle(p.ang[i]);
+    }
 }
-Status decode_world_states(const uint8_t* data, size_t len, WorldStatesHead& head, const WorldObjState** states) {
+
+void dequantise(const WorldObjState2& q, ObjPose* p) {
+    for (int i = 0; i < 3; ++i) {
+        p->pos[i] = q.pos[i] / kPos2Scale;
+        p->vel[i] = static_cast<float>(q.vel[i] / kVelScale);
+        p->ang[i] = static_cast<float>(q.ang[i] / kAngScale);
+        p->rates[i] = 0.0f;
+    }
+}
+
+size_t encode_world_states(uint32_t seq, uint32_t host_ms, uint8_t table, const WorldObjState2* s, size_t n, uint8_t* out,
+                           size_t cap) {
+    const size_t len = encode_batch<WorldStatesHead>(WorldType::WorldStates, seq, host_ms, s, n, kWorldStatesMax, out, cap);
+    if (len) out[offsetof(WorldStatesHead, table)] = table;
+    return len;
+}
+Status decode_world_states(const uint8_t* data, size_t len, WorldStatesHead& head, const WorldObjState2** states) {
     return decode_batch(WorldType::WorldStates, data, len, kWorldStatesMax, head, states);
+}
+
+size_t encode_key_table_part(uint32_t mission_id, uint8_t table, uint8_t part, uint8_t parts, const WorldKeySlot* s,
+                             size_t n, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(WorldKeyTableHead) + n * sizeof(WorldKeySlot);
+    if (!out || !s || n == 0 || n > kKeySlotsPerPart || parts == 0 || parts > kKeyTableMaxParts || part >= parts || cap < len)
+        return 0;
+    WorldKeyTableHead h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::WorldKeyTable)};
+    h.mission_id = mission_id;
+    h.table = table;
+    h.part = part;
+    h.parts = parts;
+    h.count = static_cast<uint8_t>(n);
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), s, n * sizeof(WorldKeySlot));
+    return len;
+}
+Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead& head, const WorldKeySlot** slots) {
+    const Status st = check(data, len, WorldType::WorldKeyTable);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(WorldKeyTableHead)) return Status::Truncated;
+    WorldKeyTableHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.count == 0 || h.count > kKeySlotsPerPart || h.parts == 0 || h.parts > kKeyTableMaxParts || h.part >= h.parts)
+        return Status::Oversized;
+    const size_t want = sizeof(WorldKeyTableHead) + h.count * sizeof(WorldKeySlot);
+    if (len < want) return Status::Truncated;
+    if (len > want) return Status::Oversized;
+    head = h;
+    *slots = reinterpret_cast<const WorldKeySlot*>(data + sizeof(WorldKeyTableHead));
+    return Status::Ok;
 }
 size_t encode_world_events(uint32_t seq, uint32_t host_ms, const WorldEventRec* e, size_t n, uint8_t* out, size_t cap) {
     return encode_batch<WorldEventsHead>(WorldType::WorldEvents, seq, host_ms, e, n, kWorldEventsMax, out, cap);

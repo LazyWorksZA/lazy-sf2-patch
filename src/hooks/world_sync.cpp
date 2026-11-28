@@ -14,6 +14,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -1795,6 +1796,45 @@ void* seat_object(int member) {
     return obj;
 }
 
+// The key table's slots, built the same way on every PC once the mission's objects exist: every slot record in the
+// mission's slot order, its member count (0 when its spawn draw failed) and the hash of its members' type names in
+// member order. See lazy-sf2-recon: recon-notes §30.
+std::vector<net::WorldKeySlot> key_slots(const SlotTable& t, const Om& om) {
+    std::vector<net::WorldKeySlot> out;
+    out.reserve(static_cast<size_t>(t.count));
+    for (int i = 0; i < t.count; ++i) {
+        SlotRaw s{};
+        if (!read_slot(t, i, &s)) break;
+        net::WorldKeySlot k{static_cast<uint16_t>(i), 0, 0};
+        if (s.formation != 0xffffffffu && s.members > 0) {
+            k.members = static_cast<uint8_t>(s.members);
+            for (int m = 0; m < s.members; ++m) {
+                ObjRaw r{};
+                k.hash = net::world_type_hash(k.hash, read_object(om, s.ids[m], &r) ? r.type : "?");
+            }
+        }
+        out.push_back(k);
+    }
+    return out;
+}
+
+// The key table in parts; false if a part could not be queued.
+template <class Send>
+bool send_key_table(uint32_t mission, uint8_t table, const net::WorldKeyTable& keys, Send&& send) {
+    const std::vector<net::WorldKeySlot>& s = keys.slots();
+    const size_t parts = (s.size() + net::kKeySlotsPerPart - 1) / net::kKeySlotsPerPart;
+    if (parts == 0 || parts > net::kKeyTableMaxParts) return false;
+    uint8_t buf[net::kWorldMaxMessage];
+    bool ok = true;
+    for (size_t p = 0; p < parts; ++p) {
+        const size_t first = p * net::kKeySlotsPerPart, n = (std::min)(net::kKeySlotsPerPart, s.size() - first);
+        const size_t len = net::encode_key_table_part(mission, table, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
+                                                      s.data() + first, n, buf, sizeof(buf));
+        ok = ok && len && send(buf, len);
+    }
+    return ok;
+}
+
 struct HostStream {
     const void* msn = nullptr;
     const BYTE* slots = nullptr;  // the slot array of the mission being streamed: a new one starts over
@@ -1803,6 +1843,9 @@ struct HostStream {
     StreamMasks masks[2];
     uintptr_t gm = 0, nv = 0, af = 0;
     net::WorldSendClock clock;
+    net::WorldKeyTable keys;
+    uint8_t table = 0;  // the key table's id: a new one with every reset
+    int parked = 0, moving = 0;  // at the last walk
     net::WorldEventTracker tracker;
     uint32_t seq = 0, eseq = 0;
     double next_events = 0, next_report = 0, next_waypoints = 0;
@@ -1824,6 +1867,12 @@ void* world_member_object(int member) {
 bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
     if (!g_world_host.load(std::memory_order_acquire) || !send) return true;
     std::vector<net::WorldEventRec> ev;
+    if (g_hs && g_hs->mission == g_published_id && g_hs->keys.size()) {
+        const bool keyed = send_key_table(g_hs->mission, g_hs->table, g_hs->keys,
+                                          [&](const uint8_t* b, size_t n) { return send(slot, b, n, true); });
+        if (!keyed) LOG("world: key table for client %d NOT all queued", slot + 1);
+        g_hs->clock.send_all_next();  // the joiner gets every object's state, the parked ones too, at the next tick
+    }
     if (g_hs && g_hs->mission == g_published_id) g_hs->tracker.snapshot(&ev);
     const size_t cap = net::kSnapshotMaxParts * net::kWorldEventsMax;
     if (ev.size() > cap) {
@@ -1880,14 +1929,20 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
         hs.gm = module_if(L"GroundMobileObject.dll", kGmStamp, kGmSize, "GroundMobileObject.dll");
         hs.nv = module_if(L"NavalObject.dll", kNvStamp, kNvSize, "NavalObject.dll");
         hs.af = module_if(L"AircraftFormation.dll", kAfStamp, kAfSize, "AircraftFormation.dll");
+        hs.keys.build(key_slots(t, om));
+        ++hs.table;
+        if (hs.keys.truncated()) LOG("world: stream: the key table stops at %zu keys; later slots are not streamed",
+                                     hs.keys.size());
+        // Clients already in the session get the new table now; a joiner gets it with its snapshot.
+        send_key_table(hs.mission, hs.table, hs.keys, [&](const uint8_t* b, size_t n) { return send(b, n, true); });
     }
     const bool have_masks = hs.have_masks;
     const uintptr_t gm = hs.gm, nv = hs.nv;
     const bool event_walk = now >= hs.next_events || now < hs.next_events - 2 * kEventEvery;
     if (event_walk) hs.next_events = now + kEventEvery;
-    std::vector<net::WorldObjState> out;
+    std::vector<net::WorldObjState2> out;
     std::vector<net::WorldEventRec> ev;
-    int movers = 0, statics = 0;
+    int movers = 0, statics = 0, parked = 0, streamed = 0;
     for (int i = 0; i < t.count; ++i) {
         SlotRaw s{};
         if (!read_slot(t, i, &s)) break;
@@ -1931,13 +1986,18 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
                 const double dd = std::sqrt(dx * dx + dy * dy + dz * dz);
                 if (dd < d) d = dd;
             }
-            if (!hs.clock.due(net::world_key(kind, static_cast<uint16_t>(i), static_cast<uint16_t>(m)), now, d)) continue;
-            net::WorldObjState q{};
-            q.kind = kind;
-            q.a = static_cast<uint16_t>(i);
-            q.b = static_cast<uint16_t>(m);
+            const int key = hs.keys.key_of(static_cast<uint16_t>(i), m);
+            if (key < 0) continue;
+            net::WorldObjState2 q{};
+            q.key = static_cast<uint16_t>(key);
             net::quantise(f.pose, &q);
-            out.push_back(q);
+            const double speed = std::sqrt(static_cast<double>(f.pose.vel[0]) * f.pose.vel[0] +
+                                           static_cast<double>(f.pose.vel[1]) * f.pose.vel[1] +
+                                           static_cast<double>(f.pose.vel[2]) * f.pose.vel[2]);
+            const bool due = hs.clock.due(q.key, now, d, q, speed);
+            ++streamed;
+            if (hs.clock.parked(q.key, now)) ++parked;
+            if (due) out.push_back(q);
         }
     }
     if (event_walk && now >= hs.next_waypoints) {  // every 10 s: the clients' formations cannot drift for long
@@ -1966,8 +2026,10 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
     }
     const uint32_t ms = static_cast<uint32_t>(now * 1000.0);
     uint8_t buf[net::kWorldMaxMessage];
-    net::world_batches(out.data(), out.size(), net::kWorldStatesMax, [&](const net::WorldObjState* r, size_t n) {
-        const size_t len = net::encode_world_states(++hs.seq, ms, r, n, buf, sizeof(buf));
+    hs.parked = parked;
+    hs.moving = streamed;
+    net::world_batches(out.data(), out.size(), net::kWorldStatesMax, [&](const net::WorldObjState2* r, size_t n) {
+        const size_t len = net::encode_world_states(++hs.seq, ms, hs.table, r, n, buf, sizeof(buf));
         if (len && send(buf, len, false)) {
             hs.state_bytes += len;
             ++hs.msgs;
@@ -1990,12 +2052,14 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
     if (!hs.logged_start) {
         hs.logged_start = true;
         hs.next_report = now + 10.0;
-        LOG("world: stream on: %d moving and %d static mission objects; masks %s", movers, statics,
-            have_masks ? "read" : "NOT read (no wake-up events)");
+        LOG("world: stream on: %d moving and %d static mission objects; masks %s; key table %u: %zu keys in %zu slots",
+            movers, statics, have_masks ? "read" : "NOT read (no wake-up events)", static_cast<unsigned>(hs.table),
+            hs.keys.size(), hs.keys.slots().size());
     } else if (now >= hs.next_report) {
         hs.next_report = now + 10.0;
-        LOG("world: stream: %llu states (%llu bytes in %llu messages), %llu events, %llu send failures so far",
-            hs.states, hs.state_bytes, hs.msgs, hs.events, hs.send_fail);
+        LOG("world: stream: %llu states (%llu bytes in %llu messages), %llu events, %llu send failures so far; %d of %d "
+            "streamed objects parked (every %.0f s)",
+            hs.states, hs.state_bytes, hs.msgs, hs.events, hs.send_fail, hs.parked, hs.moving, net::kParkedEvery);
     }
 }
 
@@ -2010,11 +2074,60 @@ struct ClientStream {
     std::unordered_map<uint64_t, bool> destroyed;    // keys the host destroyed: late states are not written on the wreck
     int skip_parts = 0;  // WorldEvents parts of a snapshot for another mission: not applied
     uintptr_t af = 0;
-    uint64_t applied = 0, stale = 0, missing = 0, not_remote = 0, events = 0;
+    uint64_t applied = 0, stale = 0, missing = 0, not_remote = 0, events = 0, differing = 0, no_table = 0;
     double next_report = 0;
     bool logged_first = false, logged_refresh = false;
+    std::vector<net::WorldKeySlot> ours;  // our key slots, read at the reset while every object is still there
+    net::KeyTableMatch match;             // the host's table against ours; empty: none, or for another mission
+    uint8_t table = 0;
+    bool matched = false;
 };
 ClientStream* g_cs = nullptr;
+
+bool world_tables(SlotTable* t, Om* om, uint32_t* player);  // below, with the keys
+
+// The host's key table (world join): kept whatever we fly, and matched against ours once we fly its mission.
+net::KeyTableAssembly g_keys_in;
+net::WorldKeyTable g_host_keys;
+bool g_keys_new = false;
+
+// Matches the host's table against ours once per table and flight; one log line. Fail closed: a slot that differs
+// (another spawn outcome or other types) keeps no keys here, and a table for another mission none at all.
+void match_keys(ClientStream& cs) {
+    if ((cs.matched && !g_keys_new) || g_keys_in.slots().empty()) return;
+    g_keys_new = false;
+    cs.matched = true;
+    cs.table = g_keys_in.table_id();
+    cs.match = net::KeyTableMatch{};
+    if (g_keys_in.mission() != cs.mission) {
+        LOG("world: key table %u from the host is for mission 0x%08lx, not ours (0x%08lx): its states are not applied",
+            static_cast<unsigned>(cs.table), static_cast<unsigned long>(g_keys_in.mission()),
+            static_cast<unsigned long>(cs.mission));
+        return;
+    }
+    cs.match = net::match_key_tables(g_host_keys, cs.ours);
+    if (cs.match.differing.empty()) {
+        LOG("world: key table %u from the host: %zu keys in %zu slots, all as ours", static_cast<unsigned>(cs.table),
+            g_host_keys.size(), g_host_keys.slots().size());
+        return;
+    }
+    auto members = [](const std::vector<net::WorldKeySlot>& v, uint16_t slot) {
+        for (const net::WorldKeySlot& s : v)
+            if (s.slot == slot) return static_cast<int>(s.members);
+        return -1;
+    };
+    std::string list;
+    for (size_t i = 0; i < cs.match.differing.size() && i < 8; ++i) {
+        const uint16_t s = cs.match.differing[i];
+        char one[64];
+        std::snprintf(one, sizeof(one), "%s%u (host %d members, here %d)", i ? ", " : "", static_cast<unsigned>(s),
+                      members(g_host_keys.slots(), s), members(cs.ours, s));
+        list += one;
+    }
+    if (cs.match.differing.size() > 8) list += ", ...";
+    LOG("world: key table %u from the host: %zu of %zu keys match ours; %zu slot(s) differ and get no states here: %s",
+        static_cast<unsigned>(cs.table), cs.match.keys_ok, g_host_keys.size(), cs.match.differing.size(), list.c_str());
+}
 
 bool write_pose(BYTE* obj, int group, const net::ObjPose& p) {
     __try {
@@ -2091,6 +2204,14 @@ bool write_i16(BYTE* p, int16_t v) {
 }  // namespace
 
 void world_client_apply(const uint8_t* data, size_t len, double host_now) {
+    if (g_join && net::peek_world_type(data, len) == static_cast<uint8_t>(net::WorldType::WorldKeyTable)) {
+        net::WorldKeyTableHead kh;
+        const net::WorldKeySlot* ks = nullptr;
+        if (net::decode_key_table_part(data, len, kh, &ks) == net::Status::Ok && g_keys_in.add(kh, ks)) {
+            g_host_keys.build(g_keys_in.slots());
+            g_keys_new = true;
+        }
+    }
     if (!g_join || g_flying_id == 0) return;
     seat_state_retry();
     if (!g_cs) g_cs = new (std::nothrow) ClientStream;
@@ -2112,7 +2233,10 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         cs.destroyed.clear();
         cs.have_masks = read_stream_masks(cs.masks);
         cs.af = module_if(L"AircraftFormation.dll", kAfStamp, kAfSize, "AircraftFormation.dll");
+        cs.ours = key_slots(t, om);
+        cs.matched = false;
     }
+    match_keys(cs);
     if (!cs.have_masks) return;
     BYTE* own_jet = nullptr;  // never written from the stream
     int own_group = 0;
@@ -2169,17 +2293,33 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     }
     if (wt == static_cast<uint8_t>(net::WorldType::WorldStates)) {
         net::WorldStatesHead h;
-        const net::WorldObjState* r = nullptr;
+        const net::WorldObjState2* r = nullptr;
         if (net::decode_world_states(data, len, h, &r) != net::Status::Ok) return;
         double age = host_now - h.host_ms / 1000.0;
         if (!(age > 0)) age = 0;
         if (age > 1.0) age = 1.0;
         for (size_t i = 0; i < h.count; ++i) {
-            net::WorldObjState q;
+            net::WorldObjState2 q;
             std::memcpy(&q, &r[i], sizeof(q));
+            if (!cs.matched || h.table != cs.table || cs.match.ok.empty()) {
+                ++cs.no_table;
+                continue;
+            }
+            uint16_t slot = 0;
+            uint8_t member = 0;
+            size_t entry = 0;
+            if (!g_host_keys.member_of(q.key, &slot, &member, &entry)) {
+                ++cs.missing;
+                continue;
+            }
+            if (entry >= cs.match.ok.size() || !cs.match.ok[entry]) {
+                ++cs.differing;
+                continue;
+            }
+            const uint8_t kind = static_cast<uint8_t>(slot < t.first_ground ? net::KeyKind::Aircraft : net::KeyKind::Ground);
             BYTE* obj = nullptr;
             int group = 0;
-            if (!object_of(q.kind, q.a, q.b, &obj, &group)) {
+            if (!object_of(kind, slot, member, &obj, &group)) {
                 ++cs.missing;
                 continue;
             }
@@ -2187,18 +2327,19 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
                 static uint32_t logged_epoch = 0xffffffffu;
                 if (logged_epoch != sim_player_epoch()) {
                     logged_epoch = sim_player_epoch();
-                    LOG("world: ERR stream: a host state (kind %u, %u:%u) targets our own jet %p; skipped",
-                        static_cast<unsigned>(q.kind), static_cast<unsigned>(q.a), static_cast<unsigned>(q.b), obj);
+                    LOG("world: ERR stream: a host state (key %u, kind %u, %u:%u) targets our own jet %p; skipped",
+                        static_cast<unsigned>(q.key), static_cast<unsigned>(kind), static_cast<unsigned>(slot),
+                        static_cast<unsigned>(member), obj);
                 }
                 continue;
             }
-            if (client_drives_object(obj) || cs.destroyed.count(net::world_key(q.kind, q.a, q.b))) continue;
+            if (client_drives_object(obj) || cs.destroyed.count(net::world_key(kind, slot, member))) continue;
             uint32_t flags = 0;
             if (!read_flags(obj, &flags) || !(flags & cs.masks[group == 2 ? 1 : 0].remote)) {
                 ++cs.not_remote;
                 continue;
             }
-            uint32_t& last = cs.last_ms[net::world_key(q.kind, q.a, q.b)];
+            uint32_t& last = cs.last_ms[net::world_key(kind, slot, member)];
             if (h.host_ms < last) {
                 ++cs.stale;
                 continue;
@@ -2278,9 +2419,46 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     }
     if (cs.logged_first && host_now >= cs.next_report) {
         cs.next_report = host_now + 10.0;
-        LOG("world: stream: %llu states applied, %llu stale, %llu without an object, %llu not remote, %llu events",
-            cs.applied, cs.stale, cs.missing, cs.not_remote, cs.events);
+        LOG("world: stream: %llu states applied, %llu stale, %llu without an object, %llu not remote, %llu for slots "
+            "that differ from ours, %llu before the host's key table, %llu events",
+            cs.applied, cs.stale, cs.missing, cs.not_remote, cs.differing, cs.no_table, cs.events);
     }
+}
+
+uint16_t world_key_of(void* obj) {
+    SlotTable t{};
+    Om om;
+    if (!obj || !world_tables(&t, &om, nullptr)) return kNoWorldKey;
+    const bool host = g_world_host.load(std::memory_order_acquire) && g_hs;
+    const net::WorldKeyTable* k = host ? &g_hs->keys : (g_join && g_cs && g_cs->matched ? &g_host_keys : nullptr);
+    if (!k) return kNoWorldKey;
+    for (size_t e = 0; e < k->slots().size(); ++e) {
+        const net::WorldKeySlot& ks = k->slots()[e];
+        if (!host && (e >= g_cs->match.ok.size() || !g_cs->match.ok[e])) continue;
+        SlotRaw s{};
+        if (!ks.members || !read_slot(t, ks.slot, &s)) continue;
+        for (int m = 0; m < s.members && m < ks.members; ++m) {
+            BYTE* o = nullptr;
+            int group = 0;
+            if (resolve_obj(om, s.ids[m], &o, &group) && o == obj) return static_cast<uint16_t>(k->key_of(ks.slot, m));
+        }
+    }
+    return kNoWorldKey;
+}
+
+void* world_obj_of(uint16_t key) {
+    SlotTable t{};
+    Om om;
+    if (!world_tables(&t, &om, nullptr)) return nullptr;
+    const bool host = g_world_host.load(std::memory_order_acquire) && g_hs;
+    const net::WorldKeyTable* k = host ? &g_hs->keys : (g_join && g_cs && g_cs->matched ? &g_host_keys : nullptr);
+    uint16_t slot = 0;
+    uint8_t member = 0;
+    size_t entry = 0;
+    if (!k || !k->member_of(key, &slot, &member, &entry)) return nullptr;
+    if (!host && (entry >= g_cs->match.ok.size() || !g_cs->match.ok[entry])) return nullptr;
+    const uint8_t kind = static_cast<uint8_t>(slot < t.first_ground ? net::KeyKind::Aircraft : net::KeyKind::Ground);
+    return world_object_of_key(kind, slot, member, nullptr);
 }
 
 namespace {

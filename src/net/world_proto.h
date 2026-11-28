@@ -16,7 +16,7 @@ enum class WorldType : uint8_t {
     MissionRequest = 20,  // client to host, reliable
     MissionOffer = 21,    // host to client, reliable
     MissionChunk = 22,    // host to client, reliable, variable length
-    WorldStates = 23,     // host to client, unreliable (channel 1), 1..kWorldStatesMax object states
+    WorldStates = 23,     // host to client, unreliable (channel 1), 1..kWorldStatesMax object states (v11: keyed)
     WorldEvents = 24,     // host to client, reliable, 1..kWorldEventsMax events
     AvatarState = 25,     // each player's own jet, reliable, on change: client to host, host to clients (relayed)
     WorldSnapshot = 26,   // host to a client after its Welcome, reliable: the head of a late-join snapshot
@@ -41,8 +41,9 @@ enum class WorldType : uint8_t {
     JetFrame = 43,        // both ways, unreliable, once per jet per send tick: a player's kinematics and animation
                           // inputs in one quantised message; it replaces State and JetAnim for player jets (v9)
     PeerFrames = 44,      // host to a client, unreliable, once per host send tick: the latest JetFrame of every other jet (v10)
+    WorldKeyTable = 45,   // host to clients, reliable, in parts: the slot layout the WorldStates keys index (v11)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 44;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 45;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -222,10 +223,34 @@ struct WorldObjState {
     int16_t ang[3];
     int16_t rates[3];
 };
+/// <summary>
+/// One moving object in the v11 stream: key = index into the host's key table (WorldKeyTable), position in 1/256 m
+/// (about 8,400 km either way), velocity in 0.05 m/s, angles in 2^-16 turns. No rates: the copies dead-reckon on velocity.
+/// </summary>
+struct WorldObjState2 {
+    uint16_t key;
+    int32_t pos[3];
+    int16_t vel[3];
+    int16_t ang[3];
+};
 struct WorldStatesHead {
     Header h;
     uint32_t seq;      // per receiver stream, increasing
     uint32_t host_ms;  // host game time in ms when sampled
+    uint8_t table;     // the WorldKeyTable id the keys index
+    uint8_t count;
+};
+/// <summary>One slot of the host's key table: its members (0 = absent) and the hash of their types in member order.</summary>
+struct WorldKeySlot {
+    uint16_t slot;
+    uint8_t members;
+    uint32_t hash;
+};
+struct WorldKeyTableHead {
+    Header h;
+    uint32_t mission_id;
+    uint8_t table;  // changes with every rebuild on the host
+    uint8_t part, parts;
     uint8_t count;
 };
 /// <summary>A world event; value depends on the event.</summary>
@@ -243,14 +268,19 @@ struct WorldEventsHead {
 };
 #pragma pack(pop)
 static_assert(sizeof(WorldObjState) == 35);   // 0:1 kind, 1:2 a, 3:2 b, 5:12 pos, 17:6 vel, 23:6 ang, 29:6 rates
-static_assert(sizeof(WorldStatesHead) == 13);  // 4:4 seq, 8:4 host ms, 12:1 count
+static_assert(sizeof(WorldObjState2) == 26);  // 0:2 key, 2:12 pos, 14:6 vel, 20:6 ang
+static_assert(sizeof(WorldStatesHead) == 14);  // 4:4 seq, 8:4 host ms, 12:1 table, 13:1 count
+static_assert(sizeof(WorldKeySlot) == 7 && sizeof(WorldKeyTableHead) == 12);
 static_assert(sizeof(WorldEventRec) == 8);
 static_assert(sizeof(WorldEventsHead) == 13);
-inline constexpr size_t kWorldStatesMax = 28;  // 13 + 28 * 35 = 993 bytes: under ENet's 1,024 and one datagram
+inline constexpr size_t kWorldStatesMax = 37;  // 14 + 37 * 26 = 976 bytes: under ENet's 1,024 and one datagram
 inline constexpr size_t kWorldEventsMax = 64;  // 13 + 64 * 8 = 525 bytes
-inline constexpr size_t kWorldStatesBytes = sizeof(WorldStatesHead) + kWorldStatesMax * sizeof(WorldObjState);
+inline constexpr size_t kKeySlotsPerPart = 140;  // 12 + 140 * 7 = 992 bytes
+inline constexpr size_t kKeyTableMaxParts = 30;  // 4,200 slots: more than a mission's slot table holds
+inline constexpr size_t kWorldStatesBytes = sizeof(WorldStatesHead) + kWorldStatesMax * sizeof(WorldObjState2);
 inline constexpr size_t kWorldEventsBytes = sizeof(WorldEventsHead) + kWorldEventsMax * sizeof(WorldEventRec);
-static_assert(kWorldStatesBytes == 993 && kWorldStatesBytes < 1024 && kWorldEventsBytes == 525);
+static_assert(kWorldStatesBytes == 976 && kWorldStatesBytes < 1024 && kWorldEventsBytes == 525);
+static_assert(sizeof(WorldKeyTableHead) + kKeySlotsPerPart * sizeof(WorldKeySlot) <= 1000);
 /// <summary>The largest world message the cores carry.</summary>
 inline constexpr size_t kWorldMaxMessage = 1000;  // the cores' world queue entries
 static_assert(kWorldStatesBytes <= kWorldMaxMessage && kWorldEventsBytes <= kWorldMaxMessage);
@@ -275,10 +305,21 @@ void quantise(const ObjPose& p, WorldObjState* q);
 /// <summary>Back to metres, m/s and radians (angles in -pi..pi).</summary>
 void dequantise(const WorldObjState& q, ObjPose* p);
 
-/// <summary>Encodes n (1..kWorldStatesMax) states; returns the byte count or 0.</summary>
-size_t encode_world_states(uint32_t seq, uint32_t host_ms, const WorldObjState* s, size_t n, uint8_t* out, size_t cap);
+/// <summary>Quantises for the v11 stream (the key is left as it is; rates are not sent).</summary>
+void quantise(const ObjPose& p, WorldObjState2* q);
+/// <summary>Back to metres, m/s and radians; rates 0.</summary>
+void dequantise(const WorldObjState2& q, ObjPose* p);
+
+/// <summary>Encodes n (1..kWorldStatesMax) states keyed by key table `table`; returns the byte count or 0.</summary>
+size_t encode_world_states(uint32_t seq, uint32_t host_ms, uint8_t table, const WorldObjState2* s, size_t n, uint8_t* out,
+                           size_t cap);
 /// <summary>Checks the header, the count and the length; *states points into data.</summary>
-Status decode_world_states(const uint8_t* data, size_t len, WorldStatesHead& head, const WorldObjState** states);
+Status decode_world_states(const uint8_t* data, size_t len, WorldStatesHead& head, const WorldObjState2** states);
+/// <summary>Part `part` of `parts` (1..kKeyTableMaxParts) of a key table: n (1..kKeySlotsPerPart) slots.</summary>
+size_t encode_key_table_part(uint32_t mission_id, uint8_t table, uint8_t part, uint8_t parts, const WorldKeySlot* s,
+                             size_t n, uint8_t* out, size_t cap);
+/// <summary>Checks the header, part &lt; parts, the count and the length; *slots points into data.</summary>
+Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead& head, const WorldKeySlot** slots);
 size_t encode_world_events(uint32_t seq, uint32_t host_ms, const WorldEventRec* e, size_t n, uint8_t* out, size_t cap);
 Status decode_world_events(const uint8_t* data, size_t len, WorldEventsHead& head, const WorldEventRec** events);
 
