@@ -141,20 +141,11 @@ void HostPeers::set_host_frame(const JetFrame& f) {
 
 size_t HostPeers::batch_for(int slot, JetFrame out[kPeerFramesMax]) const {
     const Peer& to = peers_[slot];
-    auto distance = [&](const JetFrame& f) {
-        if (!to.has_frame) return 0.0f;
-        double d2 = 0;
-        for (int i = 0; i < 3; ++i) {
-            const double d = (static_cast<double>(f.pos[i]) - to.frame.pos[i]) / 256.0;
-            d2 += d * d;
-        }
-        return static_cast<float>(std::sqrt(d2));
-    };
+    auto distance = [&](const JetFrame& f) { return frame_distance(to, f); };
     auto want = [&](int idx, const JetFrame& f) {
-        if (to.sent_valid[idx] && to.sent_seq[idx] == f.seq) return false;
-        if (!to.sent_valid[idx]) return true;
-        const uint32_t interval = static_cast<uint32_t>(frame_interval_ticks(distance(f)));
-        return (tick_ + static_cast<uint32_t>(idx) + static_cast<uint32_t>(slot)) % interval == 0;
+        if (to.sent_count[idx] && to.sent_seq[idx] == f.seq) return false;
+        if (to.sent_count[idx] < static_cast<uint8_t>(kWarmSends)) return true;
+        return tick_ - to.sent_tick[idx] >= static_cast<uint32_t>(frame_interval_ticks(distance(f)));
     };
     size_t n = 0;
     if (host_has_ && want(0, host_frame_)) out[n++] = host_frame_;
@@ -171,17 +162,24 @@ int HostPeers::flush_frames(uint32_t host_ms) {
         JetFrame batch[kPeerFramesMax];
         const size_t n = batch_for(r, batch);
         if (n == 0) continue;
-        for (size_t i = 0; i < n; ++i) {
-            const int idx = batch[i].peer;
-            to.sent_valid[idx] = true;
-            to.sent_seq[idx] = batch[i].seq;
-        }
         uint8_t buf[kPeerFramesMaxWire];
         const size_t len = encode_peer_frames(to.batch_seq, host_ms, batch, n, buf, sizeof(buf));
         ++to.batch_seq;
         if (len && tap_) tap_(buf, len);
-        if (len && core_.send_peer_frames(static_cast<uint8_t>(r), to.gen, buf, len)) ++sent;
-        else ++frames_refused_;
+        if (len && core_.send_peer_frames(static_cast<uint8_t>(r), to.gen, buf, len)) {
+            ++sent;
+            for (size_t i = 0; i < n; ++i) {
+                const int idx = batch[i].peer;
+                if (to.sent_count[idx] < 255) ++to.sent_count[idx];
+                to.sent_seq[idx] = batch[i].seq;
+                // After the warm-up, count from the jet's phase so that its sends stay spread over the ticks.
+                const uint32_t interval = static_cast<uint32_t>(frame_interval_ticks(frame_distance(to, batch[i])));
+                const uint32_t phase = to.sent_count[idx] >= static_cast<uint8_t>(kWarmSends) ? (tick_ + static_cast<uint32_t>(idx) + static_cast<uint32_t>(r)) % interval : 0;
+                to.sent_tick[idx] = tick_ - phase;
+            }
+        } else {
+            ++frames_refused_;
+        }
     }
     host_fresh_ = false;
     for (Peer& p : peers_) p.frame_fresh = false;
@@ -189,8 +187,18 @@ int HostPeers::flush_frames(uint32_t host_ms) {
     return sent;
 }
 
+float HostPeers::frame_distance(const Peer& to, const JetFrame& f) {
+    if (!to.has_frame) return 0.0f;
+    double d2 = 0;
+    for (int i = 0; i < 3; ++i) {
+        const double d = (static_cast<double>(f.pos[i]) - to.frame.pos[i]) / 256.0;
+        d2 += d * d;
+    }
+    return static_cast<float>(std::sqrt(d2));
+}
+
 void HostPeers::forget_sent(int slot) {
-    for (Peer& p : peers_) p.sent_valid[slot + 1] = false;
+    for (Peer& p : peers_) p.sent_count[slot + 1] = 0;
 }
 
 int HostPeers::count() const {

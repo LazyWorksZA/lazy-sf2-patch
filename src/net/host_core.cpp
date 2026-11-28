@@ -203,6 +203,14 @@ bool HostCore::send_peer_frames(uint8_t slot, uint32_t gen, const uint8_t* data,
     return true;
 }
 
+size_t HostCore::discard_peer_frames() {
+    std::lock_guard<std::mutex> lock(world_mx_);
+    const size_t n = peer_frames_.n;
+    peer_frames_.head = (peer_frames_.head + n) % peer_frames_.cap;
+    peer_frames_.n = 0;
+    return n;
+}
+
 bool HostCore::send_world(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len, bool reliable) {
     if (slot >= kMaxClients || !data || len == 0 || len > sizeof(WorldOut::data)) return false;
     std::lock_guard<std::mutex> lock(world_mx_);

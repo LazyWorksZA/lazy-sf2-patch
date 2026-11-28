@@ -5492,6 +5492,32 @@ void remote_jet_tests() {
             std::printf("    250 ms gap at 300 m/s: worst error %.3f m, snaps %u, resyncs %u\n", worst, cst.snaps, cst.resyncs);
             expect(!snapped && cst.resyncs == 0 && worst < 2.0, "remote_jet_coasts_250ms_gap: no re-anchor, error < 2 m");
         }
+        // A 4 g turn through a 250 ms gap, and sustained 4 Hz streams (a far jet's rate); no loss, 150 ms one way.
+        {
+            JetRun tg;
+            tg.duration = 15.0;
+            tg.loss = 0.0;
+            tg.measure_from = 4.0;
+            tg.gap_at = 8.0;
+            tg.gap_len = 0.25;
+            const JetResult rg = run_jet(TurnTruth{}, tg);
+            JetRun t4 = tg;
+            t4.gap_at = -1;
+            t4.rate = 4.0;
+            const JetResult r4 = run_jet(TurnTruth{}, t4);
+            JetRun s4 = t4;
+            s4.duration = 5.0;
+            s4.measure_from = 1.0;
+            const JetResult rs = run_jet(ScriptTruth(bot::Script::Straight), s4);
+            std::printf("    4 g turn, 250 ms gap: max %.2f m, snaps after join %d; 4 Hz turn: p95 %.2f max %.2f m, snaps after join %d; 4 Hz straight 5 s: max %.2f m\n",
+                        pct(rg.pos_err, 1.0), rg.snaps_after_first, pct(r4.pos_err, 0.95), pct(r4.pos_err, 1.0), r4.snaps_after_first, pct(rs.pos_err, 1.0));
+            expect(rg.snaps_after_first == 0 && r4.snaps_after_first == 0 && rs.snaps_after_first == 0,
+                   "remote_jet_coasts_250ms_gap: a turn through the gap and 4 Hz streams do not re-anchor");
+            // Bounds with margin over the measured 0.18 / 1.71 / 6.31 / 0.00 m: the gap case is held to the 2 m of the straight case,
+            // the 4 Hz turn (a 4 g turn is 0.5 s of curvature the second-order prediction cannot see between States) to p95 3 m, max 10 m.
+            expect(pct(rg.pos_err, 1.0) < 2.0 && pct(r4.pos_err, 0.95) < 3.0 && pct(r4.pos_err, 1.0) < 10.0 && pct(rs.pos_err, 1.0) < 1.0,
+                   "remote_jet_coasts_250ms_gap: 4 g turn through the gap < 2 m; 4 Hz turn p95 < 3 m, max < 10 m; 4 Hz straight < 1 m");
+        }
     }
 }
 
@@ -9502,16 +9528,50 @@ void peerframes_tests() {
             const size_t m = peers.batch_for(0, bt);
             for (size_t i = 0; i < m; ++i) {
                 ++got[bt[i].peer];
-                if (bt[i].peer >= 3 && t > 1) ++per_tick_far[t - 1];  // the first frame of a jet goes at once
+                if (bt[i].peer >= 3 && t > 3) ++per_tick_far[t - 1];  // the first 3 frames of a jet go on every tick
             }
             peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
         }
         std::printf("    sent to slot 0 over 10 ticks: host %u c2 %u c3 %u c4 %u\n", got[0], got[2], got[3], got[4]);
         bool even = true;
         for (unsigned pf : per_tick_far) even = even && pf <= 1;
-        expect(got[0] == 10 && got[2] == 5 && got[3] == 3 && got[4] == 3 && got[1] == 0,
-               "peerframes_distance_rates: near every tick, mid every 2nd, far every 5th after the first, own jet never");
+        expect(got[0] == 10 && got[2] == 6 && got[3] == 4 && got[4] == 4 && got[1] == 0,
+               "peerframes_distance_rates: near every tick, mid every 2nd, far every 5th after 3 warm-up sends, own jet never");
         expect(even, "peerframes_distance_rates: far jets are staggered, at most one per tick");
+    }
+
+    // peerframes_far_frame_not_new_on_its_tick: a far jet whose frame comes late goes on the next tick that has one, not
+    // a whole interval later; a refused flush does not count as sent
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        peers.welcome(0, 1, w, "A", "F-4E");
+        auto at = [](uint8_t peer, uint16_t seq, double x) {
+            StateMsg s{};
+            s.client_id = peer;
+            s.seq = seq;
+            s.pos[0] = x;
+            s.pos[2] = 3000.0;
+            return frame_pack(s, JetAnimMsg{});
+        };
+        peers.queue_frame(0, at(1, 1, 0.0));
+        JetFrame bt[kPeerFramesMax];
+        unsigned t = 0;
+        for (; t < 3; ++t) {  // the warm-up sends
+            peers.set_host_frame(at(0, static_cast<uint16_t>(t + 1), 50000.0));
+            peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
+        }
+        for (; t < 8; ++t) {  // nothing new for 5 ticks
+            peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
+        }
+        peers.set_host_frame(at(0, 100, 50000.0));
+        expect(peers.batch_for(0, bt) == 1 && bt[0].seq == 100,
+               "peerframes_far_frame_not_new_on_its_tick: the late far frame is due at once");
     }
 
     // peerframes_old_seq_dropped_whole: the client's rule on a batch seq

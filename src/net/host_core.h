@@ -186,6 +186,8 @@ public:
     /// False if the ring is full (kPeerFramesCap) or the message too large.
     /// </summary>
     bool send_peer_frames(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len);
+    /// <summary>Drops the queued PeerFrames, as the network thread would send them (the tests have no thread). Returns how many.</summary>
+    size_t discard_peer_frames();
     static constexpr size_t kWorldStatesCap = 64, kWorldEventsCap = 256, kPeerFramesCap = kMaxClients * 2;
     /// <summary>Missions sent in full since start (offers with chunks).</summary>
     uint32_t missions_sent() const { return n_missions_.load(std::memory_order_relaxed); }
