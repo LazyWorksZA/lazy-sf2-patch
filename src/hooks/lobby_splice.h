@@ -116,8 +116,9 @@ bool splice_main_screen_button(std::wstring& text);
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll);
 
 /// <summary>
-/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen, and the Mission
-/// Editor button is hidden. False (text untouched) if the file is not as expected.
+/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor
+/// button stays: world_sync shares the edited mission at the editor's Accept. False (text untouched) if the file is
+/// not as expected.
 /// </summary>
 bool splice_single_mission_for_lobby(std::wstring& text);
 

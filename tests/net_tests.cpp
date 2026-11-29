@@ -11946,9 +11946,10 @@ void lobby_flow_splice_tests() {
                       L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n";
     expect(splice_single_mission_for_lobby(sm) &&
                sm.find(L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-               sm.find(L"DestinationMenu=SingleMissionScreen\r\nActive=FALSE\r\nEnabled=FALSE\r\nPosition=4000,4000\r\n") !=
-                   std::wstring::npos,
-           "Single Mission: Cancel back to the host screen, the editor hidden");
+               sm.find(L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n") !=
+                   std::wstring::npos &&
+               sm.find(L"Active=FALSE") == std::wstring::npos && sm.find(L"4000,4000") == std::wstring::npos,
+           "Single Mission: Cancel back to the host screen, the editor's pencil left as it is");
     std::wstring none = L"[Other]\r\n";
     expect(!splice_single_mission_for_lobby(none) && none == L"[Other]\r\n", "an unexpected file stays stock");
     const std::wstring hangar =

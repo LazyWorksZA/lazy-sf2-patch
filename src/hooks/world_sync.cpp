@@ -48,6 +48,8 @@ namespace {
 constexpr DWORD kExeStamp = 0x51d22110, kExeSize = 0x62000;
 constexpr DWORD kSmStamp = 0x51d220e5, kSmSize = 0xc1000;
 constexpr DWORD kSmsStamp = 0x51d220ee, kSmsSize = 0x31000;
+// MissionEditor.dll: the save routine its Accept, its Save button and its Cancel-and-save all call (recon-notes §32).
+constexpr DWORD kMeStamp = 0x51d22109, kMeSize = 0x54000, kRvaEditorSave = 0xde00, kRvaEditorAcceptRet = 0x1782f;
 constexpr DWORD kOmStamp = 0x51d21fa8, kOmSize = 0x28000;
 
 // Exe: the service registry (recon-notes §18.1) and RND (network-recon §10.1.1).
@@ -163,6 +165,7 @@ Start_t o_Start = nullptr;
 IniGetInt_t o_IniGetInt = nullptr;
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
+HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
 Slot32_t o_Slot32 = nullptr;
 
@@ -1050,6 +1053,28 @@ int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
     } else if (g_mode == Mode::Load) {
         accept_load(c, page, false);
     }
+    return r;
+}
+
+// The Mission Editor's save routine (thiscall, one int: 0 = save under the mission's name, 1 = ask for a name; returns 1
+// when saved). Its Accept calls it with 0 from its event handler right before it goes to the Hangar; Cancel's "save
+// first?" calls it with 0 from elsewhere, and its Save button with 1. Only the Accept shares the mission: the editor
+// edits the MSN object in place, so the same save, reload and arm as the New page's Accept is right.
+using EditorSave_t = int(__fastcall*)(void* editor, void* edx, int ask_name);
+EditorSave_t o_EditorSave = nullptr;
+int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
+    const void* ret = _ReturnAddress();
+    const int r = o_EditorSave(editor, edx, ask_name);
+    HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
+    if (!r || ask_name || g_mode != Mode::Save || !me || ret != at_rva(me, kRvaEditorAcceptRet)) return r;
+    Ctx c{};
+    if (!resolve(&c, "Mission Editor Accept")) return r;
+    // An edited mission is not generated: no filter, the per-mission check decides who can fly it.
+    g_armed_shared.clear();
+    g_host_shared = SharedTypes{};
+    gen_filter_clear();
+    LOG("world: Mission Editor Accept: sharing the edited mission");
+    accept_save(c, nullptr, nullptr);
     return r;
 }
 
@@ -4210,6 +4235,10 @@ void world_on_modules_loaded() {
         {kRvaLoadEvent, reinterpret_cast<void*>(&h_LoadEvent), reinterpret_cast<void**>(&o_LoadEvent),
          "world: SingleMissionScreen Load page events", {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x81, 0xec, 0x10}, 9},
     };
+    static const HookDef kMe[] = {
+        {kRvaEditorSave, reinterpret_cast<void*>(&h_EditorSave), reinterpret_cast<void**>(&o_EditorSave),
+         "world: Mission Editor save (Accept shares the edited mission)", {0x55, 0x8b, 0xec, 0x8b, 0x15}, 5},
+    };
     static const HookDef kSmAll[] = {
         {kRvaSlot32, reinterpret_cast<void*>(&h_Slot32), reinterpret_cast<void**>(&o_Slot32),
          "world: SingleMission MSN slot 32", {0x55, 0x8b, 0xec, 0x81, 0xec, 0xe4, 0x03, 0x00, 0x00}, 9},
@@ -4234,6 +4263,8 @@ void world_on_modules_loaded() {
     if (g_mode != Mode::Off)
         hook_image(L"SingleMissionScreen.dll", "SingleMissionScreen.dll", kSmsStamp, kSmsSize, kSms, 2, g_sms,
                    g_sms_bad);
+    if (g_mode == Mode::Save)
+        hook_image(L"MissionEditor.dll", "MissionEditor.dll", kMeStamp, kMeSize, kMe, 1, g_me, g_me_bad);
     if (sm_n) hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, sm_defs, sm_n, g_sm, g_sm_bad);
     // The damage hooks: on a joined client (the remote block and the hit claims), and on a host that serves its
     // mission (gun hits on the clients' avatars go to their owners).
