@@ -232,7 +232,7 @@ private:
     /// Entries of the in ring that only control events may use: States are refused once the ring is this close to
     /// full, so a client that floods States while the game is paused or in a menu cannot hide a Disconnect.
     /// </summary>
-    static constexpr size_t kControlReserve = 384;
+    static constexpr size_t kControlReserve = 128;
     /// <summary>At most this many States per slot in the ring at once; the quotas of all slots together fit outside the reserve.</summary>
     static constexpr size_t kStateQuota = (kInCap - kControlReserve) / kMaxClients;
     // The reserve covers every kind of control event for every client (4 each), twice over: enough for clients that

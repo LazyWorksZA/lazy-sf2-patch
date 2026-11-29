@@ -620,7 +620,7 @@ void host_core_tests() {
     const HostCounters post_flood = core.counters();
     std::printf("  flood: %u sent, %zu States queued, %u refused; Hello %zu, Bye %zu, Disconnect %zu\n", sent, states,
                 post_flood.dropped_queue - pre_flood.dropped_queue, hellos, byes, discs);
-    const size_t flood_quota = (1024 - 384) / kMaxClients;
+    const size_t flood_quota = (1024 - 128) / kMaxClients;
     const uint32_t flood_refused = post_flood.dropped_queue - pre_flood.dropped_queue;
     // The quota is exact; how many were refused depends on how many States ENet delivered.
     expect(states == flood_quota && flood_refused >= 1 && flood_refused <= sent - flood_quota,
@@ -632,7 +632,7 @@ void host_core_tests() {
     // does not drain; client B then connects, sends its Hello and leaves. B's Connect, Hello and Disconnect all arrive,
     // B is not kicked, and A's States are held to its quota.
     {
-        constexpr size_t kQuota = (1024 - 384) / kMaxClients;  // HostCore's per-slot State quota
+        constexpr size_t kQuota = (1024 - 128) / kMaxClients;  // HostCore's per-slot State quota
         TestClient x;
         x.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         x.peer = enet_host_connect(x.host, &addr, kChannelCount, 0);

@@ -106,34 +106,12 @@ void HostCore::stop(bool in_loader_lock) {
     state_.store(State::Idle, std::memory_order_release);
 }
 
-namespace {
-/// <returns>The world type of a message whose newest copy supersedes older ones (AvatarState, Loadout, DamageState), else 0.</returns>
-uint8_t latest_wins_type(const HostEvent& e) {
-    const uint8_t wt = peek_world_type(e.data, e.len);
-    return wt == static_cast<uint8_t>(WorldType::AvatarState) || wt == static_cast<uint8_t>(WorldType::Loadout) ||
-                   wt == static_cast<uint8_t>(WorldType::DamageState)
-               ? wt
-               : 0;
-}
-}  // namespace
-
 bool HostCore::push_in(const HostEvent& e, bool control) {
     if (e.slot >= kMaxClients) return true;  // a fetch slot: nothing for the game thread
     bool over_quota = false;
     {
         std::lock_guard<std::mutex> lock(in_mx_);
         over_quota = !control && in_states_[e.slot] >= kStateQuota;
-        // A latest-wins message replaces the slot's queued one, so a long game-thread stall (a flight load with many
-        // clients) cannot fill the ring with them and push out a Connect or Disconnect.
-        if (const uint8_t wt = control && e.kind == HostEvent::Message ? latest_wins_type(e) : 0) {
-            for (size_t i = 0; i < in_n_; ++i) {
-                HostEvent& q = in_[(in_head_ + i) % kInCap];
-                if (q.kind == HostEvent::Message && q.slot == e.slot && q.gen == e.gen && latest_wins_type(q) == wt) {
-                    q = e;
-                    return true;
-                }
-            }
-        }
         if (!over_quota && in_n_ < (control ? kInCap : kInCap - kControlReserve)) {
             in_[(in_head_ + in_n_) % kInCap] = e;
             ++in_n_;
