@@ -1,5 +1,7 @@
 #include "net/host_core.h"
 
+#include <map>
+
 #include "net/world_proto.h"
 #include "net/handover_format.h"
 
@@ -112,6 +114,24 @@ bool HostCore::push_in(const HostEvent& e, bool control) {
     {
         std::lock_guard<std::mutex> lock(in_mx_);
         over_quota = !control && in_states_[e.slot] >= kStateQuota;
+        // A connection that closes before the game read its Connect (a lobby mission fetch, while the host sits in the
+        // menus and nothing drains the ring) leaves nothing to tell the game: the pair cancels out.
+        if (e.kind == HostEvent::Disconnect) {
+            size_t at = in_n_;
+            bool other = false;
+            for (size_t i = 0; i < in_n_; ++i) {
+                const HostEvent& q = in_[(in_head_ + i) % kInCap];
+                if (q.slot != e.slot || q.gen != e.gen) continue;
+                if (q.kind == HostEvent::Connect && at == in_n_) at = i;
+                else other = true;
+            }
+            if (at < in_n_ && !other) {
+                for (size_t j = at; j + 1 < in_n_; ++j) in_[(in_head_ + j) % kInCap] = in_[(in_head_ + j + 1) % kInCap];
+                --in_n_;
+                in_count_.store(static_cast<uint32_t>(in_n_), std::memory_order_release);
+                return true;
+            }
+        }
         if (!over_quota && in_n_ < (control ? kInCap : kInCap - kControlReserve)) {
             in_[(in_head_ + in_n_) % kInCap] = e;
             ++in_n_;
@@ -119,6 +139,30 @@ bool HostCore::push_in(const HostEvent& e, bool control) {
             in_count_.store(static_cast<uint32_t>(in_n_), std::memory_order_release);
             return true;
         }
+    }
+    if (control && !ring_logged_) {  // once per host: what filled the ring (net thread; logged outside the lock)
+        ring_logged_ = true;
+        std::map<uint32_t, int> kinds;
+        size_t held = 0;
+        {
+            std::lock_guard<std::mutex> lock(in_mx_);
+            held = in_n_;
+            for (size_t i = 0; i < in_n_; ++i) {
+                const HostEvent& q = in_[(in_head_ + i) % kInCap];
+                MsgType t{};
+                if (q.kind == HostEvent::Message) peek_type(q.data, q.len, t);
+                const uint8_t wt = q.kind == HostEvent::Message ? peek_world_type(q.data, q.len) : 0;
+                ++kinds[(static_cast<uint32_t>(q.kind) << 16) | (static_cast<uint32_t>(t) << 8) | wt];
+            }
+        }
+        char line[320];
+        int at = std::snprintf(line, sizeof(line), "net: host in ring full at a control event (%u entries); kind/type/world: ",
+                               static_cast<unsigned>(held));
+        for (const auto& [k, n] : kinds) {
+            if (at < 0 || at >= static_cast<int>(sizeof(line)) - 24) break;
+            at += std::snprintf(line + at, sizeof(line) - at, "%u/%u/%u x%d, ", k >> 16, (k >> 8) & 0xff, k & 0xff, n);
+        }
+        if (log_) log_(line);
     }
     (control ? n_control_ : n_queue_).fetch_add(1, std::memory_order_relaxed);
     if (over_quota) n_quota_[e.slot].fetch_add(1, std::memory_order_relaxed);

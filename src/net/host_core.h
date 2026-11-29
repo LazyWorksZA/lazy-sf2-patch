@@ -265,6 +265,7 @@ private:
     std::mutex in_mx_;
     HostEvent in_[kInCap];
     size_t in_head_ = 0, in_n_ = 0;
+    bool ring_logged_ = false;  // net thread: the ring's contents were logged at its first full control drop
     size_t in_states_[kMaxClients] = {};  // States per slot currently in the ring (under in_mx_)
     std::atomic<uint32_t> in_count_{0};  // mirrors in_n_ for the lock-free emptiness check
 
