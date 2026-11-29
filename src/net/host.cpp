@@ -61,6 +61,7 @@ std::mutex g_mission_mx;
 std::vector<uint8_t> g_mission;  // under g_mission_mx
 uint32_t g_mission_id = 0, g_mission_raw = 0;
 net::SeatPlan g_seat_plan{};
+std::vector<net::SeatFlight> g_seat_flights;  // under g_mission_mx: the published mission's friendly flights
 std::atomic<bool> g_core_started{false};
 net::HostPeers* g_peers = nullptr;  // who is welcomed, and the fan-out of States, PeerInfos and PeerLefts
 net::StreamWriter* g_stream = nullptr;  // the recording of the session (stream_record.h): written by its own thread
@@ -98,7 +99,7 @@ struct Avatar {
     float shown_a[3] = {};
     double next_retake = 0;
     uint32_t flag_clears = 0;  // in the current one-second window
-    int seat = -1;  // shared world: the member of the host's flight this client flies (the host assigns it)
+    int seat = -1;  // shared world: the seat byte this client flies (the host assigns it)
     net::SeqExtender frame_seq;  // the 32-bit seq of its JetFrames
 };
 Avatar* g_av = nullptr;  // net::kMaxClients entries (see above)
@@ -356,7 +357,7 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
         if (h.world_tag) {
             char row[100];
             g_core->lobby_describe(h.world_tag, row, sizeof(row));
-            std::snprintf(why, sizeof(why), "no free seat in the host's flight (%s)", row);
+            std::snprintf(why, sizeof(why), "no free seat for it (%s)", row);
         }
         reject(slot, gen, kByeNoAvatar, why, callsign);
         return;
@@ -433,10 +434,11 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
     std::memcpy(w.spawn_vel, pick.vel, sizeof(w.spawn_vel));
     w.theatre_hash = theatre_hash;
     w.mission_id = world_host_streaming() ? g_core->mission_id() : 0;
-    w.seat = seat >= 0 ? static_cast<uint8_t>(seat) : net::kNoSeat;
-    w.host_seat = world_host_streaming() ? static_cast<uint8_t>(g_core->seat_plan().host_member) : net::kNoSeat;
+    w.seat = net::seat_wire(seat);
+    w.host_seat = world_host_streaming() ? net::seat_wire(g_core->host_seat()) : net::kNoSeat;
     if (seat >= 0)
-        LOG("net: client %d flies seat %d of the host's flight (the host flies %d), mission 0x%08lx", slot + 1, seat,
+        LOG("net: client %d flies seat %d (flight %d, member %d; the host flies %d), mission 0x%08lx", slot + 1, seat,
+            seat / net::kSeatMembers, seat % net::kSeatMembers,
             static_cast<int>(w.host_seat), static_cast<unsigned long>(w.mission_id));
     char host_type[33] = {};
     probe_with_aircraft(player_type_cb, host_type);
@@ -1045,7 +1047,7 @@ bool start_running() {
     }
     std::lock_guard<std::mutex> lock(g_mission_mx);
     g_core_started.store(true);
-    if (!g_mission.empty()) g_core->set_mission(g_mission, g_mission_id, g_mission_raw, g_seat_plan);
+    if (!g_mission.empty()) g_core->set_mission(g_mission, g_mission_id, g_mission_raw, g_seat_plan, &g_seat_flights);
     return true;
 }
 
@@ -1082,9 +1084,13 @@ void host_lobby_info(const char* const lines[3]) {
     if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_info(lines);
 }
 
-int host_lobby_seat_for(int members) {
+int host_lobby_seat_in(const std::vector<int>& seats) {
     if (!g_running.load() || !g_core || !g_lobby_hash) return -2;
-    return g_core->lobby_host_seat_for(members);
+    return g_core->lobby_host_seat_in(seats);
+}
+
+void host_lobby_seat_dead(int seat, bool dead) {
+    if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_seat_dead(seat, dead);
 }
 
 void host_lobby_launch(uint32_t launch_seq) {
@@ -1146,6 +1152,7 @@ void host_session_stop() {
         g_mission.clear();
         g_mission_id = g_mission_raw = 0;
         g_seat_plan = net::SeatPlan{};
+        g_seat_flights.clear();
     }
     g_enabled = false;
     g_lobby_hash = 0;
@@ -1160,17 +1167,23 @@ bool host_drives_object(const void* obj) {
     return false;
 }
 
-void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int members, int host_member) {
+void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int flight, int members,
+                          int host_member, const std::vector<net::SeatFlight>& flights) {
     if (!g_enabled) return;
     std::lock_guard<std::mutex> lock(g_mission_mx);
     g_mission.assign(packed, packed + n);
     g_mission_id = id;
     g_mission_raw = raw;
-    g_seat_plan = net::SeatPlan{members, host_member};
-    if (g_core_started.load()) g_core->set_mission(g_mission, id, raw, g_seat_plan);
+    g_seat_plan = net::SeatPlan{members, host_member, flight};
+    g_seat_flights = flights;
+    if (g_core_started.load()) g_core->set_mission(g_mission, id, raw, g_seat_plan, &g_seat_flights);
     if (g_core_started.load() && g_lobby_hash) world_set_own_seat(g_core->lobby_view().host_seat);  // the lobby's seat
-    LOG("net: host serves mission 0x%08lx (%zu bytes packed, %lu unpacked); seats: %d members, the host flies %d",
-        static_cast<unsigned long>(id), n, static_cast<unsigned long>(raw), members, host_member);
+    size_t seats = 0;
+    for (const net::SeatFlight& f : flights) seats += static_cast<size_t>(f.members < net::kSeatMembers ? f.members : net::kSeatMembers);
+    LOG("net: host serves mission 0x%08lx (%zu bytes packed, %lu unpacked); the host's flight %d has %d members, the "
+        "host flies member %d; %zu friendly flights with %zu seats",
+        static_cast<unsigned long>(id), n, static_cast<unsigned long>(raw), flight, members, host_member,
+        flights.size(), seats);
 }
 
 void host_shutdown() {

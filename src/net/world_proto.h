@@ -73,11 +73,59 @@ inline constexpr uint8_t kOfferTooBig = 2;   // the host's mission is over kMiss
 inline constexpr uint8_t kOfferSame = 3;     // the client already holds this mission (have_id): no chunks
 inline constexpr uint8_t kOfferRefused = 4;  // lobby: the client's game content differs from the host's: no mission
 
+/// <summary>
+/// A seat: member `member` of the mission's flight `flight` (its index in the flight list, the slot index). On the
+/// wire one byte, flight * kSeatMembers + member; kNoSeat (0xff) is none, so flight 63 has three seats.
+/// </summary>
+struct Seat {
+    uint8_t flight = 0;
+    uint8_t member = 0;
+};
+inline constexpr int kSeatMembers = 4;   // seats per flight: its first four members
+inline constexpr int kSeatFlights = 64;  // flights 0..63
+/// <summary>The seat's byte; kNoSeat when it has none (member past kSeatMembers, flight past 63, or 0xff).</summary>
+inline uint8_t seat_byte(Seat s) {
+    if (s.member >= kSeatMembers || s.flight >= kSeatFlights) return kNoSeat;
+    return static_cast<uint8_t>(s.flight * kSeatMembers + s.member);
+}
+/// <summary>The seat a byte names; false for kNoSeat.</summary>
+inline bool seat_from_byte(uint8_t b, Seat* s) {
+    if (b == kNoSeat) return false;
+    s->flight = static_cast<uint8_t>(b / kSeatMembers);
+    s->member = static_cast<uint8_t>(b % kSeatMembers);
+    return true;
+}
+/// <summary>The seat byte of an int seat (-1 or out of range: kNoSeat).</summary>
+inline uint8_t seat_wire(int seat) { return seat < 0 || seat >= kNoSeat ? kNoSeat : static_cast<uint8_t>(seat); }
+/// <summary>The seat byte of member m of flight f; kNoSeat when it has none.</summary>
+inline int seat_of(int flight, int member) {
+    if (flight < 0 || flight >= kSeatFlights || member < 0 || member >= kSeatMembers) return -1;
+    const uint8_t b = seat_byte(Seat{static_cast<uint8_t>(flight), static_cast<uint8_t>(member)});
+    return b == kNoSeat ? -1 : b;
+}
+
 /// <summary>What the host's seat table needs to know of its own flight.</summary>
 struct SeatPlan {
     int members = 0;      // the host's flight's member count (0: no seats to give)
     int host_member = 0;  // the member the host flies
+    int flight = 0;       // the host's flight: the join-order rule gives seats in it
 };
+
+/// <summary>A friendly flight whose first members are lobby seats: its index, callsign (the mission's Name) and
+/// size.</summary>
+struct SeatFlight {
+    int index = 0;
+    char callsign[12] = {};
+    int members = 0;  // the flight's size; its seats are the first kSeatMembers
+};
+/// <summary>
+/// The friendly flights of a saved mission (.MSN, UTF-16 or 8-bit ini text): every [AircraftMissionNNN] section with
+/// Alignment=FRIENDLY. The index is the section's position among the [AircraftMissionNNN] sections (the order Load
+/// builds the flight list in). Sections without a Size count 1; flights past kSeatFlights are left out.
+/// </summary>
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn);
+/// <summary>The seat bytes of those flights, flight by flight (members 0..min(size, kSeatMembers)).</summary>
+std::vector<uint8_t> flight_seats(const std::vector<SeatFlight>& flights);
 /// <summary>
 /// The owner's seat rule: the first member of the host's flight, in slot order, that is neither the host's nor
 /// taken (taken[0..n)). -1 when none is free.
@@ -106,8 +154,8 @@ struct MissionOfferMsg {
     uint16_t chunk_bytes;   // kMissionChunkData
     uint16_t chunk_count;
     uint8_t status;         // kOffer*
-    uint8_t seat;           // the member of the host's flight the host assigned this client (kNoSeat: none free)
-    uint8_t host_seat;      // the member the host flies
+    uint8_t seat;           // the seat byte (Seat) the host assigned this client (kNoSeat: none free)
+    uint8_t host_seat;      // the seat the host flies
 };
 /// <summary>The lobby (L4): rows in a roster, and the host's answer to a status.</summary>
 inline constexpr int kLobbyRows = kMaxPilots;
@@ -115,7 +163,8 @@ inline constexpr uint8_t kLobbyOk = 0;          // the status was taken (and a s
 inline constexpr uint8_t kLobbySeatTaken = 1;   // the wished seat is not free: the pilot keeps the one it had
 inline constexpr uint8_t kLobbyContent = 2;     // the client's game content differs from the host's: not in the lobby
 inline constexpr uint8_t kLobbyFull = 3;        // no room for another pilot
-inline constexpr uint8_t kLobbyRowHost = 1, kLobbyRowReady = 2, kLobbyRowYou = 4;
+inline constexpr uint8_t kLobbySeatDead = 4;    // the wished seat's aircraft is destroyed or was never built
+inline constexpr uint8_t kLobbyRowHost = 1, kLobbyRowReady = 2, kLobbyRowYou = 4, kLobbyRowDead = 8;  // dead: a free seat no one can take
 inline constexpr uint8_t kLobbyNoWish = 0xff;   // want_seat: keep the seat
 inline constexpr uint32_t kLaunchFlying = 0x80000000u;  // launch_seq: the host is flying that Launch (late joiners may)
 struct LobbyStatusMsg {
@@ -123,21 +172,30 @@ struct LobbyStatusMsg {
     uint32_t tag;           // the client's world tag (as in its mission request)
     char callsign[16];
     uint8_t ready;
-    uint8_t want_seat;      // a member of the host's player flight, or kLobbyNoWish
+    uint8_t want_seat;      // a seat byte (Seat), or kLobbyNoWish
     uint8_t leaving;        // 1: the pilot leaves the session (the host drops its row at once)
     uint32_t content_hash;  // hooks/content_hash: what the host compares with its own
     uint32_t ready_mission; // the mission id Ready was pressed for: Ready counts only while it is the host's mission
 };
 struct LobbyRow {
     char callsign[16];  // empty: a free seat (the AI flies it)
-    uint8_t seat;       // member of the player flight, kNoSeat: none yet
+    uint8_t seat;       // a seat byte (Seat), kNoSeat: none yet
     uint8_t flags;      // kLobbyRow*
+};
+inline constexpr int kLobbyFlights = 16;
+/// <summary>A flight with seats in the roster: its index, callsign, seat count and the seats that cannot be taken
+/// (bit m: member m is destroyed or was never built).</summary>
+struct LobbyFlight {
+    char callsign[12];
+    uint8_t index;
+    uint8_t seats;  // 1..kSeatMembers
+    uint8_t dead;
 };
 struct LobbyRosterMsg {
     Header h;
     uint32_t mission_id;  // the host's mission (0: none yet)
     uint32_t launch_seq;  // counts the host's Launches (L7); kLaunchFlying set while the host's flight runs
-    uint8_t members;      // seats in the player flight (0: no mission)
+    uint8_t members;      // seats offered, all flights (0: no mission)
     uint8_t count;        // rows used
     uint8_t result;       // kLobby* for the status this answers
     uint8_t your_seat;    // kNoSeat: none
@@ -147,7 +205,13 @@ struct LobbyRosterMsg {
     uint32_t content_hash;  // the host's (hooks/content_hash), shown to a client it keeps out
     uint16_t inventory_have;  // entries of this pilot's inventory the host holds (it sends all again while short)
     uint16_t pad;
+    uint8_t flight_count;     // v15: the flights with seats, in seat order
+    LobbyFlight flights[kLobbyFlights];
 };
+/// <summary>"CALLSIGN 1-n" for a seat of these flights; "#n" when its flight is not listed, "-" for kNoSeat.</summary>
+std::string seat_label(int seat, const LobbyFlight* flights, size_t n);
+/// <summary>Whether a seat is one of these flights' and not dead.</summary>
+bool seat_open(int seat, const LobbyFlight* flights, size_t n);
 /// <summary>One type of a pilot's inventory: kind 'A' aircraft or 'G' ground object, the content list's hash.</summary>
 struct InventoryEntry {
     uint8_t kind;
@@ -173,7 +237,8 @@ struct MissionChunkHead {
     uint16_t len;  // payload bytes that follow (1..kMissionChunkData; only the last chunk may be shorter)
 };
 #pragma pack(pop)
-static_assert(sizeof(LobbyStatusMsg) == 35 && sizeof(LobbyRow) == 18 && sizeof(LobbyRosterMsg) == 436);
+static_assert(sizeof(LobbyStatusMsg) == 35 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 15);
+static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 15);
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
 static_assert(sizeof(MissionOfferMsg) == 23);    // 4:4 id, 8:4 packed, 12:4 raw, 16:2 chunk, 18:2 count, 20:1 status,

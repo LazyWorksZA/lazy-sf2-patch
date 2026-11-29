@@ -122,6 +122,7 @@ int g_host_seat = 0;              // join: the member the host flies
 net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
+std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
 bool g_remote = false;            // LAZYSF2_WORLD_REMOTE=1
 int g_seat = -1;                  // LAZYSF2_WORLD_SEAT: the player's member index, or -1 (stock)
 bool g_seed_from_env = false;
@@ -769,7 +770,8 @@ void apply_lobby_seat() {
     int seat = g_fetch->roster(&r, &rtt) ? r.your_seat : g_fetch->latest_seat();
     if (seat == net::kNoSeat) seat = g_fetch->latest_seat();
     if (seat == net::kNoSeat || seat == g_seat) return;
-    LOG("world: join: the lobby seat is member %d (was %d)", seat, g_seat);
+    LOG("world: join: the lobby seat is %d (flight %d, member %d; was %d)", seat, seat / net::kSeatMembers,
+        seat % net::kSeatMembers, g_seat);
     g_seat = seat;
 }
 
@@ -868,14 +870,14 @@ void take_fetched_mission() {
                 static_cast<unsigned long>(offer.mission_id), g_content_diff.c_str());
     }
     if (offer.seat == net::kNoSeat && !g_seat_from_env) {
-        LOG("world: join: the host has no free seat for us in its flight; flying the generated mission");
+        LOG("world: join: the host has no free seat for us; flying the generated mission");
         return;
     }
     g_load_path = msn_path;
     g_fetched_id = offer.mission_id;
     g_host_seat = offer.host_seat == net::kNoSeat ? 0 : offer.host_seat;
     if (!g_seat_from_env) g_seat = offer.seat;
-    LOG("world: join: the host's mission 0x%08lx is %ls (%zu bytes); we fly member %d (%s), the host member %d",
+    LOG("world: join: the host's mission 0x%08lx is %ls (%zu bytes); we fly seat %d (%s), the host seat %d",
         static_cast<unsigned long>(offer.mission_id), msn_path.c_str(), msn.size(), g_seat,
         g_seat_from_env ? "LAZYSF2_WORLD_SEAT" : "assigned by the host", g_host_seat);
     apply_lobby_seat();
@@ -1353,7 +1355,7 @@ void write_manifest(const Ctx& c, const Armed& a, int rnd_index, int rnd_seed) {
         format_manifest_counts(v).c_str() + 2, v.size(), player_key.c_str(), empty_formations);
 }
 
-bool own_flight(int* members, int* member);  // the player flight's size and our member (seat section)
+bool own_flight(int* index, int* members, int* member);  // the player flight, its size and our member (seat section)
 
 // Host: the saved file and its final sidecar, packed, for clients that ask (T5).
 void publish_mission(const Armed& a) {
@@ -1376,16 +1378,19 @@ void publish_mission(const Armed& a) {
         LOG("world: the mission is too big to serve (%zu bytes)", msn.size());
         return;
     }
-    int members = 0, host_member = 0;
-    own_flight(&members, &host_member);
-    host_publish_mission(packed.data(), packed.size(), id, raw, members, host_member);
+    int flight = 0, members = 0, host_member = 0;
+    own_flight(&flight, &members, &host_member);
+    g_seat_flights = net::friendly_flights(msn);
+    host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
     g_published_id = id;
+    int seats = 0;
+    for (const net::SeatFlight& f : g_seat_flights) seats += f.members < net::kSeatMembers ? f.members : net::kSeatMembers;
     // The lobby's summary of it (three short ASCII lines).
     char l1[40], l2[40], l3[40];
     const WorldSidecar& s = a.sidecar;
     std::snprintf(l1, sizeof(l1), "Theatre: %s", s.theatre.c_str());
     std::snprintf(l2, sizeof(l2), "%04d-%02d-%02d %02d:%02d, %s", s.year, s.month, s.day, s.hour, s.minute, s.aircraft.c_str());
-    std::snprintf(l3, sizeof(l3), "Player flight: %d aircraft", members);
+    std::snprintf(l3, sizeof(l3), "%d seats in %zu friendly flights", seats, g_seat_flights.size());
     const char* const lines[3] = {l1, l2, l3};
     host_lobby_info(lines);
     g_world_host.store(true, std::memory_order_release);
@@ -1469,43 +1474,149 @@ int __fastcall h_Start(void* msn) {
 void remote_before_start();
 void remote_after_start(void* msn);
 
-// ---- seat (T3) ----
+// ---- seat (T3; any friendly flight, task 8) ----
+
+struct StreamMasks {
+    uint32_t awake = 0, asleep = 0, remote = 0;
+};
+bool read_stream_masks(StreamMasks m[2]);
+bool set_flags(BYTE* obj, uint32_t set, uint32_t clear);
+bool resolve_obj(const Om& o, uint32_t id, BYTE** obj, int* group_kind);
+
+// Flight record fields (network-recon §10.1.1, recon-notes §31): flags, spawn chance, side mask, members.
+constexpr size_t kFlightFlags = 0x77c, kFlightChance = 0x84, kFlightSide = 0x88;
+constexpr size_t kFlightMemberArr = 0x938, kMemberBytes = 0x2d0, kMemberPilot = 0x128;
+// The mission's second player id and the player member's pilot field, which the start sets with +0x1c.
+constexpr size_t kOffPlayerObj2 = 0x20, kOffPlayerPilot = 0x34;
+constexpr DWORD kRvaFriendlyMask = 0xb5cfc;  // SingleMission: the friendly side's mask (Save's Alignment rule)
 
 struct PlayerFlight {
-    int index;      // +0x2b24
-    int member;     // +0x2b28
-    int members;    // flight record +0xe8
-    int slot;       // flight record +0x82
+    int index = -1;    // +0x2b24, or the flight asked for
+    int member = 0;    // +0x2b28
+    int members = 0;   // flight record +0xe8
+    int slot = -1;     // flight record +0x82
+    uint32_t flags = 0, side = 0;
+    int16_t chance = 0;
+    BYTE* rec = nullptr;
 };
-// The player flight's record, found by walking the flight list (bounded by its count). SEH only.
-bool read_player_flight(const void* msn, PlayerFlight* f) {
+// Flight `index` of the mission's list (bounded by its count). SEH only.
+bool read_flight_at(const void* msn, int index, PlayerFlight* f) {
     __try {
         const BYTE* m = static_cast<const BYTE*>(msn);
         int count = 0;
-        std::memcpy(&f->index, m + kOffPlayerFlight, sizeof(int));
         std::memcpy(&f->member, m + kOffPlayerMember, sizeof(int));
         std::memcpy(&count, m + kOffFlightCount, sizeof(int));
-        if (count < 1 || count > kMaxSlots || f->index < 0 || f->index >= count) return false;
+        f->index = index;
+        if (count < 1 || count > kMaxSlots || index < 0 || index >= count) return false;
         const BYTE* node = *reinterpret_cast<const BYTE* const*>(m + kOffFlightHead);
-        for (int i = 0; i < f->index && node; ++i) node = *reinterpret_cast<const BYTE* const*>(node + kFlightNodeNext);
+        for (int i = 0; i < index && node; ++i) node = *reinterpret_cast<const BYTE* const*>(node + kFlightNodeNext);
         if (!node) return false;
-        const BYTE* rec = *reinterpret_cast<const BYTE* const*>(node + kFlightNodeRec);
+        BYTE* rec = *reinterpret_cast<BYTE* const*>(node + kFlightNodeRec);
         if (!rec) return false;
         int16_t members = 0, slot = 0;
         std::memcpy(&members, rec + kFlightMembers, sizeof(members));
         std::memcpy(&slot, rec + kFlightSlot, sizeof(slot));
+        std::memcpy(&f->flags, rec + kFlightFlags, sizeof(f->flags));
+        std::memcpy(&f->side, rec + kFlightSide, sizeof(f->side));
+        std::memcpy(&f->chance, rec + kFlightChance, sizeof(f->chance));
         f->members = members;
         f->slot = slot;
+        f->rec = rec;
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+// The player flight's record (+0x2b24). SEH only.
+bool read_player_flight(const void* msn, PlayerFlight* f) {
+    int index = -1;
+    __try {
+        std::memcpy(&index, static_cast<const BYTE*>(msn) + kOffPlayerFlight, sizeof(int));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    return read_flight_at(msn, index, f);
+}
+int flight_count(const void* msn) {
+    int count = 0;
+    __try {
+        std::memcpy(&count, static_cast<const BYTE*>(msn) + kOffFlightCount, sizeof(int));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return count < 0 ? 0 : count > kMaxSlots ? kMaxSlots : count;
+}
+uint32_t friendly_mask() {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    uint32_t m = 0;
+    if (!sm || !is_expected_build(sm, kSmStamp, kSmSize, "SingleMission.dll")) return 0;
+    __try {
+        std::memcpy(&m, at_rva(sm, kRvaFriendlyMask), sizeof(m));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+    return m;
+}
+bool usable(const PlayerFlight& f, uint32_t friendly) {
+    return seat_flight_usable(f.flags, f.side, friendly, f.members);
+}
+
+// The seat bytes of the mission's friendly flights, as the lobby lists them (from the saved file there).
+std::vector<int> mission_seats(const void* msn) {
+    std::vector<int> out;
+    const uint32_t friendly = friendly_mask();
+    const int n = flight_count(msn);
+    for (int i = 0; i < n && i < net::kSeatFlights; ++i) {
+        PlayerFlight f{};
+        if (!read_flight_at(msn, i, &f) || !usable(f, friendly)) continue;
+        for (int m = 0; m < f.members && m < net::kSeatMembers; ++m)
+            if (net::seat_of(i, m) >= 0) out.push_back(net::seat_of(i, m));
+    }
+    return out;
+}
+
+bool write_chance(BYTE* rec, int16_t v) {
+    __try {
+        std::memcpy(rec + kFlightChance, &v, sizeof(v));
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-bool own_flight(int* members, int* member) {
+// Every PC of a shared world, before the start: a friendly flight with seats always spawns (its spawn chance becomes
+// 100), so a seat in it exists whoever sits there. The rule reads the mission only, so every PC changes the same
+// flights; the keyed draws are made as before.
+void force_seat_flights(void* msn) {
+    const uint32_t friendly = friendly_mask();
+    if (!friendly) {
+        LOG("world: seats: the friendly side mask could not be read; flights keep their spawn chances");
+        return;
+    }
+    int flights = 0, forced = 0;
+    char which[200] = {};
+    size_t at = 0;
+    const int n = flight_count(msn);
+    for (int i = 0; i < n && i < net::kSeatFlights; ++i) {
+        PlayerFlight f{};
+        if (!read_flight_at(msn, i, &f) || !usable(f, friendly)) continue;
+        ++flights;
+        if (f.chance >= 100 || !write_chance(f.rec, 100)) continue;
+        ++forced;
+        if (at + 16 < sizeof(which)) {
+            const int w = std::snprintf(which + at, sizeof(which) - at, "%s%d (%d%%)", forced > 1 ? ", " : "", i, f.chance);
+            if (w > 0) at += static_cast<size_t>(w);
+        }
+    }
+    LOG("world: seats: %d friendly flights hold seats; %d of them had a spawn chance below 100 and now spawn for sure%s%s",
+        flights, forced, forced ? ": " : "", which);
+}
+
+bool own_flight(int* index, int* members, int* member) {
     PlayerFlight f{};
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     if (!sm || !read_player_flight(at_rva(sm, kRvaMsn), &f)) return false;
+    *index = f.index;
     *members = f.members;
     *member = f.member;
     return true;
@@ -1540,27 +1651,98 @@ bool read_player_obj(const void* msn, uint32_t* id) {
     }
 }
 
-// Before the start: the player takes member g_seat of the player flight. Load and Generate both reset +0x2b28 to 0,
-// so this is the last moment; slot 32 then writes the pilot into that member. See lazy-sf2-recon: network-recon §10.2.
-bool apply_seat(void* msn) {
-    PlayerFlight f{};
-    if (!read_player_flight(msn, &f)) {
+// Before the start: how the player takes seat g_seat. A member of the player flight is written to +0x2b28 now (Load
+// and Generate both reset it to 0, so this is the last moment; slot 32 then writes the pilot into that member). A
+// member of another friendly flight is taken after the start (move_seat): the player flight (+0x2b24) drives the
+// start's own player rules (its spawn chance, start position and time skip), so every PC starts with the same one.
+// See lazy-sf2-recon: network-recon §10.2, recon-notes §31.
+bool apply_seat(void* msn, SeatRoutePlan* plan) {
+    PlayerFlight pf{};
+    net::Seat s;
+    if (!read_player_flight(msn, &pf)) {
         LOG("world: seat: refused (the player flight could not be read); stock seat");
         return false;
     }
-    const SeatDecision d = g_join && g_seat == 0 ? SeatDecision{true, 0, "ok"} : decide_seat(g_seat, f.members);
-    if (!d.apply) {
-        LOG("world: seat: refused (%s: flight %d has %d members, seat %d asked); stock seat", d.why, f.index,
-            f.members, g_seat);
+    if (!net::seat_from_byte(net::seat_wire(g_seat), &s)) {
+        LOG("world: seat: refused (seat %d is not a seat byte); stock seat", g_seat);
         return false;
     }
-    if (!write_player_member(msn, d.member)) {
+    PlayerFlight tf{};
+    bool have = true;
+    if (s.flight == pf.index)
+        tf = pf;
+    else
+        have = read_flight_at(msn, s.flight, &tf);
+    *plan = plan_seat(s.flight, s.member, pf.index, pf.members, have ? tf.members : 0, have && usable(tf, friendly_mask()),
+                      g_join);
+    switch (plan->route) {
+        case SeatRoute::Stock:
+            LOG("world: seat: the player keeps member 0 of flight %d (the mission's own seat)", pf.index);
+            return false;
+        case SeatRoute::Refused:
+            LOG("world: seat: refused (%s: seat %d is member %d of flight %d, %d members; the player flight is %d); "
+                "stock seat", plan->why, g_seat, s.member, s.flight, have ? tf.members : 0, pf.index);
+            return false;
+        case SeatRoute::Move:
+            LOG("world: seat: the player takes member %d of flight %d (%d members) after the start; the start keeps "
+                "flight %d as the player flight", s.member, s.flight, tf.members, pf.index);
+            return true;
+        case SeatRoute::Member:
+            break;
+    }
+    if (!write_player_member(msn, s.member)) {
         LOG("world: ERR seat: writing the member index faulted; stock seat");
         return false;
     }
-    LOG("world: seat: the player takes member %d (x-%d) of flight %d (%d members) instead of member %d", d.member,
-        d.member + 1, f.index, f.members, f.member);
+    LOG("world: seat: the player takes member %d (x-%d) of flight %d (%d members) instead of member %d", s.member,
+        s.member + 1, pf.index, pf.members, pf.member);
     return true;
+}
+
+// Writes the player's seat fields as the start sets them. SEH only.
+bool write_player_seat(void* msn, const PlayerFlight& tf, int flight, int member, uint32_t id) {
+    __try {
+        int32_t pilot = 0;
+        std::memcpy(&pilot, tf.rec + kFlightMemberArr + static_cast<size_t>(member) * kMemberBytes + kMemberPilot, 4);
+        BYTE* m = static_cast<BYTE*>(msn);
+        std::memcpy(m + kOffPlayerFlight, &flight, sizeof(int));
+        std::memcpy(m + kOffPlayerMember, &member, sizeof(int));
+        std::memcpy(m + kOffPlayerObj, &id, sizeof(id));
+        std::memcpy(m + kOffPlayerObj2, &id, sizeof(id));
+        std::memcpy(m + kOffPlayerPilot, &pilot, sizeof(pilot));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// After the start, before FlightEngine makes the mission's player object the player (it reads +0x1c next): the
+// player moves to the seat's aircraft, as the start would have put it there (+0x2b24/+0x2b28, +0x1c/+0x20, the
+// member's pilot field, and awake). SetPlayer then loads its cockpit and avionics as for any player aircraft.
+void move_seat(void* msn, const SeatRoutePlan& p) {
+    PlayerFlight tf{};
+    SlotTable t{};
+    uint32_t id = 0xffffffffu;
+    if (!read_flight_at(msn, p.flight, &tf) || !read_slot_table(msn, &t) || !read_member_id(t, tf.slot, p.member, &id) ||
+        id == 0xffffffffu) {
+        LOG("world: ERR seat: member %d of flight %d (slot %d) has no aircraft after the start; the player keeps the "
+            "player flight's seat", p.member, p.flight, tf.slot);
+        return;
+    }
+    if (!write_player_seat(msn, tf, p.flight, p.member, id)) {
+        LOG("world: ERR seat: moving the player to member %d of flight %d faulted", p.member, p.flight);
+        return;
+    }
+    // A later flight is built asleep (its formation wakes it at its start time): the player's aircraft is awake now.
+    HMODULE omm = GetModuleHandleW(L"ObjectManager.dll");
+    Om om;
+    BYTE* obj = nullptr;
+    int group = 0;
+    StreamMasks mk[2];
+    const bool woke = omm && read_om(omm, &om) && resolve_obj(om, id, &obj, &group) && group == 1 && read_stream_masks(mk) &&
+                      set_flags(obj, mk[0].awake, mk[0].asleep);
+    LOG("world: seat: the player is member %d of flight %d (slot %d, aircraft 0x%08lx)%s", p.member, p.flight, tf.slot,
+        static_cast<unsigned long>(id), woke ? "" : "; ERR it could not be woken");
 }
 
 void check_seat(void* msn) {
@@ -1572,10 +1754,10 @@ void check_seat(void* msn) {
         LOG("world: seat check: the mission could not be read after the start");
         return;
     }
-    const bool ok = player_id == member_id && f.member == g_seat;
-    LOG("world: seat check: member index %d, player object 0x%08lx, member %d of slot %d is 0x%08lx: %s", f.member,
-        static_cast<unsigned long>(player_id), f.member, f.slot, static_cast<unsigned long>(member_id),
-        ok ? "ok" : "MISMATCH");
+    const bool ok = player_id == member_id && net::seat_of(f.index, f.member) == g_seat;
+    LOG("world: seat check: flight %d member %d (seat %d), player object 0x%08lx, member %d of slot %d is 0x%08lx: %s",
+        f.index, f.member, net::seat_of(f.index, f.member), static_cast<unsigned long>(player_id), f.member, f.slot,
+        static_cast<unsigned long>(member_id), ok ? "ok" : "MISMATCH");
     if (!ok) return;
     // The tracker took the first aircraft built (member 0) as the player; every feature that follows the player (our
     // State, the avatar choice, the seat takeover) must use the member we fly.
@@ -1583,7 +1765,8 @@ void check_seat(void* msn) {
     wchar_t name[64] = {};
     if (obj && track_set_player(obj, name, 64)) {
         sim_player_retarget();
-        LOG("world: seat: the aircraft tracker takes member %d (%p \"%ls\") as the player", f.member, obj, name);
+        LOG("world: seat: the aircraft tracker takes member %d of flight %d (%p \"%ls\") as the player", f.member,
+            f.index, obj, name);
     } else {
         LOG("world: ERR seat: member %d's aircraft (%p) is not tracked; the tracker keeps the first aircraft built as "
             "the player", f.member, obj);
@@ -1592,26 +1775,28 @@ void check_seat(void* msn) {
 
 void* g_remote_deferred = nullptr;  // the MSN whose mark pass waits for the host's session (game thread)
 
-// Hosting a lobby: the seat the host flies is the book's for this flight's size, taken as the flight starts.
+// Hosting a lobby: the seat the host flies is the book's among this mission's seats, taken as the flight starts.
 void host_lobby_seat(void* msn) {
     if (g_join || g_seat_from_env) return;
-    PlayerFlight f{};
-    if (!read_player_flight(msn, &f)) return;
-    const int s = host_lobby_seat_for(f.members);
+    const int s = host_lobby_seat_in(mission_seats(msn));
     if (s == -2) return;
-    const int seat = s > 0 ? s : -1;  // member 0 is the mission's own seat: stock
-    LOG("world: the lobby gives the host member %d of this %d-member flight%s", s < 0 ? 0 : s, f.members,
-        seat == g_seat ? "" : " (changed)");
-    g_seat = seat;
+    LOG("world: the lobby gives the host seat %d (flight %d, member %d)%s", s, s < 0 ? -1 : s / net::kSeatMembers,
+        s < 0 ? -1 : s % net::kSeatMembers, s == g_seat ? "" : " (changed)");
+    g_seat = s;
 }
 
 int __fastcall h_Slot32(void* msn) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
-    if (sm && msn == at_rva(sm, kRvaMsn) && g_mode == Mode::Save) host_lobby_seat(msn);
-    if ((g_seat < 0 && !g_remote) || !sm || msn != at_rva(sm, kRvaMsn)) return o_Slot32(msn);
+    const bool ours = sm && msn == at_rva(sm, kRvaMsn);
+    const bool world = g_mode == Mode::Save || g_join;  // a shared world: every PC builds the same one
+    if (ours && g_mode == Mode::Save) host_lobby_seat(msn);
+    if (!ours || (g_seat < 0 && !g_remote && !world)) return o_Slot32(msn);
+    if (world) force_seat_flights(msn);
     if (g_remote) remote_before_start();
-    const bool seated = g_seat >= 0 && apply_seat(msn);
+    SeatRoutePlan plan{};
+    const bool seated = g_seat >= 0 && apply_seat(msn, &plan);
     const int r = o_Slot32(msn);
+    if (seated && plan.route == SeatRoute::Move) move_seat(msn, plan);
     if (seated) check_seat(msn);
     if (g_remote) {
         if (g_join && !client_welcomed()) {
@@ -1943,9 +2128,6 @@ bool read_i16(const void* p, int16_t* v) {
     }
 }
 
-struct StreamMasks {
-    uint32_t awake = 0, asleep = 0, remote = 0;
-};
 constexpr DWORD kRvaGoAwakeMask = 0x4d60c, kRvaGoAsleepMask = 0x4d610;
 // The flag masks per class: [0] aircraft (AircraftObject), [1] the GroundObject group (GroundObject's; vehicles and
 // ships get the same bits from the object manager by name, which the caller checks once).
@@ -1963,11 +2145,12 @@ uintptr_t module_if(const wchar_t* name, DWORD stamp, DWORD size, const char* la
     return m && is_expected_build(m, stamp, size, label) ? reinterpret_cast<uintptr_t>(m) : 0;
 }
 
-// The aircraft that is a member of the player flight (a peer's seat, as the host assigned it). Game thread.
-void* seat_object(int member) {
+// The aircraft in a seat (a peer's seat, as the host assigned it: member of a flight). Game thread.
+void* seat_object(int seat) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     HMODULE omm = GetModuleHandleW(L"ObjectManager.dll");
-    if (!sm || !omm || member < 0) return nullptr;
+    net::Seat st;
+    if (!sm || !omm || seat < 0 || !net::seat_from_byte(net::seat_wire(seat), &st)) return nullptr;
     void* msn = at_rva(sm, kRvaMsn);
     PlayerFlight f{};
     SlotTable t{};
@@ -1975,8 +2158,8 @@ void* seat_object(int member) {
     Om om;
     BYTE* obj = nullptr;
     int group = 0;
-    if (!read_player_flight(msn, &f) || member >= f.members || !read_slot_table(msn, &t) ||
-        !read_member_id(t, f.slot, member, &id) || !read_om(omm, &om) || !resolve_obj(om, id, &obj, &group) ||
+    if (!read_flight_at(msn, st.flight, &f) || st.member >= f.members || !read_slot_table(msn, &t) ||
+        !read_member_id(t, f.slot, st.member, &id) || !read_om(omm, &om) || !resolve_obj(om, id, &obj, &group) ||
         group != 1)
         return nullptr;
     return obj;
@@ -2053,9 +2236,9 @@ HostStream* g_hs = nullptr;  // game thread
 
 bool world_host_streaming() { return g_world_host.load(std::memory_order_acquire); }
 
-void* world_member_object(int member) {
-    if ((!g_world_host.load(std::memory_order_acquire) && !g_join) || member == net::kNoSeat) return nullptr;
-    return seat_object(member);
+void* world_member_object(int seat) {
+    if ((!g_world_host.load(std::memory_order_acquire) && !g_join) || seat < 0 || seat == net::kNoSeat) return nullptr;
+    return seat_object(seat);
 }
 
 bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
@@ -2093,6 +2276,48 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
     return ok;
 }
 
+namespace {
+
+// Host in flight, once a second: the lobby seats whose aircraft is lost (destroyed, or its flight never built), so a
+// late joiner cannot pick them (the book refuses them). Logs each change.
+void poll_dead_seats(const void* msn, const SlotTable& t, const Om& om, double now) {
+    static double next = 0;
+    static const void* last_msn = nullptr;
+    static uint32_t last_mission = 0;
+    static std::vector<int8_t> state;  // per seat byte: -1 unknown, 0 open, 1 dead
+    if (msn != last_msn || g_published_id != last_mission || now < next - 5.0) {
+        last_msn = msn;
+        last_mission = g_published_id;
+        state.assign(net::kNoSeat, -1);
+        next = 0;
+    }
+    if (now < next) return;
+    next = now + 1.0;
+    for (const int seat : net::flight_seats(g_seat_flights)) {
+        net::Seat st;
+        if (!net::seat_from_byte(static_cast<uint8_t>(seat), &st)) continue;
+        PlayerFlight f{};
+        uint32_t id = 0xffffffffu;
+        BYTE* obj = nullptr;
+        int group = 0;
+        double pos[3];
+        uint32_t oid = 0;
+        bool alive = false;
+        const bool there = read_flight_at(msn, st.flight, &f) && st.member < f.members &&
+                           read_member_id(t, f.slot, st.member, &id) && resolve_obj(om, id, &obj, &group) && group == 1 &&
+                           world_object_state(obj, pos, &oid, &alive);
+        const int8_t dead = there && alive ? 0 : 1;
+        if (state[static_cast<size_t>(seat)] == dead) continue;
+        if (state[static_cast<size_t>(seat)] != -1 || dead)
+            LOG("world: lobby seat %d (flight %d, member %d) is %s", seat, st.flight, st.member,
+                dead ? (there ? "lost (its aircraft is destroyed)" : "lost (it has no aircraft)") : "open again");
+        state[static_cast<size_t>(seat)] = dead;
+        host_lobby_seat_dead(seat, dead != 0);
+    }
+}
+
+}  // namespace
+
 void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send, WorldSendToFn send_to) {
     if (!g_world_host.load(std::memory_order_acquire) || !send || !send_to) return;
     if (!g_hs) g_hs = new (std::nothrow) HostStream;
@@ -2106,6 +2331,7 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
     Om om;
     uint32_t player = 0xffffffffu;
     if (!read_slot_table(msn, &t) || !read_om(omm, &om) || !read_player_obj(msn, &player)) return;
+    poll_dead_seats(msn, t, om, now);
     // A new flight (player epoch), a new published mission or a new slot array: everything starts over.
     if (hs.msn != msn || hs.slots != t.arr || hs.epoch != sim_player_epoch() || hs.mission != g_published_id) {
         hs.clock.clear();
@@ -3544,10 +3770,10 @@ void world_install() {
         g_seat = parse_seat(seat);
         g_seat_from_env = g_seat >= 0;
         if (g_seat < 0)
-            LOG("world: LAZYSF2_WORLD_SEAT is not a member index 1..47; stock seat");
+            LOG("world: LAZYSF2_WORLD_SEAT is not a seat 1..254 (flight * 4 + member); stock seat");
         else
-            LOG("world: seat mode: the player takes member %d (x-%d) of the player flight in single missions", g_seat,
-                g_seat + 1);
+            LOG("world: seat mode: the player takes seat %d (member %d of flight %d) in single missions", g_seat,
+                g_seat % net::kSeatMembers, g_seat / net::kSeatMembers);
     }
     if (env_set(L"LAZYSF2_WORLD_REMOTE")) {
         g_remote = true;
@@ -3806,14 +4032,16 @@ bool world_lobby_load() {
     return armed;
 }
 
-void world_set_own_seat(int member) {
+void world_set_own_seat(int seat) {
     if (g_join || g_seat_from_env) return;  // a joined client's seat comes from the host's mission offer
-    const int seat = member > 0 ? member : -1;  // member 0 is the mission's own player seat: stock
-    if (seat == g_seat) return;
-    g_seat = seat;
-    LOG("world: this PC's pilot flies member %d of the player flight%s", member < 0 ? 0 : member,
-        seat < 0 ? " (the mission's own seat)" : "");
-    if (seat >= 0) world_on_modules_loaded();  // the seat hook (SingleMission slot 32)
+    const int v = seat >= 0 && seat < net::kNoSeat ? seat : -1;
+    if (v == g_seat) return;
+    g_seat = v;
+    if (v < 0)
+        LOG("world: this PC's pilot flies the mission's own seat");
+    else
+        LOG("world: this PC's pilot flies seat %d (flight %d, member %d)", v, v / net::kSeatMembers, v % net::kSeatMembers);
+    if (v >= 0) world_on_modules_loaded();  // the seat hook (SingleMission slot 32)
 }
 bool world_fetch_host_unknown() { return g_fetch && g_fetch->host_unknown(); }
 
@@ -3839,7 +4067,7 @@ bool world_client_welcome(uint32_t mission_id, uint8_t seat, uint8_t host_seat) 
         LOG("world: join: WARNING the host's Welcome gives seat %u, we fly %d", static_cast<unsigned>(seat), g_seat);
     }
     if (host_seat != net::kNoSeat) g_host_seat = host_seat;
-    LOG("world: join: welcomed into mission 0x%08lx; we fly member %d, the host member %d",
+    LOG("world: join: welcomed into mission 0x%08lx; we fly seat %d, the host seat %d",
         static_cast<unsigned long>(mission_id), g_seat, g_host_seat);
     return true;
 }
@@ -3878,7 +4106,7 @@ void world_on_modules_loaded() {
     };
     // Only what the switches need: slot 32 for the seat and the remote pass; the start, the getter and the keyed
     // spawn draws for save/load.
-    const bool slot32 = g_seat >= 0 || g_remote;
+    const bool slot32 = g_seat >= 0 || g_remote || g_mode == Mode::Save;
     const HookDef* sm_defs = slot32 ? kSmAll : kSmAll + 1;
     const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 6 : 0);
     if (g_mode != Mode::Off)

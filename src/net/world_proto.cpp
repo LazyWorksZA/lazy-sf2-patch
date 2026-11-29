@@ -3,8 +3,12 @@
 #include <miniz.h>
 
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <cstring>
+
+#include "acmi/ini.h"
 
 namespace LazyWorks::SF2Patch::net {
 
@@ -77,10 +81,81 @@ Status decode(const uint8_t* d, size_t n, LobbyStatusMsg& out) {
 Status decode(const uint8_t* d, size_t n, LobbyRosterMsg& out) {
     const Status s = decode_fixed(d, n, WorldType::LobbyRoster, out);
     if (s != Status::Ok) return s;
-    if (out.count > kLobbyRows) return Status::BadType;
+    if (out.count > kLobbyRows || out.flight_count > kLobbyFlights) return Status::BadType;
     for (auto& line : out.summary) line[sizeof(line) - 1] = 0;
     for (LobbyRow& r : out.rows) r.callsign[sizeof(r.callsign) - 1] = 0;
+    for (int i = 0; i < out.flight_count; ++i) {
+        LobbyFlight& f = out.flights[i];
+        if (f.seats < 1 || f.seats > kSeatMembers || f.index >= kSeatFlights) return Status::BadType;
+        f.callsign[sizeof(f.callsign) - 1] = 0;
+    }
     return Status::Ok;
+}
+
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
+    std::vector<SeatFlight> out;
+    const acmi::Ini ini = acmi::parse_ini(msn.data(), msn.size());
+    int index = 0;
+    for (const acmi::IniSection& s : ini.sections) {
+        if (s.name.rfind("aircraftmission", 0) != 0) continue;
+        const int i = index++;
+        std::string name, align, size;
+        for (const auto& kv : s.items) {
+            if (kv.first == "name" && name.empty()) name = kv.second;
+            if (kv.first == "alignment" && align.empty()) align = acmi::to_lower_ascii(kv.second);
+            if (kv.first == "size" && size.empty()) size = kv.second;
+        }
+        if (align != "friendly" || i >= kSeatFlights) continue;
+        SeatFlight f;
+        f.index = i;
+        f.members = size.empty() ? 1 : std::atoi(size.c_str());
+        if (f.members < 1) continue;
+        size_t k = 0;
+        for (char c : name)
+            if (k + 1 < sizeof(f.callsign) && static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7f)
+                f.callsign[k++] = c;
+        f.callsign[k] = 0;
+        out.push_back(f);
+    }
+    return out;
+}
+
+std::vector<uint8_t> flight_seats(const std::vector<SeatFlight>& flights) {
+    std::vector<uint8_t> out;
+    for (const SeatFlight& f : flights)
+        for (int m = 0; m < f.members && m < kSeatMembers; ++m) {
+            const int s = seat_of(f.index, m);
+            if (s >= 0) out.push_back(static_cast<uint8_t>(s));
+        }
+    return out;
+}
+
+namespace {
+const LobbyFlight* flight_of(int seat, const LobbyFlight* flights, size_t n, Seat* s) {
+    if (seat < 0 || !seat_from_byte(seat_wire(seat), s)) return nullptr;
+    for (size_t i = 0; i < n; ++i)
+        if (flights[i].index == s->flight) return &flights[i];
+    return nullptr;
+}
+}  // namespace
+
+std::string seat_label(int seat, const LobbyFlight* flights, size_t n) {
+    Seat s;
+    if (seat < 0 || !seat_from_byte(seat_wire(seat), &s)) return "-";
+    const LobbyFlight* f = flight_of(seat, flights, n, &s);
+    char b[32];
+    if (!f) {
+        std::snprintf(b, sizeof(b), "#%d", seat + 1);
+    } else {
+        std::snprintf(b, sizeof(b), "%s 1-%d", f->callsign[0] ? f->callsign : "FLIGHT", s.member + 1);
+    }
+    return b;
+}
+
+bool seat_open(int seat, const LobbyFlight* flights, size_t n) {
+    Seat s;
+    const LobbyFlight* f = flight_of(seat, flights, n, &s);
+    return f && s.member < f->seats && !(f->dead & (1u << s.member));
 }
 
 size_t encode(const MissionRequestMsg& m, uint8_t* o, size_t c) {

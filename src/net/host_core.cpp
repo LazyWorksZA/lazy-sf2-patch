@@ -234,7 +234,14 @@ bool HostCore::send_world(uint8_t slot, uint32_t gen, const uint8_t* data, size_
 
 int HostCore::seat_for(uint32_t tag) {
     std::lock_guard<std::mutex> lock(mission_mx_);
-    return lobby_ ? book_.seat_of(tag) : seats_.claim(tag);
+    if (lobby_) return book_.seat_of(tag);
+    const int m = seats_.claim(tag);
+    return m < 0 ? -1 : seat_of(seats_.plan().flight, m);
+}
+
+int HostCore::host_seat_now() const {
+    if (lobby_) return book_.host_seat();
+    return seat_of(seats_.plan().flight, seats_.plan().host_member);
 }
 
 void HostCore::release_seat(uint32_t tag) {
@@ -276,6 +283,8 @@ HostCore::LobbyView HostCore::lobby_view() const {
     v.launch_seq = launch_seq_;
     v.count = book_.rows(v.rows, LobbyBook::kHostTag);
     std::memcpy(v.summary, summary_, sizeof(v.summary));
+    v.flight_count = flight_count_;
+    std::memcpy(v.flights, flights_, sizeof(v.flights));
     return v;
 }
 
@@ -328,6 +337,8 @@ size_t HostCore::lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* o
     r.your_seat = seat >= 0 ? static_cast<uint8_t>(seat) : kNoSeat;
     std::memcpy(r.summary, summary_, sizeof(r.summary));
     r.count = static_cast<uint8_t>(book_.rows(r.rows, s.tag));
+    r.flight_count = static_cast<uint8_t>(flight_count_);
+    std::memcpy(r.flights, flights_, sizeof(r.flights));
     return encode(r, out, cap);
 }
 
@@ -393,6 +404,22 @@ int HostCore::lobby_host_seat_for(int members) {
     return lobby_ ? book_.host_seat_for(members) : -1;
 }
 
+int HostCore::lobby_host_seat_in(const std::vector<int>& seats) {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    return lobby_ ? book_.host_seat_in(seats.data(), seats.size()) : -2;
+}
+
+void HostCore::set_lobby_seat_dead(int seat, bool dead) {
+    Seat st;
+    if (seat < 0 || !seat_from_byte(seat_wire(seat), &st)) return;
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    book_.set_dead(seat, dead);
+    for (size_t i = 0; i < flight_count_; ++i)
+        if (flights_[i].index == st.flight)
+            flights_[i].dead = static_cast<uint8_t>(dead ? flights_[i].dead | (1u << st.member)
+                                                         : flights_[i].dead & ~(1u << st.member));
+}
+
 bool HostCore::seat_active(uint32_t tag) const {
     std::lock_guard<std::mutex> lock(mission_mx_);
     return seats_.active(tag);
@@ -400,8 +427,13 @@ bool HostCore::seat_active(uint32_t tag) const {
 
 SeatPlan HostCore::seat_plan() const {
     std::lock_guard<std::mutex> lock(mission_mx_);
-    if (lobby_) return SeatPlan{book_.members(), book_.host_seat() < 0 ? 0 : book_.host_seat()};
+    if (lobby_) return SeatPlan{book_.members(), book_.host_seat() < 0 ? 0 : book_.host_seat(), 0};
     return seats_.plan();
+}
+
+int HostCore::host_seat() const {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    return host_seat_now();
 }
 
 uint32_t HostCore::mission_id() const {
@@ -409,7 +441,8 @@ uint32_t HostCore::mission_id() const {
     return mission_ ? mission_->id : 0;
 }
 
-void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t raw, const SeatPlan& seats) {
+void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t raw, const SeatPlan& seats,
+                           const std::vector<SeatFlight>* flights) {
     std::shared_ptr<const MissionBlob> b;
     if (!packed.empty()) {
         auto nb = std::make_shared<MissionBlob>();
@@ -421,7 +454,24 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
     std::lock_guard<std::mutex> lock(mission_mx_);
     mission_ = std::move(b);
     seats_.reset(seats);  // a new mission: seats are given out again
-    if (lobby_) book_.set_members(seats.members, seats.host_member);  // the pilots keep their seats where the new flight has them
+    flight_count_ = 0;
+    std::memset(flights_, 0, sizeof(flights_));
+    if (!lobby_) return;
+    if (!flights || flights->empty()) {
+        book_.set_members(seats.members, seats.host_member);  // the pilots keep their seats where the new flight has them
+        return;
+    }
+    for (const SeatFlight& f : *flights) {
+        if (flight_count_ == static_cast<size_t>(kLobbyFlights)) break;
+        LobbyFlight& lf = flights_[flight_count_++];
+        set_str(lf.callsign, f.callsign);
+        lf.index = static_cast<uint8_t>(f.index);
+        lf.seats = static_cast<uint8_t>(f.members < kSeatMembers ? f.members : kSeatMembers);
+    }
+    std::vector<SeatFlight> listed(flights->begin(), flights->begin() + static_cast<std::ptrdiff_t>(flight_count_));
+    const std::vector<uint8_t> sb = flight_seats(listed);
+    const std::vector<int> all(sb.begin(), sb.end());
+    book_.set_seats(all.data(), all.size(), seat_of(seats.flight, seats.host_member));  // the pilots keep seats it has
 }
 
 // ENet peers beyond the slots: an incoming connection can arrive while every slot is taken, so the oldest unanswered
@@ -721,8 +771,11 @@ void HostCore::run() {
             // The host gives the seats, by the client's tag, never by connection slot (network-recon §10.16).
             slot_tag[slot] = rq.tag;
             const int seat = seat_for(rq.tag);
-            o.seat = seat >= 0 ? static_cast<uint8_t>(seat) : kNoSeat;
-            o.host_seat = static_cast<uint8_t>(seat_plan().host_member);
+            o.seat = seat_wire(seat);
+            o.host_seat = [&] {
+                std::lock_guard<std::mutex> lock(mission_mx_);
+                return seat_wire(host_seat_now());
+            }();
             if (rq.have_id == b->id) o.status = kOfferSame;  // it holds this mission: no chunks
         }
         uint8_t out[kMissionChunkMax];

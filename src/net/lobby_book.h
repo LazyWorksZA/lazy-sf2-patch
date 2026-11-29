@@ -1,7 +1,8 @@
 #pragma once
-// The lobby's pilots and seats on the host (L4), with no network or game calls (unit tested). Seats are the members of
-// the host's mission's player flight; each pilot (the host included) picks one, the host's book decides. HostCore
-// guards it with its mission lock.
+// The lobby's pilots and seats on the host (L4), with no network or game calls (unit tested). Seats are the seat bytes
+// of the host's mission's friendly flights (world_proto.h Seat), in seat order; each pilot (the host included) picks
+// one, the host's book decides. A dead seat (its aircraft destroyed or never built) is given to no one. HostCore guards
+// it with its mission lock.
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,20 +18,25 @@ public:
     static constexpr size_t kMax = kMaxPilots;              // pilots, the host included
     static constexpr uint64_t kExpireMs = 20000;   // a client not heard of for this long has left (it asks every second)
     static constexpr uint32_t kHostTag = 0;        // the host's own row (client tags are never 0)
-    static constexpr uint8_t kRefused = 0xff;      // update: not this sender's row (no answer is sent)
+    static constexpr uint8_t kRefused = 0xff;
+    static constexpr int kMaxSeats = 255;          // seat bytes 0..254      // update: not this sender's row (no answer is sent)
 
-    /// <summary>The player flight's size for a new mission: seats past it are dropped, and pilots without a seat get
-    /// the first free one (the host first, then in join order). Seats inside the flight are kept.</summary>
-    /// <param name="host_member">The host's member in that mission, given to the host only if it has no seat yet and
+    /// <summary>The seats of a new mission (ascending): seats it does not have are dropped, and pilots without a seat
+    /// get the first free one (the host first, then in join order). Seats it has are kept; dead marks are cleared.
+    /// </summary>
+    /// <param name="host_seat">The host's seat in that mission, given to the host only if it has no seat yet and
     /// that seat is free (-1: none).</param>
-    void set_members(int members, int host_member = -1) {
-        members_ = members < 0 ? 0 : members > 255 ? 255 : members;
+    void set_seats(const int* seats, size_t n, int host_seat = -1) {
+        nseats_ = 0;
+        for (size_t i = 0; i < n && nseats_ < static_cast<size_t>(kMaxSeats); ++i)
+            if (seats[i] >= 0 && seats[i] < 255 && !exists(seats[i])) seats_[nseats_++] = seats[i];
+        std::memset(dead_, 0, sizeof(dead_));
         for (size_t i = 0; i < n_; ++i)
-            if (p_[i].seat >= members_) p_[i].seat = -1;
+            if (!exists(p_[i].seat)) p_[i].seat = -1;
         Pilot* h = find(kHostTag);
-        if (h && h->seat < 0 && host_member >= 0 && host_member < members_ && !held(host_member)) h->seat = host_member;
+        if (h && h->seat < 0 && open(host_seat) && !held(host_seat)) h->seat = host_seat;
         if (h && h->seat < 0) h->seat = first_free();
-        if (h && h->seat < 0 && members_ > 0) {
+        if (h && h->seat < 0 && nseats_ > 0) {
             // Every seat of the flight is a client's: the host flies, so the last client to join gives up its seat.
             for (size_t i = n_; i > 0; --i) {
                 Pilot& p = p_[i - 1];
@@ -45,7 +51,21 @@ public:
         for (size_t i = 0; i < n_; ++i)
             if (p_[i].seat < 0) p_[i].seat = client_free();
     }
-    int members() const { return members_; }
+    /// <summary>One flight of `members` seats, 0..members-1 (a mission without seat bytes, and the tests).</summary>
+    void set_members(int members, int host_member = -1) {
+        int s[kMaxSeats];
+        const int n = members < 0 ? 0 : members > kMaxSeats ? kMaxSeats : members;
+        for (int i = 0; i < n; ++i) s[i] = i;
+        set_seats(s, static_cast<size_t>(n), host_member);
+    }
+    /// <summary>The seats offered (dead ones too).</summary>
+    int members() const { return static_cast<int>(nseats_); }
+    /// <summary>Marks a seat dead (its aircraft destroyed or never built) or alive again. A pilot on it keeps it (it
+    /// flies or flew it); no one else is given it.</summary>
+    void set_dead(int seat, bool dead) {
+        if (seat >= 0 && seat < 255) dead_[seat] = dead;
+    }
+    bool dead(int seat) const { return seat >= 0 && seat < 255 && dead_[seat]; }
 
     /// <summary>The host's own row: its callsign, and a seat wish (-1: keep). Returns kLobbyOk or kLobbySeatTaken.</summary>
     uint8_t set_host(const char* callsign, int want_seat) {
@@ -151,23 +171,28 @@ public:
         return n;
     }
 
-    /// <summary>The host's seat for a flight of `members` (the game thread, as the flight starts): a seat of that
-    /// flight the book keeps for the host (it never flies a client's). -1 only without a host row or a flight.</summary>
-    /// The book's flight (members()) and the clients' seats are left as they are unless the host needs one of them.
-    int host_seat_for(int members) {
+    /// <summary>The host's seat among the seats valid[0..n) (the game thread, as the flight starts: the seats of the
+    /// mission it starts): a seat the book keeps for the host (it never flies a client's). -1 only without a host row
+    /// or seats. The book's seats and the clients' are left as they are unless the host needs one of them.</summary>
+    int host_seat_in(const int* valid, size_t n) {
         Pilot* h = find(kHostTag);
-        if (!h || members <= 0) return -1;
-        if (h->seat >= 0 && h->seat < members) return h->seat;
-        for (int m = 0; m < members; ++m) {
-            if (!held(m)) {
-                h->seat = m;
-                return m;
+        if (!h || n == 0) return -1;
+        auto in = [&](int seat) {
+            for (size_t i = 0; i < n; ++i)
+                if (valid[i] == seat) return true;
+            return false;
+        };
+        if (h->seat >= 0 && in(h->seat)) return h->seat;
+        for (size_t i = 0; i < n; ++i) {
+            if (!held(valid[i]) && !dead(valid[i])) {
+                h->seat = valid[i];
+                return h->seat;
             }
         }
-        // Every seat of that flight is a client's: the last client to join gives up its seat.
+        // Every seat there is a client's: the last client to join gives up its seat.
         for (size_t i = n_; i > 0; --i) {
             Pilot& p = p_[i - 1];
-            if (p.tag != kHostTag && p.seat >= 0 && p.seat < members) {
+            if (p.tag != kHostTag && p.seat >= 0 && in(p.seat)) {
                 h->seat = p.seat;
                 p.seat = -1;
                 p.ready = false;
@@ -176,6 +201,13 @@ public:
             }
         }
         return -1;
+    }
+    /// <summary>host_seat_in for one flight of `members` seats, 0..members-1.</summary>
+    int host_seat_for(int members) {
+        int s[kMaxSeats];
+        const int n = members < 0 ? 0 : members > kMaxSeats ? kMaxSeats : members;
+        for (int i = 0; i < n; ++i) s[i] = i;
+        return host_seat_in(s, static_cast<size_t>(n));
     }
 
     /// <summary>The roster for one reader: the pilots and the free seats (flown by the AI) in seat order, pilots without
@@ -190,11 +222,13 @@ public:
             r.flags = static_cast<uint8_t>((p_[i].tag == kHostTag ? kLobbyRowHost : 0) | (p_[i].ready ? kLobbyRowReady : 0) |
                                            (p_[i].tag == you ? kLobbyRowYou : 0));
         }
-        for (int m = 0; m < members_ && k < static_cast<size_t>(kLobbyRows); ++m) {
+        for (size_t i = 0; i < nseats_ && k < static_cast<size_t>(kLobbyRows); ++i) {
+            const int m = seats_[i];
             if (held(m)) continue;
             LobbyRow& r = out[k++];
             r = LobbyRow{};
             r.seat = static_cast<uint8_t>(m);
+            if (dead(m)) r.flags = kLobbyRowDead;
         }
         // Stable insertion sort by seat (kNoSeat, 255, sorts last).
         for (size_t i = 1; i < k; ++i) {
@@ -230,10 +264,11 @@ private:
         if (!k) std::snprintf(p.callsign, sizeof(p.callsign), "PILOT %d", p.number);
     }
 
-    // A seat wish (-1: none): granted if the seat exists and is free; a granted move clears Ready.
+    // A seat wish (-1: none): granted if the seat exists, lives and is free; a granted move clears Ready.
     uint8_t wish(Pilot& p, int want) {
         if (want < 0 || want == p.seat) return kLobbyOk;
-        if (want >= members_ || held(want)) return kLobbySeatTaken;
+        if (!exists(want) || held(want)) return kLobbySeatTaken;
+        if (dead(want)) return kLobbySeatDead;
         if (p.tag != kHostTag && host_needs(want)) return kLobbySeatTaken;  // the host's last seat
         p.seat = want;
         p.ready = false;
@@ -244,23 +279,29 @@ private:
             if (p_[i].seat == seat) return true;
         return false;
     }
+    bool exists(int seat) const {
+        for (size_t i = 0; i < nseats_; ++i)
+            if (seats_[i] == seat) return true;
+        return false;
+    }
+    bool open(int seat) const { return exists(seat) && !dead(seat); }
     int first_free() const {
-        for (int m = 0; m < members_; ++m)
-            if (!held(m)) return m;
+        for (size_t i = 0; i < nseats_; ++i)
+            if (!held(seats_[i]) && !dead(seats_[i])) return seats_[i];
         return -1;
     }
     // Whether seat is the last free one while the host (in the book) has none: kept for the host.
     bool host_needs(int seat) const {
         const Pilot* h = find(kHostTag);
         if (!h || h->seat >= 0) return false;
-        for (int m = 0; m < members_; ++m)
-            if (m != seat && !held(m)) return false;
+        for (size_t i = 0; i < nseats_; ++i)
+            if (seats_[i] != seat && !held(seats_[i]) && !dead(seats_[i])) return false;
         return true;
     }
     // A client's seat: the first free one, but never the host's last.
     int client_free() const {
-        for (int m = 0; m < members_; ++m)
-            if (!held(m) && !host_needs(m)) return m;
+        for (size_t i = 0; i < nseats_; ++i)
+            if (!held(seats_[i]) && !dead(seats_[i]) && !host_needs(seats_[i])) return seats_[i];
         return -1;
     }
     Pilot* find(uint32_t tag) {
@@ -281,7 +322,9 @@ private:
     Pilot p_[kMax];
     size_t n_ = 0;
     int joined_ = 0;
-    int members_ = 0;
+    int seats_[kMaxSeats] = {};
+    size_t nseats_ = 0;
+    bool dead_[255] = {};
 };
 
 }  // namespace LazyWorks::SF2Patch::net

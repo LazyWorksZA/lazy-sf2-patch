@@ -1833,7 +1833,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v14") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v15") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -9381,14 +9381,14 @@ void world_seat_tests() {
     expect(!decide_seat(1, 1).apply && !decide_seat(2, 2).apply, "world seat: too few members is stock");
     expect(!decide_seat(0, 4).apply && !decide_seat(-1, 4).apply, "world seat: 0 or none is stock");
     expect(!decide_seat(1, 0).apply && !decide_seat(1, 49).apply, "world seat: implausible member count is stock");
-    expect(parse_seat(L"1") == 1 && parse_seat(L"47") == 47, "world seat: parse 1 and 47");
+    expect(parse_seat(L"1") == 1 && parse_seat(L"47") == 47 && parse_seat(L"254") == 254, "world seat: parse 1, 47 and 254");
     expect(waypoint_policy() == WaypointPolicy::FollowHost && apply_host_waypoint(WaypointPolicy::FollowHost, true) &&
                apply_host_waypoint(WaypointPolicy::OwnFlightChooses, false) &&
                !apply_host_waypoint(WaypointPolicy::OwnFlightChooses, true),
            "waypoints: follow the host for now; the later policy leaves only our own flight to us");
-    expect(parse_seat(L"0") == -1 && parse_seat(L"48") == -1 && parse_seat(L"") == -1 && parse_seat(L"x") == -1 &&
+    expect(parse_seat(L"0") == -1 && parse_seat(L"255") == -1 && parse_seat(L"") == -1 && parse_seat(L"x") == -1 &&
                parse_seat(L"-1") == -1 && parse_seat(L"1 ") == -1 && parse_seat(nullptr) == -1,
-           "world seat: parse refuses 0, 48, empty, junk");
+           "world seat: parse refuses 0, 255, empty, junk");
 }
 
 void world_remote_tests() {
@@ -11983,6 +11983,195 @@ void sixteen_pilot_tests() {
            "peer_index_15_accepted_16_rejected: ids 0..15 are pilots, 16 is not");
 }
 
+
+// A .MSN as the game saves it: UTF-16LE with a byte-order mark.
+std::vector<uint8_t> utf16_msn(const char* text) {
+    std::vector<uint8_t> out = {0xff, 0xfe};
+    for (const char* c = text; *c; ++c) {
+        out.push_back(static_cast<uint8_t>(*c));
+        out.push_back(0);
+    }
+    return out;
+}
+
+void friendly_flight_seat_tests() {
+    std::printf("seats in any friendly flight (v15)\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    // seat_wire_roundtrip
+    {
+        bool all = true;
+        for (int f = 0; f < kSeatFlights; ++f)
+            for (int m = 0; m < kSeatMembers; ++m) {
+                const uint8_t b = seat_byte(Seat{static_cast<uint8_t>(f), static_cast<uint8_t>(m)});
+                Seat back{};
+                if (f == 63 && m == 3) {
+                    all = all && b == kNoSeat;  // 0xff stays "no seat"
+                    continue;
+                }
+                all = all && b == f * 4 + m && seat_from_byte(b, &back) && back.flight == f && back.member == m &&
+                      seat_of(f, m) == b;
+            }
+        Seat none{};
+        expect(all && !seat_from_byte(kNoSeat, &none) && seat_byte(Seat{0, 4}) == kNoSeat &&
+                   seat_byte(Seat{64, 0}) == kNoSeat && seat_of(2, 4) == -1 && seat_of(-1, 0) == -1 &&
+                   seat_wire(-1) == kNoSeat && seat_wire(9) == 9,
+               "seat_wire_roundtrip: flight * 4 + member for 64 flights of four, 0xff is no seat");
+        // The seat travels in the Welcome and the seat state as that byte.
+        WelcomeMsg w{};
+        w.seat = seat_byte(Seat{2, 1});
+        w.host_seat = seat_byte(Seat{0, 0});
+        uint8_t buf[256];
+        WelcomeMsg wb{};
+        const size_t n = encode(w, buf, sizeof(buf));
+        Seat ws{};
+        expect(n && decode(buf, n, wb) == Status::Ok && seat_from_byte(wb.seat, &ws) && ws.flight == 2 && ws.member == 1 &&
+                   wb.host_seat == 0,
+               "seat_wire_roundtrip: a Welcome carries flight 2 member 1 as byte 9");
+        SeatStateMsg ss{};
+        ss.seat = seat_byte(Seat{5, 3});
+        SeatStateMsg sb{};
+        const size_t ns = encode(ss, buf, sizeof(buf));
+        expect(ns && decode(buf, ns, sb) == Status::Ok && sb.seat == 23, "seat_wire_roundtrip: a seat state keeps seat 23");
+    }
+    // lobby_lists_seats_of_all_friendly_flights
+    {
+        const std::vector<uint8_t> msn = utf16_msn(
+            "[MissionHeader]\r\nMissionType=STRIKE\r\n[MissionData]\r\nPlayerMissionID=1\r\n"
+            "[AircraftMission001]\r\nName=AUSTIN\r\nSize=2\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission002]\r\nName=DODGE\r\nSize=8\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission003]\r\nName=A003\r\nSize=4\r\nAlignment=ENEMY\r\n"
+            "[AircraftMission004]\r\nName=RAMROD\r\nSize=3\r\nAlignment=friendly\r\n"
+            "[GroundMission001]\r\nAlignment=FRIENDLY\r\n");
+        const std::vector<SeatFlight> f = friendly_flights(msn);
+        expect(f.size() == 3 && f[0].index == 0 && std::strcmp(f[0].callsign, "AUSTIN") == 0 && f[0].members == 2 &&
+                   f[1].index == 1 && std::strcmp(f[1].callsign, "DODGE") == 0 && f[1].members == 8 && f[2].index == 3 &&
+                   std::strcmp(f[2].callsign, "RAMROD") == 0 && f[2].members == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the friendly flights by list position, the enemy one and "
+               "ground groups left out");
+        const std::vector<uint8_t> seats = flight_seats(f);
+        const std::vector<uint8_t> want = {0, 1, 4, 5, 6, 7, 12, 13, 14};
+        expect(seats == want, "lobby_lists_seats_of_all_friendly_flights: 2 + 4 (of 8) + 3 seats");
+        HostCore core;
+        core.enable_lobby(7);
+        core.lobby_host("HOST", -1);
+        core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{2, 0, 0}, &f);
+        const HostCore::LobbyView v = core.lobby_view();
+        bool grouped = v.count == 9 && v.flight_count == 3 && v.host_seat == 0;
+        for (size_t i = 0; grouped && i < v.count; ++i) grouped = v.rows[i].seat == want[i];
+        expect(grouped && std::strcmp(v.flights[1].callsign, "DODGE") == 0 && v.flights[1].index == 1 &&
+                   v.flights[1].seats == 4 && v.flights[2].index == 3 && v.flights[2].seats == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the host's roster lists every seat, flight by flight");
+        expect(seat_label(5, v.flights, v.flight_count) == "DODGE 1-2" &&
+                   seat_label(0, v.flights, v.flight_count) == "AUSTIN 1-1" &&
+                   seat_label(14, v.flights, v.flight_count) == "RAMROD 1-3" && seat_label(9, v.flights, v.flight_count) == "#10" &&
+                   seat_label(-1, v.flights, v.flight_count) == "-",
+               "lobby_lists_seats_of_all_friendly_flights: a seat reads as its flight's callsign and member");
+        // The host takes a seat in the escort flight; the roster a client decodes carries the flights.
+        expect(core.lobby_host("HOST", 6) == kLobbyOk && core.lobby_view().host_seat == 6 && core.host_seat() == 6,
+               "lobby_lists_seats_of_all_friendly_flights: the host takes DODGE 1-3");
+        LobbyRosterMsg r{};
+        r.members = static_cast<uint8_t>(v.members);
+        r.count = static_cast<uint8_t>(v.count);
+        std::memcpy(r.rows, v.rows, sizeof(r.rows));
+        r.flight_count = static_cast<uint8_t>(v.flight_count);
+        std::memcpy(r.flights, v.flights, sizeof(r.flights));
+        uint8_t out[sizeof(LobbyRosterMsg) + 8];
+        const size_t n = encode(r, out, sizeof(out));
+        LobbyRosterMsg back{};
+        expect(n == sizeof(LobbyRosterMsg) && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+                   back.flight_count == 3 && back.members == 9 && std::strcmp(back.flights[2].callsign, "RAMROD") == 0 &&
+                   back.flights[2].index == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the roster carries the flights and still fits one packet");
+        LobbyRosterMsg bad = r;
+        bad.flights[0].seats = 5;
+        const size_t nb = encode(bad, out, sizeof(out));
+        expect(decode(out, nb, back) == Status::BadType, "roster: a flight with five seats is refused");
+        // A mission without the flights list keeps the seats of the host's flight (members 0..n-1).
+        HostCore old;
+        old.enable_lobby(7);
+        old.lobby_host("HOST", -1);
+        old.set_mission(std::vector<uint8_t>(10, 1), 78, 10, SeatPlan{4, 1});
+        expect(old.lobby_view().count == 4 && old.lobby_view().flight_count == 0 && old.lobby_view().host_seat == 1,
+               "a mission published without flights: four seats in the host's flight as before");
+    }
+    // dead_seat_not_selectable
+    {
+        LobbyBook b;
+        b.set_host("HOST", -1);
+        const int seats[] = {0, 1, 4, 5};
+        b.set_seats(seats, 4, 0);
+        b.set_dead(4, true);
+        expect(b.update(0x8, "A", false, 4, false, 1000, 0x10) == kLobbySeatDead && b.seat_of(0x8) == 1,
+               "dead_seat_not_selectable: a wish for a lost seat is refused, the pilot keeps its seat");
+        expect(b.update(0x9, "B", false, -1, false, 1000, 0x11) == kLobbyOk && b.seat_of(0x9) == 5,
+               "dead_seat_not_selectable: a new pilot is not given the lost seat");
+        expect(b.update(0xa, "C", false, -1, false, 1000, 0x12) == kLobbyOk && b.seat_of(0xa) == -1,
+               "dead_seat_not_selectable: with only the lost seat left, a new pilot gets none");
+        LobbyRow rows[kLobbyRows];
+        const size_t n = b.rows(rows, LobbyBook::kHostTag);
+        bool flagged = false;
+        for (size_t i = 0; i < n; ++i)
+            if (rows[i].seat == 4 && !rows[i].callsign[0]) flagged = (rows[i].flags & kLobbyRowDead) != 0;
+        expect(flagged, "dead_seat_not_selectable: the roster shows the lost seat as dead");
+        const int two[] = {1, 4}, only_dead[] = {4};
+        LobbyBook h;
+        h.set_host("HOST", -1);
+        h.set_seats(two, 2, 1);
+        h.set_dead(4, true);
+        expect(h.host_seat() == 1 && h.host_seat_in(only_dead, 1) == -1 && h.host_seat() == 1,
+               "dead_seat_not_selectable: the host is not given a lost seat either");
+        b.set_dead(4, false);
+        expect(b.update(0xa, "C", false, 4, false, 1000, 0x12) == kLobbyOk && b.seat_of(0xa) == 4,
+               "dead_seat_not_selectable: open again, the seat can be taken");
+        HostCore core;
+        core.enable_lobby(7);
+        core.lobby_host("HOST", -1);
+        const std::vector<SeatFlight> f = {SeatFlight{0, "ASP", 2}, SeatFlight{2, "LION", 2}};
+        core.set_mission(std::vector<uint8_t>(10, 1), 79, 10, SeatPlan{2, 0, 0}, &f);
+        core.set_lobby_seat_dead(9, true);
+        const HostCore::LobbyView v = core.lobby_view();
+        expect(v.flights[1].dead == 2 && !seat_open(9, v.flights, v.flight_count) && seat_open(8, v.flights, v.flight_count) &&
+                   !seat_open(10, v.flights, v.flight_count),
+               "dead_seat_not_selectable: the roster's flight marks LION 1-2 lost (LION has no third seat)");
+    }
+    // seat_in_airborne_flight_takes_over_in_place
+    {
+        // The seat route: another friendly flight is taken after the start, the player flight's members before it.
+        const SeatRoutePlan move = plan_seat(2, 1, 0, 2, 4, true, false);
+        const SeatRoutePlan member = plan_seat(0, 1, 0, 2, 2, true, false);
+        const SeatRoutePlan stock = plan_seat(0, 0, 0, 2, 2, true, false);
+        const SeatRoutePlan forced = plan_seat(0, 0, 0, 2, 2, true, true);
+        expect(move.route == SeatRoute::Move && move.flight == 2 && move.member == 1 && member.route == SeatRoute::Member &&
+                   stock.route == SeatRoute::Stock && forced.route == SeatRoute::Member,
+               "seat route: another flight moves after the start, the player flight's members before it");
+        expect(plan_seat(2, 3, 0, 2, 2, true, false).route == SeatRoute::Refused &&
+                   plan_seat(2, 0, 0, 2, 4, false, false).route == SeatRoute::Refused &&
+                   plan_seat(2, 0, 0, 2, 0, true, false).route == SeatRoute::Refused,
+               "seat route: too few members, an enemy flight or an unreadable one keeps the stock seat");
+        expect(seat_flight_usable(0, 0x2, 0x2, 4) && !seat_flight_usable(0, 0x4, 0x2, 4) &&
+                   !seat_flight_usable(kFlightFiller, 0x2, 0x2, 4) && !seat_flight_usable(kFlightHelp, 0x2, 0x2, 4) &&
+                   !seat_flight_usable(0, 0x2, 0x2, 0) && !seat_flight_usable(0, 0x2, 0, 4),
+               "seat flights: friendly flights with members; no fillers, no help flight");
+        // A late joiner whose seat is in an escort flight already in the air takes the host's state of that seat.
+        SeatStateMsg m{};
+        m.seat = seat_byte(Seat{2, 1});
+        m.flags = kSeatAlive | kSeatAirborne;
+        uint8_t buf[sizeof(SeatStateMsg) + 8];
+        SeatStateMsg back{};
+        const size_t n = encode(m, buf, sizeof(buf));
+        Seat s{};
+        expect(n && decode(buf, n, back) == Status::Ok && seat_from_byte(back.seat, &s) && s.flight == 2 && s.member == 1 &&
+                   seat_takeover_due(back, 5000.0) && !seat_takeover_due(back, 10.0),
+               "seat_in_airborne_flight_takes_over_in_place: the escort's #2 in the air is taken over where it flies");
+        SeatStateMsg ground = back;
+        ground.flags = kSeatAlive;
+        SeatStateMsg dead = back;
+        dead.flags = kSeatAirborne;
+        expect(!seat_takeover_due(ground, 5000.0) && !seat_takeover_due(dead, 5000.0),
+               "a seat on the ground or destroyed is not taken over");
+    }
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -12023,7 +12212,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 14 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 15 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -12107,6 +12296,7 @@ int main(int argc, char** argv) {
     handover_tests();
     bot_world_join_tests();
     sixteen_pilot_tests();
+    friendly_flight_seat_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

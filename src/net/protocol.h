@@ -11,8 +11,8 @@ inline constexpr uint16_t kMagic = 0x5A4C;  // bytes 'L','Z' on the wire (little
 // v3 adds the shared-world messages (world_proto.h); v4 the jet controls in AvatarState (Phase 5); v5 the session
 // password, proven both ways (AuthChallenge, AuthAnswer, AuthProof), and the lobby (world_proto.h: LobbyStatus,
 // LobbyRoster); v6 the reason in HandoverDone (handover_format.h: kHandover*); v7 JetAnim (world_proto.h: the jet's
-// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). v12 no new message: the mission start keys its spawn draws on the seed and the slot (world_sync.cpp), so a v11 peer would spawn other flights. v13 no new message: every datagram after the AuthProof is sealed with AES-256-GCM (aead.h), so a v12 peer cannot be read. v14 no new message: 16 pilots (kMaxPilots), the lobby roster has 16 rows and a peer id may go up to 15, so a v13 peer would drop or misread them. Each version is a clean break: an older peer is refused with BadVersion.
-inline constexpr uint8_t kVersion = 14;
+// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). v12 no new message: the mission start keys its spawn draws on the seed and the slot (world_sync.cpp), so a v11 peer would spawn other flights. v13 no new message: every datagram after the AuthProof is sealed with AES-256-GCM (aead.h), so a v12 peer cannot be read. v14 no new message: 16 pilots (kMaxPilots), the lobby roster has 16 rows and a peer id may go up to 15, so a v13 peer would drop or misread them. v15 seats in any friendly flight: a seat byte is flight * 4 + member (world_proto.h Seat), and the lobby roster lists the flights with seats. Each version is a clean break: an older peer is refused with BadVersion.
+inline constexpr uint8_t kVersion = 15;
 
 /// <summary>The one limit on pilots in a session, the host included. Every per-peer array and check derives from it.</summary>
 inline constexpr int kMaxPilots = 16;
@@ -71,7 +71,7 @@ struct WelcomeMsg {
     float spawn_vel[3];
     uint32_t theatre_hash;
     uint32_t mission_id;  // shared world: the host's mission (world_proto.h), 0 = none
-    uint8_t seat;         // shared world: the member of the host's flight the client flies, kNoSeat = none
+    uint8_t seat;         // shared world: the seat byte (world_proto.h Seat) the client flies, kNoSeat = none
     uint8_t host_seat;    // ... and the one the host flies
 };
 inline constexpr uint8_t kNoSeat = 0xff;
@@ -104,7 +104,7 @@ struct PeerInfoMsg {
     uint16_t id;  // 0 = the host, 1..kMaxClients = a client
     char callsign[16];
     char aircraft[32];
-    uint8_t seat;  // shared world: that peer's member of the host's flight, kNoSeat = none
+    uint8_t seat;  // shared world: that peer's seat byte (world_proto.h Seat), kNoSeat = none
 };
 struct PeerLeftMsg {
     Header h;

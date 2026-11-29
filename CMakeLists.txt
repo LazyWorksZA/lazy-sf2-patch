@@ -188,6 +188,8 @@ add_executable(lazysf2-bot
     src/net/remote_jet.cpp
     src/net/stream_format.cpp
     src/net/stream_record.cpp
+    src/acmi/ini.cpp
+    src/acmi/acmi_format.cpp
 )
 target_compile_features(lazysf2-bot PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2-bot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)

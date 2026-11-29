@@ -40,16 +40,73 @@ inline SeatDecision decide_seat(int requested, int members) {
     return d;
 }
 
-/// <summary>Parses LAZYSF2_WORLD_SEAT: a member index 1..47; -1 for anything else (empty, junk, 0, too big).</summary>
+/// <summary>Parses LAZYSF2_WORLD_SEAT: a seat byte 1..254 (flight * 4 + member); -1 for anything else (empty, junk, 0,
+/// too big).</summary>
 inline int parse_seat(const wchar_t* s) {
     if (!s || !*s) return -1;
     int v = 0;
     for (; *s; ++s) {
         if (*s < L'0' || *s > L'9') return -1;
         v = v * 10 + (*s - L'0');
-        if (v >= kWorldMaxMembers) return -1;
+        if (v >= 255) return -1;
     }
     return v >= 1 ? v : -1;
+}
+
+/// <summary>Flight record flags (+0x77c): a parked filler, the help flight.</summary>
+constexpr uint32_t kFlightFiller = 0x1000u, kFlightHelp = 0x1000000u;
+/// <summary>
+/// Whether a flight of the mission's list holds lobby seats: it has members, is on the friendly side (its side mask
+/// +0x88 against SingleMission's friendly mask, the rule Save writes Alignment=FRIENDLY by), and is neither a parked
+/// filler nor the help flight (neither is saved, so neither is in the lobby's list).
+/// </summary>
+inline bool seat_flight_usable(uint32_t flags, uint32_t side, uint32_t friendly_mask, int members) {
+    return members > 0 && friendly_mask != 0 && (side & friendly_mask) != 0 && !(flags & (kFlightFiller | kFlightHelp));
+}
+
+enum class SeatRoute : uint8_t {
+    Stock,    // member 0 of the player flight: nothing to change
+    Member,   // another member of the player flight: +0x2b28 before the start
+    Move,     // a member of another friendly flight: the player object after the start (all PCs build the same world)
+    Refused,  // the stock seat
+};
+struct SeatRoutePlan {
+    SeatRoute route = SeatRoute::Refused;
+    int flight = 0, member = 0;
+    const char* why = "";
+};
+/// <summary>
+/// How this PC takes seat (flight, member). player_flight / player_members: the mission's player flight (+0x2b24) and
+/// its size; flight_members / flight_usable: the seat's flight (seat_flight_usable). force_member: write member 0 too
+/// (a joined client's seat 0 is the host's choice, not stock).
+/// </summary>
+inline SeatRoutePlan plan_seat(int flight, int member, int player_flight, int player_members, int flight_members,
+                               bool flight_usable, bool force_member) {
+    SeatRoutePlan p;
+    p.flight = flight;
+    p.member = member;
+    if (flight == player_flight) {
+        if (member == 0) {
+            p.route = force_member ? SeatRoute::Member : SeatRoute::Stock;
+            p.why = force_member ? "ok" : "member 0 of the player flight is the stock seat";
+            return p;
+        }
+        const SeatDecision d = decide_seat(member, player_members);
+        p.route = d.apply ? SeatRoute::Member : SeatRoute::Refused;
+        p.why = d.why;
+        return p;
+    }
+    if (flight_members < 1 || flight_members > kWorldMaxMembers) {
+        p.why = "the seat's flight could not be read";
+    } else if (!flight_usable) {
+        p.why = "the seat's flight is not a friendly flight with seats";
+    } else if (member < 0 || member >= flight_members) {
+        p.why = "the seat's flight has too few members";
+    } else {
+        p.route = SeatRoute::Move;
+        p.why = "ok";
+    }
+    return p;
 }
 
 /// <summary>

@@ -135,14 +135,20 @@ public:
     /// The mission package (world_proto.h pack_mission) that the network thread sends, offer and chunks, to any peer
     /// that asks with a MissionRequest, in menus as in flight. Any thread; replaces the previous one. Empty = none.
     /// </summary>
-    void set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t raw, const SeatPlan& seats = {});
+    /// <param name="flights">The mission's friendly flights (world_proto.h friendly_flights): with the lobby on, their
+    /// seats are the lobby's (the host's own seat_of(seats.flight, seats.host_member)). Null or empty: the seats are
+    /// members 0..seats.members-1 of the host's flight, as before v15.</param>
+    void set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t raw, const SeatPlan& seats = {},
+                     const std::vector<SeatFlight>* flights = nullptr);
     /// <summary>
-    /// The seat (member of the host's flight) of the client with this world tag, by the owner's rule (SeatBook):
+    /// The seat byte (world_proto.h Seat) of the client with this world tag: the lobby's, or by the owner's rule (SeatBook):
     /// held while one of its connections is open, released when the last closes (the network thread does that), and
     /// given back to the same tag while still free. -1 for tag 0, no plan or no free member. Any thread.
     /// </summary>
     int seat_for(uint32_t tag);
     SeatPlan seat_plan() const;
+    /// <summary>The seat byte the host flies (the lobby's, or its member of its flight); -1: none. Any thread.</summary>
+    int host_seat() const;
 
     // --- The lobby (L4): with it on, seats are the pilots' own choice (LobbyBook) instead of the join-order rule. ---
     /// <summary>Before start(): turns the lobby on; clients whose content hash differs are kept out of it.</summary>
@@ -158,6 +164,8 @@ public:
         uint32_t mission_id = 0, launch_seq = 0;
         size_t count = 0;
         LobbyRow rows[kLobbyRows] = {};
+        size_t flight_count = 0;
+        LobbyFlight flights[kLobbyFlights] = {};
         char summary[3][40] = {};
     };
     /// <summary>Any thread: the roster as the host sees it.</summary>
@@ -166,6 +174,12 @@ public:
     /// <summary>Game thread, at the flight's start: the host's seat in a flight of members, from the book (-1: none).
     /// </summary>
     int lobby_host_seat_for(int members);
+    /// <summary>Game thread, at the flight's start: the host's seat among the mission's seats (seat bytes), from the
+    /// book (-1: none, -2: no lobby).</summary>
+    int lobby_host_seat_in(const std::vector<int>& seats);
+    /// <summary>Game thread, in flight: whether a lobby seat's aircraft is lost (destroyed or never built). A lost
+    /// seat is given to no one.</summary>
+    void set_lobby_seat_dead(int seat, bool dead);
     /// <summary>Any thread: the complete inventories of the pilots in the lobby (in book order), and the callsigns of
     /// those whose inventory has not all arrived.</summary>
     void lobby_inventories(std::vector<std::vector<InventoryEntry>>* complete, std::vector<std::string>* waiting) const;
@@ -271,6 +285,9 @@ private:
     uint32_t content_hash_ = 0;          // set before start()
     LobbyBook book_;                     // under mission_mx_
     char summary_[3][40] = {};           // under mission_mx_
+    LobbyFlight flights_[kLobbyFlights] = {};  // under mission_mx_: the lobby's flights with seats
+    size_t flight_count_ = 0;                  // under mission_mx_
+    int host_seat_now() const;                 // the seat byte the host flies, mission_mx_ held
     uint32_t launch_seq_ = 0;            // under mission_mx_
     uint32_t session_id_ = 0;            // under mission_mx_; drawn by enable_lobby
     /// <summary>Network thread: a client's LobbyStatus, answered with its roster (under mission_mx_).</summary>

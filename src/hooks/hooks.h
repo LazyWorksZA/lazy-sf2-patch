@@ -380,8 +380,8 @@ bool client_welcomed();
 /// saves each Single Mission accepted on the New page to &lt;probe dir&gt;\world_NNN.msn (plus world_NNN.sidecar.txt:
 /// seed and start options) and runs from it; LAZYSF2_WORLD_LOAD=&lt;file&gt; runs that file instead, with the
 /// sidecar's seed and options forced. Both write world_NNN.manifest.txt after the mission's objects are created.
-/// LAZYSF2_WORLD_SEED=n fixes the seed for a save. LAZYSF2_WORLD_SEAT=n puts the player on member n (n = 1 is "x-2") of
-/// the player flight in every single mission. LAZYSF2_WORLD_REMOTE=1 makes every mission object but the player's
+/// LAZYSF2_WORLD_SEED=n fixes the seed for a save. LAZYSF2_WORLD_SEAT=n puts the player in seat byte n (flight * 4 +
+/// member; n = 1 is "x-2" of the first flight) in every single mission. LAZYSF2_WORLD_REMOTE=1 makes every mission object but the player's
 /// REMOTEOBJECT after the start and blocks local damage to REMOTEOBJECT objects (the client's world).
 /// LAZYSF2_WORLD_JOIN=1 (client mode) fetches the host's mission in menus and flies it at the next Accept; a host
 /// with LAZYSF2_WORLD_SAVE serves the mission it flies. world_install() reads the variables (DllMain, after
@@ -424,9 +424,12 @@ bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* compl
 uint8_t host_lobby_seat(int want_seat);
 void host_lobby_info(const char* const lines[3]);
 void host_lobby_launch(uint32_t launch_seq);
-/// <summary>Game thread, at the flight's start: the hosting lobby's seat for the host in a flight of members (the book
-/// decides, so the host never flies a client's seat); -2 outside a hosted lobby, -1 if no seat is free.</summary>
-int host_lobby_seat_for(int members);
+/// <summary>Game thread, at the flight's start: the hosting lobby's seat for the host among the mission's seats (seat
+/// bytes; the book decides, so the host never flies a client's seat); -2 outside a hosted lobby, -1 if none is free.
+/// </summary>
+int host_lobby_seat_in(const std::vector<int>& seats);
+/// <summary>Game thread, in flight: a lobby seat's aircraft is lost (destroyed or never built), or not.</summary>
+void host_lobby_seat_dead(int seat, bool dead);
 /// <summary>world_sync.cpp: a host session's mission is armed for the next flight (Set up mission was Accepted).</summary>
 bool world_host_armed();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
@@ -447,8 +450,8 @@ enum class ContentCheck { Pending, Passed, Lacks, Failed };
 /// <summary>world_sync.cpp: where the check of this mission stands (the fetched mission is taken and checked here
 /// when it has arrived). *text: what this PC lacks (Lacks) or why it could not check (Failed; it asks again).</summary>
 ContentCheck world_lobby_content(uint32_t mission_id, std::string* text);
-/// <summary>world_sync.cpp: the member of the player flight this PC's player flies (the host's lobby seat; -1: stock).</summary>
-void world_set_own_seat(int member);
+/// <summary>world_sync.cpp: the seat byte this PC's player flies (the host's lobby seat; -1: stock).</summary>
+void world_set_own_seat(int seat);
 /// <summary>world_sync.cpp, a joined lobby session: the latest roster (and round trip), Ready, a seat wish.</summary>
 /// <summary>world_sync.cpp: this PC's content hash for the joined lobby session (0: none).</summary>
 uint32_t world_lobby_hash();
@@ -479,8 +482,10 @@ void world_session_end();
 /// Host mode: the mission package (net/world_proto.h) to serve to clients that ask for it (T5). Any thread; kept
 /// until replaced, and handed to the network core once it runs. No-op without LAZYSF2_HOST.
 /// </summary>
-/// members and host_member describe the host's own flight, for the seat rule (net/world_proto.h assign_seat).
-void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int members, int host_member);
+/// flight, members and host_member describe the host's own flight, for the seat rule (net/world_proto.h assign_seat);
+/// flights are the mission's friendly flights, the lobby's seats.
+void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int flight, int members,
+                          int host_member, const std::vector<net::SeatFlight>& flights);
 /// <summary>Sends one world message to every welcomed client (reliable: WorldEvents). True if any took a reliable
 /// one; an unreliable one only if every client took it.</summary>
 using WorldSendFn = bool (*)(const uint8_t* data, size_t len, bool reliable);
@@ -502,10 +507,10 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send);
 /// <summary>Client in a world join, game thread: applies one WorldStates or WorldEvents message to the remote copies.</summary>
 void world_client_apply(const uint8_t* data, size_t len, double host_now);
 /// <summary>
-/// The aircraft that is member `member` of the player flight, for a peer's avatar in a shared world (its seat, from
+/// The aircraft in a seat (a seat byte: member of a flight), for a peer's avatar in a shared world (its seat, from
 /// the host: the Welcome or PeerInfo). Null outside a shared world, for kNoSeat, or when that member does not exist.
 /// </summary>
-void* world_member_object(int member);
+void* world_member_object(int seat);
 /// <summary>Client in a world join: the tag its fetch and its Hello carry (the host's seat key); 0 when not joining.</summary>
 uint32_t world_client_tag();
 /// <summary>

@@ -116,7 +116,7 @@ struct Remote {
     bool announced = false;  // announced again since the latest Welcome
     char callsign[17] = {};
     char aircraft[33] = {};
-    uint8_t seat = net::kNoSeat;  // shared world: its member of the host's flight (from its PeerInfo)
+    uint8_t seat = net::kNoSeat;  // shared world: its seat byte (from its PeerInfo)
     AvatarHandle h;
     net::RemoteJet jet{net::JetParams{}};  // Predict mode (plan 2.5)
     bool got_state = false;

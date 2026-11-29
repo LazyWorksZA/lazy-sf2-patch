@@ -479,7 +479,11 @@ void connect_click(int item) {
 
 std::wstring widen(const char* s) { return widen_ansi(s); }
 
-std::wstring seat_text(int seat) { return seat < 0 || seat == net::kNoSeat ? L"-" : L"#" + std::to_wstring(seat + 1); }
+// The flights of the last roster drawn: a seat is shown as its flight's callsign and member ("ASP 1-2").
+net::LobbyFlight g_flights[net::kLobbyFlights] = {};
+size_t g_flight_count = 0;
+
+std::wstring seat_text(int seat) { return widen_ansi(net::seat_label(seat, g_flights, g_flight_count).c_str()); }
 
 // What the screens show, from the host's own view or the client's latest roster.
 struct Roster {
@@ -498,6 +502,8 @@ struct Roster {
     std::wstring summary[3];
     size_t count = 0;
     net::LobbyRow rows[net::kLobbyRows] = {};
+    size_t flight_count = 0;
+    net::LobbyFlight flights[net::kLobbyFlights] = {};
 };
 
 constexpr uint64_t kHostGoneMs = 5000;
@@ -520,6 +526,8 @@ Roster read_roster(bool host) {
         r.mission_id = v.mission_id;
         r.count = v.count;
         std::memcpy(r.rows, v.rows, sizeof(r.rows));
+        r.flight_count = v.flight_count;
+        std::memcpy(r.flights, v.flights, sizeof(r.flights));
         for (int i = 0; i < 3; ++i) r.summary[i] = widen(v.summary[i]);
     } else {
         net::LobbyRosterMsg m;
@@ -534,6 +542,8 @@ Roster read_roster(bool host) {
         r.host_content = m.content_hash;
         r.count = m.count;
         std::memcpy(r.rows, m.rows, sizeof(r.rows));
+        r.flight_count = m.flight_count;
+        std::memcpy(r.flights, m.flights, sizeof(r.flights));
         for (int i = 0; i < 3; ++i) r.summary[i] = widen(m.summary[i]);
         for (size_t i = 0; i < r.count; ++i) {
             if (r.rows[i].flags & net::kLobbyRowHost) r.host_callsign = widen(r.rows[i].callsign);
@@ -552,6 +562,8 @@ void show_roster(const Roster& r) {
     const bool host = g_screen == Screen::Host;
     g_rows_shown = r.count;
     std::memcpy(g_rows, r.rows, sizeof(g_rows));
+    g_flight_count = r.flight_count;
+    std::memcpy(g_flights, r.flights, sizeof(g_flights));
     for (int i = 0; i < net::kLobbyRows; ++i) {
         std::wstring label, st;
         int colour = session_item::kRowOpen;
@@ -564,6 +576,9 @@ void show_roster(const Roster& r) {
                 if (you) label += L" (you)";
                 colour = you ? session_item::kRowOwn : session_item::kRowOther;
                 st = (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
+            } else if (row.flags & net::kLobbyRowDead) {
+                label += L"lost";
+                st = L"Closed";
             } else {
                 label += L"free (AI)";
                 st = L"Open";
@@ -596,7 +611,7 @@ void show_roster(const Roster& r) {
     } else if (r.you < 0) {
         set_text(session_item::kYouFly, L"No seat yet: click a free seat in the list.");
     } else {
-        std::wstring y = L"You fly seat " + seat_text(r.you) + L" of the player flight";
+        std::wstring y = L"You fly " + seat_text(r.you);
         if (!host) y += L" with the host's loadout";
         set_text(session_item::kYouFly, (y + L".").c_str());
     }
@@ -714,7 +729,8 @@ void session_frame() {
                 g_wished = -1;
                 set_status(res == net::kLobbyOk
                                ? (L"You took seat " + seat_text(seat) + L".").c_str()
-                               : (L"Seat " + seat_text(seat) + L" was taken; you keep " + seat_text(r.you) + L".").c_str());
+                               : (L"Seat " + seat_text(seat) + (res == net::kLobbySeatDead ? L" is lost" : L" was taken") +
+                                  L"; you keep " + seat_text(r.you) + L".").c_str());
             }
         }
     }
@@ -778,6 +794,10 @@ void take_seat_row(int row) {
         set_status((L"Seat " + seat_text(pick.seat) + L" is " + widen(pick.callsign) + L"'s.").c_str());
         return;
     }
+    if (pick.flags & net::kLobbyRowDead) {
+        set_status((L"Seat " + seat_text(pick.seat) + L" is lost: its aircraft is destroyed.").c_str());
+        return;
+    }
     const Roster r = read_roster(g_screen == Screen::Host);
     if (g_screen == Screen::Join && r.result == net::kLobbyContent) {
         set_status(content_refusal_text(r).c_str());
@@ -793,8 +813,9 @@ void take_seat_row(int row) {
     LOG("lobby: seat %d asked for", seat);
     if (g_screen == Screen::Host) {
         const uint8_t res = host_lobby_seat(seat);
-        set_status(res == net::kLobbyOk ? (L"You took seat " + seat_text(seat) + L".").c_str()
-                                        : (L"Seat " + seat_text(seat) + L" is not free.").c_str());
+        set_status(res == net::kLobbyOk       ? (L"You took seat " + seat_text(seat) + L".").c_str()
+                   : res == net::kLobbySeatDead ? (L"Seat " + seat_text(seat) + L" is lost.").c_str()
+                                                : (L"Seat " + seat_text(seat) + L" is not free.").c_str());
     } else {
         g_wished = seat;
         g_ready = false;  // a new seat clears Ready (the host clears it too)
