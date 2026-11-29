@@ -332,6 +332,9 @@ struct TestClient {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         } while (std::chrono::steady_clock::now() < until);
     }
+    void ready() {  // service until the host's proof arrived (the password handshake is done)
+        for (int i = 0; i < 2000 && proofs == 0 && !disconnected; ++i) idle(1);
+    }
 };
 
 // Polls the core for up to ms, until want events have arrived; the client is serviced meanwhile.
@@ -386,10 +389,8 @@ void host_core_tests() {
     enet_address_set_host_ip(&addr, "127.0.0.1");
     addr.port = core.port();
     c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-    auto ev = collect(core, c, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen != 0,
-           "Connect event for slot 0, with a connection generation");
-    const uint32_t gen0 = ev.empty() ? 0 : ev[0].gen;
+    auto ev = collect(core, c, 1, 500);
+    expect(ev.empty(), "the game hears nothing of a connection that has said nothing");
 
     uint8_t buf[128];
     {  // no host time published yet: a Ping gets no Pong (a stale clock would be worse than none)
@@ -406,7 +407,11 @@ void host_core_tests() {
     c.send(buf, enc(h, buf), kChannelReliable);
     // A State before the Welcome (slot not welcomed yet) must not get through.
     c.send(buf, enc(good_state(1, 100.5), buf), kChannelUnreliable);
-    ev = collect(core, c, 1, 2000);
+    ev = collect(core, c, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen != 0,
+           "Connect event for slot 0, with a connection generation, just before the Hello");
+    const uint32_t gen0 = ev.empty() ? 0 : ev[0].gen;
+    if (ev.size() == 2) ev.erase(ev.begin());
     HelloMsg hd{};
     expect(ev.size() == 1 && ev[0].kind == HostEvent::Message && ev[0].channel == kChannelReliable &&
                decode(ev[0].data, ev[0].len, hd) == Status::Ok && !std::strcmp(hd.callsign, "BOT1"),
@@ -556,8 +561,16 @@ void host_core_tests() {
     TestClient b;
     b.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
     b.peer = enet_host_connect(b.host, &addr, kChannelCount, 0);
-    ev = collect(core, b, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen > gen0,
+    {
+        HelloMsg hb{};
+        set_str(hb.callsign, "BOT2");
+        set_str(hb.aircraft, "F-4E");
+        b.ready();
+        b.send(buf, enc(hb, buf), kChannelReliable);  // the game hears of a connection with its Hello
+    }
+    ev = collect(core, b, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen > gen0 &&
+               ev[1].kind == HostEvent::Message,
            "second client takes slot 0 with a new generation");
     const uint32_t gen_b = ev.empty() ? 0 : ev[0].gen;
     ByeMsg stale{};
@@ -582,8 +595,8 @@ void host_core_tests() {
                "the current-generation Bye is delivered, with its content (reason 9)");
     }
 
-    // Control events survive a flood of States while the game does not drain the queue.
-    b.send(buf, enc(h, buf), kChannelReliable);
+    // Control events survive a flood of States while the game does not drain the queue (b's Hello was read above: the
+    // Hello's own survival is checked with clients A and B below).
     core.set_welcomed(0, gen_b, true);
     b.idle(100);
     const HostCounters pre_flood = core.counters();
@@ -625,8 +638,8 @@ void host_core_tests() {
     // The quota is exact; how many were refused depends on how many States ENet delivered.
     expect(states == flood_quota && flood_refused >= 1 && flood_refused <= sent - flood_quota,
            "one client's States are held to its quota");
-    expect(hellos == 1 && byes == 1 && discs == 1 && post_flood.dropped_control == 0,
-           "after the flood: Hello, Bye and Disconnect all arrive, no control event lost");
+    expect(hellos == 0 && byes == 1 && discs == 1 && post_flood.dropped_control == 0,
+           "after the flood: Bye and Disconnect arrive, no control event lost");
 
     // One client's flood cannot crowd out another client's join: Client A floods States and repeats Byes while the game
     // does not drain; client B then connects, sends its Hello and leaves. B's Connect, Hello and Disconnect all arrive,
@@ -636,8 +649,11 @@ void host_core_tests() {
         TestClient x;
         x.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         x.peer = enet_host_connect(x.host, &addr, kChannelCount, 0);
-        ev = collect(core, x, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "flooding client A connects");
+        x.ready();
+        x.send(buf, enc(h, buf), kChannelReliable);  // A's Hello: the game hears of A with it
+        ev = collect(core, x, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+               "flooding client A connects");
         const uint8_t xslot = ev.empty() ? 0 : ev[0].slot;
         core.set_welcomed(xslot, ev.empty() ? 0 : ev[0].gen, true);
         ByeMsg xb{};
@@ -715,10 +731,13 @@ void host_core_tests() {
     TestClient d;
     d.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
     d.peer = enet_host_connect(d.host, &addr, kChannelCount, 0);
-    ev = collect(core, d, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "third client connects (slot reused)");
+    d.ready();
+    d.send(buf, enc(h, buf), kChannelReliable);  // the game hears of a connection with its Hello
+    ev = collect(core, d, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "third client connects (slot reused)");
+    if (ev.size() == 2) core.set_welcomed(ev[0].slot, ev[0].gen, true);  // welcomed: the plain quiet timer applies
     std::printf("  waiting for the 5 s silence timeout...\n");
-    const auto t0 = std::chrono::steady_clock::now();  // timed from the Connect event collected just above
+    const auto t0 = std::chrono::steady_clock::now();  // timed from the events collected just above
     std::vector<HostEvent> gone;
     for (int i = 0; i < 14000 && gone.empty(); ++i) {
         d.service(0);
@@ -3591,9 +3610,14 @@ void session_password_tests() {
     early.answer(early.challenge);
     early.idle(150);
     ev = events(30);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect && early.proofs == 1 &&
+    expect(ev.empty() && early.proofs == 1 &&
                auth_check_host(early.last_key, early.challenge, early.last_answer, early.proof),
-           "the right answer: the host proves the password too, and the game hears of the connection");
+           "the right answer: the host proves the password too, and the game hears nothing until the Hello");
+    early.send(buf, encode(h, buf, sizeof(buf)), kChannelReliable);
+    early.idle(150);
+    ev = events(30);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+           "the Hello after the answer: the game hears of the connection, then of the Hello");
     early.send(buf, encode(rq, buf, sizeof(buf)), kChannelReliable);
     early.idle(200);
     MissionOfferMsg offer{};
@@ -11297,10 +11321,8 @@ void encryption_tests() {
         c.seal_enabled = false;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        auto ev = collect(core, c, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect,
-               "sealed: the unsealed client still passes the password handshake");
-        const uint32_t gen = ev.empty() ? 0 : ev[0].gen;
+        c.ready();
+        expect(c.proofs == 1 && !c.disconnected, "sealed: the unsealed client still passes the password handshake");
         uint8_t buf[128];
         HelloMsg h{};
         set_str(h.callsign, "CLEAR");
@@ -11309,6 +11331,23 @@ void encryption_tests() {
         HostEvent e[4];
         expect(core.poll(e, 4) == 0 && core.counters().dropped_sealed == 1,
                "sealed: a Hello in clear after the handshake is dropped and counted");
+        uint32_t gen = 0;
+        {  // a sealed Hello (sealed by hand: this client's own link stays off, to read what the host sends raw)
+            SecureLink tx;
+            TrafficKeys tk;
+            const bool keyed = derive_traffic_keys(c.last_key, c.challenge.nonce, c.last_answer.client_nonce, &tk) &&
+                               tx.start(tk.c2h, tk.h2c, false);
+            auth_wipe(tk);
+            uint8_t sealed_hello[256];
+            const size_t hn = tx.seal(kChannelReliable, buf, enc(h, buf), sealed_hello, sizeof(sealed_hello));
+            ENetPacket* hp = enet_packet_create(sealed_hello, hn, ENET_PACKET_FLAG_RELIABLE);
+            if (keyed && hp && enet_peer_send(c.peer, kChannelReliable, hp) != 0) enet_packet_destroy(hp);
+            enet_host_flush(c.host);
+            auto ev = collect(core, c, 2, 2000);
+            expect(keyed && ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+                   "sealed: its sealed Hello reaches the game, behind the Connect");
+            gen = ev.empty() ? 0 : ev[0].gen;
+        }
         WelcomeMsg w{};
         w.client_id = 1;
         core.set_welcomed(0, gen, true);
@@ -11330,14 +11369,14 @@ void encryption_tests() {
         TestClient c;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        auto ev = collect(core, c, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "sealed client: connects");
+        c.ready();
         uint8_t buf[128];
         HelloMsg h{};
         set_str(h.callsign, "SEALED");
         c.send(buf, enc(h, buf), kChannelReliable);
-        ev = collect(core, c, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Message, "sealed client: its Hello arrives");
+        auto ev = collect(core, c, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "sealed client: connects");
+        expect(ev.size() == 2 && ev[1].kind == HostEvent::Message, "sealed client: its Hello arrives");
         const uint32_t before = core.counters().dropped_sealed;
         uint8_t sealed[256];
         PingMsg ping{};
@@ -11366,9 +11405,14 @@ void encryption_tests() {
         TestClient c;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        auto ev = collect(core, c, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "junk keeps nothing alive: connects");
-        if (ev.size() == 1) core.set_welcomed(0, ev[0].gen, true);
+        c.ready();
+        uint8_t hbuf[128];
+        HelloMsg hj{};
+        set_str(hj.callsign, "JUNK");
+        c.send(hbuf, enc(hj, hbuf), kChannelReliable);
+        auto ev = collect(core, c, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "junk keeps nothing alive: connects");
+        if (ev.size() == 2) core.set_welcomed(ev[0].slot, ev[0].gen, true);
         std::vector<uint8_t> junk(60, 0x42);
         bool cut = false;
         const auto t0 = std::chrono::steady_clock::now();
@@ -11382,6 +11426,85 @@ void encryption_tests() {
             for (size_t i = 0; i < n; ++i) cut = cut || (e[i].kind == HostEvent::Disconnect && e[i].reason == 1);
         }
         expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
+    }
+    // A fresh host for the next two checks: the earlier clients above leave their own closes to arrive late.
+    core.stop(false);
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    addr.port = core.port();
+    {  // lobby polls never reach the game: a connection that passed the password and left without a Hello leaves nothing
+        const HostCounters pre = core.counters();
+        for (int round = 0; round < 50; ++round) {
+            TestClient f;
+            f.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+            f.peer = enet_host_connect(f.host, &addr, kChannelCount, 0);
+            f.ready();
+            enet_peer_disconnect(f.peer, 0);
+            for (int i = 0; i < 1000 && !f.disconnected; ++i) f.idle(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        HostEvent e[4];
+        const size_t left = core.poll(e, 4);
+        std::printf("  lobby polls: %zu events left, dropped_control %u (before %u)\n", left, core.counters().dropped_control,
+                    pre.dropped_control);
+        expect(left == 0 && core.counters().dropped_control == 0,
+               "lobby polls never reach the game: 50 authenticated rounds without a Hello leave the queue empty");
+    }
+    {  // a Hello brings exactly one Connect, then the Hello: in a session slot, and moved from a fetch slot
+        auto one_connect_then_hello = [&](TestClient& t, const char* name, const char* what) {
+            HelloMsg hh{};
+            set_str(hh.callsign, name);
+            uint8_t hb[128];
+            t.send(hb, enc(hh, hb), kChannelReliable);
+            auto ev = collect(core, t, 3, 400);
+            HostEvent rest[4];
+            const bool one = ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message &&
+                             ev[0].slot == ev[1].slot && ev[0].gen == ev[1].gen && core.poll(rest, 4) == 0;
+            expect(one, what);
+            return ev.empty() ? HostEvent{} : ev[0];
+        };
+        TestClient s;
+        s.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        s.peer = enet_host_connect(s.host, &addr, kChannelCount, 0);
+        s.ready();
+        const HostEvent first = one_connect_then_hello(s, "ONE", "a Hello brings exactly one Connect, then the Hello (session slot)");
+        enet_peer_disconnect(s.peer, 0);
+        for (int i = 0; i < 1000 && !s.disconnected; ++i) s.idle(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        HostEvent gone[4];
+        const size_t gn = core.poll(gone, 4);
+        expect(gn == 1 && gone[0].kind == HostEvent::Disconnect && gone[0].slot == first.slot && gone[0].gen == first.gen,
+               "... and its close gives the one Disconnect");
+
+        // Every session slot held by an authenticated connection without a Hello, so the next one lands in a fetch slot.
+        TestClient fill[kMaxClients];
+        for (TestClient& f : fill) {
+            ENetAddress local{};
+            enet_address_set_host_ip(&local, "127.0.0.3");
+            local.port = 0;
+            f.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
+            f.peer = f.host ? enet_host_connect(f.host, &addr, kChannelCount, 0) : nullptr;
+            f.ready();
+        }
+        TestClient m;
+        m.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        m.peer = enet_host_connect(m.host, &addr, kChannelCount, 0);
+        m.ready();
+        for (TestClient& f : fill) f.idle(1);
+        const HostEvent moved = one_connect_then_hello(m, "MOVED", "a Hello brings exactly one Connect, then the Hello (moved from a fetch slot)");
+        expect(moved.slot < kMaxClients && moved.gen != 0, "... in a session slot");
+        for (TestClient& f : fill) enet_peer_disconnect(f.peer, 0);
+        enet_peer_disconnect(m.peer, 0);
+        for (int i = 0; i < 300; ++i) {
+            for (TestClient& f : fill) f.service(0);
+            m.service(0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        HostEvent tail[8];
+        const size_t tn = core.poll(tail, 8);
+        expect(tn == 1 && tail[0].kind == HostEvent::Disconnect && tail[0].slot == moved.slot && tail[0].gen == moved.gen,
+               "... and only the moved connection's close reaches the game");
     }
     core.stop(false);
 }

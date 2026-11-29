@@ -114,24 +114,6 @@ bool HostCore::push_in(const HostEvent& e, bool control) {
     {
         std::lock_guard<std::mutex> lock(in_mx_);
         over_quota = !control && in_states_[e.slot] >= kStateQuota;
-        // A connection that closes before the game read its Connect (a lobby mission fetch, while the host sits in the
-        // menus and nothing drains the ring) leaves nothing to tell the game: the pair cancels out.
-        if (e.kind == HostEvent::Disconnect) {
-            size_t at = in_n_;
-            bool other = false;
-            for (size_t i = 0; i < in_n_; ++i) {
-                const HostEvent& q = in_[(in_head_ + i) % kInCap];
-                if (q.slot != e.slot || q.gen != e.gen) continue;
-                if (q.kind == HostEvent::Connect && at == in_n_) at = i;
-                else other = true;
-            }
-            if (at < in_n_ && !other) {
-                for (size_t j = at; j + 1 < in_n_; ++j) in_[(in_head_ + j) % kInCap] = in_[(in_head_ + j + 1) % kInCap];
-                --in_n_;
-                in_count_.store(static_cast<uint32_t>(in_n_), std::memory_order_release);
-                return true;
-            }
-        }
         if (!over_quota && in_n_ < (control ? kInCap : kInCap - kControlReserve)) {
             in_[(in_head_ + in_n_) % kInCap] = e;
             ++in_n_;
@@ -577,6 +559,9 @@ void HostCore::run() {
     // The session password: a connection is nothing to the game (no Connect event, no message, no mission) until its
     // AuthAnswer proves the key for the nonce sent to it.
     bool authed[kConns] = {};
+    // The game hears of a connection only with its first event for it (a Hello, say): a lobby's mission fetches, which
+    // never say Hello, leave nothing in the ring. Set once the Connect is queued; the Disconnect follows only then.
+    bool connect_queued[kConns] = {};
     // Everything after the AuthProof travels sealed (net/aead.h): one link per connection, started with the traffic keys
     // the handshake gave, wiped when the connection ends.
     SecureLink links[kConns];
@@ -611,6 +596,7 @@ void HostCore::run() {
         bye_seen[slot] = false;
         version_refused[slot] = false;
         authed[slot] = false;
+        connect_queued[slot] = false;
         links[slot].stop();
         auth_refused[slot] = false;
         auth_deadline[slot] = 0;
@@ -642,6 +628,7 @@ void HostCore::run() {
         std::swap(mission_ask_ms[a], mission_ask_ms[b]);
         std::swap(slot_tag[a], slot_tag[b]);
         std::swap(authed[a], authed[b]);
+        std::swap(connect_queued[a], connect_queued[b]);
         links[a].swap(links[b]);
         std::swap(auth_refused[a], auth_refused[b]);
         std::swap(nonce[a], nonce[b]);
@@ -663,9 +650,10 @@ void HostCore::run() {
         for (int k = 0; k < kMaxClients && to < 0; ++k)
             if (!hello_seen[k]) to = k;
         if (to < 0) return -1;
-        const bool known = peers[to] && authed[to];  // the game saw it connect in that slot
+        const bool known = peers[to] && connect_queued[to];  // the game saw it connect in that slot
         const uint32_t old_gen = gens[to];
         swap_conns(to, from);
+        connect_queued[to] = false;  // the moved connection's Connect comes with its Hello
         if (known) {
             HostEvent e;
             e.kind = HostEvent::Disconnect;
@@ -677,14 +665,22 @@ void HostCore::run() {
         if (next_gen == 0) next_gen = 1;
         slot_state_[to].store(static_cast<uint64_t>(gens[to]) << 1, std::memory_order_release);
         rtt_[to].store(0, std::memory_order_relaxed);
-        HostEvent c;
-        c.kind = HostEvent::Connect;
-        c.slot = static_cast<uint8_t>(to);
-        c.gen = gens[to];
-        push_in(c, true);
         return to;
     };
     auto drop =[&](std::atomic<uint32_t>& counter) { counter.fetch_add(1, std::memory_order_relaxed); };
+    // Queues a message for the game thread, behind the connection's Connect (queued just before its first one).
+    auto push_msg = [&](const HostEvent& m, bool control) {
+        const int s = m.slot;
+        if (!connect_queued[s]) {
+            HostEvent c;
+            c.kind = HostEvent::Connect;
+            c.slot = m.slot;
+            c.gen = m.gen;
+            if (!push_in(c, true)) return false;
+            connect_queued[s] = true;
+        }
+        return push_in(m, control);
+    };
 
     auto send_raw = [&](int slot, const uint8_t* data, size_t n) {
         if (!peers[slot] || !n) return false;
@@ -710,7 +706,7 @@ void HostCore::run() {
             e.gen = gens[slot];
             e.channel = channel;
             e.len = static_cast<uint16_t>(encode(am, e.data, sizeof(e.data)));
-            if (!push_in(e, true)) drop(n_queue_);
+            if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::Loadout) || wt == static_cast<uint8_t>(WorldType::Consumables) ||
@@ -737,7 +733,7 @@ void HostCore::run() {
             std::memcpy(e.data + sizeof(Header), &peer, 2);  // the connection says who sent it
             e.len = static_cast<uint16_t>(len);
             e.is_state = lo ? 0 : 1;  // consumables count against the slot's quota, as States do
-            if (!push_in(e, lo)) drop(n_queue_);
+            if (!push_msg(e, lo)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::JetFrame)) {  // a client's jet: to the game thread
@@ -755,7 +751,7 @@ void HostCore::run() {
             jf.peer = static_cast<uint8_t>(slot + 1);  // the connection says who sent it
             e.len = static_cast<uint16_t>(encode(jf, e.data, sizeof(e.data)));
             e.is_state = 1;  // counts against the slot's quota, as States do
-            if (!push_in(e, false)) drop(n_queue_);
+            if (!push_msg(e, false)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::HandoverBegin) || wt == static_cast<uint8_t>(WorldType::HandoverChunk)) {
@@ -773,7 +769,7 @@ void HostCore::run() {
             e.channel = channel;
             std::memcpy(e.data, data, len);
             e.len = static_cast<uint16_t>(len);
-            if (!push_in(e, true)) drop(n_queue_);
+            if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::WeaponLaunch)) {  // a client's weapon release: to the game thread
@@ -787,7 +783,7 @@ void HostCore::run() {
             e.gen = gens[slot];
             e.channel = channel;
             e.len = static_cast<uint16_t>(encode(wm, e.data, sizeof(e.data)));
-            if (!push_in(e, true)) drop(n_queue_);
+            if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::HitClaim)) {  // a client's gun hit: to the game thread
@@ -802,7 +798,7 @@ void HostCore::run() {
             e.gen = gens[slot];
             e.channel = channel;
             e.len = static_cast<uint16_t>(encode_hit(hm, WorldType::HitClaim, e.data, sizeof(e.data)));
-            if (!push_in(e, true)) drop(n_queue_);
+            if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
         if (wt == static_cast<uint8_t>(WorldType::LobbyInventory)) {
@@ -961,11 +957,6 @@ void HostCore::run() {
         authed[slot] = true;
         auth_deadline[slot] = 0;
         // No log line: the client's mission fetch connects every few seconds.
-        HostEvent e;
-        e.kind = HostEvent::Connect;
-        e.slot = static_cast<uint8_t>(slot);
-        e.gen = gens[slot];
-        push_in(e, true);
     };
 
     auto handle_packet = [&](int slot, uint8_t channel, const uint8_t* data, size_t len) {
@@ -1063,7 +1054,7 @@ void HostCore::run() {
         // Control events (Hello and Bye included: once per connection each) may use the reserve; States may not, and
         // each slot has a quota of them. A Hello or Bye that still cannot be queued (practically unreachable: the
         // reserve is sized for all of them) would leave a connection the game never hears about, so it is ended.
-        if (!push_in(e, type != MsgType::State) && type != MsgType::State && peers[slot]) {
+        if (!push_msg(e, type != MsgType::State) && type != MsgType::State && peers[slot]) {
             say("net: client %u connection ended: %s could not be queued", static_cast<unsigned>(slot + 1),
                 type == MsgType::Hello ? "Hello" : "Bye");
             enet_peer_disconnect(peers[slot], 0);
@@ -1178,7 +1169,7 @@ void HostCore::run() {
                     e.kind = HostEvent::Disconnect;
                     e.slot = static_cast<uint8_t>(slot);
                     e.gen = gens[slot];
-                    const bool known = authed[slot];  // the game heard of it only once it gave the password
+                    const bool known = connect_queued[slot];  // the game heard of it only with its first message
                     free_slot(slot);
                     if (known) push_in(e, true);
                 }
@@ -1308,7 +1299,7 @@ void HostCore::run() {
                 e.slot = static_cast<uint8_t>(i);
                 e.gen = gens[i];
                 e.reason = 1;
-                const bool known = authed[i];
+                const bool known = connect_queued[i];
                 free_slot(i);
                 if (known) push_in(e, true);
             }
