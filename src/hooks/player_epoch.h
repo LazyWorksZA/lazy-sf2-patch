@@ -44,6 +44,7 @@ struct JetLatch {
     bool update(bool live) {
         if (live) {
             was_live = true;
+            gone = false;  // it stepped again: never leave a live jet marked gone
             return false;
         }
         if (!was_live) return false;
