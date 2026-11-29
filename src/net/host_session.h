@@ -139,7 +139,6 @@ public:
     /// send, and the sends settle on the (jet + client) phase, which staggers them. Only a send that was queued counts.
     /// </summary>
     size_t batch_for(int slot, JetFrame out[kPeerFramesMax]) const;
-    /// <summary>Called with each PeerFrames datagram just built (the developer's dump), or nullptr.</summary>
     /// <summary>PeerFrames the core refused (its PeerFrames ring was full) since the last call.</summary>
     unsigned take_frames_refused() {
         const unsigned n = frames_refused_;
@@ -201,7 +200,6 @@ private:
     bool host_fresh_ = false, host_has_ = false;
     uint32_t tick_ = 0;  // flush_frames() calls so far, for the distance rates
     unsigned frames_superseded_ = 0, frames_refused_ = 0;
-    void (*tap_)(const uint8_t*, size_t) = nullptr;
     uint32_t relayed_from_[kMaxClients] = {};
 };
 

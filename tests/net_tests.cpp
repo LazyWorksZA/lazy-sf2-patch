@@ -11301,6 +11301,27 @@ void encryption_tests() {
                "sealed: a tampered, a replayed and a forged datagram are each counted");
         expect(core.counters().dropped_format == 0, "sealed: ... and none reaches the message checks");
     }
+    {  // junk does not keep a silent peer alive: only a datagram that opens refreshes the timeout
+        TestClient c;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        auto ev = collect(core, c, 1, 2000);
+        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "junk keeps nothing alive: connects");
+        if (ev.size() == 1) core.set_welcomed(0, ev[0].gen, true);
+        std::vector<uint8_t> junk(60, 0x42);
+        bool cut = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!cut && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9)) {
+            ENetPacket* p = enet_packet_create(junk.data(), junk.size(), 0);
+            if (p && enet_peer_send(c.peer, kChannelUnreliable, p) != 0) enet_packet_destroy(p);
+            enet_host_flush(c.host);
+            c.idle(100);
+            HostEvent e[8];
+            const size_t n = core.poll(e, 8);
+            for (size_t i = 0; i < n; ++i) cut = cut || (e[i].kind == HostEvent::Disconnect && e[i].reason == 1);
+        }
+        expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
+    }
     core.stop(false);
 }
 

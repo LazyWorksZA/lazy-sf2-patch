@@ -785,13 +785,20 @@ void HostCore::run() {
         // The host proves the password too, before anything else reaches the client.
         AuthProofMsg proof;
         uint8_t pb[sizeof(AuthProofMsg)];
-        if (!auth_host_proof(key_, nonce[slot], a, &proof) || !send_raw(slot, pb, encode(proof, pb, sizeof(pb))))
-            return refuse_auth(slot, "could not send the host's proof");
         TrafficKeys tk;
         const bool keyed = derive_traffic_keys(key_, nonce[slot], a.client_nonce, &tk) &&
                            links[slot].start(tk.h2c, tk.c2h, true);
         auth_wipe(tk);
         if (!keyed) return refuse_auth(slot, "could not derive the traffic keys");
+        // The proof itself goes in clear (the link is already started, so it bypasses it).
+        ENetPacket* pp = nullptr;
+        if (auth_host_proof(key_, nonce[slot], a, &proof) && peers[slot])
+            pp = enet_packet_create(pb, encode(proof, pb, sizeof(pb)), ENET_PACKET_FLAG_RELIABLE);
+        if (!pp) return refuse_auth(slot, "could not send the host's proof");
+        if (enet_peer_send(peers[slot], kChannelReliable, pp) != 0) {
+            enet_packet_destroy(pp);
+            return refuse_auth(slot, "could not send the host's proof");
+        }
         limiter.succeeded(peers[slot]->address.host);
         authed[slot] = true;
         auth_deadline[slot] = 0;
@@ -1015,10 +1022,10 @@ void HostCore::run() {
                 const uintptr_t tag = reinterpret_cast<uintptr_t>(ev.peer->data);
                 if (tag >= 1 && tag <= kMaxClients && peers[tag - 1] == ev.peer) {
                     const int slot = static_cast<int>(tag) - 1;
-                    last_rx[slot] = now_ms();
                     const uint8_t* pd = nullptr;
                     size_t pn = 0;
                     if (open_packet(&links[slot], ev.channelID, ev.packet, open_buf, sizeof(open_buf), &pd, &pn)) {
+                        last_rx[slot] = now_ms();  // only a datagram that opened shows the peer alive
                         handle_packet(slot, ev.channelID, pd, pn);
                     } else {
                         // Forged, damaged, replayed or sent in clear: dropped without an answer, counted, logged once.

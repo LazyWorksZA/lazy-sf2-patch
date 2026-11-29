@@ -731,10 +731,10 @@ void ClientCore::run() {
             case ENET_EVENT_TYPE_RECEIVE: {
                 if (ev.peer == peer && !ended) {
                     const double rx = wall_now();
-                    last_rx = rx;
                     const uint8_t* pd = nullptr;
                     size_t pn = 0;
                     if (open_packet(&link, ev.channelID, ev.packet, open_buf, sizeof(open_buf), &pd, &pn)) {
+                        last_rx = rx;  // only a datagram that opened shows the host alive
                         handle_packet(ev.channelID, pd, pn, rx);
                     } else {
                         // Forged, damaged, replayed or sent in clear: dropped without an answer, counted, logged once.
