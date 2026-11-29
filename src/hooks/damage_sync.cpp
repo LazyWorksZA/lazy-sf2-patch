@@ -114,7 +114,7 @@ bool send(const uint8_t* d, size_t n) { return host_world_active() ? host_world_
 
 struct Rx {
     uint32_t epoch = 0;
-    net::PeerDamage peer[5];
+    net::PeerDamage peer[1 + net::kMaxClients];
     uint64_t events = 0, cm = 0, kills_blocked = 0, notices = 0, dead_ignored = 0;
 };
 Rx g_rx;
@@ -125,7 +125,7 @@ int event(void* avatar, int type, int a = 0, int b = 0, int c = 0) {
 }
 
 void apply_damage(const net::DamageStateMsg& m, BYTE* av, uintptr_t ao) {
-    const int peer = m.peer < 5 ? m.peer : 4;
+    const int peer = net::valid_peer_id(m.peer) ? m.peer : net::kMaxClients;
     int32_t level = 0;
     const bool already = av && rd(av + jet::kDamage, &level) && level >= 5;
     const bool was_dead = g_rx.peer[peer].dead();
@@ -280,7 +280,7 @@ void damage_apply(const uint8_t* data, size_t len, void* avatar) {
 
 bool damage_peer_dead(int peer) {
     if (g_rx.epoch != sim_player_epoch()) return false;
-    return peer >= 0 && peer < 5 && g_rx.peer[peer].dead();
+    return peer >= 0 && net::valid_peer_id(peer) && g_rx.peer[peer].dead();
 }
 
 // The ground classes' kill event (GroundObject +0x15aa0, GroundMobileObject +0xd290, NavalObject +0x12620, each

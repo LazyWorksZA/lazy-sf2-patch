@@ -619,7 +619,7 @@ void host_core_tests() {
     const HostCounters post_flood = core.counters();
     std::printf("  flood: %u sent, %zu States queued, %u refused; Hello %zu, Bye %zu, Disconnect %zu\n", sent, states,
                 post_flood.dropped_queue - pre_flood.dropped_queue, hellos, byes, discs);
-    const size_t flood_quota = (512 - 64) / kMaxClients;
+    const size_t flood_quota = (1024 - 128) / kMaxClients;
     const uint32_t flood_refused = post_flood.dropped_queue - pre_flood.dropped_queue;
     // The quota is exact; how many were refused depends on how many States ENet delivered.
     expect(states == flood_quota && flood_refused >= 1 && flood_refused <= sent - flood_quota,
@@ -631,7 +631,7 @@ void host_core_tests() {
     // does not drain; client B then connects, sends its Hello and leaves. B's Connect, Hello and Disconnect all arrive,
     // B is not kicked, and A's States are held to its quota.
     {
-        constexpr size_t kQuota = (512 - 64) / kMaxClients;  // HostCore's per-slot State quota
+        constexpr size_t kQuota = (1024 - 128) / kMaxClients;  // HostCore's per-slot State quota
         TestClient x;
         x.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         x.peer = enet_host_connect(x.host, &addr, kChannelCount, 0);
@@ -1833,7 +1833,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v13") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v14") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -6688,7 +6688,7 @@ void client_core_flood_tests() {
         pi.id = 2;
         PeerLeftMsg pl{};
         pl.id = 2;
-        for (int i = 0; i < 300; ++i) {
+        for (int i = 0; i < 600; ++i) {
             raw.send(pi, kChannelReliable);
             raw.send(pl, kChannelReliable);
             if (i % 20 == 19) raw.service();
@@ -9205,7 +9205,7 @@ void world_seat_rule_tests() {
         while (core.send_world(0, 0, m, sizeof(m), false)) ++states;
         while (core.send_world(0, 0, m, sizeof(m), true)) ++events;
         expect(states == HostCore::kWorldStatesCap && events == HostCore::kWorldEventsCap,
-               "queues: a full states queue leaves the events' queue free (64 states, then 256 events)");
+               "queues: a full states queue leaves the events' queue free (then 256 events)");
     }
     {  // the client's events ring: never dropped; full ends the session (QueueFull)
         FakeHost h;
@@ -9898,7 +9898,7 @@ void peerframes_tests() {
         HostPeers peers(core);
         peers.set_host("HOST", "F-4E");
         const WelcomeMsg w{};
-        for (uint8_t s = 0; s < kMaxClients; ++s) peers.welcome(s, s + 1u, w, "C", "F-4E");
+        for (uint8_t s = 0; s < 4; ++s) peers.welcome(s, s + 1u, w, "C", "F-4E");
         auto at = [](uint8_t peer, uint16_t seq, double x) {
             StateMsg s{};
             s.client_id = peer;
@@ -9908,12 +9908,12 @@ void peerframes_tests() {
             return frame_pack(s, JetAnimMsg{});
         };
         // Client 1 (slot 0) at 0 m; the host 1 km away; client 2 12 km; clients 3 and 4 40 km.
-        const double xs[kMaxClients] = {0.0, 12000.0, 40000.0, 40000.0};
+        const double xs[4] = {0.0, 12000.0, 40000.0, 40000.0};
         unsigned got[kMaxClients + 1] = {};  // by peer id, as seen by slot 0
         unsigned per_tick_far[10] = {};
         for (uint16_t t = 1; t <= 10; ++t) {
             peers.set_host_frame(at(0, t, 1000.0));
-            for (uint8_t s = 0; s < kMaxClients; ++s) peers.queue_frame(s, at(static_cast<uint8_t>(s + 1), t, xs[s]));
+            for (uint8_t s = 0; s < 4; ++s) peers.queue_frame(s, at(static_cast<uint8_t>(s + 1), t, xs[s]));
             JetFrame bt[kPeerFramesMax];
             const size_t m = peers.batch_for(0, bt);
             for (size_t i = 0; i < m; ++i) {
@@ -11007,9 +11007,12 @@ void flood_limit_tests() {
     enet_address_set_host_ip(&addr, "127.0.0.1");
     addr.port = core.port();
     TestClient c1, c2, c3, f1, e1, e2, e3;
+    TestClient pad[kMaxClients - 4];  // proven fillers, so that the host has every slot taken
     auto service_all = [&] {
         for (TestClient* c : {&c1, &c2, &c3, &f1, &e1, &e2, &e3})
             if (c->host) c->service(0);
+        for (TestClient& c : pad)
+            if (c.host) c.service(0);
         HostEvent ev[16];
         core.poll(ev, 16);
         std::this_thread::yield();
@@ -11034,6 +11037,11 @@ void flood_limit_tests() {
     open_from(f1, "127.0.1.1");
     f1.answer(f1.challenge);
     wait_for([&] { return f1.proofs > 0; }, 1000);
+    for (TestClient& c : pad) {
+        open_from(c, "127.0.2.1");
+        c.answer(c.challenge);
+        wait_for([&] { return c.proofs > 0; }, 1000);
+    }
     const auto t0 = std::chrono::steady_clock::now();
     wait_for([&] { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(150); }, 300);
     open_from(e1, "127.0.3.1");
@@ -11911,6 +11919,65 @@ void lobby_flow_splice_tests() {
     expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
 }
 
+void sixteen_pilot_tests() {
+    std::printf("16 pilots (v14)\n");
+    static_assert(kMaxPilots == 16 && kMaxClients == kMaxPilots - 1 && kLobbyRows == kMaxPilots && LobbyBook::kMax == kMaxPilots);
+    // roster_16_rows_roundtrip
+    LobbyRosterMsg r{};
+    r.mission_id = 5;
+    r.count = 16;
+    for (int i = 0; i < 16; ++i) {
+        std::snprintf(r.rows[i].callsign, sizeof(r.rows[i].callsign), "PILOT%02d", i);
+        r.rows[i].seat = static_cast<uint8_t>(i);
+        r.rows[i].flags = static_cast<uint8_t>(i % 3);
+    }
+    uint8_t buf[sizeof(LobbyRosterMsg) + 8];
+    const size_t n = encode(r, buf, sizeof(buf));
+    LobbyRosterMsg back{};
+    expect(n == sizeof(LobbyRosterMsg) && n + kSealOverhead <= kEnetMaxPacket && decode(buf, n, back) == Status::Ok &&
+               back.count == 16 && std::strcmp(back.rows[15].callsign, "PILOT15") == 0 && back.rows[15].seat == 15,
+           "roster_16_rows_roundtrip: 16 rows come back and the sealed roster fits one packet");
+    r.count = 17;
+    const size_t n17 = encode(r, buf, sizeof(buf));
+    expect(n17 == n && decode(buf, n17, back) == Status::BadType, "roster: 17 rows are refused");
+    // host_accepts_15_refuses_16th
+    LobbyBook book;
+    book.set_host("HOST", -1);
+    book.set_members(16, 0);
+    int ok = 0;
+    uint8_t last = kLobbyOk;
+    for (uint32_t t = 1; t <= 16; ++t) {
+        char cs[16];
+        std::snprintf(cs, sizeof(cs), "C%u", t);
+        last = book.update(t, cs, false, -1, false, 1000, 0x1000 + t);
+        ok += last == kLobbyOk;
+    }
+    expect(ok == 15 && last == kLobbyFull, "host_accepts_15_refuses_16th: the host and 15 clients fit, the 16th client gets kLobbyFull");
+    LobbyRow rows[kLobbyRows];
+    expect(book.rows(rows, LobbyBook::kHostTag) == 16, "the lobby lists 16 rows");
+    // burst_15_clients_one_tick: the real HostCore rings (no thread) take a full tick, and a second one, with nothing refused.
+    {
+        HostCore core;
+        uint8_t ws[100] = {}, pf[sizeof(ws)] = {};
+        size_t pf_ok = 0, ws_ok = 0, ws_bad = 0, pf_bad = 0;
+        for (int tick = 0; tick < 2; ++tick) {
+            for (uint8_t slot = 0; slot < kMaxClients; ++slot) {
+                (core.send_peer_frames(slot, 1, pf, sizeof(pf)) ? pf_ok : pf_bad)++;
+                for (int m = 0; m < 4; ++m) (core.send_world(slot, 1, ws, sizeof(ws), false) ? ws_ok : ws_bad)++;
+            }
+            for (int m = 0; m < 4; ++m) (core.send_world(0, 1, ws, sizeof(ws), false) ? ws_ok : ws_bad)++;  // the joiners' catch-up
+        }
+        expect(pf_ok == 2 * kMaxClients && pf_bad == 0 && ws_ok == 2 * (kMaxClients * 4 + 4) && ws_bad == 0 &&
+                   ws_ok == HostCore::kWorldStatesCap,
+               "burst_15_clients_one_tick: 15 PeerFrames and 15 clients' WorldStates plus catch-up fit two ticks, none refused");
+        expect(!core.send_world(0, 1, ws, sizeof(ws), false) && HostCore::kPeerFramesCap == 2 * kMaxClients,
+               "burst: the states ring is exactly two ticks deep");
+    }
+    // peer_index_15_accepted_16_rejected
+    expect(valid_peer_id(0) && valid_peer_id(15) && !valid_peer_id(16) && !valid_peer_id(255),
+           "peer_index_15_accepted_16_rejected: ids 0..15 are pilots, 16 is not");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -11951,7 +12018,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 13 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 14 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -12034,6 +12101,7 @@ int main(int argc, char** argv) {
     seat_takeover_tests();
     handover_tests();
     bot_world_join_tests();
+    sixteen_pilot_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

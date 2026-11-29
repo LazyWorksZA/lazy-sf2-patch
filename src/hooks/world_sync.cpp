@@ -2788,8 +2788,8 @@ struct AvatarTx {
     double sent_at = 0;  // game time of the last send
 };
 AvatarTx g_atx;  // game thread
-net::AvatarStateMsg g_arx[1 + 4] = {};  // per peer: the last state applied (host 0, clients 1..4)
-bool g_arx_have[1 + 4] = {};            // ... and whether one came this flight (its controls are kept on the avatar)
+net::AvatarStateMsg g_arx[1 + net::kMaxClients] = {};  // per peer: the last state applied (host 0, clients 1..kMaxClients)
+bool g_arx_have[1 + net::kMaxClients] = {};            // ... and whether one came this flight (its controls are kept on the avatar)
 uint32_t g_arx_epoch = 0;
 uintptr_t g_arx_ao = 0;  // AircraftObject, checked once per player epoch
 
@@ -2858,8 +2858,8 @@ void world_avatar_resend() { g_atx.have = false; }
 namespace {
 // The aircraft that is each peer's avatar here, for the pilot head sync, and the aircraft generation it was bound
 // at: any aircraft destroyed since means the address may be another aircraft's, until the avatar's next step rebinds.
-const void* g_head_obj[5] = {};
-uint32_t g_head_gen[5] = {};
+const void* g_head_obj[1 + net::kMaxClients] = {};
+uint32_t g_head_gen[1 + net::kMaxClients] = {};
 void head_bind(int peer, const void* avatar) {
     g_head_obj[peer] = avatar;
     g_head_gen[peer] = g_aircraft_generation.load(std::memory_order_acquire);
@@ -2869,7 +2869,7 @@ void head_bind(int peer, const void* avatar) {
 void anim_forget(int peer);
 
 void world_avatar_forget(int peer) {
-    if (peer >= 0 && peer < 5) {
+    if (peer >= 0 && net::valid_peer_id(peer)) {
         anim_forget(peer);
         g_head_obj[peer] = nullptr;
         g_arx[peer] = net::AvatarStateMsg{};
@@ -2882,7 +2882,7 @@ void world_avatar_session_reset() {
     for (auto& o : g_head_obj) o = nullptr;
     for (auto& p : g_arx) p = net::AvatarStateMsg{};
     for (bool& h : g_arx_have) h = false;
-    for (int p = 0; p < 5; ++p) anim_forget(p);
+    for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
 }
 
@@ -2907,7 +2907,7 @@ struct AnimRx {
     bool logged = false;
     ULONGLONG at = 0;  // wall ms of the newest
 };
-AnimRx g_anim[5];
+AnimRx g_anim[1 + net::kMaxClients];
 }  // namespace
 
 void anim_forget(int peer) { g_anim[peer] = AnimRx{}; }  // a rejoining peer's seq starts again
@@ -2991,7 +2991,7 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
 
 void world_frame_apply(const net::JetFrame& f, void* avatar) {
     const net::JetAnimMsg m = net::anim_from_frame(f);
-    if (m.peer > 4 || (f.flags & net::kFrameNoAnim)) return;
+    if (!net::valid_peer_id(m.peer) || (f.flags & net::kFrameNoAnim)) return;
     anim_epoch_check();
     AnimRx& r = g_anim[m.peer];
     if (r.have && !net::seq16_newer(r.m.seq, m.seq)) return;  // late or repeated: unreliable, any order
@@ -3032,7 +3032,7 @@ void world_frame_apply(const net::JetFrame& f, void* avatar) {
 
 bool world_head_target(const void* obj, float* yaw, float* pitch) {
     if (!obj || g_anim_epoch != sim_player_epoch()) return false;
-    for (int p = 0; p < 5; ++p) {
+    for (int p = 0; p <= net::kMaxClients; ++p) {
         if (g_head_obj[p] != obj) continue;
         if (g_head_gen[p] != g_aircraft_generation.load(std::memory_order_acquire)) return false;
         const AnimRx& r = g_anim[p];
@@ -3043,7 +3043,7 @@ bool world_head_target(const void* obj, float* yaw, float* pitch) {
 }
 
 void world_avatar_refresh(int peer, void* avatar) {
-    if (peer < 0 || peer >= 5 || !avatar) return;
+    if (peer < 0 || !net::valid_peer_id(peer) || !avatar) return;
     anim_epoch_check();
     if (avatar != world_player_object()) head_bind(peer, avatar);
     const AnimRx& r = g_anim[peer];
@@ -3066,7 +3066,7 @@ void world_avatar_apply(const uint8_t* data, size_t len, void* avatar) {
         return;
     }
     net::AvatarStateMsg m;
-    if (net::decode(data, len, m) != net::Status::Ok || m.peer > 4) return;
+    if (net::decode(data, len, m) != net::Status::Ok || !net::valid_peer_id(m.peer)) return;
     if (g_arx_epoch != sim_player_epoch()) {  // a new flight: nothing applied yet
         g_arx_epoch = sim_player_epoch();
         for (auto& p : g_arx) p = net::AvatarStateMsg{};

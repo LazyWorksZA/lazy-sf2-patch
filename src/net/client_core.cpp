@@ -482,7 +482,7 @@ void ClientCore::run() {
             if (!host_proved) return drop(n_state_);  // nothing from a host that has not proven the password
             if (wt == static_cast<uint8_t>(WorldType::JetFrame)) {  // a peer's jet: the State queue, per source
                 JetFrame jf;
-                if (channel != kChannelUnreliable || decode(data, len, jf) != Status::Ok || jf.peer > kMaxClients ||
+                if (channel != kChannelUnreliable || decode(data, len, jf) != Status::Ok || !valid_peer_id(jf.peer) ||
                     (welcomed && jf.peer == my_id))
                     return drop(n_format_);
                 // As a State: only from a peer the host announced and that has not left.
@@ -505,7 +505,7 @@ void ClientCore::run() {
                 batch_seq = pf.seq;
                 for (size_t i = 0; i < pf.count; ++i) {
                     const JetFrame& jf = pf.frames[i];
-                    if (jf.peer > kMaxClients || jf.peer == my_id) {
+                    if (!valid_peer_id(jf.peer) || jf.peer == my_id) {
                         drop(n_format_);
                         continue;
                     }
@@ -557,7 +557,7 @@ void ClientCore::run() {
             case MsgType::Welcome: {
                 WelcomeMsg m;
                 if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.client_id == 0 ||
-                    m.client_id > kMaxClients || (welcomed && m.client_id != my_id))
+                    !valid_peer_id(m.client_id) || (welcomed && m.client_id != my_id))
                     return drop(n_format_);
                 if (!connected || bye_seen || bye_started || refused) return drop(n_state_);
                 if (welcomed && rx - welcomed_at < kReWelcomeMinGap) return drop(n_state_);
@@ -595,7 +595,7 @@ void ClientCore::run() {
             }
             case MsgType::State: {
                 StateMsg m;
-                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || m.client_id > kMaxClients ||
+                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.client_id) ||
                     (welcomed && m.client_id == my_id))
                     return drop(n_format_);
                 // Only from a peer the host announced (PeerInfo) and that has not left (PeerLeft): the channels are
@@ -609,7 +609,7 @@ void ClientCore::run() {
             }
             case MsgType::PeerInfo: {
                 PeerInfoMsg m;
-                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id > kMaxClients ||
+                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.id) ||
                     (welcomed && m.id == my_id))
                     return drop(n_format_);
                 if (!welcomed || bye_seen || peer_known[m.id]) return drop(n_state_);
@@ -620,7 +620,7 @@ void ClientCore::run() {
             }
             case MsgType::PeerLeft: {
                 PeerLeftMsg m;
-                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id == 0 || m.id > kMaxClients ||
+                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id == 0 || !valid_peer_id(m.id) ||
                     (welcomed && m.id == my_id))
                     return drop(n_format_);
                 if (!welcomed || bye_seen || !peer_known[m.id]) return drop(n_state_);

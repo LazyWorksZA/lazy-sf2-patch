@@ -278,7 +278,7 @@ bool queue_offer(const net::HandoverSnapshot& s) {
     return true;
 }
 
-net::HandoverAssembly g_in[4];  // the host: per client slot
+net::HandoverAssembly g_in[net::kMaxClients];  // the host: per client slot
 net::OfferArbiter g_arbiter;
 uint32_t g_arbiter_epoch = 0xffffffffu;
 double wall_s() { return static_cast<double>(GetTickCount64()) / 1000.0; }
@@ -405,7 +405,7 @@ void handover_session_end() {
 }
 
 void handover_host_forget(int slot) {
-    if (slot < 0 || slot > 3) return;
+    if (slot < 0 || slot >= net::kMaxClients) return;
     if (g_in[slot].active()) LOG("handover: client %d left during its offer; dropped", slot + 1);
     g_in[slot].reset();
     g_arbiter.on_disconnect(slot);
@@ -424,7 +424,7 @@ void handover_client_welcomed() {
 }
 
 void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt_s) {
-    if (slot < 0 || slot > 3) return;
+    if (slot < 0 || slot >= net::kMaxClients) return;
     const uint8_t wt = net::peek_world_type(data, len);
     if (wt == static_cast<uint8_t>(net::WorldType::HandoverBegin)) {
         net::HandoverBeginMsg b;

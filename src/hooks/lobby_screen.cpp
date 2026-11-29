@@ -659,7 +659,7 @@ void session_frame() {
         if (r.result == net::kLobbyFull && !g_refusal_shown) {
             g_refusal_shown = true;
             LOG("lobby: the host's lobby is full");
-            set_status(L"The host's lobby is full (8 pilots).");
+            set_status(L"The session is full (16 pilots).");
         }
         if (g_ready && r.mission_id != g_ready_mission) {  // Ready was for a mission the host has replaced
             g_ready = false;

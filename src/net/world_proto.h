@@ -110,7 +110,7 @@ struct MissionOfferMsg {
     uint8_t host_seat;      // the member the host flies
 };
 /// <summary>The lobby (L4): rows in a roster, and the host's answer to a status.</summary>
-inline constexpr int kLobbyRows = 8;
+inline constexpr int kLobbyRows = kMaxPilots;
 inline constexpr uint8_t kLobbyOk = 0;          // the status was taken (and a seat wish granted)
 inline constexpr uint8_t kLobbySeatTaken = 1;   // the wished seat is not free: the pilot keeps the one it had
 inline constexpr uint8_t kLobbyContent = 2;     // the client's game content differs from the host's: not in the lobby
@@ -173,7 +173,7 @@ struct MissionChunkHead {
     uint16_t len;  // payload bytes that follow (1..kMissionChunkData; only the last chunk may be shorter)
 };
 #pragma pack(pop)
-static_assert(sizeof(LobbyStatusMsg) == 35 && sizeof(LobbyRow) == 18 && sizeof(LobbyRosterMsg) == 292);
+static_assert(sizeof(LobbyStatusMsg) == 35 && sizeof(LobbyRow) == 18 && sizeof(LobbyRosterMsg) == 436);
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
 static_assert(sizeof(MissionOfferMsg) == 23);    // 4:4 id, 8:4 packed, 12:4 raw, 16:2 chunk, 18:2 count, 20:1 status,

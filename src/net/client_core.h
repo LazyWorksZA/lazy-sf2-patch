@@ -149,10 +149,10 @@ public:
     bool send_world(const uint8_t* data, size_t len, bool reliable = true);
     static constexpr size_t kWorldStatesIn = 64, kWorldEventsIn = 256;
 
-    static constexpr size_t kInCap = 512, kOutCap = 64;
+    static constexpr size_t kInCap = 1024, kOutCap = 64;
     static constexpr int kSources = kMaxClients + 1;  // State sources: the host (0) and clients 1..kMaxClients
     /// <summary>Entries of the in ring that only control events may use.</summary>
-    static constexpr size_t kControlReserve = 64;
+    static constexpr size_t kControlReserve = 192;
     /// <summary>At most this many States per source id in the ring at once; together they fit outside the reserve.</summary>
     static constexpr size_t kStateQuota = (kInCap - kControlReserve) / kSources;
 

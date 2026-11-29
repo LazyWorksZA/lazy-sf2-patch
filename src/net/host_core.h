@@ -29,7 +29,6 @@
 
 namespace LazyWorks::SF2Patch::net {
 
-inline constexpr int kMaxClients = 4;
 inline constexpr uint32_t kTimeoutMs = 5000;  // no packet from a peer for this long (wall clock) ends it
 // ... except after its password answer and Hello, while it waits for its Welcome: a client sends nothing then, and the
 // host's game thread may be loading the flight (a client waits ClientLimits::welcome_ms, 60 s, for it). Connections
@@ -189,7 +188,12 @@ public:
     bool send_peer_frames(uint8_t slot, uint32_t gen, const uint8_t* data, size_t len);
     /// <summary>Drops the queued PeerFrames, as the network thread would send them (the tests have no thread). Returns how many.</summary>
     size_t discard_peer_frames();
-    static constexpr size_t kWorldStatesCap = 64, kWorldEventsCap = 256, kPeerFramesCap = kMaxClients * 2;
+    /// <summary>
+    /// The states ring holds two ticks of the busiest stream: a tick queues up to 4 broadcast messages per client plus the
+    /// joiners' catch-up (net::kCatchUpPerTick, 4), so a network thread that is a tick late loses nothing (15 clients: 128).
+    /// The peer-frames ring holds one batch per client for two ticks.
+    /// </summary>
+    static constexpr size_t kWorldStatesCap = 2 * (kMaxClients * 4 + 4), kWorldEventsCap = 256, kPeerFramesCap = kMaxClients * 2;
     /// <summary>Missions sent in full since start (offers with chunks).</summary>
     uint32_t missions_sent() const { return n_missions_.load(std::memory_order_relaxed); }
     HostCounters counters() const;
@@ -204,12 +208,12 @@ private:
     };
     static_assert(sizeof(HostEvent::data) >= kMaxMessage && sizeof(OutMsg::data) >= kMaxMessage,
                   "every protocol message must fit the queues");
-    static constexpr size_t kInCap = 512;
+    static constexpr size_t kInCap = 1024;
     /// <summary>
     /// Entries of the in ring that only control events may use: States are refused once the ring is this close to
     /// full, so a client that floods States while the game is paused or in a menu cannot hide a Disconnect.
     /// </summary>
-    static constexpr size_t kControlReserve = 64;
+    static constexpr size_t kControlReserve = 128;
     /// <summary>At most this many States per slot in the ring at once; the quotas of all slots together fit outside the reserve.</summary>
     static constexpr size_t kStateQuota = (kInCap - kControlReserve) / kMaxClients;
     // The reserve covers every kind of control event for every client (4 each), twice over: enough for clients that

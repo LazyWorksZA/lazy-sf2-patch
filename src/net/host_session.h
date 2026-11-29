@@ -52,7 +52,7 @@ private:
 /// </summary>
 class RepeatLog {
 public:
-    static constexpr int kSlots = 8;
+    static constexpr int kSlots = kMaxPilots;
     static constexpr double kEvery = 60.0;
     /// <summary>True if this refusal is to be logged; then *suppressed is how many of the same key were not.</summary>
     bool should_log(uint32_t key, double t, unsigned* suppressed) {

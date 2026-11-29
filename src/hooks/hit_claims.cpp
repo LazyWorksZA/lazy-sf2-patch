@@ -23,8 +23,8 @@ struct Stats {
 };
 Stats g_st;
 uint16_t g_seq = 0;
-net::HitRate g_gun_rate[4], g_store_rate[4];  // per claimer slot (client 1..4)
-net::ShotLedger g_ledger[4];                   // per claimer slot: its recent shots
+net::HitRate g_gun_rate[net::kMaxClients], g_store_rate[net::kMaxClients];  // per claimer slot (client 1..kMaxClients)
+net::ShotLedger g_ledger[net::kMaxClients];                   // per claimer slot: its recent shots
 net::HitLimits g_limits;
 const net::HitLimits g_store_limits = net::store_limits();
 
@@ -185,7 +185,7 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
 void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     net::HitMsg m;
     if (net::decode_hit(data, len, net::WorldType::HitClaim, m) != net::Status::Ok || claimer_slot < 0 ||
-        claimer_slot > 3)
+        claimer_slot >= net::kMaxClients)
         return;
     void* shooter = host_avatar_object(claimer_slot);
     uint32_t target_id = 0;
@@ -255,22 +255,22 @@ void hits_client_apply(const uint8_t* data, size_t len) {
 }
 
 void hits_session_reset() {
-    for (int i = 0; i < 4; ++i) hits_forget(i);
+    for (int i = 0; i < net::kMaxClients; ++i) hits_forget(i);
 }
 
 void hits_forget(int slot) {
-    if (slot < 0 || slot > 3) return;
+    if (slot < 0 || slot >= net::kMaxClients) return;
     g_gun_rate[slot].reset();
     g_store_rate[slot].reset();
     g_ledger[slot].reset();
 }
 
 void hits_note_guns(int slot, uint8_t guns) {
-    if (slot >= 0 && slot <= 3) g_ledger[slot].guns(guns != 0, wall_s());
+    if (slot >= 0 && slot < net::kMaxClients) g_ledger[slot].guns(guns != 0, wall_s());
 }
 
 void hits_note_launch(int slot, uint16_t weapon_id) {
-    if (slot >= 0 && slot <= 3) g_ledger[slot].launch(weapon_id, wall_s());
+    if (slot >= 0 && slot < net::kMaxClients) g_ledger[slot].launch(weapon_id, wall_s());
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

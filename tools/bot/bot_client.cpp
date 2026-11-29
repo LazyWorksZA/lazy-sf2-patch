@@ -291,7 +291,7 @@ struct Runner {
     /// <summary>A JetFrame (the host's jet, or a relayed client's): checked as a State is, then handled as one.</summary>
     void process_frame(uint8_t channel, const uint8_t* data, size_t len, double rx) {
         JetFrame f{};
-        if (channel != kChannelUnreliable || decode(data, len, f) != Status::Ok || f.peer > kMaxClients || !welcomed ||
+        if (channel != kChannelUnreliable || decode(data, len, f) != Status::Ok || !valid_peer_id(f.peer) || !welcomed ||
             host_bye || f.peer == res.client_id || !host_proved)
             return refuse();
         Remote& r = remotes[f.peer];
@@ -333,7 +333,7 @@ struct Runner {
             case MsgType::Welcome: {
                 WelcomeMsg w{};
                 if (channel != kChannelReliable || decode(data, len, w) != Status::Ok || w.client_id == 0 ||
-                    w.client_id > kMaxClients || (welcomed && w.client_id != res.client_id))
+                    !valid_peer_id(w.client_id) || (welcomed && w.client_id != res.client_id))
                     return refuse();
                 if (host_bye || (welcomed && rx - welcomed_at < kReWelcomeMinGap)) return refuse();
                 bool ok = finite(w.host_game_time) && within(w.spawn_heading, kMaxAngle);
@@ -365,7 +365,7 @@ struct Runner {
             }
             case MsgType::PeerInfo: {
                 PeerInfoMsg m{};
-                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id > kMaxClients || !welcomed ||
+                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.id) || !welcomed ||
                     host_bye || m.id == res.client_id)
                     return refuse();
                 Remote& r = remotes[m.id];
@@ -382,7 +382,7 @@ struct Runner {
             }
             case MsgType::PeerLeft: {
                 PeerLeftMsg m{};
-                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id == 0 || m.id > kMaxClients ||
+                if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || m.id == 0 || !valid_peer_id(m.id) ||
                     !welcomed || host_bye || m.id == res.client_id || !remotes[m.id].known)
                     return refuse();
                 Remote& r = remotes[m.id];
@@ -394,7 +394,7 @@ struct Runner {
             }
             case MsgType::State: {
                 StateMsg m{};
-                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || m.client_id > kMaxClients ||
+                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.client_id) ||
                     !welcomed || host_bye || m.client_id == res.client_id)
                     return refuse();
                 Remote& r = remotes[m.client_id];

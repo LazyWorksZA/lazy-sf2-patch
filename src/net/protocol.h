@@ -11,8 +11,14 @@ inline constexpr uint16_t kMagic = 0x5A4C;  // bytes 'L','Z' on the wire (little
 // v3 adds the shared-world messages (world_proto.h); v4 the jet controls in AvatarState (Phase 5); v5 the session
 // password, proven both ways (AuthChallenge, AuthAnswer, AuthProof), and the lobby (world_proto.h: LobbyStatus,
 // LobbyRoster); v6 the reason in HandoverDone (handover_format.h: kHandover*); v7 JetAnim (world_proto.h: the jet's
-// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). v12 no new message: the mission start keys its spawn draws on the seed and the slot (world_sync.cpp), so a v11 peer would spawn other flights. v13 no new message: every datagram after the AuthProof is sealed with AES-256-GCM (aead.h), so a v12 peer cannot be read. Each version is a clean break: an older peer is refused with BadVersion.
-inline constexpr uint8_t kVersion = 13;
+// control inputs for its animations); v8 the pilot's look direction in JetAnim; v9 JetFrame (world_proto.h), one quantised message per jet that replaces State and JetAnim. v10 PeerFrames (world_proto.h), the host's one batch of every other jet per client per tick, in place of a relayed JetFrame per jet. v11 the keyed world stream (world_proto.h: WorldObjState2, WorldKeyTable). v12 no new message: the mission start keys its spawn draws on the seed and the slot (world_sync.cpp), so a v11 peer would spawn other flights. v13 no new message: every datagram after the AuthProof is sealed with AES-256-GCM (aead.h), so a v12 peer cannot be read. v14 no new message: 16 pilots (kMaxPilots), the lobby roster has 16 rows and a peer id may go up to 15, so a v13 peer would drop or misread them. Each version is a clean break: an older peer is refused with BadVersion.
+inline constexpr uint8_t kVersion = 14;
+
+/// <summary>The one limit on pilots in a session, the host included. Every per-peer array and check derives from it.</summary>
+inline constexpr int kMaxPilots = 16;
+inline constexpr int kMaxClients = kMaxPilots - 1;  // clients: ids 1..kMaxClients, the host is 0
+/// <summary>True for a peer id a session can hold (0 the host, 1..kMaxClients the clients).</summary>
+inline constexpr bool valid_peer_id(unsigned id) { return id <= static_cast<unsigned>(kMaxClients); }
 
 /// <summary>ENet channels.</summary>
 inline constexpr uint8_t kChannelReliable = 0;    // Hello, Welcome, PeerInfo, PeerLeft, Bye
