@@ -57,6 +57,17 @@ bool auth_host_proof(const AuthKey& key, const uint8_t (&host_nonce)[kAuthNonce]
 bool auth_check_host(const AuthKey& key, const AuthChallengeMsg& challenge, const AuthAnswerMsg& answer,
                      const AuthProofMsg& proof);
 
+/// <summary>The two traffic keys of one connection (one per direction).</summary>
+struct TrafficKeys {
+    uint8_t c2h[32] = {};
+    uint8_t h2c[32] = {};
+};
+/// <summary>HKDF-SHA256 over the password key, salted with both handshake nonces, info "lazysf2 v<protocol> traffic" and
+/// the direction. Both sides derive the same keys; a wrong password never gets this far.</summary>
+bool derive_traffic_keys(const AuthKey& key, const uint8_t (&host_nonce)[kAuthNonce],
+                         const uint8_t (&client_nonce)[kAuthNonce], TrafficKeys* out);
+inline void auth_wipe(TrafficKeys& k) { auth_wipe(&k, sizeof(k)); }
+
 /// <summary>
 /// Client side: the password (kept for the session, wiped on destruction) and the key derived for the latest salt, so
 /// a host's repeated challenges (the mission fetch reconnects every few seconds) cost one derivation per host session.

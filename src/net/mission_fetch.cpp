@@ -3,6 +3,7 @@
 #include <algorithm>
 
 #include "net/name_lookup.h"
+#include "net/sealed_io.h"
 
 #include <enet/enet.h>
 
@@ -143,11 +144,13 @@ void MissionFetch::run() {
         enet_deinitialize();
         return finish();
     }
-    host->maximumPacketSize = 1024;  // a chunk is 972 bytes
+    host->maximumPacketSize = kEnetMaxPacket;  // a sealed chunk is 996 bytes
     say("net: mission fetch from %s:%u, asking every %u ms", host_.c_str(), static_cast<unsigned>(port_),
         static_cast<unsigned>(poll_ms_));
 
     uint32_t have = 0;  // the id of the newest mission received
+    uint8_t open_buf[kEnetMaxPacket];
+    bool sealed_logged = false;
     bool logged_none = false, logged_lost = false, refused = false;
     while (!stop_.load() && !refused) {
         ENetPeer* peer = enet_host_connect(host, &addr, kChannelCount, 0);
@@ -161,8 +164,9 @@ void MissionFetch::run() {
         AuthChallengeMsg challenge{};
         AuthAnswerMsg answer{};
         AuthKey key{};
+        SecureLink link;  // started with the host's proof; before it nothing is sealed
         auto send = [&](const uint8_t* src, size_t len) {
-            if (ENetPacket* p = enet_packet_create(src, len, ENET_PACKET_FLAG_RELIABLE))
+            if (ENetPacket* p = make_packet(&link, kChannelReliable, src, len, ENET_PACKET_FLAG_RELIABLE))
                 if (enet_peer_send(peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
         };
         uint64_t t0 = ms_now(), last_rx = t0;
@@ -178,9 +182,19 @@ void MissionFetch::run() {
             } else if (r > 0 && ev.type == ENET_EVENT_TYPE_DISCONNECT) {
                 break;
             } else if (r > 0 && ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                const uint8_t* d = nullptr;
+                size_t n = 0;
+                if (!open_packet(&link, ev.channelID, ev.packet, open_buf, sizeof(open_buf), &d, &n)) {
+                    // Forged, damaged, replayed or in clear after the proof: dropped, logged once, and it does not
+                    // count as the host being alive.
+                    if (!sealed_logged) {
+                        sealed_logged = true;
+                        say("net: mission fetch: a datagram that does not open was dropped; further ones are not logged");
+                    }
+                    enet_packet_destroy(ev.packet);
+                    continue;
+                }
                 last_rx = now;
-                const uint8_t* d = ev.packet->data;
-                const size_t n = ev.packet->dataLength;
                 const uint8_t wt = peek_world_type(d, n);
                 MissionOfferMsg o;
                 MissionChunkHead ch;
@@ -205,7 +219,12 @@ void MissionFetch::run() {
                         refused = true;
                     }
                 } else if (!wt && decode(d, n, proof) == Status::Ok) {
-                    if (answered && !proved && auth_check_host(key, challenge, answer, proof)) {
+                    TrafficKeys tk;
+                    const bool keyed = answered && !proved && auth_check_host(key, challenge, answer, proof) &&
+                                       derive_traffic_keys(key, challenge.nonce, answer.client_nonce, &tk) &&
+                                       link.start(tk.c2h, tk.h2c, false);
+                    auth_wipe(tk);
+                    if (keyed) {
                         proved = true;
                         auth_wipe(key);
                         // Nothing about this pilot (tag, callsign) goes out before the host proved the password. The

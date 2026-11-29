@@ -60,11 +60,12 @@
 
 #include "acmi/object_types.h"
 #include "bot_core.h"
+#include "net/aead.h"
 #include "net/clock_sync.h"
+#include "net/sealed_io.h"
 #include "net/client_core.h"
 #include "net/client_logic.h"
 #include "net/host_core.h"
-#include "net/batch_dump_file.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
 #include "net/stream_format.h"
@@ -269,22 +270,36 @@ struct TestClient {
             if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
                 AuthChallengeMsg ch;
                 AuthProofMsg pr;
-                if (decode(ev.packet->data, ev.packet->dataLength, ch) == Status::Ok) {
+                uint8_t plain[2048];
+                const uint8_t* pd = ev.packet->data;
+                size_t pn = ev.packet->dataLength;
+                if (link.active() && !open_packet(&link, ev.channelID, ev.packet, plain, sizeof(plain), &pd, &pn)) {
+                    ++bad_sealed;
+                    enet_packet_destroy(ev.packet);
+                    continue;
+                }
+                if (decode(pd, pn, ch) == Status::Ok) {
                     challenge = ch;
                     ++challenges;
                     if (auto_auth) answer(ch);
-                } else if (decode(ev.packet->data, ev.packet->dataLength, pr) == Status::Ok) {
+                } else if (decode(pd, pn, pr) == Status::Ok) {
                     proof = pr;
                     ++proofs;
+                    TrafficKeys tk;
+                    if (seal_enabled && derive_traffic_keys(last_key, challenge.nonce, last_answer.client_nonce, &tk))
+                        link.start(tk.c2h, tk.h2c, false);
+                    auth_wipe(tk);
                 } else {
-                    got.push_back(
-                        {ev.channelID, std::vector<uint8_t>(ev.packet->data, ev.packet->data + ev.packet->dataLength)});
+                    got.push_back({ev.channelID, std::vector<uint8_t>(pd, pd + pn)});
                 }
                 enet_packet_destroy(ev.packet);
             }
         }
     }
     bool auto_auth = true;  // answer the host's password challenge with the test password
+    bool seal_enabled = true;  // false: keeps sending in clear after the proof (a peer that does not seal)
+    SecureLink link;
+    int bad_sealed = 0;
     AuthChallengeMsg challenge{};
     AuthProofMsg proof{};
     AuthAnswerMsg last_answer{};
@@ -299,11 +314,13 @@ struct TestClient {
     }
     bool throttle_off = false;
     void send(const uint8_t* d, size_t n, uint8_t channel) {
+        // The host's proof arrives a moment before its Connect event reaches the game side: wait for it.
+        for (int i = 0; i < 500 && auto_auth && seal_enabled && challenges > 0 && proofs == 0 && !link.active(); ++i) service(1);
         if (connected && !throttle_off) {  // a starved machine inflates the RTT, and ENet's throttle would then drop unreliable States
             enet_peer_throttle_configure(peer, 5000, 0, 0);
             throttle_off = true;
         }
-        ENetPacket* p = enet_packet_create(d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
         if (p && enet_peer_send(peer, channel, p) != 0) enet_packet_destroy(p);
         enet_host_flush(host);
     }
@@ -1293,6 +1310,7 @@ void bot_loopback_tests() {
                 std::atomic<bool> done{false};
                 Run res;
                 AuthChallengeMsg ch{};
+                SecureLink lk;
                 const std::string host = "127.0.0.1:" + std::to_string(srv->address.port);
                 std::thread th([&] {
                     res = timed(host);
@@ -1309,23 +1327,32 @@ void bot_loopback_tests() {
                             enet_host_flush(srv);
                         }
                         if (ev.type != ENET_EVENT_TYPE_RECEIVE) continue;
+                        uint8_t ob[2048];
+                        const uint8_t* pd = nullptr;
+                        size_t pn = 0;
+                        if (!open_packet(&lk, ev.channelID, ev.packet, ob, sizeof(ob), &pd, &pn)) {
+                            enet_packet_destroy(ev.packet);
+                            continue;
+                        }
                         AuthAnswerMsg ans;
-                        if (decode(ev.packet->data, ev.packet->dataLength, ans) == Status::Ok) {
+                        if (decode(pd, pn, ans) == Status::Ok) {
                             AuthProofMsg pr;
                             auth_host_proof(test_key(), ch.nonce, ans, &pr);
                             uint8_t pb[sizeof(pr)];
                             ENetPacket* p = enet_packet_create(pb, encode(pr, pb, sizeof(pb)), ENET_PACKET_FLAG_RELIABLE);
                             if (p && enet_peer_send(ev.peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
                             enet_host_flush(srv);
+                            TrafficKeys tk;
+                            if (derive_traffic_keys(test_key(), ch.nonce, ans.client_nonce, &tk)) lk.start(tk.h2c, tk.c2h, true);
                         }
                         MsgType t{};
-                        if (send_welcome && !res.welcomed && peek_type(ev.packet->data, ev.packet->dataLength, t) == Status::Ok &&
+                        if (send_welcome && !res.welcomed && peek_type(pd, pn, t) == Status::Ok &&
                             t == MsgType::Hello) {
                             WelcomeMsg w{};
                             w.client_id = 1;
                             w.host_game_time = 1000.0;
                             uint8_t wb[64];
-                            ENetPacket* p = enet_packet_create(wb, encode(w, wb, sizeof(wb)), ENET_PACKET_FLAG_RELIABLE);
+                            ENetPacket* p = make_packet(&lk, kChannelReliable, wb, encode(w, wb, sizeof(wb)), ENET_PACKET_FLAG_RELIABLE);
                             if (p && enet_peer_send(ev.peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
                             enet_host_flush(srv);
                             r.welcomed = true;
@@ -1806,7 +1833,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v12") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v13") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -5715,6 +5742,7 @@ struct RawHost {
     bool got_hello = false;
     AuthChallengeMsg sent_challenge{};
     const AuthKey* proof_key = &test_key();  // a fake host proves with another key
+    SecureLink link;  // started once the proof is out: what it sends is sealed, what it reads is opened
     ~RawHost() {
         if (host) enet_host_destroy(host);
     }
@@ -5735,21 +5763,32 @@ struct RawHost {
                 send(sent_challenge, kChannelReliable);
             }
             if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                uint8_t ob[2048];
+                const uint8_t* pd = nullptr;
+                size_t pn = 0;
+                if (!open_packet(&link, ev.channelID, ev.packet, ob, sizeof(ob), &pd, &pn)) {
+                    enet_packet_destroy(ev.packet);
+                    continue;
+                }
                 AuthAnswerMsg ans;
-                if (decode(ev.packet->data, ev.packet->dataLength, ans) == Status::Ok) {
+                if (decode(pd, pn, ans) == Status::Ok) {
                     AuthProofMsg pr;
                     auth_host_proof(*proof_key, sent_challenge.nonce, ans, &pr);
                     send(pr, kChannelReliable);
+                    TrafficKeys tk;
+                    if (derive_traffic_keys(*proof_key, sent_challenge.nonce, ans.client_nonce, &tk))
+                        link.start(tk.h2c, tk.c2h, true);
+                    auth_wipe(tk);
                 }
                 MsgType t{};
-                if (peek_type(ev.packet->data, ev.packet->dataLength, t) == Status::Ok && t == MsgType::Hello) got_hello = true;
+                if (peek_type(pd, pn, t) == Status::Ok && t == MsgType::Hello) got_hello = true;
                 enet_packet_destroy(ev.packet);
             }
         }
     }
     void send_raw(const uint8_t* d, size_t n, uint8_t channel) {
         if (!peer) return;
-        ENetPacket* p = enet_packet_create(d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
         if (p && enet_peer_send(peer, channel, p) != 0) enet_packet_destroy(p);
         enet_host_flush(host);
     }
@@ -9848,20 +9887,6 @@ void peerframes_tests() {
     c[3] = static_cast<uint8_t>(WorldType::JetFrame);
     expect(decode(c, n, out) == Status::BadType, "peerframes: another type byte is refused");
 
-    {
-        const std::wstring dir = make_temp_dir();
-        BatchDumpFile d;
-        uint8_t blob[] = {1, 2, 3, 4, 5};
-        const bool ok = !dir.empty() && d.open(dir);
-        d.add(blob, sizeof(blob));
-        d.close();
-        const std::vector<uint8_t> got = ok ? read_file(dir + L"\\net-batches.bin") : std::vector<uint8_t>();
-        expect(ok && got.size() == 4 + sizeof(blob) && got[0] == sizeof(blob) && got[4] == 1 && got[8] == 5,
-               "batch dump: net-batches.bin is written in the folder, length-prefixed");
-        DeleteFileW((dir + L"\\net-batches.bin").c_str());
-        RemoveDirectoryW(dir.c_str());
-    }
-
     // rate_policy_bands
     expect(frame_interval_ticks(0.0f) == 1 && frame_interval_ticks(4999.0f) == 1 && frame_interval_ticks(5000.0f) == 2 &&
                frame_interval_ticks(19999.0f) == 2 && frame_interval_ticks(20000.0f) == 5 && frame_interval_ticks(100000.0f) == 5,
@@ -11076,6 +11101,209 @@ void fake_host_proof_tests() {
 }
 
 
+void encryption_tests() {
+    std::printf("encryption (AES-GCM keyed from the password handshake)\n");
+    uint8_t key[32], key2[32];
+    for (int i = 0; i < 32; ++i) {
+        key[i] = static_cast<uint8_t>(i * 7 + 1);
+        key2[i] = static_cast<uint8_t>(i * 7 + 2);
+    }
+    uint8_t msg[200];
+    for (size_t i = 0; i < sizeof(msg); ++i) msg[i] = static_cast<uint8_t>(i ^ 0x5a);
+    {  // aead_roundtrip
+        Aead a, b;
+        expect(a.init(key, 0x01000000u) && b.init(key, 0x01000000u), "aead: a key is accepted");
+        uint8_t sealed[512], back[512];
+        size_t got = 0, n = a.seal(77, msg, sizeof(msg), sealed, sizeof(sealed));
+        expect(n == sizeof(msg) + kSealOverhead && kSealOverhead == 24, "aead: 8 byte counter plus 16 byte tag around the message");
+        uint64_t ctr = 0;
+        expect(b.open(sealed, n, back, sizeof(back), &got, 0, &ctr) && got == sizeof(msg) && ctr == 77 &&
+                   !std::memcmp(back, msg, sizeof(msg)),
+               "aead_roundtrip: the message comes back, with its counter");
+        expect(sealed[0] == 0 && sealed[7] == 77 && std::memcmp(sealed + 8, msg, 16) != 0,
+               "aead: the counter is in clear, the message is not");
+        uint8_t tiny[8];
+        expect(a.seal(1, msg, sizeof(msg), tiny, sizeof(tiny)) == 0 && !b.open(sealed, n, tiny, sizeof(tiny), &got),
+               "aead: a buffer that is too small fails");
+    }
+    {  // aead_tamper_rejected: every byte of the sealed message
+        Aead a, b;
+        a.init(key);
+        b.init(key);
+        uint8_t sealed[512], back[512];
+        const size_t n = a.seal(5, msg, 40, sealed, sizeof(sealed));
+        size_t accepted = 0;
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t t[512];
+            std::memcpy(t, sealed, n);
+            t[i] ^= 0x01;
+            size_t got = 0;
+            if (b.open(t, n, back, sizeof(back), &got)) ++accepted;
+        }
+        size_t got = 0;
+        expect(n == 64 && accepted == 0,
+               "aead_tamper_rejected: a flipped bit in any byte (counter, ciphertext, tag) is refused");
+        expect(!b.open(sealed, n - 1, back, sizeof(back), &got) && !b.open(sealed, kSealOverhead, back, sizeof(back), &got),
+               "aead: a short message is refused");
+        expect(b.open(sealed, n, back, sizeof(back), &got) && got == 40, "aead: the untouched message still opens");
+    }
+    {  // aead_wrong_key_rejected, and another lane
+        Aead a, b, c;
+        a.init(key, 0x01000000u);
+        b.init(key2, 0x01000000u);
+        c.init(key, 0x02000000u);
+        uint8_t sealed[512], back[512];
+        size_t got = 0;
+        const size_t n = a.seal(9, msg, 50, sealed, sizeof(sealed));
+        expect(!b.open(sealed, n, back, sizeof(back), &got), "aead_wrong_key_rejected: another key does not open it");
+        expect(!c.open(sealed, n, back, sizeof(back), &got), "aead: the other direction's lane does not open it");
+        expect(!a.open(sealed, n, back, sizeof(back), &got, 1), "aead: another channel's lane does not open it");
+    }
+    {  // replay window
+        ReplayWindow w;
+        expect(!w.accept(0), "replay: counter 0 is never valid");
+        expect(w.accept(1) && w.accept(2) && !w.accept(2) && !w.accept(1),
+               "replay_window_rejects_duplicate_and_old: a repeat is refused");
+        expect(w.accept(100) && !w.accept(36) && !w.accept(1), "replay: more than 63 behind the newest is refused");
+        expect(w.accept(37) && !w.accept(37) && w.accept(99) && w.accept(64) && !w.accept(100),
+               "replay_window_accepts_reordered_within_64: late ones inside the window are accepted once");
+        expect(w.check(101) && w.accept(1000) && !w.accept(100) && !w.accept(936) && w.accept(937),
+               "replay: a jump forward moves the window");
+        expect(w.accept(~0ull - 1) && !w.accept(~0ull - 1), "replay: huge counters work");
+    }
+    {  // SecureLink: channels have their own counters and windows, directions their own keys
+        SecureLink host, client;
+        expect(host.start(key, key2, true) && client.start(key2, key, false), "link: starts");
+        uint8_t s1[512], s2[512], s3[512], back[512];
+        size_t got = 0;
+        const size_t n1 = client.seal(kChannelReliable, msg, 30, s1, sizeof(s1));
+        const size_t n2 = client.seal(kChannelUnreliable, msg, 30, s2, sizeof(s2));
+        expect(n1 && n2 && host.open(kChannelUnreliable, s2, n2, back, sizeof(back), &got) &&
+                   host.open(kChannelReliable, s1, n1, back, sizeof(back), &got),
+               "link: a reliable message that arrives after later unreliable ones still opens");
+        expect(!host.open(kChannelReliable, s1, n1, back, sizeof(back), &got) &&
+                   !host.open(kChannelUnreliable, s2, n2, back, sizeof(back), &got),
+               "link: a replayed datagram is refused");
+        const size_t n3 = client.seal(kChannelReliable, msg, 30, s3, sizeof(s3));
+        expect(!host.open(kChannelUnreliable, s3, n3, back, sizeof(back), &got) &&
+                   host.open(kChannelReliable, s3, n3, back, sizeof(back), &got),
+               "link: a datagram moved to the other channel is refused");
+        const size_t n4 = host.seal(kChannelReliable, msg, 30, s3, sizeof(s3));
+        expect(!host.open(kChannelReliable, s3, n4, back, sizeof(back), &got) &&
+                   client.open(kChannelReliable, s3, n4, back, sizeof(back), &got),
+               "link: a datagram reflected back at its sender is refused");
+        host.stop();
+        expect(!host.active() && host.seal(kChannelReliable, msg, 30, s1, sizeof(s1)) == 0,
+               "link: a stopped link seals nothing");
+    }
+    {  // traffic keys
+        AuthKey ak, other;
+        const uint8_t salt[kAuthSalt] = {1, 2, 3};
+        derive_auth_key(kTestPassword, salt, kTestIterations, &ak);
+        derive_auth_key("another-password", salt, kTestIterations, &other);
+        uint8_t hn[kAuthNonce], cn[kAuthNonce], cn2[kAuthNonce];
+        for (size_t i = 0; i < kAuthNonce; ++i) {
+            hn[i] = static_cast<uint8_t>(i);
+            cn[i] = static_cast<uint8_t>(100 + i);
+            cn2[i] = static_cast<uint8_t>(200 + i);
+        }
+        TrafficKeys a, b, c, d, e;
+        expect(derive_traffic_keys(ak, hn, cn, &a) && derive_traffic_keys(ak, hn, cn, &b) && !std::memcmp(&a, &b, sizeof(a)),
+               "traffic keys: both sides derive the same keys");
+        expect(std::memcmp(a.c2h, a.h2c, 32) != 0, "traffic keys: one key per direction");
+        derive_traffic_keys(ak, hn, cn2, &c);
+        derive_traffic_keys(other, hn, cn, &d);
+        derive_traffic_keys(ak, cn, hn, &e);
+        expect(std::memcmp(&a, &c, sizeof(a)) != 0 && std::memcmp(&a, &d, sizeof(a)) != 0 &&
+                   std::memcmp(&a, &e, sizeof(a)) != 0,
+               "traffic keys: another nonce, another password or swapped nonces gives other keys");
+        AuthKey unset;
+        expect(!derive_traffic_keys(unset, hn, cn, &a), "traffic keys: none without a key");
+    }
+
+    // Loopback against a real HostCore.
+    HostCore core;
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    expect(core.state() == HostCore::State::Running, "loopback: the host runs");
+    if (core.state() != HostCore::State::Running) return;
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = core.port();
+    {  // session_traffic_is_sealed: a client that does not seal is not heard, and what the host sends is not readable
+        TestClient c;
+        c.seal_enabled = false;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        auto ev = collect(core, c, 1, 2000);
+        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect,
+               "sealed: the unsealed client still passes the password handshake");
+        const uint32_t gen = ev.empty() ? 0 : ev[0].gen;
+        uint8_t buf[128];
+        HelloMsg h{};
+        set_str(h.callsign, "CLEAR");
+        c.send(buf, enc(h, buf), kChannelReliable);
+        c.idle(150);
+        HostEvent e[4];
+        expect(core.poll(e, 4) == 0 && core.counters().dropped_sealed == 1,
+               "sealed: a Hello in clear after the handshake is dropped and counted");
+        WelcomeMsg w{};
+        w.client_id = 1;
+        core.set_welcomed(0, gen, true);
+        core.send(0, gen, buf, enc(w, buf), kChannelReliable, true);
+        PongMsg pong{};
+        core.set_host_time(10.0);
+        core.send(0, gen, buf, enc(pong, buf), kChannelUnreliable, false);
+        c.idle(200);
+        bool readable = c.got.empty();
+        for (auto& g : c.got) {
+            MsgType t{};
+            if (g.bytes.size() >= 2 && g.bytes[0] == 'L' && g.bytes[1] == 'Z') readable = true;
+            if (peek_type(g.bytes.data(), g.bytes.size(), t) == Status::Ok) readable = true;
+        }
+        expect(!c.got.empty() && !readable && c.got[0].bytes.size() == sizeof(WelcomeMsg) + kSealOverhead,
+               "session_traffic_is_sealed: no message after the handshake is readable (no magic or type at offset 0)");
+    }
+    {  // a sealed client works; a forged, replayed and tampered datagram is dropped and counted
+        TestClient c;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        auto ev = collect(core, c, 1, 2000);
+        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "sealed client: connects");
+        uint8_t buf[128];
+        HelloMsg h{};
+        set_str(h.callsign, "SEALED");
+        c.send(buf, enc(h, buf), kChannelReliable);
+        ev = collect(core, c, 1, 2000);
+        expect(ev.size() == 1 && ev[0].kind == HostEvent::Message, "sealed client: its Hello arrives");
+        const uint32_t before = core.counters().dropped_sealed;
+        uint8_t sealed[256];
+        PingMsg ping{};
+        ping.client_send_time = 1.0;
+        const size_t pn = enc(ping, buf);
+        const size_t sn = c.link.seal(kChannelUnreliable, buf, pn, sealed, sizeof(sealed));
+        auto raw = [&](const uint8_t* d, size_t n) {
+            ENetPacket* p = enet_packet_create(d, n, 0);
+            if (p && enet_peer_send(c.peer, kChannelUnreliable, p) != 0) enet_packet_destroy(p);
+            enet_host_flush(c.host);
+        };
+        uint8_t bad[256];
+        std::memcpy(bad, sealed, sn);
+        bad[sn - 1] ^= 1;
+        raw(bad, sn);     // tampered tag
+        raw(sealed, sn);  // genuine once
+        raw(sealed, sn);  // replayed
+        std::vector<uint8_t> junk(sn, 0x42);
+        raw(junk.data(), junk.size());  // forged
+        c.idle(200);
+        expect(core.counters().dropped_sealed - before == 3,
+               "sealed: a tampered, a replayed and a forged datagram are each counted");
+        expect(core.counters().dropped_format == 0, "sealed: ... and none reaches the message checks");
+    }
+    core.stop(false);
+}
+
 void lobby_book_tests() {
     std::printf("lobby book (L4: pilots choose their seats)\n");
     LobbyBook b;
@@ -11702,7 +11930,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 12 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 13 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -11745,6 +11973,7 @@ int main(int argc, char** argv) {
     session_lifecycle_tests();
     session_password_tests();
     fake_host_proof_tests();
+    encryption_tests();
     flood_limit_tests();
     lobby_book_tests();
     lobby_loopback_tests();

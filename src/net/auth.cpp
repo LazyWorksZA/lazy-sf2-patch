@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace LazyWorks::SF2Patch::net {
@@ -115,6 +116,36 @@ bool auth_check_host(const AuthKey& key, const AuthChallengeMsg& challenge, cons
     const bool ok = labelled_mac(key, kHostLabel, sizeof(kHostLabel) - 1, answer.client_nonce, challenge.nonce, want) &&
                     same(want, proof.mac);
     auth_wipe(want, sizeof(want));
+    return ok;
+}
+
+bool derive_traffic_keys(const AuthKey& key, const uint8_t (&host_nonce)[kAuthNonce],
+                         const uint8_t (&client_nonce)[kAuthNonce], TrafficKeys* out) {
+    *out = TrafficKeys{};
+    if (!key.set) return false;
+    // Extract: PRK = HMAC(salt = host nonce || client nonce, key). Expand: one block per direction.
+    uint8_t salt[32];
+    static_assert(sizeof(salt) == 2 * kAuthNonce);
+    std::memcpy(salt, host_nonce, kAuthNonce);
+    std::memcpy(salt + kAuthNonce, client_nonce, kAuthNonce);
+    uint8_t prk[32];
+    const uint8_t* ikm[] = {key.k};
+    const size_t ikm_len[] = {sizeof(key.k)};
+    bool ok = hmac(salt, ikm, ikm_len, 1, prk);
+    char info[2][48];
+    for (int d = 0; ok && d < 2; ++d) {
+        const int n = std::snprintf(info[d], sizeof(info[d]), "lazysf2 v%u traffic %s", static_cast<unsigned>(kVersion),
+                                    d == 0 ? "c2h" : "h2c");
+        uint8_t block[48 + 1];
+        std::memcpy(block, info[d], static_cast<size_t>(n));
+        block[n] = 1;
+        const uint8_t* parts[] = {block};
+        const size_t lens[] = {static_cast<size_t>(n) + 1};
+        ok = hmac(prk, parts, lens, 1, d == 0 ? out->c2h : out->h2c);
+    }
+    auth_wipe(salt, sizeof(salt));
+    auth_wipe(prk, sizeof(prk));
+    if (!ok) auth_wipe(*out);
     return ok;
 }
 

@@ -165,7 +165,6 @@ int HostPeers::flush_frames(uint32_t host_ms) {
         uint8_t buf[kPeerFramesMaxWire];
         const size_t len = encode_peer_frames(to.batch_seq, host_ms, batch, n, buf, sizeof(buf));
         ++to.batch_seq;
-        if (len && tap_) tap_(buf, len);
         if (len && core_.send_peer_frames(static_cast<uint8_t>(r), to.gen, buf, len)) {
             ++sent;
             for (size_t i = 0; i < n; ++i) {

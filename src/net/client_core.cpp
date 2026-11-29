@@ -12,6 +12,7 @@
 #include <cstring>
 
 #include "net/receiver_math.h"
+#include "net/sealed_io.h"
 #include "net/traffic_line.h"
 
 namespace LazyWorks::SF2Patch::net {
@@ -259,6 +260,7 @@ ClientCounters ClientCore::counters() const {
     c.dropped_state = n_state_.load(std::memory_order_relaxed);
     c.dropped_queue = n_queue_.load(std::memory_order_relaxed);
     c.dropped_control = n_control_.load(std::memory_order_relaxed);
+    c.dropped_sealed = n_sealed_.load(std::memory_order_relaxed);
     c.dropped_out = n_out_.load(std::memory_order_relaxed);
     c.pings = n_pings_.load(std::memory_order_relaxed);
     c.pongs = n_pongs_.load(std::memory_order_relaxed);
@@ -314,12 +316,15 @@ void ClientCore::run() {
         enet_deinitialize();
         return fail_early("cannot create the ENet client");
     }
-    host->maximumPacketSize = 1024;  // our messages are under 100 bytes: refuse big ones and fragment floods
+    host->maximumPacketSize = kEnetMaxPacket;  // refuse big ones and fragment floods
     host->maximumWaitingData = 64 * 1024;
 
     bool connected = false, welcomed = false, bye_seen = false, refused = false;
     bool answered = false;  // the password challenge was answered (once per connection)
     bool host_proved = false;  // the host proved the password: until then nothing from it is used
+    SecureLink link;  // started with the proof: from then on everything we send is sealed and everything we read is opened
+    uint8_t open_buf[kEnetMaxPacket];
+    bool sealed_logged = false;
     AuthChallengeMsg challenge{};
     AuthAnswerMsg answer{};
     AuthKey key{};
@@ -354,7 +359,7 @@ void ClientCore::run() {
         clock_valid_ = true;
     };
     auto send_now = [&](const uint8_t* d, size_t n, uint8_t channel) {
-        ENetPacket* p = enet_packet_create(d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
         if (p && enet_peer_send(peer, channel, p) != 0) enet_packet_destroy(p);
     };
     auto push_control = [&](const ClientEvent& e, const char* what) {
@@ -651,6 +656,14 @@ void ClientCore::run() {
                     say("net: the host could not prove the session password; leaving");
                     return leave_with(kByeWrongPassword, rx);
                 }
+                TrafficKeys tk;
+                const bool keyed = derive_traffic_keys(key, challenge.nonce, answer.client_nonce, &tk) &&
+                                   link.start(tk.c2h, tk.h2c, false);
+                auth_wipe(tk);
+                if (!keyed) {
+                    say("net: could not derive the traffic keys; leaving");
+                    return leave_with(kByeWrongPassword, rx);
+                }
                 host_proved = true;
                 auth_wipe(key);
                 // Only now the Hello (callsign, aircraft, tag): nothing about us goes to a host that cannot prove it.
@@ -719,7 +732,19 @@ void ClientCore::run() {
                 if (ev.peer == peer && !ended) {
                     const double rx = wall_now();
                     last_rx = rx;
-                    handle_packet(ev.channelID, ev.packet->data, ev.packet->dataLength, rx);
+                    const uint8_t* pd = nullptr;
+                    size_t pn = 0;
+                    if (open_packet(&link, ev.channelID, ev.packet, open_buf, sizeof(open_buf), &pd, &pn)) {
+                        handle_packet(ev.channelID, pd, pn, rx);
+                    } else {
+                        // Forged, damaged, replayed or sent in clear: dropped without an answer, counted, logged once.
+                        n_sealed_.fetch_add(1, std::memory_order_relaxed);
+                        if (!sealed_logged) {
+                            sealed_logged = true;
+                            say("net: a datagram that does not open (forged, damaged, replayed or not sealed) was dropped; "
+                                "further ones are only counted");
+                        }
+                    }
                 }
                 enet_packet_destroy(ev.packet);
                 break;

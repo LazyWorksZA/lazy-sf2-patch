@@ -68,6 +68,7 @@ struct ClientCounters {
     uint32_t dropped_queue = 0;   // States refused: their source was over its quota, or the ring was nearly full
     uint32_t dropped_control = 0; // control events lost (the ring was completely full); the connection is then ended
     uint32_t dropped_out = 0;     // our States not sent: the out queue was full, or they were late (after a Bye)
+    uint32_t dropped_sealed = 0;  // datagrams after the handshake that did not open: forged, damaged, replayed or in clear
     uint32_t pings = 0, pongs = 0;  // Pings sent, Pongs the ClockSync accepted
     uint32_t world = 0, dropped_world = 0;  // world messages queued; refused (ring full, or before the Welcome)
 };
@@ -213,7 +214,7 @@ private:
     OutMsg out_[kOutCap];
     size_t out_head_ = 0, out_n_ = 0;
 
-    std::atomic<uint32_t> n_received_{0}, n_format_{0}, n_range_{0}, n_state_{0}, n_queue_{0}, n_control_{0}, n_pings_{0},
+    std::atomic<uint32_t> n_received_{0}, n_format_{0}, n_range_{0}, n_state_{0}, n_queue_{0}, n_control_{0}, n_pings_{0}, n_sealed_{0},
         n_pongs_{0}, n_out_{0};
 };
 

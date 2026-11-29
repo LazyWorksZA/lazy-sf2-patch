@@ -11,6 +11,7 @@
 #include <cstring>
 
 #include "net/receiver_math.h"
+#include "net/sealed_io.h"
 #include "net/traffic_line.h"
 
 namespace LazyWorks::SF2Patch::net {
@@ -27,6 +28,10 @@ uint64_t now_ms() {
 constexpr uint32_t kMaxPingsPerSecond = 100;  // per peer; more are dropped
 constexpr uint32_t kMaxLobbyPerSecond = 4;    // LobbyStatus per connection (a client sends one a round, plus changes)
 constexpr size_t kMaxPacket = sizeof(HostEvent::data);
+// The biggest messages still fit one datagram, and the ENet packet limit, once sealed.
+static_assert(kWorldStatesBytes + kSealOverhead <= kEnetMaxPacket && kMissionChunkMax + kSealOverhead <= kEnetMaxPacket &&
+                  kPeerFramesMaxWire + kSealOverhead <= kEnetMaxPacket && sizeof(LobbyInventoryMsg) + kSealOverhead <= kEnetMaxPacket,
+              "sealed messages exceed the ENet packet limit");
 constexpr size_t kMaxServiceLoop = 512;  // events handled per pass, so a flood cannot starve the queues
 
 }  // namespace
@@ -184,6 +189,7 @@ HostCounters HostCore::counters() const {
     c.dropped_state = n_state_.load(std::memory_order_relaxed);
     c.dropped_queue = n_queue_.load(std::memory_order_relaxed);
     c.dropped_control = n_control_.load(std::memory_order_relaxed);
+    c.dropped_sealed = n_sealed_.load(std::memory_order_relaxed);
     for (int i = 0; i < kMaxClients; ++i) c.dropped_quota[i] = n_quota_[i].load(std::memory_order_relaxed);
     return c;
 }
@@ -450,7 +456,7 @@ void HostCore::run() {
         finished_.store(true);
         return;
     }
-    host->maximumPacketSize = 1024;  // our messages are under 100 bytes: refuse big ones and fragment floods
+    host->maximumPacketSize = kEnetMaxPacket;  // refuse big ones and fragment floods
     host->maximumWaitingData = 64 * 1024;
     port_.store(host->address.port, std::memory_order_release);
     state_.store(State::Running, std::memory_order_release);
@@ -473,6 +479,11 @@ void HostCore::run() {
     // The session password: a connection is nothing to the game (no Connect event, no message, no mission) until its
     // AuthAnswer proves the key for the nonce sent to it.
     bool authed[kMaxClients] = {};
+    // Everything after the AuthProof travels sealed (net/aead.h): one link per connection, started with the traffic keys
+    // the handshake gave, wiped when the connection ends.
+    SecureLink links[kMaxClients];
+    uint8_t open_buf[kEnetMaxPacket];
+    bool sealed_logged = false;
     bool auth_refused[kMaxClients] = {};
     uint8_t nonce[kMaxClients][kAuthNonce] = {};
     uint64_t auth_deadline[kMaxClients] = {};
@@ -502,6 +513,7 @@ void HostCore::run() {
         bye_seen[slot] = false;
         version_refused[slot] = false;
         authed[slot] = false;
+        links[slot].stop();
         auth_refused[slot] = false;
         auth_deadline[slot] = 0;
         refused_at[slot] = 0;
@@ -521,7 +533,7 @@ void HostCore::run() {
 
     auto send_raw = [&](int slot, const uint8_t* data, size_t n) {
         if (!peers[slot] || !n) return false;
-        ENetPacket* p = enet_packet_create(data, n, ENET_PACKET_FLAG_RELIABLE);
+        ENetPacket* p = make_packet(&links[slot], kChannelReliable, data, n, ENET_PACKET_FLAG_RELIABLE);
         if (!p) return false;
         if (enet_peer_send(peers[slot], kChannelReliable, p) != 0) {
             enet_packet_destroy(p);
@@ -775,6 +787,11 @@ void HostCore::run() {
         uint8_t pb[sizeof(AuthProofMsg)];
         if (!auth_host_proof(key_, nonce[slot], a, &proof) || !send_raw(slot, pb, encode(proof, pb, sizeof(pb))))
             return refuse_auth(slot, "could not send the host's proof");
+        TrafficKeys tk;
+        const bool keyed = derive_traffic_keys(key_, nonce[slot], a.client_nonce, &tk) &&
+                           links[slot].start(tk.h2c, tk.c2h, true);
+        auth_wipe(tk);
+        if (!keyed) return refuse_auth(slot, "could not derive the traffic keys");
         limiter.succeeded(peers[slot]->address.host);
         authed[slot] = true;
         auth_deadline[slot] = 0;
@@ -807,11 +824,7 @@ void HostCore::run() {
             bye.reason = kByeWrongVersion;
             uint8_t out[sizeof(ByeMsg)];
             const size_t n = encode(bye, out, sizeof(out));
-            if (n) {
-                if (ENetPacket* p = enet_packet_create(out, n, ENET_PACKET_FLAG_RELIABLE)) {
-                    if (enet_peer_send(peers[slot], kChannelReliable, p) != 0) enet_packet_destroy(p);
-                }
-            }
+            if (n) send_raw(slot, out, n);
             enet_peer_disconnect_later(peers[slot], 0);
         }
         if (ps != Status::Ok) return drop(n_format_);
@@ -839,7 +852,7 @@ void HostCore::run() {
                 uint8_t out[sizeof(PongMsg)];
                 const size_t n = encode(pong, out, sizeof(out));
                 if (n && peers[slot]) {
-                    if (ENetPacket* p = enet_packet_create(out, n, 0)) {
+                    if (ENetPacket* p = make_packet(&links[slot], kChannelUnreliable, out, n, 0)) {
                         if (enet_peer_send(peers[slot], kChannelUnreliable, p) != 0) enet_packet_destroy(p);
                     }
                 }
@@ -1003,7 +1016,19 @@ void HostCore::run() {
                 if (tag >= 1 && tag <= kMaxClients && peers[tag - 1] == ev.peer) {
                     const int slot = static_cast<int>(tag) - 1;
                     last_rx[slot] = now_ms();
-                    handle_packet(slot, ev.channelID, ev.packet->data, ev.packet->dataLength);
+                    const uint8_t* pd = nullptr;
+                    size_t pn = 0;
+                    if (open_packet(&links[slot], ev.channelID, ev.packet, open_buf, sizeof(open_buf), &pd, &pn)) {
+                        handle_packet(slot, ev.channelID, pd, pn);
+                    } else {
+                        // Forged, damaged, replayed or sent in clear: dropped without an answer, counted, logged once.
+                        n_sealed_.fetch_add(1, std::memory_order_relaxed);
+                        if (!sealed_logged) {
+                            sealed_logged = true;
+                            say("net: a datagram that does not open (forged, damaged, replayed or not sealed) was dropped; "
+                                "further ones are only counted");
+                        }
+                    }
                 }
                 enet_packet_destroy(ev.packet);
                 break;
@@ -1033,8 +1058,8 @@ void HostCore::run() {
                 if (m.op == OutMsg::Disconnect) {
                     // _later: enet_peer_disconnect would discard what is still queued for the peer (a Bye just sent).
                     enet_peer_disconnect_later(peer, 0);
-                } else if (ENetPacket* p =
-                               enet_packet_create(m.data, m.len, m.reliable ? ENET_PACKET_FLAG_RELIABLE : 0)) {
+                } else if (ENetPacket* p = make_packet(&links[m.slot], m.channel, m.data, m.len,
+                                                       m.reliable ? ENET_PACKET_FLAG_RELIABLE : 0)) {
                     if (enet_peer_send(peer, m.channel, p) != 0) enet_packet_destroy(p);
                 }
             }
@@ -1054,9 +1079,9 @@ void HostCore::run() {
             }
             ENetPeer* peer = peers[m.slot];
             if (!peer || m.gen != gens[m.slot]) continue;
-            if (ENetPacket* p = enet_packet_create(m.data, m.len, m.reliable ? ENET_PACKET_FLAG_RELIABLE : 0))
-                if (enet_peer_send(peer, m.reliable ? kChannelReliable : kChannelUnreliable, p) != 0)
-                    enet_packet_destroy(p);
+            const uint8_t ch = m.reliable ? kChannelReliable : kChannelUnreliable;
+            if (ENetPacket* p = make_packet(&links[m.slot], ch, m.data, m.len, m.reliable ? ENET_PACKET_FLAG_RELIABLE : 0))
+                if (enet_peer_send(peer, ch, p) != 0) enet_packet_destroy(p);
         }
     };
 

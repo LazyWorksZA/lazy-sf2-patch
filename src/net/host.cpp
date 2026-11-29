@@ -12,7 +12,6 @@
 #include <string>
 #include <vector>
 
-#include "hooks/batch_dump.h"
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
@@ -860,7 +859,6 @@ bool world_send_to(int s, const uint8_t* data, size_t len, bool reliable) {
 
 bool world_send(const uint8_t* data, size_t len, bool reliable) {
     if (g_nclients == 0) return true;  // flying alone: the tracker still runs, nobody to send to
-    if (!reliable) batch_dump(data, len);
     bool any = false, all = true;
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (!g_av[s].active) continue;
@@ -1012,7 +1010,6 @@ bool make_objects() {
     delete g_core;
     g_core = new (std::nothrow) net::HostCore;
     g_peers = g_core ? new (std::nothrow) net::HostPeers(*g_core) : nullptr;
-    if (g_peers && probe_output_dir()) g_peers->set_batch_tap(batch_dump);  // the developer compression check
     if (!g_core || !g_peers || !g_stream || !g_av) {
         LOG("net: host off (out of memory)");
         return false;

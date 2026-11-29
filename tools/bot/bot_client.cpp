@@ -18,6 +18,7 @@
 #include "net/world_stream_logic.h"
 #include "net/host_session.h"
 #include "net/receiver_math.h"
+#include "net/sealed_io.h"
 #include "net/remote_jet.h"
 
 namespace LazyWorks::SF2Patch::bot {
@@ -118,6 +119,8 @@ struct Runner {
     bool connected = false, disconnected = false, welcomed = false;
     bool host_bye = false;
     bool have_challenge = false;  // the host's password challenge arrived (once per connection)
+    SecureLink link;  // started with the host's proof: everything after it is sealed
+    uint8_t open_buf[kEnetMaxPacket];
     bool host_proved = false;     // the host proved the password: nothing else from it counts before
     bool proof_failed = false;
     AuthChallengeMsg challenge{};
@@ -166,7 +169,7 @@ struct Runner {
     bool cancelled() const { return cfg.cancel && cfg.cancel->load(std::memory_order_relaxed); }
 
     bool send(const uint8_t* d, size_t n, uint8_t channel) {
-        ENetPacket* p = enet_packet_create(d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
         if (!p) return false;
         if (enet_peer_send(peer, channel, p) != 0) {
             enet_packet_destroy(p);
@@ -314,7 +317,12 @@ struct Runner {
             case MsgType::AuthProof: {
                 AuthProofMsg p;
                 if (channel != kChannelReliable || decode(data, len, p) != Status::Ok || host_proved) return refuse();
-                if (auth_check_host(key, challenge, answer, p)) {
+                TrafficKeys tk;
+                const bool proved = auth_check_host(key, challenge, answer, p) &&
+                                    derive_traffic_keys(key, challenge.nonce, answer.client_nonce, &tk) &&
+                                    link.start(tk.c2h, tk.h2c, false);
+                auth_wipe(tk);
+                if (proved) {
                     host_proved = true;
                 } else {
                     proof_failed = true;
@@ -429,18 +437,23 @@ struct Runner {
         } else if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
             const double rx = wall_now();
             last_rx = rx;
-            const size_t len = ev.packet->dataLength;
-            if (peek_world_type(ev.packet->data, len) == static_cast<uint8_t>(WorldType::PeerFrames)) {
-                peer_frames(ev.channelID, ev.packet->data, len, rx);
+            const uint8_t* data = nullptr;
+            size_t len = 0;
+            if (!open_packet(&link, ev.channelID, ev.packet, open_buf, sizeof(open_buf), &data, &len)) {
+                enet_packet_destroy(ev.packet);  // forged, damaged, replayed or in clear
+                return refuse();
+            }
+            if (peek_world_type(data, len) == static_cast<uint8_t>(WorldType::PeerFrames)) {
+                peer_frames(ev.channelID, data, len, rx);
                 enet_packet_destroy(ev.packet);
                 return;
             }
-            if (const uint8_t wt = peek_world_type(ev.packet->data, len); wt && wt != static_cast<uint8_t>(WorldType::JetFrame)) {
-                if (host_proved) world_packet(wt, ev.packet->data, len);  // any size; never --lag'd
+            if (const uint8_t wt = peek_world_type(data, len); wt && wt != static_cast<uint8_t>(WorldType::JetFrame)) {
+                if (host_proved) world_packet(wt, data, len);  // any size; never --lag'd
                 enet_packet_destroy(ev.packet);
                 return;
             }
-            deliver(ev.channelID, ev.packet->data, len, rx);
+            deliver(ev.channelID, data, len, rx);
             enet_packet_destroy(ev.packet);
         }
     }
@@ -718,6 +731,20 @@ BotResult run_bot(const BotConfig& cfg) {
     set_str(hello.aircraft, cfg.aircraft.c_str());
     uint8_t buf[128];
     r.post(buf, encode(answer, buf, sizeof(buf)), kChannelReliable, false);
+    r.pump(wall_now());
+    enet_host_flush(r.host);
+    // Everything after the answer is sealed with keys the host's proof completes: nothing else goes out before it.
+    for (double t0 = wall_now();
+         !r.host_proved && !r.proof_failed && !r.disconnected && wall_now() - t0 < kWelcomeWait && !r.cancelled();)
+        r.service(1);
+    if (!r.host_proved) {
+        if (!r.proof_failed)
+            r.say("bot: no proof from the host (%s)", r.disconnected ? "it closed the connection" : "timed out");
+        res.code = r.disconnected ? 4 : 3;
+        enet_peer_disconnect_now(r.peer, 0);
+        enet_host_flush(r.host);
+        return res;
+    }
     if (cfg.world_join) {
         // The host keys a shared-world seat by the tag of a mission request: ask first, on the same connection.
         res.world_tag = cfg.world_tag ? cfg.world_tag

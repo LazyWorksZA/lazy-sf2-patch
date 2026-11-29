@@ -58,6 +58,7 @@ struct HostCounters {
     uint32_t dropped_queue = 0;   // States refused: a slot was over its quota, or the ring was nearly full
     uint32_t dropped_quota[kMaxClients] = {};  // ... of which refused because that slot was over its quota
     uint32_t dropped_control = 0; // Connect or Disconnect events lost: the ring was completely full
+    uint32_t dropped_sealed = 0;  // datagrams after the handshake that did not open: forged, damaged, replayed or in clear
 };
 
 /// <summary>
@@ -298,7 +299,7 @@ private:
     OutMsg out_[kOutCap];
     size_t out_head_ = 0, out_n_ = 0;
 
-    std::atomic<uint32_t> n_received_{0}, n_format_{0}, n_range_{0}, n_state_{0}, n_queue_{0}, n_control_{0}, n_quota_[kMaxClients] = {};
+    std::atomic<uint32_t> n_received_{0}, n_format_{0}, n_range_{0}, n_state_{0}, n_queue_{0}, n_control_{0}, n_sealed_{0}, n_quota_[kMaxClients] = {};
 };
 
 }  // namespace LazyWorks::SF2Patch::net
