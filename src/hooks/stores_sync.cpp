@@ -308,6 +308,7 @@ float& tank_max(const BYTE* tank, float now) {
 }
 
 void apply_loadout(const net::LoadoutMsg& m, BYTE* avatar, uintptr_t ao) {
+    if (!net::valid_peer_id(m.peer)) return;  // peer kLoadoutSelf is ours, never the wire's
     char what[64];
     std::snprintf(what, sizeof(what), "peer %u's loadout (part %u/%u)", static_cast<unsigned>(m.peer),
                   static_cast<unsigned>(m.part + 1), static_cast<unsigned>(m.parts));
