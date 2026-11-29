@@ -112,4 +112,9 @@ inline std::string format_remote_counts(const RemoteCounts& c) {
     return std::string(b, n > 0 ? static_cast<size_t>(n) : 0);
 }
 
+/// <summary>The loadout cache's slot for the peers 0..kMaxClients, and one more for our own jet (a seat takeover).</summary>
+inline constexpr int kLoadoutSelf = net::kMaxClients + 1;
+/// <summary>The cache slot of a peer id, or -1 if it is not a pilot of a session.</summary>
+inline constexpr int loadout_slot(int peer) { return peer >= 0 && net::valid_peer_id(static_cast<unsigned>(peer)) ? peer : -1; }
+
 }  // namespace LazyWorks::SF2Patch::hooks

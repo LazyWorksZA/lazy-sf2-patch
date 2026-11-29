@@ -11969,10 +11969,15 @@ void sixteen_pilot_tests() {
         }
         expect(pf_ok == 2 * kMaxClients && pf_bad == 0 && ws_ok == 2 * (kMaxClients * 4 + 4) && ws_bad == 0 &&
                    ws_ok == HostCore::kWorldStatesCap,
-               "burst_15_clients_one_tick: 15 PeerFrames and 15 clients' WorldStates plus catch-up fit two ticks, none refused");
+               "burst_ring_capacity: 15 PeerFrames and 15 clients' WorldStates plus catch-up fill two ticks of the rings, none refused (no drain here)");
         expect(!core.send_world(0, 1, ws, sizeof(ws), false) && HostCore::kPeerFramesCap == 2 * kMaxClients,
                "burst: the states ring is exactly two ticks deep");
     }
+    // loadout_cache_peers_distinct: peers 5, 9 and 15 each get their own cache slot, never our own jet's
+    using namespace LazyWorks::SF2Patch::hooks;
+    expect(loadout_slot(5) == 5 && loadout_slot(9) == 9 && loadout_slot(15) == 15 && loadout_slot(16) == -1 && loadout_slot(-1) == -1 &&
+               kLoadoutSelf == 16 && kLoadoutSelf != loadout_slot(15),
+           "loadout_cache_peers_distinct: loadouts from peers 5, 9 and 15 land on distinct avatars, none on the self slot; peer 16 is rejected");
     // peer_index_15_accepted_16_rejected
     expect(valid_peer_id(0) && valid_peer_id(15) && !valid_peer_id(16) && !valid_peer_id(255),
            "peer_index_15_accepted_16_rejected: ids 0..15 are pilots, 16 is not");

@@ -174,8 +174,8 @@ struct TankMax {
 };
 struct Rx {
     uint32_t epoch = 0;
-    void* avatar[6] = {};                   // peers 0..4, and 5 for our own jet (a seat takeover)
-    Tried tried[6][jet::kLoadoutStations];
+    void* avatar[kLoadoutSelf + 1] = {};     // peers 0..kMaxClients, and kLoadoutSelf for our own jet (a seat takeover)
+    Tried tried[kLoadoutSelf + 1][jet::kLoadoutStations];
     TankMax tanks[64];
     uint64_t rearms = 0, gave_up = 0, empty = 0, unknown = 0, fuel = 0;
 };
@@ -223,7 +223,8 @@ int direct_rearm(BYTE* obj, uintptr_t ao) {
 
 void apply_entries(int peer_in, const net::LoadoutEntry* entries, size_t count, BYTE* avatar, uintptr_t ao, bool direct,
                    const char* what) {
-    const int peer = peer_in < 6 && peer_in >= 0 ? peer_in : 5;
+    const int peer = peer_in == kLoadoutSelf ? kLoadoutSelf : loadout_slot(peer_in);
+    if (peer < 0) return;
     if (g_rx.avatar[peer] != avatar) {
         g_rx.avatar[peer] = avatar;
         for (Tried& t : g_rx.tried[peer]) t = Tried{};
@@ -393,7 +394,7 @@ size_t stores_read_entries(void* obj, net::LoadoutEntry* out, size_t max) {
 
 void stores_apply_entries(void* obj, const net::LoadoutEntry* e, size_t n, const char* what) {
     const uintptr_t ao = ao_base();
-    if (obj && ao) apply_entries(5, e, n, static_cast<BYTE*>(obj), ao, true, what);
+    if (obj && ao) apply_entries(kLoadoutSelf, e, n, static_cast<BYTE*>(obj), ao, true, what);
 }
 
 bool stores_read_fuel(void* obj, float* internal, float* external) {
