@@ -525,31 +525,19 @@ bool take(int id, const net::StateMsg& s) {
 }
 
 void handle_state(const ClientEvent& e, double wall) {
-    net::StateMsg s{};
     net::JetFrame f{};
-    const bool frame = net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::JetFrame);
-    if (frame) {
-        if (net::decode(e.data, e.len, f) != net::Status::Ok || f.peer >= kSources) return;
-    } else if (net::decode(e.data, e.len, s) != net::Status::Ok || s.client_id >= kSources) {
-        return;
-    }
+    if (net::decode(e.data, e.len, f) != net::Status::Ok || f.peer >= kSources) return;  // the core queues JetFrames only
     if (!g_snap_ok) return;
-    const int id = frame ? f.peer : s.client_id;
+    const int id = f.peer;
     Remote& r = g_rm[id];
     if (!r.known) return;  // the core passes only announced ids; this is the game side's own guard
     // Its arrival in host time; never after this step's time (the HostClock may lag the raw estimate while it slews).
     double t_rx = g_snap.now(e.wall_rx);
     if (t_rx > g_now) t_rx = g_now;
     uint8_t rb[net::kMaxMessage];
-    size_t rn = 0;
-    if (frame) {
-        s = net::state_from_frame(f, r.frame_seq.extend(f.seq), t_rx);
-        if (world_client_tag()) world_frame_apply(f, r.h.obj);  // shared world only; kept while the peer has no avatar here
-        rn = net::encode(s, rb, sizeof(rb));
-    } else {
-        rn = e.len;
-        std::memcpy(rb, e.data, e.len);
-    }
+    const net::StateMsg s = net::state_from_frame(f, r.frame_seq.extend(f.seq), t_rx);
+    if (world_client_tag()) world_frame_apply(f, r.h.obj);  // shared world only; kept while the peer has no avatar here
+    const size_t rn = net::encode(s, rb, sizeof(rb));
     rec(net::StreamKind::StateReceived, t_rx, rb, rn);
     // Heard from, with or without an aircraft: the 1 Hz line and the park rule go by this.
     r.last_state_wall = wall;

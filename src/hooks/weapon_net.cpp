@@ -185,10 +185,10 @@ struct Pending {
     uint32_t target = 0xffffffffu;
     double until = 0;
 };
-Pending g_pending[8];
+Pending g_pending[4 * net::kMaxPilots];  // a few launches in flight for every avatar at once
 bool g_in_spawn = false;  // our own spawn's Release: not a native fire, not ours to send
 uint16_t g_launch_seq = 0;
-uint64_t g_sent = 0, g_send_fail = 0, g_replayed = 0, g_unknown = 0;
+uint64_t g_sent = 0, g_send_fail = 0, g_replayed = 0, g_unknown = 0, g_pending_full = 0;
 
 // The avatar's station system for a station id, or null. SEH only.
 BYTE* station_of(BYTE* obj, int station, uintptr_t ao) {
@@ -466,11 +466,16 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
     if (nat == 0 && role == net::LaunchRole::LiveNative) {
+        bool kept = false;
         for (Pending& p : g_pending)
             if (!p.avatar || sim_game_time() > p.until) {
                 p = Pending{shooter, tid, sim_game_time() + kPendingSeconds};
+                kept = true;
                 break;
             }
+        if (!kept && log_milestone(++g_pending_full))
+            LOG("weapons: %llu launch(es) not tracked (all %zu entries in use); their missiles keep the game's own target",
+                static_cast<unsigned long long>(g_pending_full), sizeof(g_pending) / sizeof(g_pending[0]));
     }
     // The avatar's own fire path launches unguided stores and guided missiles at our jet; for the others (or when it
     // could not fire: an empty or other station) the recipe makes the copy, live where the role is.

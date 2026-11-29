@@ -4,6 +4,7 @@
 // A lane is one direction on one ENet channel, so a reliable retransmission never falls out of an unreliable replay window.
 #include <cstddef>
 #include <cstdint>
+#include <utility>
 
 #include "net/protocol.h"
 
@@ -23,6 +24,10 @@ public:
     bool init(const uint8_t key[32], uint32_t lane_base = 0);
     void reset();
     bool ready() const { return key_ != nullptr; }
+    void swap(Aead& o) noexcept {
+        std::swap(key_, o.key_);
+        std::swap(lane_base_, o.lane_base_);
+    }
     /// <summary>Writes counter, ciphertext and tag (n + kSealOverhead bytes) to out. Returns that size, 0 on failure.</summary>
     size_t seal(uint64_t counter, const uint8_t* in, size_t n, uint8_t* out, size_t cap, uint32_t lane = 0);
     /// <summary>Opens a sealed message. False for a wrong key, a changed byte or a short buffer; *counter, when given,
@@ -54,6 +59,14 @@ public:
     bool start(const uint8_t send_key[32], const uint8_t recv_key[32], bool is_host);
     void stop();
     bool active() const { return active_; }
+    /// <summary>Exchanges two links (the host moves a connection between slots).</summary>
+    void swap(SecureLink& o) noexcept {
+        tx_.swap(o.tx_);
+        rx_.swap(o.rx_);
+        std::swap(tx_counter_, o.tx_counter_);
+        std::swap(window_, o.window_);
+        std::swap(active_, o.active_);
+    }
     /// <summary>Seals one payload for a channel. Returns the sealed size, 0 on failure.</summary>
     size_t seal(uint8_t channel, const uint8_t* in, size_t n, uint8_t* out, size_t cap);
     /// <summary>Opens a payload received on a channel; a forged, damaged, replayed or foreign one is refused.</summary>

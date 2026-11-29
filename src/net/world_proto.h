@@ -183,6 +183,12 @@ struct LobbyRow {
     uint8_t flags;      // kLobbyRow*
 };
 inline constexpr int kLobbyFlights = 16;
+/// <summary>The flights the lobby lists, and so the only ones with seats: the first kLobbyFlights.</summary>
+inline std::vector<SeatFlight> lobby_flights(const std::vector<SeatFlight>& all) {
+    return all.size() <= static_cast<size_t>(kLobbyFlights)
+               ? all
+               : std::vector<SeatFlight>(all.begin(), all.begin() + kLobbyFlights);
+}
 /// <summary>A flight with seats in the roster: its index, callsign, seat count and the seats that cannot be taken
 /// (bit m: member m is destroyed or was never built).</summary>
 struct LobbyFlight {

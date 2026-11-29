@@ -1383,7 +1383,14 @@ void publish_mission(const Armed& a) {
     }
     int flight = 0, members = 0, host_member = 0;
     own_flight(&flight, &members, &host_member);
-    g_seat_flights = net::friendly_flights(msn);
+    // Only the flights the lobby lists have seats: the host's seat, the summary and the seat checks use the same list.
+    const std::vector<net::SeatFlight> friendly = net::friendly_flights(msn);
+    g_seat_flights = net::lobby_flights(friendly);
+    static size_t logged_friendly = 0;
+    if (friendly.size() != g_seat_flights.size() && friendly.size() != logged_friendly)
+        LOG("world: the mission has %zu friendly flights; the lobby lists the first %zu, only they have seats",
+            friendly.size(), g_seat_flights.size());
+    logged_friendly = friendly.size();
     host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
     g_published_id = id;
     int seats = 0;
@@ -2356,8 +2363,24 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send) {
 
 namespace {
 
+/// <returns>1 if obj was asleep and is now awake, 0 if it was awake already, -1 if it could not be read.</returns>
+int wake_if_asleep(BYTE* obj, uint32_t awake, uint32_t asleep) {
+    __try {
+        uint32_t f = 0;
+        std::memcpy(&f, obj + kObjFlags, 4);
+        if ((f & awake) && !(f & asleep)) return 0;
+        f = (f & ~asleep) | awake;
+        std::memcpy(obj + kObjFlags, &f, 4);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 // Host in flight, once a second: the lobby seats whose aircraft is lost (destroyed, or its flight never built), so a
-// late joiner cannot pick them (the book refuses them). Logs each change.
+// late joiner cannot pick them (the book refuses them). Logs each change. A seat a pilot took after the start, in a
+// flight that has not started yet (built asleep), is woken as wake_held_seats does at the start, so the stream's awake
+// event reaches the other PCs.
 void poll_dead_seats(const void* msn, const SlotTable& t, const Om& om, double now) {
     static double next = 0;
     static const void* last_msn = nullptr;
@@ -2371,6 +2394,11 @@ void poll_dead_seats(const void* msn, const SlotTable& t, const Om& om, double n
     }
     if (now < next) return;
     next = now + 1.0;
+    const std::vector<int> held = g_mode == Mode::Save ? host_lobby_held_seats() : std::vector<int>{};
+    StreamMasks mk[2];
+    const bool masks = !held.empty() && read_stream_masks(mk);
+    PlayerFlight pf{};
+    const int anchor = masks && read_player_flight(msn, &pf) ? pf.index : -1;
     for (const int seat : net::flight_seats(g_seat_flights)) {
         net::Seat st;
         if (!net::seat_from_byte(static_cast<uint8_t>(seat), &st)) continue;
@@ -2385,6 +2413,9 @@ void poll_dead_seats(const void* msn, const SlotTable& t, const Om& om, double n
                            read_member_id(t, f.slot, st.member, &id) && resolve_obj(om, id, &obj, &group) && group == 1 &&
                            world_object_state(obj, pos, &oid, &alive);
         const int8_t dead = there && alive ? 0 : 1;
+        if (!dead && masks && st.flight != anchor && std::find(held.begin(), held.end(), seat) != held.end() &&
+            wake_if_asleep(obj, mk[0].awake, mk[0].asleep) == 1)
+            LOG("world: seats: held seat %d (flight %d, member %d) woken for its pilot", seat, st.flight, st.member);
         if (state[static_cast<size_t>(seat)] == dead) continue;
         if (state[static_cast<size_t>(seat)] != -1 || dead)
             LOG("world: lobby seat %d (flight %d, member %d) is %s", seat, st.flight, st.member,

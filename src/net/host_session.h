@@ -105,19 +105,10 @@ public:
     /// </summary>
     bool welcome(uint8_t slot, uint32_t gen, const WelcomeMsg& w, const char* callsign, const char* aircraft);
     /// <summary>
-    /// Removes the slot (if it holds that connection), blocks its States, drops its pending relay, and (with announce)
+    /// Removes the slot (if it holds that connection), blocks its States, drops its waiting frame, and (with announce)
     /// sends a PeerLeft to the rest. The host's session end passes false: every client gets a Bye anyway.
     /// </summary>
     void leave(uint8_t slot, uint32_t gen, uint8_t reason, bool announce = true);
-    /// <summary>Sends an encoded State to every welcomed slot except the one at except (-1: to all). Returns the count.</summary>
-    int send_state(const uint8_t* data, size_t len, int except);
-    /// <summary>
-    /// Keeps a client's State for the next flush_relay(), replacing (and counting) an older one from the same slot. A
-    /// receiver only wants the newest, and relaying a backlog after a host hitch would multiply it by the client count.
-    /// </summary>
-    void relay(uint8_t slot, const uint8_t* data, size_t len);
-    /// <summary>Sends each slot's pending State to the other welcomed slots, once. Returns the sends queued.</summary>
-    int flush_relay();
     /// <summary>
     /// Keeps a client's newest JetFrame (the latest wins; one older by seq than the one waiting is refused, false) for
     /// the next flush_frames(). False too if the slot is not welcomed. The frame's peer is set from the slot.
@@ -151,14 +142,6 @@ public:
         frames_superseded_ = 0;
         return n;
     }
-    /// <summary>States of the slot that flush_relay() has fanned out since the start (one per flush, whatever the recipients).</summary>
-    uint32_t relayed_from(uint8_t slot) const { return slot < kMaxClients ? relayed_from_[slot] : 0; }
-    /// <summary>States replaced before they were relayed, since the last call.</summary>
-    unsigned take_superseded() {
-        const unsigned n = superseded_;
-        superseded_ = 0;
-        return n;
-    }
 
     bool welcomed(uint8_t slot) const { return slot < kMaxClients && peers_[slot].on; }
     int count() const;
@@ -174,8 +157,6 @@ private:
         bool on = false;
         uint32_t gen = 0;
         PeerInfoMsg info{};
-        uint8_t pending_len = 0;  // a State waiting for flush_relay(), 0 = none
-        uint8_t pending[kMaxMessage] = {};
         JetFrame frame{};  // the newest JetFrame, waiting for flush_frames()
         bool frame_fresh = false;
         bool has_frame = false;  // frame holds a jet (kept across flushes: a distant jet is sent on its own ticks)
@@ -195,12 +176,10 @@ private:
     Peer peers_[kMaxClients];
     PeerInfoMsg host_{};
     unsigned send_fail_ = 0;
-    unsigned superseded_ = 0;
     JetFrame host_frame_{};
     bool host_fresh_ = false, host_has_ = false;
     uint32_t tick_ = 0;  // flush_frames() calls so far, for the distance rates
     unsigned frames_superseded_ = 0, frames_refused_ = 0;
-    uint32_t relayed_from_[kMaxClients] = {};
 };
 
 }  // namespace LazyWorks::SF2Patch::net

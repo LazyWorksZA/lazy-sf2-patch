@@ -8,7 +8,7 @@
 /// Threads: the network thread owns ENet and the ClockSync. It resolves the host name, connects, sends the Hello, waits
 /// for the Welcome, then sends a Ping every 250 ms and feeds the Pongs to the ClockSync, so the clock and the
 /// keep-alive run while the game thread is paused or loading. The game thread (any single caller in the tests) uses only
-/// poll(), send_state(), bye(), clock_now(), clock_snapshot() and the atomics, each a short mutex or an atomic; nothing
+/// poll(), send_world(), bye(), clock_now(), clock_snapshot() and the atomics, each a short mutex or an atomic; nothing
 /// allocates, logs or does I/O under those locks.
 /// The in ring reserves room for control events (Welcome, PeerInfo, PeerLeft, Bye) and gives each source id a State
 /// quota (kStateQuota), so a flood of States cannot hide a Bye. The end of the connection (Disconnected) is not in the
@@ -120,11 +120,6 @@ public:
     // --- Game thread ---
     /// <summary>Moves up to max queued events into out; Disconnected comes last, once. One atomic load when empty.</summary>
     size_t poll(ClientEvent* out, size_t max);
-    /// <summary>
-    /// Queues a State for the unreliable channel; its client_id is set to ours. False unless Welcomed (and no Bye
-    /// yet), or if the queue is full. The caller holds States while clock_now() is false (the host is paused).
-    /// </summary>
-    bool send_state(const StateMsg& s);
     /// <summary>
     /// Sends a Bye (once), then disconnects when it is delivered. Before the Welcome it only disconnects; before the
     /// connection it ends at once. After a Bye from the host the client leaves by itself within about a second.

@@ -171,12 +171,7 @@ size_t ClientCore::poll(ClientEvent* out, size_t max) {
     while (n < max && in_n_ > 0) {
         const ClientEvent& e = in_[in_head_];
         if (e.kind == ClientEvent::State) {
-            uint16_t src = 0;
-            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {
-                src = e.data[sizeof(Header)];
-            } else {
-                std::memcpy(&src, e.data + offsetof(StateMsg, client_id), sizeof(src));
-            }
+            const uint16_t src = e.data[sizeof(Header)];  // a JetFrame's peer
             if (src < kSources && in_states_[src] > 0) --in_states_[src];
         }
         out[n++] = e;
@@ -189,29 +184,6 @@ size_t ClientCore::poll(ClientEvent* out, size_t max) {
     }
     in_count_.store(static_cast<uint32_t>(in_n_ + (end_pending_ && !end_delivered_ ? 1 : 0)), std::memory_order_release);
     return n;
-}
-
-bool ClientCore::send_state(const StateMsg& s) {
-    if (phase_.load(std::memory_order_acquire) != Phase::Welcomed || bye_reason_.load(std::memory_order_relaxed) >= 0)
-        return false;
-    StateMsg m = s;
-    m.client_id = id_.load(std::memory_order_acquire);
-    uint8_t buf[sizeof(StateMsg)];
-    const size_t n = encode(m, buf, sizeof(buf));
-    if (n == 0) return false;
-    {
-        std::lock_guard<std::mutex> lock(out_mx_);
-        if (out_n_ < kOutCap) {
-            OutMsg& o = out_[(out_head_ + out_n_) % kOutCap];
-            o.len = static_cast<uint8_t>(n);
-            o.reliable = 0;
-            std::memcpy(o.data, buf, n);
-            ++out_n_;
-            return true;
-        }
-    }
-    n_out_.fetch_add(1, std::memory_order_relaxed);
-    return false;
 }
 
 bool ClientCore::send_world(const uint8_t* data, size_t len, bool reliable) {
@@ -593,20 +565,6 @@ void ClientCore::run() {
                 publish_clock();
                 return;  // never queued: the clock is all it is for
             }
-            case MsgType::State: {
-                StateMsg m;
-                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.client_id) ||
-                    (welcomed && m.client_id == my_id))
-                    return drop(n_format_);
-                // Only from a peer the host announced (PeerInfo) and that has not left (PeerLeft): the channels are
-                // not ordered against each other, so a State may overtake the PeerInfo (that sample is lost) or arrive
-                // after the PeerLeft (it must not bring the peer back).
-                if (!welcomed || bye_seen || !peer_known[m.client_id]) return drop(n_state_);
-                if (!state_in_range(m, clock_.now(rx))) return drop(n_range_);
-                e.kind = ClientEvent::State;
-                source = m.client_id;
-                break;
-            }
             case MsgType::PeerInfo: {
                 PeerInfoMsg m;
                 if (channel != kChannelReliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.id) ||
@@ -685,7 +643,7 @@ void ClientCore::run() {
                 what = "Bye";
                 break;
             }
-            default:  // Hello and Ping only travel from a client to the host
+            default:  // Hello and Ping only travel from a client to the host; a State is no longer sent (JetFrame, v9)
                 return drop(n_format_);
         }
         e.len = static_cast<uint16_t>(len);
@@ -809,7 +767,7 @@ void ClientCore::run() {
             const TrafficPeer tp = {0, peer->roundTripTime, static_cast<unsigned>(peer->totalWaitingData)};
             char tline[256];
             if (traffic.tick(static_cast<uint64_t>(now * 1000.0), host->totalSentData, host->totalReceivedData,
-                             host->totalSentPackets, &tp, 1, tline, sizeof(tline)))
+                             host->totalSentPackets, n_sealed_.load(std::memory_order_relaxed), &tp, 1, tline, sizeof(tline)))
                 say("%s", tline);
         }
 

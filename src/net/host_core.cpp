@@ -107,6 +107,7 @@ void HostCore::stop(bool in_loader_lock) {
 }
 
 bool HostCore::push_in(const HostEvent& e, bool control) {
+    if (e.slot >= kMaxClients) return true;  // a fetch slot: nothing for the game thread
     bool over_quota = false;
     {
         std::lock_guard<std::mutex> lock(in_mx_);
@@ -235,6 +236,8 @@ bool HostCore::send_world(uint8_t slot, uint32_t gen, const uint8_t* data, size_
 int HostCore::seat_for(uint32_t tag) {
     std::lock_guard<std::mutex> lock(mission_mx_);
     if (lobby_) return book_.seat_of(tag);
+    // Without a lobby (developer runs only: LAZYSF2_HOST and the bots) the join-order rule gives seats in the host's
+    // own flight, members 0..3, so at most three clients get a seat there; the others fly without one.
     const int m = seats_.claim(tag);
     return m < 0 ? -1 : seat_of(seats_.plan().flight, m);
 }
@@ -461,14 +464,13 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
         book_.set_members(seats.members, seats.host_member);  // the pilots keep their seats where the new flight has them
         return;
     }
-    for (const SeatFlight& f : *flights) {
-        if (flight_count_ == static_cast<size_t>(kLobbyFlights)) break;
+    const std::vector<SeatFlight> listed = lobby_flights(*flights);
+    for (const SeatFlight& f : listed) {
         LobbyFlight& lf = flights_[flight_count_++];
         set_str(lf.callsign, f.callsign);
         lf.index = static_cast<uint8_t>(f.index);
         lf.seats = static_cast<uint8_t>(f.members < kSeatMembers ? f.members : kSeatMembers);
     }
-    std::vector<SeatFlight> listed(flights->begin(), flights->begin() + static_cast<std::ptrdiff_t>(flight_count_));
     const std::vector<uint8_t> sb = flight_seats(listed);
     const std::vector<int> all(sb.begin(), sb.end());
     book_.set_seats(all.data(), all.size(), seat_of(seats.flight, seats.host_member));  // the pilots keep seats it has
@@ -477,6 +479,8 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
 // ENet peers beyond the slots: an incoming connection can arrive while every slot is taken, so the oldest unanswered
 // one can make room for it (see the Connect event).
 constexpr size_t kSparePeers = 2;
+constexpr int kConns = HostCore::kConnSlots;
+static_assert(kConns < 255, "slot + 1 must fit a byte");
 
 // The network thread. Everything below runs on it, and only it touches ENet.
 void HostCore::run() {
@@ -496,7 +500,7 @@ void HostCore::run() {
     ENetHost* host = nullptr;
     if (enet_address_set_host_ip(&addr, addr_) == 0) {
         addr.port = req_port_;
-        host = enet_host_create(&addr, kMaxClients + kSparePeers, kChannelCount, 0, 0);
+        host = enet_host_create(&addr, kConns + kSparePeers, kChannelCount, 0, 0);
     }
     if (!host) {
         say("net: host failed: cannot bind udp %s:%u (bad address, or the port is in use)", addr_,
@@ -514,32 +518,32 @@ void HostCore::run() {
     if (std::strncmp(addr_, "127.", 4) != 0)
         say("net: WARNING host listening on %s - reachable from the network", addr_);
 
-    ENetPeer* peers[kMaxClients] = {};
-    bool hello_seen[kMaxClients] = {};
-    bool bye_seen[kMaxClients] = {};
-    bool version_refused[kMaxClients] = {};
-    uint64_t last_rx[kMaxClients] = {};
-    uint32_t pings[kMaxClients] = {};
-    uint32_t lobby_msgs[kMaxClients] = {};
+    ENetPeer* peers[kConns] = {};
+    bool hello_seen[kConns] = {};
+    bool bye_seen[kConns] = {};
+    bool version_refused[kConns] = {};
+    uint64_t last_rx[kConns] = {};
+    uint32_t pings[kConns] = {};
+    uint32_t lobby_msgs[kConns] = {};
     uint32_t content_logged[16] = {};  // addresses whose content refusal was logged
     size_t content_logged_n = 0;
-    uint32_t gens[kMaxClients] = {};
-    uint64_t mission_ask_ms[kMaxClients] = {};
-    uint32_t slot_tag[kMaxClients] = {};  // the world tag each connection carried (request or Hello)
+    uint32_t gens[kConns] = {};
+    uint64_t mission_ask_ms[kConns] = {};
+    uint32_t slot_tag[kConns] = {};  // the world tag each connection carried (request or Hello)
     // The session password: a connection is nothing to the game (no Connect event, no message, no mission) until its
     // AuthAnswer proves the key for the nonce sent to it.
-    bool authed[kMaxClients] = {};
+    bool authed[kConns] = {};
     // Everything after the AuthProof travels sealed (net/aead.h): one link per connection, started with the traffic keys
     // the handshake gave, wiped when the connection ends.
-    SecureLink links[kMaxClients];
+    SecureLink links[kConns];
     uint8_t open_buf[kEnetMaxPacket];
     bool sealed_logged = false;
-    bool auth_refused[kMaxClients] = {};
-    uint8_t nonce[kMaxClients][kAuthNonce] = {};
-    uint64_t auth_deadline[kMaxClients] = {};
-    uint64_t refused_at[kMaxClients] = {};  // a refused connection is cut after a short grace for its Bye
-    uint64_t challenged_at[kMaxClients] = {};
-    bool welcomed_seen[kMaxClients] = {};  // the game thread's Welcome was noticed here (the quiet timer restarted)
+    bool auth_refused[kConns] = {};
+    uint8_t nonce[kConns][kAuthNonce] = {};
+    uint64_t auth_deadline[kConns] = {};
+    uint64_t refused_at[kConns] = {};  // a refused connection is cut after a short grace for its Bye
+    uint64_t challenged_at[kConns] = {};
+    bool welcomed_seen[kConns] = {};  // the game thread's Welcome was noticed here (the quiet timer restarted)
     struct Evictor {
         uint32_t ip = 0;
         uint64_t at = 0;
@@ -558,7 +562,7 @@ void HostCore::run() {
     auto free_slot = [&](int slot) {
         peers[slot] = nullptr;
         gens[slot] = 0;
-        slot_state_[slot].store(0, std::memory_order_release);  // commands for this connection are void from now on
+        if (slot < kMaxClients) slot_state_[slot].store(0, std::memory_order_release);  // commands for this connection are void from now on
         hello_seen[slot] = false;
         bye_seen[slot] = false;
         version_refused[slot] = false;
@@ -574,12 +578,69 @@ void HostCore::run() {
         if (const uint32_t tag = slot_tag[slot]) {
             slot_tag[slot] = 0;
             bool other = false;
-            for (int i = 0; i < kMaxClients; ++i) other = other || (i != slot && slot_tag[i] == tag);
+            for (int i = 0; i < kConns; ++i) other = other || (i != slot && slot_tag[i] == tag);
             if (!other) release_seat(tag);
         }
-        rtt_[slot].store(0, std::memory_order_relaxed);
+        if (slot < kMaxClients) rtt_[slot].store(0, std::memory_order_relaxed);
     };
-    auto drop = [&](std::atomic<uint32_t>& counter) { counter.fetch_add(1, std::memory_order_relaxed); };
+    auto welcomed_now = [&](int slot) {
+        return slot < kMaxClients && (slot_state_[slot].load(std::memory_order_acquire) & 1) != 0;
+    };
+    auto swap_conns = [&](int a, int b) {
+        std::swap(peers[a], peers[b]);
+        std::swap(gens[a], gens[b]);
+        std::swap(hello_seen[a], hello_seen[b]);
+        std::swap(bye_seen[a], bye_seen[b]);
+        std::swap(version_refused[a], version_refused[b]);
+        std::swap(last_rx[a], last_rx[b]);
+        std::swap(pings[a], pings[b]);
+        std::swap(lobby_msgs[a], lobby_msgs[b]);
+        std::swap(mission_ask_ms[a], mission_ask_ms[b]);
+        std::swap(slot_tag[a], slot_tag[b]);
+        std::swap(authed[a], authed[b]);
+        links[a].swap(links[b]);
+        std::swap(auth_refused[a], auth_refused[b]);
+        std::swap(nonce[a], nonce[b]);
+        std::swap(auth_deadline[a], auth_deadline[b]);
+        std::swap(refused_at[a], refused_at[b]);
+        std::swap(challenged_at[a], challenged_at[b]);
+        std::swap(welcomed_seen[a], welcomed_seen[b]);
+        for (const int s : {a, b})
+            if (peers[s]) peers[s]->data = reinterpret_cast<void*>(static_cast<uintptr_t>(s + 1));
+    };
+    // A Hello on a fetch slot moves its connection to a session slot: a free one, else one without a Hello (a fetch
+    // round, or a connection still answering the password), which takes the fetch slot instead. -1 when every session
+    // slot holds a session. The game hears of the move as a new connection in the session slot.
+    auto take_session_slot = [&](int from) -> int {
+        if (from < kMaxClients) return from;
+        int to = -1;
+        for (int k = 0; k < kMaxClients && to < 0; ++k)
+            if (!peers[k]) to = k;
+        for (int k = 0; k < kMaxClients && to < 0; ++k)
+            if (!hello_seen[k]) to = k;
+        if (to < 0) return -1;
+        const bool known = peers[to] && authed[to];  // the game saw it connect in that slot
+        const uint32_t old_gen = gens[to];
+        swap_conns(to, from);
+        if (known) {
+            HostEvent e;
+            e.kind = HostEvent::Disconnect;
+            e.slot = static_cast<uint8_t>(to);
+            e.gen = old_gen;
+            push_in(e, true);
+        }
+        gens[to] = next_gen++;
+        if (next_gen == 0) next_gen = 1;
+        slot_state_[to].store(static_cast<uint64_t>(gens[to]) << 1, std::memory_order_release);
+        rtt_[to].store(0, std::memory_order_relaxed);
+        HostEvent c;
+        c.kind = HostEvent::Connect;
+        c.slot = static_cast<uint8_t>(to);
+        c.gen = gens[to];
+        push_in(c, true);
+        return to;
+    };
+    auto drop =[&](std::atomic<uint32_t>& counter) { counter.fetch_add(1, std::memory_order_relaxed); };
 
     auto send_raw = [&](int slot, const uint8_t* data, size_t n) {
         if (!peers[slot] || !n) return false;
@@ -597,7 +658,7 @@ void HostCore::run() {
         if (wt == static_cast<uint8_t>(WorldType::AvatarState)) {  // a client's jet state: to the game thread
             AvatarStateMsg am;
             if (channel != kChannelReliable || decode(data, len, am) != Status::Ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);  // welcomed only
+            if (!welcomed_now(slot)) return drop(n_state_);  // welcomed only
             am.peer = static_cast<uint16_t>(slot + 1);  // the connection says who sent it
             HostEvent e;
             e.kind = HostEvent::Message;
@@ -621,7 +682,7 @@ void HostCore::run() {
                 : wt == static_cast<uint8_t>(WorldType::DamageState) ? channel == kChannelReliable && decode(data, len, dm) == Status::Ok
                                                                       : channel == kChannelReliable && decode(data, len, km) == Status::Ok;
             if (!ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);
+            if (!welcomed_now(slot)) return drop(n_state_);
             HostEvent e;
             e.kind = HostEvent::Message;
             e.slot = static_cast<uint8_t>(slot);
@@ -638,7 +699,7 @@ void HostCore::run() {
         if (wt == static_cast<uint8_t>(WorldType::JetFrame)) {  // a client's jet: to the game thread
             JetFrame jf;
             if (channel != kChannelUnreliable || decode(data, len, jf) != Status::Ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1) ||
+            if (!welcomed_now(slot) ||
                 !host_time_valid_.load(std::memory_order_acquire))
                 return drop(n_state_);
             if (!frame_time_ok(jf.ms, host_time_.load(std::memory_order_relaxed))) return drop(n_range_);
@@ -660,7 +721,7 @@ void HostCore::run() {
                             (wt == static_cast<uint8_t>(WorldType::HandoverBegin) ? decode(data, len, hb) == Status::Ok
                                                                                   : decode(data, len, hc) == Status::Ok);
             if (!ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);
+            if (!welcomed_now(slot)) return drop(n_state_);
             HostEvent e;
             e.kind = HostEvent::Message;
             e.slot = static_cast<uint8_t>(slot);
@@ -674,7 +735,7 @@ void HostCore::run() {
         if (wt == static_cast<uint8_t>(WorldType::WeaponLaunch)) {  // a client's weapon release: to the game thread
             WeaponLaunchMsg wm;
             if (channel != kChannelReliable || decode(data, len, wm) != Status::Ok) return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);
+            if (!welcomed_now(slot)) return drop(n_state_);
             wm.peer = static_cast<uint16_t>(slot + 1);
             HostEvent e;
             e.kind = HostEvent::Message;
@@ -689,7 +750,7 @@ void HostCore::run() {
             HitMsg hm;
             if (channel != kChannelReliable || decode_hit(data, len, WorldType::HitClaim, hm) != Status::Ok)
                 return drop(n_format_);
-            if (!(slot_state_[slot].load(std::memory_order_acquire) & 1)) return drop(n_state_);
+            if (!welcomed_now(slot)) return drop(n_state_);
             hm.peer = static_cast<uint16_t>(slot + 1);
             HostEvent e;
             e.kind = HostEvent::Message;
@@ -894,6 +955,14 @@ void HostCore::run() {
                 HelloMsg m;
                 if (channel != kChannelReliable || decode(data, len, m) != Status::Ok) return drop(n_format_);
                 if (hello_seen[slot]) return drop(n_state_);
+                const int to = take_session_slot(slot);
+                if (to < 0) {
+                    hello_seen[slot] = true;
+                    say("net: peer %u refused: all %d session slots are taken", static_cast<unsigned>(slot + 1), kMaxClients);
+                    send_bye(slot, 1);  // "the host is busy (... or no room)"
+                    return;
+                }
+                slot = to;
                 hello_seen[slot] = true;
                 slot_tag[slot] = m.world_tag;  // the session holds its seat until it closes
                 break;
@@ -922,7 +991,7 @@ void HostCore::run() {
                 StateMsg m;
                 if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || m.client_id != id)
                     return drop(n_format_);
-                if (!(slot_state_[slot].load(std::memory_order_acquire) & 1) ||
+                if (!welcomed_now(slot) ||
                     !host_time_valid_.load(std::memory_order_acquire))
                     return drop(n_state_);
                 if (!state_in_range(m, host_time_.load(std::memory_order_relaxed))) return drop(n_range_);
@@ -979,9 +1048,9 @@ void HostCore::run() {
                 const uint32_t from_ip = ev.peer->address.host;
                 int slot = -1, oldest = -1;
                 int same_ip_pending = 0, same_net_pending = 0;
-                for (int i = 0; i < kMaxClients; ++i) {
+                for (int i = 0; i < kConns; ++i) {
                     if (!peers[i]) {
-                        if (slot < 0) slot = i;
+                        if (slot < 0) slot = i;  // the session slots first; a Hello in a fetch slot moves (take_session_slot)
                     } else if (!authed[i]) {
                         // address.host is in network order: its low three bytes are the /24.
                         if (net24(peers[i]->address.host) == net24(from_ip)) ++same_net_pending;
@@ -998,7 +1067,7 @@ void HostCore::run() {
                         if (oldest < 0 || age_key < best) oldest = i;
                     }
                 }
-                if (same_ip_pending >= kMaxPendingPerAddress ||
+                if ((same_ip_pending >= kMaxPendingPerAddress && !(auth_limits_.loopback_any && loopback_v4(from_ip))) ||
                     (!private_v4(from_ip) && same_net_pending >= kMaxPendingPerNet)) {
                     enet_peer_disconnect_now(ev.peer, 0);
                     break;
@@ -1031,7 +1100,7 @@ void HostCore::run() {
                 peers[slot] = ev.peer;
                 gens[slot] = next_gen++;
                 if (next_gen == 0) next_gen = 1;
-                slot_state_[slot].store(static_cast<uint64_t>(gens[slot]) << 1, std::memory_order_release);
+                if (slot < kMaxClients) slot_state_[slot].store(static_cast<uint64_t>(gens[slot]) << 1, std::memory_order_release);
                 ev.peer->data = reinterpret_cast<void*>(static_cast<uintptr_t>(slot + 1));
                 hello_seen[slot] = false;
                 bye_seen[slot] = false;
@@ -1059,7 +1128,7 @@ void HostCore::run() {
             case ENET_EVENT_TYPE_DISCONNECT: {  // the peer left, or ENet's own timeout fired
                 const uintptr_t tag = reinterpret_cast<uintptr_t>(ev.peer->data);
                 ev.peer->data = nullptr;
-                if (tag >= 1 && tag <= kMaxClients && peers[tag - 1] == ev.peer) {
+                if (tag >= 1 && tag <= kConns && peers[tag - 1] == ev.peer) {
                     const int slot = static_cast<int>(tag) - 1;
                     HostEvent e;
                     e.kind = HostEvent::Disconnect;
@@ -1073,7 +1142,7 @@ void HostCore::run() {
             }
             case ENET_EVENT_TYPE_RECEIVE: {
                 const uintptr_t tag = reinterpret_cast<uintptr_t>(ev.peer->data);
-                if (tag >= 1 && tag <= kMaxClients && peers[tag - 1] == ev.peer) {
+                if (tag >= 1 && tag <= kConns && peers[tag - 1] == ev.peer) {
                     const int slot = static_cast<int>(tag) - 1;
                     const uint8_t* pd = nullptr;
                     size_t pn = 0;
@@ -1159,18 +1228,19 @@ void HostCore::run() {
 
         const uint64_t now = now_ms();
         {
-            TrafficPeer tp[kMaxClients];
+            TrafficPeer tp[kConns];
             size_t tn = 0;
-            for (int i = 0; i < kMaxClients; ++i)
+            for (int i = 0; i < kConns; ++i)
                 if (peers[i])
                     tp[tn++] = {static_cast<unsigned>(i + 1), peers[i]->roundTripTime, static_cast<unsigned>(peers[i]->totalWaitingData)};
             char tline[256];
-            if (traffic.tick(now, host->totalSentData, host->totalReceivedData, host->totalSentPackets, tp, tn, tline, sizeof(tline)))
+            if (traffic.tick(now, host->totalSentData, host->totalReceivedData, host->totalSentPackets,
+                             n_sealed_.load(std::memory_order_relaxed), tp, tn, tline, sizeof(tline)))
                 say("%s", tline);
         }
-        for (int i = 0; i < kMaxClients; ++i) {
+        for (int i = 0; i < kConns; ++i) {
             if (!peers[i]) continue;
-            rtt_[i].store(peers[i]->roundTripTime, std::memory_order_relaxed);
+            if (i < kMaxClients) rtt_[i].store(peers[i]->roundTripTime, std::memory_order_relaxed);
             if (auth_deadline[i] && now >= auth_deadline[i]) refuse_auth(i, "no password answer in time");
             if (auth_refused[i] && now - refused_at[i] >= static_cast<uint64_t>(auth_limits_.grace_ms)) {
                 // Cut now rather than wait for ENet's own timeout: the slot is free for the next player at once.
@@ -1179,7 +1249,7 @@ void HostCore::run() {
                 free_slot(i);
                 continue;
             }
-            const bool welcomed = (slot_state_[i].load(std::memory_order_acquire) & 1) != 0;
+            const bool welcomed = welcomed_now(i);
             if (welcomed && !welcomed_seen[i]) {
                 // The client was quiet while it waited (its last packet is its Hello, perhaps a minute old): the 5 s
                 // quiet timer starts again from its Welcome.
@@ -1209,7 +1279,12 @@ void HostCore::run() {
                     uint64_t seen = 0;
                     if (!book_.info(inventories_[i - 1].tag, &seat, &seen)) inventories_.erase(inventories_.begin() + static_cast<long>(i - 1));
                 }
-                if (const int gone = book_.expire(now))
+                // A pilot with an open session is in the flight: its row stays, whatever its fetch rounds do.
+                uint32_t open_tags[kMaxClients];
+                size_t n_open = 0;
+                for (int i = 0; i < kMaxClients; ++i)
+                    if (peers[i] && hello_seen[i] && slot_tag[i]) open_tags[n_open++] = slot_tag[i];
+                if (const int gone = book_.expire(now, open_tags, n_open))
                     say("lobby: %d pilot(s) not heard of for %llu s; their rows and seats dropped", gone,
                         static_cast<unsigned long long>(LobbyBook::kExpireMs / 1000));
             }
@@ -1234,7 +1309,7 @@ void HostCore::run() {
         }
     }
 
-    for (int i = 0; i < kMaxClients; ++i)
+    for (int i = 0; i < kConns; ++i)
         if (peers[i]) enet_peer_disconnect_now(peers[i], 0);
     enet_host_flush(host);
     enet_host_destroy(host);

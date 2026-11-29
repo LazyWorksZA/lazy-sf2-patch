@@ -100,8 +100,11 @@ private:
     AuthKey key_{};
 };
 
-/// <summary>Host: unanswered connections one address may hold at a time.</summary>
+/// <summary>Host: unanswered connections one address may hold at a time (loopback is exempt, AuthLimits::loopback_any:
+/// a bot swarm on one PC connects all its pilots from 127.0.0.1).</summary>
 inline constexpr int kMaxPendingPerAddress = 2;
+/// <summary>127.0.0.0/8, for an address in network byte order.</summary>
+inline bool loopback_v4(uint32_t host_be) { return (host_be & 0xff) == 127; }
 /// <summary>Unanswered connections from one public IPv4 /24 at most, so one network cannot fill every slot (private and
 /// loopback ranges are exempt: LAN play). Floods from many networks at once are an accepted risk (they can keep
 /// players waiting, not get in).</summary>
@@ -126,6 +129,7 @@ struct AuthLimits {
     int evict_after_ms = 1500;  // an unanswered connection may make room for a newcomer only this long after its
                                 // challenge (key derivation plus round trip), or once refused
     int evict_gap_ms = 2000;    // one /24 makes room this often at most
+    bool loopback_any = true;   // 127.x is exempt from kMaxPendingPerAddress (a bot swarm); the tests of the cap turn it off
 };
 
 /// <summary>

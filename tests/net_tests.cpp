@@ -3531,6 +3531,7 @@ void session_password_tests() {
     fast.cooldown_ms = 0;     // most checks below reconnect at once from 127.0.0.1
     fast.block_after = 1000;  // and fail many times on purpose
     fast.evict_after_ms = 200;
+    fast.loopback_any = false;  // the per-address cap is checked from 127.0.0.1 below
     HostCore core;
     core.set_auth_limits(fast);
     static std::atomic<int> refusals{0};
@@ -3664,7 +3665,7 @@ void session_password_tests() {
     {
         TestClient w1, w4, w5, w6, w7, w8;
         TestClient burst[3];
-        TestClient fill[kMaxClients + 1];
+        TestClient fill[HostCore::kConnSlots + 1];
         // Wall-clock waits that service every client often: a sleep lasts a whole timer tick here, and the
         // timings below are a few hundred ms.
         auto service_all = [&] {
@@ -5574,6 +5575,22 @@ StateMsg cc_jet(uint16_t id, uint32_t seq, double t) {
     s.vel[0] = 200.0f;
     return s;
 }
+// The same jet as it travels (v9): a JetFrame.
+JetFrame cc_frame(uint16_t id, uint32_t seq, double t) { return frame_pack(cc_jet(id, seq, t), JetAnimMsg{}); }
+// A client's own jet, sent as the game client sends it (a JetFrame on the unreliable channel).
+bool cc_send(ClientCore& c, const StateMsg& s) {
+    uint8_t b[kJetFrameWire];
+    const size_t n = encode(frame_pack(s, JetAnimMsg{}), b, sizeof(b));
+    return n && c.send_world(b, n, false);
+}
+// A jet the client core queued (always a JetFrame) as a State: the frame's 16-bit seq, its time read near host time
+// 1000 s (any test time within days of it), its position to 1/256 m.
+bool cc_state(const ClientEvent& e, StateMsg& out) {
+    JetFrame f{};
+    if (e.kind != ClientEvent::State || decode(e.data, e.len, f) != Status::Ok) return false;
+    out = state_from_frame(f, f.seq, 1000.0);
+    return true;
+}
 
 // The scripted host jet of FakeHost: straight and level at heading kFhHeading and 200 m/s, at (500, -300, 1200) at host
 // time 1000.
@@ -5595,16 +5612,15 @@ StateMsg fh_jet(uint32_t seq, double t) {
 
 // The game thread of a host, as host.cpp runs it but without the game, on HostPeers: answers a Hello with the Welcome
 // v2 (the join position on the scripted jet's wing), the PeerInfos and the announcement to the others, or refuses a
-// wrong theatre with Bye 5; sends its jet as id 0 at kSendHz of host time when asked; relays every client State to the
-// other clients; sends PeerLeft when a client leaves. Host time runs with the wall clock, from 1000 s.
+// wrong theatre with Bye 5; sends its jet as id 0 at kSendHz of host time when asked; passes every client's jet to the
+// other clients in the PeerFrames; sends PeerLeft when a client leaves. Host time runs with the wall clock, from 1000 s.
 struct FakeHost {
     HostCore core;
     HostPeers peers{core};
     SendTicker tick;
     double t0 = ClientCore::wall_now();
     uint32_t theatre = 0;
-    bool answer_hello = true, send_jet = false;
-    bool host_frames = false;  // the host's jet goes in the PeerFrames (v10), not as a State
+    bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
     bool welcomed = false, got_hello = false, got_disconnect = false;
     uint8_t slot = 0;  // the newest connection
@@ -5666,15 +5682,9 @@ struct FakeHost {
             if (n == 0) break;
             for (size_t i = 0; i < n; ++i) handle(ev[i]);
         }
-        peers.flush_relay();
         const double now = time();
         if (peers.count() > 0 && tick.due(now)) {
-            if (send_jet && host_frames) peers.set_host_frame(frame_pack(host_jet(++seq, now), JetAnimMsg{}));
-            else if (send_jet) {
-                const StateMsg s = host_jet(++seq, now);
-                uint8_t b[128];
-                peers.send_state(b, encode(s, b, sizeof(b)), -1);
-            }
+            if (send_jet) peers.set_host_frame(frame_pack(host_jet(++seq, now), JetAnimMsg{}));
             frame_batches += static_cast<unsigned>(peers.flush_frames(static_cast<uint32_t>(std::floor(now * 1000.0 + 0.5))));
         }
         send_fail += peers.take_send_fail();
@@ -5720,11 +5730,6 @@ struct FakeHost {
                 w.host_game_time = now;
                 w.theatre_hash = theatre;
                 if (peers.welcome(e.slot, e.gen, w, h.callsign, h.aircraft) && e.slot == slot) welcomed = true;
-            } else if (t == MsgType::State) {
-                StateMsg s{};
-                if (decode(e.data, e.len, s) != Status::Ok || !peers.welcomed(e.slot)) return;
-                states.push_back(s);
-                peers.relay(e.slot, e.data, e.len);
             } else if (t == MsgType::Bye) {
                 ByeMsg b{};
                 if (decode(e.data, e.len, b) == Status::Ok) byes.push_back(b);
@@ -5985,7 +5990,7 @@ void client_core_relay_tests() {
         next += 0.05;
         for (int i = 0; i < 2; ++i) {
             double t = 0;
-            if (c[i]->clock_now(wall, &t) && !c[i]->send_state(cc_jet(0, ++sent[i], t))) ++refused;
+            if (c[i]->clock_now(wall, &t) && !cc_send(*c[i], cc_jet(0, ++sent[i], t))) ++refused;
         }
     });
     const double t_end = ClientCore::wall_now();
@@ -5999,10 +6004,11 @@ void client_core_relay_tests() {
         bool host_ok = true, other_ordered = true;
         for (const ClientEvent& e : rx[i].ev) {
             StateMsg s{};
-            if (e.kind != ClientEvent::State || decode(e.data, e.len, s) != Status::Ok) continue;
+            if (!cc_state(e, s)) continue;
             if (s.client_id == 0) {
+                // To the frame's precision: 1/256 m, and its time to the millisecond (0.2 m at 200 m/s).
                 const StateMsg want = fh_jet(s.seq, s.game_time);
-                host_ok = host_ok && std::fabs(s.pos[0] - want.pos[0]) < 1e-6 && std::fabs(s.pos[1] - want.pos[1]) < 1e-6;
+                host_ok = host_ok && std::fabs(s.pos[0] - want.pos[0]) < 0.25 && std::fabs(s.pos[1] - want.pos[1]) < 0.25;
                 ++host_n;
             } else if (s.client_id == other) {
                 ++from_other;
@@ -6019,10 +6025,11 @@ void client_core_relay_tests() {
         std::snprintf(what, sizeof(what), "client %d: the host's jet (id 0): %u of %u received, sent at %.1f Hz (8..21), as scripted",
                       i + 1, host_n, jet_sent, sent_rate);
         expect(host_n >= jet_sent * 8 / 10 && host_n <= h.seq && sent_rate >= 8.0 && sent_rate <= 21.0 && host_ok, what);
-        const uint32_t relayed = h.peers.relayed_from(static_cast<uint8_t>(other - 1));
-        std::snprintf(what, sizeof(what), "client %d: %u of client %d's %u relayed States (of %u sent), in order, with its id; %u others",
-                      i + 1, from_other, other, relayed, sent[other - 1], foreign);
-        expect(from_other >= relayed * 8 / 10 && from_other >= 10 && relayed <= sent[other - 1] && other_ordered && foreign == 0,
+        // The host passes the newest frame per send tick (20 Hz, as the clients send), so most of them arrive.
+        std::snprintf(what, sizeof(what), "client %d: %u of client %d's %u jets passed in the PeerFrames, in order, with its id; %u others",
+                      i + 1, from_other, other, sent[other - 1], foreign);
+        expect(from_other >= sent[other - 1] / 2 && from_other >= 10 && from_other <= sent[other - 1] && other_ordered &&
+                   foreign == 0,
                what);
         const ClientCounters cn = c[i]->counters();
         expect(cn.dropped_format == 0 && cn.dropped_range == 0 && cn.dropped_queue == 0,
@@ -6060,8 +6067,7 @@ void client_core_relay_tests() {
     const double left_at = pl >= 0 ? rx[0].ev[pl].wall_rx : 0.0;
     for (size_t k = pl >= 0 ? static_cast<size_t>(pl) : rx[0].ev.size(); k < rx[0].ev.size(); ++k) {
         StateMsg s{};
-        if (rx[0].ev[k].kind == ClientEvent::State && decode(rx[0].ev[k].data, rx[0].ev[k].len, s) == Status::Ok &&
-            s.client_id == 2 && rx[0].ev[k].wall_rx > left_at + 0.1)
+        if (cc_state(rx[0].ev[k], s) && s.client_id == 2 && rx[0].ev[k].wall_rx > left_at + 0.1)
             after = true;
     }
     expect(!after && h.peers.count() == 1, "no State of client 2 later than 100 ms after its PeerLeft; one client left on the host");
@@ -6128,7 +6134,7 @@ void client_core_hitch_tests() {
         const double el = ClientCore::wall_now() - stall_from;
         // Bursts of 10, so a starved test thread still builds a backlog of many States per client.
         for (int i = 0; i < 3; ++i)
-            for (int k = 0; k < 10 && !(bye3 && i == 2) && c[i]->send_state(cc_jet(0, sent + 1, h.time())); ++k) ++sent;
+            for (int k = 0; k < 10 && !(bye3 && i == 2) && cc_send(*c[i], cc_jet(0, sent + 1, h.time())); ++k) ++sent;
         if (!fourth && el > 0.1) {
             fourth = true;
             c[3] = std::make_unique<ClientCore>();
@@ -6147,7 +6153,7 @@ void client_core_hitch_tests() {
     h.gen = h.gens[0];
     h.bye_and_disconnect(2);  // and the same step ends client 1
     const unsigned fail_step = h.send_fail;
-    const unsigned superseded = h.peers.take_superseded();
+    const unsigned superseded = h.peers.take_frames_superseded();
     run(4.0, true, [&] {
         return rx[3].has(ClientEvent::Welcome) && rx[0].has(ClientEvent::Bye) && rx[1].find(ClientEvent::PeerLeft) >= 0 &&
                rx[1].count(ClientEvent::PeerInfo) >= 1;
@@ -6286,7 +6292,7 @@ void client_core_session_tests() {
             ++samples;
             if (wall >= next_send) {
                 next_send += 0.05;
-                if (!c->send_state(cc_jet(9, ++sent, t))) ++refused_send;
+                if (!cc_send(*c, cc_jet(9, ++sent, t))) ++refused_send;
             }
         }
         return false;
@@ -6296,11 +6302,12 @@ void client_core_session_tests() {
     std::vector<StateMsg> got;
     for (const ClientEvent& e : rx.ev) {
         StateMsg s{};
-        if (e.kind == ClientEvent::State && decode(e.data, e.len, s) == Status::Ok) got.push_back(s);
+        if (cc_state(e, s)) got.push_back(s);
     }
     bool ordered = true, intact = true;
     for (size_t i = 0; i < got.size(); ++i) {
-        if (got[i].client_id != 0 || got[i].pos[0] != fh_jet(got[i].seq, got[i].game_time).pos[0]) intact = false;
+        // To the frame's precision: 1/256 m, and its time to the millisecond (0.2 m at 200 m/s).
+        if (got[i].client_id != 0 || std::fabs(got[i].pos[0] - fh_jet(got[i].seq, got[i].game_time).pos[0]) > 0.25) intact = false;
         if (i && got[i].seq <= got[i - 1].seq) ordered = false;
     }
     std::snprintf(what, sizeof(what), "the host's States (id 0) arrive in order and intact: %zu of %u sent", got.size(), h.seq);
@@ -6320,24 +6327,24 @@ void client_core_session_tests() {
     p2.id = 2;
     set_str(p2.callsign, "THIRD");
     const size_t mark = rx.ev.size();
-    h.send(cc_jet(2, 1, h.time()), false);  // before its PeerInfo: dropped
+    h.send(cc_frame(2, 1, h.time()), false);  // before its PeerInfo: dropped
     cc_run(&h, nullptr, *c, rx, 0.2, [] { return false; });
     h.send(p2, true);
     cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::PeerInfo, mark) >= 0; });
-    h.send(cc_jet(2, 2, h.time()), false);
+    h.send(cc_frame(2, 2, h.time()), false);
     cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::State, mark) >= 0; });
     PeerLeftMsg l2{};
     l2.id = 2;
     l2.reason = 1;
     h.send(l2, true);
     cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::PeerLeft, mark) >= 0; });
-    h.send(cc_jet(2, 3, h.time()), false);  // after its PeerLeft: dropped
+    h.send(cc_frame(2, 3, h.time()), false);  // after its PeerLeft: dropped
     cc_run(&h, nullptr, *c, rx, 0.3, [] { return false; });
     const int pi = rx.find(ClientEvent::PeerInfo, mark), pl = rx.find(ClientEvent::PeerLeft, mark);
     std::vector<uint32_t> seq2;
     for (size_t i = mark; i < rx.ev.size(); ++i) {
         StateMsg s{};
-        if (rx.ev[i].kind == ClientEvent::State && decode(rx.ev[i].data, rx.ev[i].len, s) == Status::Ok && s.client_id == 2)
+        if (cc_state(rx.ev[i], s) && s.client_id == 2)
             seq2.push_back(s.seq);
     }
     expect(pi >= 0 && pl > pi && seq2.size() == 1 && seq2[0] == 2,
@@ -6351,7 +6358,7 @@ void client_core_session_tests() {
 
     // The client says Bye.
     c->bye(3);
-    expect(!c->send_state(cc_jet(1, 1, h.time())), "no States after bye()");
+    expect(!cc_send(*c, cc_jet(1, 1, h.time())), "no States after bye()");
     const bool ended = cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected) && h.got_disconnect; });
     const int de = rx.find(ClientEvent::Disconnected);
     expect(ended && h.byes.size() == 1 && h.byes[0].reason == 3 && h.byes[0].client_id == 1,
@@ -6464,23 +6471,22 @@ void client_core_refusal_tests() {
         c->start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth());
         CcRx rx;
         cc_run(nullptr, &raw, *c, rx, 5.0, [&] { return raw.got_hello; });
-        raw.send(cc_jet(0, 1, 50.0), kChannelUnreliable);  // before the Welcome: wrong phase
+        raw.send(cc_frame(0, 1, 50.0), kChannelUnreliable);  // before the Welcome: wrong phase
         raw.welcome(50.0);
         cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::Welcome); });
         raw.announce(0);
         cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::PeerInfo); });
-        raw.send(cc_jet(3, 1, 50.0), kChannelUnreliable);  // a peer never announced: wrong phase
-        raw.send(cc_jet(0, 2, 50.0), kChannelReliable);  // wrong channel
+        raw.send(cc_frame(3, 1, 50.0), kChannelUnreliable);  // a peer never announced: wrong phase
+        raw.send(cc_frame(0, 2, 50.0), kChannelReliable);  // wrong channel
         const uint8_t junk[5] = {1, 2, 3, 4, 5};
         raw.send_raw(junk, sizeof(junk), kChannelUnreliable);  // garbage
         raw.send(cc_hello(0), kChannelReliable);  // a client-only type
-        raw.send(cc_jet(1, 3, 50.0), kChannelUnreliable);  // our own id
-        StateMsg wide = cc_jet(0, 4, 50.0);
-        wide.pos[1] = 1e8;
-        raw.send(wide, kChannelUnreliable);  // out of range
-        StateMsg late = cc_jet(0, 5, 50.0 + 7200.0);
-        raw.send(late, kChannelUnreliable);  // two hours from host time
-        raw.send(cc_jet(0, 6, 50.0), kChannelUnreliable);  // good
+        raw.send(cc_frame(1, 3, 50.0), kChannelUnreliable);  // our own id
+        JetFrame bad = cc_frame(0, 4, 50.0);
+        bad.look_yaw = 5;  // look bytes without kFrameLook
+        raw.send(bad, kChannelUnreliable);  // malformed
+        raw.send(cc_frame(0, 5, 50.0 + 7200.0), kChannelUnreliable);  // two hours from host time
+        raw.send(cc_frame(0, 6, 50.0), kChannelUnreliable);  // good
         cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::State); });
         cc_run(nullptr, &raw, *c, rx, 0.2, [] { return false; });
         const ClientCounters cn = c->counters();
@@ -6488,9 +6494,9 @@ void client_core_refusal_tests() {
                     cn.dropped_state);
         StateMsg s{};
         const int si = rx.find(ClientEvent::State);
-        expect(rx.count(ClientEvent::State) == 1 && si >= 0 && decode(rx.ev[si].data, rx.ev[si].len, s) == Status::Ok && s.seq == 6,
-               "only the good State reaches the game thread");
-        expect(cn.dropped_format == 4 && cn.dropped_range == 2 && cn.dropped_state == 2, "each bad packet is counted once");
+        expect(rx.count(ClientEvent::State) == 1 && si >= 0 && cc_state(rx.ev[si], s) && s.seq == 6,
+               "only the good jet reaches the game thread");
+        expect(cn.dropped_format == 5 && cn.dropped_range == 1 && cn.dropped_state == 2, "each bad packet is counted once");
     }
 }
 
@@ -6650,8 +6656,8 @@ void client_core_flood_tests() {
         const int per = 150;
         uint32_t seq = 0;
         for (int i = 0; i < per; ++i) {
-            raw.send(cc_jet(0, ++seq, 50.0), kChannelUnreliable);
-            raw.send(cc_jet(2, ++seq, 50.0), kChannelUnreliable);
+            raw.send(cc_frame(0, ++seq, 50.0), kChannelUnreliable);
+            raw.send(cc_frame(2, ++seq, 50.0), kChannelUnreliable);
             if (i % 25 == 24) raw.service();
         }
         ByeMsg b{};
@@ -6664,7 +6670,7 @@ void client_core_flood_tests() {
         size_t n0 = 0, n2 = 0;
         for (const ClientEvent& e : rx.ev) {
             StateMsg s{};
-            if (e.kind == ClientEvent::State && decode(e.data, e.len, s) == Status::Ok) (s.client_id == 0 ? n0 : n2) += 1;
+            if (cc_state(e, s)) (s.client_id == 0 ? n0 : n2) += 1;
         }
         const ClientCounters cn = c->counters();
         const int bi = rx.find(ClientEvent::Bye), di = rx.find(ClientEvent::Disconnected);
@@ -6847,7 +6853,7 @@ void client_core_concurrency_tests() {
             const size_t n = c->poll(ev, 3);
             for (size_t i = 0; i < n; ++i) {
                 StateMsg s{};
-                if (ev[i].kind == ClientEvent::State && decode(ev[i].data, ev[i].len, s) == Status::Ok) seqs.push_back(s.seq);
+                if (cc_state(ev[i], s)) seqs.push_back(s.seq);
             }
             double t = 0;
             const double wall = ClientCore::wall_now();
@@ -6855,7 +6861,7 @@ void client_core_concurrency_tests() {
                 ++clock_reads;
                 if (wall >= next) {
                     next = wall + 0.005;
-                    if (!c->send_state(cc_jet(1, ++sent, t))) ++refused;
+                    if (!cc_send(*c, cc_jet(1, ++sent, t))) ++refused;
                 }
             }
             std::this_thread::yield();
@@ -7004,24 +7010,24 @@ void traffic_line_format() {
     std::printf("traffic_line_format\n");
     char b[200];
     const TrafficPeer two[] = {{1, 20, 0}, {2, 31, 150}};
-    format_traffic_line(b, sizeof(b), 1234, 567, 89, two, 2);
-    expect(std::strcmp(b, "net: traffic: up 1234 B/s, down 567 B/s, datagrams 89/s (peer 1: rtt 20 ms, queued 0 B, peer 2: rtt 31 ms, queued 150 B)") == 0,
+    format_traffic_line(b, sizeof(b), 1234, 567, 89, 0, two, 2);
+    expect(std::strcmp(b, "net: traffic: up 1234 B/s, down 567 B/s, datagrams 89/s, sealed drops 0 (peer 1: rtt 20 ms, queued 0 B, peer 2: rtt 31 ms, queued 150 B)") == 0,
            "line with two peers");
-    format_traffic_line(b, sizeof(b), 0, 0, 0, nullptr, 0);
-    expect(std::strcmp(b, "net: traffic: up 0 B/s, down 0 B/s, datagrams 0/s") == 0, "line with no peers");
+    format_traffic_line(b, sizeof(b), 0, 0, 0, 3, nullptr, 0);
+    expect(std::strcmp(b, "net: traffic: up 0 B/s, down 0 B/s, datagrams 0/s, sealed drops 3") == 0, "line with no peers");
     char tiny[30];
-    format_traffic_line(tiny, sizeof(tiny), 1, 2, 3, two, 2);
+    format_traffic_line(tiny, sizeof(tiny), 1, 2, 3, 0, two, 2);
     expect(std::strlen(tiny) < sizeof(tiny), "a small buffer is cut, not overrun");
 
     TrafficMeter m;
     const TrafficPeer p[] = {{1, 20, 0}};
-    expect(!m.tick(1000, 0xfffffff0u, 50, 10, p, 1, b, sizeof(b)), "the first tick only starts the interval");
-    expect(!m.tick(5000, 0, 0, 0, p, 1, b, sizeof(b)), "nothing before the interval");
-    expect(m.tick(11000, 0x00000010u, 20050, 2010, p, 1, b, sizeof(b)), "a line after 10 s");
-    // sent wraps: 0x20 bytes in 10 s = 3 B/s (rounded); received 20000 B = 2000 B/s; 2000 datagrams = 200/s
-    expect(std::strcmp(b, "net: traffic: up 3 B/s, down 2000 B/s, datagrams 200/s (peer 1: rtt 20 ms, queued 0 B)") == 0,
-           "rates, with a wrapped counter");
-    expect(!m.tick(15000, 0x00000010u, 20050, 2010, p, 1, b, sizeof(b)), "the interval restarts after a line");
+    expect(!m.tick(1000, 0xfffffff0u, 50, 10, 4, p, 1, b, sizeof(b)), "the first tick only starts the interval");
+    expect(!m.tick(5000, 0, 0, 0, 5, p, 1, b, sizeof(b)), "nothing before the interval");
+    expect(m.tick(11000, 0x00000010u, 20050, 2010, 11, p, 1, b, sizeof(b)), "a line after 10 s");
+    // sent wraps: 0x20 bytes in 10 s = 3 B/s (rounded); received 20000 B = 2000 B/s; 2000 datagrams = 200/s; 7 sealed drops
+    expect(std::strcmp(b, "net: traffic: up 3 B/s, down 2000 B/s, datagrams 200/s, sealed drops 7 (peer 1: rtt 20 ms, queued 0 B)") == 0,
+           "rates, with a wrapped counter, and the sealed drops of the interval");
+    expect(!m.tick(15000, 0x00000010u, 20050, 2010, 11, p, 1, b, sizeof(b)), "the interval restarts after a line");
 }
 
 // M1 (Task 8 review): the bot against a host that sends its jet, PeerInfo and, at the end, a Bye signed 0.
@@ -7108,7 +7114,7 @@ void bot_relay_tests() {
 void host_batches_one_datagram_per_client_per_tick() {
     std::printf("host_batches_one_datagram_per_client_per_tick: 3 bots\n");
     FakeHost h;
-    h.send_jet = h.host_frames = true;
+    h.send_jet = true;
     if (!h.start()) return expect(false, "host core running");
     bot::BotConfig cfg[3];
     bot::BotResult res[3];
@@ -7197,7 +7203,9 @@ void bot_formation_tests() {
             verr.push_back(std::hypot(s.vel[0] - wv[0], s.vel[1] - wv[1]));
         }
         const double p50 = pct(err, 0.5), p95 = pct(err, 0.95), mx = pct(err, 1.0);
-        const double vbound = k == 0 ? 20.0 : 0.5;  // breaks: the turn rate is ~170 ms old at a reversal
+        // Breaks: the turn rate is ~170 ms old at a reversal. Straight: the host's jet comes in JetFrames, as the game
+        // host sends it, with its time to the millisecond and its velocity to 1/32 m/s (runs: p95 about 1.1 m/s).
+        const double vbound = k == 0 ? 20.0 : 2.0;
         std::printf("    host %s: %zu bot States checked, error p50 %.2f p95 %.2f max %.2f m; the bot's own estimate p50 "
                     "%.2f p95 %.2f m (%u); best rtt %.1f ms, host age p90 %.0f ms, %u of %u host States\n",
                     bot::script_name(hs), err.size(), p50, p95, mx, r.res.formation_p50, r.res.formation_p95,
@@ -7291,7 +7299,7 @@ struct ServeClient {
                         s = state_from_frame(jf, jf.seq, ref);
                     else
                         s.client_id = 0xffff;
-                } else if (decode(e.data, e.len, s) != Status::Ok) {
+                } else {
                     s.client_id = 0xffff;
                 }
                 if (s.client_id == 0) {
@@ -7323,7 +7331,7 @@ struct ServeClient {
         s.vel[0] = static_cast<float>(200.0 * std::sin(heading));
         s.vel[1] = static_cast<float>(200.0 * std::cos(heading));
         s.ang[1] = static_cast<float>(heading);
-        core.send_state(s);
+        cc_send(core, s);
     }
 };
 
@@ -7389,7 +7397,10 @@ void bot_serve_tests() {
         expect(hz > 18.5 && hz < 21.0 && c.host.size() >= r.jet_states * 9 / 10 && c.host.size() > 40, what);
         std::snprintf(what, sizeof(what), "the pause: no States for %.2f s of wall time while host time moved %.3f s; the "
                       "client's clock held and resumed", gap_wall, gap_game);
-        expect(gap_wall > 0.8 && gap_game < 0.15 && c.hold && c.resumed && r.paused_steps > 30, what);
+        // Across the pause host time moves one send period (0.05 s) plus the steps around its edges; a lost unreliable
+        // State and timer wake-ups on a loaded PC (15.6 ms ticks) add a period or two, and runs reached 0.152 s. Had
+        // host time not frozen, it would have moved with the wall (over 0.8 s): 0.3 s keeps a wide margin to that.
+        expect(gap_wall > 0.8 && gap_game < 0.3 && c.hold && c.resumed && r.paused_steps > 30, what);
         expect(r.client_states > 20, "the synthetic host received the client's States");
         expect(c.got_bye && c.bye_reason == 3 && c.ended, "the end of serving: Bye 3, then the disconnect");
         const std::wstring file = dir + L"\\botserve_001.lzst";
@@ -7465,8 +7476,9 @@ void bot_serve_tests() {
         char what[220];
         std::snprintf(what, sizeof(what), "the jet starts 2 km ahead of the client's first State: %.1f m ahead, %.2f m "
                       "across, heading %.4f", along, across, r.jet_start_heading);
-        expect(r.jet_started && along >= 1999.0 && along < 2101.0 && std::fabs(across) < 1.0 && std::fabs(dj[2]) < 1e-6 &&
-                   std::fabs(r.jet_start_heading - h) < 1e-6,
+        // The serve reads the client's JetFrame: its altitude to 1/256 m, its heading to 2 pi / 65536.
+        expect(r.jet_started && along >= 1999.0 && along < 2101.0 && std::fabs(across) < 1.0 && std::fabs(dj[2]) < 0.01 &&
+                   std::fabs(r.jet_start_heading - h) < 1e-3,
                what);
         bool second = c.welcomes.size() == 2 && welcome_has_join(c.welcomes[1]);
         double off = 1e9;
@@ -11007,7 +11019,7 @@ void flood_limit_tests() {
     enet_address_set_host_ip(&addr, "127.0.0.1");
     addr.port = core.port();
     TestClient c1, c2, c3, f1, e1, e2, e3;
-    TestClient pad[kMaxClients - 4];  // proven fillers, so that the host has every slot taken
+    TestClient pad[HostCore::kConnSlots - 4];  // proven fillers, so that the host has every slot taken
     auto service_all = [&] {
         for (TestClient* c : {&c1, &c2, &c3, &f1, &e1, &e2, &e3})
             if (c->host) c->service(0);
@@ -12205,10 +12217,203 @@ void friendly_flight_seat_tests() {
     }
 }
 
+// Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
+// rows and seats hold through a flight; a 16th session is refused; a row with an open session never expires.
+void full_session_fetch_tests() {
+    std::printf("15 sessions and their mission fetches\n");
+    {  // the book: a tag with an open session stays, whatever its fetch rounds do
+        LobbyBook b;
+        b.set_host("HOST", -1);
+        b.set_members(4, 0);
+        b.update(5, "C5", true, -1, false, 1000, 0x1005);
+        b.update(6, "C6", false, -1, false, 1000, 0x1006);
+        const uint32_t keep[] = {5};
+        const int gone = b.expire(1000 + LobbyBook::kExpireMs + 5000, keep, 1);
+        int seat = -1;
+        uint64_t seen = 0;
+        expect(gone == 1 && b.info(5, &seat, &seen) && seat >= 0 && b.ready(5) && !b.info(6, &seat, &seen),
+               "expire: a row whose tag has an open session stays (seat and Ready kept); one without goes");
+        expect(b.expire(1000 + 2 * LobbyBook::kExpireMs + 6000) == 1, "expire: once its session closes, the row expires as before");
+    }
+    {  // the flights the lobby lists are the only ones with seats
+        std::vector<SeatFlight> all(kLobbyFlights + 4);
+        for (size_t i = 0; i < all.size(); ++i) {
+            all[i].index = static_cast<int>(i);
+            all[i].members = 4;
+        }
+        const std::vector<SeatFlight> listed = lobby_flights(all);
+        const std::vector<uint8_t> seats = flight_seats(listed);
+        expect(listed.size() == static_cast<size_t>(kLobbyFlights) && listed.back().index == kLobbyFlights - 1 &&
+                   seats.size() == static_cast<size_t>(kLobbyFlights) * 4 && lobby_flights(listed).size() == listed.size(),
+               "lobby_flights: the first 16 friendly flights, the same list the roster shows and the seats come from");
+    }
+    {  // every session slot held by a connection without a Hello: a session that lands in a fetch slot moves into one
+        FakeHost sh;
+        if (!sh.start()) return expect(false, "host core running");
+        ENetAddress a{};
+        enet_address_set_host_ip(&a, "127.0.0.1");
+        a.port = sh.core.port();
+        TestClient hold[kMaxClients];
+        int proven = 0;
+        double next_ping = 0;
+        auto keep_alive = [&] {  // without a Hello they would be quiet, and the host ends a connection quiet for 5 s
+            if (ClientCore::wall_now() < next_ping) return;
+            next_ping = ClientCore::wall_now() + 0.5;
+            PingMsg pm{};
+            pm.client_send_time = 1.0;
+            uint8_t pb[sizeof(PingMsg)];
+            for (TestClient& t : hold)
+                if (t.proofs && !t.disconnected) t.send(pb, encode(pm, pb, sizeof(pb)), kChannelUnreliable);
+        };
+        for (TestClient& t : hold) {
+            t.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+            t.peer = enet_host_connect(t.host, &a, kChannelCount, 0);
+            for (int i = 0; i < 2000 && t.proofs == 0 && !t.disconnected; ++i) {
+                t.service(1);
+                sh.pump();
+                keep_alive();
+            }
+            proven += t.proofs;
+        }
+        auto cc = std::make_unique<ClientCore>();
+        CcRx crx;
+        HelloMsg hello = cc_hello(0);
+        hello.world_tag = 0x77u;
+        cc->start("127.0.0.1", sh.core.port(), hello, nullptr, test_auth());
+        const double until = ClientCore::wall_now() + 5.0;
+        while (!crx.has(ClientEvent::Welcome) && ClientCore::wall_now() < until) {
+            sh.pump();
+            crx.pull(*cc);
+            for (TestClient& t : hold) t.service(0);
+            keep_alive();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        int still = 0;
+        for (TestClient& t : hold) still += !t.disconnected;
+        char swhat[200];
+        std::snprintf(swhat, sizeof(swhat), "a Hello in a fetch slot moves to a session slot: welcomed as client %u; %d of %d "
+                      "connections without a Hello still open", static_cast<unsigned>(cc->client_id()), still, proven);
+        expect(proven == kMaxClients && crx.has(ClientEvent::Welcome) && cc->client_id() >= 1 && cc->client_id() <= kMaxClients &&
+                   still == kMaxClients,
+               swhat);
+        cc->stop(false);
+        for (TestClient& t : hold) enet_peer_disconnect_now(t.peer, 0);
+        sh.core.stop(false);
+    }
+    FakeHost h;
+    h.core.enable_lobby(0x1234u);
+    if (!h.start()) return expect(false, "host core running");
+    h.core.lobby_host("HOST", -1);
+    std::vector<SeatFlight> flights(4);
+    for (int i = 0; i < 4; ++i) {
+        flights[i].index = i;
+        flights[i].members = 4;
+        std::snprintf(flights[i].callsign, sizeof(flights[i].callsign), "FL%d", i);
+    }
+    h.core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0}, &flights);
+    constexpr int kN = kMaxClients;
+    std::unique_ptr<ClientCore> c[kN];
+    std::unique_ptr<MissionFetch> f[kN];
+    CcRx rx[kN];
+    auto pump_all = [&](double seconds, auto done) {
+        const double until = ClientCore::wall_now() + seconds;
+        for (;;) {
+            h.pump();
+            for (int i = 0; i < kN; ++i)
+                if (c[i]) rx[i].pull(*c[i]);
+            if (done()) return true;
+            if (ClientCore::wall_now() >= until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    for (int i = 0; i < kN; ++i) {
+        char cs[16];
+        std::snprintf(cs, sizeof(cs), "P%02d", i + 1);
+        f[i] = std::make_unique<MissionFetch>();
+        f[i]->enable_lobby(cs, 0x1234u);
+        f[i]->start("127.0.0.1", h.core.port(), 0x100u + i, test_auth(), nullptr, 400);
+        HelloMsg hello = cc_hello(0);
+        set_str(hello.callsign, cs);
+        hello.world_tag = 0x100u + i;
+        c[i] = std::make_unique<ClientCore>();
+        c[i]->start("127.0.0.1", h.core.port(), hello, nullptr, test_auth());
+    }
+    auto welcomed = [&] {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += rx[i].has(ClientEvent::Welcome);
+        return n;
+    };
+    LobbyRosterMsg r{};
+    uint32_t rtt = 0;
+    uint64_t age = 0;
+    uint8_t seat0[kN];
+    auto rostered = [&](uint64_t max_age) {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += f[i]->roster(&r, &rtt, &age) && age < max_age && r.your_seat != kNoSeat;
+        return n;
+    };
+    pump_all(20.0, [&] { return welcomed() == kN && rostered(1500) == kN; });
+    for (int i = 0; i < kN; ++i) seat0[i] = f[i]->roster(&r, &rtt) ? r.your_seat : kNoSeat;
+    bool distinct = true;
+    for (int i = 0; i < kN; ++i)
+        for (int j = 0; j < i; ++j) distinct = distinct && seat0[i] != seat0[j] && seat0[i] != kNoSeat;
+    char what[200];
+    std::snprintf(what, sizeof(what), "15 sessions welcomed (%d) and all 15 fetches answered (%d), each with its own seat",
+                  welcomed(), rostered(1500));
+    expect(welcomed() == kN && rostered(1500) == kN && distinct, what);
+    // The flight: every session open, every fetch asking each round. None may be refused, no row may go.
+    pump_all(4.0, [] { return false; });
+    bool kept = true;
+    for (int i = 0; i < kN; ++i) kept = kept && f[i]->roster(&r, &rtt) && r.your_seat == seat0[i];
+    const HostCore::LobbyView v = h.core.lobby_view();
+    std::snprintf(what, sizeof(what), "in flight: every fetch still answered (%d fresh), %d client rows, seats kept", rostered(1500),
+                  v.clients);
+    expect(rostered(1500) == kN && v.clients == kN && kept, what);
+    // A 16th session finds every session slot taken: Bye 1, and the game never hears of it.
+    {
+        HelloMsg hello = cc_hello(0);
+        set_str(hello.callsign, "P16");
+        hello.world_tag = 0x1ffu;
+        auto extra = std::make_unique<ClientCore>();
+        CcRx xr;
+        extra->start("127.0.0.1", h.core.port(), hello, nullptr, test_auth());
+        const bool ended = pump_all(6.0, [&] {
+            xr.pull(*extra);
+            return xr.has(ClientEvent::Disconnected);
+        });
+        const int b = xr.find(ClientEvent::Bye);
+        expect(ended && b >= 0 && cc_bye_reason(xr.ev[b]) == 1 && !xr.has(ClientEvent::Welcome) && h.peers.count() == kN,
+               "a 16th session: Bye 1 (no room), no Welcome; the 15 stay");
+        extra->stop(false);
+    }
+    // The flight ends: the sessions close, the fetches go on; every pilot keeps its seat and its row.
+    for (int i = 0; i < kN; ++i) c[i]->bye(0);
+    pump_all(5.0, [&] {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += rx[i].has(ClientEvent::Disconnected);
+        return n == kN;
+    });
+    pump_all(1.5, [] { return false; });
+    kept = true;
+    for (int i = 0; i < kN; ++i) kept = kept && f[i]->roster(&r, &rtt) && r.your_seat == seat0[i] && f[i]->latest_seat() == seat0[i];
+    expect(kept && rostered(1500) == kN && h.core.lobby_view().clients == kN,
+           "after the flight: every pilot keeps its row and its seat, and its fetch is answered");
+    for (int i = 0; i < kN; ++i) {
+        c[i]->stop(false);
+        f[i]->stop();
+    }
+    h.core.stop(false);
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "fetch16") == 0) {  // 15 sessions and their fetches
+        full_session_fetch_tests();
+        std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
         return g_fail ? 1 : 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -12330,6 +12535,7 @@ int main(int argc, char** argv) {
     bot_world_join_tests();
     sixteen_pilot_tests();
     friendly_flight_seat_tests();
+    full_session_fetch_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

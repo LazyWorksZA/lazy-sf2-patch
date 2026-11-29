@@ -392,18 +392,6 @@ struct Runner {
                 ++res.peer_lefts;
                 return;
             }
-            case MsgType::State: {
-                StateMsg m{};
-                if (channel != kChannelUnreliable || decode(data, len, m) != Status::Ok || !valid_peer_id(m.client_id) ||
-                    !welcomed || host_bye || m.client_id == res.client_id)
-                    return refuse();
-                Remote& r = remotes[m.client_id];
-                // Only from a peer the host has announced and not reported gone (a late State must not bring it back).
-                if (!r.known) return refuse();
-                const double now = clock.now(rx);
-                if (!state_in_range(m, now)) return refuse();
-                return on_state(m, r, now);
-            }
             case MsgType::Bye: {
                 ByeMsg b{};
                 // A Bye carries its sender's id: from the host always 0.

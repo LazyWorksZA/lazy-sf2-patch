@@ -119,7 +119,10 @@ public:
     }
 
     /// <summary>Drops clients not heard of since now_ms - kExpireMs. Returns how many.</summary>
-    int expire(uint64_t now_ms) {
+    /// <param name="keep">Tags with an open session: their rows stay (and count as heard of now).</param>
+    int expire(uint64_t now_ms, const uint32_t* keep = nullptr, size_t n_keep = 0) {
+        for (size_t k = 0; k < n_keep; ++k)
+            if (Pilot* p = find(keep[k]); p && p->tag != kHostTag && p->seen_ms < now_ms) p->seen_ms = now_ms;
         int n = 0;
         for (size_t i = n_; i > 0; --i) {
             const Pilot& p = p_[i - 1];

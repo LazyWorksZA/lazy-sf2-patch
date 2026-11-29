@@ -208,6 +208,11 @@ public:
     /// The peer-frames ring holds one batch per client for two ticks.
     /// </summary>
     static constexpr size_t kWorldStatesCap = 2 * (kMaxClients * 4 + 4), kWorldEventsCap = 256, kPeerFramesCap = kMaxClients * 2;
+    /// <summary>Connection slots. Only 0..kMaxClients-1 can hold a session, and the game hears only of these; a new
+    /// connection takes the first free slot, and its Hello moves it to a session slot if it is in another (swapping with
+    /// a connection that has no Hello). The extra slots are for connections without a Hello, mission fetch rounds (one
+    /// a second per pilot, waiting or flying): a full session never leaves a pilot's fetch without a slot.</summary>
+    static constexpr int kFetchSlots = kMaxClients + 1, kConnSlots = kMaxClients + kFetchSlots;
     /// <summary>Missions sent in full since start (offers with chunks).</summary>
     uint32_t missions_sent() const { return n_missions_.load(std::memory_order_relaxed); }
     HostCounters counters() const;

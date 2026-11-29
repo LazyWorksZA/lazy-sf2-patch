@@ -692,10 +692,6 @@ struct Serve {
             say("bot serve: client %u \"%s\" (%s) connected", static_cast<unsigned>(c.slot + 1), c.callsign,
                 c.aircraft[0] ? c.aircraft : "type unknown");
             send_welcome();
-        } else if (t == MsgType::State) {
-            StateMsg s{};
-            if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, s) != Status::Ok) return;
-            client_state(s, wall);
         } else if (t == MsgType::Bye) {
             ByeMsg b{};
             if (c.on && e.slot == c.slot && e.gen == c.gen && decode(e.data, e.len, b) == Status::Ok) {
@@ -707,7 +703,7 @@ struct Serve {
 
     SeqExtender frame_seq;  // the 32-bit seq of the client's JetFrames
 
-    /// <summary>The client's jet (a State, or a JetFrame as one): into its receiver, the recording and the join.</summary>
+    /// <summary>The client's jet (its JetFrame as a State): into its receiver, the recording and the join.</summary>
     void client_state(const StateMsg& s, double wall) {
         if (!c.jet.push(s, host_t)) return;  // old or repeated: not recorded either
         if (rec.is_open()) {

@@ -69,7 +69,7 @@ double g_now = 0;            // host game time at the latest step, for records m
 uint32_t g_host_seq = 0;  // the recording's host States, one per step
 uint32_t g_send_seq = 0;  // the host States sent to the clients (20 Hz); never reset, so a receiver never sees it restart
 net::SendTicker g_tick;   // when the next host State is due, in host time
-unsigned g_tx_states = 0, g_relayed = 0;  // since the last report: host States queued, client States relayed (per recipient)
+unsigned g_tx_states = 0;  // since the last report: PeerFrames datagrams queued
 std::atomic<bool> g_running{false};      // the step callback is registered and the thread started
 std::atomic<bool> g_has_clients{false};  // mirrors g_nclients for other threads (puppet runs on the render thread)
 
@@ -393,8 +393,8 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
         g_next_report = now + 1.0;
         g_host_seq = 0;
         g_tick.reset();
-        g_tx_states = g_relayed = 0;
-        g_peers->take_superseded();
+        g_tx_states = 0;
+        g_peers->take_frames_superseded();
         g_now = now;
         char own_type[33] = {};
         probe_with_aircraft(player_type_cb, own_type);
@@ -715,23 +715,6 @@ void handle_message(const HostEvent& e, void* player, double now) {
             handle_hello(slot, e.gen, h, player, now);
             break;
         }
-        case net::MsgType::State: {
-            net::StateMsg s;
-            if (g_av[slot].active && g_av[slot].gen == e.gen && net::decode(e.data, e.len, s) == net::Status::Ok) {
-                rec(net::StreamKind::StateReceived, now, e.data, e.len);
-                // Relayed as it came (D10), but only the newest per slot and step: see the end of pump().
-                g_peers->relay(static_cast<uint8_t>(slot), e.data, e.len);
-                if (g_av[slot].parked && !retake(slot, s, now)) break;
-                // now is the drain time (this player step), which stands for the arrival time: up to a frame later,
-                // so the ages in the 1 Hz line include up to a frame of queue wait. Predict shows at the step's now.
-                if (g_av[slot].jet.push(s, now)) {
-                    g_av[slot].got_state = true;
-                    g_av[slot].last_state_t = now;
-                    g_av[slot].last_game_time = s.game_time;
-                }
-            }
-            break;
-        }
         case net::MsgType::Bye: {
             if (!g_av[slot].active || g_av[slot].gen != e.gen) break;
             rec(net::StreamKind::ByeReceived, now, e.data, e.len);
@@ -798,16 +781,14 @@ void pump(void* player, double now) {
             }
         }
     }
-    // One State per source and step at most, whatever backlog a hitch left: the receivers only want the newest.
-    g_relayed += static_cast<unsigned>(g_peers->flush_relay());
 }
 
 void report(void* player, double /*now*/) {
     double pp[3];
     obj_read(player, kOffPos, pp, 3);
-    LOG("net: host jet: %u PeerFrames sent to %d client(s), %u State(s) relayed (%u older ones not sent)", g_tx_states,
-        g_peers->count(), g_relayed, g_peers->take_superseded() + g_peers->take_frames_superseded());
-    g_tx_states = g_relayed = 0;
+    LOG("net: host jet: %u PeerFrames sent to %d client(s) (%u older frames not sent)", g_tx_states, g_peers->count(),
+        g_peers->take_frames_superseded());
+    g_tx_states = 0;
     for (int s = 0; s < net::kMaxClients; ++s) {
         Avatar& a = g_av[s];
         if (!a.active) continue;
