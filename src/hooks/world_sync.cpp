@@ -767,11 +767,14 @@ void apply_lobby_seat() {
     if (!g_join || g_seat_from_env || !g_fetch || !g_lobby_hash) return;
     net::LobbyRosterMsg r{};
     uint32_t rtt = 0;
-    int seat = g_fetch->roster(&r, &rtt) ? r.your_seat : g_fetch->latest_seat();
-    if (seat == net::kNoSeat) seat = g_fetch->latest_seat();
-    if (seat == net::kNoSeat || seat == g_seat) return;
-    LOG("world: join: the lobby seat is %d (flight %d, member %d; was %d)", seat, seat / net::kSeatMembers,
-        seat % net::kSeatMembers, g_seat);
+    const bool have = g_fetch->roster(&r, &rtt);
+    const int seat = lobby_seat_now(have, r.your_seat, static_cast<uint8_t>(g_fetch->latest_seat()), g_seat);
+    if (seat == g_seat) return;
+    if (seat < 0)
+        LOG("world: join: the lobby gives us no seat now (was %d)", g_seat);
+    else
+        LOG("world: join: the lobby seat is %d (flight %d, member %d; was %d)", seat, seat / net::kSeatMembers,
+            seat % net::kSeatMembers, g_seat);
     g_seat = seat;
 }
 
@@ -1790,7 +1793,10 @@ void check_seat(void* msn) {
     LOG("world: seat check: flight %d member %d (seat %d), player object 0x%08lx, member %d of slot %d is 0x%08lx: %s",
         f.index, f.member, net::seat_of(f.index, f.member), static_cast<unsigned long>(player_id), f.member, f.slot,
         static_cast<unsigned long>(member_id), ok ? "ok" : "MISMATCH");
-    if (!ok) return;
+    if (!ok) {
+        seat_failed("the mission's player is not the seat's aircraft after the start");
+        return;
+    }
     // The tracker took the first aircraft built (member 0) as the player; every feature that follows the player (our
     // State, the avatar choice, the seat takeover) must use the member we fly.
     void* obj = world_player_object();
@@ -1802,6 +1808,8 @@ void check_seat(void* msn) {
     } else {
         LOG("world: ERR seat: member %d's aircraft (%p) is not tracked; the tracker keeps the first aircraft built as "
             "the player", f.member, obj);
+        // Our State, avatar and remote marking would then follow the first aircraft built (another PC's jet).
+        seat_failed("its aircraft is not tracked as the player");
     }
 }
 
@@ -1859,6 +1867,10 @@ int __fastcall h_Slot32(void* msn) {
     if (world) force_seat_flights(msn);
     if (g_remote) remote_before_start();
     SeatRoutePlan plan{};
+    if (g_join && g_lobby_hash && !g_seat_from_env) {
+        apply_lobby_seat();  // the book's latest word on our seat
+        if (g_seat < 0) seat_failed("you have no seat in the host's mission");
+    }
     const bool seated = g_seat >= 0 && apply_seat(msn, &plan);
     const int r = o_Slot32(msn);
     if (seated && plan.route == SeatRoute::Move) move_seat(msn, plan);
@@ -3951,7 +3963,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
         std::snprintf(g_lobby_callsign, sizeof(g_lobby_callsign), "%s", callsign ? callsign : "");
         g_lobby_hash = content_hash;
         g_mode = Mode::Load;
-        g_seat = 1;  // until the host suggests one
+        g_seat = content_hash ? -1 : 1;  // a lobby pilot has no seat until the host's book gives one
         g_remote = true;
         start_fetch();
         LOG("world: session: the host's mission is fetched in menus and flown at the next Accept");

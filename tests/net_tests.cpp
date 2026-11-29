@@ -12181,6 +12181,11 @@ void friendly_flight_seat_tests() {
                    !plan_move(route, -1, 4, 0x01000007u).ok && !plan_move(plan_seat(0, 1, 0, 2, 2, true, false), 0, 2, 5).ok,
                "seat move: a member the start did not build, no aircraft, no slot, or no move is refused (the lobby "
                "pilot then leaves the session)");
+        // A lobby pilot without a seat never flies: the roster's "none" wins over an older offer's seat.
+        expect(lobby_seat_now(true, 0xff, 9, 9) == -1 && lobby_seat_now(true, 6, 9, 9) == 6 &&
+                   lobby_seat_now(false, 0xff, 0xff, -1) == -1 && lobby_seat_now(false, 0xff, 9, -1) == 9 &&
+                   lobby_seat_now(false, 0xff, 0xff, 5) == 5,
+               "lobby_pilot_without_seat_never_flies: no seat in the roster is no seat, whatever an earlier offer said");
         SeatStateMsg m{};
         m.seat = fs[3];
         m.flags = kSeatAlive | kSeatAirborne;

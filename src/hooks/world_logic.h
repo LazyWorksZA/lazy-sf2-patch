@@ -53,6 +53,16 @@ inline int parse_seat(const wchar_t* s) {
     return v >= 1 ? v : -1;
 }
 
+/// <summary>
+/// A joined lobby pilot's seat now: the host's latest roster is the book's word (its seat byte, or none: -1); without a
+/// roster yet, the latest mission offer's seat (0xff: keep current). In a lobby session a pilot without a seat never
+/// flies (world_sync's seat check).
+/// </summary>
+inline int lobby_seat_now(bool have_roster, uint8_t your_seat, uint8_t offer_seat, int current) {
+    if (have_roster) return your_seat == 0xff ? -1 : your_seat;
+    return offer_seat == 0xff ? current : offer_seat;
+}
+
 /// <summary>Flight record flags (+0x77c): a parked filler, the help flight.</summary>
 constexpr uint32_t kFlightFiller = 0x1000u, kFlightHelp = 0x1000000u;
 /// <summary>
