@@ -355,8 +355,8 @@ void probe_step() {
 }
 
 void clock_cb(float) {
-    if (g_arbiter_epoch != sim_player_epoch()) {
-        g_arbiter_epoch = sim_player_epoch();
+    if (g_arbiter_epoch != sim_player_change_epoch()) {
+        g_arbiter_epoch = sim_player_change_epoch();
         g_arbiter.reset();
         for (auto& a : g_in) a.reset();
     }

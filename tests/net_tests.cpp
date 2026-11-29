@@ -12276,6 +12276,15 @@ void player_epoch_tests() {
     e.retarget();
     e.on_found(30);
     expect(e.change == 2 && e.epoch == 2, "a hand-picked player is neither");
+    using LazyWorks::SF2Patch::hooks::JetLatch;
+    JetLatch j;
+    expect(!j.update(false) && !j.gone, "a jet that has not stepped yet is not gone");
+    j.update(true);
+    expect(!j.update(true) && !j.gone, "a live jet is not gone");
+    expect(j.update(false) && j.gone, "live then not live: gone, reported once");
+    expect(!j.update(false) && j.gone, "not reported twice");
+    j.reset();
+    expect(!j.update(false) && !j.gone, "a new player starts clean");
     PlayerEpoch f;
     f.on_found(3);
     f.on_lost();

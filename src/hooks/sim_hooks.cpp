@@ -18,7 +18,7 @@ namespace {
 
 constexpr DWORD kUpdateRva = 0x466c0;  // AircraftObject::Update
 // ObjectManager.dll: the Update pass, one call per simulation step (thiscall(mgr, float dt)); see lazy-sf2-recon
-// recon-notes §18.3 and §20.1.4.
+// recon-notes section 18.3 and section 20.1.4.
 constexpr DWORD kPassTimestamp = 0x51d21fa8;
 constexpr DWORD kPassImageSize = 0x28000;
 constexpr DWORD kPassRva = 0x2ab0;
@@ -50,7 +50,7 @@ uint64_t g_steps = 0;
 void* g_player = nullptr;  // cached player aircraft, or null
 PlayerEpoch g_pe;  // cur_seq = construction seq of the cached player; lost = it has been destroyed
 uint64_t g_player_step = 0;  // g_steps + 1 at the player's last Update; 0 = not since it was found
-bool g_gone_logged = false;
+JetLatch g_jet;  // the cached player was live and no longer is (lost, or a wreck that stopped stepping)
 ULONGLONG g_last_player_tick = 0;  // tick of the last player step
 ULONGLONG g_last_validate = 0;     // tick of the last refresh or validation
 uint32_t g_player_gen = 0;         // g_aircraft_generation when the cache was last refreshed or validated
@@ -97,7 +97,7 @@ void apply_player(const PlayerCtx& c) {
         if (c.seq != g_pe.cur_seq) g_player_step = 0;
         g_player = c.obj;
         g_pe.on_found(c.seq);  // the tracker logs "player chosen"
-        g_gone_logged = false;
+        if (c.seq != g_pe.cur_seq) g_jet.reset();
         return;
     }
     g_player = nullptr;
@@ -152,6 +152,7 @@ void advance_clock(float dt) {
 }
 
 void run_clock_callbacks(float dt) {
+    if (g_jet.update(sim_live_player_object() != nullptr)) LOG("sim: player jet gone; the clock and the network keep running");
     const int n = g_clock_callback_count.load(std::memory_order_acquire);
     for (int i = 0; i < n; ++i) {
         if (SimClockCallback cb = g_clock_callbacks[i].load(std::memory_order_relaxed)) cb(dt);
@@ -210,10 +211,6 @@ void __fastcall h_Pass(void* self, void* edx, float dt) {
         if (gen != g_player_gen || now - g_last_validate >= kRevalidateMs) validate_player(now);
     }
     advance_clock(dt);
-    if (g_pe.lost && !g_gone_logged) {
-        g_gone_logged = true;
-        LOG("sim: player jet gone; the clock and the network keep running");
-    }
     run_clock_callbacks(dt);
 }
 
@@ -312,6 +309,7 @@ void sim_remove(HMODULE aircraft_dll) {
     pass_remove();
 }
 
+bool sim_player_jet_gone() { return g_jet.gone; }
 bool sim_clock_on_pass() { return g_clock_on_pass.load(std::memory_order_relaxed); }
 
 void* sim_player_object() { return g_player; }

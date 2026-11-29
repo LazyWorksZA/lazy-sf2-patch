@@ -342,7 +342,8 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
         reject(slot, gen, net::kByeWrongTheatre, why, callsign);
         return;
     }
-    if (!player) {
+    if (!player && !sim_player_jet_gone()) player = sim_player_object();  // not stepped yet, or a hitch: its pose still stands
+    if (!player || sim_player_jet_gone()) {
         reject(slot, gen, kByeBusy, "the host's jet is gone", callsign);
         return;
     }
@@ -907,7 +908,7 @@ void on_clock(float dt) {
         }
         g_core->reset_host_time();  // no Pongs, and no States passed, until the new player's first step
         g_order.reset();  // check the order again for the new player
-        g_order_shift = sim_clock_on_pass();
+        g_order_shift = sim_clock_on_pass();  // in pass mode always on: the pass advances the clock after every aircraft has stepped
     } else if (g_nclients > 0 && g_aircraft_generation.load(std::memory_order_acquire) != g_checked_gen) {
         release_dead();  // an aircraft was destroyed since the last check: is one of ours gone?
     }

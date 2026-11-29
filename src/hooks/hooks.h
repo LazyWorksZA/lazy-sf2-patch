@@ -283,6 +283,8 @@ bool track_set_player(const void* obj, wchar_t* name, size_t cap);
 void* sim_player_object();
 /// <summary>True when the clock follows the ObjectManager Update pass (after every aircraft of a step), not the player's Update.</summary>
 bool sim_clock_on_pass();
+/// <summary>True once the player's jet was live and no longer is (until a new player is found).</summary>
+bool sim_player_jet_gone();
 /// <summary>The cached player if its jet still steps (alive), else null (game thread).</summary>
 void* sim_live_player_object();
 /// <summary>Incremented on every player loss and change of player. A run stores it at its start and ends when it differs.</summary>

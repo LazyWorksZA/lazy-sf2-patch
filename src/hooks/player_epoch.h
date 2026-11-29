@@ -36,4 +36,22 @@ struct PlayerEpoch {
     void retarget() { cur_seq = last_seq = 0, lost = false; }
 };
 
+/// <summary>"The player's jet was live and no longer is": false before its first step and on a short hitch.</summary>
+struct JetLatch {
+    bool was_live = false;
+    bool gone = false;
+    /// <returns>True once, when the jet goes from live to not live.</returns>
+    bool update(bool live) {
+        if (live) {
+            was_live = true;
+            return false;
+        }
+        if (!was_live) return false;
+        was_live = false;
+        gone = true;
+        return true;
+    }
+    void reset() { was_live = gone = false; }
+};
+
 }  // namespace LazyWorks::SF2Patch::hooks
