@@ -5620,6 +5620,8 @@ struct FakeHost {
     SendTicker tick;
     double t0 = ClientCore::wall_now();
     uint32_t theatre = 0;
+    bool keep_frames = false;                        // keep every jet frame sent, for checks on the wire
+    std::vector<JetFrame> frames_sent;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
     bool welcomed = false, got_hello = false, got_disconnect = false;
@@ -5684,7 +5686,11 @@ struct FakeHost {
         }
         const double now = time();
         if (peers.count() > 0 && tick.due(now)) {
-            if (send_jet) peers.set_host_frame(frame_pack(host_jet(++seq, now), JetAnimMsg{}));
+            if (send_jet) {
+                const JetFrame jf = frame_pack(host_jet(++seq, now), JetAnimMsg{});
+                if (keep_frames) frames_sent.push_back(jf);
+                peers.set_host_frame(jf);
+            }
             frame_batches += static_cast<unsigned>(peers.flush_frames(static_cast<uint32_t>(std::floor(now * 1000.0 + 0.5))));
         }
         send_fail += peers.take_send_fail();
@@ -7170,6 +7176,7 @@ void bot_formation_tests() {
         const double bound = k == 0 ? 15.0 : 3.0, duration = k == 0 ? 11.0 : 4.0;
         FakeHost h;
         h.send_jet = true;
+        h.keep_frames = true;
         const double spawn[3] = {500.0, -300.0, 1200.0};
         bot::Flight fly;
         fly.start(hs, spawn, kFhHeading, 1000.0);
@@ -7185,7 +7192,7 @@ void bot_formation_tests() {
         const FhBotRun r = fh_run_bot(h, cfg, [] {});
         bot::Flight truth;
         truth.start(hs, spawn, kFhHeading, 1000.0);
-        std::vector<double> err, verr;
+        std::vector<double> err, verr, vex, vey;
         const double skip = h.states.empty() ? 0.0 : h.states.front().game_time + 1.0;  // the join
         bool mono = true;
         for (size_t i = 0; i < h.states.size(); ++i) {
@@ -7201,10 +7208,35 @@ void bot_formation_tests() {
             double wv[3];
             bot::formation_velocity(tv, t.ang[1], t.rates[1], cfg.offset, wv);  // Flight's rates[1] is the heading rate
             verr.push_back(std::hypot(s.vel[0] - wv[0], s.vel[1] - wv[1]));
+            vex.push_back(s.vel[0] - wv[0]);
+            vey.push_back(s.vel[1] - wv[1]);
+        }
+        // (a) The wire: the host's jet frames against the scripted truth at each frame's own time. The millisecond stamp
+        // and the 1/32 m/s velocity step cost a few hundredths of a m/s.
+        bot::Flight wire_truth;
+        wire_truth.start(hs, spawn, kFhHeading, 1000.0);
+        std::vector<double> wire_err;
+        for (const JetFrame& jf : h.frames_sent) {
+            const StateMsg fs = state_from_frame(jf, jf.seq, 1000.0);
+            if (fs.game_time < wire_truth.time()) continue;
+            wire_truth.advance_to(fs.game_time);
+            const bot::Flight::Sample t = wire_truth.sample();
+            wire_err.push_back(std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]));
+        }
+        // (b) The bot's velocity averaged over 10 States (0.5 s): the tracker adds a closing speed for the position error
+        // that the 1 ms stamps leave (speed x 0.5 ms, about 0.12 m), which is jitter of either sign State to State.
+        std::vector<double> mean_err;
+        for (size_t i = 0; i + 10 <= vex.size(); ++i) {
+            double mx2 = 0, my2 = 0;
+            for (size_t j = i; j < i + 10; ++j) {
+                mx2 += vex[j] / 10.0;
+                my2 += vey[j] / 10.0;
+            }
+            mean_err.push_back(std::hypot(mx2, my2));
         }
         const double p50 = pct(err, 0.5), p95 = pct(err, 0.95), mx = pct(err, 1.0);
-        // Breaks: the turn rate is ~170 ms old at a reversal. Straight: the host's jet comes in JetFrames, as the game
-        // host sends it, with its time to the millisecond and its velocity to 1/32 m/s (runs: p95 about 1.1 m/s).
+        // Breaks: the turn rate is ~170 ms old at a reversal. Straight: the per-State jitter described above (runs: p95
+        // about 1.0 m/s, p50 0.4); its 0.5 s mean is the real error.
         const double vbound = k == 0 ? 20.0 : 2.0;
         std::printf("    host %s: %zu bot States checked, error p50 %.2f p95 %.2f max %.2f m; the bot's own estimate p50 "
                     "%.2f p95 %.2f m (%u); best rtt %.1f ms, host age p90 %.0f ms, %u of %u host States\n",
@@ -7218,6 +7250,14 @@ void bot_formation_tests() {
         std::snprintf(what, sizeof(what), "%s: the bot's velocity is the formation point's (p50 %.1f, p95 %.1f m/s <= %.1f; "
                       "the host sends body rates)", bot::script_name(hs), pct(verr, 0.5), pct(verr, 0.95), vbound);
         expect(pct(verr, 0.95) <= vbound, what);
+        std::snprintf(what, sizeof(what), "%s: the wire carries the host's velocity (p95 %.3f m/s <= 0.1)", bot::script_name(hs),
+                      pct(wire_err, 0.95));
+        expect(wire_err.size() > duration * 10 && pct(wire_err, 0.95) <= 0.1, what);
+        if (k == 1) {
+            std::snprintf(what, sizeof(what), "straight: the bot's velocity, averaged over 0.5 s, is the formation point's (p95 %.2f m/s <= 0.5)",
+                          pct(mean_err, 0.95));
+            expect(!mean_err.empty() && pct(mean_err, 0.95) <= 0.5, what);
+        }
         std::snprintf(what, sizeof(what), "the bot's own formation estimate agrees with the host's view (p95 %.2f vs %.2f m)",
                       r.res.formation_p95, p95);
         expect(r.res.formation_n > err.size() / 2 && std::fabs(r.res.formation_p95 - p95) < 0.5 * bound + 1.0, what);
