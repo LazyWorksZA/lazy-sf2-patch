@@ -109,6 +109,36 @@ inline SeatRoutePlan plan_seat(int flight, int member, int player_flight, int pl
     return p;
 }
 
+/// <summary>What move_seat writes after the start: the seat's flight and member (+0x2b24, +0x2b28) and its aircraft
+/// (+0x1c, +0x20); ok false with why when the start built no aircraft there.</summary>
+struct SeatMoveWrite {
+    bool ok = false;
+    int flight = 0, member = 0;
+    uint32_t id = 0xffffffffu;
+    const char* why = "";
+};
+/// <param name="slot">The seat flight's slot (record +0x82); slot_members: that slot's member count after the start
+/// (0 when its spawn draw failed); id: the slot's member id there (-1: none).</param>
+inline SeatMoveWrite plan_move(const SeatRoutePlan& p, int slot, int slot_members, uint32_t id) {
+    SeatMoveWrite w;
+    w.flight = p.flight;
+    w.member = p.member;
+    w.id = id;
+    if (p.route != SeatRoute::Move)
+        w.why = "not a seat in another flight";
+    else if (slot < 0)
+        w.why = "its flight has no slot";
+    else if (p.member >= slot_members)
+        w.why = "its flight did not spawn that member";
+    else if (id == 0xffffffffu)
+        w.why = "it has no aircraft";
+    else {
+        w.ok = true;
+        w.why = "ok";
+    }
+    return w;
+}
+
 /// <summary>
 /// Whose choice a flight's current waypoint is on a client. The owner's decision (2026-11-26): for now every flight
 /// follows the host (the game ties #2's active waypoint to its lead, a remote copy on the client); later the

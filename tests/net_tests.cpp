@@ -12113,6 +12113,15 @@ void friendly_flight_seat_tests() {
         for (size_t i = 0; i < n; ++i)
             if (rows[i].seat == 4 && !rows[i].callsign[0]) flagged = (rows[i].flags & kLobbyRowDead) != 0;
         expect(flagged, "dead_seat_not_selectable: the roster shows the lost seat as dead");
+        LobbyBook many;
+        many.set_host("HOST", -1);
+        many.set_members(20, 1);
+        many.set_dead(0, true);
+        LobbyRow mr[kLobbyRows];
+        const size_t mn = many.rows(mr, LobbyBook::kHostTag);
+        bool zero_shown = false;
+        for (size_t i = 0; i < mn; ++i) zero_shown = zero_shown || mr[i].seat == 0;
+        expect(mn == 16 && !zero_shown, "dead_seat_not_selectable: with more seats than rows, the open seats take the rows first");
         const int two[] = {1, 4}, only_dead[] = {4};
         LobbyBook h;
         h.set_host("HOST", -1);
@@ -12152,9 +12161,28 @@ void friendly_flight_seat_tests() {
                    !seat_flight_usable(kFlightFiller, 0x2, 0x2, 4) && !seat_flight_usable(kFlightHelp, 0x2, 0x2, 4) &&
                    !seat_flight_usable(0, 0x2, 0x2, 0) && !seat_flight_usable(0, 0x2, 0, 4),
                "seat flights: friendly flights with members; no fillers, no help flight");
-        // A late joiner whose seat is in an escort flight already in the air takes the host's state of that seat.
+        // A late joiner whose seat is in an escort flight already in the air: the lobby's seat byte names the escort's
+        // list position, the start moves the player onto that flight's member, and the host's state of that seat is
+        // taken over where it flies.
+        const std::vector<SeatFlight> fl = friendly_flights(utf16_msn(
+            "[AircraftMission001]\r\nName=AUSTIN\r\nSize=2\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission002]\r\nName=A002\r\nSize=4\r\nAlignment=ENEMY\r\n"
+            "[AircraftMission003]\r\nName=DODGE\r\nSize=4\r\nAlignment=FRIENDLY\r\n"));
+        const std::vector<uint8_t> fs = flight_seats(fl);
+        Seat es{};
+        const bool listed = fl.size() == 2 && fl[1].index == 2 && fs.size() == 6 && fs[3] == 9 && seat_from_byte(fs[3], &es) &&
+                            es.flight == 2 && es.member == 1;
+        const SeatRoutePlan route = plan_seat(es.flight, es.member, 0, 2, fl[1].members, true, true);
+        const SeatMoveWrite mw = plan_move(route, 2, 4, 0x01000007u);
+        expect(listed && route.route == SeatRoute::Move && mw.ok && mw.flight == 2 && mw.member == 1 && mw.id == 0x01000007u,
+               "seat_in_airborne_flight_takes_over_in_place: DODGE 1-2 is seat 9, flight 2 (its list position); the "
+               "start moves the player to slot 2 member 1's aircraft");
+        expect(!plan_move(route, 2, 1, 0x01000007u).ok && !plan_move(route, 2, 4, 0xffffffffu).ok &&
+                   !plan_move(route, -1, 4, 0x01000007u).ok && !plan_move(plan_seat(0, 1, 0, 2, 2, true, false), 0, 2, 5).ok,
+               "seat move: a member the start did not build, no aircraft, no slot, or no move is refused (the lobby "
+               "pilot then leaves the session)");
         SeatStateMsg m{};
-        m.seat = seat_byte(Seat{2, 1});
+        m.seat = fs[3];
         m.flags = kSeatAlive | kSeatAirborne;
         uint8_t buf[sizeof(SeatStateMsg) + 8];
         SeatStateMsg back{};

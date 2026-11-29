@@ -430,6 +430,15 @@ void host_lobby_launch(uint32_t launch_seq);
 int host_lobby_seat_in(const std::vector<int>& seats);
 /// <summary>Game thread, in flight: a lobby seat's aircraft is lost (destroyed or never built), or not.</summary>
 void host_lobby_seat_dead(int seat, bool dead);
+/// <summary>Game thread: the seats the hosting lobby's pilots hold (the host's too); empty outside a hosted lobby.</summary>
+std::vector<int> host_lobby_held_seats();
+/// <summary>world_sync.cpp, a joined lobby session: this flight's seat could not be taken (the Welcome is refused).
+/// world_take_seat_failure hands the status text to the lobby once.</summary>
+bool world_seat_failed();
+bool world_take_seat_failure(std::string* text);
+/// <summary>client.cpp, game thread: leaves a welcomed session because our seat could not be taken (Bye 8, no retry
+/// this flight).</summary>
+void client_leave_seat_failed();
 /// <summary>world_sync.cpp: a host session's mission is armed for the next flight (Set up mission was Accepted).</summary>
 bool world_host_armed();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.

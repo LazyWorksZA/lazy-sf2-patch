@@ -1089,6 +1089,15 @@ int host_lobby_seat_in(const std::vector<int>& seats) {
     return g_core->lobby_host_seat_in(seats);
 }
 
+std::vector<int> host_lobby_held_seats() {
+    std::vector<int> out;
+    if (!g_running.load() || !g_core || !g_lobby_hash) return out;
+    const net::HostCore::LobbyView v = g_core->lobby_view();
+    for (size_t i = 0; i < v.count; ++i)
+        if (v.rows[i].callsign[0] && v.rows[i].seat != net::kNoSeat) out.push_back(v.rows[i].seat);
+    return out;
+}
+
 void host_lobby_seat_dead(int seat, bool dead) {
     if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_seat_dead(seat, dead);
 }

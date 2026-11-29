@@ -1561,6 +1561,25 @@ bool usable(const PlayerFlight& f, uint32_t friendly) {
     return seat_flight_usable(f.flags, f.side, friendly, f.members);
 }
 
+// A joined lobby pilot whose seat cannot be taken this flight. It must not fly the stock seat in the session: the host
+// drives that pilot's avatar on the seat's aircraft, and the stock seat may be the host's jet, so two pilots would
+// share one jet. Freeing the seat (kNoSeat) would not help: this PC would still fly the stock seat's aircraft, which
+// another PC owns. So the pilot leaves the session for this flight (its Welcome is refused, or it says Bye if already
+// welcomed), and the lobby shows why when it is back.
+std::string g_seat_fail;          // why this flight's seat could not be taken (empty: taken, or not a lobby)
+bool g_seat_fail_shown = true;    // the lobby has shown it
+void seat_failed(const char* why) {
+    if (!g_join || !g_lobby_hash || !g_seat_fail.empty()) return;
+    std::string label = "seat " + std::to_string(g_seat);
+    net::LobbyRosterMsg r{};
+    uint32_t rtt = 0;
+    if (g_fetch && g_fetch->roster(&r, &rtt)) label = net::seat_label(g_seat, r.flights, r.flight_count);
+    g_seat_fail = "Couldn't take seat " + label + ": " + why + ". You left the session for this flight.";
+    g_seat_fail_shown = false;
+    LOG("world: seat: ERR %s", g_seat_fail.c_str());
+    if (client_welcomed()) client_leave_seat_failed();
+}
+
 // The seat bytes of the mission's friendly flights, as the lobby lists them (from the saved file there).
 std::vector<int> mission_seats(const void* msn) {
     std::vector<int> out;
@@ -1661,10 +1680,12 @@ bool apply_seat(void* msn, SeatRoutePlan* plan) {
     net::Seat s;
     if (!read_player_flight(msn, &pf)) {
         LOG("world: seat: refused (the player flight could not be read); stock seat");
+        seat_failed("the mission's player flight could not be read");
         return false;
     }
     if (!net::seat_from_byte(net::seat_wire(g_seat), &s)) {
         LOG("world: seat: refused (seat %d is not a seat byte); stock seat", g_seat);
+        seat_failed("it is not a seat");
         return false;
     }
     PlayerFlight tf{};
@@ -1682,6 +1703,7 @@ bool apply_seat(void* msn, SeatRoutePlan* plan) {
         case SeatRoute::Refused:
             LOG("world: seat: refused (%s: seat %d is member %d of flight %d, %d members; the player flight is %d); "
                 "stock seat", plan->why, g_seat, s.member, s.flight, have ? tf.members : 0, pf.index);
+            seat_failed(plan->why);
             return false;
         case SeatRoute::Move:
             LOG("world: seat: the player takes member %d of flight %d (%d members) after the start; the start keeps "
@@ -1692,6 +1714,7 @@ bool apply_seat(void* msn, SeatRoutePlan* plan) {
     }
     if (!write_player_member(msn, s.member)) {
         LOG("world: ERR seat: writing the member index faulted; stock seat");
+        seat_failed("the mission could not be written");
         return false;
     }
     LOG("world: seat: the player takes member %d (x-%d) of flight %d (%d members) instead of member %d", s.member,
@@ -1719,18 +1742,27 @@ bool write_player_seat(void* msn, const PlayerFlight& tf, int flight, int member
 // After the start, before FlightEngine makes the mission's player object the player (it reads +0x1c next): the
 // player moves to the seat's aircraft, as the start would have put it there (+0x2b24/+0x2b28, +0x1c/+0x20, the
 // member's pilot field, and awake). SetPlayer then loads its cockpit and avionics as for any player aircraft.
+// The pilot value slot 32 writes into the player member before the start (record +0xa76) is not moved: the start has
+// built the aircraft from the record already, so a copy now would reach only the record, and the seat's aircraft was
+// built from its flight's own value, the same on every PC.
 void move_seat(void* msn, const SeatRoutePlan& p) {
     PlayerFlight tf{};
     SlotTable t{};
+    SlotRaw sr{};
     uint32_t id = 0xffffffffu;
-    if (!read_flight_at(msn, p.flight, &tf) || !read_slot_table(msn, &t) || !read_member_id(t, tf.slot, p.member, &id) ||
-        id == 0xffffffffu) {
-        LOG("world: ERR seat: member %d of flight %d (slot %d) has no aircraft after the start; the player keeps the "
-            "player flight's seat", p.member, p.flight, tf.slot);
+    const bool read = read_flight_at(msn, p.flight, &tf) && read_slot_table(msn, &t) && tf.slot >= 0 &&
+                      tf.slot < t.count && read_slot(t, tf.slot, &sr);
+    if (read) read_member_id(t, tf.slot, p.member, &id);
+    const SeatMoveWrite w = plan_move(p, read ? tf.slot : -1, read ? sr.members : 0, id);
+    if (!w.ok) {
+        LOG("world: ERR seat: member %d of flight %d (slot %d): %s after the start; the player keeps the player "
+            "flight's seat", p.member, p.flight, tf.slot, w.why);
+        seat_failed(w.why);
         return;
     }
-    if (!write_player_seat(msn, tf, p.flight, p.member, id)) {
+    if (!write_player_seat(msn, tf, w.flight, w.member, w.id)) {
         LOG("world: ERR seat: moving the player to member %d of flight %d faulted", p.member, p.flight);
+        seat_failed("the mission could not be written");
         return;
     }
     // A later flight is built asleep (its formation wakes it at its start time): the player's aircraft is awake now.
@@ -1775,10 +1807,41 @@ void check_seat(void* msn) {
 
 void* g_remote_deferred = nullptr;  // the MSN whose mark pass waits for the host's session (game thread)
 
+void* seat_object(int seat);
+// Hosting a lobby, after the start: every seat a pilot holds is awake on the host (a later flight is built asleep), so
+// a client's avatar flies from the start; the stream's awake event wakes it on the other PCs.
+void wake_held_seats(void* msn) {
+    const std::vector<int> held = host_lobby_held_seats();
+    if (held.empty()) return;
+    StreamMasks mk[2];
+    if (!read_stream_masks(mk)) {
+        LOG("world: seats: ERR the flag masks could not be read; held seats are not woken");
+        return;
+    }
+    PlayerFlight pf{};
+    const int anchor = read_player_flight(msn, &pf) ? pf.index : -1;
+    int woken = 0, missing = 0;
+    for (const int seat : held) {
+        if (seat / net::kSeatMembers == anchor) continue;  // the player flight starts awake
+        BYTE* obj = static_cast<BYTE*>(seat_object(seat));
+        if (obj && set_flags(obj, mk[0].awake, mk[0].asleep))
+            ++woken;
+        else
+            ++missing;
+    }
+    if (woken || missing)
+        LOG("world: seats: %d held seats in other flights woken at the start%s", woken,
+            missing ? " (some have no aircraft)" : "");
+}
+
 // Hosting a lobby: the seat the host flies is the book's among this mission's seats, taken as the flight starts.
 void host_lobby_seat(void* msn) {
     if (g_join || g_seat_from_env) return;
-    const int s = host_lobby_seat_in(mission_seats(msn));
+    // The book's own seats (the published file's flights); the mission's when nothing is published yet.
+    std::vector<int> seats;
+    for (const uint8_t b : net::flight_seats(g_seat_flights)) seats.push_back(b);
+    if (seats.empty()) seats = mission_seats(msn);
+    const int s = host_lobby_seat_in(seats);
     if (s == -2) return;
     LOG("world: the lobby gives the host seat %d (flight %d, member %d)%s", s, s < 0 ? -1 : s / net::kSeatMembers,
         s < 0 ? -1 : s % net::kSeatMembers, s == g_seat ? "" : " (changed)");
@@ -1788,9 +1851,11 @@ void host_lobby_seat(void* msn) {
 int __fastcall h_Slot32(void* msn) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const bool ours = sm && msn == at_rva(sm, kRvaMsn);
-    const bool world = g_mode == Mode::Save || g_join;  // a shared world: every PC builds the same one
+    // A shared world or its replay: every PC (and a LAZYSF2_WORLD_LOAD run of its file) builds the same one.
+    const bool world = g_mode != Mode::Off || g_join;
     if (ours && g_mode == Mode::Save) host_lobby_seat(msn);
     if (!ours || (g_seat < 0 && !g_remote && !world)) return o_Slot32(msn);
+    g_seat_fail.clear();  // a new flight
     if (world) force_seat_flights(msn);
     if (g_remote) remote_before_start();
     SeatRoutePlan plan{};
@@ -1798,6 +1863,7 @@ int __fastcall h_Slot32(void* msn) {
     const int r = o_Slot32(msn);
     if (seated && plan.route == SeatRoute::Move) move_seat(msn, plan);
     if (seated) check_seat(msn);
+    if (g_mode == Mode::Save) wake_held_seats(msn);
     if (g_remote) {
         if (g_join && !client_welcomed()) {
             // We loaded first: our world stays local (we own it) until the host's session; then it is offered to the
@@ -3920,6 +3986,7 @@ void world_session_end() {
     g_remote = false;
     g_remote_on = false;  // our world is local again (as after a handover takeover)
     g_seat = -1;
+    g_seat_fail.clear();
     g_tag = 0;
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
@@ -4045,8 +4112,20 @@ void world_set_own_seat(int seat) {
 }
 bool world_fetch_host_unknown() { return g_fetch && g_fetch->host_unknown(); }
 
+bool world_seat_failed() { return !g_seat_fail.empty(); }
+bool world_take_seat_failure(std::string* text) {
+    if (g_seat_fail.empty() || g_seat_fail_shown) return false;
+    g_seat_fail_shown = true;
+    *text = g_seat_fail;
+    return true;
+}
+
 bool world_client_welcome(uint32_t mission_id, uint8_t seat, uint8_t host_seat) {
     if (!g_join) return true;
+    if (!g_seat_fail.empty()) {
+        LOG("world: join: our seat could not be taken this flight; leaving (Bye 8)");
+        return false;
+    }
     if (g_join_no_theatre) {
         LOG("world: join: the host's mission is in a theatre this PC does not have; leaving (Bye 8). Install the "
             "theatre to join this mission");
@@ -4106,7 +4185,7 @@ void world_on_modules_loaded() {
     };
     // Only what the switches need: slot 32 for the seat and the remote pass; the start, the getter and the keyed
     // spawn draws for save/load.
-    const bool slot32 = g_seat >= 0 || g_remote || g_mode == Mode::Save;
+    const bool slot32 = g_seat >= 0 || g_remote || g_mode != Mode::Off;
     const HookDef* sm_defs = slot32 ? kSmAll : kSmAll + 1;
     const size_t sm_n = (slot32 ? 1 : 0) + (g_mode != Mode::Off ? 6 : 0);
     if (g_mode != Mode::Off)

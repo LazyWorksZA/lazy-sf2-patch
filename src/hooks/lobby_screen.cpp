@@ -618,6 +618,8 @@ void show_roster(const Roster& r) {
 }
 
 void session_frame() {
+    if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
+        set_status(widen_ansi(failed.c_str()).c_str());
     if (g_screen == Screen::Host) {
         uint16_t port = 0;
         bool failed = false;

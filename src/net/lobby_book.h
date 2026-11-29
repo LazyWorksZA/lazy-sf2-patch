@@ -18,8 +18,8 @@ public:
     static constexpr size_t kMax = kMaxPilots;              // pilots, the host included
     static constexpr uint64_t kExpireMs = 20000;   // a client not heard of for this long has left (it asks every second)
     static constexpr uint32_t kHostTag = 0;        // the host's own row (client tags are never 0)
-    static constexpr uint8_t kRefused = 0xff;
-    static constexpr int kMaxSeats = 255;          // seat bytes 0..254      // update: not this sender's row (no answer is sent)
+    static constexpr uint8_t kRefused = 0xff;      // update: not this sender's row (no answer is sent)
+    static constexpr int kMaxSeats = 255;          // seat bytes 0..254
 
     /// <summary>The seats of a new mission (ascending): seats it does not have are dropped, and pilots without a seat
     /// get the first free one (the host first, then in join order). Seats it has are kept; dead marks are cleared.
@@ -222,14 +222,16 @@ public:
             r.flags = static_cast<uint8_t>((p_[i].tag == kHostTag ? kLobbyRowHost : 0) | (p_[i].ready ? kLobbyRowReady : 0) |
                                            (p_[i].tag == you ? kLobbyRowYou : 0));
         }
-        for (size_t i = 0; i < nseats_ && k < static_cast<size_t>(kLobbyRows); ++i) {
-            const int m = seats_[i];
-            if (held(m)) continue;
-            LobbyRow& r = out[k++];
-            r = LobbyRow{};
-            r.seat = static_cast<uint8_t>(m);
-            if (dead(m)) r.flags = kLobbyRowDead;
-        }
+        // Free seats, the open ones first: a lost seat only fills a row that is left over.
+        for (int pass = 0; pass < 2; ++pass)
+            for (size_t i = 0; i < nseats_ && k < static_cast<size_t>(kLobbyRows); ++i) {
+                const int m = seats_[i];
+                if (held(m) || dead(m) != (pass == 1)) continue;
+                LobbyRow& r = out[k++];
+                r = LobbyRow{};
+                r.seat = static_cast<uint8_t>(m);
+                if (pass == 1) r.flags = kLobbyRowDead;
+            }
         // Stable insertion sort by seat (kNoSeat, 255, sorts last).
         for (size_t i = 1; i < k; ++i) {
             const LobbyRow r = out[i];

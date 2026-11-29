@@ -399,6 +399,7 @@ void handle_welcome(void* player, const ClientEvent& e, double wall) {
     if (first && !world_client_welcome(w.mission_id, w.seat, w.host_seat)) {
         g_core->bye(net::kByeWrongMission);
         g_leaving = true;
+        if (world_seat_failed()) g_blocked = true;  // no retry this flight: the seat cannot be taken here
         return;
     }
     g_welcome = w;
@@ -1103,5 +1104,13 @@ void client_shutdown() {
 }
 
 bool client_welcomed() { return g_welcomed.load(std::memory_order_relaxed); }
+
+void client_leave_seat_failed() {
+    if (!g_running.load() || g_link != Link::Running || g_leaving || g_disconnected) return;
+    g_core->bye(net::kByeWrongMission);
+    g_leaving = true;
+    g_blocked = true;
+    LOG("net: client: our seat could not be taken; leaving the session (Bye 8), no retry this flight");
+}
 
 }  // namespace LazyWorks::SF2Patch::hooks
