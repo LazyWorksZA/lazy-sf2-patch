@@ -5,9 +5,11 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/player_epoch.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -15,7 +17,15 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kUpdateRva = 0x466c0;  // AircraftObject::Update
+// ObjectManager.dll: the Update pass, one call per simulation step (thiscall(mgr, float dt)); see lazy-sf2-recon
+// recon-notes §18.3 and §20.1.4.
+constexpr DWORD kPassTimestamp = 0x51d21fa8;
+constexpr DWORD kPassImageSize = 0x28000;
+constexpr DWORD kPassRva = 0x2ab0;
+constexpr BYTE kPassPrologue[9] = {0x55, 0x8b, 0xec, 0x51, 0xd9, 0x45, 0x08, 0x56, 0x57};
 constexpr int kMaxCallbacks = 12;
+constexpr int kMaxClockCallbacks = 12;
+constexpr uint64_t kLiveSteps = 2;  // the player's last Update is at most this many clock steps old
 constexpr unsigned kDtStatSteps = 300;
 constexpr ULONGLONG kRevalidateMs = 1000;  // re-check the cached player under the lock this often
 constexpr ULONGLONG kStaleMs = 250;        // no player step for this long while others update: cache suspect
@@ -23,18 +33,24 @@ constexpr ULONGLONG kRetryMs = 50;         // minimum gap between lock-taking re
 
 using Update_t = void(__fastcall*)(void* self, void* edx, float dt);
 Update_t o_Update = nullptr;
+using Pass_t = void(__fastcall*)(void* self, void* edx, float dt);
+Pass_t o_Pass = nullptr;
+HMODULE g_pass_module = nullptr;
+std::atomic<bool> g_clock_on_pass{false};
 
 std::atomic<SimStepCallback> g_callbacks[kMaxCallbacks];
 std::atomic<int> g_callback_count{0};
+std::atomic<SimClockCallback> g_clock_callbacks[kMaxClockCallbacks];
+std::atomic<int> g_clock_callback_count{0};
 std::atomic<bool> g_run_active{false};
 
 // Game thread only.
 double g_game_time = 0;
 uint64_t g_steps = 0;
 void* g_player = nullptr;  // cached player aircraft, or null
-uint64_t g_player_seq = 0;  // construction seq of the cached player; 0 = none cached
-bool g_player_lost = false;  // a player was cached and has been destroyed; cleared when a new one is found
-uint32_t g_player_epoch = 0;  // bumped on every loss and every change of player
+PlayerEpoch g_pe;  // cur_seq = construction seq of the cached player; lost = it has been destroyed
+uint64_t g_player_step = 0;  // g_steps + 1 at the player's last Update; 0 = not since it was found
+bool g_gone_logged = false;
 ULONGLONG g_last_player_tick = 0;  // tick of the last player step
 ULONGLONG g_last_validate = 0;     // tick of the last refresh or validation
 uint32_t g_player_gen = 0;         // g_aircraft_generation when the cache was last refreshed or validated
@@ -73,23 +89,19 @@ void player_cb(const LiveAircraft* list, size_t n, void* vctx) {
 // Applies the result of a table lookup to the cache. Outside the lock, so it may log.
 void apply_player(const PlayerCtx& c) {
     if (c.found) {
-        if (g_player_seq != 0 && c.seq != g_player_seq) {
+        if (g_pe.cur_seq != 0 && c.seq != g_pe.cur_seq) {
             // The table emptied and refilled while no step noticed (mission end, then a new load): a loss, then a
             // new player.
-            ++g_player_epoch;
             LOG("sim: player lost (destroyed); a new player was chosen");
         }
+        if (c.seq != g_pe.cur_seq) g_player_step = 0;
         g_player = c.obj;
-        g_player_seq = c.seq;
-        g_player_lost = false;  // the tracker logs "player chosen"
+        g_pe.on_found(c.seq);  // the tracker logs "player chosen"
+        g_gone_logged = false;
         return;
     }
-    const bool had = g_player_seq != 0;
     g_player = nullptr;
-    g_player_seq = 0;
-    if (had) {
-        g_player_lost = true;
-        ++g_player_epoch;
+    if (g_pe.on_lost()) {
         LOG("sim: player lost (destroyed); unknown until the aircraft table empties and a new one is constructed");
     }
 }
@@ -110,10 +122,47 @@ void report_dt_stats() {
         g_dt_min * 1000.0, g_dt_max * 1000.0, g_dt_sum / kDtStatSteps * 1000.0);
 }
 
+// Checks the cached player under the probe lock. False if it is gone (the cache is cleared).
+bool validate_player(ULONGLONG now) {
+    g_last_validate = now;
+    g_player_gen = g_aircraft_generation.load(std::memory_order_acquire);
+    PlayerCtx c;
+    c.obj = g_player;
+    c.seq = g_pe.cur_seq;
+    c.validate = true;
+    probe_with_aircraft(player_cb, &c);
+    if (!c.found) apply_player(c);  // destroyed (or its address was reused): the player is now unknown
+    return c.found;
+}
+
+void advance_clock(float dt) {
+    g_game_time += static_cast<double>(dt);
+    ++g_steps;
+    if (g_dt_n < kDtStatSteps) {
+        const double d = static_cast<double>(dt);
+        if (g_dt_n == 0 || d < g_dt_min) g_dt_min = d;
+        if (g_dt_n == 0 || d > g_dt_max) g_dt_max = d;
+        g_dt_sum += d;
+        if (++g_dt_n == kDtStatSteps) report_dt_stats();
+    }
+    if (g_run_active.load(std::memory_order_relaxed) && g_game_time >= g_next_log) {
+        LOG("sim: t=%.1fs steps=%llu", g_game_time, static_cast<unsigned long long>(g_steps));
+        g_next_log = static_cast<double>(static_cast<long long>(g_game_time)) + 1.0;
+    }
+}
+
+void run_clock_callbacks(float dt) {
+    const int n = g_clock_callback_count.load(std::memory_order_acquire);
+    for (int i = 0; i < n; ++i) {
+        if (SimClockCallback cb = g_clock_callbacks[i].load(std::memory_order_relaxed)) cb(dt);
+    }
+}
+
 // The player is cached from the tracker's is_player flag and never replaced by another aircraft. Re-check it under
 // the probe lock only when needed (once per second, destroy generation changed, or it stopped stepping), throttled.
 void __fastcall h_Update(void* self, void* edx, float dt) {
     o_Update(self, edx, dt);
+    const bool on_pass = g_clock_on_pass.load(std::memory_order_relaxed);
     bool is_player = false;
     if (self == g_player && self) {
         is_player = true;
@@ -123,17 +172,7 @@ void __fastcall h_Update(void* self, void* edx, float dt) {
         // An aircraft was destroyed (or an address reused) since the last check: the cached pointer may now
         // belong to a new aircraft, so check at once instead of waiting for the periodic re-check.
         if (gen != g_player_gen || now - g_last_validate >= kRevalidateMs) {
-            g_last_validate = now;
-            g_player_gen = gen;
-            PlayerCtx c;
-            c.obj = g_player;
-            c.seq = g_player_seq;
-            c.validate = true;
-            probe_with_aircraft(player_cb, &c);
-            if (!c.found) {  // destroyed (or its address was reused): the player is now unknown
-                apply_player(c);
-                is_player = false;
-            }
+            if (!validate_player(now)) is_player = false;
         }
     } else {
         // Another aircraft: go to the lock only when no player is cached, none stepped lately, or an aircraft was
@@ -142,31 +181,40 @@ void __fastcall h_Update(void* self, void* edx, float dt) {
         const bool changed = g_aircraft_generation.load(std::memory_order_acquire) != g_player_gen;
         // After a loss, look again only when the generation changed: a new player needs the table to empty and
         // refill, and both bump it.
-        const bool need = g_player ? (changed || now - g_last_player_tick >= kStaleMs) : (!g_player_lost || changed);
+        const bool need = g_player ? (changed || now - g_last_player_tick >= kStaleMs) : (!g_pe.lost || changed);
         if (need && now - g_last_validate >= kRetryMs) {
             refresh_player(now);
             is_player = self == g_player && self;
         }
     }
     if (is_player) {
-        g_game_time += static_cast<double>(dt);
-        ++g_steps;
-        if (g_dt_n < kDtStatSteps) {
-            const double d = static_cast<double>(dt);
-            if (g_dt_n == 0 || d < g_dt_min) g_dt_min = d;
-            if (g_dt_n == 0 || d > g_dt_max) g_dt_max = d;
-            g_dt_sum += d;
-            if (++g_dt_n == kDtStatSteps) report_dt_stats();
-        }
-        if (g_run_active.load(std::memory_order_relaxed) && g_game_time >= g_next_log) {
-            LOG("sim: t=%.1fs steps=%llu", g_game_time, static_cast<unsigned long long>(g_steps));
-            g_next_log = static_cast<double>(static_cast<long long>(g_game_time)) + 1.0;
-        }
+        if (!on_pass) advance_clock(dt);  // fallback: the clock follows the player's Update
+        g_player_step = g_steps + 1;
     }
     const int n = g_callback_count.load(std::memory_order_acquire);
     for (int i = 0; i < n; ++i) {
         if (SimStepCallback cb = g_callbacks[i].load(std::memory_order_relaxed)) cb(self, dt, is_player);
     }
+    if (is_player && !on_pass) run_clock_callbacks(dt);
+}
+
+// The ObjectManager Update pass: once per simulation step, whether or not the player's jet still steps.
+void __fastcall h_Pass(void* self, void* edx, float dt) {
+    o_Pass(self, edx, dt);
+    if (!g_clock_on_pass.load(std::memory_order_relaxed)) return;
+    // Only in a flight: a player was found since the table last emptied (or has been lost in it).
+    if (!g_player && !g_pe.lost) return;
+    const ULONGLONG now = GetTickCount64();
+    if (g_player) {
+        const uint32_t gen = g_aircraft_generation.load(std::memory_order_acquire);
+        if (gen != g_player_gen || now - g_last_validate >= kRevalidateMs) validate_player(now);
+    }
+    advance_clock(dt);
+    if (g_pe.lost && !g_gone_logged) {
+        g_gone_logged = true;
+        LOG("sim: player jet gone; the clock and the network keep running");
+    }
+    run_clock_callbacks(dt);
 }
 
 }  // namespace
@@ -175,11 +223,11 @@ bool sim_player_known() { return g_player != nullptr; }
 
 void sim_player_retarget() {
     g_player = nullptr;
-    g_player_seq = 0;
-    g_player_lost = false;
+    g_pe.retarget();
     g_last_validate = 0;
 }
-uint32_t sim_player_epoch() { return g_player_epoch; }
+uint32_t sim_player_epoch() { return g_pe.epoch; }
+uint32_t sim_player_change_epoch() { return g_pe.change; }
 double sim_game_time() { return g_game_time; }
 uint64_t sim_step_count() { return g_steps; }
 
@@ -197,20 +245,79 @@ bool sim_register_step_callback(SimStepCallback cb) {
     return false;
 }
 
+bool sim_register_clock_callback(SimClockCallback cb) {
+    if (!cb) return false;
+    for (int i = 0; i < kMaxClockCallbacks; ++i) {
+        SimClockCallback expected = nullptr;
+        if (g_clock_callbacks[i].compare_exchange_strong(expected, cb) || expected == cb) {
+            int cur = g_clock_callback_count.load();
+            while (cur < i + 1 &&
+                   !g_clock_callback_count.compare_exchange_weak(cur, i + 1, std::memory_order_release)) {
+            }
+            return true;
+        }
+    }
+    return false;
+}
+
 void sim_set_run_active(bool active) { g_run_active.store(active, std::memory_order_relaxed); }
+
+namespace {
+void pass_remove() {
+    g_clock_on_pass.store(false);
+    if (g_pass_module) {
+        MH_STATUS s = MH_RemoveHook(at_rva(g_pass_module, kPassRva));
+        (void)s;  // MH_ERROR_NOT_CREATED is expected
+        g_pass_module = nullptr;
+    }
+}
+
+// Hooks the Update pass; false (the clock stays on the player's Update) if the module or build is not as expected.
+bool pass_install() {
+    pass_remove();
+    HMODULE m = GetModuleHandleW(L"ObjectManager.dll");
+    if (!m || !is_expected_build(m, kPassTimestamp, kPassImageSize, "ObjectManager.dll")) return false;
+    if (std::memcmp(at_rva(m, kPassRva), kPassPrologue, sizeof(kPassPrologue)) != 0) {
+        LOG("sim: ObjectManager Update pass: unexpected prologue; the pass hook is disabled");
+        return false;
+    }
+    if (!create_and_enable(at_rva(m, kPassRva), reinterpret_cast<void*>(&h_Pass), reinterpret_cast<void**>(&o_Pass),
+                           "ObjectManager Update pass")) {
+        return false;
+    }
+    g_pass_module = m;
+    g_clock_on_pass.store(true);
+    return true;
+}
+}  // namespace
 
 bool sim_install(HMODULE aircraft_dll) {
     const bool ok = create_and_enable(at_rva(aircraft_dll, kUpdateRva), reinterpret_cast<void*>(&h_Update),
                                       reinterpret_cast<void**>(&o_Update), "AircraftObject Update");
-    if (ok) LOG("sim: game clock and step callbacks on (aircraft Update hook)");
-    return ok;
+    if (!ok) return false;
+    static bool logged = false;
+    const bool on_pass = pass_install();
+    if (!logged) {
+        logged = true;
+        LOG(on_pass ? "sim: game clock on the object update pass"
+                    : "sim: the object update pass is not hooked; the game clock follows the player's aircraft Update");
+    }
+    LOG("sim: game clock and step callbacks on (aircraft Update hook)");
+    return true;
 }
 
 void sim_remove(HMODULE aircraft_dll) {
     MH_STATUS s = MH_RemoveHook(at_rva(aircraft_dll, kUpdateRva));
     (void)s;  // MH_ERROR_NOT_CREATED is expected
+    pass_remove();
 }
 
+bool sim_clock_on_pass() { return g_clock_on_pass.load(std::memory_order_relaxed); }
+
 void* sim_player_object() { return g_player; }
+
+void* sim_live_player_object() {
+    return g_player && g_player_step != 0 && g_steps + 1 - g_player_step <= kLiveSteps ? g_player : nullptr;
+}
 
 }  // namespace LazyWorks::SF2Patch::hooks

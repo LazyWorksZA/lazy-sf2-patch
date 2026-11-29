@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "hooks/player_epoch.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
@@ -12257,6 +12258,31 @@ void friendly_flight_seat_tests() {
     }
 }
 
+// The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
+void player_epoch_tests() {
+    std::printf("player epoch: loss and change\n");
+    using LazyWorks::SF2Patch::hooks::PlayerEpoch;
+    PlayerEpoch e;
+    e.on_found(5);  // the first player of the run
+    expect(e.change == 0 && e.epoch == 0, "the first player is no change");
+    expect(e.on_lost() && e.lost && e.epoch == 1 && e.change == 0, "a loss moves epoch, not change");
+    expect(!e.on_lost() && e.epoch == 1, "a second loss report is nothing");
+    e.on_found(9);  // a new flight: the table emptied and refilled
+    expect(e.change == 1 && !e.lost && e.epoch == 1, "a new player after a loss is a change");
+    e.on_found(9);
+    expect(e.change == 1, "the same player found again is no change");
+    e.on_found(12);  // loss and refill noticed in one lookup
+    expect(e.change == 2 && e.epoch == 2, "a new player without a seen loss is a change and a loss");
+    e.retarget();
+    e.on_found(30);
+    expect(e.change == 2 && e.epoch == 2, "a hand-picked player is neither");
+    PlayerEpoch f;
+    f.on_found(3);
+    f.on_lost();
+    f.on_found(3);
+    expect(f.change == 0, "the same jet back after a loss is no change");
+}
+
 // Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
 // rows and seats hold through a flight; a 16th session is refused; a row with an open session never expires.
 void full_session_fetch_tests() {
@@ -12576,6 +12602,7 @@ int main(int argc, char** argv) {
     sixteen_pilot_tests();
     friendly_flight_seat_tests();
     full_session_fetch_tests();
+    player_epoch_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

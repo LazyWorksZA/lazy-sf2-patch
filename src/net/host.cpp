@@ -134,7 +134,7 @@ bool g_world_behind[net::kMaxClients] = {};  // a client whose world events coul
 uint32_t g_newest_gen[net::kMaxClients] = {};  // per slot: the newest connection generation seen in a Connect event
 constexpr double kHoldTimeout = 5.0;  // game seconds from the Welcome to the first State, before the avatar is released
 constexpr double kParkAfter = 10.0;   // game seconds without a State before a connected client's avatar is given back
-uint32_t g_epoch = 0;        // sim_player_epoch() when the current session started
+uint32_t g_epoch = 0;        // sim_player_change_epoch() when the current session started
 uint32_t g_checked_gen = 0;  // g_aircraft_generation at the last liveness check
 double g_next_report = 0;
 unsigned g_send_fail = 0;  // messages the core's out queue refused since the last report
@@ -340,6 +340,10 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
         std::snprintf(why, sizeof(why), "it flies in another theatre (its hash %08x; the host is in %s, hash %08x)",
                       static_cast<unsigned>(h.theatre_hash), theatre.c_str(), static_cast<unsigned>(theatre_hash));
         reject(slot, gen, net::kByeWrongTheatre, why, callsign);
+        return;
+    }
+    if (!player) {
+        reject(slot, gen, kByeBusy, "the host's jet is gone", callsign);
         return;
     }
     double ppos[3];
@@ -784,8 +788,8 @@ void pump(void* player, double now) {
 }
 
 void report(void* player, double /*now*/) {
-    double pp[3];
-    obj_read(player, kOffPos, pp, 3);
+    double pp[3] = {};
+    if (player) obj_read(player, kOffPos, pp, 3);
     LOG("net: host jet: %u PeerFrames sent to %d client(s) (%u older frames not sent)", g_tx_states, g_peers->count(),
         g_peers->take_frames_superseded());
     g_tx_states = 0;
@@ -858,18 +862,22 @@ bool world_send(const uint8_t* data, size_t len, bool reliable) {
 void world_tick(void* player, double now) {
     double pl[1 + net::kMaxClients][3];
     int np = 0;
-    obj_read(player, kOffPos, pl[np++], 3);
+    if (player) obj_read(player, kOffPos, pl[np++], 3);
     for (int s = 0; s < net::kMaxClients; ++s)
         if (g_av[s].active && g_av[s].h.obj) obj_read(g_av[s].h.obj, kOffPos, pl[np++], 3);
     world_host_tick(now, pl, np, world_send, world_send_to);
-    world_avatar_tick(player, 0, [](const uint8_t* d, size_t n) {
-        net::AvatarStateMsg m;
-        if (net::decode(d, n, m) == net::Status::Ok) g_avatar_states.set(m);
-        return g_nclients == 0 || world_send(d, n, true);  // alone: kept for the first joiner
-    });
+    if (player) {
+        world_avatar_tick(player, 0, [](const uint8_t* d, size_t n) {
+            net::AvatarStateMsg m;
+            if (net::decode(d, n, m) == net::Status::Ok) g_avatar_states.set(m);
+            return g_nclients == 0 || world_send(d, n, true);  // alone: kept for the first joiner
+        });
+    }
     if (g_nclients > 0) {
-        stores_tick(player);
-        damage_tick(player);
+        if (player) {
+            stores_tick(player);
+            damage_tick(player);
+        }
         mission_clock_tick();
     }
     for (int s = 0; s < net::kMaxClients; ++s) {
@@ -884,12 +892,13 @@ void world_tick(void* player, double now) {
     }
 }
 
-void on_step(void* aircraft, float dt, bool is_player) {
+// Once per simulation step, whether or not the host's jet still steps: a death does not end the session.
+void on_clock(float dt) {
     if (!g_running.load(std::memory_order_relaxed)) return;
-    // The player changed (mission end, new flight): the session is over, and the published host time is stale.
-    // Check liveness first, so that only aircraft that still exist get their flags written.
-    if (sim_player_epoch() != g_epoch) {
-        g_epoch = sim_player_epoch();
+    // A new player (mission end, new flight): the session is over, and the published host time is stale. A loss
+    // alone is not. Check liveness first, so that only aircraft that still exist get their flags written.
+    if (sim_player_change_epoch() != g_epoch) {
+        g_epoch = sim_player_change_epoch();
         if (g_nclients > 0) {
             bool live[net::kMaxClients];
             check_live(live);
@@ -898,26 +907,30 @@ void on_step(void* aircraft, float dt, bool is_player) {
         }
         g_core->reset_host_time();  // no Pongs, and no States passed, until the new player's first step
         g_order.reset();  // check the order again for the new player
-        g_order_shift = false;
+        g_order_shift = sim_clock_on_pass();
     } else if (g_nclients > 0 && g_aircraft_generation.load(std::memory_order_acquire) != g_checked_gen) {
         release_dead();  // an aircraft was destroyed since the last check: is one of ours gone?
     }
     const double now = sim_game_time();
     g_now = now;
-    if (is_player) {
-        g_player_dt = dt;
-        pump(aircraft, now);
-        if (g_nclients > 0) record_host_state(aircraft, now);
-        if (g_nclients > 0 && g_tick.due(now)) send_host_state(aircraft, now);
-        // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
-        if (world_host_streaming()) world_tick(aircraft, now);
-        if (g_nclients > 0 && now >= g_next_report) {
-            report(aircraft, now);
-            g_next_report = std::floor(now) + 1.0;
-        }
+    g_player_dt = dt;
+    void* const player = sim_live_player_object();
+    pump(player, now);
+    if (player && g_nclients > 0) record_host_state(player, now);
+    if (player && g_nclients > 0 && g_tick.due(now)) send_host_state(player, now);
+    // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
+    if (world_host_streaming()) world_tick(player, now);
+    if (g_nclients > 0 && now >= g_next_report) {
+        report(player, now);
+        g_next_report = std::floor(now) + 1.0;
     }
-    if (g_nclients == 0) return;
-    check_order(aircraft, is_player);
+}
+
+// Per aircraft: the frame-order check and the avatars' steps.
+void on_step(void* aircraft, float /*dt*/, bool is_player) {
+    if (!g_running.load(std::memory_order_relaxed) || g_nclients == 0) return;
+    const double now = sim_game_time();
+    if (!sim_clock_on_pass()) check_order(aircraft, is_player);
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (g_av[s].active && avatar_is(g_av[s].h, aircraft)) avatar_step(s, now);
     }
@@ -983,7 +996,7 @@ namespace {
 // Creates the per-session objects (a fresh core each session: its queues and mission start empty) and registers
 // the step callback (once; it does nothing while g_running is false).
 bool make_objects() {
-    if (!sim_register_step_callback(on_step)) {
+    if (!sim_register_step_callback(on_step) || !sim_register_clock_callback(on_clock)) {
         LOG("net: host off (no free step callback slot)");
         return false;
     }
@@ -1012,9 +1025,9 @@ bool start_running() {
     std::memset(g_world_behind, 0, sizeof(g_world_behind));
     std::memset(g_newest_gen, 0, sizeof(g_newest_gen));
     g_order.reset();
-    g_order_shift = false;
+    g_order_shift = sim_clock_on_pass();  // the pass advances the clock after every aircraft: avatars see the last step's time
     g_checked_gen = g_aircraft_generation.load(std::memory_order_acquire);
-    g_epoch = sim_player_epoch();
+    g_epoch = sim_player_change_epoch();
     g_running.store(true);
     if (g_lobby_hash) {
         g_core->enable_lobby(g_lobby_hash);

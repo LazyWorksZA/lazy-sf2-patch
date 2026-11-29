@@ -338,6 +338,7 @@ void join(void* player, const net::WelcomeMsg& w, double wall) {
         }
         return;
     }
+    if (!player) return;  // our jet is gone: no join position
     double pos[3];
     float vel[3];
     obj_read(player, kOffPos, pos, 3);
@@ -679,8 +680,8 @@ void report(void* player, double wall) {
             release_remote(i, "not announced again", live[i], true);
         }
     }
-    double pp[3];
-    obj_read(player, kOffPos, pp, 3);
+    double pp[3] = {};
+    if (player) obj_read(player, kOffPos, pp, 3);
     for (int i = 0; i < kSources; ++i) {
         Remote& r = g_rm[i];
         if (!r.known || r.last_state_wall == 0) continue;
@@ -815,13 +816,14 @@ void pump_world() {
     }
 }
 
-void on_step(void* aircraft, float /*dt*/, bool is_player) {
+// Once per simulation step, whether or not our jet still steps: a death does not end the session.
+void on_clock(float /*dt*/) {
     if (!g_running.load(std::memory_order_relaxed)) return;
     const double wall = ClientCore::wall_now();
-    // The player changed (mission end, new flight): this session is over. Give the avatars back first, so only
-    // aircraft that still exist get their flags written.
-    if (sim_player_epoch() != g_epoch) {
-        g_epoch = sim_player_epoch();
+    // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
+    // first, so only aircraft that still exist get their flags written.
+    if (sim_player_change_epoch() != g_epoch) {
+        g_epoch = sim_player_change_epoch();
         g_blocked = false;
         g_retry_quiet = false;
         g_attempts = 0;
@@ -836,45 +838,49 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     } else if (g_session && g_aircraft_generation.load(std::memory_order_acquire) != g_checked_gen) {
         release_dead();
     }
-    if (is_player) {
-        if (g_link == Link::Running) {
-            if (!g_disconnected) {
-                refresh_clock(wall);
-                pump(aircraft, wall);
-                pump_world();
-                if (g_session && world_client_tag()) {
-                    world_avatar_tick(aircraft, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
-                }
-                if (g_session && world_client_tag()) {
-                    stores_tick(aircraft);
-                    damage_tick(aircraft);
-                }
-            }
-            if (g_disconnected && g_core->finished()) {
-                g_core->stop(false);  // the thread has cleaned up: the join returns at once
-                g_link = Link::Idle;
+    void* const player = sim_live_player_object();
+    if (g_link == Link::Running) {
+        if (!g_disconnected) {
+            refresh_clock(wall);
+            if (player || g_session) pump(player, wall);  // a Welcome needs the jet; the rest does not
+            pump_world();
+            if (g_session && world_client_tag() && player) {
+                world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
+                stores_tick(player);
+                damage_tick(player);
             }
         }
-        if (g_link == Link::Idle) {
-            maybe_connect(aircraft, wall);
-            return;
+        if (g_disconnected && g_core->finished()) {
+            g_core->stop(false);  // the thread has cleaned up: the join returns at once
+            g_link = Link::Idle;
         }
-        if (!g_session || g_leaving) return;
-        if (g_join_deferred) {
-            double p[3];
-            float v[3];
-            obj_read(aircraft, kOffPos, p, 3);
-            obj_read(aircraft, kOffVel, v, 3);
-            if (cl::airborne(p, v)) join(aircraft, g_welcome, wall);
-        }
-        send_own(aircraft);
-        if (wall >= g_next_report) {
-            report(aircraft, wall);
-            g_next_report = std::floor(wall) + 1.0;
-        }
+    }
+    if (g_link == Link::Idle) {
+        if (player) maybe_connect(player, wall);
         return;
     }
     if (!g_session || g_leaving) return;
+    if (player) {
+        if (g_join_deferred) {
+            double p[3];
+            float v[3];
+            obj_read(player, kOffPos, p, 3);
+            obj_read(player, kOffVel, v, 3);
+            if (cl::airborne(p, v)) join(player, g_welcome, wall);
+        }
+        send_own(player);
+    }
+    if (wall >= g_next_report) {
+        report(player, wall);
+        g_next_report = std::floor(wall) + 1.0;
+    }
+}
+
+// Per aircraft: the remote avatars' steps.
+void on_step(void* aircraft, float /*dt*/, bool is_player) {
+    if (!g_running.load(std::memory_order_relaxed) || is_player) return;
+    if (!g_session || g_leaving) return;
+    const double wall = ClientCore::wall_now();
     for (int i = 0; i < kSources; ++i) {
         if (!avatar_is(g_rm[i].h, aircraft)) continue;
         const double now = g_snap_ok ? g_hclock.read(wall, g_snap) : g_now;
@@ -960,7 +966,7 @@ bool make_objects() {
         LOG("net: client off (out of memory)");
         return false;
     }
-    if (!sim_register_step_callback(on_step)) {
+    if (!sim_register_step_callback(on_step) || !sim_register_clock_callback(on_clock)) {
         LOG("net: client off (no free step callback slot)");
         return false;
     }
@@ -977,7 +983,7 @@ void reset_link() {
     g_retry_quiet = false;
     g_refused.clear();
     g_moved = false;
-    g_epoch = sim_player_epoch();
+    g_epoch = sim_player_change_epoch();
     g_checked_gen = g_aircraft_generation.load(std::memory_order_acquire);
 }
 
@@ -1073,11 +1079,11 @@ void client_on_modules_loaded() {
         LOG("net: client off (out of memory)");
         return;
     }
-    if (!sim_register_step_callback(on_step)) {
+    if (!sim_register_step_callback(on_step) || !sim_register_clock_callback(on_clock)) {
         LOG("net: client off (no free step callback slot)");
         return;
     }
-    g_epoch = sim_player_epoch();
+    g_epoch = sim_player_change_epoch();
     g_checked_gen = g_aircraft_generation.load(std::memory_order_acquire);
     g_running.store(true);
 }

@@ -25,8 +25,8 @@ bool g_logged_first = false;
 void mission_clock_tick() {
     if (!host_world_active()) return;
     const double now = sim_game_time();
-    if (g_tx_epoch != sim_player_epoch()) {
-        g_tx_epoch = sim_player_epoch();
+    if (g_tx_epoch != sim_player_change_epoch()) {
+        g_tx_epoch = sim_player_change_epoch();
         g_next_send = 0;
     }
     if (now < g_next_send) return;

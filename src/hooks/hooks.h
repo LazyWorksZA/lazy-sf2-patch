@@ -281,17 +281,32 @@ void sim_player_retarget();
 bool track_set_player(const void* obj, wchar_t* name, size_t cap);
 /// <summary>The cached player aircraft, or null (game thread).</summary>
 void* sim_player_object();
+/// <summary>True when the clock follows the ObjectManager Update pass (after every aircraft of a step), not the player's Update.</summary>
+bool sim_clock_on_pass();
+/// <summary>The cached player if its jet still steps (alive), else null (game thread).</summary>
+void* sim_live_player_object();
 /// <summary>Incremented on every player loss and change of player. A run stores it at its start and ends when it differs.</summary>
 uint32_t sim_player_epoch();
+/// <summary>Incremented only when a different player is found than the last one: a loss alone leaves it. A network session ends on it.</summary>
+uint32_t sim_player_change_epoch();
 double sim_game_time();
 uint64_t sim_step_count();
 /// <summary>
-/// Called on the game thread after an aircraft's Update returns and the clock is updated, for every aircraft.
+/// Called on the game thread after an aircraft's Update returns, for every aircraft. is_player marks the player's
+/// jet only: it is not once per step, and stops when the jet is destroyed. Use a clock callback for once-per-step work.
 /// The aircraft is valid only for the call. Keep it cheap.
 /// </summary>
 using SimStepCallback = void (*)(void* aircraft, float dt, bool is_player);
 /// <summary>Registers a step callback (8 slots; register once at install time). False if the set is full.</summary>
 bool sim_register_step_callback(SimStepCallback cb);
+/// <summary>
+/// Called on the game thread once per simulation step, after the clock has advanced by dt, whether or not the
+/// player's jet is still alive (the ObjectManager Update pass; in the fallback, after the player's Update).
+/// Use sim_live_player_object() for the jet. Keep it cheap.
+/// </summary>
+using SimClockCallback = void (*)(float dt);
+/// <summary>Registers a clock callback (12 slots; register once at install time). False if the set is full.</summary>
+bool sim_register_clock_callback(SimClockCallback cb);
 /// <summary>While a developer run (recording, replay) is active, logs one clock line per second of game time.</summary>
 void sim_set_run_active(bool active);
 

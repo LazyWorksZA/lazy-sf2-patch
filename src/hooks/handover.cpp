@@ -354,8 +354,7 @@ void probe_step() {
     g_probe_log_at = wall_s() + 10.0;
 }
 
-void step_cb(void*, float, bool is_player) {
-    if (!is_player) return;
+void clock_cb(float) {
     if (g_arbiter_epoch != sim_player_epoch()) {
         g_arbiter_epoch = sim_player_epoch();
         g_arbiter.reset();
@@ -394,7 +393,7 @@ void handover_on_modules_loaded() {
     static bool once = false;
     if (once) return;
     once = true;
-    if (!sim_register_step_callback(step_cb)) LOG("handover: no free step callback slot; no handover");
+    if (!sim_register_clock_callback(clock_cb)) LOG("handover: no free step callback slot; no handover");
 }
 
 bool handover_we_owned_world() { return g_owned_epoch == sim_player_epoch(); }

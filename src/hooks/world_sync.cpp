@@ -2442,12 +2442,12 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
     if (!read_slot_table(msn, &t) || !read_om(omm, &om) || !read_player_obj(msn, &player)) return;
     poll_dead_seats(msn, t, om, now);
     // A new flight (player epoch), a new published mission or a new slot array: everything starts over.
-    if (hs.msn != msn || hs.slots != t.arr || hs.epoch != sim_player_epoch() || hs.mission != g_published_id) {
+    if (hs.msn != msn || hs.slots != t.arr || hs.epoch != sim_player_change_epoch() || hs.mission != g_published_id) {
         hs.clock.clear();
         hs.tracker.clear();
         hs.msn = msn;
         hs.slots = t.arr;
-        hs.epoch = sim_player_epoch();
+        hs.epoch = sim_player_change_epoch();
         hs.mission = g_published_id;
         hs.next_events = now;
         hs.logged_start = false;
@@ -2782,9 +2782,9 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     Om om;
     uint32_t player = 0xffffffffu;
     if (!read_slot_table(msn, &t) || !read_om(omm, &om) || !read_player_obj(msn, &player)) return;
-    if (cs.slots != t.arr || cs.epoch != sim_player_epoch() || cs.mission != g_flying_id) {
+    if (cs.slots != t.arr || cs.epoch != sim_player_change_epoch() || cs.mission != g_flying_id) {
         cs.slots = t.arr;
-        cs.epoch = sim_player_epoch();
+        cs.epoch = sim_player_change_epoch();
         cs.mission = g_flying_id;
         cs.last_ms.clear();
         cs.destroyed.clear();

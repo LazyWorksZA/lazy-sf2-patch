@@ -700,7 +700,8 @@ void destroy_nearest(const void* player, double t) {
 }
 
 // A start waits (retries each player step) while the previous writer drains, so the game thread never blocks.
-void on_step(void* aircraft, float /*dt*/, bool is_player) {
+void on_clock(float /*dt*/) {
+    void* const aircraft = sim_live_player_object();  // null once the player's jet is gone
     if (g_recording) {
         if (sim_player_epoch() != g_epoch) {
             stop_recording("player lost", true);
@@ -712,7 +713,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
             stop_recording("writer stopped");
         }
     }
-    if (!is_player) return;
+    if (!sim_player_known()) return;
     const bool destroy = g_destroy_request.exchange(false, std::memory_order_relaxed);
     if (destroy && !g_recording) LOG("tacview destroy test: ignored, no Tacview recording is running");
     if (!g_recording) {
@@ -737,7 +738,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
         probe_with_aircraft(snapshot_cb, &c);
     }
     write_world_frame(t);
-    if (g_struct_pending && !g_player_known) {
+    if (aircraft && g_struct_pending && !g_player_known) {
         double pos[3];
         float ang[3];
         if (read_pose(aircraft, kOffPos, kOffAngles, pos, ang) && std::isfinite(pos[0]) && std::isfinite(pos[1])) {
@@ -748,14 +749,14 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     }
     if (g_struct_pending) write_structures(t);
     poll_destroyed_structures(t);
-    if (destroy) destroy_nearest(aircraft, t);
+    if (destroy && aircraft) destroy_nearest(aircraft, t);
 }
 
 }  // namespace
 
 void tacview_recorder_on_modules_loaded() {
     if (g_registered.load(std::memory_order_relaxed) || g_registered.exchange(true)) return;
-    if (!sim_register_step_callback(on_step)) LOG("tacview: no free step callback slot; the recorder is off");
+    if (!sim_register_clock_callback(on_clock)) LOG("tacview: no free step callback slot; the recorder is off");
 }
 
 void tacview_recorder_table_empty() {
