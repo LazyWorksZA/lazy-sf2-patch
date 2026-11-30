@@ -21,13 +21,14 @@ public sealed class SetupStateTests : IDisposable
     }
 
     [Fact]
-    public void ElevatedFallsBackWhenProgramDataIsRefused()
+    public void ElevatedNeverFallsBackToLocalAppData()
     {
         string blocker = Path.Combine(root, "file");  // a file where a folder is needed
         File.WriteAllText(blocker, "x");
         string la = Path.Combine(root, "la");
-        Assert.Equal(Path.Combine(la, "LazySF2Patch"), SetupState.ChooseDir(blocker, la, elevated: true, out var note));
+        Assert.Null(SetupState.ChooseDir(blocker, la, elevated: true, out var note));
         Assert.NotNull(note);
+        Assert.False(Directory.Exists(la));
     }
 
     [Fact]
@@ -38,8 +39,29 @@ public sealed class SetupStateTests : IDisposable
         string la = Path.Combine(root, "la");
         string? dir = SetupState.ChooseDir(pd, la, elevated: true, out var note);
         if (SetupState.IsElevated()) return;  // an elevated run owns it as Administrators
-        Assert.Equal(Path.Combine(la, "LazySF2Patch"), dir);
+        Assert.Null(dir);
         Assert.NotNull(note);
+        Assert.False(Directory.Exists(la));
+    }
+
+    [Fact]
+    public void LogFileOwnedByAUserIsRefused()
+    {
+        string log = Path.Combine(root, "own.log");
+        Assert.Null(SetupState.CheckLogFile(log));  // absent is fine
+        File.WriteAllText(log, "x");                 // owned by the test user
+        if (SetupState.IsElevated()) return;         // an elevated user may be owned by Administrators
+        Assert.Contains("owned by", SetupState.CheckLogFile(log));
+    }
+
+    [Fact]
+    public void LogFileThatIsALinkIsRefused()
+    {
+        string target = Path.Combine(root, "t3.txt");
+        File.WriteAllText(target, "x");
+        string log = Path.Combine(root, "link.log");
+        if (!TryLink(log, target)) return;
+        Assert.Contains("reparse", SetupState.CheckLogFile(log));
     }
 
     [Fact]

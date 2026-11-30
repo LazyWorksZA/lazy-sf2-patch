@@ -39,19 +39,33 @@ static class SetupState
 
     /// <summary>
     /// The log folder. Elevated: %ProgramData%\LazySF2Patch if it is created or validated as admin-only, else
-    /// the per-user folder (the reason is in <paramref name="note"/>). Not elevated: the per-user folder.
+    /// null (no log; the reason is in <paramref name="note"/>, memory only): an elevated process never uses a per-user folder.
+    /// Not elevated: the per-user folder.
     /// </summary>
     internal static string? ChooseDir(string? programData, string? localAppData, bool elevated, out string? note)
     {
         note = null;
-        if (elevated && !string.IsNullOrEmpty(programData))
+        if (!elevated) return UserDir(localAppData);
+        if (string.IsNullOrEmpty(programData)) { note = "no ProgramData folder"; return null; }
+        string dir = Path.Combine(programData, FolderName);
+        string? why = PrepareProtectedDir(dir);
+        if (why == null) return dir;
+        note = $"state folder {dir} not used: {why}";
+        return null;
+    }
+
+    /// <summary>Null when the file is absent or a regular file owned by SYSTEM or Administrators, else the reason.</summary>
+    internal static string? CheckLogFile(string path)
+    {
+        try
         {
-            string dir = Path.Combine(programData, FolderName);
-            string? why = PrepareProtectedDir(dir);
-            if (why == null) return dir;
-            note = $"state folder {dir} not used: {why}";
+            if (!File.Exists(path) && !IsReparse(path)) return null;
+            if (IsReparse(path)) return $"{Path.GetFileName(path)} is a reparse point";
+            var owner = new FileInfo(path).GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+            if (owner == null || (!owner.Equals(SystemSid) && !owner.Equals(AdminsSid))) return $"{Path.GetFileName(path)} is owned by {owner?.Value ?? "unknown"}";
+            return null;
         }
-        return UserDir(localAppData);
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { return e.Message; }
     }
 
     /// <summary>Null when the folder is now admin-only, else the reason it is refused. Does no file I/O in a refused folder.</summary>
@@ -73,7 +87,7 @@ static class SetupState
             }
             if (IsReparse(dir)) return "it is a reparse point";
             if (HasNonAdminWrite(new DirectoryInfo(dir).GetAccessControl())) return "a non-admin can write to it";
-            return null;
+            return CheckLogFile(Path.Combine(dir, "lazysf2-setup.log")) ?? CheckLogFile(Path.Combine(dir, "lazysf2-setup.log.1"));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { return e.Message; }
     }
@@ -128,7 +142,10 @@ static class SetupState
         {
             if (IsReparse(path) || IsReparse(path + ".1")) return;
             Rotate(path);
-            File.AppendAllText(path, line + Environment.NewLine);
+            using var fs = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+            if (IsReparse(path)) return;  // swapped for a link between the check and the open
+            var bytes = System.Text.Encoding.UTF8.GetBytes(line + Environment.NewLine);
+            fs.Write(bytes, 0, bytes.Length);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
