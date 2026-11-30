@@ -19,7 +19,10 @@ param(
     [Parameter(Mandatory)] [string]$Version,
     # Delete installer\Releases first. vpk refuses a version that isn't newer than one already there
     # (it keeps old releases to build update packages), so use this only for unpublished local builds.
-    [switch]$Clean
+    [switch]$Clean,
+    # The MSI's internal ProductVersion (vpk --msiVersion), a.b.c with each part below 65536. Hidden from players;
+    # Apps shows the Velopack version. Unset: vpk derives it from -Version (X.Y.Z.0). The release workflow sets it for pre-releases.
+    [string]$MsiVersion
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
@@ -51,9 +54,10 @@ $licenseText = "# Lazy SF2 Patch`n`n" + (Get-Content (Join-Path $root 'LICENSE')
 # 4. Velopack: MSI wizard + Setup.exe.
 if ($Clean -and (Test-Path $releases)) { Remove-Item $releases -Recurse -Force }
 if (-not (Get-Command vpk -ErrorAction SilentlyContinue)) { $env:Path += ";$env:USERPROFILE\.dotnet\tools" }
+$msiVersionArgs = if ($MsiVersion) { @('--msiVersion', $MsiVersion) } else { @() }
 vpk pack --packId LazySF2Patch --packVersion $Version --packDir $publish --mainExe LazySF2Patch.exe `
     --packTitle 'Lazy SF2 Patch' --packAuthors 'Lazy Works' --icon (Join-Path $PSScriptRoot 'assets\app.ico') --runtime win-x64 --framework net10.0-x64-runtime --shortcuts StartMenuRoot `
-    --msi --instLocation PerMachine `
+    --msi --instLocation PerMachine @msiVersionArgs `
     --instWelcome (Join-Path $PSScriptRoot 'welcome.txt') --instLicense $license `
     --instConclusion (Join-Path $PSScriptRoot 'conclusion.txt') `
     --outputDir $releases
