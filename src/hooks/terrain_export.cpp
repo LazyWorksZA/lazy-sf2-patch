@@ -1059,6 +1059,14 @@ bool terrain_basics(TerrainInfo& out) {
     }
 }
 
+bool terrain_theatre_id(std::string& id) {
+    TerrainInfo info;
+    id.clear();
+    if (!terrain_basics(info)) return false;
+    id = std::move(info.id);
+    return !id.empty();
+}
+
 void terrain_export_start(TerrainInfo& info, const acmi::Placement& placement) {
     if (!info.samples) return;
     if (g_busy.load(std::memory_order_acquire)) {

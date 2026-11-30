@@ -22,11 +22,13 @@ void notify() {
     input_on_modules_loaded();  // keyboard Windows key always; mouse only in Cursor mode
     sound_on_modules_loaded();  // DirectSoundCreate8 pass-through; buffers are changed only with BackgroundMode 2
     pilot_twist_on_modules_loaded();  // hooks created disabled; enabled only while Pilot Twist is on
-    menu_on_modules_loaded();  // the Display Mode option is offered in every mode
+    menu_on_modules_loaded();
+    lobby_flow_on_modules_loaded();  // HangarScreen.dll: its Fly goes back to the lobby while the lobby's Hangar is up
     aircraft_track_on_modules_loaded();  // hooks only if the probe or Tacview Recording needs it
     weapon_track_on_modules_loaded();  // MissileObject.dll: same rule as the aircraft tracker
     tacview_recorder_on_modules_loaded();  // registers a step callback once; nothing runs unless tracking is on
     probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
+    world_on_modules_loaded();  // developer world tooling; does nothing unless LAZYSF2_WORLD_SAVE/LOAD is set
 }
 
 HMODULE WINAPI h_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags) {

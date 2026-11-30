@@ -18,12 +18,16 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/jet_layout.h"
 #include "hooks/probe_snap_logic.h"
 #include "hooks/terrain_export.h"
 #include "hooks/world_walk.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
+
+/// <summary>The systems census of one aircraft (jet_census.cpp); ao is AircraftObject's base, or 0.</summary>
+std::string jet_census(const void* object, uintptr_t ao);
 
 namespace {
 
@@ -95,6 +99,7 @@ struct Copy {
     ULONGLONG created = 0;
     std::vector<BYTE> object;
     std::vector<Block> blocks;
+    std::string census;  // manual snapshots only
 };
 
 // Under the table's shared lock we only copy memory (ReadProcessMemory, VirtualQuery) into heap buffers. The
@@ -105,9 +110,11 @@ struct CopyCtx {
     size_t limit = SIZE_MAX;  // most aircraft to copy: the player first, then the others in table order
     size_t omitted = 0;
     bool failed = false;      // an allocation failed: copies was cleared
+    bool census = false;      // add each aircraft's systems census
+    uintptr_t ao = 0;         // AircraftObject.dll's base, for vtable RVAs (0: printed as 0)
 };
 
-void copy_one(const LiveAircraft& e, std::vector<Copy>& copies) {
+void copy_one(const LiveAircraft& e, std::vector<Copy>& copies, const CopyCtx& ctx) {
     Copy c;
     c.object.resize(kObjectSize);
     if (!read_mem(e.obj, c.object.data(), kObjectSize)) return;
@@ -127,6 +134,7 @@ void copy_one(const LiveAircraft& e, std::vector<Copy>& copies) {
         if (!read_mem(target, b.bytes.data(), bytes)) continue;
         c.blocks.push_back(std::move(b));
     }
+    if (ctx.census) c.census = jet_census(e.obj, ctx.ao);
     copies.push_back(std::move(c));
 }
 
@@ -143,7 +151,7 @@ void copy_cb(const LiveAircraft* list, size_t n, void* vctx) {
                     continue;
                 }
                 ++taken;
-                copy_one(list[i], ctx.copies);
+                copy_one(list[i], ctx.copies, ctx);
             }
         }
     } catch (...) {
@@ -190,6 +198,12 @@ unsigned write_snapshot(unsigned number, const wchar_t* tag, const std::vector<C
         index += "\n";
     }
     if (world) put(g_dir + fmt(L"\\snap%03u%ls_world.txt", number, tag), world->data(), world->size());
+    std::string census;
+    for (const Copy& c : copies) {
+        if (c.census.empty()) continue;
+        census += to_utf8(c.name) + "\n" + c.census + "\n";
+    }
+    if (!census.empty()) put(g_dir + fmt(L"\\snap%03u%ls_census.txt", number, tag), census.data(), census.size());
 
     put(g_dir + fmt(L"\\snap%03u%ls.txt", number, tag), index.data(), index.size());
     const char* kind = *tag ? "auto " : "";
@@ -205,6 +219,10 @@ unsigned write_snapshot(unsigned number, const wchar_t* tag, const std::vector<C
 void take_snapshot() {
     const unsigned number = ++g_snapshot;
     CopyCtx ctx;
+    ctx.census = true;
+    HMODULE ao = GetModuleHandleW(L"AircraftObject.dll");
+    if (ao && is_expected_build(ao, jet::kAoStamp, jet::kAoSize, "AircraftObject.dll"))
+        ctx.ao = reinterpret_cast<uintptr_t>(ao);
     probe_with_aircraft(copy_cb, &ctx);
     if (ctx.failed) {
         LOG("probe: snapshot %u: out of memory; dropped", number);
@@ -373,7 +391,7 @@ DWORD WINAPI hotkey_thread(LPVOID) {
     bool was_down = false, puppet_was_down = false, missile_was_down = false, rec_was_down = false,
          replay_was_down = false, rate_was_down = false, jump_was_down = false, nudge_was_down = false,
          twist_was_down = false, hold_was_down = false, destroy_was_down = false, place_was_down = false,
-         lock_was_down = false, ai_lock_was_down = false;
+         lock_was_down = false, ai_lock_was_down = false, handover_was_down = false;
     for (;;) {
         Sleep(50);
         const bool mods = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
@@ -405,6 +423,9 @@ DWORD WINAPI hotkey_thread(LPVOID) {
         const bool twist_down = mods && (GetAsyncKeyState('W') & 0x8000);
         if (twist_down && !twist_was_down) pilot_twist_dev_toggle();
         twist_was_down = twist_down;
+        const bool handover_down = mods && (GetAsyncKeyState('C') & 0x8000);
+        if (handover_down && !handover_was_down) handover_probe_request();
+        handover_was_down = handover_down;
         const bool hold_down = mods && (GetAsyncKeyState('H') & 0x8000);
         if (hold_down && !hold_was_down) pilot_twist_dev_cycle_hold();
         hold_was_down = hold_down;
@@ -496,6 +517,7 @@ void probe_on_modules_loaded() {
     player_jump_on_modules_loaded();
     lock_probe_on_modules_loaded();
     step_order_on_modules_loaded();
+    handover_on_modules_loaded();  // the handover probe (Ctrl+Shift+C) and the client's paced offer
     g_snapshot = scan_highest_snapshot();
     if (sim_register_step_callback(auto_step)) {
         LOG("probe: an automatic snapshot is taken %.0f s into each flight (the newest %zu flights are kept)",
@@ -504,6 +526,7 @@ void probe_on_modules_loaded() {
         LOG("probe: no free step callback slot; no automatic snapshots");
     }
     host_on_modules_loaded();      // starts the network thread (once), only with LAZYSF2_HOST
+    client_on_modules_loaded();    // registers its step callback (once), only with LAZYSF2_CONNECT
     if (HANDLE t = CreateThread(nullptr, 0, hotkey_thread, nullptr, 0, nullptr)) {
         CloseHandle(t);
     } else {

@@ -73,4 +73,10 @@ BackgroundMode background_mode();
 /// </summary>
 std::wstring game_data_dir();
 
+/// <summary>
+/// LAZYSF2_BG_SIM (environment, read once): a network session keeps the game running while unfocused (Borderless),
+/// whatever BackgroundMode says. Default on; "0" turns that reason off (BackgroundMode still applies).
+/// </summary>
+bool background_sim();
+
 }  // namespace LazyWorks::SF2Patch::config

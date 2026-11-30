@@ -1,7 +1,8 @@
 // What the game does when its window loses focus ([OtherOptions] BackgroundMode). Pause is stock. Keep running (in
 // Borderless): the focus loss leaves the game's APP active, so the flight keeps stepping and presenting; only input is
 // released. While the kept-running window is minimised, our own frame limiter in the message pump stands in for the
-// vsync wait. See lazy-sf2-recon: network-recon §8.1.
+// vsync wait. A network session is one more reason to keep running, whatever BackgroundMode says (sound still follows
+// BackgroundMode). See lazy-sf2-recon: network-recon §8.1.
 #include <windows.h>
 
 #include <dxgi.h>
@@ -46,10 +47,16 @@ std::atomic<bool> g_kept_running{false};
 bool g_pump_hooked = false;  // set once in DllMain; without it a minimised window falls back to the stock pause
 
 /// <summary>
-/// Further reasons to keep running besides the player's BackgroundMode. None on master. When net-background merges:
-/// return net_session_active() && config::background_sim() (window thread; must stay cheap).
+/// Further reasons to keep running besides the player's BackgroundMode: a network session, unless LAZYSF2_BG_SIM=0
+/// (window thread; must stay cheap). Outside a session no config is read and nothing is logged.
 /// </summary>
-bool focus_keep_running_reason() { return false; }
+bool focus_keep_running_reason() {
+    if (!net_session_active()) return false;
+    if (session_reason(true, config::background_sim())) return true;
+    static std::atomic<bool> logged{false};
+    if (!logged.exchange(true)) LOG("focus: background simulation off (LAZYSF2_BG_SIM=0): no session reason");
+    return false;
+}
 
 bool player_option() { return config::background_mode() != config::BackgroundMode::Pause; }
 
@@ -87,8 +94,8 @@ void stop_reason_timer() {
 }
 
 // Window thread, dispatched by the game's pump like a WndProc message. When no reason to keep running is left (a
-// network session ended, later), or the window is minimised and cannot be paced, hand the focus loss to the stock handler, which pauses. Called directly rather than
-// posted, so a click back in between can't pause a foreground game.
+// network session ended), or the window is minimised and cannot be paced, hand the focus loss to the stock handler,
+// which pauses. Called directly rather than posted, so a click back in between can't pause a foreground game.
 void CALLBACK reason_timer(HWND hwnd, UINT, UINT_PTR, DWORD) {
     if (!g_kept_running.load()) return;
     const bool unpaced = !g_pump_hooked && (IsIconic(hwnd) || dxgi_last_present_result() == DXGI_STATUS_OCCLUDED);

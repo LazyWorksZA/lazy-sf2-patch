@@ -56,6 +56,12 @@ bool terrain_capture(TerrainInfo& out);
 bool terrain_basics(TerrainInfo& out);
 
 /// <summary>
+/// Game thread. The loaded theatre's Tacview terrain id (the same as TerrainInfo::id), via terrain_basics. False (id
+/// empty) when none is loaded or the build is unexpected.
+/// </summary>
+bool terrain_theatre_id(std::string& id);
+
+/// <summary>
 /// Game thread. Hands info.samples to the background export thread, if there are any. The export uses the recorder's
 /// placement, so the files and the recording agree.
 /// </summary>

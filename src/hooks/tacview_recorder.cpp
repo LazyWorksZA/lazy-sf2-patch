@@ -69,7 +69,7 @@ acmi::TacviewWriter* g_writer = nullptr;  // allocated at the first recording (g
 std::wstring g_dir;                       // ...\Tacview, resolved once
 bool g_dir_tried = false;
 bool g_recording = false;
-uint32_t g_epoch = 0;        // sim_player_epoch() at the start
+uint32_t g_epoch = 0;        // sim_player_change_epoch() at the start
 std::atomic<DWORD> g_thread{0};  // the game thread that started the recording (read by the tracker on any thread)
 bool g_skip_valid = false;   // a start failed or the writer failed during this player's flight: do not retry it
 uint32_t g_skip_epoch = 0;
@@ -700,10 +700,11 @@ void destroy_nearest(const void* player, double t) {
 }
 
 // A start waits (retries each player step) while the previous writer drains, so the game thread never blocks.
-void on_step(void* aircraft, float /*dt*/, bool is_player) {
+void on_clock(float /*dt*/) {
+    void* const aircraft = sim_live_player_object();  // null once the player's jet is gone
     if (g_recording) {
-        if (sim_player_epoch() != g_epoch) {
-            stop_recording("player lost", true);
+        if (sim_player_change_epoch() != g_epoch) {
+            stop_recording("player changed", true);
         } else if (g_table_empty.exchange(false, std::memory_order_acq_rel)) {
             stop_recording("table empty", true);
         } else if (!g_writer->accepting()) {
@@ -712,12 +713,12 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
             stop_recording("writer stopped");
         }
     }
-    if (!is_player) return;
+    if (!sim_player_known() && !g_recording) return;  // a running recording outlives the player's jet
     const bool destroy = g_destroy_request.exchange(false, std::memory_order_relaxed);
     if (destroy && !g_recording) LOG("tacview destroy test: ignored, no Tacview recording is running");
     if (!g_recording) {
         if (config::tacview_recording_peek() != 1) return;
-        const uint32_t ep = sim_player_epoch();
+        const uint32_t ep = sim_player_change_epoch();
         if (g_skip_valid && g_skip_epoch == ep) return;
         const StartResult sr = start_recording(ep);
         if (sr == StartResult::Retry) return;  // not marked: tried again at the next player step
@@ -737,7 +738,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
         probe_with_aircraft(snapshot_cb, &c);
     }
     write_world_frame(t);
-    if (g_struct_pending && !g_player_known) {
+    if (aircraft && g_struct_pending && !g_player_known) {
         double pos[3];
         float ang[3];
         if (read_pose(aircraft, kOffPos, kOffAngles, pos, ang) && std::isfinite(pos[0]) && std::isfinite(pos[1])) {
@@ -748,14 +749,14 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     }
     if (g_struct_pending) write_structures(t);
     poll_destroyed_structures(t);
-    if (destroy) destroy_nearest(aircraft, t);
+    if (destroy && aircraft) destroy_nearest(aircraft, t);
 }
 
 }  // namespace
 
 void tacview_recorder_on_modules_loaded() {
     if (g_registered.load(std::memory_order_relaxed) || g_registered.exchange(true)) return;
-    if (!sim_register_step_callback(on_step)) LOG("tacview: no free step callback slot; the recorder is off");
+    if (!sim_register_clock_callback(on_clock)) LOG("tacview: no free step callback slot; the recorder is off");
 }
 
 void tacview_recorder_table_empty() {
@@ -779,8 +780,8 @@ void tacview_recorder_menu_moment() {
         stop_recording("setting off", true);
         return;
     }
-    if (sim_player_epoch() != g_epoch) {
-        stop_recording("player lost", true);
+    if (sim_player_change_epoch() != g_epoch) {
+        stop_recording("player changed", true);
         return;
     }
     size_t live = 1;

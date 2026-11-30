@@ -98,6 +98,7 @@ void __fastcall h_Release(void* self, void* edx, int* attached) {
     o_Release(self, edx, attached);
     if (attached) return;  // attached to a station: carried, not in flight
     void* obj = static_cast<char*>(self) - kInterfaceDelta;
+    weapons_on_release(obj);  // the network layer (weapon_net.cpp); inert outside a shared-world session
     WeaponInfo info;
     if (!read_weapon_info(obj, &info)) return;
     // Before taking our lock: the aircraft table has its own, and nothing may hold both in the other order.
@@ -210,8 +211,7 @@ void install_and_publish(HMODULE m, bool probe, bool tacview) {
     g_for_probe = probe;
     if (install_for(m)) {
         g_base.store(mu, std::memory_order_release);
-        LOG("weapons: tracking on (reason: %s%s%s)", probe ? "probe" : "", probe && tacview ? " and " : "",
-            tacview ? "Tacview Recording setting" : "");
+        LOG("weapons: tracking on (reason: %s)", tracking_reasons(probe, tacview, net_session_wanted()).c_str());
     } else {
         g_for_probe = false;
         g_skip_base = mu;
@@ -239,7 +239,7 @@ void weapon_track_on_modules_loaded() {
         in.hooked_patched = mu == old && hooks_carry_patch(m);
         in.build_ok = in.hooked_patched ||
                       is_expected_build(m, kMissileTimestamp, kMissileImageSize, "MissileObject.dll");
-        in.wanted = tracking_wanted(probe, tacview);
+        in.wanted = tracking_wanted(probe || net_session_wanted(), tacview);
         in.had_old = old != 0;
         const LoadDecision d = decide_on_image(in);
         if (d.kind == LoadKind::Keep) break;
@@ -263,7 +263,7 @@ void weapon_track_on_modules_loaded() {
         }
         if (d.kind == LoadKind::Skip) {
             g_skip_base = mu;
-            LOG("weapons: not needed (probe off, Tacview Recording off); MissileObject.dll left unhooked");
+            LOG("weapons: not needed (probe off, Tacview Recording off, no network session); MissileObject.dll left unhooked");
             break;
         }
         install_and_publish(m, probe, tacview);
@@ -279,7 +279,7 @@ void weapon_track_reevaluate() {
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const bool hooked = m && mu == g_base.load() && hooks_carry_patch(m);
-        const bool wanted = tracking_wanted(probe, tacview);
+        const bool wanted = tracking_wanted(probe || net_session_wanted(), tacview);
         switch (decide_on_options_exit(m != nullptr && mu != g_bad_base.load(), hooked, wanted)) {
             case OptionsExitAction::Nothing:
                 break;
@@ -296,7 +296,7 @@ void weapon_track_reevaluate() {
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_weapon_hooks(m);
                 clear_table();
-                LOG("weapons: no longer needed (Tacview Recording off, probe off); weapon hooks removed");
+                LOG("weapons: no longer needed (Tacview Recording off, probe off, no network session); weapon hooks removed");
                 break;
         }
     } while (false);
