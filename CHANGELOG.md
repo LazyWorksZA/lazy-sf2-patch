@@ -9,6 +9,14 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
 
+### Known issues
+
+- **Wrong password:** joining with the wrong session password opens the lobby screen instead of a clear "cannot connect" message.
+- **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
+- **Loadouts:** every pilot flies the loadout the host set for the mission.
+- **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
+- **Installer log:** `lazysf2-setup.log` does not survive an install or upgrade, so it cannot yet help diagnose a failed install.
+
 ### Player features
 
 - **Multiplayer lobby.** The main menu's Multiplayer button (hidden in the stock game) now opens a lobby for flying one single mission together over the network, by direct address (on a LAN, or with UDP port 7777 forwarded to the host). The button shows only on the July 2013 build, where the hooks it needs are installed.
