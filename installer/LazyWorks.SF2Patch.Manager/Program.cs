@@ -12,12 +12,14 @@ namespace LazyWorks.SF2Patch.Manager;
 static class Program
 {
     /// <summary>
-    /// Velopack's install root. The app runs from its "current" subfolder, which Velopack replaces on
-    /// every update, so state lives one level up.
+    /// Log and pending-install marker folder: %ProgramData%\LazySF2Patch, else %LOCALAPPDATA%\LazySF2Patch.
+    /// Not Velopack's install root, which it manages and cleans around the hooks. The uninstall leaves it.
     /// </summary>
-    static string StateDir => Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ".."));
-    static string PendingInstallMarker => Path.Combine(StateDir, "pending-install");
-    static string LogPath => Path.Combine(StateDir, "lazysf2-setup.log");
+    static readonly string? StateDir = SetupState.ChooseDir(
+        Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    static string? PendingInstallMarker => StateDir is null ? null : Path.Combine(StateDir, "pending-install");
+    static string? LogPath => StateDir is null ? null : Path.Combine(StateDir, "lazysf2-setup.log");
 
     [STAThread]  // the folder picker is a COM dialog
     static int Main(string[] args)
@@ -46,7 +48,7 @@ static class Program
         }
         string? game = ModInstaller.FindGameDir(Log);
         var result = Ensure(game);
-        File.Delete(PendingInstallMarker);
+        if (PendingInstallMarker is { } marker) File.Delete(marker);
         if (firstRun && result == ModInstaller.Result.Ok) return (int)result;
         return (int)Interact(game, result);
     }
@@ -149,7 +151,7 @@ static class Program
             Native.Icon.Information, "Use a different game folder..."),
         ModInstaller.Result.GameNotFound => ("Strike Fighters 2 wasn't found",
             "The installer looked for the game and didn't find the July 2013 StrikeFighters2.exe.\n\n" +
-            "Choose the folder that contains StrikeFighters2.exe. The places it looked are in lazysf2-setup.log.",
+            "Choose the folder that contains StrikeFighters2.exe. The places it looked are in lazysf2-setup.log, in C:\\ProgramData\\LazySF2Patch (or %LOCALAPPDATA%\\LazySF2Patch).",
             Native.Icon.Warning, "Choose the game folder..."),
         ModInstaller.Result.Foreign => ("Another winmm.dll is already there",
             $"Another winmm.dll is already in\n{game}\nThe Lazy SF2 Patch left it untouched.",
@@ -190,7 +192,7 @@ static class Program
         // start (Setup starts us right after installing), with a UAC prompt. The MSI runs elevated.
         if (r == ModInstaller.Result.AccessDenied)
         {
-            try { File.WriteAllText(PendingInstallMarker, game); }
+            try { File.WriteAllText(PendingInstallMarker ?? throw new IOException("no writable state folder"), game); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log($"{what} hook: could not write the pending-install marker: {e.Message}"); }
         }
     }
@@ -296,8 +298,6 @@ static class Program
 
     static void Log(string line)
     {
-        try { File.AppendAllText(LogPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}{Environment.NewLine}"); }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        if (LogPath is { } path) SetupState.Append(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}");
     }
 }

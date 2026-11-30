@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
@@ -15,7 +17,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Loadouts:** every pilot flies the loadout the host set for the mission.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
-- **Installer log:** `lazysf2-setup.log` does not survive an install or upgrade, so it cannot yet help diagnose a failed install.
 
 ### Player features
 
