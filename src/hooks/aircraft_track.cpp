@@ -201,6 +201,7 @@ void remove_track_hooks(HMODULE base) {
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
     sim_remove(base);
+    pilot_head_remove(base);
 }
 
 // True if base is still the loaded AircraftObject.dll image (not freed, not replaced by another DLL).
@@ -236,6 +237,7 @@ bool install_for(HMODULE m) {
     ok = ok && create_and_enable(at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
                                  reinterpret_cast<void**>(&o_Dtor), "AircraftObject dtor");
     ok = ok && sim_install(m);
+    ok = ok && pilot_head_install(m);
     if (!ok) remove_track_hooks(m);
     return ok;
 }
@@ -259,8 +261,7 @@ void install_and_publish(HMODULE m, bool probe, bool tacview) {
     g_for_tacview = tacview;
     if (install_for(m)) {
         g_base.store(mu, std::memory_order_release);
-        LOG("track: aircraft tracking on (reason: %s%s%s)", probe ? "probe" : "", probe && tacview ? " and " : "",
-            tacview ? "Tacview Recording setting" : "");
+        LOG("track: aircraft tracking on (reason: %s)", tracking_reasons(probe, tacview, net_session_wanted()).c_str());
     } else {
         g_for_probe = g_for_tacview = false;
         g_skip_base = mu;  // don't retry at every module load
@@ -293,7 +294,7 @@ void aircraft_track_on_modules_loaded() {
         in.hooked_patched = mu == old && hooks_carry_patch(m);
         in.build_ok = in.hooked_patched ||
                       is_expected_build(m, kAircraftTimestamp, kAircraftImageSize, "AircraftObject.dll");
-        in.wanted = tracking_wanted(probe, tacview);
+        in.wanted = tracking_wanted(probe || net_session_wanted(), tacview);
         in.had_old = old != 0;
         const LoadDecision d = decide_on_image(in);
         if (d.kind == LoadKind::Keep) break;  // another thread got here first
@@ -319,7 +320,7 @@ void aircraft_track_on_modules_loaded() {
         }
         if (d.kind == LoadKind::Skip) {
             g_skip_base = mu;
-            LOG("track: not needed (probe off, Tacview Recording off); AircraftObject.dll left unhooked");
+            LOG("track: not needed (probe off, Tacview Recording off, no network session); AircraftObject.dll left unhooked");
             break;
         }
         install_and_publish(m, probe, tacview);
@@ -338,7 +339,7 @@ void aircraft_track_reevaluate() {
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const bool hooked = m && mu == g_base.load() && hooks_carry_patch(m);
-        const bool wanted = tracking_wanted(probe, tacview);
+        const bool wanted = tracking_wanted(probe || net_session_wanted(), tacview);
         switch (decide_on_options_exit(m != nullptr && mu != g_bad_base.load(), hooked, wanted)) {
             case OptionsExitAction::Nothing:
                 break;
@@ -356,7 +357,7 @@ void aircraft_track_reevaluate() {
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_track_hooks(m);
                 clear_table();
-                LOG("track: no longer needed (Tacview Recording off, probe off); aircraft hooks removed");
+                LOG("track: no longer needed (Tacview Recording off, probe off, no network session); aircraft hooks removed");
                 break;
         }
     } while (false);
@@ -384,6 +385,20 @@ bool aircraft_side_masks(uint32_t* friendly, uint32_t* enemy, uint32_t* neutral)
     *enemy = m.enemy;
     *neutral = m.neutral;
     return true;
+}
+
+bool track_set_player(const void* obj, wchar_t* name, size_t cap) {
+    bool found = false;
+    AcquireSRWLockExclusive(&g_lock);
+    for (size_t i = 0; i < g_count && obj; ++i) {
+        if (g_table[i].obj != obj) continue;
+        g_player_seq = g_table[i].seq;
+        if (name && cap) wcsncpy_s(name, cap, g_table[i].name, _TRUNCATE);
+        found = true;
+        break;
+    }
+    ReleaseSRWLockExclusive(&g_lock);
+    return found;
 }
 
 void probe_with_aircraft(void (*callback)(const LiveAircraft* list, size_t count, void* ctx), void* ctx) {

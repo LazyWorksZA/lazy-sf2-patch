@@ -1,0 +1,634 @@
+#include "net/world_proto.h"
+
+#include <miniz.h>
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <limits>
+#include <cstring>
+
+#include "acmi/ini.h"
+
+namespace LazyWorks::SF2Patch::net {
+
+namespace {
+
+template <class T>
+size_t encode_fixed(const T& in, WorldType t, uint8_t* out, size_t cap) {
+    if (!out || cap < sizeof(T)) return 0;
+    T m = in;
+    m.h.magic = kMagic;
+    m.h.version = kVersion;
+    m.h.type = static_cast<uint8_t>(t);
+    std::memcpy(out, &m, sizeof(T));
+    return sizeof(T);
+}
+
+Status check(const uint8_t* data, size_t len, WorldType t) {
+    if (!data || len < sizeof(Header)) return Status::Truncated;
+    Header h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.magic != kMagic) return Status::BadMagic;
+    if (h.version != kVersion) return Status::BadVersion;
+    if (h.type != static_cast<uint8_t>(t)) return Status::BadType;
+    return Status::Ok;
+}
+
+template <class T>
+Status decode_fixed(const uint8_t* data, size_t len, WorldType t, T& out) {
+    const Status s = check(data, len, t);
+    if (s != Status::Ok) return s;
+    if (len < sizeof(T)) return Status::Truncated;
+    if (len > sizeof(T)) return Status::Oversized;
+    std::memcpy(&out, data, sizeof(T));
+    return Status::Ok;
+}
+
+constexpr char kPackMagic[4] = {'L', 'Z', 'W', 'M'};
+constexpr uint32_t kPackVersion = 1;
+constexpr size_t kPackHead = 16;
+
+}  // namespace
+
+uint8_t peek_world_type(const uint8_t* data, size_t len) {
+    if (!data || len < sizeof(Header)) return 0;
+    Header h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.magic != kMagic || h.version != kVersion) return 0;
+    return h.type >= kWorldTypeFirst && h.type <= kWorldTypeLast ? h.type : 0;
+}
+
+size_t encode(const LobbyStatusMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::LobbyStatus, o, c); }
+size_t encode(const LobbyRosterMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::LobbyRoster, o, c); }
+size_t encode(const LobbyInventoryMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::LobbyInventory, o, c); }
+Status decode(const uint8_t* d, size_t n, LobbyInventoryMsg& out) {
+    const Status s = decode_fixed(d, n, WorldType::LobbyInventory, out);
+    if (s != Status::Ok) return s;
+    if (out.count > kInventoryPerChunk || out.total > kMaxInventory || out.first + out.count > out.total || out.tag == 0)
+        return Status::BadType;
+    for (int i = 0; i < out.count; ++i) {
+        if (out.e[i].kind != 'A' && out.e[i].kind != 'G') return Status::BadType;
+        out.e[i].name[sizeof(out.e[i].name) - 1] = 0;
+    }
+    return Status::Ok;
+}
+Status decode(const uint8_t* d, size_t n, LobbyStatusMsg& out) {
+    const Status s = decode_fixed(d, n, WorldType::LobbyStatus, out);
+    if (s == Status::Ok) out.callsign[sizeof(out.callsign) - 1] = 0;
+    return s;
+}
+Status decode(const uint8_t* d, size_t n, LobbyRosterMsg& out) {
+    const Status s = decode_fixed(d, n, WorldType::LobbyRoster, out);
+    if (s != Status::Ok) return s;
+    if (out.count > kLobbyRows || out.flight_count > kLobbyFlights) return Status::BadType;
+    for (auto& line : out.summary) line[sizeof(line) - 1] = 0;
+    for (LobbyRow& r : out.rows) r.callsign[sizeof(r.callsign) - 1] = 0;
+    for (int i = 0; i < out.flight_count; ++i) {
+        LobbyFlight& f = out.flights[i];
+        if (f.seats < 1 || f.seats > kSeatMembers || f.index >= kSeatFlights) return Status::BadType;
+        f.callsign[sizeof(f.callsign) - 1] = 0;
+    }
+    return Status::Ok;
+}
+
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
+    std::vector<SeatFlight> out;
+    const acmi::Ini ini = acmi::parse_ini(msn.data(), msn.size());
+    int index = 0;
+    for (const acmi::IniSection& s : ini.sections) {
+        if (s.name.rfind("aircraftmission", 0) != 0) continue;
+        const int i = index++;
+        std::string name, align, size;
+        for (const auto& kv : s.items) {
+            if (kv.first == "name" && name.empty()) name = kv.second;
+            if (kv.first == "alignment" && align.empty()) align = acmi::to_lower_ascii(kv.second);
+            if (kv.first == "size" && size.empty()) size = kv.second;
+        }
+        if (align != "friendly" || i >= kSeatFlights) continue;
+        SeatFlight f;
+        f.index = i;
+        f.members = size.empty() ? 1 : std::atoi(size.c_str());
+        if (f.members < 1) continue;
+        size_t k = 0;
+        for (char c : name)
+            if (k + 1 < sizeof(f.callsign) && static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7f)
+                f.callsign[k++] = c;
+        f.callsign[k] = 0;
+        out.push_back(f);
+    }
+    return out;
+}
+
+std::vector<uint8_t> flight_seats(const std::vector<SeatFlight>& flights) {
+    std::vector<uint8_t> out;
+    for (const SeatFlight& f : flights)
+        for (int m = 0; m < f.members && m < kSeatMembers; ++m) {
+            const int s = seat_of(f.index, m);
+            if (s >= 0) out.push_back(static_cast<uint8_t>(s));
+        }
+    return out;
+}
+
+namespace {
+const LobbyFlight* flight_of(int seat, const LobbyFlight* flights, size_t n, Seat* s) {
+    if (seat < 0 || !seat_from_byte(seat_wire(seat), s)) return nullptr;
+    for (size_t i = 0; i < n; ++i)
+        if (flights[i].index == s->flight) return &flights[i];
+    return nullptr;
+}
+}  // namespace
+
+std::string seat_label(int seat, const LobbyFlight* flights, size_t n) {
+    Seat s;
+    if (seat < 0 || !seat_from_byte(seat_wire(seat), &s)) return "-";
+    const LobbyFlight* f = flight_of(seat, flights, n, &s);
+    char b[32];
+    if (!f) {
+        std::snprintf(b, sizeof(b), "#%d", seat + 1);
+    } else {
+        std::snprintf(b, sizeof(b), "%s 1-%d", f->callsign[0] ? f->callsign : "FLIGHT", s.member + 1);
+    }
+    return b;
+}
+
+bool seat_open(int seat, const LobbyFlight* flights, size_t n) {
+    Seat s;
+    const LobbyFlight* f = flight_of(seat, flights, n, &s);
+    return f && s.member < f->seats && !(f->dead & (1u << s.member));
+}
+
+size_t encode(const MissionRequestMsg& m, uint8_t* o, size_t c) {
+    return encode_fixed(m, WorldType::MissionRequest, o, c);
+}
+size_t encode(const MissionOfferMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::MissionOffer, o, c); }
+size_t encode(const WorldSnapshotMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::WorldSnapshot, o, c); }
+Status decode(const uint8_t* d, size_t n, WorldSnapshotMsg& out) { return decode_fixed(d, n, WorldType::WorldSnapshot, out); }
+size_t encode(const WeaponLaunchMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::WeaponLaunch, o, c); }
+Status decode(const uint8_t* d, size_t n, WeaponLaunchMsg& out) {
+    const Status s = decode_fixed(d, n, WorldType::WeaponLaunch, out);
+    if (s == Status::Ok) out.weapon[sizeof(out.weapon) - 1] = '\0';
+    return s;
+}
+size_t encode(const SeatStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::SeatState, o, c); }
+Status decode(const uint8_t* d, size_t n, SeatStateMsg& out) {
+    SeatStateMsg m;
+    const Status s = decode_fixed(d, n, WorldType::SeatState, m);
+    if (s != Status::Ok) return s;
+    if (m.n > 12) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode(const MissionClockMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::MissionClock, o, c); }
+Status decode(const uint8_t* d, size_t n, MissionClockMsg& out) { return decode_fixed(d, n, WorldType::MissionClock, out); }
+size_t encode(const DamageStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::DamageState, o, c); }
+Status decode(const uint8_t* d, size_t n, DamageStateMsg& out) {
+    DamageStateMsg m;
+    const Status s = decode_fixed(d, n, WorldType::DamageState, m);
+    if (s != Status::Ok) return s;
+    if (m.level > 5 || m.components > 64 || m.systems > 64) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode(const CountermeasureMsg& m, uint8_t* o, size_t c) {
+    return encode_fixed(m, WorldType::Countermeasure, o, c);
+}
+Status decode(const uint8_t* d, size_t n, CountermeasureMsg& out) {
+    return decode_fixed(d, n, WorldType::Countermeasure, out);
+}
+size_t encode(const LoadoutMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::Loadout, o, c); }
+Status decode(const uint8_t* d, size_t n, LoadoutMsg& out) {
+    LoadoutMsg m;
+    const Status s = decode_fixed(d, n, WorldType::Loadout, m);
+    if (s != Status::Ok) return s;
+    if (m.parts == 0 || m.part >= m.parts || m.n > kLoadoutPart) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode(const ConsumablesMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::Consumables, o, c); }
+Status decode(const uint8_t* d, size_t n, ConsumablesMsg& out) {
+    ConsumablesMsg m;
+    const Status s = decode_fixed(d, n, WorldType::Consumables, m);
+    if (s != Status::Ok) return s;
+    if (m.guns > 4) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode_hit(const HitMsg& m, WorldType t, uint8_t* o, size_t c) {
+    if (t != WorldType::HitClaim && t != WorldType::HitApply) return 0;
+    return encode_fixed(m, t, o, c);
+}
+Status decode_hit(const uint8_t* d, size_t n, WorldType t, HitMsg& out) {
+    if (t != WorldType::HitClaim && t != WorldType::HitApply) return Status::BadType;
+    HitMsg m;
+    const Status s = decode_fixed(d, n, t, m);
+    if (s != Status::Ok) return s;
+    if (m.slot < 4 || m.slot > 6) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode(const AvatarStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::AvatarState, o, c); }
+size_t encode(const JetAnimMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::JetAnim, o, c); }
+Status decode(const uint8_t* d, size_t n, JetAnimMsg& out) {
+    JetAnimMsg m;
+    const Status s = decode_fixed(d, n, WorldType::JetAnim, m);
+    if (s != Status::Ok) return s;
+    if (m.engine_count > 8 || (m.flags & ~(kAnimGun1 | kAnimGun2 | kAnimLook)) ||
+        (m.config & ~kAvatarConfigMask) || (!(m.flags & kAnimLook) && (m.look_yaw || m.look_pitch)))
+        return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+Status decode(const uint8_t* d, size_t n, AvatarStateMsg& out) { return decode_fixed(d, n, WorldType::AvatarState, out); }
+Status decode(const uint8_t* d, size_t n, MissionRequestMsg& out) {
+    return decode_fixed(d, n, WorldType::MissionRequest, out);
+}
+Status decode(const uint8_t* d, size_t n, MissionOfferMsg& out) {
+    return decode_fixed(d, n, WorldType::MissionOffer, out);
+}
+
+size_t encode_mission_chunk(uint32_t mission_id, uint16_t index, const uint8_t* packed, size_t n, uint8_t* out,
+                            size_t cap) {
+    const size_t off = static_cast<size_t>(index) * kMissionChunkData;
+    if (!out || !packed || off >= n) return 0;
+    const size_t len = n - off < kMissionChunkData ? n - off : kMissionChunkData;
+    if (cap < sizeof(MissionChunkHead) + len) return 0;
+    MissionChunkHead h{};
+    h.h.magic = kMagic;
+    h.h.version = kVersion;
+    h.h.type = static_cast<uint8_t>(WorldType::MissionChunk);
+    h.mission_id = mission_id;
+    h.index = index;
+    h.len = static_cast<uint16_t>(len);
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), packed + off, len);
+    return sizeof(h) + len;
+}
+
+Status decode_mission_chunk(const uint8_t* data, size_t len, MissionChunkHead& head, const uint8_t** payload) {
+    const Status s = check(data, len, WorldType::MissionChunk);
+    if (s != Status::Ok) return s;
+    if (len < sizeof(MissionChunkHead)) return Status::Truncated;
+    MissionChunkHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.len == 0 || h.len > kMissionChunkData) return Status::Oversized;
+    if (len < sizeof(h) + h.len) return Status::Truncated;
+    if (len > sizeof(h) + h.len) return Status::Oversized;
+    head = h;
+    *payload = data + sizeof(h);
+    return Status::Ok;
+}
+
+bool pack_mission(const std::string& sidecar, const std::vector<uint8_t>& msn, std::vector<uint8_t>* packed,
+                  uint32_t* id, uint32_t* raw) {
+    const size_t total = kPackHead + sidecar.size() + msn.size();
+    if (total > kMissionMaxRaw) return false;
+    std::vector<uint8_t> plain(total);
+    const uint32_t head[3] = {kPackVersion, static_cast<uint32_t>(sidecar.size()), static_cast<uint32_t>(msn.size())};
+    std::memcpy(plain.data(), kPackMagic, 4);
+    std::memcpy(plain.data() + 4, head, sizeof(head));
+    if (!sidecar.empty()) std::memcpy(plain.data() + kPackHead, sidecar.data(), sidecar.size());
+    if (!msn.empty()) std::memcpy(plain.data() + kPackHead + sidecar.size(), msn.data(), msn.size());
+    mz_ulong cap = mz_compressBound(static_cast<mz_ulong>(total));
+    std::vector<uint8_t> out(cap);
+    if (mz_compress2(out.data(), &cap, plain.data(), static_cast<mz_ulong>(total), MZ_BEST_COMPRESSION) != MZ_OK)
+        return false;
+    if (cap > kMissionMaxPacked) return false;
+    out.resize(cap);
+    *id = static_cast<uint32_t>(mz_crc32(MZ_CRC32_INIT, out.data(), out.size()));
+    if (*id == 0) *id = 1;  // 0 means "none" in a MissionRequest
+    *raw = static_cast<uint32_t>(total);
+    *packed = std::move(out);
+    return true;
+}
+
+bool unpack_mission(const std::vector<uint8_t>& packed, uint32_t id, uint32_t raw, std::string* sidecar,
+                    std::vector<uint8_t>* msn, const char** why) {
+    uint32_t crc = static_cast<uint32_t>(mz_crc32(MZ_CRC32_INIT, packed.data(), packed.size()));
+    if (crc == 0) crc = 1;
+    if (crc != id) return *why = "CRC mismatch", false;
+    if (raw < kPackHead || raw > kMissionMaxRaw) return *why = "bad unpacked size", false;
+    std::vector<uint8_t> plain(raw);
+    mz_ulong got = raw;
+    if (mz_uncompress(plain.data(), &got, packed.data(), static_cast<mz_ulong>(packed.size())) != MZ_OK || got != raw)
+        return *why = "does not inflate to the offered size", false;
+    uint32_t head[3];
+    std::memcpy(head, plain.data() + 4, sizeof(head));
+    if (std::memcmp(plain.data(), kPackMagic, 4) != 0 || head[0] != kPackVersion)
+        return *why = "not a mission package (magic or version)", false;
+    if (static_cast<uint64_t>(head[1]) + head[2] + kPackHead != raw) return *why = "inconsistent part sizes", false;
+    sidecar->assign(reinterpret_cast<const char*>(plain.data() + kPackHead), head[1]);
+    msn->assign(plain.begin() + kPackHead + head[1], plain.end());
+    return true;
+}
+
+namespace {
+template <typename T>
+T clamp_round(double v, double scale) {
+    if (!std::isfinite(v)) return 0;
+    const double x = std::round(v * scale);
+    const double lo = static_cast<double>(std::numeric_limits<T>::min()), hi = static_cast<double>(std::numeric_limits<T>::max());
+    return static_cast<T>(x < lo ? lo : x > hi ? hi : x);
+}
+constexpr double kPi = 3.14159265358979323846;
+constexpr double kPos2Scale = 256.0;
+constexpr double kPosScale = 100.0, kVelScale = 20.0, kRateScale = 1000.0, kAngScale = 65536.0 / (2.0 * kPi);
+
+int16_t quantise_angle(double a) {
+    if (!std::isfinite(a)) return 0;
+    double t = std::fmod(a, 2.0 * kPi);
+    if (t >= kPi) t -= 2.0 * kPi;
+    if (t < -kPi) t += 2.0 * kPi;
+    long v = std::lround(t * kAngScale);
+    if (v > 32767) v -= 65536;  // pi itself wraps to -pi
+    return static_cast<int16_t>(v);
+}
+
+template <class Head, class Rec>
+size_t encode_batch(WorldType t, uint32_t seq, uint32_t host_ms, const Rec* r, size_t n, size_t max, uint8_t* out,
+                    size_t cap) {
+    if (!out || !r || n == 0 || n > max || cap < sizeof(Head) + n * sizeof(Rec)) return 0;
+    Head h{};
+    h.h.magic = kMagic;
+    h.h.version = kVersion;
+    h.h.type = static_cast<uint8_t>(t);
+    h.seq = seq;
+    h.host_ms = host_ms;
+    h.count = static_cast<uint8_t>(n);
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), r, n * sizeof(Rec));
+    return sizeof(h) + n * sizeof(Rec);
+}
+
+template <class Head, class Rec>
+Status decode_batch(WorldType t, const uint8_t* data, size_t len, size_t max, Head& head, const Rec** recs) {
+    const Status s = check(data, len, t);
+    if (s != Status::Ok) return s;
+    if (len < sizeof(Head)) return Status::Truncated;
+    Head h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.count == 0 || h.count > max) return Status::Oversized;
+    const size_t want = sizeof(Head) + h.count * sizeof(Rec);
+    if (len < want) return Status::Truncated;
+    if (len > want) return Status::Oversized;
+    head = h;
+    *recs = reinterpret_cast<const Rec*>(data + sizeof(Head));  // packed: byte alignment
+    return Status::Ok;
+}
+}  // namespace
+
+void quantise(const ObjPose& p, WorldObjState* q) {
+    for (int i = 0; i < 3; ++i) {
+        q->pos[i] = clamp_round<int32_t>(p.pos[i], kPosScale);
+        q->vel[i] = clamp_round<int16_t>(p.vel[i], kVelScale);
+        q->ang[i] = quantise_angle(p.ang[i]);
+        q->rates[i] = clamp_round<int16_t>(p.rates[i], kRateScale);
+    }
+}
+
+void dequantise(const WorldObjState& q, ObjPose* p) {
+    for (int i = 0; i < 3; ++i) {
+        p->pos[i] = q.pos[i] / kPosScale;
+        p->vel[i] = static_cast<float>(q.vel[i] / kVelScale);
+        p->ang[i] = static_cast<float>(q.ang[i] / kAngScale);
+        p->rates[i] = static_cast<float>(q.rates[i] / kRateScale);
+    }
+}
+
+void quantise(const ObjPose& p, WorldObjState2* q) {
+    for (int i = 0; i < 3; ++i) {
+        q->pos[i] = clamp_round<int32_t>(p.pos[i], kPos2Scale);
+        q->vel[i] = clamp_round<int16_t>(p.vel[i], kVelScale);
+        q->ang[i] = quantise_angle(p.ang[i]);
+    }
+}
+
+void dequantise(const WorldObjState2& q, ObjPose* p) {
+    for (int i = 0; i < 3; ++i) {
+        p->pos[i] = q.pos[i] / kPos2Scale;
+        p->vel[i] = static_cast<float>(q.vel[i] / kVelScale);
+        p->ang[i] = static_cast<float>(q.ang[i] / kAngScale);
+        p->rates[i] = 0.0f;
+    }
+}
+
+size_t encode_world_states(uint32_t seq, uint32_t host_ms, uint8_t table, const WorldObjState2* s, size_t n, uint8_t* out,
+                           size_t cap) {
+    const size_t len = encode_batch<WorldStatesHead>(WorldType::WorldStates, seq, host_ms, s, n, kWorldStatesMax, out, cap);
+    if (len) out[offsetof(WorldStatesHead, table)] = table;
+    return len;
+}
+Status decode_world_states(const uint8_t* data, size_t len, WorldStatesHead& head, const WorldObjState2** states) {
+    return decode_batch(WorldType::WorldStates, data, len, kWorldStatesMax, head, states);
+}
+
+size_t encode_key_table_part(uint32_t mission_id, uint8_t table, uint8_t part, uint8_t parts, const WorldKeySlot* s,
+                             size_t n, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(WorldKeyTableHead) + n * sizeof(WorldKeySlot);
+    if (!out || !s || n == 0 || n > kKeySlotsPerPart || parts == 0 || parts > kKeyTableMaxParts || part >= parts || cap < len)
+        return 0;
+    WorldKeyTableHead h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::WorldKeyTable)};
+    h.mission_id = mission_id;
+    h.table = table;
+    h.part = part;
+    h.parts = parts;
+    h.count = static_cast<uint8_t>(n);
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), s, n * sizeof(WorldKeySlot));
+    return len;
+}
+Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead& head, const WorldKeySlot** slots) {
+    const Status st = check(data, len, WorldType::WorldKeyTable);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(WorldKeyTableHead)) return Status::Truncated;
+    WorldKeyTableHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.count == 0 || h.count > kKeySlotsPerPart || h.parts == 0 || h.parts > kKeyTableMaxParts || h.part >= h.parts)
+        return Status::Oversized;
+    const size_t want = sizeof(WorldKeyTableHead) + h.count * sizeof(WorldKeySlot);
+    if (len < want) return Status::Truncated;
+    if (len > want) return Status::Oversized;
+    head = h;
+    *slots = reinterpret_cast<const WorldKeySlot*>(data + sizeof(WorldKeyTableHead));
+    return Status::Ok;
+}
+size_t encode_world_events(uint32_t seq, uint32_t host_ms, const WorldEventRec* e, size_t n, uint8_t* out, size_t cap) {
+    return encode_batch<WorldEventsHead>(WorldType::WorldEvents, seq, host_ms, e, n, kWorldEventsMax, out, cap);
+}
+Status decode_world_events(const uint8_t* data, size_t len, WorldEventsHead& head, const WorldEventRec** events) {
+    return decode_batch(WorldType::WorldEvents, data, len, kWorldEventsMax, head, events);
+}
+
+bool MissionAssembly::begin(const MissionOfferMsg& offer) {
+    *this = MissionAssembly{};
+    if (offer.status != kOfferOk || offer.packed_bytes == 0 || offer.packed_bytes > kMissionMaxPacked ||
+        offer.raw_bytes > kMissionMaxRaw || offer.chunk_bytes != kMissionChunkData ||
+        offer.chunk_count != mission_chunk_count(offer.packed_bytes))
+        return false;
+    offer_ = offer;
+    count_ = offer.chunk_count;
+    bytes_.assign(offer.packed_bytes, 0);
+    got_.assign(count_, 0);
+    active_ = true;
+    return true;
+}
+
+MissionAssembly::Add MissionAssembly::add(const MissionChunkHead& head, const uint8_t* payload) {
+    if (!active_ || head.mission_id != offer_.mission_id || head.index >= count_) return Add::Bad;
+    const size_t off = static_cast<size_t>(head.index) * kMissionChunkData;
+    const size_t want = bytes_.size() - off < kMissionChunkData ? bytes_.size() - off : kMissionChunkData;
+    if (head.len != want) return Add::Bad;
+    if (got_[head.index]) return Add::Duplicate;
+    std::memcpy(bytes_.data() + off, payload, want);
+    got_[head.index] = 1;
+    return ++have_ == count_ ? Add::Done : Add::Ok;
+}
+
+namespace {
+int32_t q_i32(double v, double scale) {
+    if (!(v == v)) return 0;
+    const double q = std::floor(v * scale + 0.5);
+    if (q >= 2147483647.0) return std::numeric_limits<int32_t>::max();
+    if (q <= -2147483648.0) return std::numeric_limits<int32_t>::min();
+    return static_cast<int32_t>(q);
+}
+int16_t q_i16(double v, double scale) {
+    const int32_t q = q_i32(v, scale);
+    return static_cast<int16_t>(q > 32767 ? 32767 : (q < -32767 ? -32767 : q));
+}
+/// An angle in radians as a modular 16-bit count of 2*pi/65536.
+int16_t q_angle(double a) {
+    if (!(a == a) || a > 1e6 || a < -1e6) return 0;
+    const double turns = a / (2.0 * 3.14159265358979323846);
+    const double frac = turns - std::floor(turns);  // [0,1)
+    const auto u = static_cast<uint32_t>(std::floor(frac * 65536.0 + 0.5)) & 0xffffu;
+    return static_cast<int16_t>(static_cast<uint16_t>(u));
+}
+float angle_of(int16_t q) { return static_cast<float>(q * (2.0 * 3.14159265358979323846 / 65536.0)); }
+}  // namespace
+
+namespace {
+bool frame_valid(const JetFrame& f) {
+    if (f.flags & ~kFrameKnownFlags) return false;
+    if (((f.flags >> kFrameCountShift) & 0xf) > 8) return false;
+    if (f.config & ~kAvatarConfigMask) return false;
+    return (f.flags & kFrameLook) || (!f.look_yaw && !f.look_pitch);
+}
+}  // namespace
+
+size_t encode(const JetFrame& m, uint8_t* o, size_t c) {
+    if (!o || c < kJetFrameWire) return 0;
+    const Header h{kMagic, kVersion, static_cast<uint8_t>(WorldType::JetFrame)};
+    std::memcpy(o, &h, sizeof(h));
+    std::memcpy(o + sizeof(h), &m, sizeof(m));
+    return kJetFrameWire;
+}
+
+Status decode(const uint8_t* d, size_t n, JetFrame& out) {
+    if (!d || n != kJetFrameWire) return Status::BadLength;
+    const Status s = check(d, n, WorldType::JetFrame);
+    if (s != Status::Ok) return s;
+    JetFrame f;
+    std::memcpy(&f, d + sizeof(Header), sizeof(f));
+    if (!frame_valid(f)) return Status::BadType;
+    out = f;
+    return Status::Ok;
+}
+
+size_t encode_peer_frames(uint16_t seq, uint32_t host_ms, const JetFrame* frames, size_t n, uint8_t* o, size_t c) {
+    if (!o || !frames || n == 0 || n > kPeerFramesMax || c < kPeerFramesHeadWire + n * sizeof(JetFrame)) return 0;
+    const Header h{kMagic, kVersion, static_cast<uint8_t>(WorldType::PeerFrames)};
+    const PeerFramesHead ph{seq, host_ms, static_cast<uint8_t>(n)};
+    std::memcpy(o, &h, sizeof(h));
+    std::memcpy(o + sizeof(h), &ph, sizeof(ph));
+    std::memcpy(o + kPeerFramesHeadWire, frames, n * sizeof(JetFrame));
+    return kPeerFramesHeadWire + n * sizeof(JetFrame);
+}
+
+Status decode(const uint8_t* d, size_t n, PeerFrames& out) {
+    if (!d || n < kPeerFramesHeadWire) return Status::BadLength;
+    const Status s = check(d, n, WorldType::PeerFrames);
+    if (s != Status::Ok) return s;
+    PeerFramesHead ph;
+    std::memcpy(&ph, d + sizeof(Header), sizeof(ph));
+    if (ph.count == 0 || ph.count > kPeerFramesMax || n != kPeerFramesHeadWire + ph.count * sizeof(JetFrame))
+        return Status::BadLength;
+    PeerFrames r;
+    r.seq = ph.seq;
+    r.host_ms = ph.host_ms;
+    r.count = ph.count;
+    std::memcpy(r.frames, d + kPeerFramesHeadWire, ph.count * sizeof(JetFrame));
+    for (size_t i = 0; i < ph.count; ++i)
+        if (!frame_valid(r.frames[i])) return Status::BadType;
+    out = r;
+    return Status::Ok;
+}
+
+JetFrame frame_pack(const StateMsg& s, const JetAnimMsg& a) {
+    JetFrame f{};
+    f.peer = static_cast<uint8_t>(s.client_id);
+    f.seq = static_cast<uint16_t>(s.seq);
+    f.ms = (s.game_time == s.game_time && s.game_time > -1e12 && s.game_time < 1e12)
+               ? static_cast<uint32_t>(static_cast<uint64_t>(static_cast<int64_t>(std::floor(s.game_time * 1000.0 + 0.5))))
+               : 0;
+    for (int i = 0; i < 3; ++i) {
+        f.pos[i] = q_i32(s.pos[i], 256.0);
+        f.vel[i] = q_i16(s.vel[i], 32.0);
+        f.att[i] = q_angle(s.ang[i]);
+        f.rates[i] = q_i16(s.rates[i], 1000.0);
+    }
+    std::memcpy(f.axis, a.axis, sizeof(f.axis));
+    f.throttle = a.throttle;
+    f.engines = a.engines;
+    const uint8_t count = a.engine_count > 8 ? 8 : a.engine_count;
+    f.flags = static_cast<uint8_t>((a.flags & (kAnimGun1 | kAnimGun2 | kAnimLook)) | (count << kFrameCountShift));
+    f.config = a.config & kAvatarConfigMask;
+    if (a.flags & kAnimLook) {
+        f.look_yaw = a.look_yaw;
+        f.look_pitch = a.look_pitch;
+    }
+    return f;
+}
+
+double frame_time(uint32_t ms, double ref_time) {
+    const auto ref_ms = static_cast<int64_t>(std::floor(ref_time * 1000.0 + 0.5));
+    const auto diff = static_cast<int32_t>(ms - static_cast<uint32_t>(static_cast<uint64_t>(ref_ms)));
+    return static_cast<double>(ref_ms + diff) / 1000.0;
+}
+
+bool frame_time_ok(uint32_t ms, double ref_time) {
+    if (!(ref_time == ref_time) || ref_time > 1e12 || ref_time < -1e12) return false;
+    return std::fabs(frame_time(ms, ref_time) - ref_time) < 3600.0;
+}
+
+StateMsg state_from_frame(const JetFrame& f, uint32_t seq32, double ref_time) {
+    StateMsg s{};
+    s.client_id = f.peer;
+    s.seq = seq32;
+    s.game_time = frame_time(f.ms, ref_time);
+    for (int i = 0; i < 3; ++i) {
+        s.pos[i] = f.pos[i] / 256.0;
+        s.vel[i] = f.vel[i] / 32.0f;
+        s.ang[i] = angle_of(f.att[i]);
+        s.rates[i] = f.rates[i] / 1000.0f;
+    }
+    return s;
+}
+
+JetAnimMsg anim_from_frame(const JetFrame& f) {
+    JetAnimMsg a{};
+    a.peer = f.peer;
+    a.seq = f.seq;
+    std::memcpy(a.axis, f.axis, sizeof(a.axis));
+    a.throttle = f.throttle;
+    a.engines = f.engines;
+    a.engine_count = static_cast<uint8_t>((f.flags >> kFrameCountShift) & 0xf);
+    a.flags = f.flags & (kAnimGun1 | kAnimGun2 | kAnimLook);
+    a.config = f.config;
+    a.look_yaw = f.look_yaw;
+    a.look_pitch = f.look_pitch;
+    return a;
+}
+
+}  // namespace LazyWorks::SF2Patch::net

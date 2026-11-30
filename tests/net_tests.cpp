@@ -1,9 +1,12 @@
 // Console tests for the network protocol and an ENet loopback. Not shipped, no game needed.
 #include <enet/enet.h>
+#include <tlhelp32.h>
+#include <bcrypt.h>
 
 #include <algorithm>
 #include <atomic>
 #include <map>
+#include <numeric>
 #include <memory>
 #include <chrono>
 #include <cmath>
@@ -15,7 +18,9 @@
 #include <thread>
 #include <vector>
 
+#include "hooks/player_epoch.h"
 #include "acmi/acmi_convert.h"
+#include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
 #include "acmi/airfields.h"
 #include "tacview_addon_lua.h"
@@ -25,26 +30,71 @@
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
 #include "acmi/terrain_texture.h"
+#include "net/traffic_line.h"
+#include "hooks/lobby_logic.h"
+#include "hooks/pilot_head_logic.h"
+#include "hooks/mission_content.h"
+#include "hooks/gen_filter.h"
+#include "hooks/spawn_draws_logic.h"
+#include "hooks/lobby_splice.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
 #include "hooks/world_walk_logic.h"
+#include "hooks/world_files.h"
+#include "hooks/world_logic.h"
 #include "hooks/aircraft_side.h"
+#include "hooks/jet_layout.h"
+#include "hooks/jet_mirror.h"
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/focus_logic.h"
+#include "hooks/remote_avatar_logic.h"
+#include "hooks/pilot_head_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "config_parse.h"
 #include "bot_client.h"
+#include "bot_serve.h"
+#include "net/receiver_math.h"
+#include "net/rate_policy.h"
+#include "net/remote_jet.h"
 #include <miniz.h>
 
 #include "acmi/object_types.h"
 #include "bot_core.h"
+#include "net/aead.h"
+#include "net/clock_sync.h"
+#include "net/sealed_io.h"
+#include "net/client_core.h"
+#include "net/client_logic.h"
 #include "net/host_core.h"
+#include "net/host_session.h"
 #include "net/protocol.h"
 #include "net/stream_format.h"
 #include "net/stream_record.h"
+#include "net/mission_fetch.h"
+#include "net/lobby_book.h"
+#include "net/name_lookup.h"
+#include "net/world_proto.h"
+#include "net/world_stream_logic.h"
+#include "net/hit_logic.h"
+#include "net/handover_format.h"
+#include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
+
+constexpr char kTestPassword[] = "test-password";
+constexpr uint32_t kTestIterations = kAuthMinIterations;  // cheap, still accepted by clients
+// The test hosts' key: the test password over a fixed salt.
+const AuthKey& test_key() {
+    static const AuthKey k = [] {
+        static const uint8_t salt[kAuthSalt] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
+        AuthKey a;
+        derive_auth_key(kTestPassword, salt, kTestIterations, &a);
+        return a;
+    }();
+    return k;
+}
+AuthClient test_auth() { return AuthClient(kTestPassword); }
 
 namespace {
 
@@ -219,19 +269,59 @@ struct TestClient {
             if (ev.type == ENET_EVENT_TYPE_CONNECT) connected = true;
             if (ev.type == ENET_EVENT_TYPE_DISCONNECT) disconnected = true;
             if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
-                got.push_back(
-                    {ev.channelID, std::vector<uint8_t>(ev.packet->data, ev.packet->data + ev.packet->dataLength)});
+                AuthChallengeMsg ch;
+                AuthProofMsg pr;
+                uint8_t plain[2048];
+                const uint8_t* pd = ev.packet->data;
+                size_t pn = ev.packet->dataLength;
+                if (link.active() && !open_packet(&link, ev.channelID, ev.packet, plain, sizeof(plain), &pd, &pn)) {
+                    ++bad_sealed;
+                    enet_packet_destroy(ev.packet);
+                    continue;
+                }
+                if (decode(pd, pn, ch) == Status::Ok) {
+                    challenge = ch;
+                    ++challenges;
+                    if (auto_auth) answer(ch);
+                } else if (decode(pd, pn, pr) == Status::Ok) {
+                    proof = pr;
+                    ++proofs;
+                    TrafficKeys tk;
+                    if (seal_enabled && derive_traffic_keys(last_key, challenge.nonce, last_answer.client_nonce, &tk))
+                        link.start(tk.c2h, tk.h2c, false);
+                    auth_wipe(tk);
+                } else {
+                    got.push_back({ev.channelID, std::vector<uint8_t>(pd, pd + pn)});
+                }
                 enet_packet_destroy(ev.packet);
             }
         }
     }
+    bool auto_auth = true;  // answer the host's password challenge with the test password
+    bool seal_enabled = true;  // false: keeps sending in clear after the proof (a peer that does not seal)
+    SecureLink link;
+    int bad_sealed = 0;
+    AuthChallengeMsg challenge{};
+    AuthProofMsg proof{};
+    AuthAnswerMsg last_answer{};
+    AuthKey last_key{};
+    int challenges = 0, proofs = 0;
+    void answer(const AuthChallengeMsg& ch, const char* password = kTestPassword) {
+        AuthClient ac(password);
+        ac.key_for(ch, &last_key);
+        auth_answer(last_key, ch, &last_answer);
+        uint8_t b[sizeof(last_answer)];
+        send(b, encode(last_answer, b, sizeof(b)), kChannelReliable);
+    }
     bool throttle_off = false;
     void send(const uint8_t* d, size_t n, uint8_t channel) {
+        // The host's proof arrives a moment before its Connect event reaches the game side: wait for it.
+        for (int i = 0; i < 500 && auto_auth && seal_enabled && challenges > 0 && proofs == 0 && !link.active(); ++i) service(1);
         if (connected && !throttle_off) {  // a starved machine inflates the RTT, and ENet's throttle would then drop unreliable States
             enet_peer_throttle_configure(peer, 5000, 0, 0);
             throttle_off = true;
         }
-        ENetPacket* p = enet_packet_create(d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
         if (p && enet_peer_send(peer, channel, p) != 0) enet_packet_destroy(p);
         enet_host_flush(host);
     }
@@ -241,6 +331,9 @@ struct TestClient {
             service(0);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         } while (std::chrono::steady_clock::now() < until);
+    }
+    void ready() {  // service until the host's proof arrived (the password handshake is done)
+        for (int i = 0; i < 2000 && proofs == 0 && !disconnected; ++i) idle(1);
     }
 };
 
@@ -282,7 +375,7 @@ size_t enc(const M& m, uint8_t* out) {
 void host_core_tests() {
     std::printf("host core\n");
     HostCore core;
-    expect(core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }), "start");
+    expect(core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key()), "start");
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     expect(core.state() == HostCore::State::Running && core.port() != 0, "the network thread bound a free port");
@@ -296,10 +389,8 @@ void host_core_tests() {
     enet_address_set_host_ip(&addr, "127.0.0.1");
     addr.port = core.port();
     c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-    auto ev = collect(core, c, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen != 0,
-           "Connect event for slot 0, with a connection generation");
-    const uint32_t gen0 = ev.empty() ? 0 : ev[0].gen;
+    auto ev = collect(core, c, 1, 500);
+    expect(ev.empty(), "the game hears nothing of a connection that has said nothing");
 
     uint8_t buf[128];
     {  // no host time published yet: a Ping gets no Pong (a stale clock would be worse than none)
@@ -316,7 +407,11 @@ void host_core_tests() {
     c.send(buf, enc(h, buf), kChannelReliable);
     // A State before the Welcome (slot not welcomed yet) must not get through.
     c.send(buf, enc(good_state(1, 100.5), buf), kChannelUnreliable);
-    ev = collect(core, c, 1, 2000);
+    ev = collect(core, c, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen != 0,
+           "Connect event for slot 0, with a connection generation, just before the Hello");
+    const uint32_t gen0 = ev.empty() ? 0 : ev[0].gen;
+    if (ev.size() == 2) ev.erase(ev.begin());
     HelloMsg hd{};
     expect(ev.size() == 1 && ev[0].kind == HostEvent::Message && ev[0].channel == kChannelReliable &&
                decode(ev[0].data, ev[0].len, hd) == Status::Ok && !std::strcmp(hd.callsign, "BOT1"),
@@ -389,13 +484,19 @@ void host_core_tests() {
         buf[0] = 'X';
         c.send(buf, n, kChannelUnreliable);  // wrong magic
         enc(good_state(18, 100.5), buf);
-        buf[2] = 2;
-        c.send(buf, n, kChannelUnreliable);  // wrong version
+        buf[2] = 1;
+        c.send(buf, n, kChannelUnreliable);  // wrong version (v1)
         enc(good_state(19, 100.5), buf);
         c.send(buf, n, kChannelReliable);  // a State on the reliable channel
     }
     c.send(buf, enc(w, buf), kChannelUnreliable);  // a Welcome from a client
     c.send(buf, enc(h, buf), kChannelUnreliable);  // a Hello on the unreliable channel
+    {
+        PeerInfoMsg pi{};
+        c.send(buf, enc(pi, buf), kChannelReliable);  // PeerInfo only travels host to client
+        PeerLeftMsg pl{};
+        c.send(buf, enc(pl, buf), kChannelReliable);  // PeerLeft likewise
+    }
     c.send(buf, enc(h, buf), kChannelReliable);    // a second Hello
     PingMsg nanping{};
     nanping.client_send_time = std::numeric_limits<double>::quiet_NaN();
@@ -412,8 +513,8 @@ void host_core_tests() {
     const uint32_t format = after.dropped_format - before.dropped_format;
     const uint32_t state = after.dropped_state - before.dropped_state;
     std::printf("  dropped: %u out of range, %u malformed, %u wrong phase\n", range, format, state);
-    expect(range == 6 && format == 8 && state == 1 && queue_empty(core),
-           "6 out of range, 8 malformed, 1 repeated Hello, and nothing else queued");
+    expect(range == 6 && format == 10 && state == 1 && queue_empty(core),
+           "6 out of range, 10 malformed, 1 repeated Hello, and nothing else queued");
 
     // Bye: the game thread frees the slot and asks for the disconnect.
     ByeMsg bye{};
@@ -432,12 +533,44 @@ void host_core_tests() {
     expect(c.disconnected && ev.size() == 1 && ev[0].kind == HostEvent::Disconnect && ev[0].slot == 0,
            "disconnect: the client sees it, and the game thread gets a Disconnect event");
 
+    {  // a v1 Hello: refused with a Bye (wrong version) and a disconnect, nothing queued for the game thread
+        TestClient v;
+        v.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        v.peer = enet_host_connect(v.host, &addr, kChannelCount, 0);
+        HelloMsg v1{};
+        enc(v1, buf);
+        buf[2] = 1;
+        for (int i = 0; i < 2000 && !v.connected; ++i) v.idle(1);
+        v.send(buf, 52, kChannelReliable);
+        for (int i = 0; i < 2000 && !v.disconnected; ++i) v.idle(1);
+        bool bye6 = false;
+        for (const auto& g : v.got) {
+            ByeMsg bm;
+            if (decode(g.bytes.data(), g.bytes.size(), bm) == Status::Ok && bm.reason == kByeWrongVersion) bye6 = true;
+        }
+        expect(v.disconnected && bye6, "a v1 Hello is refused with Bye 6 and a disconnect");
+        HostEvent drain[16];
+        for (int i = 0; i < 50; ++i) {
+            core.poll(drain, 16);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        enet_host_destroy(v.host);
+        v.host = nullptr;
+    }
     // A command for a connection that is gone must not reach the client that took its slot.
     TestClient b;
     b.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
     b.peer = enet_host_connect(b.host, &addr, kChannelCount, 0);
-    ev = collect(core, b, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen > gen0,
+    {
+        HelloMsg hb{};
+        set_str(hb.callsign, "BOT2");
+        set_str(hb.aircraft, "F-4E");
+        b.ready();
+        b.send(buf, enc(hb, buf), kChannelReliable);  // the game hears of a connection with its Hello
+    }
+    ev = collect(core, b, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[0].slot == 0 && ev[0].gen > gen0 &&
+               ev[1].kind == HostEvent::Message,
            "second client takes slot 0 with a new generation");
     const uint32_t gen_b = ev.empty() ? 0 : ev[0].gen;
     ByeMsg stale{};
@@ -462,8 +595,8 @@ void host_core_tests() {
                "the current-generation Bye is delivered, with its content (reason 9)");
     }
 
-    // Control events survive a flood of States while the game does not drain the queue.
-    b.send(buf, enc(h, buf), kChannelReliable);
+    // Control events survive a flood of States while the game does not drain the queue (b's Hello was read above: the
+    // Hello's own survival is checked with clients A and B below).
     core.set_welcomed(0, gen_b, true);
     b.idle(100);
     const HostCounters pre_flood = core.counters();
@@ -500,24 +633,27 @@ void host_core_tests() {
     const HostCounters post_flood = core.counters();
     std::printf("  flood: %u sent, %zu States queued, %u refused; Hello %zu, Bye %zu, Disconnect %zu\n", sent, states,
                 post_flood.dropped_queue - pre_flood.dropped_queue, hellos, byes, discs);
-    const size_t flood_quota = (512 - 64) / kMaxClients;
+    const size_t flood_quota = (1024 - 128) / kMaxClients;
     const uint32_t flood_refused = post_flood.dropped_queue - pre_flood.dropped_queue;
     // The quota is exact; how many were refused depends on how many States ENet delivered.
     expect(states == flood_quota && flood_refused >= 1 && flood_refused <= sent - flood_quota,
            "one client's States are held to its quota");
-    expect(hellos == 1 && byes == 1 && discs == 1 && post_flood.dropped_control == 0,
-           "after the flood: Hello, Bye and Disconnect all arrive, no control event lost");
+    expect(hellos == 0 && byes == 1 && discs == 1 && post_flood.dropped_control == 0,
+           "after the flood: Bye and Disconnect arrive, no control event lost");
 
     // One client's flood cannot crowd out another client's join: Client A floods States and repeats Byes while the game
     // does not drain; client B then connects, sends its Hello and leaves. B's Connect, Hello and Disconnect all arrive,
     // B is not kicked, and A's States are held to its quota.
     {
-        constexpr size_t kQuota = (512 - 64) / kMaxClients;  // HostCore's per-slot State quota
+        constexpr size_t kQuota = (1024 - 128) / kMaxClients;  // HostCore's per-slot State quota
         TestClient x;
         x.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         x.peer = enet_host_connect(x.host, &addr, kChannelCount, 0);
-        ev = collect(core, x, 1, 2000);
-        expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "flooding client A connects");
+        x.ready();
+        x.send(buf, enc(h, buf), kChannelReliable);  // A's Hello: the game hears of A with it
+        ev = collect(core, x, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+               "flooding client A connects");
         const uint8_t xslot = ev.empty() ? 0 : ev[0].slot;
         core.set_welcomed(xslot, ev.empty() ? 0 : ev[0].gen, true);
         ByeMsg xb{};
@@ -542,7 +678,7 @@ void host_core_tests() {
         TestClient y;
         y.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         y.peer = enet_host_connect(y.host, &addr, kChannelCount, 0);
-        for (int i = 0; i < 2000 && !y.connected; ++i) {
+        for (int i = 0; i < 2000 && y.challenges == 0; ++i) {  // connected, and answered the password challenge
             x.service(0);
             y.service(0);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -595,10 +731,13 @@ void host_core_tests() {
     TestClient d;
     d.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
     d.peer = enet_host_connect(d.host, &addr, kChannelCount, 0);
-    ev = collect(core, d, 1, 2000);
-    expect(ev.size() == 1 && ev[0].kind == HostEvent::Connect, "third client connects (slot reused)");
+    d.ready();
+    d.send(buf, enc(h, buf), kChannelReliable);  // the game hears of a connection with its Hello
+    ev = collect(core, d, 2, 2000);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "third client connects (slot reused)");
+    if (ev.size() == 2) core.set_welcomed(ev[0].slot, ev[0].gen, true);  // welcomed: the plain quiet timer applies
     std::printf("  waiting for the 5 s silence timeout...\n");
-    const auto t0 = std::chrono::steady_clock::now();  // timed from the Connect event collected just above
+    const auto t0 = std::chrono::steady_clock::now();  // timed from the events collected just above
     std::vector<HostEvent> gone;
     for (int i = 0; i < 14000 && gone.empty(); ++i) {
         d.service(0);
@@ -729,9 +868,9 @@ void bot_clock_tests() {
         for (int i = 0; i < 10; ++i) pong(0.040, 0.015);
         expect(std::fabs(c.best_rtt() - 0.004) < 1e-9 && std::fabs(c.offset() - (90.0 + 0.001)) < 1e-6,
                "the offset comes from the lowest-RTT sample in the window");
-        for (int i = 0; i < 16; ++i) pong(0.040, 0.015);
+        for (int i = 0; i < 32; ++i) pong(0.040, 0.015);
         expect(std::fabs(c.best_rtt() - 0.040) < 1e-9 && std::fabs(c.offset() - (90.0 + 0.015)) < 1e-6,
-               "the lucky sample leaves the window after 16 Pongs, it does not stick");
+               "the lucky sample leaves the window after 32 Pongs, it does not stick");
     }
     {  // freeze and resume
         bot::ClockSync c;
@@ -781,6 +920,158 @@ void bot_clock_tests() {
     }
 }
 
+// A synthetic network between a client and a host whose game clock runs at `rate` of wall time (and can freeze).
+// Pings leave every 0.25 s; delays are one-way constants plus uniform jitter from a fixed-seed generator.
+struct ClockNet {
+    double rate = 1.0, base = 500.0;
+    double up = 0.15, down = 0.15, jitter = 0.010;
+    double freeze_at = 1e9, freeze_len = 0.0;
+    uint32_t seed = 12345;
+    double rnd() {  // uniform in (-1, 1)
+        seed = seed * 1664525u + 1013904223u;
+        return (static_cast<double>(seed >> 8) / 8388608.0) - 1.0;
+    }
+    double host(double w) const {
+        if (w <= freeze_at) return base + rate * w;
+        if (w < freeze_at + freeze_len) return base + rate * freeze_at;
+        return base + rate * (w - freeze_len);
+    }
+    struct Flight {
+        double send, rx, host;
+    };
+    Flight ping(double send) {
+        const double u = up + jitter * rnd(), d = down + jitter * rnd();
+        return {send, send + u + d, host(send + u)};
+    }
+};
+
+// Runs the client over the model from wall 10 (the Welcome) to `end` in 10 ms steps, delivering Pongs as they arrive,
+// and calls on_step(wall) each step.
+template <class F>
+void run_clock(ClockNet& n, ClockSync& c, double end, F on_step) {
+    c.on_welcome(10.0, n.host(10.0 - n.down), 0.5 * (n.up + n.down));
+    std::vector<ClockNet::Flight> pending;
+    double next_ping = 10.0;
+    for (int i = 0; 10.0 + i * 0.01 <= end; ++i) {
+        const double w = 10.0 + i * 0.01;
+        if (w >= next_ping - 1e-9) {
+            pending.push_back(n.ping(next_ping));
+            next_ping += 0.25;
+        }
+        for (size_t k = 0; k < pending.size();) {
+            if (pending[k].rx <= w) {
+                c.on_pong(pending[k].send, pending[k].rx, pending[k].host);
+                pending.erase(pending.begin() + static_cast<std::ptrdiff_t>(k));
+            } else {
+                ++k;
+            }
+        }
+        on_step(w);
+    }
+}
+
+void clock_sync_tests() {
+    std::printf("shared clock (synthetic network)\n");
+    {  // symmetric 150 ms one way, +-10 ms jitter
+        ClockNet n;
+        ClockSync c;
+        double worst = 0;
+        run_clock(n, c, 26.0, [&](double w) {
+            if (w >= 10.0 + 8.0) worst = (std::max)(worst, std::fabs(c.now(w) - n.host(w)));
+        });
+        std::printf("    symmetric: worst offset error from 8 s on %.2f ms\n", worst * 1e3);
+        expect(worst < 0.010, "symmetric 150 ms +-10 ms: the offset error stays under 10 ms from 8 s on (the window is full), over 8 s");
+    }
+    {  // asymmetric 150 ms up, 0 down: half the asymmetry is the limit
+        ClockNet n;
+        n.up = 0.15;
+        n.down = 0.0;
+        ClockSync c;
+        double lo = 1e9, hi = -1e9;
+        run_clock(n, c, 14.0, [&](double w) {
+            if (w >= 10.0 + 4.0) {
+                const double e = c.now(w) - n.host(w);
+                lo = (std::min)(lo, e);
+                hi = (std::max)(hi, e);
+            }
+        });
+        std::printf("    asymmetric 150/0: error %.1f..%.1f ms\n", lo * 1e3, hi * 1e3);
+        expect(lo > 0.070 && hi < 0.080, "asymmetric 150/0 ms: the error is 75 ms +-5 ms (the limit of the method)");
+    }
+    for (double rate : {0.99, 1.01}) {  // a host clock that runs slow or fast
+        ClockNet n;
+        n.rate = rate;
+        ClockSync c;
+        double worst = 0;
+        run_clock(n, c, 26.0, [&](double w) {
+            if (w >= 10.0 + 8.0) worst = (std::max)(worst, std::fabs(c.now(w) - n.host(w)));
+        });
+        std::printf("    host clock at %.2f of wall: worst error over 8 s %.2f ms, skew %.4f\n", rate, worst * 1e3,
+                    c.skew());
+        expect(worst < 0.010, "with 1 % skew (+-10 ms jitter) the prediction error stays under 10 ms over 8 s");
+        expect(std::fabs(c.skew() - (rate - 1.0)) < 0.002, "the fitted skew matches the host's rate");
+    }
+    {  // the skew is clamped to +-2 %
+        ClockNet n;
+        n.rate = 1.05;
+        ClockSync c;
+        run_clock(n, c, 18.0, [&](double) {});
+        expect(std::fabs(c.skew()) <= ClockSync::kMaxSkew + 1e-12, "the skew is clamped to +-2 %");
+    }
+    {  // HostClock: monotonic, and a 50 ms correction closes in about 1 s of wall time without a step
+        ClockSync c;
+        HostClock h;
+        c.on_welcome(10.0, 100.0, 0.0);  // now(w) = w + 90
+        double wall = 10.0, prev = h.read(wall, c), max_step = 0, closed_at = -1, sent = -1;
+        bool backwards = false;
+        for (int i = 1; i <= 400; ++i) {
+            wall = 10.0 + i * 0.01;
+            if (i == 100) {  // a Pong that moves the estimate by +50 ms (no reset: under kJump)
+                c.on_pong(wall - 0.002, wall, wall - 0.001 + 90.0 + 0.05);
+                sent = wall;
+            }
+            const double v = h.read(wall, c);
+            if (v < prev) backwards = true;
+            max_step = (std::max)(max_step, v - prev - 0.01);
+            prev = v;
+            if (sent > 0 && closed_at < 0 && std::fabs(v - c.now(wall)) < 1e-4) closed_at = wall - sent;
+        }
+        std::printf("    slew: 50 ms closed in %.2f s, largest step beyond the elapsed time %.2f ms\n", closed_at,
+                    max_step * 1e3);
+        expect(!backwards, "HostClock never goes backwards");
+        expect(closed_at > 0.9 && closed_at < 1.1, "a 50 ms correction closes in about 1 s of wall time");
+        expect(max_step < 0.01 * 0.05 + 1e-9, "the slew adds at most 5 % of the elapsed time per read (no step)");
+    }
+    {  // a 1 s freeze holds, and the resume resets
+        ClockNet n;
+        n.freeze_at = 16.0;
+        n.freeze_len = 1.0;
+        ClockSync c;
+        HostClock h;
+        double prev = 0, held_value = 0, worst_after = 0;
+        bool backwards = false, held_seen = false, held_const = true, resumed = false, hold_flags = true;
+        run_clock(n, c, 24.0, [&](double w) {
+            const double v = h.read(w, c);
+            if (c.frozen()) {
+                if (!held_seen) held_value = v;
+                else if (v != held_value) held_const = false;
+                held_seen = true;
+                if (!(h.held() && c.on_hold(w))) hold_flags = false;
+            } else if (held_seen) {
+                resumed = true;
+                if (w > 19.0) worst_after = (std::max)(worst_after, std::fabs(v - n.host(w)));
+            }
+            if (!held_seen && prev != 0 && v < prev) backwards = true;
+            prev = v;
+        });
+        std::printf("    freeze: resets %d, worst error from 2 s after the resume %.2f ms\n", c.resets(),
+                    worst_after * 1e3);
+        expect(held_seen && held_const && hold_flags && !backwards, "a freeze holds the clock still, and the sender on hold");
+        expect(resumed && c.resets() == 1 && !h.held(), "the resume resets the window, once");
+        expect(worst_after < 0.010, "after the resume the clock matches the host again");
+    }
+}
+
 struct BotSession {
     bot::BotResult res;
     std::vector<StateMsg> states;
@@ -797,7 +1088,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
                            double loss, bool drop = false, double jitter_ms = 0.0) {
     BotSession out;
     HostCore core;
-    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); });
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (core.state() != HostCore::State::Running) {
@@ -811,6 +1102,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     core.set_host_time(host_time);
 
     bot::BotConfig cfg;
+    cfg.password = kTestPassword;
     cfg.host = "127.0.0.1:" + std::to_string(core.port());
     cfg.script = script;
     cfg.rate = rate;
@@ -841,6 +1133,14 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
         for (size_t i = 0; i < n; ++i) {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
+                JetFrame f{};
+                if (decode(e.data, e.len, f) != Status::Ok) continue;
+                if (first_state_at < 0) first_state_at = now;
+                out.states.push_back(state_from_frame(f, f.seq, host_time));
+                out.host_at_rx.push_back(host_time);
+                continue;
+            }
             MsgType t{};
             if (peek_type(e.data, e.len, t) != Status::Ok) continue;
             if (t == MsgType::Hello) {
@@ -913,17 +1213,18 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
                r.counters.dropped_queue == 0,
            "the host dropped nothing: zero range, format, phase or queue drops");
     // Between consecutive States the position change must match the mean velocity times dt.
-    double worst = 0, worst_dt = 0, max_ahead = -1e9;
+    double worst = 0, worst_dt = 0, max_ahead = -1e9, vmax = 0;
     bool mono = true, headings_ok = true;
     for (size_t i = 0; i < r.states.size(); ++i) {
         const StateMsg& s = r.states[i];
         max_ahead = std::fmax(max_ahead, s.game_time - r.host_at_rx[i]);
-        if (std::fabs(static_cast<double>(s.ang[1])) > bot::kPi) headings_ok = false;
+        if (std::fabs(static_cast<double>(s.ang[1])) > bot::kPi + 1e-4) headings_ok = false;
         if (i == 0) continue;
         const StateMsg& p = r.states[i - 1];
         const double dt = s.game_time - p.game_time;
         if (!(dt > 0)) mono = false;
         if (dt > 0.25) continue;  // across a hold the path is still exact, but the trapezoid is coarser
+        vmax = std::fmax(vmax, std::hypot(std::hypot(s.vel[0], s.vel[1]), s.vel[2]));
         for (int k = 0; k < 3; ++k) {
             const double e = std::fabs((s.pos[k] - p.pos[k]) - 0.5 * (static_cast<double>(s.vel[k]) + p.vel[k]) * dt);
             if (e > worst) {
@@ -934,7 +1235,8 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
     }
     std::printf("    worst |dpos - mean(vel)*dt| %.4f m (dt %.3f s); no State was more than %.3f s ahead of the host clock\n",
                 worst, worst_dt, max_ahead);
-    expect(worst < 0.05, "consecutive States are consistent: |dpos - vel*dt| < 5 cm");
+    // The stamps are whole milliseconds (JetFrame): dt is off by up to 1 ms, which at speed is vmax / 1000 of a metre.
+    expect(worst < 0.05 + 0.001 * vmax, "consecutive States are consistent: |dpos - vel*dt| < 5 cm plus a millisecond at speed");
     expect(mono, "State game times strictly increase");
     expect(headings_ok, "headings stay in (-pi, pi]");
     expect(max_ahead < 0.6, "no State is stamped far beyond the host's game time");
@@ -943,6 +1245,7 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
 void bot_loopback_tests() {
     bot_flight_tests();
     bot_clock_tests();
+    clock_sync_tests();
     {  // warm-up: the first session after a build pays for cold caches and thread start-up; it is not measured
         const BotSession w = run_bot_session(bot::Script::Straight, 20.0, 0.3, 0, 0, 0);
         std::printf("  warm-up session: %zu States\n", w.states.size());
@@ -980,6 +1283,7 @@ void bot_loopback_tests() {
     {  // argument checks that return before any network use
         auto code = [](double rate, double dur, double loss, double jit, const char* host) {
             bot::BotConfig c;
+            c.password = kTestPassword;
             c.rate = rate;
             c.duration = dur;
             c.loss_pct = loss;
@@ -993,8 +1297,9 @@ void bot_loopback_tests() {
                    code(30, 5, nan, 0, "127.0.0.1:7777") == 1 && code(30, 5, 0, inf, "127.0.0.1:7777") == 1,
                "the bot rejects non-finite numbers and a port with trailing characters");
     }
-    {  // hosts that go quiet: no listener (code 3 at 4 s), a connected host without a Welcome (code 3 at 15 s), a Welcome then
-       // silence (code 4 at 4 s), and the real core, whose own 5 s timer kicks a client that never gets welcomed (code 4)
+    {  // hosts that go quiet: no listener (code 3 at 4 s), a connected host without a Welcome (code 3 after the bot's
+       // welcome_wait, 15 s here), a Welcome then silence (code 4 at 4 s), and the real core, which keeps a client that
+       // waits for its Welcome (code 3: the bot gives up first)
         using Clk = std::chrono::steady_clock;
         struct Run {
             int code = -1;
@@ -1003,8 +1308,10 @@ void bot_loopback_tests() {
         };
         auto timed = [](const std::string& host) {
             bot::BotConfig c;
+            c.password = kTestPassword;
             c.host = host;
             c.duration = 20.0;
+            c.welcome_wait = 15.0;  // the game's 60 s would make these checks slow
             Run r;
             const auto t0 = Clk::now();
             r.code = bot::run_bot(c).code;
@@ -1022,6 +1329,8 @@ void bot_loopback_tests() {
             if (srv) {
                 std::atomic<bool> done{false};
                 Run res;
+                AuthChallengeMsg ch{};
+                SecureLink lk;
                 const std::string host = "127.0.0.1:" + std::to_string(srv->address.port);
                 std::thread th([&] {
                     res = timed(host);
@@ -1030,15 +1339,40 @@ void bot_loopback_tests() {
                 while (!done) {
                     ENetEvent ev;
                     while (enet_host_service(srv, &ev, 1) > 0) {
+                        if (ev.type == ENET_EVENT_TYPE_CONNECT) {  // a v5 host challenges first and proves it on any answer
+                            auth_challenge(test_key(), &ch);
+                            uint8_t cb[sizeof(ch)];
+                            ENetPacket* p = enet_packet_create(cb, encode(ch, cb, sizeof(cb)), ENET_PACKET_FLAG_RELIABLE);
+                            if (p && enet_peer_send(ev.peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
+                            enet_host_flush(srv);
+                        }
                         if (ev.type != ENET_EVENT_TYPE_RECEIVE) continue;
+                        uint8_t ob[2048];
+                        const uint8_t* pd = nullptr;
+                        size_t pn = 0;
+                        if (!open_packet(&lk, ev.channelID, ev.packet, ob, sizeof(ob), &pd, &pn)) {
+                            enet_packet_destroy(ev.packet);
+                            continue;
+                        }
+                        AuthAnswerMsg ans;
+                        if (decode(pd, pn, ans) == Status::Ok) {
+                            AuthProofMsg pr;
+                            auth_host_proof(test_key(), ch.nonce, ans, &pr);
+                            uint8_t pb[sizeof(pr)];
+                            ENetPacket* p = enet_packet_create(pb, encode(pr, pb, sizeof(pb)), ENET_PACKET_FLAG_RELIABLE);
+                            if (p && enet_peer_send(ev.peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
+                            enet_host_flush(srv);
+                            TrafficKeys tk;
+                            if (derive_traffic_keys(test_key(), ch.nonce, ans.client_nonce, &tk)) lk.start(tk.h2c, tk.c2h, true);
+                        }
                         MsgType t{};
-                        if (send_welcome && !res.welcomed && peek_type(ev.packet->data, ev.packet->dataLength, t) == Status::Ok &&
+                        if (send_welcome && !res.welcomed && peek_type(pd, pn, t) == Status::Ok &&
                             t == MsgType::Hello) {
                             WelcomeMsg w{};
                             w.client_id = 1;
                             w.host_game_time = 1000.0;
                             uint8_t wb[64];
-                            ENetPacket* p = enet_packet_create(wb, encode(w, wb, sizeof(wb)), ENET_PACKET_FLAG_RELIABLE);
+                            ENetPacket* p = make_packet(&lk, kChannelReliable, wb, encode(w, wb, sizeof(wb)), ENET_PACKET_FLAG_RELIABLE);
                             if (p && enet_peer_send(ev.peer, kChannelReliable, p) != 0) enet_packet_destroy(p);
                             enet_host_flush(srv);
                             r.welcomed = true;
@@ -1060,7 +1394,7 @@ void bot_loopback_tests() {
         Run kicked;
         {
             HostCore core;  // accepts the connection, but no game thread ever sends the Welcome
-            core.start("127.0.0.1", 0, [](const char*) {});
+            core.start("127.0.0.1", 0, [](const char*) {}, test_key());
             for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (core.state() == HostCore::State::Running) kicked = timed("127.0.0.1:" + std::to_string(core.port()));
@@ -1074,8 +1408,8 @@ void bot_loopback_tests() {
                "connected but no Welcome: exit code 3 after about 15 s");
         expect(silent.welcomed && silent.code == 4 && silent.secs > 3.5 && silent.secs < 9.0,
                "host silent after the Welcome: exit code 4 after about 4 s");
-        expect(kicked.code == 4 && kicked.secs > 3.5 && kicked.secs < 9.0,
-               "the core drops a client that is never welcomed: the bot exits 4");
+        expect(kicked.code == 3 && kicked.secs > 14.0 && kicked.secs < 22.0,
+               "the core keeps a client waiting for its Welcome (the host may be loading): the bot gives up after 15 s");
     }
     {
         const BotSession r = run_clean_session(bot::Script::Climb, 20.0, 1.0, 0.0, 0.0, 0.0);
@@ -1501,6 +1835,27 @@ void acmi_tests() {
                    o2.find("\n1,T=") != std::string::npos,
                "corrupt length: stops, keeps the earlier records");
     }
+    {  // A v3 recording (before Phase 5): its States are not read as bad samples, and the version is named.
+        std::vector<uint8_t> g(48 + 2000);
+        size_t m = encode_stream_header(10.0, "", g.data(), g.size());
+        for (int k = 0; k < 3; ++k) {
+            StateMsg hs{};
+            hs.game_time = 10.0 + 0.1 * k;
+            const size_t len = encode(hs, buf, sizeof(buf));
+            buf[2] = 3;
+            m += encode_stream_record(StreamKind::HostState, hs.game_time, buf, len, g.data() + m, g.size() - m);
+        }
+        std::string o3;
+        LazyWorks::SF2Patch::acmi::Info i3;
+        LazyWorks::SF2Patch::acmi::convert_stream(g.data(), m, opt, o3, i3);
+        expect(i3.other_protocol == 3 && i3.other_version == 3 && i3.samples_in == 0 && i3.skipped_bad == 0,
+               "a v3 recording: its records are counted as another protocol version, not as bad samples");
+        LazyWorks::SF2Patch::acmi::ReportOptions ro3;
+        LazyWorks::SF2Patch::acmi::Report r3;
+        expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
+                   r3.error.find("protocol v3; this build reads v15") != std::string::npos,
+               "a v3 recording: the report refuses it and names both versions");
+    }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
         std::vector<uint8_t> g(48 + 4000);
         size_t m = encode_stream_header(10.0, "", g.data(), g.size());
@@ -1639,6 +1994,27 @@ void cursor_clip_tests() {
         if (v) expect(m == 1 + 2 + 4 + 16, "clip: only one input combination clips");
     }
     expect(clipping == 1, "clip: exactly one of 32 combinations clips");
+}
+
+void focus_session_tests() {
+    using LazyWorks::SF2Patch::config::DisplayMode;
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("focus session reason\n");
+    constexpr DisplayMode B = DisplayMode::Borderless, F = DisplayMode::Fullscreen;
+    // BackgroundMode Pause (player_option false): the session alone decides.
+    static_assert(h::keep_running(false, h::session_reason(true, true), B));
+    expect(h::keep_running(false, h::session_reason(true, true), B), "bg sim: session + option + Borderless -> keep running");
+    expect(h::bg_decision(false, h::session_reason(false, true), B) == h::BgDecision::NoReason, "bg sim: single-player -> stock pause");
+    expect(h::bg_decision(false, h::session_reason(true, false), B) == h::BgDecision::NoReason, "bg sim: LAZYSF2_BG_SIM=0 -> stock pause");
+    expect(h::bg_decision(false, h::session_reason(true, true), F) == h::BgDecision::Fullscreen, "bg sim: Fullscreen -> Borderless only");
+    expect(h::keep_running(true, h::session_reason(true, false), B), "bg sim: LAZYSF2_BG_SIM=0 leaves BackgroundMode in charge");
+    int keeping = 0;
+    for (int m = 0; m < 8; ++m) {
+        const bool v = h::keep_running(false, h::session_reason((m & 1) != 0, (m & 2) != 0), (m & 4) ? B : F);
+        if (v) ++keeping;
+        if (v) expect(m == 1 + 2 + 4, "bg sim: only one input combination keeps running");
+    }
+    expect(keeping == 1, "bg sim: exactly one of 8 combinations keeps running (BackgroundMode Pause)");
 }
 
 void tracker_logic_tests() {
@@ -2823,6 +3199,678 @@ void gameplay_row_splice_tests() {
            "page without MenuItem lines left unchanged");
 }
 
+void lobby_splice_tests() {
+    std::printf("lobby splice\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    // Synthetic fragments shaped like the stock files (no game text).
+    const std::wstring main =
+        L"[MainScreen]\r\nMenuItem005=MultiplayerHotspot\r\n\r\n"
+        L"[MultiplayerHotspot]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=NetworkConnectScreen\r\n"
+        L"TextSetting=MainMenuText\r\nTextPosition=790,438\r\nActive=FALSE\r\nEnabled=FALSE\r\n\r\n"
+        L"[PilotRecordHotspot]\r\nTextPosition=790,513\r\nActive=FALSE\r\n\r\n"
+        L"[OptionsHotspot]\r\nTextPosition=790,568\r\n\r\n"
+        L"[QuitHotspot]\r\nTextPosition=894,654\r\n";
+    std::wstring m = main;
+    expect(splice_main_screen_button(m), "main screen button spliced");
+    expect(m.find(L"[MultiplayerHotspot]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=NetworkConnectScreen\r\n"
+                  L"TextSetting=MainMenuText\r\nTextPosition=790,478\r\nActive=TRUE\r\nEnabled=TRUE\r\n\r\n") !=
+               std::wstring::npos,
+           "button active, enabled, large style one step below Campaign; keys changed in place");
+    expect(m.find(L"[PilotRecordHotspot]\r\nTextPosition=790,545\r\nActive=FALSE\r\n") != std::wstring::npos &&
+               m.find(L"[OptionsHotspot]\r\nTextPosition=790,600\r\n") != std::wstring::npos &&
+               m.find(L"[QuitHotspot]\r\nTextPosition=894,654\r\n") != std::wstring::npos,
+           "Pilot Record and Options move down, EXIT stays");
+
+    std::wstring last = L"[MultiplayerHotspot]\r\nDestinationMenu=NetworkConnectScreen";  // no newline, missing keys
+    expect(splice_main_screen_button(last) &&
+               last == L"[MultiplayerHotspot]\r\nDestinationMenu=NetworkConnectScreen\r\nActive=TRUE\r\nEnabled=TRUE\r\n"
+                       L"TextSetting=MainMenuText\r\nTextPosition=790,478\r\n",
+           "missing keys are added at the end of the last section");
+    std::wstring other = L"[MultiplayerHotspot]\r\nDestinationMenu=SomeOtherScreen\r\nActive=FALSE\r\n";
+    const std::wstring other_copy = other;
+    expect(!splice_main_screen_button(other) && other == other_copy, "a button going elsewhere is left hidden");
+    std::wstring none = L"[MainScreen]\r\nMenuItem001=X\r\n";
+    expect(!splice_main_screen_button(none) && none == L"[MainScreen]\r\nMenuItem001=X\r\n", "no button section: unchanged");
+
+    const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n\r\n#include \"MenuSetting.ini\"\r\n";
+    const std::wstring dll = L"C:\\Games\\Strike Fighters 2 (x86)\\winmm.dll";
+    std::wstring s = sys;
+    expect(splice_lobby_screen(s, dll), "lobby screens spliced");
+    expect(s.rfind(sys, 0) == 0, "stock text kept in front");
+
+    // A section's text, from its header to the blank line that ends it.
+    auto section = [&](const std::wstring& name) {
+        const size_t b = s.find(L"\r\n[" + name + L"]\r\n");
+        if (b == std::wstring::npos) return std::wstring();
+        const size_t e = s.find(L"\r\n\r\n", b + 2);
+        return s.substr(b + 2, (e == std::wstring::npos ? s.size() : e) - b - 2);
+    };
+    auto item_name = [&](const std::wstring& screen, int n) {
+        wchar_t key[24];
+        swprintf_s(key, L"MenuItem%03d=", n);
+        const std::wstring sec = section(screen);
+        const size_t p = sec.find(key);
+        if (p == std::wstring::npos) return std::wstring();
+        const size_t v = p + 12;
+        return sec.substr(v, sec.find(L"\r\n", v) - v);
+    };
+    auto items = [&](const std::wstring& screen) {
+        int n = 0;
+        while (!item_name(screen, n + 1).empty()) ++n;
+        return n;
+    };
+    auto has = [&](const std::wstring& screen, int n, const std::wstring& line) {
+        return section(item_name(screen, n)).find(line + L"\r\n") != std::wstring::npos;
+    };
+
+    const std::wstring c = kLobbyScreen, h = kLobbyHostScreen, j = kLobbyJoinScreen;
+    expect(section(c).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
+               section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
+               section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
+           "three screens, each with this DLL as menu code");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kCount && items(j) == session_item::kCount,
+           "contiguous item counts: connect 16, host and join 71");
+    expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
+               has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
+           "connect: Back to the main menu, Host and Join to their screens");
+    expect(has(c, lobby_item::kAddress, L"MenuItemType=EDIT") && has(c, lobby_item::kAddress, L"TextBufferSize=64") &&
+               has(c, lobby_item::kCallsign, L"MenuItemType=TEXT") && has(c, lobby_item::kStatus, L"MenuItemType=TEXT"),
+           "connect: callsign text, 63-character address field, status text at the menu code's numbers");
+    bool one_edit = true;
+    for (const std::wstring& screen : {h, j}) {
+        for (int n = 1; n <= items(screen); ++n) one_edit &= !has(screen, n, L"MenuItemType=EDIT");
+    }
+    expect(one_edit, "the connect screen is the only one with an EDIT field");
+    bool session = true;
+    for (const std::wstring& screen : {h, j}) {
+        session &= has(screen, session_item::kLeave, L"DestinationMenu=" + c) &&
+                   has(screen, session_item::kAction, L"MenuItemType=TEXTBUTTON") &&
+                   has(screen, session_item::kMissionButton, L"MenuItemType=TEXTBUTTON") &&
+                   has(screen, session_item::kHeader, L"MenuItemType=TEXT") &&
+                   has(screen, session_item::kSummary + 2, L"MenuItemType=TEXT") &&
+                   has(screen, session_item::kStatus, L"MenuItemType=TEXT") &&
+                   has(screen, session_item::kYouFly, L"MenuItemType=TEXT");
+        for (int r = 0; r < kLobbyRows; ++r)
+            session &= has(screen, session_item::row_button(r), L"MenuItemType=TEXTBUTTON") &&
+                       has(screen, session_item::row_button(r), L"DestinationMenu=") &&
+                       has(screen, session_item::row_button(r), L"TextStringID=" + std::wstring(session_item::kLobbyRowBlankKey)) &&
+                       has(screen, session_item::row_label(r, session_item::kRowOwn), L"TextSetting=LazyRowOwnText") &&
+                       has(screen, session_item::row_label(r, session_item::kRowOther), L"TextSetting=LazyRowOtherText") &&
+                       has(screen, session_item::row_label(r, session_item::kRowOpen), L"TextSetting=LazyRowOpenText") &&
+                       has(screen, session_item::row_status(r, session_item::kRowOpen), L"TextSetting=LazyRowOpenText") &&
+                       session_item::row_of_button(session_item::row_button(r)) == r &&
+                       session_item::row_of_button(session_item::row_status(r, 0)) == -1 &&
+                       has(screen, session_item::row_status(r, 0), L"MenuItemType=TEXT") &&
+                       has(screen, session_item::row_status(r, 0), L"TextStringID=" + std::wstring(kLobbyBlankKey));
+    }
+    expect(session, "host and join: Leave, buttons, header, summary lines, status, 8 seat rows (3 coloured labels, a button, 3 coloured statuses)");
+    expect(s.find(L"[LazyRowOwnText]\r\n") != std::wstring::npos && s.find(L"ForegroundColor=110,230,110\r\n") != std::wstring::npos &&
+               s.find(L"[LazyRowOpenText]\r\n") != std::wstring::npos,
+           "the three row colour styles are defined");
+    expect(has(c, lobby_item::kPassword, L"MenuItemType=EDIT") && has(c, lobby_item::kPassword, L"TextBufferSize=32") &&
+               has(c, lobby_item::kPassword, L"EditFieldSetting=EditFieldSetting"),
+           "connect: the Session password field (31 characters) at the menu code's number");
+    expect(has(h, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_LAUNCH") &&
+               has(j, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+               has(h, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_CLOSE") &&
+               has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
+           "Launch/Close session on the host screen, Ready/Leave on the join screen");
+
+    bool keys_known = true;
+    for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {
+        const std::wstring key = s.substr(p, s.find_first_of(L"\r\n", p) - p);
+        bool found = false;
+        for (const LobbyText& t : kLobbyTexts) found |= key == t.key;
+        keys_known &= found;
+    }
+    for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
+    expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
+
+    const std::wstring once = s;
+    expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
+    std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
+    expect(!splice_lobby_screen(lower_case, dll), "an existing screen (any case) is left alone");
+    std::wstring t = sys;
+    expect(!splice_lobby_screen(t, L"winmm.dll") && t == sys, "relative path refused");
+    expect(!splice_lobby_screen(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
+    expect(!splice_lobby_screen(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
+           "overlong path refused");
+    // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
+    bool ascii = true;
+    for (const LobbyText& lt : kLobbyTexts)
+        for (const wchar_t* q = lt.text; *q; ++q) ascii &= *q >= 0x20 && *q < 0x7f;
+    for (wchar_t ch : once) ascii &= ch < 0x7f;
+    expect(ascii, "our menu strings and the spliced lobby screens are plain ASCII");
+}
+
+void lobby_logic_tests() {
+    std::printf("lobby logic\n");
+    {
+        // A pilot record: the picture name at +0x10 and the callsign at +0x90, 64-character wide fields.
+        std::vector<uint8_t> rec(0x300, 0);
+        auto put = [&](size_t off, const wchar_t* s) {
+            for (size_t i = 0; s[i]; ++i) {
+                rec[off + 2 * i] = static_cast<uint8_t>(s[i] & 0xff);
+                rec[off + 2 * i + 1] = static_cast<uint8_t>(s[i] >> 8);
+            }
+        };
+        put(0x10, L"PILOTPIC01");
+        put(0x90, L"Viper");
+        expect(LazyWorks::SF2Patch::hooks::plt_callsign(rec.data(), rec.size()) == L"Viper", "pilot record: the callsign field");
+        expect(LazyWorks::SF2Patch::hooks::plt_callsign(rec.data(), 0x100).empty() && LazyWorks::SF2Patch::hooks::plt_callsign(nullptr, 0).empty(), "pilot record: too short");
+        std::vector<uint8_t> unterminated = rec;
+        for (size_t i = 0; i < 64; ++i) unterminated[0x90 + 2 * i] = 'A', unterminated[0x91 + 2 * i] = 0;
+        expect(LazyWorks::SF2Patch::hooks::plt_callsign(unterminated.data(), unterminated.size()).empty(), "pilot record: a field without its end");
+        std::vector<uint8_t> nopic = rec;
+        std::fill(nopic.begin() + 0x10, nopic.begin() + 0x90, 0);
+        expect(LazyWorks::SF2Patch::hooks::plt_callsign(nopic.data(), nopic.size()).empty(), "pilot record: no picture name, not a record");
+        std::vector<uint8_t> ctrl = rec;
+        ctrl[0x92] = 1;
+        expect(LazyWorks::SF2Patch::hooks::plt_callsign(ctrl.data(), ctrl.size()).empty(), "pilot record: control characters");
+    }
+    using namespace LazyWorks::SF2Patch::hooks;
+    char host[64] = {};
+    uint16_t port = 0;
+    expect(parse_lobby_address(L"10.0.0.5", host, sizeof(host), &port) && std::strcmp(host, "10.0.0.5") == 0 &&
+               port == kLobbyPort,
+           "an address without a port joins the lobby port 7777");
+    expect(parse_lobby_address(L"my-pc.example:1234", host, sizeof(host), &port) &&
+               std::strcmp(host, "my-pc.example") == 0 && port == 1234,
+           "a name with a port");
+    expect(!parse_lobby_address(L"", host, sizeof(host), &port), "empty refused");
+    expect(!parse_lobby_address(L"my pc", host, sizeof(host), &port), "a space refused");
+    expect(!parse_lobby_address(L"host:0", host, sizeof(host), &port) &&
+               !parse_lobby_address(L"host:70000", host, sizeof(host), &port) &&
+               !parse_lobby_address(L"host:", host, sizeof(host), &port),
+           "bad ports refused");
+    expect(!parse_lobby_address(L"höst", host, sizeof(host), &port), "non-ASCII refused");
+    expect(lobby_callsign(L"  Phantom ", "PLAYER") == "Phantom", "callsign trimmed");
+    expect(lobby_callsign(L"Ünïcode", "PLAYER") == "ncode", "non-ASCII letters dropped");
+    expect(lobby_callsign(L"ABCDEFGHIJKLMNOPQRST", "PLAYER") == "ABCDEFGHIJKLMNO", "at most 15 characters");
+    expect(lobby_callsign(L"   ", "PLAYER") == "PLAYER" && lobby_callsign(L"", "PLAYER") == "PLAYER",
+           "empty uses the fallback");
+}
+
+// Threads of this process (Toolhelp), to see that a session's threads are all gone after it closes.
+int process_threads() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    THREADENTRY32 te{};
+    te.dwSize = sizeof(te);
+    int n = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te))
+        if (te.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
+DWORD process_handles() {
+    DWORD n = 0;
+    GetProcessHandleCount(GetCurrentProcess(), &n);
+    return n;
+}
+
+// The lobby's session cycle: a new core per session (host: HostCore; client: ClientCore and a MissionFetch against it),
+// started, used, stopped and deleted on one thread, three times. No thread or handle may be left over.
+void session_lifecycle_tests() {
+    std::printf("session lifecycle\n");
+    auto quiet = [](const char*) {};
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const int threads0 = process_threads();
+    const DWORD handles0 = process_handles();
+    bool all_ran = true, all_fetched = true;
+    for (int round = 0; round < 3; ++round) {
+        auto* host = new HostCore;
+        all_ran &= host->start("127.0.0.1", 0, quiet, test_key());
+        for (int i = 0; i < 2000 && host->state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        all_ran &= host->state() == HostCore::State::Running;
+        const uint16_t port = host->port();
+        auto* fetch = new MissionFetch;
+        all_fetched &= fetch->start("127.0.0.1", port, 0x1234u + round, test_auth(), quiet, 200);
+        auto* client = new ClientCore;
+        HelloMsg hello{};
+        set_str(hello.callsign, "LIFECYCLE");
+        all_ran &= client->start("127.0.0.1", port, hello, quiet, test_auth());
+        std::this_thread::sleep_for(std::chrono::milliseconds(400));
+        client->stop(false);
+        delete client;
+        delete fetch;  // stops and joins
+        host->stop(false);
+        all_ran &= host->state() == HostCore::State::Idle;
+        delete host;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    const int threads1 = process_threads();
+    const DWORD handles1 = process_handles();
+    std::printf("    threads %d -> %d, handles %lu -> %lu\n", threads0, threads1, handles0, handles1);
+    expect(all_ran, "three host/client sessions start, run and stop");
+    expect(all_fetched, "a mission fetch starts in each session and is deleted with it");
+    expect(threads1 <= threads0, "no thread left after three sessions");
+    expect(handles1 <= handles0 + 8, "no handles leaked (within the CRT's own slack)");
+}
+
+void session_password_tests() {
+    std::printf("session password (v5: PBKDF2 key, mutual challenge and answer, limits)\n");
+    const uint8_t salt[kAuthSalt] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6};
+    AuthKey none, right, right2, wrong, other_salt;
+    expect(!derive_auth_key("", salt, kTestIterations, &none) && !none.set, "an empty password gives no key");
+    {
+        // RFC 7914 section 11: PBKDF2-HMAC-SHA256("passwd", "salt", 1, 64), first 32 bytes.
+        static const uint8_t kRfc[32] = {0x55, 0xac, 0x04, 0x6e, 0x56, 0xe3, 0x08, 0x9f, 0xec, 0x16, 0x91,
+                                         0xc2, 0x25, 0x44, 0xb6, 0x05, 0xf9, 0x41, 0x85, 0x21, 0x6d, 0xde,
+                                         0x04, 0x65, 0xe6, 0x8b, 0x9d, 0x57, 0xc2, 0x0d, 0xac, 0xbc};
+        uint8_t s16[kAuthSalt] = {'s', 'a', 'l', 't'};
+        // derive_auth_key takes a 16-byte salt; check the CNG call itself against the RFC with a 4-byte salt.
+        BCRYPT_ALG_HANDLE alg = nullptr;
+        uint8_t k[32] = {};
+        const bool ok = BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) >= 0 &&
+                        BCryptDeriveKeyPBKDF2(alg, reinterpret_cast<PUCHAR>(const_cast<char*>("passwd")), 6, s16, 4, 1, k,
+                                              32, 0) >= 0;
+        if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+        expect(ok && std::memcmp(k, kRfc, 32) == 0, "PBKDF2-HMAC-SHA256 matches RFC 7914 (the CNG call the key uses)");
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    AuthKey full;
+    expect(make_host_key(kTestPassword, &full), "a host key over a fresh salt");
+    const double derive_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("    PBKDF2 with %u iterations: %.0f ms\n", static_cast<unsigned>(kAuthIterations), derive_ms);
+    expect(full.iterations == kAuthIterations && derive_ms > 5.0 && derive_ms < 2000.0,
+           "the host key costs real work once per session");
+    expect(derive_auth_key(kTestPassword, salt, kTestIterations, &right) &&
+               derive_auth_key(kTestPassword, salt, kTestIterations, &right2) &&
+               derive_auth_key("not-the-password", salt, kTestIterations, &wrong) &&
+               derive_auth_key(kTestPassword, full.salt, kTestIterations, &other_salt) &&
+               std::memcmp(right.k, right2.k, 32) == 0 && std::memcmp(right.k, wrong.k, 32) != 0 &&
+               std::memcmp(right.k, other_salt.k, 32) != 0,
+           "the key depends on the password and the salt");
+
+    AuthChallengeMsg c1{}, c2{};
+    expect(auth_challenge(right, &c1) && auth_challenge(right, &c2) && std::memcmp(c1.nonce, c2.nonce, kAuthNonce) != 0 &&
+               std::memcmp(c1.salt, salt, kAuthSalt) == 0 && c1.iterations == kTestIterations,
+           "a challenge carries a fresh nonce, the session's salt and iterations");
+    AuthClient client(kTestPassword);
+    AuthKey ck;
+    AuthAnswerMsg a1{}, bad{};
+    expect(client.key_for(c1, &ck) && auth_answer(ck, c1, &a1) && auth_verify(right, c1.nonce, a1),
+           "the right password's answer verifies");
+    expect(auth_answer(wrong, c1, &bad) && !auth_verify(right, c1.nonce, bad), "a wrong password's answer is refused");
+    AuthAnswerMsg tampered = a1;
+    tampered.mac[31] ^= 1;
+    expect(!auth_verify(right, c1.nonce, tampered), "a changed answer is refused");
+    expect(!auth_verify(right, c2.nonce, a1), "an old answer does not verify for another connection's nonce (replay)");
+    AuthProofMsg p1{}, reflected{};
+    expect(auth_host_proof(right, c1.nonce, a1, &p1) && auth_check_host(ck, c1, a1, p1), "the host's proof checks out");
+    std::memcpy(reflected.mac, a1.mac, kAuthMac);
+    expect(!auth_check_host(ck, c1, a1, reflected), "the client's own answer reflected back is not a host proof");
+    AuthProofMsg wrong_proof{};
+    auth_host_proof(wrong, c1.nonce, a1, &wrong_proof);
+    expect(!auth_check_host(ck, c1, a1, wrong_proof), "a host without the password cannot prove it");
+    AuthChallengeMsg greedy = c1;
+    greedy.iterations = kAuthMaxIterations + 1;
+    AuthKey gk;
+    expect(!client.key_for(greedy, &gk), "a challenge asking for too much work is refused");
+    uint8_t wire[sizeof(AuthAnswerMsg)];
+    expect(encode(a1, wire, sizeof(wire)) == 52 &&
+               std::search(wire, wire + sizeof(wire), kTestPassword, kTestPassword + sizeof(kTestPassword) - 1) ==
+                   wire + sizeof(wire),
+           "the answer on the wire does not contain the password");
+    HostCore idle;
+    HelloMsg hh{};
+    ClientCore cc;
+    MissionFetch mf;
+    expect(!idle.start("127.0.0.1", 0, [](const char*) {}, none) && !cc.start("127.0.0.1", 7777, hh, nullptr, AuthClient()) &&
+               !mf.start("127.0.0.1", 7777, 1, AuthClient(), nullptr),
+           "host, client and mission fetch refuse to start without a password");
+
+    // The limiter: exponential backoff per address, a block after block_after failures, reset by a success.
+    {
+        AuthLimits lim;
+        lim.cooldown_ms = 100;
+        lim.block_after = 3;
+        lim.block_ms = 10000;
+        AuthLimiter L(lim);
+        bool first = false;
+        const uint32_t ip = 0x0100007f, ip2 = 0x0200007f;
+        expect(L.allow(ip, 0, &first), "a new address may try");
+        L.failed(ip, 1000);
+        const bool held = !L.allow(ip, 1050, &first) && first && !L.allow(ip, 1060, &first) && !first;
+        expect(held && L.allow(ip, 1100, &first) && L.allow(ip2, 1050, &first),
+               "after a failure the address waits its cooldown (logged once); others are free");
+        L.failed(ip, 1200);
+        expect(!L.allow(ip, 1350, &first) && L.allow(ip, 1400, &first), "the second failure doubles the wait");
+        const bool blocked = L.failed(ip, 1500);
+        expect(blocked && !L.allow(ip, 5000, &first) && L.allow(ip, 11500, &first), "the third failure blocks the address");
+        L.succeeded(ip);
+        expect(L.until(ip) == 0, "a correct answer clears the address");
+    }
+
+    AuthLimits fast;
+    fast.deadline_ms = 400;
+    fast.grace_ms = 100;
+    fast.cooldown_ms = 0;     // most checks below reconnect at once from 127.0.0.1
+    fast.block_after = 1000;  // and fail many times on purpose
+    fast.evict_after_ms = 200;
+    fast.loopback_any = false;  // the per-address cap is checked from 127.0.0.1 below
+    HostCore core;
+    core.set_auth_limits(fast);
+    static std::atomic<int> refusals{0};
+    refusals = 0;
+    core.start("127.0.0.1", 0, [](const char* l) {
+        if (std::strstr(l, "refused")) refusals.fetch_add(1);
+    }, right);
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (core.state() != HostCore::State::Running) {
+        expect(false, "password host runs");
+        return;
+    }
+    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 1});
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = core.port();
+    auto connect = [&](TestClient& c) {
+        c.auto_auth = false;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        for (int i = 0; i < 1000 && c.challenges == 0 && !c.disconnected; ++i) c.idle(1);
+    };
+    auto events = [&](int ms) {
+        std::vector<HostEvent> all;
+        for (int i = 0; i < ms; ++i) {
+            HostEvent e[16];
+            const size_t n = core.poll(e, 16);
+            all.insert(all.end(), e, e + n);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return all;
+    };
+    auto bye_reason = [](const TestClient& c) {
+        for (const auto& g : c.got) {
+            ByeMsg b;
+            if (decode(g.bytes.data(), g.bytes.size(), b) == Status::Ok) return static_cast<int>(b.reason);
+        }
+        return -1;
+    };
+    uint8_t buf[128];
+
+    // Before the answer nothing counts: a Hello and a mission request are dropped unread.
+    TestClient early;
+    connect(early);
+    HelloMsg h{};
+    set_str(h.callsign, "EARLY");
+    early.send(buf, encode(h, buf, sizeof(buf)), kChannelReliable);
+    MissionRequestMsg rq{};
+    rq.tag = 0x55u;
+    early.send(buf, encode(rq, buf, sizeof(buf)), kChannelReliable);
+    early.idle(100);
+    std::vector<HostEvent> ev = events(30);
+    expect(early.challenges == 1 && ev.empty() && early.got.empty(),
+           "before the answer: no Connect, no Hello for the game, and no mission offer");
+    early.answer(early.challenge);
+    early.idle(150);
+    ev = events(30);
+    expect(ev.empty() && early.proofs == 1 &&
+               auth_check_host(early.last_key, early.challenge, early.last_answer, early.proof),
+           "the right answer: the host proves the password too, and the game hears nothing until the Hello");
+    early.send(buf, encode(h, buf, sizeof(buf)), kChannelReliable);
+    early.idle(150);
+    ev = events(30);
+    expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+           "the Hello after the answer: the game hears of the connection, then of the Hello");
+    early.send(buf, encode(rq, buf, sizeof(buf)), kChannelReliable);
+    early.idle(200);
+    MissionOfferMsg offer{};
+    bool offered = false;
+    for (const auto& g : early.got) offered = offered || decode(g.bytes.data(), g.bytes.size(), offer) == Status::Ok;
+    expect(offered && offer.mission_id == 77, "after the answer the mission request is answered");
+    const AuthChallengeMsg old_challenge = early.challenge;
+    const AuthAnswerMsg recorded = early.last_answer;
+
+    // A wrong password: Bye 9, cut after the grace, and the game never hears of it.
+    TestClient w;
+    connect(w);
+    w.answer(w.challenge, "not-the-password");
+    for (int i = 0; i < 1000 && !w.disconnected; ++i) w.idle(1);
+    ev = events(30);
+    expect(bye_reason(w) == kByeWrongPassword && w.disconnected && w.proofs == 0 && ev.empty(),
+           "a wrong password: Bye 9, no host proof, disconnected, no Connect or Disconnect for the game");
+
+    // A replayed answer (valid for another connection's nonce) is refused the same way.
+    TestClient r;
+    connect(r);
+    r.send(buf, encode(recorded, buf, sizeof(buf)), kChannelReliable);
+    for (int i = 0; i < 1000 && !r.disconnected; ++i) r.idle(1);
+    ev = events(30);
+    expect(std::memcmp(r.challenge.nonce, old_challenge.nonce, kAuthNonce) != 0 && bye_reason(r) == kByeWrongPassword &&
+               r.disconnected && ev.empty(),
+           "a replayed answer from another connection is refused (a fresh nonce per connection)");
+
+    // No answer: refused at the (short) deadline and cut, so the slot is free again.
+    TestClient silent;
+    connect(silent);
+    for (int i = 0; i < 2000 && !silent.disconnected; ++i) silent.idle(1);
+    expect(silent.challenges == 1 && silent.disconnected && bye_reason(silent) == kByeWrongPassword,
+           "no answer in time: Bye 9 and disconnected (the 3 s deadline, shortened here)");
+
+    // Slots are recycled: more refused strangers than slots, one after another, are each challenged.
+    int challenged = 0;
+    for (int k = 0; k < 6; ++k) {
+        TestClient s;
+        connect(s);
+        challenged += s.challenges;
+        s.answer(s.challenge, "guess");
+        for (int i = 0; i < 1000 && !s.disconnected; ++i) s.idle(1);
+    }
+    expect(challenged == 6, "refused connections free their slot at once: six strangers in a row are each challenged");
+
+    // One address has at most kMaxPendingPerAddress (2) unanswered connections.
+    TestClient p1c, p2c, p3c;
+    connect(p1c);
+    connect(p2c);
+    p3c.auto_auth = false;
+    p3c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+    p3c.peer = enet_host_connect(p3c.host, &addr, kChannelCount, 0);
+    for (int i = 0; i < 500 && !p3c.disconnected; ++i) {
+        p1c.idle(1);
+        p2c.idle(1);
+        p3c.idle(1);
+    }
+    expect(p1c.challenges == 1 && p2c.challenges == 1 && p3c.challenges == 0 && p3c.disconnected,
+           "a third unanswered connection from the same address is cut before any challenge");
+    p1c.answer(p1c.challenge);
+    p2c.answer(p2c.challenge);
+    p1c.idle(100);
+    p2c.idle(50);
+    events(30);
+
+    // Every slot taken (proven fillers from 127.0.0.3 make it so, whatever earlier checks left open). A newcomer may cut an unanswered connection of another
+    // address only once that one had time to answer (evict_after_ms, 200 here); never one of its own address; and
+    // proven ones never.
+    {
+        TestClient w1, w4, w5, w6, w7, w8;
+        TestClient burst[3];
+        TestClient fill[HostCore::kConnSlots + 1];
+        // Wall-clock waits that service every client often: a sleep lasts a whole timer tick here, and the
+        // timings below are a few hundred ms.
+        auto service_all = [&] {
+            for (TestClient* c : {&p1c, &p2c, &w1, &w4, &w5, &w6, &w7, &w8, &burst[0], &burst[1], &burst[2]})
+                if (c->host) c->service(0);
+            for (TestClient& c : fill)
+                if (c.host) c.service(0);
+            std::this_thread::yield();
+        };
+        auto idle_all = [&](int ms) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            while (std::chrono::steady_clock::now() < until) service_all();
+        };
+        auto open_from = [&](TestClient& c, const char* ip) {
+            c.auto_auth = false;
+            ENetAddress local{};
+            enet_address_set_host_ip(&local, ip);
+            local.port = 0;
+            c.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
+            c.peer = c.host ? enet_host_connect(c.host, &addr, kChannelCount, 0) : nullptr;
+        };
+        auto wait_for = [&](auto pred, int ms) {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+            while (!pred() && std::chrono::steady_clock::now() < until) service_all();
+        };
+        idle_all(700);  // unanswered connections left by earlier checks reach their deadline and are cut
+        int filled = 0;
+        for (TestClient& c : fill) {
+            open_from(c, "127.0.0.3");
+            wait_for([&] { return c.challenges > 0 || c.disconnected; }, 500);
+            if (!c.challenges) break;  // full
+            c.answer(c.challenge);
+            wait_for([&] { return c.proofs > 0 || c.disconnected; }, 500);
+            ++filled;
+        }
+        // Free exactly one slot.
+        if (filled > 0) {
+            enet_peer_disconnect(fill[filled - 1].peer, 0);
+            wait_for([&] { return fill[filled - 1].disconnected; }, 500);
+        }
+        // A player (127.0.0.2) is challenged in the last slot; a burst from 127.0.0.1 arrives while its answer is
+        // being made: the burst is refused and the player gets in.
+        open_from(w1, "127.0.0.2");
+        wait_for([&] { return w1.challenges > 0 || w1.disconnected; }, 500);
+        for (TestClient& b : burst) open_from(b, "127.0.0.1");
+        wait_for([&] {
+            bool all = true;
+            for (TestClient& b : burst) all = all && (b.disconnected || b.challenges > 0);
+            return all;
+        }, 300);
+        // (A refused newcomer may not see its disconnect yet: it is cut before ENet acknowledged it.)
+        const bool burst_cut = burst[0].challenges + burst[1].challenges + burst[2].challenges == 0;
+        w1.answer(w1.challenge);
+        wait_for([&] { return w1.proofs > 0 || w1.disconnected; }, 500);
+        expect(w1.host && burst_cut && w1.proofs == 1 && !w1.disconnected,
+               "a burst of newcomers does not cut a player whose answer is on its way");
+        // Every slot proven: a newcomer is cut before any challenge.
+        open_from(w8, "127.0.0.1");
+        wait_for([&] { return w8.disconnected; }, 300);
+        expect(w8.challenges == 0 && w8.disconnected && !w1.disconnected, "every slot proven: a newcomer is cut before any challenge");
+        enet_peer_disconnect(w1.peer, 0);
+        wait_for([&] { return w1.disconnected; }, 300);
+        // An unanswered connection past evict_after_ms makes room for another address's newcomer.
+        open_from(w4, "127.0.0.2");
+        wait_for([&] { return w4.challenges > 0; }, 500);
+        idle_all(250);
+        open_from(w5, "127.0.0.1");
+        wait_for([&] { return w5.challenges > 0 || w5.disconnected; }, 500);
+        expect(w4.disconnected && w5.challenges == 1 && !w5.disconnected && !p1c.disconnected && !p2c.disconnected,
+               "all slots taken: an unanswered connection that had its time is cut for the newcomer; proven ones stay");
+        enet_peer_disconnect(w5.peer, 0);
+        wait_for([&] { return w5.disconnected; }, 300);
+        // Never one of the newcomer's own address.
+        open_from(w6, "127.0.0.1");
+        wait_for([&] { return w6.challenges > 0; }, 500);
+        idle_all(250);
+        open_from(w7, "127.0.0.1");
+        wait_for([&] { return w7.disconnected; }, 300);
+        expect(w6.challenges == 1 && !w6.disconnected && w7.challenges == 0 && w7.disconnected,
+               "an address never cuts its own unanswered connection to make room");
+        wait_for([&] { return w6.disconnected; }, 1000);  // refused at the deadline
+        for (int i = 0; i + 1 < filled; ++i) enet_peer_disconnect(fill[i].peer, 0);
+        idle_all(200);
+        events(30);
+    }
+
+    // The mission fetch with the wrong password stops asking and gets no mission bytes; with the right one it does.
+    MissionFetch bad_fetch;
+    bad_fetch.start("127.0.0.1", core.port(), 0x99u, AuthClient("not-the-password"), nullptr, 200);
+    for (int i = 0; i < 300 && !bad_fetch.wrong_password(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    std::vector<uint8_t> packed;
+    MissionOfferMsg o{};
+    expect(bad_fetch.wrong_password() && !bad_fetch.take(&packed, &o), "a fetch with the wrong password is refused, no mission");
+    bad_fetch.stop();
+    MissionFetch good_fetch;
+    good_fetch.start("127.0.0.1", core.port(), 0x9au, test_auth(), nullptr, 200);
+    bool got = false;
+    for (int i = 0; i < 300 && !got; ++i) {
+        got = good_fetch.take(&packed, &o);
+        if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    expect(got && o.mission_id == 77 && !good_fetch.wrong_password(), "a fetch with the right password gets the mission");
+    good_fetch.stop();
+    enet_peer_disconnect_now(early.peer, 0);
+    enet_peer_disconnect_now(p1c.peer, 0);
+    enet_peer_disconnect_now(p2c.peer, 0);
+    early.idle(20);
+    core.stop(false);
+    expect(refusals.load() >= 9, "the host logs each refusal");
+
+    // Backoff end to end: after a wrong answer the address is cut before any challenge until its cooldown is over.
+    {
+        AuthLimits slow = fast;
+        slow.cooldown_ms = 600;
+        HostCore bk;
+        bk.set_auth_limits(slow);
+        bk.start("127.0.0.1", 0, [](const char*) {}, right);
+        for (int i = 0; i < 2000 && bk.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        addr.port = bk.port();
+        TestClient a;
+        connect(a);
+        a.answer(a.challenge, "guess");
+        for (int i = 0; i < 1000 && !a.disconnected; ++i) a.idle(1);
+        TestClient b;
+        connect(b);
+        TestClient c;
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));
+        connect(c);
+        expect(b.challenges == 0 && b.disconnected && c.challenges == 1,
+               "after a wrong answer the address waits its cooldown (cut before a challenge), then may try again");
+        enet_peer_disconnect_now(c.peer, 0);
+        c.idle(10);
+        bk.stop(false);
+    }
+
+    // A fake host without the password: the client and the fetch take nothing from it.
+    {
+        AuthKey fake;
+        derive_auth_key("the-wrong-one", salt, kTestIterations, &fake);
+        HostCore fh;
+        fh.start("127.0.0.1", 0, [](const char*) {}, fake);
+        for (int i = 0; i < 2000 && fh.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        fh.set_mission(std::vector<uint8_t>(10, 3), 99, 10, SeatPlan{4, 1});
+        MissionFetch ff;
+        ff.start("127.0.0.1", fh.port(), 0x5au, test_auth(), nullptr, 200);
+        for (int i = 0; i < 300 && !ff.wrong_password(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        expect(ff.wrong_password() && !ff.take(&packed, &o), "a fetch from a host without the password takes no mission");
+        ff.stop();
+        fh.stop(false);
+    }
+}
+
+void fetch_lookup_tests() {
+    std::printf("mission fetch name lookup\n");
+    auto* f = new MissionFetch;
+    f->start("no-such-host.invalid", 7777, 0x77u, test_auth(), nullptr, 200);
+    for (int i = 0; i < 1300 && !f->host_unknown() && f->state() == MissionFetch::State::Running; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    expect(f->host_unknown(), "a name that does not resolve: the fetch stops and says so");
+    delete f;
+    // stop() during a lookup returns at once: the lookup is abandoned, not joined.
+    std::atomic<bool> stop{false};
+    uint32_t ip = 0;
+    std::thread stopper([&] {
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        stop = true;
+    });
+    const auto t0 = std::chrono::steady_clock::now();
+    const LookupResult r = lookup_name("slow.example", &ip, stop, 10000, [](const char*, uint32_t*) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2000));
+        return false;
+    });
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    stopper.join();
+    expect(r == LookupResult::Stopped && ms < 500.0, "a lookup stopped while the resolver blocks returns at once");
+    std::this_thread::sleep_for(std::chrono::milliseconds(2100));  // the abandoned lookup frees its block
+}
+
 namespace {
 using LazyWorks::SF2Patch::acmi::Image;
 
@@ -3793,6 +4841,3562 @@ void placement_tests() {
            "placement: terrain_xml uses the scale latitude");
 }
 
+// RemoteJet (net/remote_jet.h): synthetic flights through a fake channel (one-way delay, jitter, loss, reordering),
+// the receiver stepping at a jittered ~60 Hz, errors measured against the truth at the receiver's true time.
+namespace {
+
+namespace rmath = LazyWorks::SF2Patch::hooks::replay_math;
+namespace jm = LazyWorks::SF2Patch::net::jet_math;
+using Out = RemoteJet::Out;
+
+// Level flight at bot::kSpeed that rolls (180 deg/s) into a sustained coordinated turn of `load` g at roll_at.
+struct TurnTruth {
+    double load = 4.0, roll_at = 2.0;
+    double pos[3] = {}, heading = 0, bank = 0, roll_rate = 0, t0 = 0, t = 0;
+    void start(const double spawn[3], double hdg, double start_t) {
+        for (int i = 0; i < 3; ++i) pos[i] = spawn[i];
+        heading = hdg;
+        t0 = t = start_t;
+    }
+    void advance_to(double to) {
+        while (to - t > 1e-9) {
+            const double dt = (to - t) < bot::kStep ? (to - t) : bot::kStep;
+            const double target = t - t0 >= roll_at ? bot::bank_for_load(load) : 0.0;
+            const double d = target - bank, mx = bot::kRollRate * dt;
+            const double nb = d > mx ? bank + mx : (d < -mx ? bank - mx : target);
+            roll_rate = (nb - bank) / dt;
+            const double hr = bot::turn_rate(0.5 * (bank + nb)), hm = heading + 0.5 * hr * dt;
+            pos[0] += bot::kSpeed * std::sin(hm) * dt;
+            pos[1] += bot::kSpeed * std::cos(hm) * dt;
+            heading = bot::wrap_pi(heading + hr * dt);
+            bank = nb;
+            t += dt;
+        }
+    }
+    bot::Flight::Sample sample() const {
+        bot::Flight::Sample s{};
+        for (int i = 0; i < 3; ++i) s.pos[i] = pos[i];
+        s.vel[0] = static_cast<float>(bot::kSpeed * std::sin(heading));
+        s.vel[1] = static_cast<float>(bot::kSpeed * std::cos(heading));
+        s.ang[1] = static_cast<float>(heading);
+        s.ang[2] = static_cast<float>(bank);
+        s.rates[1] = static_cast<float>(bot::turn_rate(bank));
+        s.rates[2] = static_cast<float>(roll_rate);
+        return s;
+    }
+};
+
+// A rigid body flying along its nose at bot::kSpeed, turned by body rates (pitch about x, roll about y):
+//  - Loop: pulls a 6 g loop through the vertical from 2 s (pitch rate ramped in over 0.5 s) and holds it.
+//  - Rolls: every 4 s, a full-stick 360 deg/s roll for exactly 1 s, started and stopped at once.
+struct BodyTruth {
+    enum Kind { Loop, Rolls } kind;
+    explicit BodyTruth(Kind k) : kind(k) {}
+    jm::Quat q{1, 0, 0, 0};
+    double pos[3] = {}, t0 = 0, t = 0, rate[3] = {};
+    void start(const double spawn[3], double hdg, double start_t) {
+        for (int i = 0; i < 3; ++i) pos[i] = spawn[i];
+        const double e[3] = {0.0, hdg, 0.0};
+        q = jm::q_from_euler(e);
+        t0 = t = start_t;
+    }
+    void rates_at(double tau, double w[3]) const {
+        w[0] = w[1] = w[2] = 0.0;
+        if (kind == Loop) {
+            const double q_max = 6.0 * bot::kG / bot::kSpeed;
+            w[0] = tau < 2.0 ? 0.0 : q_max * (std::min)(1.0, (tau - 2.0) / 0.5);
+        } else {
+            const double ph = std::fmod(tau, 4.0);
+            w[1] = (tau > 1.0 && ph >= 2.0 && ph < 3.0) ? 2.0 * rmath::kPi : 0.0;
+        }
+    }
+    void forward(double f[3]) const {
+        f[0] = 2 * (q.x * q.y - q.z * q.w);
+        f[1] = 1 - 2 * (q.x * q.x + q.z * q.z);
+        f[2] = 2 * (q.y * q.z + q.x * q.w);
+    }
+    void advance_to(double to) {
+        while (to - t > 1e-9) {
+            const double dt = (to - t) < 0.001 ? (to - t) : 0.001;
+            rates_at(t - t0 + 0.5 * dt, rate);
+            const double r[3] = {rate[0] * dt * 0.5, rate[1] * dt * 0.5, rate[2] * dt * 0.5};
+            q = jm::q_mul(q, jm::q_exp(r));  // body-frame rotation by half the step: q * exp(w dt / 2)
+            double f[3];
+            forward(f);
+            for (int i = 0; i < 3; ++i) pos[i] += bot::kSpeed * f[i] * dt;  // along the midpoint direction
+            q = jm::q_mul(q, jm::q_exp(r));
+            t += dt;
+        }
+    }
+    bot::Flight::Sample sample() const {
+        bot::Flight::Sample s{};
+        double f[3], e[3];
+        forward(f);
+        jm::q_to_euler(q, e);
+        for (int i = 0; i < 3; ++i) {
+            s.pos[i] = pos[i];
+            s.vel[i] = static_cast<float>(bot::kSpeed * f[i]);
+            s.ang[i] = static_cast<float>(e[i]);
+            s.rates[i] = static_cast<float>(rate[i]);
+        }
+        return s;
+    }
+};
+
+struct ScriptTruth {
+    bot::Flight f;
+    bot::Script script;
+    explicit ScriptTruth(bot::Script s) : script(s) {}
+    void start(const double spawn[3], double hdg, double t0) { f.start(script, spawn, hdg, t0); }
+    void advance_to(double t) { f.advance_to(t); }
+    bot::Flight::Sample sample() const { return f.sample(); }
+};
+
+struct JetRun {
+    JetParams params;
+    double duration = 60.0, delay = 0.15, jitter = 0.010, loss = 0.01, rate = 20.0;
+    double heading = 0.3;
+    double sender_phase = 0.0071, sender_jitter = 0.0;  // the first send time, and +- uniform jitter per send
+    double dt_lo = 1.0 / 60.0, dt_hi = 1.0 / 60.0;     // receiver step length, uniform in [lo, hi]
+    double clock_off = 0.0;                            // the receiver's host clock minus the true host time
+    double vel_noise = 0.0;                            // +- uniform per axis on the sent velocity, m/s
+    double gap_at = -1, gap_len = 0;    // seconds from the start: the source sends nothing
+    double jump_at = -1, jump = 500.0;  // from then on the source is `jump` metres east
+    double back_at = -1, back = 0.0;    // from then on the receiver's clock reads `back` seconds earlier
+    double measure_from = 2.0;
+    uint32_t seed = 1;
+};
+
+struct JetResult {
+    std::vector<double> pos_err, ang_err;  // metres, degrees (rotation distance)
+    int outs[5] = {};
+    int snaps = 0, snaps_after_first = 0;
+    double accel_excess = -1e9, shown_g = 0, true_g = 0;  // the worst ~1 s window: shown g minus true g
+    uint32_t rejected = 0, restarts = 0, resyncs = 0;
+    double delay_end = 0, delay_rate_max = 0;
+    double rate_hz = 0, age_p50 = 0, age_p90 = 0, horizon_max = 0;
+    bool angles_valid = true;  // every shown pitch in [-pi/2, pi/2], heading and roll in (-pi, pi]
+    double min_move = 1e9;     // the smallest shown displacement between two written steps (frozen jet: 0)
+};
+
+double pct(std::vector<double> v, double q) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    size_t k = static_cast<size_t>(std::ceil(q * static_cast<double>(v.size())));
+    return v[k == 0 ? 0 : (k > v.size() ? v.size() - 1 : k - 1)];
+}
+
+// on_step(t_from_start, out, shown kin, truth sample) is called after each receiver step.
+template <class Truth, class F>
+JetResult run_jet(Truth truth, const JetRun& run, F on_step) {
+    JetResult r;
+    RemoteJet jet(run.params);
+    const double t0 = 100.0, spawn[3] = {1000.0, 2000.0, 3000.0};
+    truth.start(spawn, run.heading, t0);
+    uint32_t seed = run.seed * 2654435761u + 12345u;
+    auto rnd = [&]() {  // uniform in [0, 1)
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<double>(seed >> 8) / 16777216.0;
+    };
+    auto sym = [&]() { return 2.0 * rnd() - 1.0; };
+    struct InFlight {
+        double arrival;
+        StateMsg m;
+    };
+    std::vector<InFlight> q;
+    int nominal = 0;
+    auto send_time = [&](int k) { return t0 + run.sender_phase + k / run.rate; };
+    double next_send = send_time(0) + run.sender_jitter * sym();
+    double tr = t0, prev_delay = jet.delay();
+    uint32_t seq = 0;
+    double tp[2][3] = {}, tt[2] = {}, win_true = 0, win_start = t0, prev_shown[3] = {};
+    int tn = 0;
+    bool started = false, have_prev = false;
+    while (tr <= t0 + run.duration) {
+        if (next_send <= tr) {
+            truth.advance_to(next_send);
+            const double rel = next_send - t0;
+            if (!(run.gap_at >= 0 && rel >= run.gap_at && rel < run.gap_at + run.gap_len)) {
+                const bot::Flight::Sample s = truth.sample();
+                StateMsg m{};
+                m.seq = ++seq;
+                m.game_time = next_send;
+                for (int i = 0; i < 3; ++i) {
+                    m.pos[i] = s.pos[i];
+                    m.vel[i] = s.vel[i] + static_cast<float>(run.vel_noise * sym());
+                    m.ang[i] = s.ang[i];
+                    m.rates[i] = s.rates[i];
+                }
+                if (run.jump_at >= 0 && rel >= run.jump_at) m.pos[0] += run.jump;
+                if (rnd() >= run.loss) q.push_back({next_send + run.delay + run.jitter * sym(), m});
+            }
+            ++nominal;
+            next_send = (std::max)(next_send + 0.001, send_time(nominal) + run.sender_jitter * sym());
+            continue;
+        }
+        truth.advance_to(tr);
+        const double clock = tr + run.clock_off - (run.back_at >= 0 && tr - t0 >= run.back_at ? run.back : 0.0);
+        std::stable_sort(q.begin(), q.end(), [](const InFlight& a, const InFlight& b) { return a.arrival < b.arrival; });
+        size_t k = 0;
+        for (; k < q.size() && q[k].arrival <= tr; ++k)
+            if (!jet.push(q[k].m, clock)) ++r.rejected;
+        q.erase(q.begin(), q.begin() + static_cast<std::ptrdiff_t>(k));
+        RemoteJet::Kin shown{};
+        const Out o = jet.shown(clock, &shown);
+        ++r.outs[static_cast<int>(o)];
+        bot::Flight::Sample s = truth.sample();
+        if (run.jump_at >= 0 && tr - t0 >= run.jump_at) s.pos[0] += run.jump;
+        if (o == Out::Snap && r.snaps++ > 0) ++r.snaps_after_first;
+        const bool written = o == Out::Snap || o == Out::Blend || o == Out::Steady;
+        if (written) {
+            r.angles_valid = r.angles_valid && std::fabs(shown.a[0]) <= 0.5 * rmath::kPi + 1e-9;
+            for (int i = 1; i < 3; ++i) r.angles_valid = r.angles_valid && shown.a[i] <= rmath::kPi && shown.a[i] > -rmath::kPi;
+            if (have_prev && started && tr - t0 >= run.measure_from) {
+                double d2 = 0;
+                for (int i = 0; i < 3; ++i) d2 += (shown.p[i] - prev_shown[i]) * (shown.p[i] - prev_shown[i]);
+                r.min_move = (std::min)(r.min_move, std::sqrt(d2));
+            }
+            std::memcpy(prev_shown, shown.p, sizeof(prev_shown));
+            have_prev = true;
+            started = true;
+        } else {
+            have_prev = false;
+        }
+        if (written && tr - t0 >= run.measure_from) {
+            double d2 = 0, ta[3];
+            for (int i = 0; i < 3; ++i) {
+                d2 += (shown.p[i] - s.pos[i]) * (shown.p[i] - s.pos[i]);
+                ta[i] = s.ang[i];
+            }
+            r.pos_err.push_back(std::sqrt(d2));
+            r.ang_err.push_back(jm::rotation_distance(shown.a, ta) * 180.0 / rmath::kPi);
+        }
+        // The truth's per-step acceleration, measured as RemoteJet measures the shown path's.
+        if (tn == 2) {
+            const double h1 = tt[1] - tt[0], h2 = tr - tt[1];
+            double a2 = 0;
+            for (int i = 0; i < 3; ++i) {
+                const double a = 2.0 * ((s.pos[i] - tp[1][i]) / h2 - (tp[1][i] - tp[0][i]) / h1) / (h1 + h2);
+                a2 += a * a;
+            }
+            win_true = (std::max)(win_true, std::sqrt(a2) / RemoteJet::kG);
+            std::memcpy(tp[0], tp[1], sizeof(tp[0]));
+            tt[0] = tt[1];
+            tn = 1;
+        }
+        for (int i = 0; i < 3; ++i) tp[tn][i] = s.pos[i];
+        tt[tn++] = tr;
+        if (run.jump_at >= 0 && std::fabs(tr - t0 - run.jump_at) < 0.1) tn = 0;  // the jump is not an acceleration
+        const double dd = std::fabs(jet.delay() - prev_delay) / (std::max)(1e-3, run.dt_lo);
+        r.delay_rate_max = (std::max)(r.delay_rate_max, dd);
+        prev_delay = jet.delay();
+        if (tr - win_start >= 1.0) {
+            const JetStats st = jet.take_stats();
+            r.restarts += st.restarts;
+            r.resyncs += st.resyncs;
+            if (started && tr - t0 >= run.measure_from) {
+                if (st.accel_g_max - win_true > r.accel_excess) {
+                    r.accel_excess = st.accel_g_max - win_true;
+                    r.shown_g = st.accel_g_max;
+                    r.true_g = win_true;
+                }
+                r.rate_hz = st.rate_hz;
+                r.age_p50 = st.age_p50;
+                r.age_p90 = st.age_p90;
+                r.horizon_max = (std::max)(r.horizon_max, st.horizon_max);
+            }
+            win_true = 0;
+            win_start = tr;
+        }
+        on_step(tr - t0, o, shown, s);
+        tr += run.dt_lo + (run.dt_hi - run.dt_lo) * rnd();
+    }
+    const JetStats st = jet.take_stats();
+    r.restarts += st.restarts;
+    r.resyncs += st.resyncs;
+    r.delay_end = jet.delay();
+    return r;
+}
+template <class Truth>
+JetResult run_jet(Truth truth, const JetRun& run) {
+    return run_jet(truth, run, [](double, Out, const RemoteJet::Kin&, const bot::Flight::Sample&) {});
+}
+
+// The worst case over a sweep of runs.
+struct JetWorst {
+    double med = 0, p95 = 0, max = 0, ang_med = 0, ang_p95 = 0, accel_excess = -1e9;
+    int snaps_after_first = 0, coast = 0, runs = 0;
+    bool angles_valid = true;
+    void add(const JetResult& r) {
+        med = (std::max)(med, pct(r.pos_err, 0.5));
+        p95 = (std::max)(p95, pct(r.pos_err, 0.95));
+        max = (std::max)(max, pct(r.pos_err, 1.0));
+        ang_med = (std::max)(ang_med, pct(r.ang_err, 0.5));
+        ang_p95 = (std::max)(ang_p95, pct(r.ang_err, 0.95));
+        accel_excess = (std::max)(accel_excess, r.accel_excess);
+        snaps_after_first = (std::max)(snaps_after_first, r.snaps_after_first);
+        coast += r.outs[static_cast<int>(Out::Coast)];
+        angles_valid = angles_valid && r.angles_valid;
+        ++runs;
+    }
+};
+
+void print_worst(const char* name, const JetWorst& w) {
+    std::printf("    %-24s worst of %d: pos median %5.2f p95 %6.2f max %6.2f m | ang median %5.2f p95 %6.2f deg | "
+                "snaps after join %d | accel excess %+.2f g\n",
+                name, w.runs, w.med, w.p95, w.max, w.ang_med, w.ang_p95, w.snaps_after_first, w.accel_excess);
+}
+
+// 20 seeds x 4 sender phases, with sender jitter, receiver steps of 14-20 ms, velocity noise and (optionally) a
+// constant clock error of up to +-clock_err.
+template <class Make>
+JetWorst sweep(Make make, JetRun base, double clock_err) {
+    JetWorst w;
+    for (uint32_t seed = 1; seed <= 20; ++seed) {
+        for (int ph = 0; ph < 4; ++ph) {
+            JetRun run = base;
+            run.seed = seed * 7u + static_cast<uint32_t>(ph);
+            run.sender_phase = 0.0013 + 0.0119 * ph;
+            run.sender_jitter = 0.004;
+            run.dt_lo = 0.014;
+            run.dt_hi = 0.020;
+            run.vel_noise = 0.3;
+            run.clock_off = clock_err * (((seed * 37u + static_cast<uint32_t>(ph) * 11u) % 21u) / 10.0 - 1.0);
+            w.add(run_jet(make(), run));
+        }
+    }
+    return w;
+}
+
+StateMsg jet_state(uint32_t seq, double t, double x, double heading) {
+    StateMsg m{};
+    m.seq = seq;
+    m.game_time = t;
+    m.pos[0] = x;
+    m.vel[0] = 200.0f;
+    m.ang[1] = static_cast<float>(heading);
+    return m;
+}
+
+constexpr double kDeg = rmath::kPi / 180.0;
+
+}  // namespace
+
+void remote_jet_tests() {
+    std::printf("remote jet: attitude helpers\n");
+    {
+        bool round = true, matrix = true;
+        const double cases[][3] = {{0.3, 1.2, -0.7}, {-1.2, -3.0, 2.9}, {0.0, rmath::kPi, 0.5}, {1.5, 0.2, -3.1}};
+        for (const auto& e : cases) {
+            double back[3];
+            jm::q_to_euler(jm::q_from_euler(e), back);
+            for (int i = 0; i < 3; ++i) round = round && std::fabs(rmath::angle_diff(back[i], e[i])) < 1e-9;
+            float m[9];
+            rmath::build_matrix(e, m);
+            const jm::Quat q = jm::q_from_euler(e);
+            const double f[3] = {2 * (q.x * q.y - q.z * q.w), 1 - 2 * (q.x * q.x + q.z * q.z), 2 * (q.y * q.z + q.x * q.w)};
+            const double u[3] = {2 * (q.x * q.z + q.y * q.w), 2 * (q.y * q.z - q.x * q.w), 1 - 2 * (q.x * q.x + q.y * q.y)};
+            for (int i = 0; i < 3; ++i) matrix = matrix && std::fabs(f[i] - m[3 + i]) < 1e-6 && std::fabs(u[i] - m[6 + i]) < 1e-6;
+        }
+        expect(round, "Euler -> quaternion -> Euler round trip");
+        expect(matrix, "quaternion forward and up axes match replay_math::build_matrix");
+        const double a[3] = {89.9 * kDeg, 0.0, 0.0}, b[3] = {89.9 * kDeg, rmath::kPi, rmath::kPi};
+        const double c[3] = {0.0, 0.0, 0.0}, d[3] = {0.0, 0.0, 60.0 * kDeg};
+        expect(std::fabs(jm::rotation_distance(a, b) - 0.2 * kDeg) < 1e-6 &&
+                   std::fabs(jm::rotation_distance(c, d) - 60.0 * kDeg) < 1e-9,
+               "rotation distance: the Euler flip at the vertical is 0.2 deg, a 60 deg roll is 60 deg");
+    }
+
+    std::printf("remote jet (predict to the present; 150 ms +-10 ms one way, 1 %% loss, 20 Hz)\n");
+    {  // one run each, fixed phase and 60 Hz, for the stats
+        JetRun run;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Straight), run);
+        std::printf("    stats: rx %.1f Hz, age p50 %.0f p90 %.0f ms, horizon max %.0f ms\n", r.rate_hz, r.age_p50 * 1e3,
+                    r.age_p90 * 1e3, r.horizon_max * 1e3);
+        expect(r.rate_hz > 18.0 && r.rate_hz < 21.0 && r.age_p50 > 0.14 && r.age_p90 < 0.18,
+               "stats: rate about 20 Hz, arrival age p50/p90 about 150-180 ms");
+    }
+
+    struct Traj {
+        const char* name;
+        int kind;  // 0 straight, 1 orbit, 2 climb, 3 4 g turn, 4 breaks, 5 loop, 6 rolls
+        double duration, heading;
+    };
+    const Traj trajs[] = {{"straight", 0, 60.0, 0.3},          {"orbit (3 g, across +-pi)", 1, 60.0, 3.0},
+                          {"climb", 2, 60.0, 0.3},             {"roll into 4 g turn", 3, 60.0, 0.3},
+                          {"breaks (6 g reversals)", 4, 90.0, 1.0}, {"6 g loop (vertical)", 5, 30.0, 0.3},
+                          {"360 deg/s roll stops", 6, 30.0, 0.3}};
+    auto run_sweep = [&](const Traj& t, double clock_err) {
+        JetRun run;
+        run.duration = t.duration;
+        run.heading = t.heading;
+        switch (t.kind) {
+            case 0: return sweep([] { return ScriptTruth(bot::Script::Straight); }, run, clock_err);
+            case 1: return sweep([] { return ScriptTruth(bot::Script::Orbit); }, run, clock_err);
+            case 2: return sweep([] { return ScriptTruth(bot::Script::Climb); }, run, clock_err);
+            case 3: return sweep([] { return TurnTruth{}; }, run, clock_err);
+            case 4: return sweep([] { return ScriptTruth(bot::Script::Breaks); }, run, clock_err);
+            case 5: return sweep([] { return BodyTruth(BodyTruth::Loop); }, run, clock_err);
+            default: return sweep([] { return BodyTruth(BodyTruth::Rolls); }, run, clock_err);
+        }
+    };
+
+    std::printf("  sweep: 20 seeds x 4 sender phases, sender jitter +-4 ms, receiver steps 14-20 ms, velocity noise "
+                "+-0.3 m/s\n");
+    JetWorst w[7];
+    for (int i = 0; i < 7; ++i) {
+        w[i] = run_sweep(trajs[i], 0.0);
+        print_worst(trajs[i].name, w[i]);
+    }
+    expect(w[0].med <= 1.0 && w[0].p95 <= 3.0 && w[1].med <= 1.0 && w[1].p95 <= 3.0,
+           "straight and orbit: median <= 1 m, p95 <= 3 m (worst case)");
+    // The scripted climb starts and stops pitching instantly (a 7.8 g step): the capped correction spreads the
+    // catch-up, so it is held to the hard-manoeuvre limit, not the owner's "gentle" one.
+    expect(w[2].med <= 1.0 && w[2].p95 <= 15.0 && w[3].p95 <= 15.0 && w[4].p95 <= 15.0 && w[5].p95 <= 15.0,
+           "climb, 4 g turn, breaks, loop: p95 <= 15 m (climb median <= 1 m)");
+    expect(w[6].p95 <= 3.0, "roll stops (straight path): p95 <= 3 m");
+    expect(w[0].ang_p95 <= 5.0 && w[1].ang_p95 <= 5.0 && w[2].ang_p95 <= 5.0 && w[3].ang_p95 <= 5.0 && w[5].ang_p95 <= 5.0,
+           "attitude p95 <= 5 deg: straight, orbit, climb, 4 g turn, loop");
+    expect(w[4].ang_p95 <= 20.0, "attitude p95 <= 20 deg: breaks");
+    bool no_snaps = true, smooth = true, valid = true;
+    for (const JetWorst& x : w) {
+        no_snaps = no_snaps && x.snaps_after_first == 0 && x.coast == 0;
+        smooth = smooth && x.accel_excess <= 3.0;
+        valid = valid && x.angles_valid;
+    }
+    expect(no_snaps, "no snaps after the join and no coasting (loop and 360 deg/s roll stops included)");
+    expect(smooth, "smoothness: per ~1 s window, shown acceleration <= true + 3 g");
+    expect(valid, "shown pitch within +-90 deg, heading and roll within +-180 deg");
+
+    std::printf("  the same sweep with a constant clock error of up to +-10 ms\n");
+    JetWorst wc[7];
+    for (int i = 0; i < 7; ++i) {
+        wc[i] = run_sweep(trajs[i], 0.010);
+        print_worst(trajs[i].name, wc[i]);
+    }
+    bool d2 = true, no_snaps_c = true, smooth_c = true;
+    for (int i = 0; i < 7; ++i) {
+        d2 = d2 && wc[i].med <= 3.0 && wc[i].p95 <= ((i >= 2 && i <= 5) ? 25.0 : 10.0);
+        no_snaps_c = no_snaps_c && wc[i].snaps_after_first == 0;
+        smooth_c = smooth_c && wc[i].accel_excess <= 3.0;
+    }
+    expect(d2, "with clock error, owner targets (D2): median <= 3 m; p95 <= 10 m gentle, <= 25 m in hard turns");
+    expect(no_snaps_c && smooth_c, "with clock error: no snaps after the join, shown <= true + 3 g");
+    expect(wc[1].ang_p95 <= 5.0 && wc[4].ang_p95 <= 20.0, "with clock error: attitude p95 orbit <= 5 deg, breaks <= 20 deg");
+
+    {  // LAN latency (20 ms +-2 ms one way): rot_lag makes the attitude lag between States; gated loosely
+        std::printf("  the sweep at 20 ms +-2 ms one way (LAN)\n");
+        JetRun lan;
+        lan.delay = 0.020;
+        lan.jitter = 0.002;
+        lan.duration = 60.0;
+        lan.heading = 3.0;
+        const JetWorst o = sweep([] { return ScriptTruth(bot::Script::Orbit); }, lan, 0.0);
+        print_worst("LAN orbit", o);
+        lan.heading = 0.3;
+        const JetWorst t4 = sweep([] { return TurnTruth{}; }, lan, 0.0);
+        print_worst("LAN 4 g turn", t4);
+        lan.duration = 90.0;
+        lan.heading = 1.0;
+        const JetWorst b = sweep([] { return ScriptTruth(bot::Script::Breaks); }, lan, 0.0);
+        print_worst("LAN breaks", b);
+        expect(o.ang_p95 <= 5.0 && t4.ang_p95 <= 5.0 && b.ang_p95 <= 25.0 && o.p95 <= 3.0 && b.p95 <= 15.0 &&
+                   o.snaps_after_first + t4.snaps_after_first + b.snaps_after_first == 0,
+               "LAN: attitude p95 orbit and 4 g <= 5 deg, breaks <= 25 deg; position as at 150 ms; no snaps");
+    }
+
+    {  // Interpolate mode at the same settings (the comparison mode)
+        JetRun run;
+        run.params.mode = JetParams::Mode::Interpolate;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run);
+        std::printf("    interpolate, orbit: pos median %.1f m, ang p95 %.2f deg; delay at the end %.0f ms, fastest "
+                    "change %.1f %% per second\n",
+                    pct(r.pos_err, 0.5), pct(r.ang_err, 0.95), r.delay_end * 1e3, r.delay_rate_max * 100.0);
+        expect(r.delay_end >= 0.2 && r.delay_end <= 0.3, "interpolate: the delay converges to 200-300 ms");
+        expect(r.delay_rate_max <= 0.05 + 1e-9, "interpolate: the delay never steps (<= 5 % per second)");
+        expect(r.snaps == 1, "interpolate: no snaps after the first sample");
+        JetRun loop = run;
+        loop.duration = 30.0;
+        const JetResult l = run_jet(BodyTruth(BodyTruth::Loop), loop);
+        expect(l.snaps == 1 && l.angles_valid, "interpolate through the vertical: no snaps, valid angles");
+    }
+
+    {  // gaps of 0.5 to 2.5 s in turns: velocity only, then one capped correction on resume
+        double worst = -1e9;
+        int snaps = 0, coasts = 0;
+        for (double gap : {0.5, 1.0, 2.0, 2.5}) {
+            for (uint32_t seed = 1; seed <= 5; ++seed) {
+                JetRun run;
+                run.duration = 30.0;
+                run.gap_at = 10.0;
+                run.gap_len = gap;
+                run.seed = seed;
+                run.dt_lo = 0.014;
+                run.dt_hi = 0.020;
+                for (int k = 0; k < 2; ++k) {
+                    const JetResult r = k ? run_jet(ScriptTruth(bot::Script::Breaks), run)
+                                          : run_jet(ScriptTruth(bot::Script::Orbit), run);
+                    worst = (std::max)(worst, r.accel_excess);
+                    snaps += r.snaps_after_first;
+                    coasts += r.outs[static_cast<int>(Out::Coast)];
+                }
+            }
+        }
+        std::printf("    gaps 0.5-2.5 s (orbit, breaks): worst accel excess %+.2f g, snaps %d, coasting steps %d\n",
+                    worst, snaps, coasts);
+        // A snap here is the attitude only (a roll reversal missed during the gap is over 90 deg); the position
+        // stays within the acceleration cap, which the next check proves.
+        expect(coasts == 0, "gaps up to 2.5 s: no coasting");
+        expect(worst <= 6.0 + 0.5, "gaps up to 2.5 s: shown acceleration <= true + the 6 g cap (+0.5 g noise margin)");
+    }
+
+    {  // a 2 s gap: velocity only (attitude held), then a blend on resume
+        JetRun run;
+        run.duration = 30.0;
+        run.gap_at = 10.0;
+        run.gap_len = 2.0;
+        bool vel_only = true, any_coast = false, seen_gap = false;
+        Out resume = Out::None;
+        RemoteJet::Kin prev{};
+        bool have_prev = false;
+        // The last State before the gap is sent at about 9.96 s and is shown from 10.11 s; 0.5 s of second-order
+        // prediction later (10.47 s) the velocity and attitude must hold until the next State lands at about 12.16 s.
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run,
+                                    [&](double t, Out o, const RemoteJet::Kin& k, const bot::Flight::Sample&) {
+            if (o == Out::Coast) any_coast = true;
+            if (t > 10.7 && t < 12.1) {
+                seen_gap = true;
+                if (have_prev)
+                    vel_only = vel_only && std::fabs(k.v[0] - prev.v[0]) + std::fabs(k.v[1] - prev.v[1]) < 1e-3 &&
+                               jm::rotation_distance(k.a, prev.a) < 1e-9;
+                prev = k;
+                have_prev = true;
+            }
+            if (t >= 12.1 && resume == Out::None && o != Out::Steady) resume = o;
+        });
+        expect(seen_gap && vel_only && !any_coast, "2 s gap: velocity only, attitude held, never coasting");
+        expect(resume == Out::Blend && r.snaps == 1, "2 s gap: a blend on resume, not a snap");
+    }
+
+    {  // a 4 s gap: Coast, then a snap on resume
+        JetRun run;
+        run.duration = 30.0;
+        run.gap_at = 10.0;
+        run.gap_len = 4.0;
+        Out after = Out::None;
+        bool coast_before_resume = false;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run,
+                                    [&](double t, Out o, const RemoteJet::Kin&, const bot::Flight::Sample&) {
+            if (t > 13.2 && t < 14.1 && o == Out::Coast) coast_before_resume = true;
+            if (coast_before_resume && after == Out::None && o != Out::Coast) after = o;
+        });
+        expect(coast_before_resume && r.outs[static_cast<int>(Out::Coast)] > 30, "4 s gap: Coast after 3 s");
+        expect(after == Out::Snap && r.snaps == 2, "4 s gap: a snap on resume");
+    }
+
+    {  // a 500 m jump in the source
+        JetRun run;
+        run.duration = 30.0;
+        run.jump_at = 15.0;
+        double snap_at = -1;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Straight), run,
+                                    [&](double t, Out o, const RemoteJet::Kin&, const bot::Flight::Sample&) {
+            if (o == Out::Snap && t > 1.0) snap_at = t;
+        });
+        expect(r.snaps == 2 && snap_at > 15.1 && snap_at < 15.4, "500 m jump in the source: one snap when it arrives");
+    }
+
+    {  // reordering on the channel (jitter wider than the interval): the late States are ignored
+        JetRun run;
+        run.jitter = 0.04;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run);
+        expect(r.rejected > 0 && r.snaps == 1 && r.restarts == 0 && pct(r.pos_err, 0.95) <= 3.0,
+               "+-40 ms jitter: reordered States are dropped; no snaps or restarts, p95 <= 3 m");
+    }
+
+    {  // the receiver's clock steps back 0.3 s (a HostClock reset the caller missed): no freeze, no snap
+        JetRun run;
+        run.duration = 30.0;
+        run.back_at = 15.0;
+        run.back = 0.3;
+        const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run);
+        std::printf("    clock back 0.3 s: resyncs %u, snaps %d, coasting %d, smallest step move %.2f m, p95 %.1f m\n",
+                    r.resyncs, r.snaps, r.outs[static_cast<int>(Out::Coast)], r.min_move, pct(r.pos_err, 0.95));
+        expect(r.resyncs >= 1 && r.snaps == 1 && r.outs[static_cast<int>(Out::Coast)] == 0 && r.min_move > 1.0,
+               "receiver clock 0.3 s back: re-anchored (resync), the jet keeps moving, no snap or coast");
+    }
+
+    {  // old, duplicate, reordered, restarted
+        RemoteJet j;
+        RemoteJet::Kin k{};
+        expect(j.shown(1.0, &k) == Out::None, "nothing received: None");
+        const bool a = j.push(jet_state(1, 1.00, 0, 0), 1.15);
+        const bool b = j.push(jet_state(2, 1.05, 10, 0), 1.20);
+        const bool dup = j.push(jet_state(2, 1.05, 10, 0), 1.21);
+        const bool same_t = j.push(jet_state(3, 1.05, 10, 0), 1.21);
+        const bool c = j.push(jet_state(5, 1.20, 40, 0), 1.35);
+        const bool reordered = j.push(jet_state(4, 1.15, 30, 0), 1.36);
+        const bool older_t = j.push(jet_state(6, 1.10, 30, 0), 1.37);
+        expect(a && b && c && !dup && !same_t && !reordered && !older_t,
+               "duplicate, same-time, reordered and older-time States are refused");
+        expect(j.shown(1.37, &k) == Out::Snap, "the first shown state snaps");
+        JetStats st = j.take_stats();
+        expect(st.dup_or_old == 4 && st.restarts == 0, "4 refusals counted, no restart");
+        // sequence wrap: 0xFFFFFFFF then 0 is newer
+        RemoteJet wr;
+        expect(wr.push(jet_state(0xFFFFFFFFu, 1.0, 0, 0), 1.1) && wr.push(jet_state(0u, 1.05, 10, 0), 1.15) &&
+                   wr.take_stats().restarts == 0,
+               "sequence wrap 0xFFFFFFFF -> 0 is newer");
+        // a sender restart at seq 1 with the clock running on: one restart, then the jet carries on with one blend
+        const bool r1 = j.push(jet_state(1, 1.25, 50, 0), 1.40);
+        const Out o1 = j.shown(1.40, &k);
+        st = j.take_stats();
+        expect(r1 && st.restarts == 1 && o1 == Out::Blend && st.snaps == 0, "sequence restart: reset, then one blend");
+        // a mission restart: the source's time and the receiver's clock both go back 5 s, and the jet is far away
+        const bool r2 = j.push(jet_state(2, -3.75, 5000, 0), -3.70);
+        const Out o2 = j.shown(-3.70, &k);
+        st = j.take_stats();
+        expect(r2 && st.restarts == 1 && st.resyncs == 1 && o2 == Out::Snap && std::fabs(k.p[0] - 5010.0) < 1.0,
+               "source time and receiver clock 5 s back: reset, re-anchor, then a snap to the new place");
+        // a sequence jump back by more than kSeqRestart with time running on
+        RemoteJet sj;
+        sj.push(jet_state(5000, 1.0, 0, 0), 1.15);
+        sj.shown(1.15, &k);
+        expect(sj.push(jet_state(3000, 1.05, 10, 0), 1.20) && sj.take_stats().restarts == 1,
+               "sequence back by more than kSeqRestart: restart");
+        // NaN times
+        RemoteJet nn;
+        nn.push(jet_state(1, 1.0, 0, 0), 1.1);
+        nn.shown(1.1, &k);
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        expect(nn.shown(nan, &k) == Out::None && !nn.push(jet_state(2, 1.05, 10, 0), nan) &&
+                   nn.shown(1.12, &k) != Out::None && std::isfinite(k.p[0]),
+               "a NaN now is ignored (None / refused), and the jet carries on");
+        // a 1.5 s step gap: re-anchor, not counted as a snap
+        RemoteJet lg;
+        lg.push(jet_state(1, 1.0, 0, 0), 1.1);
+        lg.shown(1.1, &k);
+        lg.push(jet_state(2, 2.5, 300, 0), 2.6);
+        const Out og = lg.shown(2.6, &k);
+        st = lg.take_stats();
+        expect(og == Out::Snap && st.snaps == 1 && st.resyncs == 1 && st.resync_snaps == 1,
+               "a 1.5 s step gap re-anchors as a resync (counted in resync_snaps, not snaps)");
+
+        // A 360 deg/s roll with 10 States lost (0.55 s, 198 deg): the rate is held, not aliased the wrong way.
+        {
+            auto roll_state = [](uint32_t seq, double t) {
+                StateMsg m = jet_state(seq, t, 200.0 * t, 0.0);
+                m.ang[2] = static_cast<float>(rmath::wrap_pi(2.0 * rmath::kPi * t));
+                return m;
+            };
+            RemoteJet rr;
+            rr.push(roll_state(1, 1.00), 1.16);
+            rr.push(roll_state(2, 1.05), 1.21);
+            rr.push(roll_state(13, 1.60), 1.76);
+            rr.shown(1.76, &k);
+            const double r0 = k.a[2];
+            rr.shown(1.78, &k);
+            const double step = rmath::angle_diff(k.a[2], r0);
+            std::printf("    roll held over 10 lost States: %+.1f deg in 20 ms (true +7.2)\n", step / kDeg);
+            expect(step > 0.0, "360 deg/s roll after 10 lost States keeps rolling the right way");
+        }
+
+        // Heading across +-pi (rotation prediction, rate decay off so the expected value is exact).
+        JetParams nodecay;
+        nodecay.rot_lag = 0.0;
+        RemoteJet hw(nodecay);
+        const double h0 = 179.0 * kDeg, h1 = -179.0 * kDeg;
+        hw.push(jet_state(1, 1.00, 0, h0), 1.0);
+        hw.push(jet_state(2, 1.05, 10, h1), 1.05);
+        hw.shown(1.15, &k);  // 0.1 s after the newest at +2 deg per 0.05 s: -175 deg
+        expect(std::fabs(k.a[1] - (-175.0 * kDeg)) < 1e-6, "heading predicted across +-pi (179 -> -179 -> -175)");
+        RemoteJet z(nodecay);
+        z.push(jet_state(1, 1.00, 0, h1), 1.0);
+        z.push(jet_state(2, 1.05, 10, h0), 1.05);
+        z.shown(1.15, &k);
+        expect(std::fabs(k.a[1] - (175.0 * kDeg)) < 1e-6, "and the other way (-179 -> 179 -> 175)");
+        z.reset();
+        expect(z.shown(2.0, &k) == Out::None && z.push(jet_state(1, 1.00, 0, 0), 2.0), "reset forgets everything");
+
+        // remote_jet_coasts_250ms_gap: straight flight at 300 m/s, 20 Hz, then 250 ms with no State (a far jet's 5-tick rate)
+        {
+            RemoteJet cj;
+            RemoteJet::Kin ck{};
+            auto st300 = [&](uint32_t seq, double t) {
+                StateMsg m = jet_state(seq, t, 300.0 * t, 0.0);
+                m.vel[0] = 300.0f;
+                return m;
+            };
+            double worst = 0;
+            bool snapped = false;
+            uint32_t seq = 0;
+            double next_state = 0.0;
+            for (double now = 0.0; now < 3.0; now += 1.0 / 60.0) {
+                const bool gap = now >= 1.0 && now < 1.25;
+                while (next_state <= now + 1e-9) {
+                    if (!(next_state >= 1.0 - 1e-9 && gap)) cj.push(st300(++seq, next_state), next_state);
+                    next_state += 0.05;
+                }
+                const Out o = cj.shown(now, &ck);
+                if (o == Out::None || o == Out::Coast) continue;
+                if (now > 0.3 && o == Out::Snap) snapped = true;
+                if (now > 0.3) worst = std::fmax(worst, std::fabs(ck.p[0] - 300.0 * now));
+            }
+            const JetStats cst = cj.take_stats();
+            std::printf("    250 ms gap at 300 m/s: worst error %.3f m, snaps %u, resyncs %u\n", worst, cst.snaps, cst.resyncs);
+            expect(!snapped && cst.resyncs == 0 && worst < 2.0, "remote_jet_coasts_250ms_gap: no re-anchor, error < 2 m");
+        }
+        // A 4 g turn through a 250 ms gap, and sustained 4 Hz streams (a far jet's rate); no loss, 150 ms one way.
+        {
+            JetRun tg;
+            tg.duration = 15.0;
+            tg.loss = 0.0;
+            tg.measure_from = 4.0;
+            tg.gap_at = 8.0;
+            tg.gap_len = 0.25;
+            const JetResult rg = run_jet(TurnTruth{}, tg);
+            JetRun t4 = tg;
+            t4.gap_at = -1;
+            t4.rate = 4.0;
+            const JetResult r4 = run_jet(TurnTruth{}, t4);
+            JetRun s4 = t4;
+            s4.duration = 5.0;
+            s4.measure_from = 1.0;
+            const JetResult rs = run_jet(ScriptTruth(bot::Script::Straight), s4);
+            std::printf("    4 g turn, 250 ms gap: max %.2f m, snaps after join %d; 4 Hz turn: p95 %.2f max %.2f m, snaps after join %d; 4 Hz straight 5 s: max %.2f m\n",
+                        pct(rg.pos_err, 1.0), rg.snaps_after_first, pct(r4.pos_err, 0.95), pct(r4.pos_err, 1.0), r4.snaps_after_first, pct(rs.pos_err, 1.0));
+            expect(rg.snaps_after_first == 0 && r4.snaps_after_first == 0 && rs.snaps_after_first == 0,
+                   "remote_jet_coasts_250ms_gap: a turn through the gap and 4 Hz streams do not re-anchor");
+            // Bounds with margin over the measured 0.18 / 1.71 / 6.31 / 0.00 m: the gap case is held to the 2 m of the straight case,
+            // the 4 Hz turn (a 4 g turn is 0.5 s of curvature the second-order prediction cannot see between States) to p95 3 m, max 10 m.
+            expect(pct(rg.pos_err, 1.0) < 2.0 && pct(r4.pos_err, 0.95) < 3.0 && pct(r4.pos_err, 1.0) < 10.0 && pct(rs.pos_err, 1.0) < 1.0,
+                   "remote_jet_coasts_250ms_gap: 4 g turn through the gap < 2 m; 4 Hz turn p95 < 3 m, max < 10 m; 4 Hz straight < 1 m");
+        }
+    }
+}
+
+namespace {
+
+// --- ClientCore (the client's network thread) against HostCore, a fake host game thread, or a raw ENet host ---
+
+void cc_client_log(const char* l) { std::printf("    [client] %s\n", l); }
+void cc_host_log(const char* l) { std::printf("    [core] %s\n", l); }
+
+HelloMsg cc_hello(uint32_t theatre) {
+    HelloMsg h{};
+    set_str(h.callsign, "CLIENT1");
+    set_str(h.aircraft, "F-4E");
+    h.theatre_hash = theatre;
+    return h;
+}
+
+StateMsg cc_jet(uint16_t id, uint32_t seq, double t) {
+    StateMsg s{};
+    s.client_id = id;
+    s.seq = seq;
+    s.game_time = t;
+    s.pos[0] = 10.0 * seq;
+    s.pos[2] = 3000.0;
+    s.vel[0] = 200.0f;
+    return s;
+}
+// The same jet as it travels (v9): a JetFrame.
+JetFrame cc_frame(uint16_t id, uint32_t seq, double t) { return frame_pack(cc_jet(id, seq, t), JetAnimMsg{}); }
+// A client's own jet, sent as the game client sends it (a JetFrame on the unreliable channel).
+bool cc_send(ClientCore& c, const StateMsg& s) {
+    uint8_t b[kJetFrameWire];
+    const size_t n = encode(frame_pack(s, JetAnimMsg{}), b, sizeof(b));
+    return n && c.send_world(b, n, false);
+}
+// A jet the client core queued (always a JetFrame) as a State: the frame's 16-bit seq, its time read near host time
+// 1000 s (any test time within days of it), its position to 1/256 m.
+bool cc_state(const ClientEvent& e, StateMsg& out) {
+    JetFrame f{};
+    if (e.kind != ClientEvent::State || decode(e.data, e.len, f) != Status::Ok) return false;
+    out = state_from_frame(f, f.seq, 1000.0);
+    return true;
+}
+
+// The scripted host jet of FakeHost: straight and level at heading kFhHeading and 200 m/s, at (500, -300, 1200) at host
+// time 1000.
+constexpr double kFhHeading = 0.5;
+StateMsg fh_jet(uint32_t seq, double t) {
+    StateMsg s{};
+    s.client_id = 0;
+    s.seq = seq;
+    s.game_time = t;
+    const double sh = std::sin(kFhHeading), ch = std::cos(kFhHeading);
+    s.pos[0] = 500.0 + 200.0 * sh * (t - 1000.0);
+    s.pos[1] = -300.0 + 200.0 * ch * (t - 1000.0);
+    s.pos[2] = 1200.0;
+    s.vel[0] = static_cast<float>(200.0 * sh);
+    s.vel[1] = static_cast<float>(200.0 * ch);
+    s.ang[1] = static_cast<float>(kFhHeading);
+    return s;
+}
+
+// The game thread of a host, as host.cpp runs it but without the game, on HostPeers: answers a Hello with the Welcome
+// v2 (the join position on the scripted jet's wing), the PeerInfos and the announcement to the others, or refuses a
+// wrong theatre with Bye 5; sends its jet as id 0 at kSendHz of host time when asked; passes every client's jet to the
+// other clients in the PeerFrames; sends PeerLeft when a client leaves. Host time runs with the wall clock, from 1000 s.
+struct FakeHost {
+    HostCore core;
+    HostPeers peers{core};
+    SendTicker tick;
+    double t0 = ClientCore::wall_now();
+    uint32_t theatre = 0;
+    bool keep_frames = false;                        // keep every jet frame sent, for checks on the wire
+    std::vector<JetFrame> frames_sent;
+    bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
+    bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
+    bool welcomed = false, got_hello = false, got_disconnect = false;
+    uint8_t slot = 0;  // the newest connection
+    uint32_t gen = 0, seq = 0;
+    uint32_t gens[kMaxClients] = {};
+    std::vector<StateMsg> states;  // every client's
+    std::vector<ByeMsg> byes;
+    unsigned send_fail = 0;  // HostPeers sends the core refused
+    unsigned frame_batches = 0;  // PeerFrames datagrams queued
+
+    bool start() {
+        peers.set_host("HOST", "F-4E");
+        core.start("127.0.0.1", 0, cc_host_log, test_key());
+        for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        core.set_host_time(time());
+        return core.state() == HostCore::State::Running;
+    }
+    double time() const { return 1000.0 + (ClientCore::wall_now() - t0); }
+    StateMsg host_jet(uint32_t s, double t) {
+        if (!flight) return fh_jet(s, t);
+        flight->advance_to(t);
+        const bot::Flight::Sample f = flight->sample();
+        StateMsg m{};
+        m.client_id = 0;
+        m.seq = s;
+        m.game_time = flight->time();
+        for (int i = 0; i < 3; ++i) {
+            m.pos[i] = f.pos[i];
+            m.vel[i] = f.vel[i];
+            m.ang[i] = f.ang[i];
+        }
+        // The game sends body rates, not Euler rates: in a banked turn most of the heading rate is about the pitch axis.
+        const double hr = f.rates[1], bank = f.ang[2];
+        m.rates[0] = static_cast<float>(f.rates[0] + hr * std::sin(bank));
+        m.rates[1] = static_cast<float>(hr * std::cos(bank));
+        m.rates[2] = f.rates[2];
+        return m;
+    }
+    template <class M>
+    void send(const M& m, bool reliable) {  // to the newest connection
+        uint8_t b[128];
+        core.send(slot, gen, b, encode(m, b, sizeof(b)), reliable ? kChannelReliable : kChannelUnreliable, reliable);
+    }
+    void bye_and_disconnect(uint8_t reason) {  // as host.cpp does: the Bye (signed by the host, id 0), then the disconnect
+        ByeMsg b{};
+        b.client_id = 0;
+        b.reason = reason;
+        send(b, true);
+        core.disconnect(slot, gen);
+        peers.leave(slot, gen, kPeerLeftRemoved);
+        welcomed = false;
+    }
+    void pump() {  // one host step: drains at most 8 x 32 events, as host.cpp does
+        core.set_host_time(time());
+        HostEvent ev[32];
+        for (int round = 0; round < 8; ++round) {
+            const size_t n = core.poll(ev, 32);
+            if (n == 0) break;
+            for (size_t i = 0; i < n; ++i) handle(ev[i]);
+        }
+        const double now = time();
+        if (peers.count() > 0 && tick.due(now)) {
+            if (send_jet) {
+                const JetFrame jf = frame_pack(host_jet(++seq, now), JetAnimMsg{});
+                if (keep_frames) frames_sent.push_back(jf);
+                peers.set_host_frame(jf);
+            }
+            frame_batches += static_cast<unsigned>(peers.flush_frames(static_cast<uint32_t>(std::floor(now * 1000.0 + 0.5))));
+        }
+        send_fail += peers.take_send_fail();
+    }
+    void handle(const HostEvent& e) {
+        if (e.kind == HostEvent::Connect) {
+            slot = e.slot;
+            gen = e.gen;
+            gens[e.slot] = e.gen;
+        } else if (e.kind == HostEvent::Disconnect) {
+            got_disconnect = true;
+            peers.leave(e.slot, e.gen, e.reason == 1 ? kPeerLeftTimeout : kPeerLeftLeft);
+            if (e.slot == slot) welcomed = false;
+        } else {
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // a jet (v9)
+                JetFrame f{};
+                if (decode(e.data, e.len, f) != Status::Ok || !peers.welcomed(e.slot)) return;
+                states.push_back(state_from_frame(f, f.seq, time()));
+                peers.queue_frame(e.slot, f);
+                return;
+            }
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok) return;
+            if (t == MsgType::Hello) {
+                got_hello = true;
+                HelloMsg h{};
+                if (!answer_hello || decode(e.data, e.len, h) != Status::Ok) return;
+                if (theatre_mismatch(theatre, h.theatre_hash)) {
+                    ByeMsg b{};
+                    b.reason = kByeWrongTheatre;
+                    uint8_t buf[16];
+                    core.send(e.slot, e.gen, buf, encode(b, buf, sizeof(buf)), kChannelReliable, true);
+                    core.disconnect(e.slot, e.gen);
+                    return;
+                }
+                const double now = time();
+                const StateMsg jet = host_jet(0, now);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(e.slot + 1);
+                join_position(jet.pos, jet.ang[1], e.slot, w.spawn_pos);
+                w.spawn_heading = jet.ang[1];
+                std::memcpy(w.spawn_vel, jet.vel, sizeof(w.spawn_vel));
+                w.host_game_time = now;
+                w.theatre_hash = theatre;
+                if (peers.welcome(e.slot, e.gen, w, h.callsign, h.aircraft) && e.slot == slot) welcomed = true;
+            } else if (t == MsgType::Bye) {
+                ByeMsg b{};
+                if (decode(e.data, e.len, b) == Status::Ok) byes.push_back(b);
+                peers.leave(e.slot, e.gen, kPeerLeftLeft);
+            }
+        }
+    }
+};
+
+// An ENet host on the test thread, for hosts HostCore cannot imitate (another protocol version, malformed packets,
+// a host that stops answering).
+struct RawHost {
+    ENetHost* host = nullptr;
+    ENetPeer* peer = nullptr;
+    bool got_hello = false;
+    AuthChallengeMsg sent_challenge{};
+    const AuthKey* proof_key = &test_key();  // a fake host proves with another key
+    SecureLink link;  // started once the proof is out: what it sends is sealed, what it reads is opened
+    ~RawHost() {
+        if (host) enet_host_destroy(host);
+    }
+    bool open() {
+        ENetAddress a{};
+        enet_address_set_host_ip(&a, "127.0.0.1");
+        a.port = 0;
+        host = enet_host_create(&a, 1, kChannelCount, 0, 0);
+        return host != nullptr;
+    }
+    uint16_t port() const { return host ? host->address.port : 0; }
+    void service() {
+        ENetEvent ev;
+        while (enet_host_service(host, &ev, 0) > 0) {
+            if (ev.type == ENET_EVENT_TYPE_CONNECT) {
+                peer = ev.peer;
+                auth_challenge(test_key(), &sent_challenge);
+                send(sent_challenge, kChannelReliable);
+            }
+            if (ev.type == ENET_EVENT_TYPE_RECEIVE) {
+                uint8_t ob[2048];
+                const uint8_t* pd = nullptr;
+                size_t pn = 0;
+                if (!open_packet(&link, ev.channelID, ev.packet, ob, sizeof(ob), &pd, &pn)) {
+                    enet_packet_destroy(ev.packet);
+                    continue;
+                }
+                AuthAnswerMsg ans;
+                if (decode(pd, pn, ans) == Status::Ok) {
+                    AuthProofMsg pr;
+                    auth_host_proof(*proof_key, sent_challenge.nonce, ans, &pr);
+                    send(pr, kChannelReliable);
+                    TrafficKeys tk;
+                    if (derive_traffic_keys(*proof_key, sent_challenge.nonce, ans.client_nonce, &tk))
+                        link.start(tk.h2c, tk.c2h, true);
+                    auth_wipe(tk);
+                }
+                MsgType t{};
+                if (peek_type(pd, pn, t) == Status::Ok && t == MsgType::Hello) got_hello = true;
+                enet_packet_destroy(ev.packet);
+            }
+        }
+    }
+    void send_raw(const uint8_t* d, size_t n, uint8_t channel) {
+        if (!peer) return;
+        ENetPacket* p = make_packet(&link, channel, d, n, channel == kChannelReliable ? ENET_PACKET_FLAG_RELIABLE : 0);
+        if (p && enet_peer_send(peer, channel, p) != 0) enet_packet_destroy(p);
+        enet_host_flush(host);
+    }
+    template <class M>
+    void send(const M& m, uint8_t channel) {
+        uint8_t b[128];
+        send_raw(b, encode(m, b, sizeof(b)), channel);
+    }
+    void announce(uint16_t id) {  // a PeerInfo: the client passes States from id only after it
+        PeerInfoMsg p{};
+        p.id = id;
+        set_str(p.aircraft, "F-4E");
+        send(p, kChannelReliable);
+    }
+    void welcome(double host_time) {
+        WelcomeMsg w{};
+        w.client_id = 1;
+        w.spawn_pos[2] = 1000.0;
+        w.host_game_time = host_time;
+        send(w, kChannelReliable);
+    }
+};
+
+struct CcRx {
+    std::vector<ClientEvent> ev;
+    void pull(ClientCore& c) {
+        ClientEvent b[16];
+        size_t n;
+        while ((n = c.poll(b, 16)) > 0) ev.insert(ev.end(), b, b + n);
+    }
+    int find(ClientEvent::Kind k, size_t from = 0) const {
+        for (size_t i = from; i < ev.size(); ++i)
+            if (ev[i].kind == k) return static_cast<int>(i);
+        return -1;
+    }
+    bool has(ClientEvent::Kind k) const { return find(k) >= 0; }
+    size_t count(ClientEvent::Kind k) const {
+        size_t n = 0;
+        for (const ClientEvent& e : ev) n += e.kind == k ? 1 : 0;
+        return n;
+    }
+};
+
+// Runs the fake host (if any) and the client's game side until done() or the wall-clock deadline.
+template <class F>
+bool cc_run(FakeHost* h, RawHost* raw, ClientCore& c, CcRx& rx, double seconds, F done) {
+    const double until = ClientCore::wall_now() + seconds;
+    for (;;) {
+        if (h) h->pump();
+        if (raw) raw->service();
+        rx.pull(c);
+        if (done()) return true;
+        if (ClientCore::wall_now() >= until) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+uint8_t cc_bye_reason(const ClientEvent& e) {
+    ByeMsg b{};
+    return decode(e.data, e.len, b) == Status::Ok ? b.reason : 255;
+}
+
+// The Welcome's join position for a slot, worked out here from the geometry rather than with join_position: right is
+// (cos h, -sin h), ahead (sin h, cos h); 150 m right per client, 50 m back, the host's altitude.
+bool fh_join_ok(const WelcomeMsg& w, int slot) {
+    const StateMsg jet = fh_jet(0, w.host_game_time);
+    const double h = jet.ang[1], right = 150.0 * (slot + 1);
+    const double want[3] = {jet.pos[0] + right * std::cos(h) - 50.0 * std::sin(h),
+                            jet.pos[1] - right * std::sin(h) - 50.0 * std::cos(h), jet.pos[2]};
+    bool ok = w.spawn_heading == jet.ang[1];
+    for (int i = 0; i < 3; ++i) ok = ok && std::fabs(w.spawn_pos[i] - want[i]) < 1e-6 && w.spawn_vel[i] == jet.vel[i];
+    return ok;
+}
+
+void host_session_logic_tests() {
+    std::printf("host session: join position, theatre check, send schedule\n");
+    {
+        const double p[3] = {1000.0, 2000.0, 3000.0};
+        double j[3];
+        join_position(p, 0.0, 0, j);  // heading north (+y): right is +x
+        expect(j[0] == 1150.0 && j[1] == 1950.0 && j[2] == 3000.0, "heading 0, client 1: 150 m right (+x), 50 m back (-y)");
+        join_position(p, std::acos(0.0), 1, j);  // heading east (+x): right is -y
+        expect(std::fabs(j[0] - 950.0) < 1e-9 && std::fabs(j[1] - 1700.0) < 1e-9 && j[2] == 3000.0,
+               "heading 90 deg, client 2: 300 m right (-y), 50 m back (-x)");
+        bool frame = true;
+        for (double h = -3.0; h <= 3.0; h += 0.37) {
+            for (int s = 0; s < kMaxClients; ++s) {
+                join_position(p, h, s, j);
+                const double dx = j[0] - p[0], dy = j[1] - p[1];
+                const double along = dx * std::sin(h) + dy * std::cos(h), across = dx * std::cos(h) - dy * std::sin(h);
+                frame = frame && std::fabs(along + 50.0) < 1e-9 && std::fabs(across - 150.0 * (s + 1)) < 1e-9;
+            }
+        }
+        expect(frame, "at any heading: 50 m behind, 150 m right per client, in the host's heading frame");
+    }
+    expect(!theatre_mismatch(0, 0) && !theatre_mismatch(fnv1a("Korea"), 0) && !theatre_mismatch(0, fnv1a("Korea")) &&
+               !theatre_mismatch(fnv1a("Korea"), fnv1a("Korea")) && theatre_mismatch(fnv1a("Korea"), fnv1a("GermanyCE")),
+           "theatre mismatch only when both are known and differ");
+    {
+        auto count = [](double step, double seconds, double start) {
+            SendTicker t;
+            int n = 0;
+            for (double now = start; now < start + seconds - 1e-9; now += step) n += t.due(now) ? 1 : 0;
+            return n;
+        };
+        const int n60 = count(1.0 / 60, 10.0, 0.0), n30 = count(1.0 / 30, 10.0, 7.0), n144 = count(1.0 / 144, 10.0, 3.0);
+        const int n15 = count(1.0 / 15, 10.0, 0.0), n20 = count(0.05, 10.0, 0.0);
+        char what[200];
+        std::snprintf(what, sizeof(what), "20 Hz at 60/30/144/20 fps: %d/%d/%d/%d sends in 10 s (199..201); at 15 fps every step: %d",
+                      n60, n30, n144, n20, n15);
+        expect(n60 >= 199 && n60 <= 201 && n30 >= 199 && n30 <= 201 && n144 >= 199 && n144 <= 201 && n20 >= 199 && n20 <= 201 &&
+                   n15 == 150,
+               what);
+        SendTicker t;
+        int burst = 0;
+        expect(t.due(10.0) && !t.due(10.01), "the first step sends, the next one within 50 ms does not");
+        for (double now = 15.0; now < 15.04; now += 0.01) burst += t.due(now) ? 1 : 0;
+        expect(burst == 1, "after a 5 s pause: one send, no burst to catch up");
+        expect(t.due(2.0) && !t.due(2.02) && t.due(2.05), "a step back in time restarts the schedule");
+        t.reset();
+        expect(t.due(2.051), "reset: the next step sends");
+    }
+    {  // Without a network thread nothing drains: unreliable sends stop short of the reserve, reliable ones fill it.
+        auto core = std::make_unique<HostCore>();
+        const uint8_t msg[8] = {1, 2, 3, 4, 5, 6, 7, 8};
+        size_t unrel = 0, rel = 0;
+        while (unrel < 1000 && core->send(0, 1, msg, sizeof(msg), kChannelUnreliable, false)) ++unrel;
+        while (rel < 1000 && core->send(0, 1, msg, sizeof(msg), kChannelReliable, true)) ++rel;
+        char what[160];
+        std::snprintf(what, sizeof(what), "out ring: %zu unreliable sends, then %zu reliable ones in the reserve (%zu + %zu)",
+                      unrel, rel, HostCore::kOutCap - HostCore::kOutReserve, HostCore::kOutReserve);
+        expect(unrel == HostCore::kOutCap - HostCore::kOutReserve && rel == HostCore::kOutReserve &&
+                   !core->send(0, 1, msg, sizeof(msg), kChannelUnreliable, false),
+               what);
+    }
+}
+
+// Two clients on one host: each gets the host's jet (id 0) at about 20 Hz and the other's States relayed with the
+// other's id, the Welcome v2 for its slot, PeerInfo for the host and the other client, and PeerLeft when the other
+// leaves.
+void client_core_relay_tests() {
+    std::printf("client core: two clients, the host's jet and the relay\n");
+    FakeHost h;
+    h.theatre = fnv1a("Korea");
+    if (!h.start()) return expect(false, "host core running");
+    HelloMsg hello[2] = {cc_hello(fnv1a("Korea")), cc_hello(0)};
+    set_str(hello[0].callsign, "ONE");
+    set_str(hello[1].callsign, "TWO");
+    set_str(hello[1].aircraft, "F-104G");
+    std::unique_ptr<ClientCore> c[2] = {std::make_unique<ClientCore>(), std::make_unique<ClientCore>()};
+    CcRx rx[2];
+    auto run = [&](double seconds, auto done, auto each) {
+        const double until = ClientCore::wall_now() + seconds;
+        for (;;) {
+            h.pump();
+            for (int i = 0; i < 2; ++i) rx[i].pull(*c[i]);
+            each();
+            if (done()) return true;
+            if (ClientCore::wall_now() >= until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    auto nothing = [] {};
+    // One after the other, so the slots are known: ONE is client 1, TWO client 2.
+    for (int i = 0; i < 2; ++i) {
+        c[i]->start("127.0.0.1", h.core.port(), hello[i], cc_client_log, test_auth());
+        run(5.0, [&] { return rx[i].has(ClientEvent::Welcome); }, nothing);
+    }
+    expect(c[0]->client_id() == 1 && c[1]->client_id() == 2, "two clients welcomed as 1 and 2");
+    if (c[0]->client_id() != 1 || c[1]->client_id() != 2) {
+        for (auto& cc : c) cc->stop(false);
+        h.core.stop(false);
+        return;
+    }
+    for (int i = 0; i < 2; ++i) {
+        WelcomeMsg w{};
+        const ClientEvent& we = rx[i].ev[rx[i].find(ClientEvent::Welcome)];
+        char what[160];
+        std::snprintf(what, sizeof(what), "client %d: the Welcome v2 puts it %d m right and 50 m back of the host, at its "
+                      "heading, velocity and altitude, with the theatre hash", i + 1, 150 * (i + 1));
+        expect(decode(we.data, we.len, w) == Status::Ok && w.client_id == i + 1 && fh_join_ok(w, i) &&
+                   w.theatre_hash == fnv1a("Korea") && std::fabs(w.host_game_time - 1000.0) < 30.0,
+               what);
+    }
+
+    // Both send their own jet at 20 Hz for 3 s; the host sends its own.
+    h.send_jet = true;
+    uint32_t sent[2] = {}, refused = 0;
+    double next = ClientCore::wall_now();
+    const double t_start = ClientCore::wall_now();
+    run(3.0, [] { return false; }, [&] {
+        const double wall = ClientCore::wall_now();
+        if (wall < next) return;
+        next += 0.05;
+        for (int i = 0; i < 2; ++i) {
+            double t = 0;
+            if (c[i]->clock_now(wall, &t) && !cc_send(*c[i], cc_jet(0, ++sent[i], t))) ++refused;
+        }
+    });
+    const double t_end = ClientCore::wall_now();
+    h.send_jet = false;
+    run(0.2, [] { return false; }, nothing);  // what is in flight arrives
+    const uint32_t jet_sent = h.seq;
+    for (int i = 0; i < 2; ++i) {
+        const int other = 2 - i;  // the other client's id
+        uint32_t host_n = 0;
+        uint32_t from_other = 0, foreign = 0, last_other = 0;
+        bool host_ok = true, other_ordered = true;
+        for (const ClientEvent& e : rx[i].ev) {
+            StateMsg s{};
+            if (!cc_state(e, s)) continue;
+            if (s.client_id == 0) {
+                // To the frame's precision: 1/256 m, and its time to the millisecond (0.2 m at 200 m/s).
+                const StateMsg want = fh_jet(s.seq, s.game_time);
+                host_ok = host_ok && std::fabs(s.pos[0] - want.pos[0]) < 0.25 && std::fabs(s.pos[1] - want.pos[1]) < 0.25;
+                ++host_n;
+            } else if (s.client_id == other) {
+                ++from_other;
+                other_ordered = other_ordered && s.seq > last_other;
+                last_other = s.seq;
+            } else {
+                ++foreign;
+            }
+        }
+        // The 20 Hz schedule itself is the ticker test's (L1); here: the host sent at most 20 Hz of its clock (at
+        // least 8 Hz even with a starved test thread), and the client got nearly all of it, as scripted.
+        const double sent_rate = static_cast<double>(jet_sent) / (t_end - t_start);
+        char what[220];
+        std::snprintf(what, sizeof(what), "client %d: the host's jet (id 0): %u of %u received, sent at %.1f Hz (8..21), as scripted",
+                      i + 1, host_n, jet_sent, sent_rate);
+        expect(host_n >= jet_sent * 8 / 10 && host_n <= h.seq && sent_rate >= 8.0 && sent_rate <= 21.0 && host_ok, what);
+        // The host passes the newest frame per send tick (20 Hz, as the clients send), so most of them arrive.
+        std::snprintf(what, sizeof(what), "client %d: %u of client %d's %u jets passed in the PeerFrames, in order, with its id; %u others",
+                      i + 1, from_other, other, sent[other - 1], foreign);
+        expect(from_other >= sent[other - 1] / 2 && from_other >= 10 && from_other <= sent[other - 1] && other_ordered &&
+                   foreign == 0,
+               what);
+        const ClientCounters cn = c[i]->counters();
+        expect(cn.dropped_format == 0 && cn.dropped_range == 0 && cn.dropped_queue == 0,
+               "the client dropped nothing (its own States never come back)");
+        // PeerInfo: the host first, then the other client (sent with its own Welcome, or when it joined).
+        std::vector<PeerInfoMsg> infos;
+        for (const ClientEvent& e : rx[i].ev) {
+            PeerInfoMsg p{};
+            if (e.kind == ClientEvent::PeerInfo && decode(e.data, e.len, p) == Status::Ok) infos.push_back(p);
+        }
+        const bool host_info = !infos.empty() && infos[0].id == 0 && std::strcmp(infos[0].callsign, "HOST") == 0 &&
+                               std::strcmp(infos[0].aircraft, "F-4E") == 0;
+        const bool other_info = infos.size() == 2 && infos[1].id == other &&
+                                std::strcmp(infos[1].callsign, other == 1 ? "ONE" : "TWO") == 0 &&
+                                std::strcmp(infos[1].aircraft, other == 1 ? "F-4E" : "F-104G") == 0;
+        std::snprintf(what, sizeof(what), "client %d: PeerInfo for the host (HOST, F-4E), then for client %d", i + 1, other);
+        expect(host_info && other_info && rx[i].find(ClientEvent::PeerInfo) > rx[i].find(ClientEvent::Welcome), what);
+    }
+    expect(refused == 0 && h.states.size() >= sent[0] / 2 + sent[1] / 2 && h.send_fail == 0,
+           "the host got both clients' States and refused none of its own sends");
+
+    // TWO leaves: ONE hears PeerLeft for client 2 (reason: left), and no more of its States.
+    c[1]->bye(0);
+    const size_t mark = rx[0].ev.size();
+    const bool left = run(4.0, [&] { return rx[0].find(ClientEvent::PeerLeft, mark) >= 0 && rx[1].has(ClientEvent::Disconnected); },
+                          nothing);
+    const int pl = rx[0].find(ClientEvent::PeerLeft, mark);
+    PeerLeftMsg m{};
+    expect(left && pl >= 0 && decode(rx[0].ev[pl].data, rx[0].ev[pl].len, m) == Status::Ok && m.id == 2 &&
+               m.reason == kPeerLeftLeft,
+           "PeerLeft (id 2, reason left) reaches the other client");
+    run(0.3, [] { return false; }, nothing);
+    // The channels are not ordered against each other: a State relayed just before the PeerLeft may arrive just after.
+    bool after = false;
+    const double left_at = pl >= 0 ? rx[0].ev[pl].wall_rx : 0.0;
+    for (size_t k = pl >= 0 ? static_cast<size_t>(pl) : rx[0].ev.size(); k < rx[0].ev.size(); ++k) {
+        StateMsg s{};
+        if (cc_state(rx[0].ev[k], s) && s.client_id == 2 && rx[0].ev[k].wall_rx > left_at + 0.1)
+            after = true;
+    }
+    expect(!after && h.peers.count() == 1, "no State of client 2 later than 100 ms after its PeerLeft; one client left on the host");
+
+    // The host ends the session: its Bye is signed 0, the sender (the only id the client accepts).
+    h.slot = 0;
+    h.gen = h.gens[0];
+    h.bye_and_disconnect(3);
+    run(4.0, [&] { return rx[0].has(ClientEvent::Disconnected); }, nothing);
+    const int b = rx[0].find(ClientEvent::Bye);
+    ByeMsg bm{};
+    expect(b >= 0 && decode(rx[0].ev[b].data, rx[0].ev[b].len, bm) == Status::Ok && bm.client_id == 0 && bm.reason == 3,
+           "the host's Bye carries id 0 and its reason");
+    for (auto& cc : c) cc->stop(false);
+    h.core.stop(false);
+}
+
+// A host hitch with three clients sending fast: their backlog is relayed newest-only, and the control messages of the
+// same step (a Welcome with its PeerInfos, a PeerLeft, a Bye) all still go out.
+void client_core_hitch_tests() {
+    std::printf("client core: a host hitch with three clients flooding States\n");
+    FakeHost h;
+    if (!h.start()) return expect(false, "host core running");
+    std::unique_ptr<ClientCore> c[4];
+    CcRx rx[4];
+    auto run = [&](double seconds, bool pump, auto done, auto each) {
+        const double until = ClientCore::wall_now() + seconds;
+        for (;;) {
+            if (pump) h.pump();
+            for (int i = 0; i < 4; ++i)
+                if (c[i]) rx[i].pull(*c[i]);
+            each();
+            if (done()) return true;
+            if (ClientCore::wall_now() >= until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    auto nothing = [] {};
+    for (int i = 0; i < 3; ++i) {
+        c[i] = std::make_unique<ClientCore>();
+        HelloMsg hello = cc_hello(0);
+        char cs[8];
+        std::snprintf(cs, sizeof(cs), "C%d", i + 1);
+        set_str(hello.callsign, cs);
+        c[i]->start("127.0.0.1", h.core.port(), hello, cc_client_log, test_auth());
+        run(5.0, true, [&] { return rx[i].has(ClientEvent::Welcome); }, nothing);
+    }
+    if (c[0]->client_id() != 1 || c[1]->client_id() != 2 || c[2]->client_id() != 3) {
+        expect(false, "three clients welcomed as 1, 2 and 3");
+        for (auto& cc : c)
+            if (cc) cc->stop(false);
+        h.core.stop(false);
+        return;
+    }
+    // Let the PeerInfos settle, then stall the host's game thread for 0.6 s while each client sends in bursts
+    // (stamped with the host's own clock: the clients' estimate freezes with the stalled host). Meanwhile a fourth
+    // client connects and client 3 says Bye.
+    run(0.5, true, [] { return false; }, nothing);
+    for (auto& r : rx) r.ev.clear();
+    uint32_t sent = 0;
+    bool fourth = false, bye3 = false;
+    const double stall_from = ClientCore::wall_now();
+    run(0.6, false, [] { return false; }, [&] {
+        const double el = ClientCore::wall_now() - stall_from;
+        // Bursts of 10, so a starved test thread still builds a backlog of many States per client.
+        for (int i = 0; i < 3; ++i)
+            for (int k = 0; k < 10 && !(bye3 && i == 2) && cc_send(*c[i], cc_jet(0, sent + 1, h.time())); ++k) ++sent;
+        if (!fourth && el > 0.1) {
+            fourth = true;
+            c[3] = std::make_unique<ClientCore>();
+            HelloMsg hello = cc_hello(0);
+            set_str(hello.callsign, "C4");
+            c[3]->start("127.0.0.1", h.core.port(), hello, cc_client_log, test_auth());
+        }
+        if (!bye3 && el > 0.3) {
+            bye3 = true;
+            c[2]->bye(0);
+        }
+    });
+    const uint32_t backlog = h.core.counters().received;
+    h.pump();  // one host step: up to 256 events of the backlog
+    h.slot = 0;
+    h.gen = h.gens[0];
+    h.bye_and_disconnect(2);  // and the same step ends client 1
+    const unsigned fail_step = h.send_fail;
+    const unsigned superseded = h.peers.take_frames_superseded();
+    run(4.0, true, [&] {
+        return rx[3].has(ClientEvent::Welcome) && rx[0].has(ClientEvent::Bye) && rx[1].find(ClientEvent::PeerLeft) >= 0 &&
+               rx[1].count(ClientEvent::PeerInfo) >= 1;
+    }, nothing);
+    char what[220];
+    std::snprintf(what, sizeof(what), "%u States sent in the stall (%u packets at the host), %u older ones not relayed, "
+                  "%u host sends refused (%u in the step after the hitch)", sent, backlog, superseded, h.send_fail, fail_step);
+    expect(sent >= 150 && superseded >= 50 && h.send_fail == 0, what);
+    const bool welcomed4 = rx[3].has(ClientEvent::Welcome) && c[3]->client_id() == 4;
+    expect(welcomed4, "the client that connected during the hitch is welcomed as 4");
+    // Client 2 hears that 3 left and that 4 joined; client 4 hears of the host and of client 2 (client 1 was ended
+    // in the same step, after the Welcome: its PeerInfo and PeerLeft may both arrive).
+    bool left3 = false, info4 = false;
+    for (const ClientEvent& e : rx[1].ev) {
+        PeerLeftMsg l{};
+        PeerInfoMsg p{};
+        if (e.kind == ClientEvent::PeerLeft && decode(e.data, e.len, l) == Status::Ok && l.id == 3) left3 = true;
+        if (e.kind == ClientEvent::PeerInfo && decode(e.data, e.len, p) == Status::Ok && p.id == 4) info4 = true;
+    }
+    expect(left3 && info4, "after the hitch: PeerLeft for client 3 and PeerInfo for client 4 reach client 2");
+    bool host4 = false, two4 = false;
+    for (const ClientEvent& e : rx[3].ev) {
+        PeerInfoMsg p{};
+        if (e.kind == ClientEvent::PeerInfo && decode(e.data, e.len, p) == Status::Ok) {
+            host4 = host4 || p.id == 0;
+            two4 = two4 || p.id == 2;
+        }
+    }
+    expect(host4 && two4, "client 4 gets the host's PeerInfo and client 2's");
+    const int b = rx[0].find(ClientEvent::Bye);
+    expect(b >= 0 && cc_bye_reason(rx[0].ev[b]) == 2, "the host's Bye of the same step reaches client 1");
+    for (auto& cc : c)
+        if (cc) cc->stop(false);
+    h.core.stop(false);
+}
+
+// An old PeerFrames (by batch seq) is dropped whole by the client; frames of itself or of an unannounced peer are dropped.
+JetFrame pf_frame(uint8_t peer, uint16_t seq) {
+    StateMsg s{};
+    s.client_id = peer;
+    s.seq = seq;
+    s.game_time = 100.0 + seq * 0.05;
+    s.pos[0] = 10.0 * seq + peer;
+    s.pos[2] = 3000.0;
+    s.vel[0] = 200.0f;
+    return frame_pack(s, JetAnimMsg{});
+}
+
+void peerframes_client_tests() {
+    std::printf("peerframes_old_seq_dropped_whole: a client against HostCore\n");
+    FakeHost h;
+    if (!h.start()) return expect(false, "host core running");
+    auto c = std::make_unique<ClientCore>();
+    expect(c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
+    CcRx rx;
+    const bool welcomed = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::PeerInfo) && c->client_id() == 1; });
+    if (!welcomed) return expect(false, "welcomed, with the host's PeerInfo");
+    auto frame = [&](uint8_t peer, uint16_t seq) {
+        JetFrame f = pf_frame(peer, seq);
+        f.ms = static_cast<uint32_t>(h.time() * 1000.0);
+        return f;
+    };
+    auto send = [&](uint16_t batch, std::initializer_list<JetFrame> fs) {
+        JetFrame arr[kPeerFramesMax];
+        size_t n = 0;
+        for (const JetFrame& f : fs) arr[n++] = f;
+        uint8_t b[kPeerFramesMaxWire];
+        const size_t len = encode_peer_frames(batch, 0, arr, n, b, sizeof(b));
+        h.core.send_world(h.slot, h.gen, b, len, false);
+    };
+    send(10, {frame(0, 100), frame(1, 50), frame(3, 70)});  // the client's own jet and an unannounced peer: dropped
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(9, {frame(0, 99)});    // older batch: dropped whole
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(10, {frame(0, 98)});   // the same seq again: dropped
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    send(11, {frame(0, 101)});
+    cc_run(&h, nullptr, *c, rx, 0.3, [&] { return false; });
+    std::vector<uint16_t> seqs;
+    for (const ClientEvent& e : rx.ev) {
+        JetFrame f{};
+        if (e.kind == ClientEvent::State && peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame) &&
+            decode(e.data, e.len, f) == Status::Ok)
+            seqs.push_back(f.seq);
+    }
+    expect(seqs.size() == 2 && seqs[0] == 100 && seqs[1] == 101,
+           "only the frames of the newer batches, and of known peers other than itself, reach the game");
+    c->stop(false);
+    h.core.stop(false);
+}
+
+void client_core_session_tests() {
+    std::printf("client core: a session against HostCore\n");
+    FakeHost h;
+    h.theatre = fnv1a("Korea");
+    if (!h.start()) return expect(false, "host core running");
+    auto c = std::make_unique<ClientCore>();
+    expect(c->start("127.0.0.1", h.core.port(), cc_hello(fnv1a("Korea")), cc_client_log, test_auth()), "client start");
+    expect(!c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth()), "a second start is refused");
+    CcRx rx;
+    const bool welcomed = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+    expect(welcomed && c->phase() == ClientCore::Phase::Welcomed && c->client_id() == 1, "connect, Hello, Welcome: client 1");
+    if (!welcomed) return;
+    const ClientEvent we = rx.ev[rx.find(ClientEvent::Welcome)];
+    WelcomeMsg w{};
+    expect(decode(we.data, we.len, w) == Status::Ok && w.client_id == 1 && fh_join_ok(w, 0) && w.theatre_hash == fnv1a("Korea"),
+           "the Welcome event carries the host's message: the join position on its wing, the theatre hash");
+
+    // Clock: synced within 1 s of the Welcome, and then on the host's time.
+    double synced_at = 0, est = 0;
+    cc_run(&h, nullptr, *c, rx, 3.0, [&] {
+        if (c->clock_now(ClientCore::wall_now(), &est)) synced_at = ClientCore::wall_now();
+        return synced_at > 0;
+    });
+    char what[200];
+    std::snprintf(what, sizeof(what), "clock synced %.0f ms after the Welcome (limit 1000)", (synced_at - we.wall_rx) * 1000.0);
+    expect(synced_at > 0 && synced_at - we.wall_rx <= 1.0, what);
+    expect(rx.find(ClientEvent::PeerInfo) > rx.find(ClientEvent::Welcome), "PeerInfo for the host follows the Welcome");
+    if (rx.has(ClientEvent::PeerInfo)) {
+        const ClientEvent& pe = rx.ev[rx.find(ClientEvent::PeerInfo)];
+        PeerInfoMsg p{};
+        expect(decode(pe.data, pe.len, p) == Status::Ok && p.id == 0 && std::strcmp(p.callsign, "HOST") == 0,
+               "PeerInfo: id 0, callsign HOST");
+    }
+
+    // Two seconds of traffic both ways: the host's jet at 20 Hz, the client's own States at 20 Hz in host time.
+    h.send_jet = true;
+    double worst_clock = 0, next_send = ClientCore::wall_now();
+    uint32_t sent = 0, refused_send = 0;
+    int samples = 0;
+    cc_run(&h, nullptr, *c, rx, 2.0, [&] {
+        const double wall = ClientCore::wall_now();
+        double t = 0;
+        if (c->clock_now(wall, &t)) {
+            worst_clock = std::fmax(worst_clock, std::fabs(t - h.time()));
+            ++samples;
+            if (wall >= next_send) {
+                next_send += 0.05;
+                if (!cc_send(*c, cc_jet(9, ++sent, t))) ++refused_send;
+            }
+        }
+        return false;
+    });
+    std::printf("    clock: worst error %.2f ms over %d reads; rtt %u ms\n", worst_clock * 1000.0, samples, c->rtt_ms());
+    expect(samples > 0 && worst_clock < 0.05, "the client's estimate of host time stays within 50 ms on loopback");
+    std::vector<StateMsg> got;
+    for (const ClientEvent& e : rx.ev) {
+        StateMsg s{};
+        if (cc_state(e, s)) got.push_back(s);
+    }
+    bool ordered = true, intact = true;
+    for (size_t i = 0; i < got.size(); ++i) {
+        // To the frame's precision: 1/256 m, and its time to the millisecond (0.2 m at 200 m/s).
+        if (got[i].client_id != 0 || std::fabs(got[i].pos[0] - fh_jet(got[i].seq, got[i].game_time).pos[0]) > 0.25) intact = false;
+        if (i && got[i].seq <= got[i - 1].seq) ordered = false;
+    }
+    std::snprintf(what, sizeof(what), "the host's States (id 0) arrive in order and intact: %zu of %u sent", got.size(), h.seq);
+    expect(got.size() >= 10 && got.size() <= h.seq && ordered && intact, what);
+    bool host_ordered = true, host_ids = true;
+    for (size_t i = 0; i < h.states.size(); ++i) {
+        if (h.states[i].client_id != 1) host_ids = false;
+        if (i && h.states[i].seq <= h.states[i - 1].seq) host_ordered = false;
+    }
+    std::snprintf(what, sizeof(what), "the client's States reach the host as client 1, in order: %zu of %u sent (%u refused)",
+                  h.states.size(), sent, refused_send);
+    expect(h.states.size() >= 10 && host_ids && host_ordered && refused_send == 0, what);
+
+    // Another peer joins, is relayed, and leaves.
+    h.send_jet = false;
+    PeerInfoMsg p2{};
+    p2.id = 2;
+    set_str(p2.callsign, "THIRD");
+    const size_t mark = rx.ev.size();
+    h.send(cc_frame(2, 1, h.time()), false);  // before its PeerInfo: dropped
+    cc_run(&h, nullptr, *c, rx, 0.2, [] { return false; });
+    h.send(p2, true);
+    cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::PeerInfo, mark) >= 0; });
+    h.send(cc_frame(2, 2, h.time()), false);
+    cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::State, mark) >= 0; });
+    PeerLeftMsg l2{};
+    l2.id = 2;
+    l2.reason = 1;
+    h.send(l2, true);
+    cc_run(&h, nullptr, *c, rx, 3.0, [&] { return rx.find(ClientEvent::PeerLeft, mark) >= 0; });
+    h.send(cc_frame(2, 3, h.time()), false);  // after its PeerLeft: dropped
+    cc_run(&h, nullptr, *c, rx, 0.3, [] { return false; });
+    const int pi = rx.find(ClientEvent::PeerInfo, mark), pl = rx.find(ClientEvent::PeerLeft, mark);
+    std::vector<uint32_t> seq2;
+    for (size_t i = mark; i < rx.ev.size(); ++i) {
+        StateMsg s{};
+        if (cc_state(rx.ev[i], s) && s.client_id == 2)
+            seq2.push_back(s.seq);
+    }
+    expect(pi >= 0 && pl > pi && seq2.size() == 1 && seq2[0] == 2,
+           "PeerInfo, a relayed State (id 2) and PeerLeft for another peer arrive; its States before the PeerInfo and "
+           "after the PeerLeft are dropped");
+    const ClientCounters cn = c->counters();
+    std::printf("    client counters: %u received, %u Pings, %u Pongs, drops %u/%u/%u/%u/%u\n", cn.received, cn.pings, cn.pongs,
+                cn.dropped_format, cn.dropped_range, cn.dropped_state, cn.dropped_queue, cn.dropped_control);
+    expect(cn.dropped_format == 0 && cn.dropped_range == 0 && cn.dropped_queue == 0 && cn.dropped_control == 0,
+           "the client dropped nothing");
+
+    // The client says Bye.
+    c->bye(3);
+    expect(!cc_send(*c, cc_jet(1, 1, h.time())), "no States after bye()");
+    const bool ended = cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected) && h.got_disconnect; });
+    const int de = rx.find(ClientEvent::Disconnected);
+    expect(ended && h.byes.size() == 1 && h.byes[0].reason == 3 && h.byes[0].client_id == 1,
+           "client Bye (reason 3) reaches the host, then the host sees the disconnect");
+    expect(de >= 0 && rx.ev[de].reason == static_cast<uint8_t>(ClientEnd::Left) &&
+               de == static_cast<int>(rx.ev.size()) - 1 && rx.count(ClientEvent::Disconnected) == 1 &&
+               c->phase() == ClientCore::Phase::Closed,
+           "the client gets one Disconnected (we left), last; phase Closed");
+    double t = 0;
+    expect(!c->clock_now(ClientCore::wall_now(), &t), "no clock after the end");
+    c->stop(false);
+    expect(c->phase() == ClientCore::Phase::Idle, "stop: phase Idle");
+    h.core.stop(false);
+}
+
+void client_core_host_bye_tests() {
+    std::printf("client core: the host ends the session\n");
+    {  // A Bye from the host (sent with the disconnect straight after it, as host.cpp does); the client is given a name.
+        FakeHost h;
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        c->start("localhost", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        const bool ok = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+        expect(ok, "a host name is resolved on the network thread: localhost, Welcome");
+        if (ok) h.bye_and_disconnect(2);
+        cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const int b = rx.find(ClientEvent::Bye), d = rx.find(ClientEvent::Disconnected);
+        expect(b >= 0 && cc_bye_reason(rx.ev[b]) == 2 && d > b, "host Bye (reason 2) arrives, then Disconnected");
+        expect(d >= 0 && rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::HostClosed) && c->phase() == ClientCore::Phase::Closed,
+               "Disconnected: the host closed; phase Closed");
+        c->stop(false);
+        h.core.stop(false);
+    }
+    {  // The host goes away (its core stops).
+        FakeHost h;
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+        h.core.stop(false);
+        const double t0 = ClientCore::wall_now();
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 8.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        char what[160];
+        std::snprintf(what, sizeof(what), "host gone: Disconnected after %.2f s (limit 6)", ClientCore::wall_now() - t0);
+        expect(ok && ClientCore::wall_now() - t0 <= 6.0 && c->phase() == ClientCore::Phase::Closed, what);
+    }
+    {  // The host stops answering without a word: the silence limit.
+        RawHost raw;
+        if (!raw.open()) return expect(false, "raw host");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(nullptr, &raw, *c, rx, 5.0, [&] { return raw.got_hello; });
+        raw.welcome(50.0);
+        cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::Welcome); });
+        const double t0 = ClientCore::wall_now();
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 9.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const double dt = ClientCore::wall_now() - t0;
+        const int d = rx.find(ClientEvent::Disconnected);
+        char what[160];
+        std::snprintf(what, sizeof(what), "silent host: Disconnected (reason %d) after %.2f s (4..6)", d >= 0 ? rx.ev[d].reason : -1, dt);
+        expect(ok && dt >= 4.0 && dt <= 6.0 &&
+                   (rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::Silent) ||
+                    rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::HostClosed)),
+               what);
+    }
+}
+
+void client_core_refusal_tests() {
+    std::printf("client core: refusals and bad packets\n");
+    {  // Wrong theatre: HostCore's fake host refuses with Bye 5.
+        FakeHost h;
+        h.theatre = fnv1a("Korea");
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", h.core.port(), cc_hello(fnv1a("GermanyCE")), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const int b = rx.find(ClientEvent::Bye), d = rx.find(ClientEvent::Disconnected);
+        expect(h.got_hello && !rx.has(ClientEvent::Welcome) && b >= 0 && cc_bye_reason(rx.ev[b]) == kByeWrongTheatre && d > b &&
+                   c->phase() == ClientCore::Phase::Closed,
+               "a wrong theatre arrives as Bye 5, then Disconnected; never Welcomed");
+        c->stop(false);
+        h.core.stop(false);
+    }
+    {  // Another protocol version: a v1-framed reply becomes Bye 6, and the client leaves.
+        RawHost raw;
+        if (!raw.open()) return expect(false, "raw host");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(nullptr, &raw, *c, rx, 5.0, [&] { return raw.got_hello; });
+        ByeMsg v1{};
+        uint8_t b1[16];
+        const size_t n = encode(v1, b1, sizeof(b1));
+        b1[2] = 1;  // version byte
+        raw.send_raw(b1, n, kChannelReliable);
+        cc_run(nullptr, &raw, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const int b = rx.find(ClientEvent::Bye), d = rx.find(ClientEvent::Disconnected);
+        expect(b >= 0 && cc_bye_reason(rx.ev[b]) == kByeWrongVersion && d > b &&
+                   rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::Refused) && c->phase() == ClientCore::Phase::Closed,
+               "a host of another version arrives as Bye 6, then Disconnected (refused)");
+    }
+    {  // Malformed, wrong-channel, wrong-type and out-of-range packets are dropped and counted.
+        RawHost raw;
+        if (!raw.open()) return expect(false, "raw host");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(nullptr, &raw, *c, rx, 5.0, [&] { return raw.got_hello; });
+        raw.send(cc_frame(0, 1, 50.0), kChannelUnreliable);  // before the Welcome: wrong phase
+        raw.welcome(50.0);
+        cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::Welcome); });
+        raw.announce(0);
+        cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::PeerInfo); });
+        raw.send(cc_frame(3, 1, 50.0), kChannelUnreliable);  // a peer never announced: wrong phase
+        raw.send(cc_frame(0, 2, 50.0), kChannelReliable);  // wrong channel
+        const uint8_t junk[5] = {1, 2, 3, 4, 5};
+        raw.send_raw(junk, sizeof(junk), kChannelUnreliable);  // garbage
+        raw.send(cc_hello(0), kChannelReliable);  // a client-only type
+        raw.send(cc_frame(1, 3, 50.0), kChannelUnreliable);  // our own id
+        JetFrame bad = cc_frame(0, 4, 50.0);
+        bad.look_yaw = 5;  // look bytes without kFrameLook
+        raw.send(bad, kChannelUnreliable);  // malformed
+        raw.send(cc_frame(0, 5, 50.0 + 7200.0), kChannelUnreliable);  // two hours from host time
+        raw.send(cc_frame(0, 6, 50.0), kChannelUnreliable);  // good
+        cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::State); });
+        cc_run(nullptr, &raw, *c, rx, 0.2, [] { return false; });
+        const ClientCounters cn = c->counters();
+        std::printf("    drops: %u malformed, %u out of range, %u wrong phase\n", cn.dropped_format, cn.dropped_range,
+                    cn.dropped_state);
+        StateMsg s{};
+        const int si = rx.find(ClientEvent::State);
+        expect(rx.count(ClientEvent::State) == 1 && si >= 0 && cc_state(rx.ev[si], s) && s.seq == 6,
+               "only the good jet reaches the game thread");
+        expect(cn.dropped_format == 5 && cn.dropped_range == 1 && cn.dropped_state == 2, "each bad packet is counted once");
+    }
+}
+
+void client_core_connect_tests() {
+    std::printf("client core: connecting\n");
+    uint16_t dead_port = 0;
+    {  // a port nothing listens on
+        RawHost tmp;
+        if (tmp.open()) dead_port = tmp.port();
+    }
+    expect(dead_port != 0, "a free port");
+    {
+        ClientCore c;
+        HelloMsg h = cc_hello(0);
+        expect(!c.start(nullptr, 7777, h, cc_client_log, test_auth()) && !c.start("", 7777, h, cc_client_log, test_auth()) &&
+                   !c.start("127.0.0.1", 0, h, cc_client_log, test_auth()) && c.phase() == ClientCore::Phase::Idle,
+               "start refuses a missing host or port 0");
+    }
+    {  // no answer to the connect request
+        auto c = std::make_unique<ClientCore>();
+        ClientLimits lim;
+        lim.connect_ms = 600;
+        const double t0 = ClientCore::wall_now();
+        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth(), lim);
+        CcRx rx;
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const double dt = ClientCore::wall_now() - t0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "no answer: Disconnected (cannot connect) after %.2f s, phase Failed", dt);
+        expect(ok && dt >= 0.5 && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::CannotConnect) &&
+                   c->phase() == ClientCore::Phase::Failed && rx.ev.size() == 1,
+               what);
+    }
+    {  // a name that does not resolve
+        auto c = std::make_unique<ClientCore>();
+        c->start("no-such-host.invalid", 7777, cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 20.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        expect(ok && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::CannotConnect) && c->phase() == ClientCore::Phase::Failed,
+               "an unknown name: Disconnected (cannot connect), phase Failed");
+    }
+    {  // connected, but the host never sends the Welcome
+        FakeHost h;
+        h.answer_hello = false;
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        ClientLimits lim;
+        lim.welcome_ms = 800;
+        c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth(), lim);
+        CcRx rx;
+        bool awaiting = false;
+        const bool ok = cc_run(&h, nullptr, *c, rx, 5.0, [&] {
+            awaiting = awaiting || c->phase() == ClientCore::Phase::AwaitWelcome;
+            return rx.has(ClientEvent::Disconnected);
+        });
+        expect(ok && awaiting && h.got_hello && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::NoWelcome) &&
+                   c->phase() == ClientCore::Phase::Failed,
+               "no Welcome: AwaitWelcome, then Disconnected (no Welcome), phase Failed");
+        c->stop(false);
+        h.core.stop(false);
+    }
+    for (int loader = 0; loader < 2; ++loader) {  // stop while the connect is still pending
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const ClientCore::Phase before = c->phase();
+        const double t0 = ClientCore::wall_now();
+        c->stop(loader != 0);
+        const double dt = ClientCore::wall_now() - t0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "stop(%s) during the connect returns in %.0f ms", loader ? "in loader lock" : "join",
+                      dt * 1000.0);
+        expect(before == ClientCore::Phase::Connecting && dt < 1.5 && c->phase() == ClientCore::Phase::Idle, what);
+        if (loader) std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the detached thread has finished its clean-up
+    }
+}
+
+std::atomic<int> g_slow_started{0}, g_slow_done{0};
+
+// A name lookup that takes 3 s, then answers 127.0.0.1 (stands in for a stalled DNS server).
+bool cc_slow_resolve(const char*, uint32_t* ip) {
+    ++g_slow_started;
+    std::this_thread::sleep_for(std::chrono::seconds(3));
+    ENetAddress a{};
+    enet_address_set_host_ip(&a, "127.0.0.1");
+    *ip = a.host;
+    ++g_slow_done;
+    return true;
+}
+
+// Services the raw host for a while without the client's game side polling (a paused or loading game).
+void cc_idle_raw(RawHost& raw, double seconds) {
+    const double until = ClientCore::wall_now() + seconds;
+    while (ClientCore::wall_now() < until) {
+        raw.service();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// A raw host that has welcomed the client, with the Welcome already polled.
+bool cc_welcomed_raw(RawHost& raw, ClientCore& c, CcRx& rx) {
+    if (!raw.open()) return false;
+    c.start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth());
+    cc_run(nullptr, &raw, c, rx, 5.0, [&] { return raw.got_hello; });
+    raw.welcome(50.0);
+    return cc_run(nullptr, &raw, c, rx, 3.0, [&] { return rx.has(ClientEvent::Welcome); });
+}
+
+void client_core_lookup_tests() {
+    std::printf("client core: slow name lookups\n");
+    ClientLimits slow;
+    slow.resolve = cc_slow_resolve;
+    for (int loader = 0; loader < 2; ++loader) {
+        auto c = std::make_unique<ClientCore>();
+        c->start("slow.example", 7777, cc_hello(0), cc_client_log, test_auth(), slow);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const double t0 = ClientCore::wall_now();
+        c->stop(loader != 0);
+        const double dt = ClientCore::wall_now() - t0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "stop(%s) during a stalled lookup returns in %.0f ms", loader ? "in loader lock" : "join",
+                      dt * 1000.0);
+        expect(dt < 0.5 && c->phase() == ClientCore::Phase::Idle, what);
+    }
+    {
+        auto c = std::make_unique<ClientCore>();
+        ClientLimits lim = slow;
+        lim.connect_ms = 500;
+        const double t0 = ClientCore::wall_now();
+        c->start("slow.example", 7777, cc_hello(0), cc_client_log, test_auth(), lim);
+        CcRx rx;
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        const double dt = ClientCore::wall_now() - t0;
+        char what[160];
+        std::snprintf(what, sizeof(what), "a lookup over the connect limit: Disconnected (cannot connect) after %.2f s", dt);
+        expect(ok && dt >= 0.4 && dt < 2.5 && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::CannotConnect) &&
+                   c->phase() == ClientCore::Phase::Failed,
+               what);
+    }
+    // The abandoned lookups end by themselves and free their shared block (they never touch the ClientCore).
+    const double until = ClientCore::wall_now() + 8.0;
+    while (g_slow_done.load() < g_slow_started.load() && ClientCore::wall_now() < until)
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    expect(g_slow_started.load() == 3 && g_slow_done.load() == 3, "the three abandoned lookups finished, after their ClientCores were gone");
+}
+
+void client_core_flood_tests() {
+    std::printf("client core: floods while the game does not poll\n");
+    {  // States from two sources, then a Bye with the connection kept: quotas hold, the Bye and the end still arrive.
+        RawHost raw;
+        auto c = std::make_unique<ClientCore>();
+        CcRx rx;
+        if (!cc_welcomed_raw(raw, *c, rx)) return expect(false, "welcomed by the raw host");
+        raw.announce(0);
+        raw.announce(2);
+        cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.count(ClientEvent::PeerInfo) == 2; });
+        const int per = 150;
+        uint32_t seq = 0;
+        for (int i = 0; i < per; ++i) {
+            raw.send(cc_frame(0, ++seq, 50.0), kChannelUnreliable);
+            raw.send(cc_frame(2, ++seq, 50.0), kChannelUnreliable);
+            if (i % 25 == 24) raw.service();
+        }
+        ByeMsg b{};
+        b.reason = 2;
+        raw.send(b, kChannelReliable);
+        cc_idle_raw(raw, 3.0);  // the client leaves about 1 s after the Bye, since the host does not disconnect
+        rx.ev.clear();
+        ClientEvent one[1];
+        while (c->poll(one, 1) == 1) rx.ev.push_back(one[0]);  // one at a time: Disconnected must still come last
+        size_t n0 = 0, n2 = 0;
+        for (const ClientEvent& e : rx.ev) {
+            StateMsg s{};
+            if (cc_state(e, s)) (s.client_id == 0 ? n0 : n2) += 1;
+        }
+        const ClientCounters cn = c->counters();
+        const int bi = rx.find(ClientEvent::Bye), di = rx.find(ClientEvent::Disconnected);
+        char what[220];
+        std::snprintf(what, sizeof(what), "per-source quota: %zu and %zu States queued (quota %zu), %u refused", n0, n2,
+                      ClientCore::kStateQuota, cn.dropped_queue);
+        expect(n0 == ClientCore::kStateQuota && n2 == ClientCore::kStateQuota && cn.dropped_queue >= 100 &&
+                   cn.dropped_queue + 2 * ClientCore::kStateQuota <= 2u * per,
+               what);
+        expect(bi >= 0 && cc_bye_reason(rx.ev[bi]) == 2 && di == static_cast<int>(rx.ev.size()) - 1 && rx.count(ClientEvent::Disconnected) == 1 &&
+                   rx.ev[di].reason == static_cast<uint8_t>(ClientEnd::HostClosed) && c->phase() == ClientCore::Phase::Closed,
+               "the Bye survives the flood; the client leaves after the host's Bye by itself; Disconnected last, once");
+        expect(!c->start("127.0.0.1", raw.port(), cc_hello(0), cc_client_log, test_auth()), "start after an end without stop() is refused");
+    }
+    {  // Control events beyond the whole ring: the session ends (QueueFull), and everything queued is still delivered.
+        RawHost raw;
+        auto c = std::make_unique<ClientCore>();
+        CcRx rx;
+        if (!cc_welcomed_raw(raw, *c, rx)) return expect(false, "welcomed by the raw host");
+        PeerInfoMsg pi{};
+        pi.id = 2;
+        PeerLeftMsg pl{};
+        pl.id = 2;
+        for (int i = 0; i < 600; ++i) {
+            raw.send(pi, kChannelReliable);
+            raw.send(pl, kChannelReliable);
+            if (i % 20 == 19) raw.service();
+        }
+        const double until = ClientCore::wall_now() + 10.0;
+        while (c->phase() == ClientCore::Phase::Welcomed && ClientCore::wall_now() < until) cc_idle_raw(raw, 0.01);
+        rx.ev.clear();
+        ClientEvent b7[7];
+        size_t n;
+        while ((n = c->poll(b7, 7)) > 0) rx.ev.insert(rx.ev.end(), b7, b7 + n);
+        const ClientCounters cn = c->counters();
+        char what[200];
+        std::snprintf(what, sizeof(what), "a control flood ends the session: %zu events delivered (ring %zu + Disconnected), %u lost",
+                      rx.ev.size(), ClientCore::kInCap, cn.dropped_control);
+        expect(rx.ev.size() == ClientCore::kInCap + 1 && rx.ev.back().kind == ClientEvent::Disconnected &&
+                   rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::QueueFull) && cn.dropped_control >= 1 &&
+                   c->phase() == ClientCore::Phase::Closed,
+               what);
+    }
+    {  // Pongs over 100 a second are dropped.
+        RawHost raw;
+        auto c = std::make_unique<ClientCore>();
+        CcRx rx;
+        if (!cc_welcomed_raw(raw, *c, rx)) return expect(false, "welcomed by the raw host");
+        for (int i = 0; i < 300; ++i) {
+            PongMsg p{};
+            p.client_send_time = ClientCore::wall_now() - 0.001;
+            p.host_game_time = 50.0 + 0.001 * i;
+            raw.send(p, kChannelUnreliable);
+            if (i % 25 == 24) raw.service();
+        }
+        cc_idle_raw(raw, 0.5);
+        const ClientCounters cn = c->counters();
+        char what[160];
+        std::snprintf(what, sizeof(what), "Pong rate limit: %u of 300 accepted, %u dropped", cn.pongs, cn.dropped_state);
+        expect(cn.pongs >= 100 && cn.pongs <= 200 && cn.pongs + cn.dropped_state == 300, what);
+    }
+}
+
+void client_core_id_tests() {
+    std::printf("client core: ids, duplicates and re-Welcome\n");
+    RawHost raw;
+    auto c = std::make_unique<ClientCore>();
+    CcRx rx;
+    if (!cc_welcomed_raw(raw, *c, rx)) return expect(false, "welcomed by the raw host");
+    rx.ev.clear();
+    PeerInfoMsg pi{};
+    PeerLeftMsg pl{};
+    WelcomeMsg w{};
+    w.host_game_time = 51.0;
+    ByeMsg b{};
+    pi.id = 1;
+    raw.send(pi, kChannelReliable);  // our own id: malformed
+    pl.id = 0;
+    raw.send(pl, kChannelReliable);  // the host "leaving": malformed (it says Bye)
+    pl.id = 1;
+    raw.send(pl, kChannelReliable);  // our own id: malformed
+    pl.id = 3;
+    raw.send(pl, kChannelReliable);  // a peer never announced: wrong phase
+    pi.id = 3;
+    raw.send(pi, kChannelReliable);  // good
+    raw.send(pi, kChannelReliable);  // a duplicate: wrong phase
+    w.client_id = 2;
+    raw.send(w, kChannelReliable);  // a different id: malformed
+    w.client_id = 1;
+    raw.send(w, kChannelReliable);  // the same id, too soon: wrong phase
+    cc_run(nullptr, &raw, *c, rx, 1.2, [] { return false; });
+    raw.send(w, kChannelReliable);  // the same id, later: a re-Welcome
+    b.client_id = 3;
+    raw.send(b, kChannelReliable);  // not signed by the host: malformed
+    b.client_id = 1;
+    raw.send(b, kChannelReliable);  // signed with our id (the old convention): malformed
+    b.client_id = 0;
+    b.reason = 1;
+    raw.send(b, kChannelReliable);  // signed by the host: good
+    cc_run(nullptr, &raw, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected); });
+    const ClientCounters cn = c->counters();
+    std::printf("    drops: %u malformed, %u wrong phase\n", cn.dropped_format, cn.dropped_state);
+    const bool kinds = rx.ev.size() == 4 && rx.ev[0].kind == ClientEvent::PeerInfo && rx.ev[1].kind == ClientEvent::Welcome &&
+                       rx.ev[2].kind == ClientEvent::Bye && rx.ev[3].kind == ClientEvent::Disconnected;
+    expect(kinds && cn.dropped_format == 6 && cn.dropped_state == 3,
+           "own-id, id-0, unknown and duplicate peer messages, a foreign Welcome, a Bye not signed 0 are dropped; a later re-Welcome and the host's Bye pass");
+}
+
+void client_core_bye_stop_tests() {
+    std::printf("client core: bye() and stop() at awkward moments, restart\n");
+    {  // bye() before the connection exists: the client ends at once.
+        uint16_t dead_port = 0;
+        {
+            RawHost tmp;
+            if (tmp.open()) dead_port = tmp.port();
+        }
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
+        c->bye(0);
+        CcRx rx;
+        const double t0 = ClientCore::wall_now();
+        const bool ok = cc_run(nullptr, nullptr, *c, rx, 3.0, [&] { return rx.has(ClientEvent::Disconnected); });
+        expect(ok && ClientCore::wall_now() - t0 < 1.0 && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::Left) &&
+                   c->phase() == ClientCore::Phase::Closed,
+               "bye() while connecting: Disconnected (we left) at once");
+    }
+    {  // bye() before the Welcome: no Bye (no id yet), just the disconnect.
+        FakeHost h;
+        h.answer_hello = false;
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(&h, nullptr, *c, rx, 5.0, [&] { return c->phase() == ClientCore::Phase::AwaitWelcome && h.got_hello; });
+        c->bye(0);
+        const bool ok = cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected) && h.got_disconnect; });
+        expect(ok && h.byes.empty() && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::Left),
+               "bye() before the Welcome: the host sees the disconnect and no Bye");
+        c->stop(false);
+        h.core.stop(false);
+    }
+    {  // A Bye asked for just before stop() still reaches the host; then the same core starts a new session.
+        FakeHost h;
+        if (!h.start()) return expect(false, "host core running");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+        c->bye(4);
+        c->stop(false);
+        cc_run(&h, nullptr, *c, rx, 3.0, [&] { return !h.byes.empty() && h.got_disconnect; });
+        expect(h.byes.size() == 1 && h.byes[0].reason == 4, "a Bye pending at stop() reaches the host");
+        rx.ev.clear();
+        h.got_disconnect = false;
+        expect(c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth()), "restart after stop()");
+        const bool ok = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+        expect(ok && rx.ev[0].kind == ClientEvent::Welcome && c->phase() == ClientCore::Phase::Welcomed && c->client_id() == 1,
+               "the second session is welcomed, with nothing left over from the first");
+        c->stop(false);
+        h.core.stop(false);
+    }
+}
+
+void client_core_concurrency_tests() {
+    std::printf("client core: a game thread of its own\n");
+    FakeHost h;
+    if (!h.start()) return expect(false, "host core running");
+    auto c = std::make_unique<ClientCore>();
+    c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+    CcRx rx;
+    if (!cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); })) return expect(false, "welcomed");
+    h.send_jet = true;
+    std::atomic<bool> quit{false};
+    std::vector<uint32_t> seqs;
+    uint32_t sent = 0, refused = 0, clock_reads = 0;
+    std::thread game([&] {  // polls in small batches, reads the clock and sends at about 200 Hz, as a busy game would
+        double next = ClientCore::wall_now();
+        while (!quit.load()) {
+            ClientEvent ev[3];
+            const size_t n = c->poll(ev, 3);
+            for (size_t i = 0; i < n; ++i) {
+                StateMsg s{};
+                if (cc_state(ev[i], s)) seqs.push_back(s.seq);
+            }
+            double t = 0;
+            const double wall = ClientCore::wall_now();
+            if (c->clock_now(wall, &t)) {
+                ++clock_reads;
+                if (wall >= next) {
+                    next = wall + 0.005;
+                    if (!cc_send(*c, cc_jet(1, ++sent, t))) ++refused;
+                }
+            }
+            std::this_thread::yield();
+        }
+    });
+    const double until = ClientCore::wall_now() + 2.0;
+    while (ClientCore::wall_now() < until) {
+        h.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    quit = true;
+    game.join();
+    bool ordered = true;
+    for (size_t i = 1; i < seqs.size(); ++i) ordered = ordered && seqs[i] > seqs[i - 1];
+    bool host_ordered = true;
+    for (size_t i = 1; i < h.states.size(); ++i) host_ordered = host_ordered && h.states[i].seq > h.states[i - 1].seq;
+    char what[220];
+    std::snprintf(what, sizeof(what), "game thread: %zu host States in order, %u clock reads; host got %zu of %u sent in order (%u refused)",
+                  seqs.size(), clock_reads, h.states.size(), sent, refused);
+    expect(ordered && host_ordered && seqs.size() >= 10 && h.states.size() >= 50 && c->counters().dropped_queue == 0, what);
+    c->stop(false);
+    h.core.stop(false);
+}
+
+void client_core_tests() {
+    client_core_connect_tests();
+    client_core_session_tests();
+    peerframes_client_tests();
+    client_core_relay_tests();
+    client_core_hitch_tests();
+    client_core_host_bye_tests();
+    client_core_refusal_tests();
+    client_core_id_tests();
+    client_core_flood_tests();
+    client_core_bye_stop_tests();
+    client_core_lookup_tests();
+    client_core_concurrency_tests();
+}
+
+// --- The bot as a second player (Task 9) and as a synthetic host (Task 10) ---
+
+void bot_log(const char* l) { std::printf("    [bot] %s\n", l); }
+
+double fh_dist(const double a[3], const double b[3]) {
+    return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
+}
+
+void bot_formation_logic_tests() {
+    std::printf("bot: formation geometry\n");
+    const double off[3] = {150.0, 50.0, 0.0};
+    bool same = true;
+    for (double h = -3.1; h <= 3.1; h += 0.29) {
+        const double p[3] = {1000.0, -2000.0, 3000.0};
+        double a[3], b[3];
+        bot::formation_point(p, h, off, a);
+        join_position(p, h, 0, b);
+        for (int i = 0; i < 3; ++i) same = same && std::fabs(a[i] - b[i]) < 1e-9;
+    }
+    expect(same, "the default offset is the Welcome's join position for client 1, at any heading");
+    {  // along a 6 g turn the formation velocity is the derivative of the formation point
+        bot::Flight f;
+        const double spawn[3] = {0.0, 0.0, 2000.0};
+        f.start(bot::Script::Breaks, spawn, 0.4, 0.0);
+        f.advance_to(2.0);  // well into the right turn
+        const double up[3] = {150.0, 50.0, 30.0};
+        auto at = [&](double t, double out[3]) {
+            bot::Flight g = f;
+            g.advance_to(t);
+            const bot::Flight::Sample s = g.sample();
+            bot::formation_point(s.pos, s.ang[1], up, out);
+        };
+        double p0[3], p1[3];
+        at(2.0, p0);
+        at(2.01, p1);
+        const bot::Flight::Sample s = f.sample();
+        const double v[3] = {s.vel[0], s.vel[1], s.vel[2]};
+        double fv[3];
+        bot::formation_velocity(v, s.ang[1], s.rates[1], up, fv);
+        double worst = 0;
+        for (int i = 0; i < 3; ++i) worst = (std::max)(worst, std::fabs((p1[i] - p0[i]) / 0.01 - fv[i]));
+        char what[160];
+        std::snprintf(what, sizeof(what), "formation velocity matches the point's motion in a turn (worst %.2f m/s; the "
+                      "plain lead velocity is %.1f m/s off)", worst, std::fabs((p1[0] - p0[0]) / 0.01 - v[0]) +
+                      std::fabs((p1[1] - p0[1]) / 0.01 - v[1]));
+        expect(worst < 0.5, what);
+    }
+    {  // States carry body rates: the turn must come from the headings (heading_rate), not from rates[1]
+        bot::Flight f;
+        const double spawn[3] = {0.0, 0.0, 2000.0};
+        f.start(bot::Script::Breaks, spawn, 0.4, 0.0);
+        f.advance_to(2.0);
+        const bot::Flight::Sample a = f.sample();
+        f.advance_to(2.05);
+        const bot::Flight::Sample b = f.sample();
+        const double body_yaw = b.rates[1] * std::cos(b.ang[2]);  // what rates[1] holds in a game State
+        const double hr = bot::heading_rate(a.ang[1], 2.0, b.ang[1], 2.05);
+        const double slot1[3] = {150.0, 50.0, 0.0};
+        const double v[3] = {b.vel[0], b.vel[1], b.vel[2]};
+        double good[3], bad[3], ideal[3];
+        bot::formation_velocity(v, b.ang[1], hr, slot1, good);
+        bot::formation_velocity(v, b.ang[1], body_yaw, slot1, bad);
+        bot::formation_velocity(v, b.ang[1], b.rates[1], slot1, ideal);
+        const double eg = std::hypot(good[0] - ideal[0], good[1] - ideal[1]), eb = std::hypot(bad[0] - ideal[0], bad[1] - ideal[1]);
+        char what[200];
+        std::snprintf(what, sizeof(what), "the heading rate from two headings 50 ms apart: %.4f rad/s (true %.4f); velocity "
+                      "off %.2f m/s, against %.1f m/s from the body yaw rate", hr, static_cast<double>(b.rates[1]), eg, eb);
+        expect(eg < 0.5 && eb > 20.0, what);
+        expect(bot::heading_rate(3.1, 0.0, -3.1, 0.05) > 1.6 && bot::heading_rate(3.1, 0.0, -3.1, 0.05) < 1.7 &&
+                   bot::heading_rate(0.0, 0.0, 1.0, 0.5) == 0.0 && bot::heading_rate(0.0, 1.0, 1.0, 1.0) == 0.0,
+               "heading_rate: the short way across +-pi; 0 for samples too far apart or at the same time");
+    }
+}
+
+struct FhBotRun {
+    bot::BotResult res;
+    double secs = 0;
+};
+
+// Runs the bot on its own thread against the FakeHost, pumping the host (and each()) on this thread until it exits.
+template <class F>
+FhBotRun fh_run_bot(FakeHost& h, bot::BotConfig cfg, F each) {
+    cfg.host = "127.0.0.1:" + std::to_string(h.core.port());
+    if (!cfg.log) cfg.log = bot_log;
+    FhBotRun out;
+    std::atomic<bool> done{false};
+    const double t0 = ClientCore::wall_now();
+    std::thread th([&] {
+        out.res = bot::run_bot(cfg);
+        done = true;
+    });
+    while (!done) {
+        h.pump();
+        each();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    th.join();
+    out.secs = ClientCore::wall_now() - t0;
+    for (int i = 0; i < 100; ++i) {  // the Bye and the disconnect
+        h.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return out;
+}
+
+void traffic_line_format() {
+    std::printf("traffic_line_format\n");
+    char b[200];
+    const TrafficPeer two[] = {{1, 20, 0}, {2, 31, 150}};
+    format_traffic_line(b, sizeof(b), 1234, 567, 89, 0, two, 2);
+    expect(std::strcmp(b, "net: traffic: up 1234 B/s, down 567 B/s, datagrams 89/s, sealed drops 0 (peer 1: rtt 20 ms, queued 0 B, peer 2: rtt 31 ms, queued 150 B)") == 0,
+           "line with two peers");
+    format_traffic_line(b, sizeof(b), 0, 0, 0, 3, nullptr, 0);
+    expect(std::strcmp(b, "net: traffic: up 0 B/s, down 0 B/s, datagrams 0/s, sealed drops 3") == 0, "line with no peers");
+    char tiny[30];
+    format_traffic_line(tiny, sizeof(tiny), 1, 2, 3, 0, two, 2);
+    expect(std::strlen(tiny) < sizeof(tiny), "a small buffer is cut, not overrun");
+
+    TrafficMeter m;
+    const TrafficPeer p[] = {{1, 20, 0}};
+    expect(!m.tick(1000, 0xfffffff0u, 50, 10, 4, p, 1, b, sizeof(b)), "the first tick only starts the interval");
+    expect(!m.tick(5000, 0, 0, 0, 5, p, 1, b, sizeof(b)), "nothing before the interval");
+    expect(m.tick(11000, 0x00000010u, 20050, 2010, 11, p, 1, b, sizeof(b)), "a line after 10 s");
+    // sent wraps: 0x20 bytes in 10 s = 3 B/s (rounded); received 20000 B = 2000 B/s; 2000 datagrams = 200/s; 7 sealed drops
+    expect(std::strcmp(b, "net: traffic: up 3 B/s, down 2000 B/s, datagrams 200/s, sealed drops 7 (peer 1: rtt 20 ms, queued 0 B)") == 0,
+           "rates, with a wrapped counter, and the sealed drops of the interval");
+    expect(!m.tick(15000, 0x00000010u, 20050, 2010, 11, p, 1, b, sizeof(b)), "the interval restarts after a line");
+}
+
+// M1 (Task 8 review): the bot against a host that sends its jet, PeerInfo and, at the end, a Bye signed 0.
+void bot_host_traffic_tests() {
+    std::printf("bot: against a host that sends its jet, PeerInfo and Bye 0\n");
+    FakeHost h;
+    h.send_jet = true;
+    if (!h.start()) return expect(false, "host core running");
+    bot::BotConfig cfg;
+    cfg.password = kTestPassword;
+    cfg.script = bot::Script::Straight;
+    cfg.rate = 20.0;
+    cfg.duration = 10.0;
+    cfg.log_remote = true;
+    double first_state = -1;
+    bool bye_sent = false;
+    uint32_t host_sent = 0;
+    const FhBotRun r = fh_run_bot(h, cfg, [&] {
+        if (first_state < 0 && !h.states.empty()) first_state = ClientCore::wall_now();
+        if (!bye_sent && first_state > 0 && ClientCore::wall_now() - first_state > 2.0) {
+            bye_sent = true;
+            host_sent = h.seq;
+            h.bye_and_disconnect(3);
+        }
+    });
+    char what[200];
+    std::printf("    bot: code %d after %.1f s; %u host States of %u sent, %u PeerInfo, %u refused, host Bye %d\n", r.res.code,
+                r.secs, r.res.host_states, host_sent, r.res.peer_infos, r.res.dropped_rx, r.res.host_bye);
+    expect(bye_sent && r.res.code == 4 && r.res.host_bye == 3 && r.secs < 8.0,
+           "the host's Bye 3 (signed 0) is logged and the bot exits 4 (the host closed the connection), at once");
+    std::snprintf(what, sizeof(what), "the host's jet arrives: %u of %u States, from its announced id 0", r.res.host_states,
+                  host_sent);
+    expect(host_sent > 30 && r.res.host_states >= host_sent * 8 / 10 && r.res.peer_infos == 1 && r.res.dropped_rx == 0,
+           what);
+    expect(r.res.sent > 0 && !h.states.empty() && h.byes.empty(), "the bot's own States arrived, and it sent no Bye after the host's");
+    h.core.stop(false);
+}
+
+// Two bots on one host: each hears of the other (PeerInfo), gets its States relayed, and hears it leave (PeerLeft).
+void bot_relay_tests() {
+    std::printf("bot: two bots, relay and PeerLeft\n");
+    FakeHost h;
+    h.send_jet = true;
+    if (!h.start()) return expect(false, "host core running");
+    bot::BotConfig a, b;
+    a.password = kTestPassword;
+    b.password = kTestPassword;
+    a.callsign = "ALPHA";
+    b.callsign = "BRAVO";
+    a.rate = b.rate = 20.0;
+    a.duration = 2.0;
+    b.duration = 4.0;
+    a.script = bot::Script::Orbit;
+    b.script = bot::Script::Formation;
+    a.host = b.host = "127.0.0.1:" + std::to_string(h.core.port());
+    a.log = b.log = bot_log;
+    bot::BotResult ra, rb;
+    std::atomic<int> done{0};
+    std::thread ta([&] {
+        ra = bot::run_bot(a);
+        ++done;
+    });
+    std::thread tb([&] {
+        rb = bot::run_bot(b);
+        ++done;
+    });
+    while (done < 2) {
+        h.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ta.join();
+    tb.join();
+    std::printf("    ALPHA: code %d, %u relayed, %u PeerInfo, %u PeerLeft; BRAVO: code %d, %u relayed, %u PeerInfo, %u PeerLeft\n",
+                ra.code, ra.relayed_states, ra.peer_infos, ra.peer_lefts, rb.code, rb.relayed_states, rb.peer_infos,
+                rb.peer_lefts);
+    expect(ra.code == 0 && rb.code == 0, "both bots exit 0");
+    expect(rb.peer_infos == 2 && rb.peer_lefts == 1, "BRAVO hears of the host and ALPHA, and of ALPHA leaving");
+    expect(rb.relayed_states >= 20 && ra.relayed_states > 0 && rb.dropped_rx < 5,
+           "each bot gets the other's States relayed (a late one after the PeerLeft may be refused)");
+    h.core.stop(false);
+}
+
+// Task 3: three bots on one host: each gets at most one PeerFrames per host tick (20 Hz) and still hears every other jet.
+void host_batches_one_datagram_per_client_per_tick() {
+    std::printf("host_batches_one_datagram_per_client_per_tick: 3 bots\n");
+    FakeHost h;
+    h.send_jet = true;
+    if (!h.start()) return expect(false, "host core running");
+    bot::BotConfig cfg[3];
+    bot::BotResult res[3];
+    const char* names[3] = {"ALPHA", "BRAVO", "CHARLIE"};
+    std::atomic<int> done{0};
+    std::thread th[3];
+    for (int i = 0; i < 3; ++i) {
+        cfg[i].password = kTestPassword;
+        cfg[i].callsign = names[i];
+        cfg[i].rate = 30.0;  // faster than the host's tick: still one batch a tick
+        cfg[i].duration = 5.0;
+        cfg[i].script = bot::Script::Orbit;
+        cfg[i].host = "127.0.0.1:" + std::to_string(h.core.port());
+        cfg[i].log = bot_log;
+    }
+    cfg[2].loss_pct = 10.0;  // the third bot's own jet is lossy and late; the others' batches must not suffer
+    cfg[2].jitter_ms = 30.0;
+    const double t0 = ClientCore::wall_now();
+    for (int i = 0; i < 3; ++i) {
+        th[i] = std::thread([&, i] {
+            res[i] = bot::run_bot(cfg[i]);
+            ++done;
+        });
+        for (int k = 0; k < 300; ++k) {  // the host takes only so many unanswered connections from one address at once
+            h.pump();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    while (done < 3) {
+        h.pump();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    for (std::thread& t : th) t.join();
+    const double secs = ClientCore::wall_now() - t0;
+    for (int i = 0; i < 3; ++i) {
+        const double per_s = res[i].peer_frames / (secs > 0 ? secs : 1.0);
+        char what[200];
+        std::snprintf(what, sizeof(what), "bot %d: %u PeerFrames in %.1f s (%.1f/s), %u relayed, %u refused", i + 1,
+                      res[i].peer_frames, secs, per_s, res[i].relayed_states, res[i].dropped_rx);
+        std::printf("    %s\n", what);
+        expect(res[i].code == 0 && per_s <= 21.0 && res[i].peer_frames >= 20 && res[i].dropped_rx < 5, what);
+        expect(res[i].host_states >= 20 && res[i].relayed_states >= 20, "the host's jet and the other two arrive from the batches");
+    }
+    h.core.stop(false);
+}
+
+// Task 9: the FakeHost flies a script, the bot flies formation on it with --lag 150. Checked from the host side: the
+// bot's States against the host's true path plus the offset.
+void bot_formation_tests() {
+    std::printf("bot: formation on the host's jet, --lag 150\n");
+    for (int k = 0; k < 2; ++k) {
+        const bot::Script hs = k == 0 ? bot::Script::Breaks : bot::Script::Straight;
+        const double bound = k == 0 ? 15.0 : 3.0, duration = k == 0 ? 11.0 : 4.0;
+        FakeHost h;
+        h.send_jet = true;
+        h.keep_frames = true;
+        const double spawn[3] = {500.0, -300.0, 1200.0};
+        bot::Flight fly;
+        fly.start(hs, spawn, kFhHeading, 1000.0);
+        h.flight = &fly;
+        if (!h.start()) return expect(false, "host core running");
+        bot::BotConfig cfg;
+        cfg.password = kTestPassword;
+        cfg.script = bot::Script::Formation;
+        cfg.rate = 20.0;
+        cfg.duration = duration;
+        cfg.lag_ms = 150.0;
+        cfg.log_remote = true;
+        const FhBotRun r = fh_run_bot(h, cfg, [] {});
+        bot::Flight truth;
+        truth.start(hs, spawn, kFhHeading, 1000.0);
+        std::vector<double> err, verr, vex, vey;
+        const double skip = h.states.empty() ? 0.0 : h.states.front().game_time + 1.0;  // the join
+        bool mono = true;
+        for (size_t i = 0; i < h.states.size(); ++i) {
+            const StateMsg& s = h.states[i];
+            if (i > 0 && !(s.game_time > h.states[i - 1].game_time)) mono = false;
+            if (s.game_time < skip || s.game_time < truth.time()) continue;
+            truth.advance_to(s.game_time);
+            const bot::Flight::Sample t = truth.sample();
+            double want[3];
+            bot::formation_point(t.pos, t.ang[1], cfg.offset, want);
+            err.push_back(fh_dist(s.pos, want));
+            const double tv[3] = {t.vel[0], t.vel[1], t.vel[2]};
+            double wv[3];
+            bot::formation_velocity(tv, t.ang[1], t.rates[1], cfg.offset, wv);  // Flight's rates[1] is the heading rate
+            verr.push_back(std::hypot(s.vel[0] - wv[0], s.vel[1] - wv[1]));
+            vex.push_back(s.vel[0] - wv[0]);
+            vey.push_back(s.vel[1] - wv[1]);
+        }
+        // (a) The wire: the host's jet frames against the scripted truth at each frame's own time. The millisecond stamp
+        // and the 1/32 m/s velocity step cost a few hundredths of a m/s.
+        bot::Flight wire_truth;
+        wire_truth.start(hs, spawn, kFhHeading, 1000.0);
+        std::vector<double> wire_err;
+        for (const JetFrame& jf : h.frames_sent) {
+            const StateMsg fs = state_from_frame(jf, jf.seq, 1000.0);
+            if (fs.game_time < wire_truth.time()) continue;
+            wire_truth.advance_to(fs.game_time);
+            const bot::Flight::Sample t = wire_truth.sample();
+            wire_err.push_back(std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]));
+        }
+        // (b) The bot's velocity averaged over 10 States (0.5 s): the tracker adds a closing speed for the position error
+        // that the 1 ms stamps leave (speed x 0.5 ms, about 0.12 m), which is jitter of either sign State to State.
+        std::vector<double> mean_err;
+        for (size_t i = 0; i + 10 <= vex.size(); ++i) {
+            double mx2 = 0, my2 = 0;
+            for (size_t j = i; j < i + 10; ++j) {
+                mx2 += vex[j] / 10.0;
+                my2 += vey[j] / 10.0;
+            }
+            mean_err.push_back(std::hypot(mx2, my2));
+        }
+        const double p50 = pct(err, 0.5), p95 = pct(err, 0.95), mx = pct(err, 1.0);
+        // Breaks: the turn rate is ~170 ms old at a reversal. Straight: the per-State jitter described above (runs: p95
+        // about 1.0 m/s, p50 0.4); its 0.5 s mean is the real error.
+        const double vbound = k == 0 ? 20.0 : 2.0;
+        std::printf("    host %s: %zu bot States checked, error p50 %.2f p95 %.2f max %.2f m; the bot's own estimate p50 "
+                    "%.2f p95 %.2f m (%u); best rtt %.1f ms, host age p90 %.0f ms, %u of %u host States\n",
+                    bot::script_name(hs), err.size(), p50, p95, mx, r.res.formation_p50, r.res.formation_p95,
+                    r.res.formation_n, r.res.best_rtt * 1000.0, r.res.host_age_p90 * 1000.0, r.res.host_states, h.seq);
+        char what[200];
+        expect(r.res.code == 0 && h.byes.size() == 1 && mono, "the bot flies its time, exits 0 and says Bye");
+        std::snprintf(what, sizeof(what), "%s: the bot's States sit at the host's position + offset, p95 %.2f m <= %.0f m",
+                      bot::script_name(hs), p95, bound);
+        expect(err.size() > duration * 20 * 0.6 && p95 <= bound, what);
+        std::snprintf(what, sizeof(what), "%s: the bot's velocity is the formation point's (p50 %.1f, p95 %.1f m/s <= %.1f; "
+                      "the host sends body rates)", bot::script_name(hs), pct(verr, 0.5), pct(verr, 0.95), vbound);
+        expect(pct(verr, 0.95) <= vbound, what);
+        std::snprintf(what, sizeof(what), "%s: the wire carries the host's velocity (p95 %.3f m/s <= 0.1)", bot::script_name(hs),
+                      pct(wire_err, 0.95));
+        expect(wire_err.size() > duration * 10 && pct(wire_err, 0.95) <= 0.1, what);
+        if (k == 1) {
+            std::snprintf(what, sizeof(what), "straight: the bot's velocity, averaged over 0.5 s, is the formation point's (p95 %.2f m/s <= 0.5)",
+                          pct(mean_err, 0.95));
+            expect(!mean_err.empty() && pct(mean_err, 0.95) <= 0.5, what);
+        }
+        std::snprintf(what, sizeof(what), "the bot's own formation estimate agrees with the host's view (p95 %.2f vs %.2f m)",
+                      r.res.formation_p95, p95);
+        expect(r.res.formation_n > err.size() / 2 && std::fabs(r.res.formation_p95 - p95) < 0.5 * bound + 1.0, what);
+        std::snprintf(what, sizeof(what), "--lag 150 doubles into the Pings' round trip: best %.1f ms (270..330)",
+                      r.res.best_rtt * 1000.0);
+        expect(r.res.best_rtt > 0.27 && r.res.best_rtt < 0.33, what);
+        expect(r.res.host_age_p90 > 0.13 && r.res.host_age_p90 < 0.30 && r.res.host_states >= h.seq * 85 / 100,
+               "the host's States arrive about 150 ms old, and nearly all of them");
+        h.core.stop(false);
+    }
+}
+
+// --- bot --serve, with ClientCore as the game client ---
+
+struct ServeRun {
+    bot::ServeConfig cfg;
+    bot::ServeResult res;
+    std::atomic<uint16_t> port{0};
+    std::atomic<bool> stop{false}, done{false};
+    std::thread th;
+    bool start() {
+        cfg.port = 0;
+        cfg.password = kTestPassword;
+        cfg.port_out = &port;
+        cfg.cancel = &stop;
+        cfg.log = bot_log;
+        th = std::thread([this] {
+            res = bot::run_serve(cfg);
+            done = true;
+        });
+        for (int i = 0; i < 3000 && port == 0 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return port != 0;
+    }
+    void finish() {
+        stop = true;
+        if (th.joinable()) th.join();
+    }
+    ~ServeRun() { finish(); }
+};
+
+// The game client's side: polls, keeps the Welcomes, PeerInfos and the host's States, and sends its own jet at 20 Hz
+// of host time (straight and level from pos at heading h) while the clock is synced.
+struct ServeClient {
+    ClientCore core;
+    CcRx rx;
+    std::vector<WelcomeMsg> welcomes;
+    std::vector<PeerInfoMsg> infos;
+    std::vector<StateMsg> host;
+    std::vector<double> host_wall;
+    bool synced = false, hold = false, resumed = false, got_bye = false, ended = false;
+    bool follow_join = true;  // move to a Welcome's join position (the game client's one-shot move)
+    uint8_t bye_reason = 255;
+    uint32_t seq = 0;
+    double next_send = 0, pos[3] = {5000.0, 6000.0, 2500.0}, heading = 1.0, t_first = -1;
+    size_t seen = 0;
+    void step() {
+        rx.pull(core);
+        for (; seen < rx.ev.size(); ++seen) {
+            const ClientEvent& e = rx.ev[seen];
+            if (e.kind == ClientEvent::Welcome) {
+                WelcomeMsg w{};
+                if (decode(e.data, e.len, w) == Status::Ok) {
+                    welcomes.push_back(w);
+                    if (follow_join && welcome_has_join(w) && welcomes.size() > 1) {  // the two-step join
+                        for (int i = 0; i < 3; ++i) pos[i] = w.spawn_pos[i];
+                        heading = w.spawn_heading;
+                        t_first = -1;
+                    }
+                }
+            } else if (e.kind == ClientEvent::PeerInfo) {
+                PeerInfoMsg p{};
+                if (decode(e.data, e.len, p) == Status::Ok) infos.push_back(p);
+            } else if (e.kind == ClientEvent::State) {
+                StateMsg s{};
+                JetFrame jf{};
+                double ref = 0;
+                if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
+                    if (core.clock_now(e.wall_rx, &ref) && decode(e.data, e.len, jf) == Status::Ok)
+                        s = state_from_frame(jf, jf.seq, ref);
+                    else
+                        s.client_id = 0xffff;
+                } else {
+                    s.client_id = 0xffff;
+                }
+                if (s.client_id == 0) {
+                    host.push_back(s);
+                    host_wall.push_back(e.wall_rx);
+                }
+            } else if (e.kind == ClientEvent::Bye) {
+                got_bye = true;
+                bye_reason = cc_bye_reason(e);
+            } else if (e.kind == ClientEvent::Disconnected) {
+                ended = true;
+            }
+        }
+        double t = 0;
+        const bool now_synced = core.clock_now(ClientCore::wall_now(), &t);
+        if (synced && !now_synced && !welcomes.empty() && !got_bye) hold = true;
+        if (hold && now_synced) resumed = true;
+        synced = now_synced;
+        if (!synced || t < next_send) return;
+        next_send = t + 0.05;
+        if (t_first < 0) t_first = t;
+        StateMsg s{};
+        s.seq = ++seq;
+        s.game_time = t;
+        const double d = 200.0 * (t - t_first);
+        s.pos[0] = pos[0] + d * std::sin(heading);
+        s.pos[1] = pos[1] + d * std::cos(heading);
+        s.pos[2] = pos[2];
+        s.vel[0] = static_cast<float>(200.0 * std::sin(heading));
+        s.vel[1] = static_cast<float>(200.0 * std::cos(heading));
+        s.ang[1] = static_cast<float>(heading);
+        cc_send(core, s);
+    }
+};
+
+template <class F>
+void serve_run_for(ServeClient& c, double seconds, F done) {
+    for (const double until = ClientCore::wall_now() + seconds; ClientCore::wall_now() < until && !done();) {
+        c.step();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void bot_serve_tests() {
+    std::printf("bot --serve: the synthetic host, with ClientCore as the client\n");
+    {  // a start position, and a 1 s pause 2 s after the jet starts
+        ServeRun s;
+        s.cfg.script = bot::Script::Orbit;
+        s.cfg.has_start = true;
+        s.cfg.start[0] = 1000.0;
+        s.cfg.start[1] = 2000.0;
+        s.cfg.start[2] = 3000.0;
+        s.cfg.start_heading = 0.3;
+        s.cfg.pause_at = 2.0;
+        s.cfg.pause_for = 1.0;
+        const std::wstring dir = make_temp_dir();
+        s.cfg.record_dir = dir;
+        if (!s.start()) return expect(false, "bot serve listening");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        serve_run_for(c, 6.0, [] { return false; });
+        s.finish();
+        serve_run_for(c, 2.0, [&] { return c.ended; });
+        c.core.stop(false);
+        const bot::ServeResult& r = s.res;
+        std::printf("    serve: code %d, %u client(s), %u Welcome(s), %u jet States sent, %u client States, %u paused steps; "
+                    "client got %zu host States\n",
+                    r.code, r.clients, r.welcomes, r.jet_states, r.client_states, r.paused_steps, c.host.size());
+        expect(r.code == 0 && r.clients == 1 && r.welcomes == 1, "one client, one Welcome");
+        bool join_ok = c.welcomes.size() == 1 && c.welcomes[0].client_id == 1 && welcome_has_join(c.welcomes[0]);
+        if (join_ok) {
+            const WelcomeMsg& w = c.welcomes[0];
+            const double v = std::sqrt(w.spawn_vel[0] * w.spawn_vel[0] + w.spawn_vel[1] * w.spawn_vel[1]);
+            join_ok = std::fabs(v - bot::kSpeed) < 1.0 && fh_dist(w.spawn_pos, s.cfg.start) < 3000.0 &&
+                      std::fabs(w.spawn_pos[2] - 3000.0) < 1.0;
+        }
+        expect(join_ok, "the Welcome v2 carries a join position on the jet's wing (its speed, its altitude)");
+        bool info_ok = false;
+        for (const PeerInfoMsg& p : c.infos) info_ok = info_ok || (p.id == 0 && !std::strcmp(p.callsign, "BOTHOST"));
+        expect(info_ok, "the client hears of the host (PeerInfo 0, BOTHOST)");
+        // Rate in host time (the pause freezes it), robust to the test thread's scheduling.
+        double gap_wall = 0, gap_game = 1e9;
+        for (size_t i = 1; i < c.host.size(); ++i) {
+            const double gw = c.host_wall[i] - c.host_wall[i - 1];
+            if (gw > gap_wall) {
+                gap_wall = gw;
+                gap_game = c.host[i].game_time - c.host[i - 1].game_time;
+            }
+        }
+        const double span = c.host.size() > 1 ? c.host.back().game_time - c.host.front().game_time : 0.0;
+        const double hz = span > 0 ? (static_cast<double>(c.host.size()) - 1.0) / span : 0.0;
+        char what[320];
+        std::snprintf(what, sizeof(what), "id 0 States at 20 Hz of host time (%.2f Hz), %zu of %u sent", hz, c.host.size(),
+                      r.jet_states);
+        expect(hz > 18.5 && hz < 21.0 && c.host.size() >= r.jet_states * 9 / 10 && c.host.size() > 40, what);
+        std::snprintf(what, sizeof(what), "the pause: no States for %.2f s of wall time while host time moved %.3f s; the "
+                      "client's clock held and resumed", gap_wall, gap_game);
+        // Across the pause host time moves one send period (0.05 s) plus the steps around its edges; a lost unreliable
+        // State and timer wake-ups on a loaded PC (15.6 ms ticks) add a period or two, and runs reached 0.152 s. Had
+        // host time not frozen, it would have moved with the wall (over 0.8 s): 0.3 s keeps a wide margin to that.
+        expect(gap_wall > 0.8 && gap_game < 0.3 && c.hold && c.resumed && r.paused_steps > 30, what);
+        expect(r.client_states > 20, "the synthetic host received the client's States");
+        expect(c.got_bye && c.bye_reason == 3 && c.ended, "the end of serving: Bye 3, then the disconnect");
+        const std::wstring file = dir + L"\\botserve_001.lzst";
+        const std::vector<uint8_t> bytes = read_file(file);
+        StreamReader rd(bytes.data(), bytes.size());
+        StreamHeader hd{};
+        uint32_t kinds[16] = {};
+        bool shown_ok = true;
+        double max_age = 0, max_dz = 0, min_age = 1e9;
+        unsigned bad_len = 0, bad_id = 0;
+        StreamRecord rec;
+        bool session_first = false;
+        if (rd.read_header(hd) == StreamStatus::Ok) {
+            while (rd.next(rec) == StreamStatus::Ok) {
+                if (kinds[8] == 0 && rec.kind == static_cast<uint8_t>(StreamKind::SessionInfo) &&
+                    rec.payload_len == sizeof(SessionInfoPayload) && std::accumulate(kinds, kinds + 16, 0u) == 0) {
+                    SessionInfoPayload si{};
+                    std::memcpy(&si, rec.payload, sizeof(si));
+                    session_first = si.role == static_cast<uint8_t>(SessionRole::BotServe) && si.own_id == 0 &&
+                                    std::strcmp(si.callsign, "BOTHOST") == 0;
+                }
+                if (rec.kind < 16) ++kinds[rec.kind];
+                if (rec.kind == static_cast<uint8_t>(StreamKind::RemoteShown)) {
+                    RemoteShownPayload sp{};
+                    bad_len += rec.payload_len == sizeof(sp) ? 0 : 1;
+                    if (rec.payload_len == sizeof(sp)) std::memcpy(&sp, rec.payload, sizeof(sp));
+                    bad_id += sp.id == 1 ? 0 : 1;
+                    min_age = (std::min)(min_age, static_cast<double>(sp.age));
+                    max_age = (std::max)(max_age, static_cast<double>(sp.age));
+                    max_dz = (std::max)(max_dz, std::fabs(sp.pos[2] - 2500.0));
+                }
+            }
+        }
+        std::snprintf(what, sizeof(what), "--record: botserve_001.lzst with %u HostState, %u StateReceived, %u RemoteShown, "
+                      "%u WelcomeSent, %u ClientJoined, %u ClientLeft; RemoteShown age %.3f..%.2f s, %.2f m off the client's "
+                      "altitude, %u bad sizes, %u bad ids", kinds[2], kinds[1], kinds[9], kinds[3], kinds[5], kinds[6], min_age,
+                      max_age, max_dz, bad_len, bad_id);
+        // Ages: on loopback a few ms, but up to about half a second after the pause (the client resumes on a Pong).
+        // Ages below 0: the client's clock leads by a millisecond or so on loopback, and it notices the pause only from
+        // the Pongs (a few hundred ms), stamping its States ahead of the frozen host time until then.
+        shown_ok = bad_len == 0 && bad_id == 0 && min_age > -0.5 && max_age < 1.0 && max_dz < 1.0;
+        expect(kinds[2] > 150 && kinds[1] > 20 && kinds[9] > 10 && kinds[3] == 1 && kinds[5] == 1 && kinds[6] == 1 && shown_ok,
+               what);
+        expect(session_first && kinds[8] == 1, "--record: SessionInfo (bot serve, id 0, BOTHOST) is the first record");
+        expect(kinds[7] > 0 && kinds[7] <= r.jet_states && kinds[7] + 2 >= r.jet_states,
+               "--record: LocalState holds each State the jet sent");
+        {  // the report on the file itself: what the bot showed of the client against the States it received
+            LazyWorks::SF2Patch::acmi::Report rep;
+            LazyWorks::SF2Patch::acmi::ReportOptions ro;
+            const bool ok = LazyWorks::SF2Patch::acmi::make_report(bytes.data(), bytes.size(), bytes.data(), bytes.size(), ro, rep);
+            expect(ok && rep.id == 1 && rep.compared > 10 && rep.truth_source.rfind("StateReceived", 0) == 0,
+                   "--record: the report compares the shown client with its received States");
+        }
+        DeleteFileW(file.c_str());
+        RemoveDirectoryW(dir.c_str());
+    }
+    {  // no start position: the jet starts 2 km ahead of the client's first State, and a second Welcome joins it
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        if (!s.start()) return expect(false, "bot serve listening");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        const double p0[3] = {c.pos[0], c.pos[1], c.pos[2]}, h = c.heading;
+        serve_run_for(c, 5.0, [&] { return c.welcomes.size() >= 2 && c.host.size() >= 20; });
+        serve_run_for(c, 2.5, [] { return false; });  // the client is on the wing now: no more Welcomes
+        s.finish();
+        c.core.stop(false);
+        const bot::ServeResult& r = s.res;
+        expect(!c.welcomes.empty() && !welcome_has_join(c.welcomes[0]), "the first Welcome has no join position");
+        // 2 km ahead of the client's first State the serve accepted: along its track (each State is 10 m on).
+        const double dj[3] = {r.jet_start[0] - p0[0], r.jet_start[1] - p0[1], r.jet_start[2] - p0[2]};
+        const double along = dj[0] * std::sin(h) + dj[1] * std::cos(h), across = dj[0] * std::cos(h) - dj[1] * std::sin(h);
+        char what[220];
+        std::snprintf(what, sizeof(what), "the jet starts 2 km ahead of the client's first State: %.1f m ahead, %.2f m "
+                      "across, heading %.4f", along, across, r.jet_start_heading);
+        // The serve reads the client's JetFrame: its altitude to 1/256 m, its heading to 2 pi / 65536.
+        expect(r.jet_started && along >= 1999.0 && along < 2101.0 && std::fabs(across) < 1.0 && std::fabs(dj[2]) < 0.01 &&
+                   std::fabs(r.jet_start_heading - h) < 1e-3,
+               what);
+        bool second = c.welcomes.size() == 2 && welcome_has_join(c.welcomes[1]);
+        double off = 1e9;
+        if (second) {
+            const WelcomeMsg& w = c.welcomes[1];
+            const double d = bot::kSpeed * (w.host_game_time - r.jet_start_time);
+            const double jet[3] = {r.jet_start[0] + d * std::sin(h), r.jet_start[1] + d * std::cos(h), r.jet_start[2]};
+            double j[3];
+            join_position(jet, h, 0, j);
+            off = fh_dist(w.spawn_pos, j);
+        }
+        std::snprintf(what, sizeof(what), "a second Welcome puts the client on the jet's wing (%.3f m from the join position)",
+                      off);
+        expect(second && off < 1.0, what);
+        std::snprintf(what, sizeof(what), "the client moved there: the serve saw it on the wing and sent no more (%zu "
+                      "Welcomes)", c.welcomes.size());
+        expect(r.join_confirmed && !r.join_gave_up && c.welcomes.size() == 2, what);
+        int infos0 = 0;
+        for (const PeerInfoMsg& p : c.infos) infos0 += p.id == 0 ? 1 : 0;
+        expect(infos0 == 2 && c.host.size() >= 20, "PeerInfo 0 again after the second Welcome, and the jet's States arrive");
+    }
+    {  // a client that does not move (or never got the join Welcome): it is re-sent about once a second
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        if (!s.start()) return expect(false, "bot serve listening");
+        ServeClient c;
+        c.follow_join = false;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        serve_run_for(c, 8.0, [&] { return c.welcomes.size() >= 4; });
+        s.finish();
+        c.core.stop(false);
+        bool joins = c.welcomes.size() >= 4;
+        for (size_t i = 1; i < c.welcomes.size(); ++i) joins = joins && welcome_has_join(c.welcomes[i]);
+        char what[160];
+        std::snprintf(what, sizeof(what), "the join Welcome is re-sent while the client stays away (%zu Welcomes, none "
+                      "dropped by the client's 1 s guard)", c.welcomes.size());
+        expect(joins && !s.res.join_confirmed && s.res.welcomes == c.welcomes.size(), what);
+    }
+}
+
+void bot_two_player_tests() {
+    bot_formation_logic_tests();
+    bot_host_traffic_tests();
+    bot_relay_tests();
+    host_batches_one_datagram_per_client_per_tick();
+    bot_formation_tests();
+    bot_serve_tests();
+}
+
+void remote_avatar_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    using avatar_logic::flight_base;
+    using avatar_logic::flight_member_no;
+    using avatar_logic::same_type;
+    std::printf("remote avatar picker\n");
+    const auto F = AircraftSide::Friendly, E = AircraftSide::Enemy, U = AircraftSide::Unknown;
+
+    size_t bl = 0;
+    int lead = 0;
+    expect(flight_base(L"DENVER 11", &bl, &lead) == 6 && lead == 11, "flight: \"DENVER 11\" is flight DENVER, lead 11");
+    expect(flight_base(L"GUNSLINGER", &bl, &lead) == 10 && lead == -1, "flight: a bare callsign has no lead number");
+    expect(flight_base(L"VF 123456", &bl, &lead) == 9 && lead == -1, "flight: a long number is part of the name");
+    expect(flight_base(nullptr, &bl, &lead) == 0 && flight_base(L"12", &bl, &lead) == 0, "flight: null or digits only: none");
+    expect(flight_member_no(L"DENVER 12", L"DENVER", 6) == 12 && flight_member_no(L"denver  3", L"DENVER", 6) == 3,
+           "member: the callsign plus a number, any case and spacing");
+    expect(flight_member_no(L"DENVERX 12", L"DENVER", 6) == -1 && flight_member_no(L"DENVER", L"DENVER", 6) == -1 &&
+               flight_member_no(L"DENVER 12A", L"DENVER", 6) == -1 && flight_member_no(L"DEN 12", L"DENVER", 6) == -1 &&
+               flight_member_no(nullptr, L"DENVER", 6) == -1,
+           "member: another name, no number or a suffix is not a member");
+    expect(same_type("F-105D", "f-105d") && !same_type("F-105D", "F-105") && !same_type("", "") &&
+               !same_type(nullptr, "F-4E"),
+           "type: case-insensitive, exact, never empty");
+
+    // The live R2 case: the player DENVER 11, wingmen 12-14 just after it, plus other aircraft nearer than #2.
+    const AvatarCandidate flight[] = {
+        {L"DENVER 11", "F-105D", 10, F, true, false, 0},
+        {L"DENVER 12", "F-105D", 11, F, false, false, 55},
+        {L"DENVER 13", "F-105D", 12, F, false, false, 40},
+        {L"DENVER 14", "F-105D", 13, F, false, false, 70},
+        {L"COLT 21", "F-105D", 20, F, false, false, 30},
+        {L"MIG 31", "MiG-21F", 30, E, false, false, 10},
+    };
+    constexpr size_t nf = sizeof(flight) / sizeof(flight[0]);
+    AvatarRank r;
+    size_t i = pick_avatar(flight, nf, "F-105D", &r);
+    expect(i == 1 && r.tier == AvatarTier::Wingman && r.flight_no == 12,
+           "pick: my #2 (DENVER 12), before a nearer #3, a nearer other flight and a nearer enemy");
+    AvatarCandidate f2[nf];
+    std::memcpy(f2, flight, sizeof(flight));
+    f2[1].taken = true;
+    i = pick_avatar(f2, nf, "F-105D", &r);
+    expect(i == 2 && r.tier == AvatarTier::Wingman && r.flight_no == 13, "pick: #2 taken -> #3");
+    f2[2].taken = f2[3].taken = true;
+    i = pick_avatar(f2, nf, "f-105d", &r);
+    expect(i == 4 && r.tier == AvatarTier::SameType, "pick: the whole flight taken -> friendly of the same type");
+    f2[4].taken = true;
+    i = pick_avatar(f2, nf, "F-105D", &r);
+    expect(i == nf && r.tier == AvatarTier::None, "pick: no friendly left -> none (never an enemy, even the nearest)");
+    f2[5].taken = true;
+    expect(pick_avatar(f2, nf, "F-105D", &r) == nf && r.tier == AvatarTier::None, "pick: all taken -> none, never the player");
+
+    // The remote flies another type: the player's own flight still comes first, in slot order.
+    i = pick_avatar(flight, nf, "F-4E", &r);
+    expect(i == 1 && r.tier == AvatarTier::Wingman && r.flight_no == 12, "pick: other type -> my #2 still (flight first)");
+    i = pick_avatar(flight, nf, nullptr, &r);
+    expect(i == 1 && r.tier == AvatarTier::Wingman, "pick: unknown wanted type -> my #2");
+    // A dead #2 (not in the live list) gives #3.
+    {
+        const AvatarCandidate no2[] = {flight[0], flight[2], flight[3], flight[4], flight[5]};
+        i = pick_avatar(no2, 5, "F-105D", &r);
+        expect(i == 1 && r.flight_no == 13, "pick: #2 dead -> #3");
+    }
+
+    // Mixed types inside the flight, and a lead number that is not 1.
+    const AvatarCandidate mixed[] = {
+        {L"Enfield 21", "F-4E", 1, F, true, false, 0},
+        {L"ENFIELD 22", "F-4C", 2, F, false, false, 20},
+        {L"ENFIELD 23", "F-4E", 3, F, false, false, 90},
+        {L"RAVEN 11", "F-4E", 4, F, false, false, 15},
+    };
+    i = pick_avatar(mixed, 4, "F-4E", &r);
+    expect(i == 1 && r.tier == AvatarTier::Wingman && r.flight_no == 22,
+           "pick: slot order: #2 of another type before #3 of the wanted type");
+    i = pick_avatar(mixed, 4, "F-4C", &r);
+    expect(i == 1 && r.tier == AvatarTier::Wingman && r.flight_no == 22, "pick: #2 of the wanted type");
+
+    // No player in the list (it was destroyed) and sides unknown (masks not read): not known to be friendly, so none.
+    const AvatarCandidate bare[] = {
+        {L"A 1", "", 5, U, false, false, 300},
+        {L"B 1", nullptr, 6, U, false, false, 100},
+        {L"C 1", "F-4E", 7, U, false, true, 10},
+        {L"D 1", "F-4E", 8, U, false, false, std::numeric_limits<double>::quiet_NaN()},
+    };
+    i = pick_avatar(bare, 4, "F-4E", &r);
+    expect(i == 4 && r.tier == AvatarTier::None, "pick: unknown sides -> none (only friendly aircraft are taken)");
+    AvatarCandidate bare_f[4];
+    std::memcpy(bare_f, bare, sizeof(bare));
+    for (AvatarCandidate& b : bare_f) b.side = F;
+    i = pick_avatar(bare_f, 4, "F-4E", &r);
+    expect(i == 1 && r.tier == AvatarTier::Friendly, "pick: no player, friendly -> the nearest free one, never a taken one");
+    const AvatarCandidate tie[] = {
+        {L"P", "X", 1, F, true, false, 0},
+        {L"Q", "X", 9, F, false, false, 50},
+        {L"R", "X", 3, F, false, false, 50},
+    };
+    expect(pick_avatar(tie, 3, "X", &r) == 2, "pick: equal distance -> the one constructed first");
+    expect(pick_avatar(tie, 1, "X", &r) == 1 && pick_avatar(nullptr, 0, "X", &r) == 0,
+           "pick: only the player, or empty -> none");
+
+    // The incremental picker gives the same answer whatever the order of the list.
+    {
+        size_t order[nf];
+        for (size_t k = 0; k < nf; ++k) order[k] = k;
+        bool same = true;
+        int perms = 0;
+        do {
+            AvatarPicker p(L"DENVER 11", "F-105D");
+            for (size_t k = 0; k < nf; ++k) p.offer(order[k], flight[order[k]]);
+            same = same && p.found() && p.index() == 1;
+            ++perms;
+        } while (std::next_permutation(order, order + nf));
+        expect(same && perms == 720, "pick: the choice does not depend on the list order (720 orders)");
+    }
+
+    // A second flight with the same callsign (DENVER 21-24) is not the player's flight.
+    {
+        const AvatarCandidate two[] = {
+            {L"DENVER 11", "F-105D", 1, F, true, false, 0},
+            {L"DENVER 12", "F-105D", 2, F, false, true, 50},
+            {L"DENVER 21", "F-105D", 5, F, false, false, 900},
+            {L"DENVER 22", "F-105D", 6, F, false, false, 800},
+            {L"COLT 11", "F-105D", 9, F, false, false, 400},
+        };
+        i = pick_avatar(two, 5, "F-105D", &r);
+        expect(i == 4 && r.tier == AvatarTier::SameType && r.flight_no == -1,
+               "pick: another flight of the same callsign is not a wingman (nearest same type instead)");
+        AvatarCandidate t2[5];
+        std::memcpy(t2, two, sizeof(two));
+        t2[1].taken = false;
+        expect(pick_avatar(t2, 5, "F-105D", &r) == 1 && r.tier == AvatarTier::Wingman, "pick: the lead's own tens digit is its flight");
+    }
+    // A bare player name: x1 is probably the lead's own slot, so x2 comes first, and x1 still before other flights.
+    {
+        const AvatarCandidate bare_lead[] = {
+            {L"GUNSLINGER", "F-100D", 1, F, true, false, 0},
+            {L"GUNSLINGER 11", "F-100D", 2, F, false, false, 20},
+            {L"GUNSLINGER 12", "F-100D", 3, F, false, false, 60},
+            {L"GUNSLINGER 13", "F-100D", 4, F, false, false, 40},
+            {L"SABRE 12", "F-100D", 5, F, false, false, 10},
+        };
+        i = pick_avatar(bare_lead, 5, "F-100D", &r);
+        expect(i == 2 && r.tier == AvatarTier::Wingman && r.flight_no == 12, "pick: bare name -> x2 before the x1 slot");
+        AvatarCandidate b2[5];
+        std::memcpy(b2, bare_lead, sizeof(bare_lead));
+        b2[2].taken = b2[3].taken = true;
+        i = pick_avatar(b2, 5, "F-100D", &r);
+        expect(i == 1 && r.tier == AvatarTier::Wingman && r.flight_no == 11,
+               "pick: bare name, x2 and x3 taken -> the x1 member, before a nearer other flight");
+    }
+    // The LiveAircraft -> candidate mapping (as take_cb uses it), on a synthetic list.
+    {
+        struct FakeLive {
+            void* obj;
+            const wchar_t* name;
+            unsigned long long seq;
+            bool is_player;
+            AircraftSide side;
+            unsigned long long created_ms;
+            const char* type_name;
+        };
+        int o1 = 0, o2 = 0;
+        const FakeLive la{&o1, L"DENVER 12", 7, false, F, 0, "F-105D"};
+        const FakeLive lb{&o2, nullptr, 8, false, U, 0, nullptr};
+        const double pos[3] = {30, 40, 0}, ref[3] = {0, 0, 0};
+        const AvatarHandle held[2] = {{&o1, 99, 1}, {&o2, 8, 1}};  // o1 at another seq (reused address), o2 itself
+        const AvatarCandidate ca = avatar_candidate(la, pos, ref, held, 2);
+        const AvatarCandidate cb = avatar_candidate(lb, pos, ref, held, 2);
+        expect(!ca.taken && cb.taken && std::fabs(ca.dist - 50.0) < 1e-9 && ca.seq == 7 && ca.side == F &&
+                   std::wcscmp(ca.name, L"DENVER 12") == 0 && std::strcmp(ca.type_name, "F-105D") == 0,
+               "candidate: fields copied, taken by pointer and seq (a reused address is not taken), distance");
+        // Within 20 km of the placement first, whatever the tier: a far wingman loses to a near friendly of any type.
+        const AvatarCandidate far_wing[] = {
+            {L"DENVER 11", "F-105D", 1, F, true, false, 0},
+            {L"DENVER 12", "F-105D", 2, F, false, false, 30000},
+            {L"COLT 21", "F-4E", 3, F, false, false, 19000},
+            {L"MIG 31", "MiG-21F", 4, E, false, false, 25000},
+        };
+        AvatarRank fr;
+        expect(pick_avatar(far_wing, 4, "F-105D", &fr) == 1 && fr.tier == AvatarTier::Wingman,
+               "pick: flight slot order: my #2 30 km away beats a nearer friendly of another flight");
+        {
+            AvatarCandidate fw1[4];
+            std::memcpy(fw1, far_wing, sizeof(far_wing));
+            fw1[1].taken = true;
+            expect(pick_avatar(fw1, 4, "F-105D", &fr) == 2 && fr.nearby && fr.tier == AvatarTier::Friendly,
+                   "pick: no free plane in the flight -> fallback: the near friendly (never the enemy)");
+        }
+        AvatarCandidate fw2[4];
+        std::memcpy(fw2, far_wing, sizeof(far_wing));
+        fw2[2].dist = 21000;
+        expect(pick_avatar(fw2, 4, "F-105D", &fr) == 1 && !fr.nearby && fr.tier == AvatarTier::Wingman,
+               "pick: nothing within 20 km -> the best tier among the far ones (my #2), marked not nearby");
+        fw2[3].dist = 100;
+        expect(pick_avatar(fw2, 4, "F-105D", &fr) == 1 && !fr.nearby && fr.tier == AvatarTier::Wingman,
+               "pick: an enemy 100 m away is never taken; the far wingman is");
+        fw2[1].taken = true;
+        fw2[2].dist = 20000;
+        expect(pick_avatar(fw2, 4, "F-105D", &fr) == 2 && fr.nearby && fr.tier == AvatarTier::Friendly,
+               "pick: fallback: a friendly at exactly 20 km is near");
+        fw2[2].taken = true;
+        expect(pick_avatar(fw2, 4, "F-105D", &fr) == 4 && fr.tier == AvatarTier::None,
+               "pick: only an enemy left -> no avatar");
+
+        AvatarPicker pk(nullptr, "F-105D");
+        expect(!pk.offer(0, cb) && pk.offer(1, ca) && pk.best().tier == AvatarTier::SameType,
+               "candidate: null name and type are safe; no player -> no flight, friendly same type");
+        char buf[8];
+        avatar_logic::to_ascii(buf, sizeof(buf), L"A\u00e9B\x01" L"CDEFGH");
+        char nb[4];
+        avatar_logic::to_ascii(nb, sizeof(nb), static_cast<const char*>(nullptr));
+        expect(std::strcmp(buf, "A?B?CDE") == 0 && nb[0] == 0, "to_ascii: '?' for non-printable, truncated, null safe");
+    }
+
+    std::printf("frame order check\n");
+    {
+        // The player first in every frame: 60 Hz frames of [player, avatar, 3 AI] 0.1 ms apart.
+        FrameOrderCheck c;
+        int fires = 0;
+        for (int fr = 0; fr < 400; ++fr) {
+            const double t0 = fr * 16.7;
+            if (c.step(t0, true, false)) ++fires;
+            if (c.step(t0 + 0.1, false, true)) ++fires;
+            for (int k = 0; k < 3; ++k)
+                if (c.step(t0 + 0.2 + 0.1 * k, false, false)) ++fires;
+        }
+        expect(fires == 1 && c.done() && c.frames() == FrameOrderCheck::kFrames &&
+                   c.player_first() == FrameOrderCheck::kFrames && !c.avatar_first(),
+               "frame order: the player first -> one verdict, no shift");
+    }
+    {
+        // The avatar before the player, with two sub-steps a frame: the avatar is first in every frame.
+        FrameOrderCheck c;
+        for (int fr = 0; fr < 400 && !c.done(); ++fr) {
+            const double t0 = fr * 33.3;
+            for (int sub = 0; sub < 2; ++sub) {
+                c.step(t0 + sub * 0.5, false, true);
+                c.step(t0 + sub * 0.5 + 0.1, true, false);
+            }
+        }
+        expect(c.done() && c.player_first() == 0 && c.avatar_first(), "frame order: the avatar first -> shift");
+    }
+    {
+        // Frames with no avatar step (no client yet) do not count, and nothing is decided early.
+        FrameOrderCheck c;
+        for (int fr = 0; fr < 1000; ++fr) c.step(fr * 16.7, true, false);
+        expect(!c.done() && c.frames() == 0 && !c.avatar_first(), "frame order: no avatar steps -> no frames, no verdict");
+        c.reset();
+        expect(!c.done() && c.frames() == 0, "frame order: reset");
+    }
+}
+
+void client_logic_tests() {
+    namespace cl = LazyWorks::SF2Patch::net::client_logic;
+    namespace rm = LazyWorks::SF2Patch::hooks::replay_math;
+    using cl::JoinAction;
+    std::printf("client logic\n");
+
+    {
+        const double up[3] = {0, 0, 1000}, low[3] = {0, 0, 400};
+        const float fast[3] = {0, 200, 0}, slow[3] = {30, 30, 0};
+        expect(cl::airborne(up, fast) && !cl::airborne(low, fast) && !cl::airborne(up, slow),
+               "airborne: above 500 m and faster than 50 m/s");
+        expect(cl::connect_due(true, true, false, 10.0, 10.0) && !cl::connect_due(false, true, false, 10, 0) &&
+                   !cl::connect_due(true, false, false, 10, 0) && !cl::connect_due(true, true, true, 10, 0) &&
+                   !cl::connect_due(true, true, false, 9.9, 10.0),
+               "connect: player known, no core, not blocked, retry time reached; airborne not needed");
+        expect(cl::wait_reason(true, true, false) && cl::wait_reason(true, false, true) &&
+                   !cl::wait_reason(true, false, false) &&
+                   std::string(cl::wait_reason(false, true, true)) == "player not known yet",
+               "connect: the waiting reason names what holds it back");
+    }
+    {
+        expect(cl::join_action(false, true, true, false, 5000) == JoinAction::NoJoin,
+               "join: a Welcome without a join position never moves");
+        expect(cl::join_action(true, false, true, false, 5000) == JoinAction::Off, "join: LAZYSF2_NET_JOIN=none");
+        expect(cl::join_action(true, true, true, false, 49) == JoinAction::Close &&
+                   cl::join_action(true, true, true, false, 51) == JoinAction::Move,
+               "join: moves only when more than 50 m away");
+        expect(cl::join_action(true, true, false, false, 2000) == JoinAction::NotAirborne, "join: not when not airborne");
+        expect(cl::join_action(true, true, true, true, 2999) == JoinAction::AlreadyJoined &&
+                   cl::join_action(true, true, true, true, 3001) == JoinAction::Move,
+               "join: after a move, again only when the join position is over 3 km away");
+        // The bot's two-step join: a first Welcome without a position, the join 2 km off, then up to 8 re-sent joins
+        // while the pilot flies on the wing (within a few hundred metres): exactly one move.
+        int moves = 0;
+        bool moved = false;
+        if (cl::join_action(false, true, true, moved, 0) == JoinAction::Move) ++moves;
+        if (cl::join_action(true, true, true, moved, 2000) == JoinAction::Move) {
+            ++moves;
+            moved = true;
+        }
+        for (int k = 0; k < 8; ++k)
+            if (cl::join_action(true, true, true, moved, 20.0 + 50.0 * k) == JoinAction::Move) ++moves;
+        expect(moves == 1, "join: one move for a two-step join with 8 re-Welcomes");
+    }
+    {
+        WelcomeMsg w{};
+        w.spawn_pos[0] = 1000;
+        w.spawn_pos[1] = 2000;
+        w.spawn_pos[2] = 3000;
+        w.spawn_vel[1] = 200;
+        w.host_game_time = 50;
+        double t[3];
+        cl::join_target(w, 50.15, t);
+        const bool on = std::fabs(t[1] - 2030) < 1e-6 && t[0] == 1000 && t[2] == 3000;
+        cl::join_target(w, 49.0, t);
+        const bool back = t[1] == 2000;
+        cl::join_target(w, 60.0, t);
+        expect(on && back && std::fabs(t[1] - 2400) < 1e-6,
+               "join target: carried on with the join velocity, never backwards, at most 2 s");
+    }
+    {
+        WelcomeMsg w{};
+        w.spawn_pos[1] = 2000;
+        w.spawn_vel[1] = 200;
+        w.spawn_vel[2] = 20;
+        w.spawn_heading = 0.5f;
+        w.host_game_time = 50;
+        const cl::JoinPose a = cl::join_pose(w, nullptr, 50.5);
+        const bool wel = !a.from_state && a.vel[1] == 200 && a.vel[2] == 20 && std::fabs(a.pos[1] - 2100) < 1e-6 &&
+                         a.ang[1] == 0.5f && a.ang[2] == 0 && std::fabs(a.ang[0] - std::atan2(20.0, 200.0)) < 1e-6;
+        StateMsg st{};
+        st.game_time = 51;
+        st.pos[0] = 10;
+        st.vel[0] = 100;
+        st.vel[2] = -5;
+        st.ang[0] = 0.1f;
+        st.ang[1] = 1.0f;
+        st.ang[2] = 0.3f;
+        const cl::JoinPose b = cl::join_pose(w, &st, 51.5);
+        const bool sta = b.from_state && std::fabs(b.pos[0] - 60) < 1e-6 && b.vel[0] == 100 && b.vel[2] == -5 &&
+                         b.ang[0] == 0.1f && b.ang[1] == 1.0f && b.ang[2] == 0.3f;
+        st.game_time = 49;  // older than the Welcome: the Welcome wins
+        const cl::JoinPose c = cl::join_pose(w, &st, 50.5);
+        expect(wel && sta && !c.from_state && c.vel[1] == 200,
+               "join pose: the Welcome's velocity and climb, or a newer State's velocity, angles and carried position");
+    }
+    {
+        float v[3] = {0, 100, 7};
+        cl::turn_heading(v, rm::kPi / 2);
+        const bool east = std::fabs(v[0] - 100) < 1e-3 && std::fabs(v[1]) < 1e-3 && v[2] == 7;
+        float u[3] = {3, 4, 0};
+        cl::turn_heading(u, 1.234);
+        const double h0 = std::atan2(3.0, 4.0), h1 = std::atan2(double(u[0]), double(u[1]));
+        expect(east && std::fabs(std::hypot(u[0], u[1]) - 5) < 1e-4 && std::fabs(rm::wrap_pi(h1 - h0 - 1.234)) < 1e-5,
+               "turn_heading: heading grows by the angle (north turned 90 deg points east), length and z kept");
+        expect(std::fabs(cl::heading_like(4.0f, -1.0) - (2 * rm::kPi - 1.0)) < 1e-5 &&
+                   std::fabs(cl::heading_like(1.0f, 4.0) - (4.0 - 2 * rm::kPi)) < 1e-5 &&
+                   std::fabs(cl::heading_like(4.0f, 1.0) - 1.0) < 1e-6,
+               "heading_like: keeps the convention of the original value ([0, 2pi) or (-pi, pi])");
+    }
+    {
+        char h[64];
+        uint16_t port = 0;
+        expect(cl::parse_connect_spec("127.0.0.1:7777", h, sizeof(h), &port) && std::strcmp(h, "127.0.0.1") == 0 &&
+                   port == 7777,
+               "connect spec: numeric address and port");
+        expect(cl::parse_connect_spec("pc-2.tail-net.ts.net:1", h, sizeof(h), &port) &&
+                   std::strcmp(h, "pc-2.tail-net.ts.net") == 0 && port == 1,
+               "connect spec: a name");
+        char tiny[4];
+        expect(!cl::parse_connect_spec(":7777", h, sizeof(h), &port) && !cl::parse_connect_spec("1.2.3.4", h, sizeof(h), &port) &&
+                   !cl::parse_connect_spec("a:0", h, sizeof(h), &port) && !cl::parse_connect_spec("a:65536", h, sizeof(h), &port) &&
+                   !cl::parse_connect_spec("a b:7", h, sizeof(h), &port) && !cl::parse_connect_spec("a:7x", h, sizeof(h), &port) &&
+                   !cl::parse_connect_spec("a:", h, sizeof(h), &port) &&
+                   !cl::parse_connect_spec("abcd:7", tiny, sizeof(tiny), &port) &&
+                   !cl::parse_connect_spec(nullptr, h, sizeof(h), &port),
+               "connect spec: no host, no port, port 0 or over 65535, bad characters, too long, null");
+    }
+    {
+        // The send schedule: 20 Hz of host time from 60 Hz steps, nothing while held, no burst after the hold.
+        expect(cl::may_send(true, true, false) && !cl::may_send(false, true, false) && !cl::may_send(true, false, false) &&
+                   !cl::may_send(true, true, true),
+               "send: welcomed, a Pong, and no hold");
+        SendTicker tick;
+        int sent = 0, after = 0;
+        double t = 100.0;
+        for (int i = 0; i < 600; ++i, t += 1.0 / 60.0)
+            if (cl::may_send(true, true, false) && tick.due(t)) ++sent;
+        for (int i = 0; i < 120; ++i)  // the host's clock is held: nothing is asked
+            if (cl::may_send(true, true, true) && tick.due(t)) ++sent;
+        t += 2.0;  // the hold ended with a reset: host time stepped on
+        for (int i = 0; i < 6; ++i, t += 1.0 / 60.0)
+            if (cl::may_send(true, true, false) && tick.due(t)) ++after;
+        expect(sent >= 199 && sent <= 201 && after == 2, "send: 200 States in 10 s at 60 Hz steps; none held; no burst after");
+    }
+    {
+        // ClockWatch on a driven ClockSync: synced at the first Pong, hold on a freeze, reset and synced on resume,
+        // a re-Welcome is a re-seed (left to the Welcome's line), the wait for its first Pong is no hold, and an
+        // offset jump is a plain reset.
+        ClockSync c;
+        HostClock hc;
+        cl::ClockWatch wch;
+        auto upd = [&](double wall) {
+            hc.read(wall, c);
+            return wch.update(c, hc, wall);
+        };
+        c.on_welcome(0.0, 100.0, 0.01);
+        const unsigned e0 = upd(0.01);
+        double w = 0.25;
+        c.on_pong(w - 0.01, w + 0.01, 100.0 + w);
+        const unsigned e1 = upd(w + 0.02);
+        unsigned quiet = 0;
+        for (int i = 0; i < 8; ++i) {
+            w += 0.25;
+            c.on_pong(w - 0.01, w + 0.01, 100.0 + w);
+            quiet |= upd(w + 0.02);
+        }
+        const double frozen_at = 100.0 + w;
+        unsigned hold = 0;
+        for (int i = 0; i < 4; ++i) {
+            w += 0.25;
+            c.on_pong(w - 0.01, w + 0.01, frozen_at);
+            hold |= upd(w + 0.02);
+        }
+        const bool held = wch.held();
+        w += 0.25;
+        c.on_pong(w - 0.01, w + 0.01, frozen_at + 0.25);
+        const unsigned resume = upd(w + 0.02);
+        w += 1.0;
+        c.on_welcome(w, frozen_at + 2.0, 0.01);
+        const unsigned rewelcome = upd(w + 0.01);
+        w += 0.25;
+        c.on_pong(w - 0.01, w + 0.01, frozen_at + 2.25);
+        const unsigned after_pong = upd(w + 0.02);
+        w += 0.25;
+        c.on_pong(w - 0.01, w + 0.01, frozen_at + 2.5 + 1.0);  // the host's clock jumped a second
+        const unsigned jump = upd(w + 0.02);
+        unsigned stale = 0;
+        for (int i = 1; i <= 16; ++i) stale |= upd(w + 0.02 + 0.25 * i);  // 4 s without a Pong
+        expect(e0 == 0 && e1 == cl::ClockWatch::kSynced && quiet == 0, "clock watch: synced once at the first Pong");
+        expect(hold == cl::ClockWatch::kHold && held, "clock watch: a freeze is one hold");
+        expect(resume == (cl::ClockWatch::kReset | cl::ClockWatch::kSynced), "clock watch: the resume resets and syncs");
+        expect(rewelcome == (cl::ClockWatch::kReset | cl::ClockWatch::kReseed) && after_pong == 0,
+               "clock watch: a re-Welcome is a re-seed; its first Pong is no new sync and the wait is no hold");
+        expect(jump == cl::ClockWatch::kReset, "clock watch: an offset jump is a reset, not a re-seed");
+        expect(stale == cl::ClockWatch::kHold, "clock watch: no Pong for 3 s is a hold");
+    }
+    {
+        // A host that refuses before the Welcome: the client says each reason once, until cleared.
+        cl::RefusalOnce once;
+        int said = 0;
+        for (int k = 0; k < 20; ++k) said += once.first(2) ? 1 : 0;
+        const bool other = once.first(1) && !once.first(1);
+        once.clear();
+        expect(said == 1 && other && once.first(2), "refusal once: each reason logged once until a Welcome or new player");
+        expect(std::strstr(bye_reason_name(2), "no free friendly") && std::strstr(bye_reason_name(1), "busy") &&
+                   std::strcmp(bye_reason_name(200), "unknown reason") == 0,
+               "bye_reason_name: reasons in words, any number safe");
+    }
+    {
+        // The host's refusal lines: once a minute per key, with the count of those not logged; oldest key evicted.
+        RepeatLog rl;
+        unsigned more = 99;
+        const bool l0 = rl.should_log(7, 0.0, &more) && more == 0;
+        int logged = 0;
+        for (int k = 1; k <= 11; ++k) logged += rl.should_log(7, 5.0 * k, &more) ? 1 : 0;  // every 5 s up to 55 s
+        const bool at60 = rl.should_log(7, 60.0, &more) && more == 11;
+        const bool other = rl.should_log(8, 61.0, &more) && more == 0 && !rl.should_log(8, 62.0, &more);
+        expect(l0 && logged == 0 && at60 && other, "repeat log: at most once a minute per key, with the count not logged");
+        RepeatLog full;
+        for (uint32_t k = 0; k < RepeatLog::kSlots; ++k) full.should_log(100 + k, 1.0 + k, &more);
+        const bool evicted = full.should_log(999, 20.0, &more) && full.should_log(100, 21.0, &more) && more == 0 &&
+                             !full.should_log(101 + 1, 22.0, &more);
+        expect(evicted, "repeat log: a new key takes the oldest slot (that key then logs as new)");
+    }
+}
+
+// An in-memory stream for the Task 12 tests.
+struct MemStream {
+    std::vector<uint8_t> b = std::vector<uint8_t>(64);
+    MemStream() { b.resize(encode_stream_header(100.0, "Korea", b.data(), b.size())); }
+    void add(StreamKind k, double t, const void* p, size_t len) {
+        uint8_t r[kStreamRecordTotalMax];
+        const size_t n = encode_stream_record(k, t, static_cast<const uint8_t*>(p), len, r, sizeof(r));
+        b.insert(b.end(), r, r + n);
+    }
+    template <class M>
+    void msg(StreamKind k, double t, const M& m) {
+        uint8_t buf[kMaxMessage];
+        add(k, t, buf, encode(m, buf, sizeof(buf)));
+    }
+    void session(SessionRole role, uint16_t id, const char* cs, const char* ac) {
+        const SessionInfoPayload si = make_session_info(role, id, cs, ac);
+        add(StreamKind::SessionInfo, 100.0, &si, sizeof(si));
+    }
+    void shown(uint16_t id, double t, const double p[3], const double a[3], uint8_t out) {
+        RemoteShownPayload s{};
+        s.id = id;
+        for (int i = 0; i < 3; ++i) {
+            s.pos[i] = p[i];
+            s.ang[i] = static_cast<float>(a[i]);
+        }
+        s.age = 0.1f;
+        s.out = out;
+        add(StreamKind::RemoteShown, t, &s, sizeof(s));
+    }
+};
+
+StateMsg state_at(uint16_t id, double t, const double p[3], const double v[3], const double a[3]) {
+    StateMsg s{};
+    s.client_id = id;
+    s.game_time = t;
+    for (int i = 0; i < 3; ++i) {
+        s.pos[i] = p[i];
+        s.vel[i] = static_cast<float>(v[i]);
+        s.ang[i] = static_cast<float>(a[i]);
+    }
+    return s;
+}
+
+// Task 12, L2: the new kinds through the writer and back, a truncated tail, and unknown kinds passed over.
+void stream_kinds_tests() {
+    std::printf("stream: session, local, shown, peer info and avatar records\n");
+    const SessionInfoPayload odd = make_session_info(SessionRole::Client, 3, "A\x01" "B", nullptr);
+    expect(odd.role == 1 && odd.own_id == 3 && std::strcmp(odd.callsign, "A?B") == 0 && odd.aircraft[0] == 0,
+           "make_session_info: non-printable bytes replaced, a null string left empty");
+    const SessionInfoPayload longer = make_session_info(SessionRole::Host, 0, "0123456789ABCDEFGHIJ", "x");
+    expect(longer.callsign[15] == 0 && std::strncmp(longer.callsign, "0123456789ABCDE", 15) == 0,
+           "make_session_info: a long callsign is cut to 15 characters");
+
+    const std::wstring dir = make_temp_dir();
+    expect(!dir.empty(), "temp dir");
+    if (dir.empty()) return;
+    const SessionInfoPayload si = make_session_info(SessionRole::Client, 2, "VIEW", "F-105D");
+    {
+        auto w = std::make_unique<StreamWriter>();
+        expect(w->open(dir.c_str(), 50.0, "Korea", stream_log, kStreamMaxFileBytes, L"client", &si), "open with a session");
+        const double p[3] = {1, 2, 3}, v[3] = {200, 0, 0}, a[3] = {0, 1.5, 0};
+        uint8_t buf[kMaxMessage];
+        const StateMsg ls = state_at(2, 50.5, p, v, a);
+        w->record(StreamKind::LocalState, 50.5, buf, encode(ls, buf, sizeof(buf)));
+        PeerInfoMsg pi{};
+        pi.id = 0;
+        set_str(pi.callsign, "BOSS");
+        set_str(pi.aircraft, "F-105D");
+        w->record(StreamKind::PeerInfoReceived, 50.6, buf, encode(pi, buf, sizeof(buf)));
+        RemoteShownPayload rs{};
+        rs.id = 0;
+        rs.pos[0] = 7.0;
+        rs.out = 3;
+        w->record(StreamKind::RemoteShown, 50.7, &rs, sizeof(rs));
+        const uint8_t junk[5] = {1, 2, 3, 4, 5};
+        w->record(static_cast<StreamKind>(77), 50.8, junk, sizeof(junk));  // a kind from a later version
+        const AvatarEventPayload ae{0, static_cast<uint8_t>(AvatarEventType::Parked)};
+        w->record(StreamKind::AvatarEvent, 50.9, &ae, sizeof(ae));
+        w->close(true);
+    }
+    const std::vector<uint8_t> f = read_file(dir + L"\\client_001.lzst");
+    std::vector<uint8_t> kinds;
+    bool fields = true;
+    auto read_all_kinds = [&](size_t size, StreamStatus* end) {
+        kinds.clear();
+        StreamReader rd(f.data(), size);
+        StreamHeader h{};
+        if (rd.read_header(h) != StreamStatus::Ok) return;
+        fields = fields && std::strcmp(h.theatre, "Korea") == 0 && h.start_game_time == 50.0;
+        StreamRecord rec;
+        StreamStatus st;
+        while ((st = rd.next(rec)) == StreamStatus::Ok) {
+            kinds.push_back(rec.kind);
+            if (rec.kind == static_cast<uint8_t>(StreamKind::SessionInfo)) {
+                SessionInfoPayload got{};
+                fields = fields && rec.payload_len == sizeof(got) && rec.time == 50.0;
+                if (rec.payload_len == sizeof(got)) std::memcpy(&got, rec.payload, sizeof(got));
+                fields = fields && got.role == 1 && got.own_id == 2 && std::strcmp(got.callsign, "VIEW") == 0 &&
+                         std::strcmp(got.aircraft, "F-105D") == 0;
+            } else if (rec.kind == static_cast<uint8_t>(StreamKind::PeerInfoReceived)) {
+                PeerInfoMsg got{};
+                fields = fields && decode(rec.payload, rec.payload_len, got) == Status::Ok && got.id == 0 &&
+                         std::strcmp(got.callsign, "BOSS") == 0;
+            } else if (rec.kind == static_cast<uint8_t>(StreamKind::LocalState)) {
+                StateMsg got{};
+                fields = fields && decode(rec.payload, rec.payload_len, got) == Status::Ok && got.client_id == 2;
+            } else if (rec.kind == static_cast<uint8_t>(StreamKind::RemoteShown)) {
+                RemoteShownPayload got{};
+                fields = fields && rec.payload_len == sizeof(got);
+                if (rec.payload_len == sizeof(got)) std::memcpy(&got, rec.payload, sizeof(got));
+                fields = fields && got.pos[0] == 7.0 && got.out == 3;
+            } else if (rec.kind == 77) {
+                fields = fields && rec.payload_len == 5;  // passed to the caller with its length: skippable
+            }
+        }
+        *end = st;
+    };
+    StreamStatus end = StreamStatus::Ok;
+    read_all_kinds(f.size(), &end);
+    const std::vector<uint8_t> want = {8, 7, 10, 9, 77, 11};
+    expect(end == StreamStatus::End && kinds == want && fields,
+           "new kinds round trip: SessionInfo first, then LocalState, PeerInfoReceived, RemoteShown, an unknown kind, "
+           "AvatarEvent");
+    read_all_kinds(f.size() - 2, &end);  // the tail cut inside the last record
+    expect(end == StreamStatus::Truncated && kinds.size() == 5 && kinds.back() == 77,
+           "a truncated tail: the records before it are kept");
+    DeleteFileW((dir + L"\\client_001.lzst").c_str());
+    RemoveDirectoryW(dir.c_str());
+}
+
+// Task 12, L1: the comparison report on synthetic streams with a known error.
+void net_report_tests() {
+    std::printf("net report\n");
+    namespace ac = LazyWorks::SF2Patch::acmi;
+    // The truth: a jet flying east at 200 m/s, 60 Hz, host time 100..130.
+    auto straight = [](double t, double p[3], double v[3], double a[3]) {
+        p[0] = 1000.0 + 200.0 * (t - 100.0);
+        p[1] = 5000.0;
+        p[2] = 3000.0;
+        v[0] = 200.0;
+        v[1] = v[2] = 0.0;
+        a[0] = a[2] = 0.0;
+        a[1] = 1.5707963267948966;  // east
+    };
+    MemStream truth;
+    truth.session(SessionRole::BotServe, 0, "BOTHOST", "F-105D");
+    for (int i = 0; i <= 30 * 60; ++i) {
+        const double t = 100.0 + i / 60.0;
+        double p[3], v[3], a[3];
+        straight(t, p, v, a);
+        truth.msg(StreamKind::HostState, t, state_at(0, t, p, v, a));
+    }
+    // The viewer: the host's jet shown 10 m ahead along its track, 10 Hz; one Snap, one Coast record (not compared).
+    MemStream viewer;
+    viewer.session(SessionRole::Client, 1, "VIEW", "F-105D");
+    for (int i = 0; i < 300; ++i) {
+        const double t = 100.05 + i * 0.1;
+        double p[3], v[3], a[3];
+        straight(t, p, v, a);
+        p[0] += 10.0;
+        if (i == 200) p[0] = -1e6;  // a coasting record holds the last shown place: never compared
+        viewer.shown(0, t, p, a, i == 200 ? 4 : (i == 50 ? 1 : 3));
+    }
+    ac::Report r;
+    ac::ReportOptions ro;
+    bool ok = ac::make_report(viewer.b.data(), viewer.b.size(), truth.b.data(), truth.b.size(), ro, r);
+    const ac::ReportRow& o = r.overall;
+    char what[256];
+    std::snprintf(what, sizeof(what),
+                  "report: a constant 10 m along-track error is 10 m along (median %.3f, p95 %.3f), 0 across (max %.4f), "
+                  "0 vertical (max %.4f); %zu compared",
+                  o.along.median, o.along.p95, o.cross.max, o.vert.max, r.compared);
+    expect(ok && r.id == 0 && std::fabs(o.along.median - 10.0) < 1e-3 && std::fabs(o.along.p95 - 10.0) < 1e-3 &&
+               std::fabs(o.pos.max - 10.0) < 1e-3 && o.cross.max < 1e-3 && o.vert.max < 1e-3 && r.compared == 299,
+           what);
+    expect(ok && o.snaps == 1 && std::fabs(o.coast_s - 0.1) < 1e-6 && o.ang.max < 0.01 && o.accel_max_g < 0.01 &&
+               r.truth_source.rfind("HostState", 0) == 0,
+           "report: one snap, 0.1 s coasting, no angle error, a smooth path, truth from HostState");
+    expect(r.rows.size() == 3 && r.rows[0].pos.n >= 99 && r.rows[0].pos.n <= 101 && r.rows[0].snaps == 1,
+           "report: three 10 s rows");
+    const std::string text = ac::format_report(r);
+    expect(text.find("overall") != std::string::npos && text.find("VIEW") != std::string::npos &&
+               text.find("BOTHOST") != std::string::npos,
+           "report: text names both files' sessions and has an overall row");
+    expect(!r.viewer_truncated && !r.truth_truncated && text.find("truncated") == std::string::npos,
+           "report: complete files give no truncation warning");
+    {
+        MemStream cut = viewer;
+        const uint8_t tail[7] = {30, 0, 0, 0, 9, 1, 2};  // a length field and part of the record
+        cut.b.insert(cut.b.end(), tail, tail + sizeof(tail));
+        ac::Report rc;
+        const bool okc = ac::make_report(cut.b.data(), cut.b.size(), truth.b.data(), truth.b.size(), ro, rc);
+        expect(okc && rc.viewer_truncated && !rc.truth_truncated && rc.compared == r.compared &&
+                   ac::format_report(rc).find("warning: the viewer file ends in a truncated record") != std::string::npos,
+               "report: a truncated viewer file still reports, with a warning");
+    }
+
+    // A right turn (0.1 rad/s, radius 2000 m), shown 10 m right of the track: 10 m across, 0 along.
+    {
+        auto turn = [](double t, double p[3], double v[3], double a[3]) {
+            const double h = 0.1 * (t - 100.0), R = 2000.0;
+            p[0] = -R * std::cos(h);
+            p[1] = R * std::sin(h);
+            p[2] = 3000.0;
+            v[0] = 200.0 * std::sin(h);
+            v[1] = 200.0 * std::cos(h);
+            v[2] = 0.0;
+            a[0] = 0.0;
+            a[1] = std::remainder(h, 2.0 * 3.141592653589793);
+            a[2] = 0.0;
+        };
+        MemStream tt, vv;
+        for (int i = 0; i <= 20 * 60; ++i) {
+            const double t = 100.0 + i / 60.0;
+            double p[3], v[3], a[3];
+            turn(t, p, v, a);
+            tt.msg(StreamKind::LocalState, t, state_at(2, t, p, v, a));
+        }
+        for (int i = 0; i < 190; ++i) {
+            const double t = 100.5 + i * 0.1;
+            double p[3], v[3], a[3];
+            turn(t, p, v, a);
+            const double h = 0.1 * (t - 100.0);
+            p[0] += 10.0 * std::cos(h);
+            p[1] -= 10.0 * std::sin(h);
+            vv.shown(2, t, p, a, 3);
+        }
+        ac::Report rt;
+        ac::ReportOptions rot;
+        rot.id = 2;
+        const bool okt = ac::make_report(vv.b.data(), vv.b.size(), tt.b.data(), tt.b.size(), rot, rt);
+        std::snprintf(what, sizeof(what), "report: in a turn, 10 m right of the track is 10 m across (median %.3f), 0 along (max %.3f)",
+                      rt.overall.cross.median, rt.overall.along.max);
+        expect(okt && std::fabs(rt.overall.cross.median - 10.0) < 0.01 && rt.overall.along.max < 0.01 &&
+                   rt.truth_source.rfind("LocalState", 0) == 0 && rt.overall.truth_accel_max_g > 1.9 &&
+                   rt.overall.truth_accel_max_g < 2.2,
+               what);
+    }
+
+    // --offset: the truth is the host's jet plus (right, back, up); a formation point 10 m ahead is 10 m along.
+    {
+        MemStream host;  // one file: the host's own jet, and what it showed of client 1
+        host.session(SessionRole::Host, 0, "HOST", "F-105D");
+        for (int i = 0; i <= 10 * 60; ++i) {
+            const double t = 100.0 + i / 60.0;
+            double p[3], v[3], a[3];
+            straight(t, p, v, a);
+            host.msg(StreamKind::HostState, t, state_at(0, t, p, v, a));
+        }
+        for (int i = 0; i < 90; ++i) {
+            const double t = 100.5 + i * 0.1;
+            double p[3], v[3], a[3];
+            straight(t, p, v, a);  // east: right is south (-y), back is west (-x)
+            const double q[3] = {p[0] - 50.0 + 10.0, p[1] - 150.0, p[2] + 20.0};
+            host.shown(1, t, q, a, 3);
+        }
+        ac::Report rf;
+        ac::ReportOptions rof;
+        rof.has_offset = true;
+        rof.offset[0] = 150.0;
+        rof.offset[1] = 50.0;
+        rof.offset[2] = 20.0;
+        const bool okf = ac::make_report(host.b.data(), host.b.size(), host.b.data(), host.b.size(), rof, rf);
+        expect(okf && rf.id == 1 && std::fabs(rf.overall.along.median - 10.0) < 1e-3 && rf.overall.cross.max < 1e-3 &&
+                   rf.overall.vert.max < 1e-3,
+               "report --offset: the host's jet plus the formation offset is the truth");
+        ac::ReportOptions none;  // without the offset the host file has no States of id 1
+        ac::Report rn;
+        expect(!ac::make_report(host.b.data(), host.b.size(), host.b.data(), host.b.size(), none, rn) &&
+                   rn.error.find("no States of id 1") != std::string::npos,
+               "report: no truth for the id is an error");
+    }
+
+    // Files from different sessions: no overlap in host time.
+    {
+        MemStream late;
+        const double p[3] = {0, 0, 1000}, a[3] = {0, 0, 0};
+        for (int i = 0; i < 10; ++i) late.shown(0, 500.0 + i * 0.1, p, a, 3);
+        ac::Report rl;
+        expect(!ac::make_report(late.b.data(), late.b.size(), truth.b.data(), truth.b.size(), ro, rl) &&
+                   rl.error.find("do not overlap") != std::string::npos &&
+                   ac::format_report(rl).find("no report") != std::string::npos,
+               "report: files that do not overlap in host time say so");
+        ac::ReportOptions r7;
+        r7.id = 7;
+        expect(!ac::make_report(viewer.b.data(), viewer.b.size(), truth.b.data(), truth.b.size(), r7, rl) &&
+                   rl.error.find("id 7") != std::string::npos,
+               "report: an id the viewer never showed is an error");
+    }
+}
+
+// Task 12: client and bot files convert, and ghosts are written only with the flag.
+void acmi_ghost_tests() {
+    std::printf("acmi: client files and ghosts\n");
+    namespace ac = LazyWorks::SF2Patch::acmi;
+    MemStream c;
+    c.session(SessionRole::Client, 1, "VIEW", "F-105D");
+    PeerInfoMsg pi{};
+    pi.id = 0;
+    set_str(pi.callsign, "BOSS");
+    set_str(pi.aircraft, "F-105D");
+    c.msg(StreamKind::PeerInfoReceived, 100.0, pi);
+    for (int i = 0; i < 20; ++i) {
+        const double t = 100.1 + i * 0.05;
+        const double p[3] = {200.0 * i, 0, 3000}, v[3] = {200, 0, 0}, a[3] = {0, 1.5707963, 0};
+        const double q[3] = {200.0 * i, -150, 3000};
+        c.msg(StreamKind::StateReceived, t + 0.1, state_at(0, t, p, v, a));
+        c.msg(StreamKind::LocalState, t, state_at(1, t, q, v, a));
+        if (i % 2 == 0) c.shown(0, t + 0.1, p, a, 3);
+    }
+    const double zero[3] = {0, 0, 0};
+    c.shown(0, 101.5, zero, zero, 4);  // coasting
+    ac::Options opt;
+    opt.max_rate = 0;
+    std::string plain, ghosts;
+    ac::Info ip, ig;
+    expect(ac::convert_stream(c.b.data(), c.b.size(), opt, plain, ip), "client stream converts");
+    opt.ghosts = true;
+    expect(ac::convert_stream(c.b.data(), c.b.size(), opt, ghosts, ig), "client stream converts with --ghosts");
+    expect(plain.find("Strike Fighters 2 client stream") != std::string::npos &&
+               plain.find("\n1,T=") != std::string::npos && plain.find("Name=F-105D,Pilot=BOSS") != std::string::npos &&
+               plain.find("\n101,T=") != std::string::npos && plain.find("Name=F-105D,Pilot=VIEW") != std::string::npos,
+           "client file: the host (from PeerInfoReceived) and the own jet (from SessionInfo and LocalState)");
+    expect(plain.find("as seen by") == std::string::npos && plain.find("\n200,") == std::string::npos &&
+               ip.ghost_samples == 0 && ip.skipped_bad == 0,
+           "no ghosts without the flag");
+    expect(ghosts.find("\n200,T=") != std::string::npos &&
+               ghosts.find("Name=BOSS as seen by VIEW,Type=Air+FixedWing,Coalition=Neutrals,Color=Green") !=
+                   std::string::npos &&
+               ig.ghost_samples == 10 && ig.objects == ip.objects + 1,
+           "--ghosts: the shown track is its own green object, coasting records left out");
+}
+
+}  // namespace
+
 void pilot_twist_tests() {
     namespace pt = LazyWorks::SF2Patch::hooks::pilot_twist;
     std::printf("pilot twist\n");
@@ -3991,6 +8595,995 @@ void pilot_twist_settings_tests() {
            "settings: the limits themselves are kept");
 }
 
+// Task 5: the v11 world stream (compact keys, parked objects, quantised fields).
+void world_key_table_same_order() {
+    std::printf("world key table\n");
+    std::vector<WorldKeySlot> slots = {{0, 2, 0x11}, {1, 4, 0x22}, {2, 0, 0}, {3, 4, 0x33}, {4, 1, 0x44}};
+    WorldKeyTable a, b;
+    a.build(slots);
+    b.build(slots);
+    bool same = a.size() == b.size() && a.size() == 11;
+    for (uint16_t s = 0; s < 5; ++s)
+        for (int m = 0; m < 5; ++m) same = same && a.key_of(s, m) == b.key_of(s, m);
+    expect(same, "keys: two builds from the same slot list give equal keys (11 members)");
+    uint16_t sl = 0;
+    uint8_t mb = 0;
+    expect(a.key_of(0, 0) == 0 && a.key_of(0, 1) == 1 && a.key_of(1, 0) == 2 && a.key_of(3, 3) == 9 && a.key_of(4, 0) == 10 &&
+               a.key_of(2, 0) == -1 && a.key_of(0, 2) == -1 && a.key_of(9, 0) == -1 && a.member_of(9, &sl, &mb) && sl == 3 &&
+               mb == 3 && a.member_of(10, &sl, &mb) && sl == 4 && mb == 0 && !a.member_of(11, &sl, &mb),
+           "keys: slot order, members in order, absent slots take none; key -> (slot, member) and back");
+    // Ours differs in slot 2 (the host's is absent, ours spawned) and slot 3 (absent here): those fail closed only.
+    std::vector<WorldKeySlot> ours = {{0, 2, 0x11}, {1, 4, 0x22}, {2, 4, 0x55}, {3, 0, 0}, {4, 1, 0x44}};
+    const KeyTableMatch m = match_key_tables(a, ours);
+    expect(m.ok.size() == 5 && m.ok[0] && m.ok[1] && !m.ok[2] && !m.ok[3] && m.ok[4] && m.differing.size() == 2 &&
+               m.differing[0] == 2 && m.differing[1] == 3 && m.keys_ok == 7 && m.keys_off == 4,
+           "keys: a slot whose members or types differ is refused, the others keep their keys");
+    std::vector<WorldKeySlot> typed = slots;
+    typed[1].hash = 0x99;
+    const KeyTableMatch m2 = match_key_tables(a, typed);
+    expect(!m2.ok[1] && m2.keys_off == 4 && m2.differing.size() == 1, "keys: the same member count with other types is refused");
+    expect(world_type_hash(0, "F-105D") == world_type_hash(0, "f-105d") && world_type_hash(0, "F-105D") != world_type_hash(0, "F-105F") &&
+               world_type_hash(world_type_hash(0, "A"), "B") != world_type_hash(world_type_hash(0, "B"), "A"),
+           "keys: the type hash ignores case and keeps member order");
+
+    std::vector<WorldKeySlot> many(300);
+    for (size_t i = 0; i < many.size(); ++i) many[i] = {static_cast<uint16_t>(i), 3, static_cast<uint32_t>(i)};
+    uint8_t buf[kWorldMaxMessage];
+    const size_t parts = (many.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
+    KeyTableAssembly as;
+    bool done = false;
+    for (size_t p = 0; p < parts; ++p) {
+        const size_t first = p * kKeySlotsPerPart, n = (std::min)(kKeySlotsPerPart, many.size() - first);
+        const size_t len = encode_key_table_part(0xabcd1234u, 7, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
+                                                 many.data() + first, n, buf, sizeof(buf));
+        WorldKeyTableHead h{};
+        const WorldKeySlot* r = nullptr;
+        const bool ok = len && len <= kWorldMaxMessage && peek_world_type(buf, len) == 45 &&
+                        decode_key_table_part(buf, len, h, &r) == Status::Ok;
+        if (!ok) break;
+        done = as.add(h, r);
+    }
+    expect(sizeof(WorldKeySlot) == 7 && sizeof(WorldKeyTableHead) == 12 && parts == 3 && done && as.mission() == 0xabcd1234u &&
+               as.table_id() == 7 && as.slots().size() == 300 && as.slots()[299].hash == 299,
+           "keys: a 300-slot table goes as 3 reliable parts and is put back together");
+    KeyTableAssembly skip;
+    WorldKeyTableHead h1{};
+    h1.mission_id = 1;
+    h1.table = 1;
+    h1.part = 1;
+    h1.parts = 2;
+    h1.count = 1;
+    expect(!skip.add(h1, many.data()) && skip.slots().empty(), "keys: a part out of order is not taken");
+}
+
+void worldobj2_roundtrip() {
+    std::printf("world states v11\n");
+    expect(sizeof(WorldObjState2) == 26 && sizeof(WorldStatesHead) == 14 && kWorldStatesMax == 37 && kWorldStatesBytes == 976 &&
+               kWorldStatesBytes < 1024,
+           "states: 26 bytes per object (2 key, 12 pos, 6 vel, 6 att), 37 per datagram = 976 bytes");
+    ObjPose p{{123456.789, -98765.4321, 3048.25}, {250.0f, -31.5f, 4.2f}, {0.2f, 3.1f, -1.4f}, {0.05f, -0.3f, 1.2f}};
+    WorldObjState2 q{};
+    q.key = 513;
+    quantise(p, &q);
+    ObjPose r{};
+    dequantise(q, &r);
+    bool close = q.key == 513;
+    for (int i = 0; i < 3; ++i) {
+        close = close && std::fabs(r.pos[i] - p.pos[i]) <= 0.5 / 256 + 1e-9 && std::fabs(r.vel[i] - p.vel[i]) <= 0.025f &&
+                r.rates[i] == 0.0f;
+        double da = std::fmod(std::fabs(r.ang[i] - p.ang[i]), 6.283185307);
+        if (da > 3.14159265) da = 6.283185307 - da;
+        close = close && da <= 0.0001;
+    }
+    expect(close, "states: within half a step (2 mm, 2.5 cm/s, 0.0001 rad); rates are not sent");
+    ObjPose big{{1e8, -1e8, std::numeric_limits<double>::quiet_NaN()}, {5000, -5000, 0}, {0, 0, 0}, {0, 0, 0}};
+    quantise(big, &q);
+    expect(q.pos[0] == INT32_MAX && q.pos[1] == INT32_MIN && q.pos[2] == 0 && q.vel[0] == INT16_MAX && q.vel[1] == INT16_MIN,
+           "states: out-of-range values clamp (8,388 km), NaN gives 0");
+    std::vector<WorldObjState2> recs(kWorldStatesMax + 1);
+    for (size_t i = 0; i < recs.size(); ++i) recs[i].key = static_cast<uint16_t>(1000 + i);
+    uint8_t b[1100];
+    WorldStatesHead sh{};
+    const WorldObjState2* sr = nullptr;
+    const size_t n = encode_world_states(9, 123456, 4, recs.data(), kWorldStatesMax, b, sizeof(b));
+    expect(n == 976 && peek_world_type(b, n) == 23 && decode_world_states(b, n, sh, &sr) == Status::Ok && sh.count == 37 &&
+               sh.seq == 9 && sh.host_ms == 123456 && sh.table == 4 && sr[36].key == 1036,
+           "states: a full message round-trips with its key table id");
+    expect(encode_world_states(1, 0, 0, recs.data(), kWorldStatesMax + 1, b, sizeof(b)) == 0 &&
+               encode_world_states(1, 0, 0, recs.data(), 0, b, sizeof(b)) == 0 &&
+               decode_world_states(b, n - 1, sh, &sr) == Status::Truncated && decode_world_states(b, n + 1, sh, &sr) == Status::Oversized,
+           "states: 0 or more than 37 refused; the length must match the count");
+    expect(world_states_bytes(60) == 2 * 14 + 60 * 26, "states: 60 states make 2 messages");
+}
+
+void parked_object_sent_every_5s_only() {
+    std::printf("world send clock: parked objects\n");
+    WorldObjState2 still{};
+    still.pos[0] = 256 * 1000;
+    still.ang[1] = 1234;
+    WorldSendClock clk;
+    std::vector<double> sends;
+    for (int i = 0; i <= 300; ++i) {  // 30 s at 10 Hz, 1 km from a player
+        const double t = 100.0 + i * 0.1;
+        WorldObjState2 q = still;
+        q.ang[1] = static_cast<int16_t>(1234 + (i % 3) - 1);  // a jitter of a count or two is still "unchanged"
+        if (clk.due(7, t, 1000.0, q, 0.1)) sends.push_back(t - 100.0);
+    }
+    bool after_ok = true;
+    size_t early = 0;
+    for (size_t i = 0; i < sends.size(); ++i) {
+        if (sends[i] < 2.0 - 1e-6) ++early;
+        else if (i > 0 && sends[i - 1] >= 2.0 - 1e-6) after_ok = after_ok && std::fabs(sends[i] - sends[i - 1] - 5.0) < 1e-6;
+    }
+    expect(early == 20 && after_ok && sends.size() >= 25 && sends.size() <= 27,
+           "parked: today's rate for 2 s, then one state every 5 s");
+
+    WorldSendClock mv;
+    size_t moving = 0;
+    for (int i = 0; i <= 300; ++i) {
+        const double t = i * 0.1;
+        WorldObjState2 q = still;
+        q.pos[0] += static_cast<int32_t>(256 * 40.0 * t);  // 40 m/s
+        if (mv.due(8, t, 1000.0, q, 40.0)) ++moving;
+    }
+    expect(moving == 301, "moving: every tick at 10 Hz within 20 km");
+
+    WorldSendClock tx;  // a vehicle reports no speed: its position still moves it
+    size_t taxi = 0;
+    for (int i = 0; i <= 100; ++i) {
+        WorldObjState2 q = still;
+        q.pos[1] += 256 * i;  // 10 m/s
+        if (tx.due(9, i * 0.1, 1000.0, q, 0.0)) ++taxi;
+    }
+    expect(taxi == 101, "moving: a position change counts as moving even with no speed reported");
+
+    WorldSendClock wk;
+    for (int i = 0; i <= 40; ++i) wk.due(5, i * 0.1, 1000.0, still, 0.0);  // parked from 2 s on
+    WorldObjState2 turned = still;
+    turned.ang[1] = static_cast<int16_t>(still.ang[1] + 500);
+    const bool was_parked = wk.parked(5, 4.0);
+    const bool woke = wk.due(5, 4.1, 1000.0, turned, 0.0);
+    expect(was_parked && woke && !wk.parked(5, 4.1), "parked: a turn makes it due at once (not parked any more)");
+
+    WorldSendClock rf;
+    for (int i = 0; i <= 40; ++i) rf.due(6, i * 0.1, 1000.0, still, 0.0);
+    const bool quiet = !rf.want(6, 4.1, 1000.0, still, 0.0);
+    const bool due_at = rf.want(6, 6.9, 1000.0, still, 0.0);  // 5 s after the last send (1.9 s); its message refused
+    const bool again = rf.want(6, 6.95, 1000.0, still, 0.0);
+    rf.sent(6, 6.95);
+    expect(quiet && due_at && again && !rf.want(6, 7.0, 1000.0, still, 0.0),
+           "clock: a state whose message was refused stays due until one is taken");
+    WorldSendClock back;
+    expect(back.due(1, 10.0, 1000.0, still, 0.0) && !back.due(1, 10.05, 1000.0, still, 0.0) && back.due(1, 5.0, 1000.0, still, 0.0) &&
+               !back.due(1, 5.4, 50000.0, still, 0.0) && back.due(1, 5.5, 50000.0, still, 0.0),
+           "clock: the distance rates are kept, and a clock going back resets it");
+
+    // The 2026-11-28 GermanyCE mix (114 streamed aircraft, 378 states/s in v10): about 100 parked, the airborne
+    // flights 4 near and 10 far. 60 s of 60 Hz ticks; each tick's due states go in full messages.
+    WorldSendClock gc;
+    size_t states = 0, bytes = 0;
+    for (int i = 0; i < 3600; ++i) {
+        const double t = i / 60.0;
+        size_t due = 0;
+        for (uint16_t k = 0; k < 114; ++k) {
+            WorldObjState2 q = still;
+            const bool moves = k >= 100;
+            if (moves) q.pos[0] += static_cast<int32_t>(256 * 200.0 * t);
+            if (gc.due(k, t, k >= 104 ? 100000.0 : 1000.0, q, moves ? 200.0 : 0.0)) ++due;
+        }
+        states += due;
+        bytes += due ? world_states_bytes(due) : 0;
+    }
+    std::printf("    estimate: GermanyCE mix = %.0f states/s, %.0f bytes/s of states before UDP/ENet headers\n", states / 60.0,
+                bytes / 60.0);
+    expect(bytes / 60.0 < 3000.0, "parked: the GermanyCE mix stays under 3 KB/s of states (target 5 KB/s with headers)");
+}
+
+void world_catch_up_tests() {
+    std::printf("world catch-up for joiners\n");
+    // 15 clients join at once into a 1,200-object mission. The host core's states ring (64, HostCore::kWorldStatesCap)
+    // also carries the normal stream, 4 broadcast messages a tick (one entry per client each); the network thread
+    // drains 128 entries a tick. Joiner 3's first two sends are refused (its queue was full then).
+    std::vector<WorldObjState2> all(1200);
+    for (size_t i = 0; i < all.size(); ++i) all[i].key = static_cast<uint16_t>(i * 2);  // keys with gaps
+    const size_t clients = 15, ring_cap = HostCore::kWorldStatesCap;
+    WorldCatchUp cu;
+    for (int s = 0; s < static_cast<int>(clients); ++s) cu.add(s);
+    std::vector<std::vector<uint16_t>> got(clients);
+    size_t ring = 0, refused = 0, completed = 0, gave_up = 0, ticks = 0, refuse3 = 2, max_ring = 0;
+    for (; ticks < 2000 && !cu.empty(); ++ticks) {
+        for (int m = 0; m < 4; ++m) {  // the normal stream first, one entry per client
+            if (ring + clients <= ring_cap) ring += clients;
+            else ++refused;
+        }
+        cu.step(all.data(), all.size(), kCatchUpPerTick,
+                [&](int slot, const WorldObjState2* r, size_t n) {
+                    if (slot == 3 && refuse3 > 0) {
+                        --refuse3;
+                        return false;
+                    }
+                    if (ring >= ring_cap) {
+                        ++refused;
+                        return false;
+                    }
+                    ++ring;
+                    for (size_t k = 0; k < n; ++k) got[static_cast<size_t>(slot)].push_back(r[k].key);
+                    return true;
+                },
+                [&](int, bool complete) { complete ? ++completed : ++gave_up; });
+        max_ring = (std::max)(max_ring, ring);
+        ring = ring > 128 ? ring - 128 : 0;
+    }
+    bool every = true;
+    for (const auto& g : got) {
+        every = every && g.size() == all.size();
+        for (size_t i = 0; every && i < g.size(); ++i) every = g[i] == all[i].key;
+    }
+    std::printf("    catch-up: %zu clients x %zu objects in %zu ticks, the ring at most %zu of %zu\n", clients, all.size(),
+                ticks, max_ring, ring_cap);
+    expect(every && refused == 0 && completed == clients && gave_up == 0 && max_ring <= ring_cap,
+           "catch-up: 15 joiners of a 1,200-object mission each get every state once, in order, none refused or lost");
+    const size_t msgs = clients * ((all.size() + kWorldStatesMax - 1) / kWorldStatesMax);
+    expect(ticks <= msgs / kCatchUpPerTick + 3, "catch-up: at the budget of 4 messages a tick, no tick wasted");
+
+    WorldCatchUp gone;  // a joiner that left: every send refused
+    gone.add(9);
+    size_t gone_done = 0;
+    bool gone_complete = true;
+    for (int i = 0; i < WorldCatchUp::kGiveUp + 5; ++i)
+        gone.step(all.data(), all.size(), kCatchUpPerTick, [](int, const WorldObjState2*, size_t) { return false; },
+                  [&](int, bool c) {
+                      ++gone_done;
+                      gone_complete = c;
+                  });
+    expect(gone.empty() && gone_done == 1 && !gone_complete, "catch-up: a joiner that refuses every send is given up once");
+}
+
+// Task 5b: the creation pass keys its spawn draws, so two PCs whose passes draw a different number of times between
+// decisions (another seat, other install content) still spawn the same slots.
+void spawn_slots_match() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    std::printf("spawn draws keyed per slot\n");
+    // A stand-in for RND: 4096 values in [0,1) from the seed, one shared index.
+    struct Rnd {
+        float t[kRndTableSize];
+        uint32_t index = 0;
+        explicit Rnd(uint32_t seed) {
+            uint32_t x = seed * 2654435761u + 1u;
+            for (float& v : t) {
+                x = x * 1664525u + 1013904223u;
+                v = static_cast<float>(x >> 8) / 16777216.0f;
+            }
+        }
+        int chance(int pct) {  // SingleMission's Chance: no draw for 100 or 0
+            if (pct > 99) return 1;
+            if (pct < 1) return 0;
+            const int d = static_cast<int>(t[index++ & 0xfff] * 100.0f);
+            return d <= pct ? 1 : 0;
+        }
+    };
+    const int kSlots = 120;
+    std::vector<int> pct(kSlots);
+    for (int i = 0; i < kSlots; ++i) pct[i] = i == 0 ? 100 : 20 + (i * 37) % 70;
+    // extra[i]: the draws slot i's creation makes on this PC (only for a slot that spawned).
+    auto pass = [&](uint32_t seed, bool keyed, const std::vector<int>& extra, SpawnDrawLog* log) {
+        auto r = std::make_unique<Rnd>(seed);
+        std::vector<bool> spawned(kSlots);
+        r->index += 17;  // draws before the first decision (the help flight's picks)
+        for (int i = 0; i < kSlots; ++i) {
+            if (keyed) {
+                const uint32_t before = r->index, set = spawn_draw_index(seed, SpawnSite::Flight, static_cast<uint32_t>(i));
+                r->index = set;
+                if (log) log->add(i, SpawnSite::Flight, before, set);
+            }
+            spawned[i] = r->chance(pct[i]) != 0;
+            if (spawned[i]) r->index += static_cast<uint32_t>(extra[i]);
+        }
+        return spawn_map(spawned);
+    };
+    std::vector<int> host(kSlots), client(kSlots);
+    for (int i = 0; i < kSlots; ++i) {
+        host[i] = 30 + i % 7;
+        client[i] = host[i] + (i == 0 ? 197 : (i % 11 == 3 ? 4 : 0));  // the client's player flight draws more, and some types
+    }
+    int differ_unkeyed = 0, differ_keyed = 0;
+    std::string map_any;
+    for (uint32_t seed = 1; seed <= 50; ++seed) {
+        differ_unkeyed += pass(seed * 7919u, false, host, nullptr) != pass(seed * 7919u, false, client, nullptr);
+        const std::string a = pass(seed * 7919u, true, host, nullptr), b = pass(seed * 7919u, true, client, nullptr);
+        differ_keyed += a != b;
+        if (seed == 1) map_any = a;
+    }
+    std::printf("    50 seeds: unkeyed passes differ in %d, keyed in %d\n", differ_unkeyed, differ_keyed);
+    expect(differ_unkeyed > 40 && differ_keyed == 0,
+           "spawn_slots_match: with other draw counts per slot, the unkeyed passes spawn other slots and the keyed ones the same");
+    const size_t ones = static_cast<size_t>(std::count(map_any.begin(), map_any.end(), '1'));
+    expect(map_any.size() == kSlots && map_any[0] == '1' && ones > 30 && ones < 110,
+           "spawn_slots_match: the keyed pass still spawns by RandomChance (the 100% slot always, about half of the rest)");
+
+    // The index: in the table, the same for the same inputs, other for another seed, site or slot.
+    bool range = true;
+    int same_neighbour = 0;
+    for (uint32_t k = 0; k < 1000; ++k) {
+        const uint32_t v = spawn_draw_index(42, SpawnSite::Ground, k);
+        range = range && v < kRndTableSize && v == spawn_draw_index(42, SpawnSite::Ground, k);
+        same_neighbour += v == spawn_draw_index(42, SpawnSite::Ground, k + 1);
+    }
+    expect(range && same_neighbour < 5 && spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(2, SpawnSite::Flight, 3) &&
+               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::Ground, 3) &&
+               spawn_draw_index(1, SpawnSite::Flight, 3) != spawn_draw_index(1, SpawnSite::FillerDensity, 3) &&
+               spawn_draw_index(1, SpawnSite::HelpFlight, 0) != spawn_draw_index(1, SpawnSite::Flight, 0) &&
+               spawn_draw_index(1, SpawnSite::PlayerCalls, 0) != spawn_draw_index(1, SpawnSite::HelpFlight, 0),
+           "spawn draws: the keyed index is in the table, stable, and changes with the seed, the site and the slot");
+
+    // The manifest's per-slot draws: the host and the client name the slot whose creation drew differently.
+    SpawnDrawLog lh, lc;
+    pass(7919u, true, host, &lh);
+    pass(7919u, true, client, &lc);
+    const std::string dh = lh.slot_draws(), dc = lc.slot_draws();
+    const std::string first_h = dh.substr(0, dh.find(' ')), first_c = dc.substr(0, dc.find(' '));
+    expect(lh.decisions() == kSlots && lh.count(SpawnSite::Flight) == kSlots && first_h == "0:30" && first_c == "0:227" &&
+               dh != dc && spawn_map_hash(dh) != spawn_map_hash(dc),
+           "spawn draws: slot_draws gives each slot's creation draws (slot 0: 30 on the host, 227 on the client)");
+    SpawnDrawLog lp;
+    lp.add(-1, SpawnSite::Placed, 5, 9);
+    lp.add(-1, SpawnSite::Placed, 5, 9);
+    lp.add(4, SpawnSite::Ground, 10, 20);
+    expect(lp.placed() == 2 && lp.decisions() == 1 && lp.slot_draws().empty() && spawn_map({true, false, true}) == "101" &&
+               spawn_map_hash("101") != spawn_map_hash("100"),
+           "spawn draws: placed records are only counted; the map is one character per slot, hashed");
+}
+
+// Task 5b review minors: a rebuilt table keeps the joiners that were still catching up, and a table sent again is not
+// taken as a new one.
+void world_table_resend_tests() {
+    std::printf("key table resend and catch-up restart\n");
+    std::vector<WorldObjState2> all(100);
+    for (size_t i = 0; i < all.size(); ++i) all[i].key = static_cast<uint16_t>(i);
+    WorldCatchUp cu;
+    cu.add(2);
+    std::vector<uint16_t> got;
+    auto take = [&](int, const WorldObjState2* r, size_t n) {
+        for (size_t k = 0; k < n; ++k) got.push_back(r[k].key);
+        return true;
+    };
+    size_t done = 0;
+    cu.step(all.data(), all.size(), 1, take, [&](int, bool) { ++done; });
+    const size_t before = got.size();
+    cu.restart();
+    for (int i = 0; i < 10 && !cu.empty(); ++i) cu.step(all.data(), all.size(), 1, take, [&](int, bool) { ++done; });
+    expect(before == kWorldStatesMax && cu.empty() && done == 1 && got.size() == before + all.size() && got[before] == 0,
+           "catch-up: a rebuilt table restarts a joiner that was catching up from its first key instead of dropping it");
+
+    std::vector<WorldKeySlot> slots(200);
+    for (size_t i = 0; i < slots.size(); ++i) slots[i] = {static_cast<uint16_t>(i), 2, static_cast<uint32_t>(i * 3)};
+    auto send_all = [&](KeyTableAssembly& as, uint8_t table, const std::vector<WorldKeySlot>& v) {
+        uint8_t buf[kWorldMaxMessage];
+        const size_t parts = (v.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
+        int completed = 0;
+        for (size_t p = 0; p < parts; ++p) {
+            const size_t first = p * kKeySlotsPerPart, n = (std::min)(kKeySlotsPerPart, v.size() - first);
+            const size_t len = encode_key_table_part(0x1234u, table, static_cast<uint8_t>(p), static_cast<uint8_t>(parts),
+                                                     v.data() + first, n, buf, sizeof(buf));
+            WorldKeyTableHead h{};
+            const WorldKeySlot* r = nullptr;
+            if (len && decode_key_table_part(buf, len, h, &r) == Status::Ok && as.add(h, r)) ++completed;
+        }
+        return completed;
+    };
+    KeyTableAssembly as;
+    const int first = send_all(as, 3, slots), again = send_all(as, 3, slots);
+    std::vector<WorldKeySlot> changed = slots;
+    changed[150].members = 0;
+    const int other = send_all(as, 3, changed), next = send_all(as, 4, changed);
+    expect(first == 1 && again == 0 && other == 1 && next == 1 && as.table_id() == 4 && as.slots()[150].members == 0,
+           "keys: the same table again is not new (no second log line); another content or table id is");
+}
+
+void world_stream_tests() {
+    std::printf("world stream\n");
+    expect(sizeof(WorldObjState) == 35 && sizeof(WorldEventRec) == 8 && kWorldEventsBytes == 525,
+           "stream: sizes (a seat's pose 35; events 8 each, 525)");
+    ObjPose p{{123456.789, -98765.4321, 3048.25}, {250.0f, -31.5f, 4.2f}, {0.2f, 3.1f, -1.4f}, {0.05f, -0.3f, 1.2f}};
+    WorldObjState q{};
+    quantise(p, &q);
+    ObjPose r{};
+    dequantise(q, &r);
+    bool close = true;
+    for (int i = 0; i < 3; ++i) {
+        close = close && std::fabs(r.pos[i] - p.pos[i]) <= 0.005 && std::fabs(r.vel[i] - p.vel[i]) <= 0.025f &&
+                std::fabs(r.rates[i] - p.rates[i]) <= 0.0005f;
+        double da = std::fmod(std::fabs(r.ang[i] - p.ang[i]), 6.283185307);
+        if (da > 3.14159265) da = 6.283185307 - da;
+        close = close && da <= 0.0001;
+    }
+    expect(close, "stream: quantisation within half a step (5 mm, 2.5 cm/s, 0.0001 rad, 0.0005 rad/s)");
+    ObjPose big{{1e9, -1e9, std::numeric_limits<double>::quiet_NaN()}, {5000, -5000, 0}, {0, 0, 0}, {100, -100, 0}};
+    quantise(big, &q);
+    expect(q.pos[0] == INT32_MAX && q.pos[1] == INT32_MIN && q.pos[2] == 0 && q.vel[0] == INT16_MAX &&
+               q.vel[1] == INT16_MIN && q.rates[0] == INT16_MAX,
+           "stream: out-of-range values clamp, NaN gives 0");
+    ObjPose wrap{{0, 0, 0}, {0, 0, 0}, {3.14159265358979f, -3.14159265358979f, 7.0f}, {0, 0, 0}};
+    quantise(wrap, &q);
+    dequantise(q, &r);
+    expect(std::fabs(std::fabs(r.ang[0]) - 3.14159265f) < 0.001f && std::fabs(r.ang[2] - (7.0f - 6.2831853f)) < 0.001f,
+           "stream: angles wrap into -pi..pi");
+
+    std::vector<WorldObjState2> recs(kWorldStatesMax + 1);
+    for (size_t i = 0; i < recs.size(); ++i) recs[i].key = static_cast<uint16_t>(i);
+    uint8_t b[1100];
+    size_t msgs = 0, total = 0;
+    world_batches(recs.data(), 60, kWorldStatesMax, [&](const WorldObjState2*, size_t k) {
+        ++msgs;
+        total += k;
+    });
+    expect(msgs == 2 && total == 60, "stream: 60 states make 2 messages");
+    WorldEventRec ev[3] = {{kEventDestroyed, 1, 3, 1, 0}, {kEventAwake, 1, 4, 0, 0}, {kEventPlacedDamage, 3, 12, 7, 60}};
+    WorldEventsHead eh{};
+    const WorldEventRec* er = nullptr;
+    const size_t en = encode_world_events(2, 5000, ev, 3, b, sizeof(b));
+    expect(en == 13 + 24 && decode_world_events(b, en, eh, &er) == Status::Ok && eh.count == 3 && er[2].value == 60,
+           "stream: events round-trip");
+
+    expect(world_send_interval(5000) == 0.1 && world_send_interval(50000) == 0.5 && world_send_interval(200000) == 1.0 &&
+               world_send_interval(std::numeric_limits<double>::quiet_NaN()) == 1.0,
+           "stream: 10 Hz near (< 20 km), 2 Hz to 80 km, 1 Hz beyond");
+
+    WorldEventTracker tr;
+    std::vector<WorldEventRec> out;
+    WorldSeen s0;
+    s0.alive = true;
+    s0.asleep = true;
+    tr.observe(1, 5, 0, s0, &out);
+    const bool first_silent = out.empty();
+    WorldSeen s1 = s0;
+    s1.asleep = false;
+    s1.awake = true;
+    tr.observe(1, 5, 0, s1, &out);
+    WorldSeen s2 = s1;
+    s2.level = 3;
+    tr.observe(1, 5, 0, s2, &out);
+    WorldSeen s3 = s2;
+    s3.alive = false;
+    s3.level = 5;
+    tr.observe(1, 5, 0, s3, &out);
+    tr.observe(1, 5, 0, s3, &out);  // nothing more once destroyed
+    WorldSeen fl;
+    fl.waypoint = 2;
+    tr.observe(1, 4, kFlightKey, fl, &out);  // first sighting: remembered
+    fl.waypoint = 3;
+    tr.observe(1, 4, kFlightKey, fl, &out);
+    tr.observe(1, 4, kFlightKey, fl, &out);  // unchanged: nothing
+    WorldSeen pl;
+    tr.observe(3, 12, 7, pl, &out);
+    pl.level = 40;
+    tr.observe(3, 12, 7, pl, &out);
+    expect(first_silent && out.size() == 4 && out[0].event == kEventAwake && out[1].event == kEventDestroyed &&
+               out[2].event == kEventWaypoint && out[2].value == 3 && out[2].b == kFlightKey &&
+               out[3].event == kEventPlacedDamage && out[3].value == 40,
+           "stream: events on change only: awake, destroyed once, a flight's waypoint, placed damage delta");
+
+    // Bytes per second, the T6 estimate: 8 objects near (10 Hz) + 17 far (1 Hz) a second.
+    const size_t per_s = world_states_bytes(8) * 10 + world_states_bytes(17);
+    std::printf("    estimate: 25 movers (8 near) = %zu bytes/s of states before UDP/ENet headers\n", per_s);
+    expect(per_s < 4000, "stream: a typical mission's states stay under 4 KB/s");
+
+    // Loopback: the host core's world queue reaches a welcomed client core's world ring.
+    FakeHost h;
+    if (!h.start()) return expect(false, "stream loopback: host core");
+    auto c = std::make_unique<ClientCore>();
+    c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+    CcRx rx;
+    const bool welcomed = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+    const bool sent = h.core.send_world(h.slot, h.gen, b, en, true) &&
+                      h.core.send_world(h.slot, h.gen, b, 0, false) == false;
+    uint8_t sb[1100];
+    const size_t sn = encode_world_states(1, 1000, 0, recs.data(), kWorldStatesMax, sb, sizeof(sb));
+    const bool sent2 = h.core.send_world(h.slot, h.gen, sb, sn, false);
+    WorldPacket got[8];
+    size_t ng = 0;
+    bool have_e = false, have_s = false;
+    cc_run(&h, nullptr, *c, rx, 3.0, [&] {
+        ng = c->poll_world(got, 8);
+        for (size_t i = 0; i < ng; ++i) {
+            have_e = have_e || peek_world_type(got[i].data, got[i].len) == 24;
+            have_s = have_s || (peek_world_type(got[i].data, got[i].len) == 23 && got[i].len == kWorldStatesBytes);
+        }
+        return have_e && have_s;
+    });
+    expect(welcomed && sent && sent2 && have_e && have_s && c->counters().world >= 2,
+           "stream loopback: events (reliable) and a full states message (unreliable) arrive");
+    c->stop(false);
+    h.core.stop(false);
+}
+
+void world_snapshot_tests() {
+    std::printf("world snapshot\n");
+    expect(sizeof(WorldSnapshotMsg) == 15, "snapshot: a 15-byte head, then WorldEvents parts");
+    WorldEventTracker tr;
+    std::vector<WorldEventRec> ev;
+    WorldSeen awake;
+    awake.awake = true;
+    tr.observe(1, 2, 0, awake, &ev);
+    WorldSeen dead;
+    dead.alive = false;
+    tr.observe(1, 3, 1, dead, &ev);
+    WorldSeen sleeping;
+    sleeping.asleep = true;
+    tr.observe(1, 3, 0, sleeping, &ev);
+    WorldSeen placed;
+    placed.level = 40;
+    tr.observe(3, 12, 7, placed, &ev);
+    WorldSeen intact;
+    tr.observe(3, 12, 8, intact, &ev);
+    WorldSeen flight;
+    flight.waypoint = 4;
+    tr.observe(1, 2, kFlightKey, flight, &ev);
+    std::vector<WorldEventRec> snap;
+    tr.snapshot(&snap);
+    // Everything above was the mission's start: only the flight's waypoint differs from what a fresh copy has.
+    expect(ev.empty() && snap.size() == 1 && snap[0].event == kEventWaypoint && snap[0].value == 4,
+           "snapshot: the start state is not resent (only the flights' waypoints)");
+    // The host flies alone: a kill, a building hit, a flight woken, then a client joins.
+    WorldSeen killed;
+    killed.alive = false;
+    tr.observe(1, 2, 0, killed, &ev);
+    WorldSeen hit;
+    hit.level = 70;
+    tr.observe(3, 12, 8, hit, &ev);
+    WorldSeen woke = sleeping;
+    woke.asleep = false;
+    woke.awake = true;
+    tr.observe(1, 3, 0, woke, &ev);
+    snap.clear();
+    tr.snapshot(&snap);
+    bool has_kill = false, has_hit = false, has_wake = false, has_old_dead = false;
+    for (const auto& r : snap) {
+        has_kill = has_kill || (r.event == kEventDestroyed && r.a == 2 && r.b == 0);
+        has_old_dead = has_old_dead || (r.event == kEventDestroyed && r.a == 3 && r.b == 1);
+        has_hit = has_hit || (r.event == kEventPlacedDamage && r.b == 8 && r.value == 70);
+        has_wake = has_wake || (r.event == kEventAwake && r.a == 3 && r.b == 0);
+    }
+    expect(has_kill && has_hit && has_wake && !has_old_dead,
+           "snapshot: the first joiner gets every death, hit and wake-up since the start (not what was dead at the start)");
+    std::vector<WorldEventRec> wps;
+    tr.waypoints(&wps);
+    expect(wps.size() == 1 && wps[0].value == 4, "snapshot: the periodic waypoint resend lists every flight");
+    WorldSnapshotMsg h{};
+    h.mission_id = 9;
+    h.host_ms = 600000;
+    h.records = 5;
+    h.parts = 1;
+    uint8_t b[32];
+    WorldSnapshotMsg r{};
+    expect(encode(h, b, sizeof(b)) == 15 && peek_world_type(b, 15) == 26 && decode(b, 15, r) == Status::Ok &&
+               r.host_ms == 600000 && r.parts == 1,
+           "snapshot: head round trip");
+    std::printf("    estimate: 150 records = 3 parts, %zu bytes once per join\n",
+                sizeof(WorldSnapshotMsg) + 3 * sizeof(WorldEventsHead) + 150 * sizeof(WorldEventRec));
+    // The client core takes the head and its parts into the never-dropped ring, in order.
+    FakeHost fh;
+    if (!fh.start()) return expect(false, "snapshot loopback: host core");
+    auto c = std::make_unique<ClientCore>();
+    c->start("127.0.0.1", fh.core.port(), cc_hello(0), cc_client_log, test_auth());
+    CcRx rx;
+    const bool welcomed = cc_run(&fh, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+    uint8_t e[600];
+    const size_t en = encode_world_events(1, 600000, snap.data(), snap.size(), e, sizeof(e));
+    const bool sent = fh.core.send_world(fh.slot, fh.gen, b, 15, true) && fh.core.send_world(fh.slot, fh.gen, e, en, true);
+    WorldPacket got[4];
+    std::vector<uint8_t> order;
+    cc_run(&fh, nullptr, *c, rx, 3.0, [&] {
+        const size_t n = c->poll_world(got, 4);
+        for (size_t i = 0; i < n; ++i) order.push_back(peek_world_type(got[i].data, got[i].len));
+        return order.size() >= 2;
+    });
+    expect(welcomed && sent && order.size() == 2 && order[0] == 26 && order[1] == 24,
+           "snapshot loopback: the head, then its events, reach the client in order");
+    c->stop(false);
+    fh.core.stop(false);
+}
+
+void world_avatar_tests() {
+    std::printf("world jet state\n");
+    expect(sizeof(AvatarStateMsg) == 20, "jet state: 20 bytes (reliable, on change)");
+    AvatarStateMsg a{};
+    a.peer = 2;
+    a.seq = 7;
+    a.radar_mode = 3;
+    a.target_kind = 1;
+    a.target_a = 4;
+    a.target_b = 1;
+    a.config = 0x0900;
+    uint8_t b[32];
+    AvatarStateMsg r{};
+    expect(encode(a, b, sizeof(b)) == 20 && peek_world_type(b, 20) == 25 && decode(b, 20, r) == Status::Ok &&
+               r.peer == 2 && r.radar_mode == 3 && r.target_a == 4 && r.config == 0x0900 &&
+               decode(b, 19, r) == Status::Truncated,
+           "jet state: round trip");
+    expect(radar_mode_of(1, 0, false) == 0 && radar_mode_of(2, 1, false) == 1 && radar_mode_of(3, 2, true) == 2 &&
+               radar_mode_of(4, 3, true) == 3 && radar_mode_of(4, 3, false) == 1 && radar_mode_of(5, 0, false) == 0,
+           "jet state: radar block to detect-interface mode (off, search, track, lock; ground map off)");
+    AvatarStateMsg p = a;
+    p.seq = 8;
+    expect(!avatar_state_differs(a, p), "jet state: only the visible fields count as a change");
+    p.config = 0x0100;
+    expect(avatar_state_differs(a, p), "jet state: a configuration change is a change");
+    AvatarStateMsg none{};
+    expect(avatar_lock_started(none, a) && !avatar_lock_started(a, a), "jet state: the RWR hears a new lock once");
+    AvatarStateMsg other = a;
+    other.target_b = 2;
+    expect(avatar_lock_started(a, other), "jet state: a lock on another target warns that target");
+    std::printf("    estimate: a state change is 20 bytes; a few per minute (locks, gear, flaps)\n");
+    AvatarStateCache cache;
+    AvatarStateMsg host{}, c1{}, c2{};
+    host.peer = 0;
+    host.config = 0x0800;  // gear down
+    c1.peer = 1;
+    c1.radar_mode = 3;
+    c2.peer = 2;
+    cache.set(host);
+    cache.set(c1);
+    cache.set(c2);
+    AvatarStateMsg got[5];
+    const size_t n2 = cache.for_joiner(2, got);
+    expect(n2 == 2 && got[0].peer == 0 && got[0].config == 0x0800 && got[1].peer == 1 && got[1].radar_mode == 3,
+           "jet state: a joiner gets the host's and the other clients' current states, not its own");
+    cache.forget(2);
+    cache.forget(1);
+    const size_t n3 = cache.for_joiner(2, got);
+    expect(n3 == 1 && got[0].peer == 0, "jet state: a reconnecting client gets the current lock and gear of who is left");
+}
+
+void world_seat_rule_tests() {
+    std::printf("world seats and queues\n");
+    {
+        SeatBook book;
+        book.reset(SeatPlan{3, 0});  // two seats to give: #2 and #3
+        const int a = book.claim(0xA), b = book.claim(0xB);
+        expect(a == 1 && b == 2 && book.claim(0xC) == -1, "seat book: two seats, the third client gets none");
+        book.release(0xA);
+        expect(!book.active(0xA) && book.claim(0xA) == 1 && book.active(0xA),
+               "seat book: a released seat comes back to the same tag");
+        book.release(0xA);
+        expect(book.claim(0xC) == 1 && book.claim(0xA) == -1,
+               "seat book: with no free seat left, a new client takes the released one; its old owner then gets none");
+        book.release(0xC);
+        book.release(0xB);
+        expect(book.claim(0xA) == 1 || book.claim(0xA) == 2, "seat book: a seat is free again after the others leave");
+        expect(book.claim(0) == -1, "seat book: tag 0 never gets a seat");
+    }
+    {
+        const SeatPlan host1{4, 0}, host2{4, 1}, pair{2, 0};
+        int taken[3] = {};
+        const int a1 = assign_seat(host1, taken, 0);
+        taken[0] = a1;
+        const int a2 = assign_seat(host1, taken, 1);
+        expect(a1 == 1 && a2 == 2, "seats: the host flies #1: clients get #2, then #3");
+        const int b1 = assign_seat(host2, taken, 0);
+        taken[0] = b1;
+        const int b2 = assign_seat(host2, taken, 1);
+        expect(b1 == 0 && b2 == 2, "seats: the host flies #2: clients get #1, then #3");
+        taken[0] = 1;
+        expect(assign_seat(pair, taken, 1) == -1 && assign_seat(SeatPlan{}, taken, 0) == -1,
+               "seats: none free in a two-ship with one client, or without a plan");
+    }
+    {
+        HostCore core;  // not started: the seat table and the queues work without the thread
+        core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 1});
+        const int s1 = core.seat_for(0xAAAA), s2 = core.seat_for(0xBBBB);
+        expect(s1 == 0 && s2 == 2 && core.seat_for(0xAAAA) == 0 && core.seat_for(0) == -1 && core.mission_id() == 77,
+               "seats: two clients by tag, the same tag keeps its seat, tag 0 gets none");
+        core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 0});
+        expect(core.seat_for(0xBBBB) == 1 && core.seat_plan().host_member == 0,
+               "seats: a new mission gives the seats out again");
+        uint8_t m[100] = {};
+        size_t states = 0, events = 0;
+        while (core.send_world(0, 0, m, sizeof(m), false)) ++states;
+        while (core.send_world(0, 0, m, sizeof(m), true)) ++events;
+        expect(states == HostCore::kWorldStatesCap && events == HostCore::kWorldEventsCap,
+               "queues: a full states queue leaves the events' queue free (then 256 events)");
+    }
+    {  // the client's events ring: never dropped; full ends the session (QueueFull)
+        FakeHost h;
+        if (!h.start()) return expect(false, "queues loopback: host core");
+        auto c = std::make_unique<ClientCore>();
+        c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
+        CcRx rx;
+        const bool welcomed = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
+        WorldEventRec ev{kEventAwake, 1, 1, 0, 0};
+        uint8_t b[64];
+        const size_t n = encode_world_events(1, 0, &ev, 1, b, sizeof(b));
+        size_t sent = 0;
+        const bool ended = cc_run(&h, nullptr, *c, rx, 8.0, [&] {
+            for (int k = 0; k < 32 && sent < 400; ++k)
+                if (h.core.send_world(h.slot, h.gen, b, n, true)) ++sent;
+            return rx.has(ClientEvent::Disconnected);
+        });
+        expect(welcomed && ended && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::QueueFull) &&
+                   c->counters().world == ClientCore::kWorldEventsIn,
+               "queues: a client that does not drain 256 world events ends with QueueFull, none silently dropped");
+        c->stop(false);
+        h.core.stop(false);
+    }
+}
+
+void world_mission_tests() {
+    std::printf("world mission transfer\n");
+    // Sizes are part of the wire format (v3); a chunk stays under ENet's 1,024-byte packet limit and one datagram.
+    expect(sizeof(MissionRequestMsg) == 12 && sizeof(MissionOfferMsg) == 23 && sizeof(MissionChunkHead) == 12 &&
+               kMissionChunkMax == 972 && kMissionChunkMax < 1200,
+           "mission: message sizes (12, 23, 12 + 960)");
+    uint8_t b[kMissionChunkMax + 8];
+    MissionRequestMsg rq{};
+    rq.have_id = 7;
+    MissionRequestMsg rq2{};
+    expect(encode(rq, b, sizeof(b)) == 12 && peek_world_type(b, 12) == 20 && decode(b, 12, rq2) == Status::Ok &&
+               rq2.have_id == 7 && decode(b, 11, rq2) == Status::Truncated,
+           "mission: request round trip");
+    MsgType mt{};
+    expect(peek_type(b, 12, mt) == Status::BadType, "mission: the v2-style peek_type does not take world types");
+
+    std::vector<uint8_t> msn(70000);
+    for (size_t i = 0; i < msn.size(); ++i) msn[i] = static_cast<uint8_t>((i % 2) ? 0 : "[AircraftMission001]\n"[i / 2 % 21]);
+    const std::string sidecar = "version=1\nseed=12345\ndensity=3\n";
+    std::vector<uint8_t> packed;
+    uint32_t id = 0, raw = 0;
+    expect(pack_mission(sidecar, msn, &packed, &id, &raw) && id != 0 && raw == 16 + sidecar.size() + msn.size() &&
+               packed.size() < msn.size() / 4,
+           "mission: pack compresses a UTF-16 ini");
+    std::string side2;
+    std::vector<uint8_t> msn2;
+    const char* why = "";
+    expect(unpack_mission(packed, id, raw, &side2, &msn2, &why) && side2 == sidecar && msn2 == msn,
+           "mission: unpack gives the same sidecar and file");
+    std::vector<uint8_t> bad = packed;
+    bad[bad.size() / 2] ^= 0x5a;
+    expect(!unpack_mission(bad, id, raw, &side2, &msn2, &why), "mission: a corrupted package is refused (CRC)");
+    expect(!unpack_mission(packed, id, raw + 1, &side2, &msn2, &why), "mission: a wrong unpacked size is refused");
+
+    MissionOfferMsg o{};
+    o.status = kOfferOk;
+    o.mission_id = id;
+    o.packed_bytes = static_cast<uint32_t>(packed.size());
+    o.raw_bytes = raw;
+    o.chunk_bytes = kMissionChunkData;
+    o.chunk_count = static_cast<uint16_t>(mission_chunk_count(packed.size()));
+    MissionOfferMsg o2{};
+    expect(encode(o, b, sizeof(b)) == 23 && decode(b, 23, o2) == Status::Ok && o2.chunk_count == o.chunk_count,
+           "mission: offer round trip");
+    MissionAssembly as;
+    expect(as.begin(o) && as.count() == o.chunk_count, "mission: assembly accepts the offer");
+    MissionOfferMsg wrong = o;
+    wrong.chunk_count++;
+    MissionAssembly as2;
+    expect(!as2.begin(wrong), "mission: an offer with an inconsistent chunk count is refused");
+    // Last chunk first, then the rest in order, one duplicate.
+    bool order_ok = true;
+    for (int k = 0; k <= o.chunk_count; ++k) {
+        const uint16_t i = static_cast<uint16_t>(k == 0 ? o.chunk_count - 1 : k - 1);
+        const size_t n = encode_mission_chunk(id, i, packed.data(), packed.size(), b, sizeof(b));
+        MissionChunkHead ch{};
+        const uint8_t* pl = nullptr;
+        order_ok = order_ok && n > 12 && n <= kMissionChunkMax && decode_mission_chunk(b, n, ch, &pl) == Status::Ok;
+        const MissionAssembly::Add r = as.add(ch, pl);
+        if (k == o.chunk_count) order_ok = order_ok && r == MissionAssembly::Add::Duplicate;
+        else if (k == o.chunk_count - 1) order_ok = order_ok && r == MissionAssembly::Add::Done;
+        else order_ok = order_ok && r == MissionAssembly::Add::Ok;
+    }
+    expect(order_ok && as.complete() && as.bytes() == packed, "mission: chunks reassemble out of order, duplicates ignored");
+    expect(encode_mission_chunk(id, o.chunk_count, packed.data(), packed.size(), b, sizeof(b)) == 0,
+           "mission: no chunk past the end");
+    {
+        const size_t n = encode_mission_chunk(id, 0, packed.data(), packed.size(), b, sizeof(b));
+        MissionChunkHead ch{};
+        const uint8_t* pl = nullptr;
+        expect(decode_mission_chunk(b, n - 1, ch, &pl) == Status::Truncated &&
+                   decode_mission_chunk(b, n + 1, ch, &pl) == Status::Oversized,
+               "mission: chunk length must match its head");
+        ch.mission_id = id + 1;
+        MissionAssembly as3;
+        as3.begin(o);
+        decode_mission_chunk(b, n, ch, &pl);
+        ch.mission_id = id + 1;
+        expect(as3.add(ch, pl) == MissionAssembly::Add::Bad, "mission: a chunk of another mission is refused");
+    }
+
+    // Loopback: the host core answers a fetch with "none", then sends the mission once it is set.
+    if (enet_initialize() != 0) {
+        expect(false, "mission loopback: enet_initialize");
+        return;
+    }
+    {
+        HostCore core;
+        static std::atomic<int> none_seen{0};
+        none_seen = 0;
+        core.start("127.0.0.1", 0, [](const char* line) {
+            if (std::strstr(line, "none yet")) none_seen.fetch_add(1);
+        }, test_key());
+        for (int i = 0; i < 2000 && core.state() != HostCore::State::Running; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        auto wait_take = [](MissionFetch& f, std::vector<uint8_t>* g, MissionOfferMsg* o, int ms) {
+            for (int i = 0; i < ms / 10; ++i) {
+                if (f.take(g, o)) return true;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            return false;
+        };
+        auto fetch = std::make_unique<MissionFetch>();
+        const bool started = fetch->start("127.0.0.1", core.port(), 0x1234u, test_auth(), nullptr, 200);
+        for (int i = 0; i < 300 && none_seen.load() == 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        expect(started && none_seen.load() >= 1 && fetch->state() == MissionFetch::State::Running,
+               "mission loopback: the host says none yet, the fetch keeps asking");
+        core.set_mission(packed, id, raw, SeatPlan{4, 1});  // the host flies #2
+        std::vector<uint8_t> got;
+        MissionOfferMsg go{};
+        expect(wait_take(*fetch, &got, &go, 10000) && got == packed && go.mission_id == id && go.seat == 0 &&
+                   go.host_seat == 1 && !fetch->take(&got, &go),
+               "mission loopback: the fetch receives the mission once; the host (#2) gives it seat #1");
+        std::this_thread::sleep_for(std::chrono::milliseconds(700));  // a few polls: the host answers Same
+        expect(core.missions_sent() == 1 && fetch->latest_id() == id && !fetch->take(&got, &go),
+               "mission loopback: later polls of the same mission send nothing (Same)");
+        // The host changes its mission in the menus: the poll fetches it before the next Accept.
+        std::vector<uint8_t> msn_b = msn;
+        msn_b[10] ^= 1;
+        std::vector<uint8_t> packed_b;
+        uint32_t id_b = 0, raw_b = 0;
+        pack_mission(sidecar, msn_b, &packed_b, &id_b, &raw_b);
+        core.set_mission(packed_b, id_b, raw_b, SeatPlan{4, 1});
+        expect(wait_take(*fetch, &got, &go, 10000) && go.mission_id == id_b && got == packed_b &&
+                   fetch->latest_id() == id_b && core.missions_sent() == 2,
+               "mission loopback: a new host mission is fetched by the next poll");
+        // Seats: released when the client's connections close, given back to the same tag while still free.
+        const uint8_t seat_a = go.seat;
+        fetch->stop();
+        fetch.reset();
+        for (int i = 0; i < 200 && core.seat_active(0x1234u); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        expect(!core.seat_active(0x1234u), "seats: a closed fetch connection releases its seat");
+        auto again = std::make_unique<MissionFetch>();
+        again->start("127.0.0.1", core.port(), 0x1234u, test_auth(), nullptr, 200);
+        const bool back = wait_take(*again, &got, &go, 10000);
+        expect(back && go.seat == seat_a, "seats: a restarted client with the same tag gets its old seat back");
+        again->stop();
+        core.stop(false);
+    }
+    enet_deinitialize();
+}
+
+void world_seat_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    std::printf("world seat\n");
+    expect(decide_seat(1, 2).apply && decide_seat(1, 2).member == 1, "world seat: 1-2 in a two-ship");
+    expect(decide_seat(3, 4).apply && decide_seat(3, 4).member == 3, "world seat: 1-4 in a four-ship");
+    expect(!decide_seat(1, 1).apply && !decide_seat(2, 2).apply, "world seat: too few members is stock");
+    expect(!decide_seat(0, 4).apply && !decide_seat(-1, 4).apply, "world seat: 0 or none is stock");
+    expect(!decide_seat(1, 0).apply && !decide_seat(1, 49).apply, "world seat: implausible member count is stock");
+    expect(parse_seat(L"1") == 1 && parse_seat(L"47") == 47 && parse_seat(L"254") == 254, "world seat: parse 1, 47 and 254");
+    expect(waypoint_policy() == WaypointPolicy::FollowHost && apply_host_waypoint(WaypointPolicy::FollowHost, true) &&
+               apply_host_waypoint(WaypointPolicy::OwnFlightChooses, false) &&
+               !apply_host_waypoint(WaypointPolicy::OwnFlightChooses, true),
+           "waypoints: follow the host for now; the later policy leaves only our own flight to us");
+    expect(parse_seat(L"0") == -1 && parse_seat(L"255") == -1 && parse_seat(L"") == -1 && parse_seat(L"x") == -1 &&
+               parse_seat(L"-1") == -1 && parse_seat(L"1 ") == -1 && parse_seat(nullptr) == -1,
+           "world seat: parse refuses 0, 255, empty, junk");
+}
+
+void world_remote_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    std::printf("world remote\n");
+    expect(should_mark_remote(0x01000003, 0x01000001, true), "world remote: an AI object is marked");
+    expect(!should_mark_remote(0x01000001, 0x01000001, true), "world remote: the player is not marked");
+    expect(!should_mark_remote(0x01000003, 0x01000001, false) && !should_mark_remote(0xffffffffu, 1, true),
+           "world remote: unresolved or -1 ids are not marked");
+    expect(block_damage(true, 0x40 | 0x3, 0x40), "world remote: damage to a REMOTEOBJECT object is blocked");
+    expect(!block_damage(false, 0x40, 0x40), "world remote: nothing is blocked while the remote world is off");
+    expect(!block_damage(true, 0x3, 0x40) && !block_damage(true, 0xffffffffu, 0),
+           "world remote: a local object, or an unknown mask, is not blocked");
+    expect(log_milestone(1) && log_milestone(10) && log_milestone(1000) && !log_milestone(2) && !log_milestone(11) &&
+               !log_milestone(20) && !log_milestone(0),
+           "world remote: log at 1, 10, 100, ...");
+    RemoteCounts c;
+    c.count(RemoteKind::Aircraft);
+    c.count(RemoteKind::Aircraft);
+    c.count(RemoteKind::Ground);
+    c.count(RemoteKind::Placed);
+    c.player = 1;
+    expect(format_remote_counts(c) == "marked 2 aircraft, 1 ground-group members, 1 placed objects remote; player 1, "
+                                      "already 0, unresolved 0, faulted 0",
+           "world remote: counts line");
+}
+
+void world_files_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    std::printf("world files\n");
+    ManifestEntry a;
+    a.kind = ManifestEntry::Aircraft, a.a = 3, a.b = 1, a.type = "F-4E", a.side = 'F';
+    a.pos[0] = 1234.5, a.pos[1] = -0.4, a.pos[2] = -1234.5;
+    a.heading = -0.00001f, a.has_pose = true, a.has_id = true, a.id = 0x01000005;
+    expect(format_manifest_line(a) == "A 003.01 type=F-4E side=F pos=1235,0,-1235 hdg=0.0 id=0x01000005",
+           "world manifest: aircraft line, rounding, heading wrap");
+    a.heading = 3.14159265f / 2;
+    a.type.clear();
+    expect(format_manifest_line(a) == "A 003.01 type=? side=F pos=1235,0,-1235 hdg=90.0 id=0x01000005",
+           "world manifest: empty type, 90 degrees");
+    expect(heading_tenths(6.2831f) == 0 && heading_tenths(-3.14159265f / 2) == 2700 &&
+               heading_tenths(std::numeric_limits<float>::quiet_NaN()) == 0,
+           "world manifest: heading wraps to 0..359.9");
+    ManifestEntry g;
+    g.kind = ManifestEntry::Ground, g.a = 40, g.b = -1, g.state = ManifestEntry::Absent;
+    expect(format_manifest_line(g) == "G 040.-- absent", "world manifest: absent slot");
+    ManifestEntry p;
+    p.kind = ManifestEntry::Placed, p.a = 12, p.b = 7, p.state = ManifestEntry::Model;
+    p.pos[0] = 10, p.pos[1] = 20, p.has_pose = true;
+    expect(format_manifest_line(p) == "P 0012.0007 model pos=10,20,0", "world manifest: placed model, no heading");
+    ManifestEntry u;
+    u.kind = ManifestEntry::Aircraft, u.a = 0, u.b = 2, u.state = ManifestEntry::Unresolved, u.has_id = true;
+    u.id = 0xffffffffu;
+    expect(format_manifest_line(u) == "A 000.02 unresolved id=0xffffffff", "world manifest: unresolved member");
+    ManifestEntry bad = a;
+    bad.pos[1] = std::numeric_limits<double>::infinity();
+    expect(format_manifest_line(bad).find("pos=bad") != std::string::npos, "world manifest: non-finite position");
+    std::vector<ManifestEntry> v{p, g, a, u};
+    ManifestEntry a0 = a;
+    a0.b = 0;
+    v.push_back(a0);
+    const std::string text = format_manifest({"# head", "H seed=1"}, v);
+    expect(v[0].kind == 'A' && v[0].a == 0 && v[1].a == 3 && v[1].b == 0 && v[2].b == 1 && v[3].kind == 'G' &&
+               v[4].kind == 'P',
+           "world manifest: sorted by kind, slot, member");
+    expect(text.rfind("# head\nH seed=1\nA 000.02", 0) == 0 &&
+               text.find("C aircraft=2 aircraft_absent_slots=0 aircraft_unresolved=1 ground=0 ground_absent_slots=1 "
+                         "ground_unresolved=0 placed_objects=0 placed_models=1 placed_none=0 placed_unresolved=0\n") !=
+                   std::string::npos,
+           "world manifest: header first, counts last");
+
+    WorldSidecar s;
+    s.msn = "world_007.msn", s.seed = 4000000000u, s.has_seed = true, s.density = 3, s.mission_start = 0;
+    s.theatre = "GermanyCE", s.aircraft = "F-100D", s.mission_type = 1;
+    s.year = 1965, s.month = 7, s.day = 4, s.hour = 8, s.minute = 30, s.second = 5, s.weather = 2;
+    WorldSidecar r;
+    std::string err;
+    const bool ok = parse_sidecar(format_sidecar(s), &r, &err);
+    expect(ok && r.msn == s.msn && r.seed == s.seed && r.density == 3 && r.mission_start == 0 &&
+               r.theatre == "GermanyCE" && r.aircraft == "F-100D" && r.mission_type == 1 && r.year == 1965 &&
+               r.month == 7 && r.day == 4 && r.hour == 8 && r.minute == 30 && r.second == 5 && r.weather == 2,
+           "world sidecar: round trip");
+    expect(parse_sidecar("version=1\r\nseed=5\r\n\r\n# c\r\nfuture=x\r\n", &r, &err) && r.seed == 5 &&
+               r.density == -1,
+           "world sidecar: CRLF, comments, unknown keys, defaults");
+    expect(!parse_sidecar("version=1\n", &r, &err) && err == "no seed", "world sidecar: seed required");
+    expect(!parse_sidecar("seed=1\n", &r, &err), "world sidecar: version required");
+    expect(!parse_sidecar("version=2\nseed=1\n", &r, &err), "world sidecar: other version refused");
+    expect(!parse_sidecar("version=1\nseed=-1\n", &r, &err) && !parse_sidecar("version=1\nseed=x\n", &r, &err) &&
+               !parse_sidecar("version=1\nseed=4294967296\n", &r, &err),
+           "world sidecar: bad seeds refused");
+    expect(!parse_sidecar("version=1\nseed=1\ndensity=4\n", &r, &err) &&
+               !parse_sidecar("version=1\nseed=1\ndate=1965-07\n", &r, &err) &&
+               !parse_sidecar("version=1\nseed=1\njunk\n", &r, &err),
+           "world sidecar: bad values refused");
+
+    {
+        ManifestEntry pe;
+        expect(parse_manifest_line("A 003.01 type=F-4E side=F pos=1235,0,-1235 hdg=90.0 id=0x01000005", &pe) &&
+                   pe.kind == 'A' && pe.a == 3 && pe.b == 1 && pe.type == "F-4E" && pe.side == 'F' && pe.has_pose &&
+                   pe.pos[0] == 1235 && pe.pos[2] == -1235 && std::fabs(pe.heading - 1.5707963f) < 1e-4f &&
+                   pe.has_id && pe.id == 0x01000005 && pe.state == ManifestEntry::Object,
+               "world manifest: parse an object line back");
+        expect(parse_manifest_line("G 040.-- absent", &pe) && pe.b == -1 && pe.state == ManifestEntry::Absent &&
+                   parse_manifest_line("P 0012.0007 model pos=10,20,0", &pe) && pe.state == ManifestEntry::Model &&
+                   !parse_manifest_line("H seed=1", &pe) && !parse_manifest_line("C aircraft=2", &pe) &&
+                   !parse_manifest_line("# x", &pe),
+               "world manifest: parse absent and model lines; header and counts are not entries");
+    }
+    expect(world_file_number(L"world_012.msn") == 12 && world_file_number(L"WORLD_3.manifest.txt") == 3 &&
+               world_file_number(L"world_.msn") == -1 && world_file_number(L"world_12") == -1 &&
+               world_file_number(L"snap_012.msn") == -1,
+           "world files: numbering");
+    expect(world_companion_path(L"C:\\p\\world_001.MSN", L".sidecar.txt") == L"C:\\p\\world_001.sidecar.txt" &&
+               world_companion_path(L"C:\\p\\x", L".sidecar.txt") == L"C:\\p\\x.sidecar.txt",
+           "world files: companion path");
+}
+
 void probe_snapshot_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
     bool a = true;
@@ -4016,6 +9609,841 @@ void probe_snapshot_tests() {
     expect(del.size() == 2 && del[0] == 2 && del[1] == 1, "probe snap: keeps the newest 5 flights");
     expect(probe_auto_numbers_to_delete({4, 5}, 5).empty(), "probe snap: fewer than 5 deletes nothing");
     expect(probe_auto_numbers_to_delete({}, 5).empty(), "probe snap: empty");
+}
+
+namespace LazyWorks::SF2Patch::hooks {
+std::string jet_census(const void* object, uintptr_t ao);
+}
+
+void jet_census_tests() {
+    std::printf("jet census\n");
+    namespace jet = LazyWorks::SF2Patch::hooks::jet;
+    std::vector<uint8_t> image(jet::kAoSize), obj(0x9a8), eng(0x90), gun(0x6c), comp(0xe0);
+    const uintptr_t ao = reinterpret_cast<uintptr_t>(image.data());
+    auto put32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) { std::memcpy(b.data() + off, &v, 4); };
+    auto put16 = [](std::vector<uint8_t>& b, size_t off, int16_t v) { std::memcpy(b.data() + off, &v, 2); };
+    auto putf = [](std::vector<uint8_t>& b, size_t off, float v) { std::memcpy(b.data() + off, &v, 4); };
+    auto addr = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
+    put32(image, 0x93494 + 4 * jet::kEngSetRunningSlot, static_cast<uint32_t>(ao + jet::kRvaEngSetRunning));
+    put32(eng, 0, static_cast<uint32_t>(ao + 0x93494));
+    put16(eng, jet::kEngRunning, 1);
+    putf(eng, jet::kEngThrottle, 0.75f);
+    put16(eng, jet::kEngAb, 2);
+    put32(gun, 0, static_cast<uint32_t>(ao + 0x94bec));
+    put16(gun, jet::kGunRounds, 640);
+    float inputs[16] = {};
+    inputs[3] = 0.75f;
+    uint32_t systems[2] = {addr(eng.data()), addr(gun.data())};
+    put32(comp, 0, static_cast<uint32_t>(ao + 0x8c374));
+    put32(comp, jet::kCompSystems + jet::kListCount, 2);
+    put32(comp, jet::kCompSystems + jet::kListArray, addr(systems));
+    uint32_t comps[1] = {addr(comp.data())};
+    put32(obj, jet::kInputs, addr(inputs));
+    put16(obj, jet::kEngineCount, 1);
+    put32(obj, jet::kEngines, systems[0]);
+    put32(obj, jet::kComponents + jet::kListCount, 1);
+    put32(obj, jet::kComponents + jet::kListArray, addr(comps));
+    for (size_t i = 0; i < jet::kLoadoutStations; ++i) put32(obj, jet::kLoadout + jet::kLoadoutEntry * i, 0xffffffffu);
+    put32(obj, jet::kLoadout + jet::kLoadoutEntry * 2, 17);
+    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 8, 2);
+    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 10, 1);
+    putf(obj, jet::kFuelTotal, 3200.0f);
+    put16(obj, jet::kFlareTotal, 30);
+    const std::string c = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
+    auto has = [&](const char* t) { return c.find(t) != std::string::npos; };
+    expect(has("[3] 0.750") && has("[0] vt +0x93494 setter ok running 1 throttle 0.750 ab 2"),
+           "census: the input array and the engine (running, throttle, AB stage, slot 22 checked)");
+    expect(has("loadout: [2] id 17 x2 state 1\n") && has("fuel 3200.0 kg") && has("flares 30"),
+           "census: loaded stations only, fuel and countermeasure totals");
+    expect(has("comp 0") && has("systems 2") && has("(jet engine)") && has("(fixed gun)") && has("rounds 640"),
+           "census: components and their systems by class");
+    put32(obj, jet::kComponents + jet::kListArray, 0x20);  // a bad pointer: skipped, no fault
+    const std::string bad = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
+    expect(bad.find("components 1:") != std::string::npos && bad.find("comp 0") == std::string::npos,
+           "census: an unreadable pointer is skipped");
+}
+
+void jet_controls_tests() {
+    std::printf("jet controls (Phase 5 T2: engine and afterburner)\n");
+    expect(kVersion >= 4 && sizeof(AvatarStateMsg) == 20, "protocol v4 and later: the jet state is 20 bytes");
+    expect(throttle_to_wire(0.0f) == 0 && throttle_to_wire(1.0f) == 255 && throttle_to_wire(0.7f) == 179 &&
+               throttle_to_wire(2.0f) == 255 && throttle_to_wire(-1.0f) == 0 &&
+               throttle_to_wire(std::numeric_limits<float>::quiet_NaN()) == 0 && throttle_from_wire(255) == 1.0f &&
+               std::fabs(throttle_from_wire(179) - 0.7f) < 0.003f,
+           "throttle: 0..1 as 0..255, clamped, NaN as idle, back within half a step");
+    expect(!throttle_moved(100, 101) && throttle_moved(100, 102) && throttle_moved(1, 0) && throttle_moved(254, 255) &&
+               !throttle_moved(7, 7),
+           "throttle: a one-step wobble is no change, except onto idle or full");
+    AvatarStateMsg last{}, now{};
+    last.throttle = 100;
+    last.engines = 1;
+    now = last;
+    now.throttle = 150;
+    expect(!avatar_state_due(last, now, 0.1) && avatar_state_due(last, now, 0.25),
+           "send rule: a throttle move waits for 0.2 s after the last send (5 a second at most)");
+    now.config = 0x0800;
+    expect(avatar_state_due(last, now, 0.05), "send rule: any other change (gear here) goes at once, with the throttle");
+    now = last;
+    now.engines = 0;
+    expect(avatar_state_due(last, now, 0.0), "send rule: an engine switched off goes at once");
+    now = last;
+    now.throttle = 101;
+    expect(!avatar_state_due(last, now, 10.0) && !avatar_state_due(last, last, 10.0), "send rule: nothing without a change");
+    float thr = -1;
+    uint8_t eng = 0;
+    bot::jet_script_at(bot::JetScript::Ab, 1.0, &thr, &eng);
+    const bool idle = thr == 0.0f && eng == 0xff;
+    bot::jet_script_at(bot::JetScript::Ab, 5.0, &thr, &eng);
+    const bool mil = thr == 0.7f && eng == 0xff;
+    bot::jet_script_at(bot::JetScript::Ab, 9.0, &thr, &eng);
+    const bool ab = thr == 1.0f && eng == 0xff;
+    bot::jet_script_at(bot::JetScript::Ab, 13.0, &thr, &eng);
+    const bool off = eng == 0;
+    bot::jet_script_at(bot::JetScript::Ab, 15.0, &thr, &eng);
+    expect(idle && mil && ab && off && thr == 0.0f && eng == 0xff, "bot --jet ab: idle, Mil, full AB, engines off, again");
+    std::printf("    estimate: 20 B a state, about 64 B on the wire with UDP, ENet and its ack; a moving throttle sends at\n"
+                "    most 5 a second (320 B/s per player), a steady one nothing; engines and other changes once each\n");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.jet = bot::JetScript::Ab;
+    if (!s.start()) return expect(false, "bot serve listening (--jet ab)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<AvatarStateMsg> got;
+    bool sent_own = false;
+    WorldPacket wp[8];
+    serve_run_for(c, 6.0, [&] {
+        const size_t n = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < n; ++i) {
+            AvatarStateMsg m{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) got.push_back(m);
+        }
+        if (!sent_own && !c.welcomes.empty()) {
+            AvatarStateMsg own{};
+            own.throttle = 200;
+            own.engines = 1;
+            uint8_t b[sizeof(own)];
+            sent_own = c.core.send_world(b, encode(own, b, sizeof(b)));
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop(false);
+    bool first_idle = !got.empty() && got[0].peer == 0 && got[0].throttle == 0 && got[0].engines == 0xff;
+    bool saw_mil = false;
+    for (const AvatarStateMsg& m : got) saw_mil = saw_mil || (m.throttle == 179 && m.engines == 0xff);
+    char what[200];
+    std::snprintf(what, sizeof(what), "loopback: the host's jet controls reach the client (%zu states: idle first, then Mil)",
+                  got.size());
+    expect(first_idle && saw_mil && got.size() <= 4, what);
+    expect(sent_own && s.res.jet_states_rx == 1 && s.res.last_rx_throttle == 200 && s.res.last_rx_engines == 1,
+           "loopback: the client's jet controls reach the host");
+}
+
+void jet_anim_tests() {
+    std::printf("jet animation inputs (JetAnim, v7)\n");
+    expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
+               kWorldTypeLast == 45,
+           "JetAnim is world type 42, 22 bytes");
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
+               axis_to_wire(0.5f) == 64 && axis_to_wire(-0.5f) == -64 && axis_to_wire(3.0f) == 127 &&
+               axis_to_wire(-3.0f) == -127 && axis_to_wire(nan) == 0 &&
+               axis_to_wire(std::numeric_limits<float>::infinity()) == 0,
+           "axis: -1..1 as -127..127, rounded, clamped, NaN and infinity as centred");
+    bool back = true;
+    for (int i = -100; i <= 100; ++i) {
+        const float v = i / 100.0f;
+        back = back && std::fabs(axis_from_wire(axis_to_wire(v)) - v) <= 0.5f / 127.0f + 1e-6f;
+    }
+    expect(back && axis_from_wire(-128) == -1.0f && axis_from_wire(127) == 1.0f,
+           "axis: back within half a step; -128 reads as -1");
+    expect(seq16_newer(1, 2) && !seq16_newer(2, 2) && !seq16_newer(3, 2) && seq16_newer(0xfffe, 1) &&
+               !seq16_newer(1, 0xfffe),
+           "seq: newer across the 16-bit wrap, a late or repeated one is not");
+    JetAnimMsg m{};
+    m.peer = 2;
+    m.seq = 0xbeef;
+    const float axes[6] = {0.25f, -1.0f, 0.75f, 0.1f, 0.0f, -0.05f};
+    for (int i = 0; i < 6; ++i) m.axis[i] = axis_to_wire(axes[i]);
+    m.throttle = 255;
+    m.engines = 0x03;
+    m.engine_count = 2;
+    m.flags = kAnimGun1;
+    m.config = 0x0900;
+    uint8_t b[64];
+    const size_t n = encode(m, b, sizeof(b));
+    JetAnimMsg r{};
+    expect(n == 22 && peek_world_type(b, n) == 42 && decode(b, n, r) == Status::Ok && r.peer == 2 && r.seq == 0xbeef &&
+               r.axis[0] == 32 && r.axis[1] == -127 && r.axis[2] == 95 && r.axis[5] == -6 && r.throttle == 255 &&
+               r.engines == 3 && r.engine_count == 2 && r.flags == kAnimGun1 && r.config == 0x0900 &&
+               b[8] == 32 && b[14] == 255 && b[18] == 0x00 && b[19] == 0x09,
+           "JetAnim: round trip; the axes at byte 8, the throttle at 14, the configuration little-endian at 18");
+    expect(decode(b, n - 1, r) != Status::Ok, "JetAnim: a short message is refused");
+    JetAnimMsg bad = m;
+    bad.engine_count = 9;
+    expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType, "JetAnim: more than 8 engines is refused");
+    bad = m;
+    bad.flags = 0x80;
+    expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType, "JetAnim: an unknown flag is refused");
+    bad = m;
+    bad.config = 0x0001;
+    expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType,
+           "JetAnim: a state bit outside the configuration mask is refused");
+    std::printf("    estimate: 20 B at 20 Hz = 400 B/s per player, each way\n");
+}
+
+void jet_frame_tests() {
+    std::printf("JetFrame (v9)\n");
+    constexpr double kPi = 3.14159265358979323846;
+    expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 45,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
+    StateMsg s{};
+    s.client_id = 3;
+    s.seq = 0x12345;
+    s.game_time = 1234.5678;
+    s.pos[0] = 123456.7891;
+    s.pos[1] = -2000.123;
+    s.pos[2] = -8000000.0049;
+    s.vel[0] = 250.37f;
+    s.vel[1] = -3.3f;
+    s.vel[2] = -1000.01f;
+    s.ang[0] = 0.5f;
+    s.ang[1] = 3.0f;
+    s.ang[2] = -2.5f;
+    s.rates[0] = 0.123f;
+    s.rates[1] = -1.5f;
+    s.rates[2] = 31.9f;
+    JetAnimMsg a{};
+    for (int i = 0; i < 6; ++i) a.axis[i] = static_cast<int8_t>(i * 20 - 50);
+    a.throttle = 200;
+    a.engines = 0x3;
+    a.engine_count = 2;
+    a.flags = kAnimGun2 | kAnimLook;
+    a.config = 0x0900;
+    a.look_yaw = -60;
+    a.look_pitch = 20;
+    const JetFrame f = frame_pack(s, a);
+    uint8_t b[96];
+    const size_t n = encode(f, b, sizeof(b));
+    JetFrame r{};
+    expect(n == 54 && peek_world_type(b, n) == 43 && decode(b, n, r) == Status::Ok && std::memcmp(&f, &r, sizeof(f)) == 0 &&
+               r.peer == 3 && r.seq == 0x2345 && r.ms == 1234568,
+           "jetframe_roundtrip: encodes to 54 bytes and decodes the same");
+    const StateMsg t = state_from_frame(r, 0x12345, 1234.5);
+    double perr = 0, verr = 0, aerr = 0, rerr = 0;
+    for (int i = 0; i < 3; ++i) {
+        perr = std::fmax(perr, std::fabs(t.pos[i] - s.pos[i]));
+        verr = std::fmax(verr, std::fabs(t.vel[i] - s.vel[i]));
+        double d = std::fmod(std::fabs(t.ang[i] - s.ang[i]), 2 * kPi);
+        aerr = std::fmax(aerr, std::fmin(d, 2 * kPi - d));
+        rerr = std::fmax(rerr, std::fabs(t.rates[i] - s.rates[i]));
+    }
+    expect(perr <= 0.004 && verr <= 1.0 / 64.0 && aerr <= kPi / 32768.0 && rerr <= 0.0006 && t.client_id == 3 &&
+               t.seq == 0x12345 && std::fabs(t.game_time - 1234.568) < 1e-9,
+           "jetframe_roundtrip: position within 4 mm, velocity within 1/64 m/s, angles within 1 LSB");
+    const JetAnimMsg u = anim_from_frame(r);
+    expect(std::memcmp(u.axis, a.axis, 6) == 0 && u.throttle == 200 && u.engines == 3 && u.engine_count == 2 &&
+               u.flags == (kAnimGun2 | kAnimLook) && u.config == 0x0900 && u.look_yaw == -60 && u.look_pitch == 20 &&
+               u.peer == 3 && u.seq == 0x2345,
+           "jetframe_roundtrip: the animation inputs come back as a JetAnim");
+    for (double deg : {359.99, 0.0, 180.0, -179.99, 90.0}) {
+        StateMsg h{};
+        h.ang[1] = static_cast<float>(deg * kPi / 180.0);
+        JetFrame hf = frame_pack(h, JetAnimMsg{});
+        const double back = state_from_frame(hf, 1, 0.0).ang[1];
+        double d = std::fmod(std::fabs(back - h.ang[1]), 2 * kPi);
+        d = std::fmin(d, 2 * kPi - d);
+        expect(d <= kPi / 32768.0 + 1e-6, "jetframe_heading_wrap: a heading survives modulo a turn");
+    }
+    StateMsg w{};
+    w.ang[1] = static_cast<float>(359.99 * kPi / 180.0);
+    expect(std::fabs(state_from_frame(frame_pack(w, JetAnimMsg{}), 1, 0.0).ang[1] - (-0.01 * kPi / 180.0)) < 2 * kPi / 65536.0,
+           "jetframe_heading_wrap: 359.99 degrees reads as -0.01");
+    StateMsg big{};
+    big.pos[0] = 1e12;
+    big.vel[1] = -5000.0f;
+    big.rates[2] = 99.0f;
+    big.game_time = -4.0;
+    const JetFrame bf = frame_pack(big, JetAnimMsg{});
+    expect(bf.pos[0] == 2147483647 && bf.vel[1] == -32767 && bf.rates[2] == 32767,
+           "jetframe: out-of-range values saturate");
+    expect(frame_time(frame_pack(s, a).ms, 1234.0) == 1234.568 && frame_time_ok(f.ms, 1234.0) &&
+               !frame_time_ok(f.ms, 1234.568 + 3601.0) && !frame_time_ok(f.ms, std::numeric_limits<double>::quiet_NaN()),
+           "jetframe: the time is read against the receiver's own, and refused over an hour away");
+    StateMsg late{};
+    late.game_time = 5.0e6 + 0.25;  // past 2^32 ms (49.7 days): the count wraps, the time comes back
+    expect(std::fabs(frame_time(frame_pack(late, a).ms, 5.0e6 + 10.0) - late.game_time) < 1e-6 &&
+               std::fabs(frame_time(frame_pack(late, a).ms, 1.0e9) - 1.0e9) > 1.0,
+           "jetframe: the time survives the 32-bit millisecond wrap");
+    expect(decode(b, n - 1, r) == Status::BadLength && decode(b, n + 1, r) == Status::BadLength &&
+               decode(b, 0, r) == Status::BadLength,
+           "jetframe_bad_length: any other length is BadLength");
+    uint8_t c[64];
+    std::memcpy(c, b, n);
+    c[2] = 8;
+    expect(decode(c, n, r) == Status::BadVersion, "jetframe: another version is refused");
+    JetFrame bad = f;
+    bad.flags = static_cast<uint8_t>(kFrameLook | (9 << kFrameCountShift));
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: more than 8 engines is refused");
+    bad = f;
+    bad.flags = 0x80;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: an unknown flag is refused");
+    bad = f;
+    bad.config = 0x0001;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: a configuration bit outside the mask is refused");
+    bad = f;
+    bad.flags = kFrameGun1;
+    expect(decode(c, encode(bad, c, sizeof(c)), r) == Status::BadType, "jetframe: look bytes without the look flag are refused");
+    {
+        float ly = 0, lp = 0;
+        const bool got = LazyWorks::SF2Patch::hooks::pilot_head::target_from_frame(r, &ly, &lp);
+        JetFrame nolook = r;
+        nolook.flags = static_cast<uint8_t>(nolook.flags & ~kFrameLook);
+        nolook.look_yaw = nolook.look_pitch = 0;
+        float y2, p2;
+        expect(got && std::fabs(ly - look_from_wire(-60, kLookYawLimit)) < 1e-6f && std::fabs(lp - look_from_wire(20, kLookPitchLimit)) < 1e-6f &&
+                   !LazyWorks::SF2Patch::hooks::pilot_head::target_from_frame(nolook, &y2, &p2),
+               "jetframe: the pilot head look comes from the frame");
+    }
+    {
+        SeqExtender old;
+        for (uint32_t i = 0; i < 40000; ++i) old.extend(static_cast<uint16_t>(i));  // a peer that flew a long time
+        old.reset();  // its slot reused by a peer that starts at 5
+        expect(old.extend(5) == 5 && old.extend(6) == 6, "seq extender: after reset the new peer's seq is its own");
+    }
+    {
+        StateMsg q{};
+        JetFrame na = frame_pack(q, JetAnimMsg{});
+        na.flags |= kFrameNoAnim;
+        JetFrame back{};
+        uint8_t nb[64];
+        expect(decode(nb, encode(na, nb, sizeof(nb)), back) == Status::Ok && (back.flags & kFrameNoAnim),
+               "jetframe: the no-animation flag survives");
+    }
+    SeqExtender x;
+    expect(x.extend(65534) == 65534 && x.extend(65535) == 65535 && x.extend(0) == 65536 && x.extend(2) == 65538 &&
+               x.extend(1) == 65537 && x.extend(3) == 65539,
+           "seq extender: grows across the 16-bit wrap, a late one stays behind");
+    std::printf("    wire: %zu B a jet (was 78 + 22 in two datagrams)\n", kJetFrameWire);
+}
+
+
+void peerframes_tests() {
+    std::printf("PeerFrames (v10)\n");
+    // peerframes_roundtrip_15
+    JetFrame in[kPeerFramesMax];
+    for (size_t i = 0; i < kPeerFramesMax; ++i) in[i] = pf_frame(static_cast<uint8_t>(i), static_cast<uint16_t>(1000 + i));
+    uint8_t b[1200];
+    const size_t n = encode_peer_frames(65535, 0xfffffff0u, in, kPeerFramesMax, b, sizeof(b));
+    PeerFrames out;
+    expect(n == kPeerFramesHeadWire + 15 * 50 && n == 761 && n <= 1200 && peek_world_type(b, n) == 44,
+           "peerframes_roundtrip_15: 15 frames are 761 B on the wire, under the 1,200 B limit");
+    expect(decode(b, n, out) == Status::Ok && out.seq == 65535 && out.host_ms == 0xfffffff0u && out.count == 15 &&
+               std::memcmp(out.frames, in, sizeof(in)) == 0,
+           "peerframes_roundtrip_15: seq, host time and every frame come back");
+    expect(encode_peer_frames(1, 1, in, 0, b, sizeof(b)) == 0 && encode_peer_frames(1, 1, in, 16, b, 2000) == 0 &&
+               encode_peer_frames(1, 1, in, 15, b, n - 1) == 0,
+           "peerframes: no frames, too many, or a small buffer encode to nothing");
+    expect(decode(b, n - 1, out) == Status::BadLength && decode(b, n - 50, out) == Status::BadLength && decode(b, 5, out) == Status::BadLength,
+           "peerframes: a length that does not match the count is refused");
+    uint8_t c[1200];
+    std::memcpy(c, b, n);
+    c[kPeerFramesHeadWire - 1] = 0;
+    expect(decode(c, n, out) == Status::BadLength, "peerframes: a count of 0 is refused");
+    c[kPeerFramesHeadWire - 1] = 16;
+    expect(decode(c, n, out) == Status::BadLength, "peerframes: a count over 15 is refused");
+    std::memcpy(c, b, n);
+    c[kPeerFramesHeadWire + 50 * 3 + offsetof(JetFrame, flags)] = 0x40 | 0x10;  // engine count 14 (and a flag)
+    expect(decode(c, n, out) == Status::BadType, "peerframes: one bad frame refuses the batch");
+    std::memcpy(c, b, n);
+    c[3] = static_cast<uint8_t>(WorldType::JetFrame);
+    expect(decode(c, n, out) == Status::BadType, "peerframes: another type byte is refused");
+
+    // rate_policy_bands
+    expect(frame_interval_ticks(0.0f) == 1 && frame_interval_ticks(4999.0f) == 1 && frame_interval_ticks(5000.0f) == 2 &&
+               frame_interval_ticks(19999.0f) == 2 && frame_interval_ticks(20000.0f) == 5 && frame_interval_ticks(100000.0f) == 5,
+           "rate_policy_bands: 1 under 5,000 m, 2 under 20,000 m, else 5");
+
+    // peerframes_distance_rates: a near jet every tick, a mid one every 2nd, far ones every 5th and staggered
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        for (uint8_t s = 0; s < 4; ++s) peers.welcome(s, s + 1u, w, "C", "F-4E");
+        auto at = [](uint8_t peer, uint16_t seq, double x) {
+            StateMsg s{};
+            s.client_id = peer;
+            s.seq = seq;
+            s.pos[0] = x;
+            s.pos[2] = 3000.0;
+            return frame_pack(s, JetAnimMsg{});
+        };
+        // Client 1 (slot 0) at 0 m; the host 1 km away; client 2 12 km; clients 3 and 4 40 km.
+        const double xs[4] = {0.0, 12000.0, 40000.0, 40000.0};
+        unsigned got[kMaxClients + 1] = {};  // by peer id, as seen by slot 0
+        unsigned per_tick_far[10] = {};
+        for (uint16_t t = 1; t <= 10; ++t) {
+            peers.set_host_frame(at(0, t, 1000.0));
+            for (uint8_t s = 0; s < 4; ++s) peers.queue_frame(s, at(static_cast<uint8_t>(s + 1), t, xs[s]));
+            JetFrame bt[kPeerFramesMax];
+            const size_t m = peers.batch_for(0, bt);
+            for (size_t i = 0; i < m; ++i) {
+                ++got[bt[i].peer];
+                if (bt[i].peer >= 3 && t > 3) ++per_tick_far[t - 1];  // the first 3 frames of a jet go on every tick
+            }
+            peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
+        }
+        std::printf("    sent to slot 0 over 10 ticks: host %u c2 %u c3 %u c4 %u\n", got[0], got[2], got[3], got[4]);
+        bool even = true;
+        for (unsigned pf : per_tick_far) even = even && pf <= 1;
+        expect(got[0] == 10 && got[2] == 6 && got[3] == 4 && got[4] == 4 && got[1] == 0,
+               "peerframes_distance_rates: near every tick, mid every 2nd, far every 5th after 3 warm-up sends, own jet never");
+        expect(even, "peerframes_distance_rates: far jets are staggered, at most one per tick");
+    }
+
+    // peerframes_far_frame_not_new_on_its_tick: a far jet whose frame comes late goes on the next tick that has one, not
+    // a whole interval later; a refused flush does not count as sent
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        peers.welcome(0, 1, w, "A", "F-4E");
+        auto at = [](uint8_t peer, uint16_t seq, double x) {
+            StateMsg s{};
+            s.client_id = peer;
+            s.seq = seq;
+            s.pos[0] = x;
+            s.pos[2] = 3000.0;
+            return frame_pack(s, JetAnimMsg{});
+        };
+        peers.queue_frame(0, at(1, 1, 0.0));
+        JetFrame bt[kPeerFramesMax];
+        unsigned t = 0;
+        for (; t < 3; ++t) {  // the warm-up sends
+            peers.set_host_frame(at(0, static_cast<uint16_t>(t + 1), 50000.0));
+            peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
+        }
+        for (; t < 8; ++t) {  // nothing new for 5 ticks
+            peers.flush_frames(t * 50u);
+            core.discard_peer_frames();
+        }
+        peers.set_host_frame(at(0, 100, 50000.0));
+        expect(peers.batch_for(0, bt) == 1 && bt[0].seq == 100,
+               "peerframes_far_frame_not_new_on_its_tick: the late far frame is due at once");
+    }
+
+    // peerframes_old_seq_dropped_whole: the client's rule on a batch seq
+    expect(seq_newer(5, 4) && !seq_newer(4, 4) && !seq_newer(3, 4) && seq_newer(0, 65535) && !seq_newer(65535, 0),
+           "peerframes_old_seq_dropped_whole: seq order is modular");
+
+    // peerframes_excludes_receiver_own_jet, and the latest frame wins
+    {
+        HostCore core;
+        HostPeers peers(core);
+        peers.set_host("HOST", "F-4E");
+        const WelcomeMsg w{};
+        peers.welcome(0, 1, w, "A", "F-4E");
+        peers.welcome(1, 2, w, "B", "F-4E");
+        peers.welcome(2, 3, w, "C", "F-4E");
+        expect(!peers.queue_frame(3, pf_frame(4, 1)), "peerframes: a frame from a slot that is not welcomed is refused");
+        expect(peers.queue_frame(0, pf_frame(1, 1)) && peers.queue_frame(0, pf_frame(1, 2)) && !peers.queue_frame(0, pf_frame(1, 1)) &&
+                   peers.queue_frame(1, pf_frame(7, 5)) && peers.queue_frame(2, pf_frame(3, 9)),
+               "peerframes: the latest frame of a slot wins; an older one is refused; peer is set from the slot");
+        peers.set_host_frame(pf_frame(9, 77));
+        expect(peers.take_frames_superseded() == 1, "peerframes: one frame replaced before a flush");
+        JetFrame bt[kPeerFramesMax];
+        for (int r = 0; r < 3; ++r) {
+            const size_t m = peers.batch_for(r, bt);
+            bool own = false, host = false;
+            for (size_t i = 0; i < m; ++i) {
+                own = own || bt[i].peer == r + 1;
+                host = host || (bt[i].peer == 0 && bt[i].seq == 77);
+            }
+            char what[120];
+            std::snprintf(what, sizeof(what), "peerframes_excludes_receiver_own_jet: client %d gets the host and the other 2, not itself", r + 1);
+            expect(m == 3 && !own && host, what);
+        }
+        expect(peers.flush_frames(5000) == 3, "peerframes: one datagram for each of the 3 clients");
+        expect(peers.batch_for(0, bt) == 0 && peers.flush_frames(5050) == 0, "peerframes: nothing new, no datagram");
+        expect(peers.queue_frame(0, pf_frame(1, 10)) && !peers.queue_frame(0, pf_frame(1, 10)) && peers.take_frames_superseded() == 0,
+               "peerframes: a repeated seq is refused, not counted as a replaced frame");
+        // A WorldStates burst filling its ring does not touch the PeerFrames ring: two flushes of 3 clients all go.
+        uint8_t ws[200] = {};
+        unsigned queued = 0;
+        for (int i = 0; i < 200; ++i) queued += core.send_world(0, 1, ws, sizeof(ws), false) ? 1 : 0;
+        expect(queued == HostCore::kWorldStatesCap, "peerframes: the WorldStates ring is full");
+        unsigned sent = static_cast<unsigned>(peers.flush_frames(5100));
+        peers.queue_frame(0, pf_frame(1, 11));
+        sent += static_cast<unsigned>(peers.flush_frames(5150));
+        expect(sent == 4 && peers.take_frames_refused() == 0,
+               "peerframes: with the WorldStates ring full, no PeerFrames is refused (own ring, two ticks)");
+    }
+}
+
+void jet_mirror_tests() {
+    std::printf("jet controls on a fake aircraft (slot 22 checked and called)\n");
+    namespace jet = LazyWorks::SF2Patch::hooks::jet;
+    using LazyWorks::SF2Patch::hooks::JetControls;
+    using LazyWorks::SF2Patch::hooks::JetWriteResult;
+    // A fake AircraftObject image, executable: the engine vtable's slot 22 points at a copy of the game's setter
+    // (mov ax,[esp+4]; mov [ecx+0x2c],ax; ret 4).
+    uint8_t* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, jet::kAoSize, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE));
+    if (!image) return expect(false, "fake image");
+    const uintptr_t ao = reinterpret_cast<uintptr_t>(image);
+    const uint8_t setter[] = {0x66, 0x8b, 0x44, 0x24, 0x04, 0x66, 0x89, 0x41, 0x2c, 0xc2, 0x04, 0x00};
+    std::memcpy(image + jet::kRvaEngSetRunning, setter, sizeof(setter));
+    const uint32_t fn = static_cast<uint32_t>(ao + jet::kRvaEngSetRunning);
+    std::memcpy(image + 0x93494 + 4 * jet::kEngSetRunningSlot, &fn, 4);
+    FlushInstructionCache(GetCurrentProcess(), image, jet::kAoSize);
+    uint32_t other_vt[32] = {};  // a class outside the image: refused
+    struct Jet {
+        std::vector<uint8_t> obj = std::vector<uint8_t>(0x9a8);
+        std::vector<uint8_t> eng[4];
+        float in[16] = {};
+        void make(uintptr_t vt, int n) {
+            const uint32_t ip = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(in));
+            std::memcpy(obj.data() + jet::kInputs, &ip, 4);
+            const int16_t c = static_cast<int16_t>(n);
+            std::memcpy(obj.data() + jet::kEngineCount, &c, 2);
+            for (int i = 0; i < n; ++i) {
+                eng[i].assign(0x90, 0);
+                const uint32_t v = static_cast<uint32_t>(vt);
+                std::memcpy(eng[i].data(), &v, 4);
+                const uint32_t ep = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(eng[i].data()));
+                std::memcpy(obj.data() + jet::kEngines + 4 * i, &ep, 4);
+            }
+        }
+        int16_t running(int i) const {
+            int16_t r = 0;
+            std::memcpy(&r, eng[i].data() + jet::kEngRunning, 2);
+            return r;
+        }
+        void set_running(int i, int16_t r) { std::memcpy(eng[i].data() + jet::kEngRunning, &r, 2); }
+    };
+    Jet owner, av;
+    owner.make(ao + 0x93494, 2);
+    owner.set_running(0, 1);
+    owner.in[3] = 0.9f;
+    JetControls c;
+    expect(LazyWorks::SF2Patch::hooks::jet_read_controls_at(owner.obj.data(), ao, &c) && c.engine_count == 2 &&
+               c.engines == 0x01 && c.throttle == 0.9f,
+           "read: throttle, two engines, the first running");
+    {
+        using LazyWorks::SF2Patch::hooks::JetAxes;
+        owner.in[0] = 0.4f;
+        owner.in[1] = -0.6f;
+        owner.in[2] = 0.2f;
+        owner.in[9] = 0.05f;
+        owner.in[11] = -0.1f;
+        JetAxes a;
+        Jet copy;
+        copy.make(ao + 0x93494, 1);
+        copy.in[3] = 0.33f;
+        expect(LazyWorks::SF2Patch::hooks::jet_read_axes_at(owner.obj.data(), ao, &a) && a.v[0] == 0.4f &&
+                   a.v[1] == -0.6f && a.v[2] == 0.2f && a.v[3] == 0.05f && a.v[4] == 0.0f && a.v[5] == -0.1f &&
+                   LazyWorks::SF2Patch::hooks::jet_write_axes_at(copy.obj.data(), ao, a) && copy.in[0] == 0.4f &&
+                   copy.in[1] == -0.6f && copy.in[2] == 0.2f && copy.in[9] == 0.05f && copy.in[11] == -0.1f &&
+                   copy.in[3] == 0.33f,
+               "axes: pitch, roll, yaw (inputs 0..2) and trims (9..11) read and written; the throttle untouched");
+        Jet none;
+        expect(!LazyWorks::SF2Patch::hooks::jet_read_axes_at(none.obj.data(), ao, &a) &&
+                   !LazyWorks::SF2Patch::hooks::jet_write_axes_at(none.obj.data(), ao, a),
+               "axes: an aircraft without an input array is refused");
+    }
+    av.make(ao + 0x93494, 3);
+    for (int i = 0; i < 3; ++i) av.set_running(i, 1);
+    av.in[12] = av.in[13] = av.in[14] = 1.0f;
+    JetControls taken;
+    expect(LazyWorks::SF2Patch::hooks::jet_takeover_at(av.obj.data(), ao, &taken) && taken.engines == 0x07 &&
+               taken.engine_count == 3 && av.in[12] == 0.0f && av.in[13] == 0.0f && av.in[14] == 0.0f,
+           "takeover: the AI's triggers cleared, its three running engines kept for the release");
+    JetWriteResult w = LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, c, true);
+    expect(w.ok && w.engines_set == 0x02 && av.running(0) == 1 && av.running(1) == 0 && av.running(2) == 1 &&
+               av.in[3] == 0.9f && av.in[7] == 0.9f && av.in[12] == 0.0f && av.in[13] == 0.0f,
+           "write: throttle into inputs 3..7; the owner's second engine off through slot 22; a third engine left as taken");
+    owner.in[12] = 1.0f;
+    JetControls g;
+    const bool read_guns = LazyWorks::SF2Patch::hooks::jet_read_controls_at(owner.obj.data(), ao, &g) && g.guns == 1;
+    LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, g, true);
+    const bool fires = av.in[12] == 1.0f && av.in[13] == 0.0f;
+    g.guns = 0;
+    LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, g, true);
+    expect(read_guns && fires && av.in[12] == 0.0f, "guns: the owner's trigger read, on and off on the avatar's input 12");
+    int32_t failed = 1;
+    std::memcpy(av.eng[1].data() + jet::kEngFire, &failed, 4);
+    c.engines = 0x03;
+    w = LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, c, true);
+    expect(w.ok && w.engines_set == 0 && av.running(1) == 0, "write: an engine on fire or failed is not restarted");
+    failed = 0;
+    std::memcpy(av.eng[1].data() + jet::kEngFire, &failed, 4);
+    c.engines = 0;
+    LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, c, true);
+    JetControls back;
+    back.engines = taken.engines;
+    back.engine_count = taken.engine_count;
+    w = LazyWorks::SF2Patch::hooks::jet_write_controls_at(av.obj.data(), ao, back, false);
+    expect(w.engines_set == 0x03 && av.running(0) == 1 && av.running(1) == 1 && av.running(2) == 1 && av.in[3] == 0.9f,
+           "release: the engines as taken again, the throttle untouched");
+    Jet odd;
+    odd.make(reinterpret_cast<uintptr_t>(other_vt), 1);
+    c.engines = 0x01;
+    c.engine_count = 1;
+    w = LazyWorks::SF2Patch::hooks::jet_write_controls_at(odd.obj.data(), ao, c, true);
+    expect(w.ok && w.engines_refused == 0x01 && w.engines_set == 0 && odd.running(0) == 0,
+           "write: an engine of a class we did not read is refused, not called");
+    JetControls oc;
+    expect(LazyWorks::SF2Patch::hooks::jet_read_controls_at(odd.obj.data(), ao, &oc) && oc.engines == 0x01,
+           "read: such an engine is reported running, so no avatar switches it off");
+    VirtualFree(image, 0, MEM_RELEASE);
+}
+
+void hit_claim_tests() {
+    std::printf("gun hits across PCs (Phase 5 T3)\n");
+    HitMsg h{};
+    h.peer = 3;
+    h.seq = 9;
+    h.target_kind = 1;
+    h.target_a = 4;
+    h.target_b = 1;
+    h.slot = 4;
+    h.weapon = 12;
+    h.energy = 150000;
+    h.p0[1] = -300;
+    h.p1[1] = 100;
+    uint8_t b[64];
+    HitMsg r{};
+    const size_t n = encode_hit(h, WorldType::HitClaim, b, sizeof(b));
+    expect(sizeof(HitMsg) == 43 && n == 43 && peek_world_type(b, n) == 27 &&
+               decode_hit(b, n, WorldType::HitClaim, r) == Status::Ok && r.peer == 3 && r.weapon == 12 &&
+               r.energy == 150000 && r.p0[1] == -300 && decode_hit(b, n, WorldType::HitApply, r) == Status::BadType &&
+               decode_hit(b, n - 1, WorldType::HitClaim, r) == Status::Truncated,
+           "hit: 43 bytes, claim and apply are told apart, size checked");
+    h.slot = 7;
+    const size_t n7 = encode_hit(h, WorldType::HitApply, b, sizeof(b));
+    expect(n7 == 43 && decode_hit(b, n7, WorldType::HitApply, r) == Status::BadType && encode_hit(h, WorldType::AvatarState, b, sizeof(b)) == 0,
+           "hit: only damage slots 4..6, only the two hit types");
+    h.slot = 4;
+    expect(weapon_is_gun(0xffff) && weapon_is_gun(0xffff + 40) && !weapon_is_gun(17) && !weapon_is_gun(0xfffe),
+           "hit: gun rounds carry the gun id + 0xffff, stores a small id");
+    expect(hit_rel_to_wire(1.234) == 123 && hit_rel_to_wire(-1.236) == -124 && hit_rel_to_wire(500.0) == 32767 &&
+               hit_rel_to_wire(std::numeric_limits<double>::quiet_NaN()) == 0 && hit_rel_from_wire(-300) == -3.0,
+           "hit: offsets from the target in cm, clamped to about 327 m");
+    HitRate rate;
+    HitLimits lim;
+    expect(check_hit_claim(h, 800.0, true, rate, 10.0, lim) == HitVerdict::Ok, "check: a gun hit from 800 m is applied");
+    expect(check_hit_claim(h, 800.0, false, rate, 10.0, lim) == HitVerdict::TargetGone &&
+               check_hit_claim(h, 6000.0, true, rate, 10.0, lim) == HitVerdict::TooFar,
+           "check: no live target, or the shooter 6 km away, is refused");
+    HitMsg big = h;
+    big.energy = 5000000;
+    HitMsg off = h;
+    off.p1[0] = 20000;  // 200 m from the target
+    expect(check_hit_claim(big, 800.0, true, rate, 10.0, lim) == HitVerdict::TooMuchEnergy &&
+               check_hit_claim(off, 800.0, true, rate, 10.0, lim) == HitVerdict::OffTarget,
+           "check: 5 MJ, or a round 200 m from the target, is refused");
+    HitRate burst;
+    int ok = 0;
+    for (int i = 0; i < 80; ++i) ok += check_hit_claim(h, 800.0, true, burst, 20.0, lim) == HitVerdict::Ok;
+    const bool later = check_hit_claim(h, 800.0, true, burst, 20.5, lim) == HitVerdict::Ok;
+    expect(ok == 60 && later, "check: at most 60 claims at once per shooter, then 60 a second");
+    std::printf("    estimate: 43 B a hit, about 90 B on the wire; at most 60 a second per shooter while it hits\n"
+                "    (5.4 KB/s at the cap; a 1 s burst of a 20 mm gun on a jet is typically 10..30 hits)\n");
+    float thr = 0;
+    uint8_t eng = 0, guns = 9;
+    bot::jet_script_at(bot::JetScript::Guns, 1.0, &thr, &eng, &guns);
+    const bool quiet = guns == 0 && thr == 0.7f;
+    bot::jet_script_at(bot::JetScript::Guns, 3.5, &thr, &eng, &guns);
+    const bool firing = guns == 1;
+    bot::jet_script_at(bot::JetScript::Ab, 3.5, &thr, &eng, &guns);
+    expect(quiet && firing && guns == 0, "bot --jet guns: a 1 s burst in every 4 s; ab never fires");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.jet = bot::JetScript::Guns;
+    s.cfg.hit = true;
+    s.cfg.hit_kind = 1;
+    s.cfg.hit_a = 3;
+    s.cfg.hit_b = 1;
+    s.cfg.hit_every = 1.0;
+    if (!s.start()) return expect(false, "bot serve listening (--jet guns --hit)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<HitMsg> hits;
+    bool saw_guns = false;
+    int claims = 0;
+    WorldPacket wp[8];
+    serve_run_for(c, 4.5, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            HitMsg m{};
+            AvatarStateMsg a{};
+            if (decode_hit(wp[i].data, wp[i].len, WorldType::HitApply, m) == Status::Ok) hits.push_back(m);
+            if (decode(wp[i].data, wp[i].len, a) == Status::Ok && a.guns == 1) saw_guns = true;
+        }
+        if (claims < 3 && !c.welcomes.empty()) {
+            HitMsg cl = h;
+            uint8_t cb[sizeof(cl)];
+            if (c.core.send_world(cb, encode_hit(cl, WorldType::HitClaim, cb, sizeof(cb)))) ++claims;
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop(false);
+    expect(saw_guns, "loopback: the host's gun trigger reaches the client in its jet state");
+    expect(hits.size() >= 3 && hits[0].target_a == 3 && hits[0].target_b == 1 && hits[0].shooter_kind == 1 &&
+               hits[0].slot == 4 && hits[0].energy == 20000,
+           "loopback: --hit sends HitApply for the client's seat, about once a second");
+    expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
+}
+
+void weapon_launch_tests() {
+    std::printf("weapon launches (Phase 5 T4)\n");
+    WeaponLaunchMsg w{};
+    w.peer = 2;
+    w.seq = 5;
+    w.shooter_kind = 1;
+    w.shooter_a = 3;
+    w.shooter_b = 1;
+    w.target_kind = 1;
+    w.target_a = 7;
+    w.flags = kLaunchGuided;
+    w.pos[0] = -123456789;
+    w.wvel[1] = 6000;
+    std::memset(w.weapon, 'X', sizeof(w.weapon));  // no terminator on the wire: the decoder adds one
+    w.weapon_id = 321;
+    uint8_t b[96];
+    WeaponLaunchMsg r{};
+    const size_t n = encode(w, b, sizeof(b));
+    expect(sizeof(WeaponLaunchMsg) == 80 && n == 80 && peek_world_type(b, n) == 29 && decode(b, n, r) == Status::Ok &&
+               r.weapon_id == 321 &&
+               r.pos[0] == -123456789 && r.wvel[1] == 6000 && r.flags == kLaunchGuided && r.weapon[23] == '\0' &&
+               std::strlen(r.weapon) == 23 && decode(b, n - 1, r) == Status::Truncated,
+           "launch: 80 bytes, the weapon's name always terminated, the sender's weapon id kept");
+    expect(launch_role(false, true, true, true) == LaunchRole::Visual &&
+               launch_role(true, true, false, false) == LaunchRole::LiveNative &&
+               launch_role(true, false, true, true) == LaunchRole::LiveSpawn &&
+               launch_role(true, false, true, false) == LaunchRole::Visual &&
+               launch_role(true, false, false, false) == LaunchRole::Visual,
+           "launch: a guided missile is live only on its target's PC (our jet, or the host's own object), else visual");
+    expect(!own_launch_stays_live(true, true, true) && own_launch_stays_live(true, true, false) &&
+               own_launch_stays_live(false, true, true) && own_launch_stays_live(true, false, true),
+           "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
+    {
+        const LaunchPlan nat_us = launch_plan(LaunchRole::LiveNative, true, true);
+        const LaunchPlan fail_us = launch_plan(LaunchRole::LiveNative, true, false);
+        const LaunchPlan host_own = launch_plan(LaunchRole::LiveSpawn, true, true);
+        const LaunchPlan vis_g = launch_plan(LaunchRole::Visual, true, true);
+        const LaunchPlan bomb_ok = launch_plan(LaunchRole::Visual, false, true);
+        const LaunchPlan bomb_fail = launch_plan(LaunchRole::Visual, false, false);
+        expect(!nat_us.spawn && fail_us.spawn && fail_us.live && host_own.spawn && host_own.live && vis_g.spawn &&
+                   !vis_g.live && !bomb_ok.spawn && bomb_fail.spawn && !bomb_fail.live,
+               "launch plan: the avatar's own fire for bombs and missiles at us; a spawn otherwise, live wherever the "
+               "role is (also a missile at us the avatar could not fire)");
+    }
+    {
+        ShotLedger led;
+        HitMsg gun{};
+        gun.slot = 4;
+        gun.weapon = 3;
+        HitMsg st{};
+        st.slot = 6;
+        st.weapon = static_cast<uint16_t>(0x8000 | 42);
+        uint16_t seq = 0;
+        auto shot = [&](HitMsg m, double t) {
+            m.seq = ++seq;
+            return check_hit_shot(m, led, t);
+        };
+        const bool no_trigger = shot(gun, 10.0) == HitVerdict::NoShot;
+        led.guns(true, 10.0);
+        const bool firing = shot(gun, 10.5) == HitVerdict::Ok;
+        led.guns(false, 11.0);
+        const bool grace = shot(gun, 13.8) == HitVerdict::Ok && shot(gun, 14.2) == HitVerdict::NoShot;
+        expect(no_trigger && firing && grace,
+               "shots: a gun claim needs the claimer's trigger on, or off at most 3 s (a round's time of flight)");
+        const bool no_launch = shot(st, 20.0) == HitVerdict::NoShot;
+        led.launch(41, 20.0);
+        const bool other = shot(st, 21.0) == HitVerdict::NoShot;
+        led.launch(42, 21.0);
+        int taken = 0;
+        for (int i = 0; i < 70; ++i) taken += shot(st, 30.0) == HitVerdict::Ok;
+        led.launch(42, 40.0);
+        const bool late = shot(st, 40.0 + 91.0) == HitVerdict::NoShot;
+        expect(no_launch && other && taken == ShotLedger::kStoreBudget && late,
+               "shots: a store claim needs a launch of that weapon, at most 64 hits each, within 90 s");
+        HitMsg again = gun;
+        again.seq = seq;  // the last one again
+        led.guns(true, 50.0);
+        expect(check_hit_shot(again, led, 50.0) == HitVerdict::Replayed, "shots: an old or repeated seq is refused");
+    }
+    uint16_t wire = 0;
+    expect(hit_weapon_to_wire(0xffff + 7, &wire) && wire == 7 && hit_weapon_from_wire(wire) == 0xffff + 7 &&
+               hit_weapon_to_wire(42, &wire) && wire == (0x8000 | 42) && hit_weapon_from_wire(wire) == 42 &&
+               !hit_weapon_to_wire(0x9000, &wire),
+           "hit: guns and stores told apart on the wire");
+    HitMsg bomb{};
+    bomb.slot = 6;
+    bomb.weapon = static_cast<uint16_t>(0x8000 | 42);
+    bomb.energy = 1700000000u;
+    bomb.p0[0] = 25000;  // the blast 250 m from the target
+    HitRate rate;
+    expect(check_hit_claim(bomb, 20000.0, true, rate, 1.0, store_limits()) == HitVerdict::Ok &&
+               check_hit_claim(bomb, 20000.0, true, rate, 1.0) == HitVerdict::TooMuchEnergy,
+           "check: a 1.7 GJ bomb from a jet 20 km away passes the store limits, not the gun limits");
+    std::printf("    estimate: 78 B a launch (about 120 B on the wire), relayed by the host to each other client; a few\n"
+                "    a minute in combat. Bomb and rocket hits are claims (43 B each, one per object in the blast)\n");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.launch = true;
+    s.cfg.launch_weapon = "AIM-9J";
+    s.cfg.launch_guided = true;
+    s.cfg.launch_kind = 1;
+    s.cfg.launch_a = 3;
+    s.cfg.launch_b = 1;
+    s.cfg.launch_shooter_a = 3;
+    s.cfg.launch_every = 1.0;
+    if (!s.start()) return expect(false, "bot serve listening (--launch)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<WeaponLaunchMsg> got;
+    bool sent = false;
+    WorldPacket wp[8];
+    serve_run_for(c, 3.5, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            WeaponLaunchMsg m{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) got.push_back(m);
+        }
+        if (!sent && !c.welcomes.empty()) {
+            WeaponLaunchMsg own{};
+            std::snprintf(own.weapon, sizeof(own.weapon), "Mk82");
+            own.weapon_id = 42;
+            uint8_t ob[sizeof(own)];
+            sent = c.core.send_world(ob, encode(own, ob, sizeof(ob)));
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop(false);
+    expect(got.size() >= 2 && !std::strcmp(got[0].weapon, "AIM-9J") && (got[0].flags & kLaunchGuided) &&
+               got[0].target_a == 3 && got[0].target_b == 1 && got[0].shooter_a == 3 && got[0].seq == 1 &&
+               got[0].pos[2] == 300000 - 200,
+           "loopback: --launch releases a guided AIM-9J at the client's seat from the bot's jet, about once a second");
+    expect(sent && s.res.launches_rx == 1 && s.res.last_rx_weapon == "Mk82",
+           "loopback: the client's launch reaches the host with its weapon's name");
 }
 
 static void object_type_tests() {
@@ -4052,39 +10480,2262 @@ static void object_type_tests() {
            "types: storage category");
 }
 
-int main() {
+void stores_tests() {
+    std::printf("stores, fuel and ammunition (Phase 5 T5)\n");
+    LoadoutMsg lo{};
+    lo.peer = 1;
+    lo.seq = 4;
+    lo.parts = 2;
+    lo.part = 1;
+    lo.n = 2;
+    lo.e[1].station = 6;
+    lo.e[1].weapon = 77;
+    lo.e[1].hash = weapon_name_hash("Mk82");
+    lo.e[1].count = 3;
+    uint8_t b[128];
+    LoadoutMsg lr{};
+    const size_t ln = encode(lo, b, sizeof(b));
+    expect(ln == 95 && peek_world_type(b, ln) == 30 && decode(b, ln, lr) == Status::Ok && lr.e[1].station == 6 &&
+               lr.e[1].weapon == 77 && lr.e[1].count == 3 && lr.e[1].hash == weapon_name_hash("Mk82"),
+           "loadout: 95 bytes, up to 12 stations a part, round trip");
+    lo.part = 2;
+    LoadoutMsg bad{};
+    expect(decode(b, encode(lo, b, sizeof(b)), bad) == Status::BadType, "loadout: a part past the count is refused");
+    ConsumablesMsg co{};
+    co.fuel = fuel_to_wire(3999.0f);
+    co.fuel_ext = fuel_to_wire(1200.0f);
+    co.guns = 2;
+    co.rounds[1] = 412;
+    co.flares = 30;
+    ConsumablesMsg cr{};
+    const size_t cn = encode(co, b, sizeof(b));
+    expect(cn == 23 && peek_world_type(b, cn) == 31 && decode(b, cn, cr) == Status::Ok && cr.fuel == 1000 &&
+               cr.fuel_ext == 300 &&
+               cr.rounds[1] == 412 && cr.flares == 30,
+           "consumables: 23 bytes, internal and external fuel in 4 kg steps, round trip");
+    co.guns = 5;
+    expect(decode(b, encode(co, b, sizeof(b)), cr) == Status::BadType, "consumables: at most 4 guns");
+    expect(weapon_name_hash("AIM-9J") == weapon_name_hash("AIM-9J") && weapon_name_hash("AIM-9J") != weapon_name_hash("AIM-9L") &&
+               weapon_name_hash("") != 0 && fuel_to_wire(-5.0f) == 0 && fuel_to_wire(1e9f) == 65535 &&
+               fuel_from_wire(1000) == 4000.0f,
+           "loadout: name hashes tell weapons apart; fuel clamps");
+    expect(station_step(17, 2, 17, 2, false) == StationStep::Keep && station_step(17, 0, 17, 2, false) == StationStep::Rebuild &&
+               station_step(-1, 0, 17, 2, false) == StationStep::Rebuild && station_step(5, 2, 17, 2, false) == StationStep::Rebuild &&
+               station_step(-1, 0, -1, 0, false) == StationStep::Keep,
+           "loadout: rebuild for another weapon or a rearm, leave equal ones");
+    expect(station_step(17, 2, 17, 1, false) == StationStep::Rebuild && station_step(17, 2, 9, 0, false) == StationStep::Empty,
+           "loadout: an avatar with more stores than the owner is rebuilt to the owner's count; an emptied one is noted");
+    expect(station_step(17, 0, 17, 2, true) == StationStep::GiveUp && station_step(17, 0, 17, 3, false) == StationStep::Rebuild,
+           "loadout: a rebuild that did not take is given up until the owner's station changes");
+    expect(station_step(-1, 0, 17, 2, false, false) == StationStep::Skip && station_step(-1, 0, -1, 0, false, false) == StationStep::Keep,
+           "loadout: a station a fallback airframe does not have is skipped");
+    expect(fuel_scale(2000.0f, 1000.0f) == 0.5f && fuel_scale(0.0f, 1000.0f) == 1.0f && fuel_scale(100.0f, 5000.0f) == 10.0f,
+           "fuel: the avatar's tanks scale to the owner's total (bounded)");
+    std::printf("    estimate: a loadout is 95 B every 10 s (about 14 B/s with headers, per player and receiver), consumables\n"
+                "    23 B every 2 s unreliable (about 30 B/s); a rearm or new loadout goes at once\n");
+
+    namespace jet = LazyWorks::SF2Patch::hooks::jet;
+    std::vector<uint8_t> image(jet::kAoSize), obj(0x9a8), comp(0xe0), s1(0x90), s2(0x90);
+    const uintptr_t ao = reinterpret_cast<uintptr_t>(image.data());
+    auto put32 = [](std::vector<uint8_t>& v, size_t off, uint32_t x) { std::memcpy(v.data() + off, &x, 4); };
+    auto addr = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
+    put32(s1, 0, static_cast<uint32_t>(ao + 0x93abc));
+    put32(s2, 0, 0x1234);  // a vtable outside the image
+    uint32_t systems[3] = {addr(s1.data()), 0, addr(s2.data())};
+    put32(comp, jet::kCompSystems + jet::kListCount, 3);
+    put32(comp, jet::kCompSystems + jet::kListArray, addr(systems));
+    uint32_t comps[2] = {addr(comp.data()), 0};
+    put32(obj, jet::kComponents + jet::kListCount, 2);
+    put32(obj, jet::kComponents + jet::kListArray, addr(comps));
+    LazyWorks::SF2Patch::hooks::SysRef refs[8];
+    const int nr = LazyWorks::SF2Patch::hooks::jet_list_systems(obj.data(), ao, refs, 8);
+    expect(nr == 2 && refs[0].vt == 0x93abc && refs[1].vt == 0 && refs[1].sys == s2.data(),
+           "systems: walked in component order, empty slots skipped, a foreign vtable as 0");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.stores = true;
+    if (!s.start()) return expect(false, "bot serve listening (--stores)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<LoadoutMsg> los;
+    std::vector<ConsumablesMsg> cos;
+    int sent = 0;
+    WorldPacket wp[8];
+    serve_run_for(c, 4.5, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            LoadoutMsg l{};
+            ConsumablesMsg q{};
+            if (decode(wp[i].data, wp[i].len, l) == Status::Ok) los.push_back(l);
+            if (decode(wp[i].data, wp[i].len, q) == Status::Ok) cos.push_back(q);
+        }
+        if (sent < 2 && !c.welcomes.empty()) {
+            LoadoutMsg ol{};
+            ol.parts = 1;
+            ConsumablesMsg oc{};
+            oc.fuel = 777;
+            uint8_t ob[128];
+            if (c.core.send_world(ob, encode(ol, ob, sizeof(ob)), true) &&
+                c.core.send_world(ob, encode(oc, ob, sizeof(ob)), false))
+                ++sent;
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop(false);
+    expect(los.size() == 1 && los[0].n == 1 && los[0].e[0].hash == weapon_name_hash("AIM-9J") && los[0].e[0].count == 2,
+           "loopback: --stores sends the jet's loadout (reliable) with the weapon's name hash");
+    expect(cos.size() >= 2 && cos[0].fuel == fuel_to_wire(4000.0f) && cos.back().fuel < cos[0].fuel && cos[0].rounds[0] == 640 &&
+               cos[0].fuel_ext == fuel_to_wire(1200.0f),
+           "loopback: --stores sends falling fuel and rounds every 2 s (unreliable)");
+    expect(sent == 2 && s.res.loadouts_rx == 2 && s.res.consumables_rx >= 1 && s.res.last_rx_fuel == 777,
+           "loopback: the client's loadout (reliable) and consumables (unreliable) reach the host");
+}
+
+void damage_tests() {
+    std::printf("damage, death, ejection and countermeasures (Phase 5 T6)\n");
+    DamageStateMsg d{};
+    d.peer = 2;
+    d.level = 3;
+    d.flags = kDmgFire;
+    d.components = 12;
+    d.lost = 1ull << 40;
+    d.attacker_kind = 1;
+    d.attacker_a = 5;
+    uint8_t b[96];
+    DamageStateMsg r{};
+    const size_t n = encode(d, b, sizeof(b));
+    d.attacker_weapon = 0xffff + 3;
+    d.life = 9;
+    const size_t n2 = encode(d, b, sizeof(b));
+    expect(n == 47 && n2 == 47 && peek_world_type(b, n2) == 32 && decode(b, n2, r) == Status::Ok && r.lost == (1ull << 40) &&
+               r.attacker_a == 5 && r.flags == kDmgFire && r.attacker_weapon == 0xffff + 3 && r.life == 9,
+           "damage: 47 bytes, round trip (with the kill weapon and the owner's life)");
+    d.level = 6;
+    expect(decode(b, encode(d, b, sizeof(b)), r) == Status::BadType, "damage: a level above 5 is refused");
+    CountermeasureMsg k{};
+    k.flares = 2;
+    CountermeasureMsg kr{};
+    const size_t kn = encode(k, b, sizeof(b));
+    expect(kn == 10 && peek_world_type(b, kn) == 33 && decode(b, kn, kr) == Status::Ok && kr.flares == 2,
+           "countermeasures: 10 bytes, round trip");
+    expect(released(30, 28) == 2 && released(28, 30) == 0 && released(400, 0) == 255, "countermeasures: releases are falls");
+
+    DamageStateMsg was{}, now{};
+    now.level = 2;
+    now.shown = 0b0110;
+    now.lost = 0b0100;
+    now.dead = 0b1000;
+    now.flags = kDmgFire;
+    DamagePlan p = damage_plan(was, now);
+    expect(p.lose == 0b0100 && p.show == 0b0010 && p.kill_systems == 0b1000 && p.set_level && p.level == 2 &&
+               p.fire_on && !p.destroy && !p.pilot_gone,
+           "plan: new losses, damage shown on parts still on, systems, the level and fire");
+    was = now;
+    now.flags = kDmgPilotGone;
+    p = damage_plan(was, now);
+    expect(p.lose == 0 && p.show == 0 && !p.set_level && p.fire_off && p.pilot_gone, "plan: only what changed (fire out, ejected)");
+    was = now;
+    now.level = 5;
+    now.flags |= kDmgDestroyed;
+    p = damage_plan(was, now);
+    const bool destroy_once = p.destroy && !p.set_level && !damage_plan(now, now).destroy;
+    expect(destroy_once, "plan: destroyed once (the game's destroy, not a level write)");
+    expect(!damage_differs(now, now) && damage_differs(was, now), "damage: sent only on change");
+    expect(!kill_event_allowed(true, true) && kill_event_allowed(true, false) && kill_event_allowed(false, true) &&
+               kill_event_allowed(false, false),
+           "kills: a joined client logs no kill for a remote copy (no phantom kill entry, mission success unmoved); "
+           "the host logs every kill, a client its own jet's");
+    {
+        int blocked = 0, logged = 0;
+        bool bit = false;
+        for (int frame = 0; frame < 100; ++frame) {  // a dead copy: the game asks every frame
+            const KillHook kh = kill_hook_action(bit, true, true);
+            if (kh == KillHook::Block) {
+                ++blocked;
+                bit = true;
+            } else if (kh == KillHook::Log) {
+                ++logged;
+            }
+        }
+        expect(blocked == 1 && logged == 0 && kill_hook_action(false, false, true) == KillHook::Log &&
+                   kill_hook_action(true, false, false) == KillHook::Repeat,
+               "kills: a dead copy asked about every frame is blocked (and counted) once, not 100 times");
+    }
+    {
+        int A = 0, B = 0;
+        PeerDamage pd;
+        DamageStateMsg hit{}, dead{}, next{};
+        hit.life = dead.life = 1;
+        hit.level = 2;
+        dead.level = 5;
+        dead.flags = kDmgDestroyed;
+        next.life = 2;
+        const bool hit_ok = pd.on_state(hit, &A, false).apply;
+        const PeerDamage::Step kill = pd.on_state(dead, &A, false);
+        const bool retake_ignored = !pd.on_state(dead, &B, false).apply && !pd.on_state(hit, &B, false).apply;
+        const bool dead_now = pd.dead();
+        const PeerDamage::Step again = pd.on_state(next, &B, false);
+        expect(hit_ok && kill.apply && kill.plan.destroy && retake_ignored && dead_now && again.apply && !pd.dead(),
+               "life: after its destruction a peer's resends destroy no retaken aircraft; a new life starts afresh");
+        PeerDamage pd2;
+        const PeerDamage::Step twice = pd2.on_state(dead, &A, true);
+        expect(twice.apply && !twice.plan.destroy && pd2.dead(),
+               "life: no second destroy for an avatar its mirrored part losses already destroyed");
+        PeerDamage pd3;
+        pd3.on_state(hit, nullptr, false);
+        pd3.on_state(dead, nullptr, false);
+        expect(pd3.dead() && !pd3.on_state(dead, &A, false).apply,
+               "life: a death seen while no aircraft shows the peer still blocks a later take");
+        PeerDamage pd4;
+        pd4.on_state(hit, &A, false);
+        const PeerDamage::Step re = pd4.on_state(hit, &B, false);
+        expect(re.apply && re.plan.set_level && re.plan.level == 2, "life: a retake within a life gets the whole state again");
+    }
+    expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
+               cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
+           "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
+    std::printf("    estimate: 47 B a damage change (a few in a fight, plus one every 10 s), 10 B a chaff/flare release\n");
+
+    bot::DamageStep s0 = bot::damage_script_at(1.0), s1 = bot::damage_script_at(7.0), s2 = bot::damage_script_at(12.5);
+    expect(s0.level == 0 && s1.level == 2 && s1.lost == 4 && s2.level == 5 && (s2.flags & kDmgDestroyed) &&
+               (s2.flags & kDmgPilotGone),
+           "bot --damage: hit, part lost, fire, ejection, destroyed");
+
+    ServeRun sv;
+    sv.cfg.script = bot::Script::Straight;
+    sv.cfg.has_start = true;
+    sv.cfg.start[2] = 3000.0;
+    sv.cfg.damage = true;
+    if (!sv.start()) return expect(false, "bot serve listening (--damage)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", sv.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<DamageStateMsg> got;
+    int cms = 0;
+    bool sent = false;
+    WorldPacket wp[8];
+    serve_run_for(c, 6.8, [&] {
+        const size_t k2 = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k2; ++i) {
+            DamageStateMsg m{};
+            CountermeasureMsg q{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) got.push_back(m);
+            if (decode(wp[i].data, wp[i].len, q) == Status::Ok) ++cms;
+        }
+        if (!sent && !c.welcomes.empty()) {
+            DamageStateMsg own{};
+            own.level = 4;
+            CountermeasureMsg oc{};
+            oc.chaff = 1;
+            uint8_t ob[64];
+            sent = c.core.send_world(ob, encode(own, ob, sizeof(ob)), true) && c.core.send_world(ob, encode(oc, ob, sizeof(ob)), true);
+        }
+        return false;
+    });
+    sv.finish();
+    c.core.stop(false);
+    expect(got.size() == 3 && got[0].level == 0 && got[1].level == 1 && got[2].level == 2 && got[2].lost == 4 && cms == 2,
+           "loopback: the host's damage reaches the client on each change (reliable), and its flares");
+    expect(sent && sv.res.damage_rx == 1 && sv.res.last_rx_level == 4 && sv.res.cm_rx == 1,
+           "loopback: the client's damage and chaff reach the host");
+}
+
+void clock_ground_tests() {
+    std::printf("mission clock and parked copies (handover tasks 1 and 2)\n");
+    MissionClockMsg m{};
+    m.owner_ms = 100000;
+    m.clock_ms = clock_to_wire(321.5f);
+    m.clock2_ms = clock_to_wire(321.5f);
+    uint8_t b[32];
+    MissionClockMsg r{};
+    const size_t n = encode(m, b, sizeof(b));
+    expect(n == 20 && peek_world_type(b, n) == 34 && decode(b, n, r) == Status::Ok && r.clock_ms == 321500 &&
+               clock_to_wire(-1.0f) == 0,
+           "clock: 20 bytes, ms, round trip");
+    const ClockFix late = clock_fix(300.0, m, 0.05);
+    const ClockFix close = clock_fix(321.6, m, 0.05);
+    const ClockFix slow = clock_fix(300.0, m, 5.0);
+    expect(late.set && std::fabs(late.target - 321.55) < 1e-6 && !close.set && slow.set && std::fabs(slow.target - 322.5) < 1e-6,
+           "clock: owner time plus half the round trip (at most 1 s); within 0.25 s left alone");
+    {  // a 10 s pause on the client: its clock stops while the owner's runs; one correction, then quiet
+        double local = 100.0;
+        MissionClockMsg o{};
+        o.clock_ms = 100000;
+        int sets = 0;
+        for (int i = 0; i < 12; ++i) {
+            o.clock_ms += 2000;  // the owner's clock, 2 s per message
+            if (i >= 5 && i <= 9) continue;  // paused: no game step, the messages are not applied
+            local += 2.0;
+            const ClockFix f = clock_fix(local, o, 0.02);
+            if (f.set) {
+                ++sets;
+                local = f.target;
+            }
+        }
+        expect(sets == 1 && std::fabs(local - (o.clock_ms / 1000.0 + 0.02)) < 1e-6,
+               "clock: a 10 s pause on the client gives one correction when it runs again, then none");
+    }
+    std::printf("    estimate: 20 B every 2 s from the owner to each other PC (about 25 B/s with headers)\n");
+    namespace hk = LazyWorks::SF2Patch::hooks;
+    expect(hk::copy_on_ground(0.5f, 0.8f, 3.0f) && hk::copy_on_ground(1.7f, 0.8f, 60.0f) && !hk::copy_on_ground(5.0f, 0.8f, 3.0f) &&
+               !hk::copy_on_ground(0.5f, 0.8f, 150.0f),
+           "ground: a slow copy at its gear height is on the ground; a high or fast one is airborne");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.clock = true;
+    s.cfg.clock_start = 600.0;
+    if (!s.start()) return expect(false, "bot serve listening (--clock)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<MissionClockMsg> got;
+    WorldPacket wp[8];
+    serve_run_for(c, 4.5, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            MissionClockMsg q{};
+            if (decode(wp[i].data, wp[i].len, q) == Status::Ok) got.push_back(q);
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop(false);
+    expect(got.size() >= 2 && got[0].clock_ms >= 600000 && got[0].clock_ms < 600100 &&
+               got[1].clock_ms - got[0].clock_ms > 1900 && got[1].clock_ms - got[0].clock_ms < 2100,
+           "loopback: --clock sends the owner's mission clock every 2 s (unreliable), running with host time");
+}
+
+void seat_takeover_tests() {
+    std::printf("seat takeover in place (handover task 3)\n");
+    SeatStateMsg m{};
+    m.seat = 2;
+    m.flags = kSeatAlive | kSeatAirborne;
+    m.host_ms = 123456;
+    m.pose.pos[0] = 5000000;
+    m.fuel = fuel_to_wire(2000.0f);
+    m.n = 1;
+    m.e[0].station = 4;
+    m.e[0].count = 2;
+    uint8_t b[160];
+    SeatStateMsg r{};
+    const size_t n = encode(m, b, sizeof(b));
+    m.state = 0x00800800u;
+    const size_t n2 = encode(m, b, sizeof(b));
+    expect(n == 139 && n2 == 139 && peek_world_type(b, n2) == 35 && decode(b, n2, r) == Status::Ok &&
+               r.pose.pos[0] == 5000000 && r.e[0].station == 4 && r.fuel == 500 && r.state == 0x00800800u,
+           "seat: 139 bytes (with the airborne and configuration bits), round trip");
+    m.n = 13;
+    expect(decode(b, encode(m, b, sizeof(b)), r) == Status::BadType, "seat: at most 12 stations");
+    m.n = 1;
+    SeatStateMsg parked = m;
+    parked.flags = kSeatAlive;
+    SeatStateMsg dead = m;
+    dead.flags = kSeatAirborne;
+    expect(seat_takeover_due(m, 8000.0) && !seat_takeover_due(m, 20.0) && !seat_takeover_due(parked, 8000.0) &&
+               !seat_takeover_due(dead, 8000.0) && !seat_takeover_due(m, 8000.0, true) &&
+               seat_takeover_due(m, 8000.0, true, true) && seat_takeover_due(parked, 91.0, true, true) &&
+               !seat_takeover_due(parked, 20.0, true, true) && !seat_takeover_due(dead, 8000.0, true, true),
+           "seat: a late joiner takes over a live, flying seat it is far from; not a parked or destroyed one, not when "
+           "already there (a reconnect), not after it ran the world and the host took it; after the host refused it, a parked "
+           "seat too");
+    expect(handover_host_world_stands(kHandoverRefusedOwner) && handover_host_world_stands(kHandoverRefusedBad) &&
+               handover_host_world_stands(kHandoverNotOffered) && !handover_host_world_stands(kHandoverTaken) &&
+               !handover_host_world_stands(kHandoverRefusedBusy) && !handover_host_world_stands(kHandoverRefusedDone),
+           "seat: the host's seat state is taken after an owner or bad-offer refusal or no offer; not after a take, or "
+           "a refusal while another client's world is (being) taken");
+    std::printf("    estimate: 139 B once per Welcome\n");
+
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.seat_state = true;
+    if (!s.start()) return expect(false, "bot serve listening (--seat-state)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::vector<SeatStateMsg> got;
+    WorldPacket wp[8];
+    serve_run_for(c, 2.5, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            SeatStateMsg q{};
+            if (decode(wp[i].data, wp[i].len, q) == Status::Ok) got.push_back(q);
+        }
+        return !got.empty();
+    });
+    s.finish();
+    c.core.stop(false);
+    expect(got.size() == 1 && (got[0].flags & kSeatAirborne) && got[0].n == 1 && got[0].fuel == fuel_to_wire(2000.0f) &&
+               got[0].e[0].hash == weapon_name_hash("AIM-9J"),
+           "loopback: --seat-state sends the seat's state once, reliably, after the client's first State");
+}
+
+void handover_tests() {
+    std::printf("authority handover (handover task 4)\n");
+    HandoverSnapshot s;
+    s.head.epoch = 0x00010002;
+    s.head.t_ms = 500000;
+    s.head.clock_ms = 812000;
+    for (int i = 0; i < 80; ++i) {
+        HandoverAircraft a{};
+        a.pose.kind = 1;
+        a.pose.a = static_cast<uint16_t>(i / 4);
+        a.pose.b = static_cast<uint16_t>(i % 4);
+        a.pose.pos[0] = 100000 * i;
+        a.state = 0x00800800u;
+        a.fuel = 700;
+        a.stations = 2;
+        a.station[0] = 1;
+        a.count[0] = 2;
+        s.aircraft.push_back(a);
+    }
+    for (int i = 0; i < 200; ++i) {
+        HandoverVehicle v{};
+        v.pose.kind = 2;
+        v.pose.a = static_cast<uint16_t>(40 + i / 8);
+        v.pose.b = static_cast<uint16_t>(i % 8);
+        v.speed = 200;
+        s.vehicles.push_back(v);
+    }
+    for (int i = 0; i < 30; ++i) s.flights.push_back(HandoverFlight{static_cast<uint16_t>(i), 3});
+    for (int i = 0; i < 20; ++i)
+        s.dead.push_back(HandoverDead{1, static_cast<uint16_t>(30 + i), 0, 1, 2, 1, 0xffffu + 4u});
+    const std::vector<uint8_t> raw = serialize(s);
+    HandoverSnapshot back;
+    expect(raw.size() == 24 + 80 * 60 + 200 * 40 + 30 * 3 + 20 * 14 && deserialize(raw.data(), raw.size(), &back) &&
+               back.dead.size() == 20 && back.dead[19].a == 49 && back.dead[19].killer_kind == 1 &&
+               back.dead[19].killer_a == 2 && back.dead[19].killer_b == 1 && back.dead[19].weapon == 0xffffu + 4u &&
+               back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.vehicles[5].speed == 200 &&
+               back.flights[29].waypoint == 3 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
+           "handover: a busy mission's snapshot (80 aircraft, 200 vehicles, 30 flights, 20 kills with killer and weapon) "
+           "round trips; a short one is refused");
+    std::vector<uint8_t> packed, out;
+    uint32_t crc = 0;
+    expect(pack_handover(raw, &packed, &crc) && unpack_handover(packed, crc, static_cast<uint32_t>(raw.size()), &out) &&
+               out == raw && !unpack_handover(packed, crc ^ 1, static_cast<uint32_t>(raw.size()), &out),
+           "handover: packed, CRC-checked, unpacked");
+    std::printf("    estimate: %zu bytes raw, %zu packed, %zu chunks of 80 B (91 B messages); once per handover\n", raw.size(),
+                packed.size(), (packed.size() + kHandoverChunkData - 1) / kHandoverChunkData);
+    HandoverBeginMsg b{};
+    b.epoch = s.head.epoch;
+    b.packed = static_cast<uint32_t>(packed.size());
+    b.raw = static_cast<uint32_t>(raw.size());
+    b.chunks = static_cast<uint16_t>((packed.size() + kHandoverChunkData - 1) / kHandoverChunkData);
+    b.crc = crc;
+    b.clock_ms = s.head.clock_ms;  // ahead of the bot's (no --clock: 0)
+    HandoverAssembly as;
+    bool done = false;
+    expect(as.begin(b), "handover: an offer starts an assembly");
+    for (int pass = 0; pass < 2; ++pass)  // every chunk twice, backwards: duplicates and order do not matter
+        for (int i = b.chunks - 1; i >= 0; --i) {
+            HandoverChunkMsg c{};
+            c.epoch = b.epoch;
+            c.index = static_cast<uint16_t>(i);
+            const size_t off = static_cast<size_t>(i) * kHandoverChunkData;
+            c.len = static_cast<uint8_t>(packed.size() - off < kHandoverChunkData ? packed.size() - off : kHandoverChunkData);
+            std::memcpy(c.data, packed.data() + off, c.len);
+            done = as.add(c);
+        }
+    expect(done && as.bytes() == packed, "handover: chunks in any order, twice, give the packed bytes");
+    HandoverBeginMsg bad = b;
+    bad.chunks = static_cast<uint16_t>(b.chunks + 1);
+    expect(!as.begin(bad), "handover: an offer whose chunk count does not fit its size is refused");
+    uint8_t mb[128];
+    HandoverChunkMsg cr{};
+    HandoverChunkMsg c0{};
+    c0.len = 0;
+    expect(encode(b, mb, sizeof(mb)) == 26 && sizeof(HandoverChunkMsg) == 91 &&
+               decode(mb, encode(c0, mb, sizeof(mb)), cr) == Status::BadType,
+           "handover: messages fit the 96-byte queues; an empty chunk is refused");
+    expect(take_handover(60000, 10000) && !take_handover(10000, 60000) && !take_handover(10500, 10000),
+           "handover: the side whose mission clock is ahead loaded first and keeps the world");
+    {
+        OfferArbiter ar;
+        using V = OfferArbiter::Verdict;
+        const bool first = ar.on_begin(0, 90000, 10000, 1.0) == V::Take;
+        const bool second = ar.on_begin(1, 95000, 10000, 1.5) == V::RefuseBusy;  // two first-loaders: one at a time
+        ar.on_complete(0, true);
+        const bool later = ar.on_begin(1, 95000, 10000, 3.0) == V::RefuseDone;  // a world was taken this flight
+        expect(first && second && later, "races: two clients that loaded first: the first offer is taken, the other refused");
+        OfferArbiter ar2;
+        ar2.on_begin(2, 90000, 10000, 1.0);
+        ar2.on_disconnect(2);  // the client left mid-offer
+        const bool freed = ar2.active() == -1 && ar2.on_begin(3, 90000, 10000, 2.0) == V::Take;
+        expect(freed, "races: a disconnect mid-offer frees the host for another client's offer");
+        OfferArbiter ar3;
+        ar3.on_begin(1, 90000, 10000, 1.0);
+        const bool not_yet = ar3.on_tick(10.0) == -1;
+        const bool timed_out = ar3.on_tick(17.0) == 1 && ar3.active() == -1;
+        expect(not_yet && timed_out, "races: an offer that does not complete in 15 s is dropped (dropped chunks, a stall)");
+        OfferArbiter ar4;
+        // The host loads while the offer is under way: the decision made at the offer stands; a host that loaded
+        // first refuses outright.
+        const bool host_first = ar4.on_begin(0, 10000, 90000, 1.0) == V::RefuseOwner;
+        const bool host_later = ar4.on_begin(0, 90000, 2000, 2.0) == V::Take && ar4.active() == 0;
+        expect(host_first && host_later, "races: the host loading during an offer does not change the decision made at the offer");
+    }
+
+    ServeRun sv;
+    sv.cfg.script = bot::Script::Straight;
+    sv.cfg.has_start = true;
+    sv.cfg.start[2] = 3000.0;
+    if (!sv.start()) return expect(false, "bot serve listening (handover)");
+    ServeClient c;
+    expect(c.core.start("127.0.0.1", sv.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+    std::deque<std::vector<uint8_t>> q;
+    {
+        std::vector<uint8_t> m(sizeof(b));
+        encode(b, m.data(), m.size());
+        q.push_back(m);
+        for (uint16_t i = 0; i < b.chunks; ++i) {
+            HandoverChunkMsg ch{};
+            ch.epoch = b.epoch;
+            ch.index = i;
+            const size_t off = static_cast<size_t>(i) * kHandoverChunkData;
+            ch.len = static_cast<uint8_t>(packed.size() - off < kHandoverChunkData ? packed.size() - off : kHandoverChunkData);
+            std::memcpy(ch.data, packed.data() + off, ch.len);
+            std::vector<uint8_t> cm(sizeof(ch));
+            encode(ch, cm.data(), cm.size());
+            q.push_back(cm);
+        }
+    }
+    bool answered = false, taken = false;
+    WorldPacket wp[8];
+    serve_run_for(c, 6.0, [&] {
+        if (!c.welcomes.empty())
+            for (int i = 0; i < 16 && !q.empty(); ++i) {
+                if (!c.core.send_world(q.front().data(), q.front().size(), true)) break;
+                q.pop_front();
+            }
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            HandoverDoneMsg d{};
+            if (decode(wp[i].data, wp[i].len, d) == Status::Ok) {
+                answered = true;
+                taken = d.taken != 0 && d.epoch == b.epoch;
+            }
+        }
+        return answered;
+    });
+    sv.finish();
+    c.core.stop(false);
+    expect(answered && taken && sv.res.handovers == 1 && sv.res.handover_aircraft == 80 && sv.res.handover_vehicles == 200,
+           "loopback: a client's world offer (paced, 16 chunks a step) reaches the host, unpacks, and is answered");
+}
+
+void bot_world_join_tests() {
+    std::printf("bot --world-join (a shared-world client for host-side runs)\n");
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    std::vector<uint8_t> msn(4000, 7);
+    expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+    bot::ServeConfig::WorldObj o;
+    o.a = 2;
+    o.pos[2] = 2000.0;
+    s.cfg.world.push_back(o);
+    if (!s.start()) return expect(false, "bot serve listening (mission and world)");
+    bot::BotConfig bc;
+    bc.password = kTestPassword;
+    bc.host = "127.0.0.1:" + std::to_string(s.port.load());
+    bc.duration = 2.5;
+    bc.world_join = true;
+    bc.log = bot_log;
+    const bot::BotResult r = bot::run_bot(bc);
+    s.finish();
+    expect(r.code == 0 && r.world_tag != 0 && r.mission_offered && r.mission_chunks >= 1 && r.world_states >= 10 &&
+               r.world_key_tables == 1 && r.world_states_keyed >= 9,
+           "loopback: the bot asks for the mission with a seat tag, Hellos with it, and receives the keyed world stream");
+}
+
+
+// Eviction is rate-limited per /24 (an unseen network can always make room); the /24 pending cap spares LANs.
+void flood_limit_tests() {
+    std::printf("session password: /24 limits\n");
+    auto be = [](unsigned a, unsigned b, unsigned c, unsigned d) { return a | (b << 8) | (c << 16) | (d << 24); };
+    expect(private_v4(be(127, 0, 0, 1)) && private_v4(be(10, 1, 2, 3)) && private_v4(be(172, 16, 0, 1)) &&
+               private_v4(be(172, 31, 9, 9)) && private_v4(be(192, 168, 1, 5)) && private_v4(be(169, 254, 0, 1)) &&
+               !private_v4(be(172, 32, 0, 1)) && !private_v4(be(8, 8, 8, 8)) && !private_v4(be(192, 169, 0, 1)),
+           "private and loopback ranges are told from public ones");
+    expect(net24(be(203, 0, 113, 5)) == net24(be(203, 0, 113, 200)) && net24(be(203, 0, 113, 5)) != net24(be(203, 0, 114, 5)),
+           "the /24 key");
+    if (enet_initialize() != 0) {
+        expect(false, "enet_initialize");
+        return;
+    }
+    HostCore core;
+    AuthLimits lim;
+    lim.cooldown_ms = 0;
+    lim.block_after = 1000;
+    lim.deadline_ms = 5000;   // nothing is refused at its deadline during the checks
+    lim.evict_after_ms = 100;
+    lim.evict_gap_ms = 60000;
+    core.set_auth_limits(lim);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = core.port();
+    TestClient c1, c2, c3, f1, e1, e2, e3;
+    TestClient pad[HostCore::kConnSlots - 4];  // proven fillers, so that the host has every slot taken
+    auto service_all = [&] {
+        for (TestClient* c : {&c1, &c2, &c3, &f1, &e1, &e2, &e3})
+            if (c->host) c->service(0);
+        for (TestClient& c : pad)
+            if (c.host) c.service(0);
+        HostEvent ev[16];
+        core.poll(ev, 16);
+        std::this_thread::yield();
+    };
+    auto wait_for = [&](auto pred, int ms) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!pred() && std::chrono::steady_clock::now() < until) service_all();
+    };
+    auto open_from = [&](TestClient& c, const char* ip) {
+        c.auto_auth = false;
+        ENetAddress local{};
+        enet_address_set_host_ip(&local, ip);
+        c.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
+        c.peer = c.host ? enet_host_connect(c.host, &addr, kChannelCount, 0) : nullptr;
+        wait_for([&] { return c.challenges > 0 || c.disconnected; }, 1000);
+    };
+    open_from(c1, "127.0.0.2");
+    open_from(c2, "127.0.0.3");
+    open_from(c3, "127.0.0.4");
+    expect(c1.challenges == 1 && c2.challenges == 1 && c3.challenges == 1,
+           "three unanswered connections from one loopback /24 are all challenged (LANs are not capped)");
+    open_from(f1, "127.0.1.1");
+    f1.answer(f1.challenge);
+    wait_for([&] { return f1.proofs > 0; }, 1000);
+    for (TestClient& c : pad) {
+        open_from(c, "127.0.2.1");
+        c.answer(c.challenge);
+        wait_for([&] { return c.proofs > 0; }, 1000);
+    }
+    const auto t0 = std::chrono::steady_clock::now();
+    wait_for([&] { return std::chrono::steady_clock::now() - t0 > std::chrono::milliseconds(150); }, 300);
+    open_from(e1, "127.0.3.1");
+    wait_for([&] { return c1.disconnected; }, 300);
+    open_from(e2, "127.0.3.2");  // the same /24 as e1, within evict_gap_ms
+    wait_for([&] { return e2.disconnected; }, 300);
+    open_from(e3, "127.0.5.1");  // a network not seen: may make room
+    wait_for([&] { return c2.disconnected; }, 300);
+    expect(f1.proofs == 1 && e1.challenges == 1 && c1.disconnected, "all slots taken: a newcomer makes room");
+    expect(e2.challenges == 0 && e2.disconnected, "a second newcomer from that /24 within the gap is refused");
+    expect(e3.challenges == 1 && c2.disconnected && !c3.disconnected && !f1.disconnected,
+           "a newcomer from another /24 still makes room (one at a time)");
+    for (TestClient* c : {&c3, &f1, &e1, &e3})
+        if (c->peer) enet_peer_disconnect(c->peer, 0);
+    wait_for([] { return false; }, 100);
+    core.stop(false);
+    enet_deinitialize();
+}
+
+void fake_host_proof_tests() {
+    std::printf("session password: a host that cannot prove it\n");
+    AuthKey fake;
+    const uint8_t salt[kAuthSalt] = {};
+    derive_auth_key("not-the-password", salt, kTestIterations, &fake);
+    if (enet_initialize() != 0) {
+        expect(false, "enet_initialize");
+        return;
+    }
+    for (int honest = 0; honest < 2; ++honest) {
+        RawHost raw;
+        if (!raw.open()) {
+            expect(false, "raw host opens");
+            return;
+        }
+        if (!honest) raw.proof_key = &fake;  // accepts any answer and sends a proof made without the password
+        ClientCore c;
+        HelloMsg hh{};
+        set_str(hh.callsign, "PROOF");
+        c.start("127.0.0.1", raw.port(), hh, nullptr, test_auth());
+        bool welcomed_sent = false, bye9 = false;
+        for (int i = 0; i < 1500 && c.phase() != ClientCore::Phase::Welcomed && !bye9; ++i) {
+            raw.service();
+            if (raw.got_hello && !welcomed_sent) {
+                raw.welcome(1000.0);  // a fake host's Welcome must not count
+                welcomed_sent = true;
+            }
+            ClientEvent e[8];
+            const size_t n = c.poll(e, 8);
+            for (size_t k = 0; k < n; ++k) {
+                ByeMsg b;
+                if (e[k].kind == ClientEvent::Bye && decode(e[k].data, e[k].len, b) == Status::Ok && b.reason == kByeWrongPassword)
+                    bye9 = true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        if (honest) {
+            expect(c.phase() == ClientCore::Phase::Welcomed && !bye9, "a host with the password: its proof checks out, Welcome counts");
+        } else {
+            expect(!raw.got_hello && !welcomed_sent && c.phase() != ClientCore::Phase::Welcomed && bye9,
+                   "a host without the password: its proof fails, it never gets the Hello, the client leaves (Bye 9)");
+        }
+        c.stop(false);
+    }
+    enet_deinitialize();
+}
+
+
+void encryption_tests() {
+    std::printf("encryption (AES-GCM keyed from the password handshake)\n");
+    uint8_t key[32], key2[32];
+    for (int i = 0; i < 32; ++i) {
+        key[i] = static_cast<uint8_t>(i * 7 + 1);
+        key2[i] = static_cast<uint8_t>(i * 7 + 2);
+    }
+    uint8_t msg[200];
+    for (size_t i = 0; i < sizeof(msg); ++i) msg[i] = static_cast<uint8_t>(i ^ 0x5a);
+    {  // aead_roundtrip
+        Aead a, b;
+        expect(a.init(key, 0x01000000u) && b.init(key, 0x01000000u), "aead: a key is accepted");
+        uint8_t sealed[512], back[512];
+        size_t got = 0, n = a.seal(77, msg, sizeof(msg), sealed, sizeof(sealed));
+        expect(n == sizeof(msg) + kSealOverhead && kSealOverhead == 24, "aead: 8 byte counter plus 16 byte tag around the message");
+        uint64_t ctr = 0;
+        expect(b.open(sealed, n, back, sizeof(back), &got, 0, &ctr) && got == sizeof(msg) && ctr == 77 &&
+                   !std::memcmp(back, msg, sizeof(msg)),
+               "aead_roundtrip: the message comes back, with its counter");
+        expect(sealed[0] == 0 && sealed[7] == 77 && std::memcmp(sealed + 8, msg, 16) != 0,
+               "aead: the counter is in clear, the message is not");
+        uint8_t tiny[8];
+        expect(a.seal(1, msg, sizeof(msg), tiny, sizeof(tiny)) == 0 && !b.open(sealed, n, tiny, sizeof(tiny), &got),
+               "aead: a buffer that is too small fails");
+    }
+    {  // aead_tamper_rejected: every byte of the sealed message
+        Aead a, b;
+        a.init(key);
+        b.init(key);
+        uint8_t sealed[512], back[512];
+        const size_t n = a.seal(5, msg, 40, sealed, sizeof(sealed));
+        size_t accepted = 0;
+        for (size_t i = 0; i < n; ++i) {
+            uint8_t t[512];
+            std::memcpy(t, sealed, n);
+            t[i] ^= 0x01;
+            size_t got = 0;
+            if (b.open(t, n, back, sizeof(back), &got)) ++accepted;
+        }
+        size_t got = 0;
+        expect(n == 64 && accepted == 0,
+               "aead_tamper_rejected: a flipped bit in any byte (counter, ciphertext, tag) is refused");
+        expect(!b.open(sealed, n - 1, back, sizeof(back), &got) && !b.open(sealed, kSealOverhead, back, sizeof(back), &got),
+               "aead: a short message is refused");
+        expect(b.open(sealed, n, back, sizeof(back), &got) && got == 40, "aead: the untouched message still opens");
+    }
+    {  // aead_wrong_key_rejected, and another lane
+        Aead a, b, c;
+        a.init(key, 0x01000000u);
+        b.init(key2, 0x01000000u);
+        c.init(key, 0x02000000u);
+        uint8_t sealed[512], back[512];
+        size_t got = 0;
+        const size_t n = a.seal(9, msg, 50, sealed, sizeof(sealed));
+        expect(!b.open(sealed, n, back, sizeof(back), &got), "aead_wrong_key_rejected: another key does not open it");
+        expect(!c.open(sealed, n, back, sizeof(back), &got), "aead: the other direction's lane does not open it");
+        expect(!a.open(sealed, n, back, sizeof(back), &got, 1), "aead: another channel's lane does not open it");
+    }
+    {  // replay window
+        ReplayWindow w;
+        expect(!w.accept(0), "replay: counter 0 is never valid");
+        expect(w.accept(1) && w.accept(2) && !w.accept(2) && !w.accept(1),
+               "replay_window_rejects_duplicate_and_old: a repeat is refused");
+        expect(w.accept(100) && !w.accept(36) && !w.accept(1), "replay: more than 63 behind the newest is refused");
+        expect(w.accept(37) && !w.accept(37) && w.accept(99) && w.accept(64) && !w.accept(100),
+               "replay_window_accepts_reordered_within_64: late ones inside the window are accepted once");
+        expect(w.check(101) && w.accept(1000) && !w.accept(100) && !w.accept(936) && w.accept(937),
+               "replay: a jump forward moves the window");
+        expect(w.accept(~0ull - 1) && !w.accept(~0ull - 1), "replay: huge counters work");
+    }
+    {  // SecureLink: channels have their own counters and windows, directions their own keys
+        SecureLink host, client;
+        expect(host.start(key, key2, true) && client.start(key2, key, false), "link: starts");
+        uint8_t s1[512], s2[512], s3[512], back[512];
+        size_t got = 0;
+        const size_t n1 = client.seal(kChannelReliable, msg, 30, s1, sizeof(s1));
+        const size_t n2 = client.seal(kChannelUnreliable, msg, 30, s2, sizeof(s2));
+        expect(n1 && n2 && host.open(kChannelUnreliable, s2, n2, back, sizeof(back), &got) &&
+                   host.open(kChannelReliable, s1, n1, back, sizeof(back), &got),
+               "link: a reliable message that arrives after later unreliable ones still opens");
+        expect(!host.open(kChannelReliable, s1, n1, back, sizeof(back), &got) &&
+                   !host.open(kChannelUnreliable, s2, n2, back, sizeof(back), &got),
+               "link: a replayed datagram is refused");
+        const size_t n3 = client.seal(kChannelReliable, msg, 30, s3, sizeof(s3));
+        expect(!host.open(kChannelUnreliable, s3, n3, back, sizeof(back), &got) &&
+                   host.open(kChannelReliable, s3, n3, back, sizeof(back), &got),
+               "link: a datagram moved to the other channel is refused");
+        const size_t n4 = host.seal(kChannelReliable, msg, 30, s3, sizeof(s3));
+        expect(!host.open(kChannelReliable, s3, n4, back, sizeof(back), &got) &&
+                   client.open(kChannelReliable, s3, n4, back, sizeof(back), &got),
+               "link: a datagram reflected back at its sender is refused");
+        host.stop();
+        expect(!host.active() && host.seal(kChannelReliable, msg, 30, s1, sizeof(s1)) == 0,
+               "link: a stopped link seals nothing");
+    }
+    {  // traffic keys
+        AuthKey ak, other;
+        const uint8_t salt[kAuthSalt] = {1, 2, 3};
+        derive_auth_key(kTestPassword, salt, kTestIterations, &ak);
+        derive_auth_key("another-password", salt, kTestIterations, &other);
+        uint8_t hn[kAuthNonce], cn[kAuthNonce], cn2[kAuthNonce];
+        for (size_t i = 0; i < kAuthNonce; ++i) {
+            hn[i] = static_cast<uint8_t>(i);
+            cn[i] = static_cast<uint8_t>(100 + i);
+            cn2[i] = static_cast<uint8_t>(200 + i);
+        }
+        TrafficKeys a, b, c, d, e;
+        expect(derive_traffic_keys(ak, hn, cn, &a) && derive_traffic_keys(ak, hn, cn, &b) && !std::memcmp(&a, &b, sizeof(a)),
+               "traffic keys: both sides derive the same keys");
+        expect(std::memcmp(a.c2h, a.h2c, 32) != 0, "traffic keys: one key per direction");
+        derive_traffic_keys(ak, hn, cn2, &c);
+        derive_traffic_keys(other, hn, cn, &d);
+        derive_traffic_keys(ak, cn, hn, &e);
+        expect(std::memcmp(&a, &c, sizeof(a)) != 0 && std::memcmp(&a, &d, sizeof(a)) != 0 &&
+                   std::memcmp(&a, &e, sizeof(a)) != 0,
+               "traffic keys: another nonce, another password or swapped nonces gives other keys");
+        AuthKey unset;
+        expect(!derive_traffic_keys(unset, hn, cn, &a), "traffic keys: none without a key");
+    }
+
+    // Loopback against a real HostCore.
+    HostCore core;
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    expect(core.state() == HostCore::State::Running, "loopback: the host runs");
+    if (core.state() != HostCore::State::Running) return;
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = core.port();
+    {  // session_traffic_is_sealed: a client that does not seal is not heard, and what the host sends is not readable
+        TestClient c;
+        c.seal_enabled = false;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        c.ready();
+        expect(c.proofs == 1 && !c.disconnected, "sealed: the unsealed client still passes the password handshake");
+        uint8_t buf[128];
+        HelloMsg h{};
+        set_str(h.callsign, "CLEAR");
+        c.send(buf, enc(h, buf), kChannelReliable);
+        c.idle(150);
+        HostEvent e[4];
+        expect(core.poll(e, 4) == 0 && core.counters().dropped_sealed == 1,
+               "sealed: a Hello in clear after the handshake is dropped and counted");
+        uint32_t gen = 0;
+        {  // a sealed Hello (sealed by hand: this client's own link stays off, to read what the host sends raw)
+            SecureLink tx;
+            TrafficKeys tk;
+            const bool keyed = derive_traffic_keys(c.last_key, c.challenge.nonce, c.last_answer.client_nonce, &tk) &&
+                               tx.start(tk.c2h, tk.h2c, false);
+            auth_wipe(tk);
+            uint8_t sealed_hello[256];
+            const size_t hn = tx.seal(kChannelReliable, buf, enc(h, buf), sealed_hello, sizeof(sealed_hello));
+            ENetPacket* hp = enet_packet_create(sealed_hello, hn, ENET_PACKET_FLAG_RELIABLE);
+            if (keyed && hp && enet_peer_send(c.peer, kChannelReliable, hp) != 0) enet_packet_destroy(hp);
+            enet_host_flush(c.host);
+            auto ev = collect(core, c, 2, 2000);
+            expect(keyed && ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
+                   "sealed: its sealed Hello reaches the game, behind the Connect");
+            gen = ev.empty() ? 0 : ev[0].gen;
+        }
+        WelcomeMsg w{};
+        w.client_id = 1;
+        core.set_welcomed(0, gen, true);
+        core.send(0, gen, buf, enc(w, buf), kChannelReliable, true);
+        PongMsg pong{};
+        core.set_host_time(10.0);
+        core.send(0, gen, buf, enc(pong, buf), kChannelUnreliable, false);
+        c.idle(200);
+        bool readable = c.got.empty();
+        for (auto& g : c.got) {
+            MsgType t{};
+            if (g.bytes.size() >= 2 && g.bytes[0] == 'L' && g.bytes[1] == 'Z') readable = true;
+            if (peek_type(g.bytes.data(), g.bytes.size(), t) == Status::Ok) readable = true;
+        }
+        expect(!c.got.empty() && !readable && c.got[0].bytes.size() == sizeof(WelcomeMsg) + kSealOverhead,
+               "session_traffic_is_sealed: no message after the handshake is readable (no magic or type at offset 0)");
+    }
+    {  // a sealed client works; a forged, replayed and tampered datagram is dropped and counted
+        TestClient c;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        c.ready();
+        uint8_t buf[128];
+        HelloMsg h{};
+        set_str(h.callsign, "SEALED");
+        c.send(buf, enc(h, buf), kChannelReliable);
+        auto ev = collect(core, c, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "sealed client: connects");
+        expect(ev.size() == 2 && ev[1].kind == HostEvent::Message, "sealed client: its Hello arrives");
+        const uint32_t before = core.counters().dropped_sealed;
+        uint8_t sealed[256];
+        PingMsg ping{};
+        ping.client_send_time = 1.0;
+        const size_t pn = enc(ping, buf);
+        const size_t sn = c.link.seal(kChannelUnreliable, buf, pn, sealed, sizeof(sealed));
+        auto raw = [&](const uint8_t* d, size_t n) {
+            ENetPacket* p = enet_packet_create(d, n, 0);
+            if (p && enet_peer_send(c.peer, kChannelUnreliable, p) != 0) enet_packet_destroy(p);
+            enet_host_flush(c.host);
+        };
+        uint8_t bad[256];
+        std::memcpy(bad, sealed, sn);
+        bad[sn - 1] ^= 1;
+        raw(bad, sn);     // tampered tag
+        raw(sealed, sn);  // genuine once
+        raw(sealed, sn);  // replayed
+        std::vector<uint8_t> junk(sn, 0x42);
+        raw(junk.data(), junk.size());  // forged
+        c.idle(200);
+        expect(core.counters().dropped_sealed - before == 3,
+               "sealed: a tampered, a replayed and a forged datagram are each counted");
+        expect(core.counters().dropped_format == 0, "sealed: ... and none reaches the message checks");
+    }
+    {  // junk does not keep a silent peer alive: only a datagram that opens refreshes the timeout
+        TestClient c;
+        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
+        c.ready();
+        uint8_t hbuf[128];
+        HelloMsg hj{};
+        set_str(hj.callsign, "JUNK");
+        c.send(hbuf, enc(hj, hbuf), kChannelReliable);
+        auto ev = collect(core, c, 2, 2000);
+        expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "junk keeps nothing alive: connects");
+        if (ev.size() == 2) core.set_welcomed(ev[0].slot, ev[0].gen, true);
+        std::vector<uint8_t> junk(60, 0x42);
+        bool cut = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        while (!cut && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9)) {
+            ENetPacket* p = enet_packet_create(junk.data(), junk.size(), 0);
+            if (p && enet_peer_send(c.peer, kChannelUnreliable, p) != 0) enet_packet_destroy(p);
+            enet_host_flush(c.host);
+            c.idle(100);
+            HostEvent e[8];
+            const size_t n = core.poll(e, 8);
+            for (size_t i = 0; i < n; ++i) cut = cut || (e[i].kind == HostEvent::Disconnect && e[i].reason == 1);
+        }
+        expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
+    }
+    // A fresh host for the next two checks: the earlier clients above leave their own closes to arrive late.
+    core.stop(false);
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    addr.port = core.port();
+    {  // lobby polls never reach the game: a connection that passed the password and left without a Hello leaves nothing
+        const HostCounters pre = core.counters();
+        for (int round = 0; round < 50; ++round) {
+            TestClient f;
+            f.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+            f.peer = enet_host_connect(f.host, &addr, kChannelCount, 0);
+            f.ready();
+            enet_peer_disconnect(f.peer, 0);
+            for (int i = 0; i < 1000 && !f.disconnected; ++i) f.idle(1);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        HostEvent e[4];
+        const size_t left = core.poll(e, 4);
+        std::printf("  lobby polls: %zu events left, dropped_control %u (before %u)\n", left, core.counters().dropped_control,
+                    pre.dropped_control);
+        expect(left == 0 && core.counters().dropped_control == 0,
+               "lobby polls never reach the game: 50 authenticated rounds without a Hello leave the queue empty");
+    }
+    {  // a Hello brings exactly one Connect, then the Hello: in a session slot, and moved from a fetch slot
+        auto one_connect_then_hello = [&](TestClient& t, const char* name, const char* what) {
+            HelloMsg hh{};
+            set_str(hh.callsign, name);
+            uint8_t hb[128];
+            t.send(hb, enc(hh, hb), kChannelReliable);
+            auto ev = collect(core, t, 3, 400);
+            HostEvent rest[4];
+            const bool one = ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message &&
+                             ev[0].slot == ev[1].slot && ev[0].gen == ev[1].gen && core.poll(rest, 4) == 0;
+            expect(one, what);
+            return ev.empty() ? HostEvent{} : ev[0];
+        };
+        TestClient s;
+        s.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        s.peer = enet_host_connect(s.host, &addr, kChannelCount, 0);
+        s.ready();
+        const HostEvent first = one_connect_then_hello(s, "ONE", "a Hello brings exactly one Connect, then the Hello (session slot)");
+        enet_peer_disconnect(s.peer, 0);
+        for (int i = 0; i < 1000 && !s.disconnected; ++i) s.idle(1);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        HostEvent gone[4];
+        const size_t gn = core.poll(gone, 4);
+        expect(gn == 1 && gone[0].kind == HostEvent::Disconnect && gone[0].slot == first.slot && gone[0].gen == first.gen,
+               "... and its close gives the one Disconnect");
+
+        // Every session slot held by an authenticated connection without a Hello, so the next one lands in a fetch slot.
+        TestClient fill[kMaxClients];
+        for (TestClient& f : fill) {
+            ENetAddress local{};
+            enet_address_set_host_ip(&local, "127.0.0.3");
+            local.port = 0;
+            f.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
+            f.peer = f.host ? enet_host_connect(f.host, &addr, kChannelCount, 0) : nullptr;
+            f.ready();
+        }
+        TestClient m;
+        m.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        m.peer = enet_host_connect(m.host, &addr, kChannelCount, 0);
+        m.ready();
+        for (TestClient& f : fill) f.idle(1);
+        const HostEvent moved = one_connect_then_hello(m, "MOVED", "a Hello brings exactly one Connect, then the Hello (moved from a fetch slot)");
+        expect(moved.slot < kMaxClients && moved.gen != 0, "... in a session slot");
+        for (TestClient& f : fill) enet_peer_disconnect(f.peer, 0);
+        enet_peer_disconnect(m.peer, 0);
+        for (int i = 0; i < 300; ++i) {
+            for (TestClient& f : fill) f.service(0);
+            m.service(0);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        HostEvent tail[8];
+        const size_t tn = core.poll(tail, 8);
+        expect(tn == 1 && tail[0].kind == HostEvent::Disconnect && tail[0].slot == moved.slot && tail[0].gen == moved.gen,
+               "... and only the moved connection's close reaches the game");
+    }
+    core.stop(false);
+}
+
+void lobby_book_tests() {
+    std::printf("lobby book (L4: pilots choose their seats)\n");
+    LobbyBook b;
+    expect(b.set_host("ALPHA", -1) == kLobbyOk && b.host_seat() == -1, "no mission: the host has no seat yet");
+    expect(b.update(0xA, "BRAVO", false, -1, false, 1000) == kLobbyOk && b.seat_of(0xA) == -1 && b.clients() == 1,
+           "a client joins before the mission: listed, no seat");
+    b.set_members(4);
+    expect(b.host_seat() == 0 && b.seat_of(0xA) == 1, "the mission arrives: the host, then the client, get the first free seats");
+    b.update(0xB, "CHARLIE", false, -1, false, 1000);
+    expect(b.seat_of(0xB) == 2, "a later client gets the next free seat");
+    const uint8_t ra = b.update(0xA, "BRAVO", false, 3, false, 1100);
+    const uint8_t rb = b.update(0xB, "CHARLIE", false, 3, false, 1100);
+    expect(ra == kLobbyOk && b.seat_of(0xA) == 3 && rb == kLobbySeatTaken && b.seat_of(0xB) == 2,
+           "two pilots ask for the same seat: the first wins, the second keeps its own");
+    expect(b.set_host("ALPHA", 1) == kLobbyOk && b.host_seat() == 1 && b.set_host("ALPHA", 2) == kLobbySeatTaken &&
+               b.host_seat() == 1,
+           "the host changes its seat to a free one; a taken one is refused");
+    b.update(0xA, "BRAVO", true, -1, false, 1200);
+    expect(b.ready(0xA), "Ready is taken from the status");
+    b.update(0xA, "BRAVO", true, 0, false, 1300);
+    expect(b.seat_of(0xA) == 0 && !b.ready(0xA), "a seat change after Ready clears Ready");
+    LobbyRow rows[kLobbyRows];
+    const size_t n = b.rows(rows, 0xA);
+    expect(n == 4 && rows[0].seat == 0 && (rows[0].flags & kLobbyRowYou) && std::strcmp(rows[1].callsign, "ALPHA") == 0 &&
+               (rows[1].flags & kLobbyRowHost) && rows[2].seat == 2 && rows[3].callsign[0] == 0 && rows[3].seat == 3,
+           "roster: in seat order, the host and the reader marked, free seats as AI rows");
+    expect(b.update(0xB, "CHARLIE", false, -1, true, 1400) == kLobbyOk && b.seat_of(0xB) == -1 && b.clients() == 1,
+           "a pilot that leaves drops its row and frees its seat");
+    b.update(0xC, "DELTA", false, -1, false, 1500);
+    expect(b.seat_of(0xC) == 2 && b.expire(1500 + LobbyBook::kExpireMs + 1) == 2 && b.clients() == 0 && b.host_seat() == 1,
+           "clients not heard of expire; the host stays");
+    b.update(0xD, "ECHO", false, 3, false, 9000);
+    b.set_members(2);
+    expect(b.host_seat() == 1 && b.seat_of(0xD) == 0, "a smaller flight: seats past it are dropped and given again");
+    LobbyBook c;
+    c.set_members(4);
+    const uint64_t a1 = (1ull << 16) | 5000, a2 = (2ull << 16) | 5000;
+    expect(c.update(0x1, "BRAVO", false, -1, false, 0, a1) == kLobbyOk && c.seat_of(0x1) == 0,
+           "a row is bound to the address that made it");
+    expect(c.update(0x1, "MALLORY", false, 2, false, 0, a2) == LobbyBook::kRefused &&
+               c.update(0x1, "MALLORY", false, -1, true, 0, a2) == LobbyBook::kRefused && c.seat_of(0x1) == 0 &&
+               c.clients() == 1,
+           "another address presenting the tag is refused: no seat change, no leave");
+    expect(c.update(0x2, "BRAVO2", false, -1, false, 0, a1) == LobbyBook::kRefused && c.clients() == 1,
+           "one address has one row");
+    expect(c.update(0x2, "CHARLIE", false, -1, false, 0, a2) == kLobbyOk && c.clients() == 2, "another address gets its own row");
+    LobbyBook d;
+    d.set_host("ALPHA", -1);
+    d.update(0x5, "", false, -1, false, 0);
+    d.update(0x6, "\xe9\x01\xe8", false, -1, false, 0);
+    d.update(0x7, "  BR AVO  ", false, -1, false, 0);
+    d.set_members(4, 2);
+    LobbyRow dr[kLobbyRows];
+    const size_t dn = d.rows(dr, LobbyBook::kHostTag);
+    expect(dn == 4 && std::strcmp(dr[0].callsign, "PILOT 2") == 0 && std::strcmp(dr[1].callsign, "PILOT 3") == 0 &&
+               std::strcmp(dr[2].callsign, "ALPHA") == 0 && std::strcmp(dr[3].callsign, "BR AVO") == 0,
+           "callsigns: printable ASCII, trimmed; none left reads PILOT n (never a free row)");
+    expect(d.host_seat() == 2 && d.seat_of(0x5) == 0 && d.seat_of(0x6) == 1 && d.seat_of(0x7) == 3,
+           "a host without a seat gets its mission's member; the others the free ones");
+    d.set_members(4, 0);
+    expect(d.host_seat() == 2, "a host with a seat keeps it when the mission says another member");
+    LobbyBook e;
+    e.set_members(4);
+    e.set_host("ALPHA", 3);
+    e.update(0x8, "BRAVO", false, 0, false, 0);
+    expect(e.host_seat() == 3 && e.seat_of(0x8) == 0, "host at #4, a client at #1");
+    expect(e.host_seat_for(2) == 1 && e.seat_of(0x8) == 0 && e.members() == 4,
+           "a 2-ship: the host's seat is gone, so the book gives it the free #2, never the client's #1");
+    expect(e.host_seat_for(2) == 1, "asked again for the same flight: the same seat");
+    LobbyBook g;
+    g.set_members(4);
+    g.set_host("ALPHA", 3);
+    g.update(0x8, "BRAVO", false, 0, false, 0);
+    g.update(0x9, "CHARLIE", false, 1, false, 0);
+    expect(g.host_seat_for(2) == 1 && g.seat_of(0x8) == 0 && g.seat_of(0x9) == 2,
+           "a 2-ship full of clients: the host keeps a seat, the last client to join gives up its own");
+    expect(g.host_seat_for(2) == 1 && g.seat_of(0x8) == 0, "asked again: the host keeps that seat");
+    LobbyBook k;
+    k.set_members(2);
+    k.update(0x8, "BRAVO", false, -1, false, 0);
+    k.update(0x9, "CHARLIE", false, -1, false, 0);
+    k.set_host("ALPHA", -1);
+    k.update(0x9, "CHARLIE", false, -1, true, 0);  // leaves: seat 1 free, the host has none
+    expect(k.host_seat() == -1 && k.update(0x8, "BRAVO", false, 1, false, 0) == kLobbySeatTaken && k.seat_of(0x8) == 0,
+           "a client cannot take the host's last seat");
+    k.update(0xA, "DELTA", false, -1, false, 0);
+    expect(k.seat_of(0xA) == -1, "a new client does not get the host's last seat either");
+}
+
+// The host's view: whether the pilot with this callsign is Ready.
+bool row_ready(HostCore& core, const char* callsign) {
+    const HostCore::LobbyView v = core.lobby_view();
+    for (size_t i = 0; i < v.count; ++i)
+        if (std::strcmp(v.rows[i].callsign, callsign) == 0) return (v.rows[i].flags & kLobbyRowReady) != 0;
+    return false;
+}
+
+void lobby_loopback_tests() {
+    std::printf("lobby loopback (roster, seats, content hash)\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("ALPHA", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0});
+    MissionFetch f1, f2, bad;
+    f1.enable_lobby("BRAVO", 0x1234u);
+    f2.enable_lobby("CHARLIE", 0x1234u);
+    bad.enable_lobby("ZULU", 0x9999u);
+    f1.start("127.0.0.1", core.port(), 0x11u, test_auth(), nullptr, 400);
+    f2.start("127.0.0.1", core.port(), 0x22u, test_auth(), nullptr, 400);
+    bad.start("127.0.0.1", core.port(), 0x33u, test_auth(), nullptr, 400);
+    LobbyRosterMsg r1{}, r2{}, rb{};
+    uint32_t rtt = 0;
+    auto wait = [&](auto pred) {
+        for (int i = 0; i < 1000 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    const bool both = wait([&] {
+        return f1.roster(&r1, &rtt) && f2.roster(&r2, &rtt) && bad.roster(&rb, &rtt) && r2.count >= 3;
+    });
+    const int s2 = r2.your_seat;
+    expect(both && r1.your_seat + r2.your_seat == 3 && r1.your_seat != r2.your_seat && r1.members == 4 && r1.mission_id == 77,
+           "two clients get the roster with their default seats");
+    expect(rb.result == kLobbyContent && rb.your_seat == kNoSeat, "a client with other game content is kept out");
+    std::vector<uint8_t> bad_packed;
+    MissionOfferMsg bad_offer{};
+    expect(rb.content_hash == 0x1234u && bad.latest_id() == 0 && !bad.take(&bad_packed, &bad_offer),
+           "it is told the host's content hash and gets no mission");
+    uint64_t age = 99999;
+    expect(f1.roster(&r1, &rtt, &age) && r1.session != 0 && r1.session == r2.session && age < 3000 && rtt < 1000,
+           "the roster carries the host session's id, its age and the round's own answer time");
+    const HostCore::LobbyView v = core.lobby_view();
+    expect(v.clients == 2 && v.host_seat == 0, "the host sees both clients");
+    {
+        // Inventories: f1 sends 40 types (three chunks); the host holds them all; f2 has sent none yet.
+        std::vector<InventoryEntry> inv(40);
+        for (size_t i = 0; i < inv.size(); ++i) {
+            inv[i].kind = i % 2 ? 'G' : 'A';
+            inv[i].hash = static_cast<uint32_t>(i + 1);
+            std::snprintf(inv[i].name, sizeof(inv[i].name), "TYPE%02zu", i);
+        }
+        f1.set_inventory(inv);
+        std::vector<std::vector<InventoryEntry>> complete;
+        std::vector<std::string> waiting;
+        const bool got = wait([&] {
+            complete.clear();
+            waiting.clear();
+            core.lobby_inventories(&complete, &waiting);
+            return complete.size() == 1;
+        });
+        expect(got && complete[0].size() == 40 && complete[0][39].hash == 40 && std::strcmp(complete[0][39].name, "TYPE39") == 0 &&
+                   waiting.size() == 1 && waiting[0] == "CHARLIE",
+               "the host holds a pilot's whole inventory (chunked) and names who has not sent one");
+        uint8_t b[sizeof(LobbyInventoryMsg)];
+        LobbyInventoryMsg badinv{};
+        badinv.tag = 1;
+        badinv.total = 5;
+        badinv.first = 4;
+        badinv.count = 2;
+        badinv.e[0].kind = 'A';
+        badinv.e[1].kind = 'A';
+        LobbyInventoryMsg back{};
+        expect(decode(b, encode(badinv, b, sizeof(b)), back) != Status::Ok, "an inventory chunk past its total is refused");
+        badinv.first = 0;
+        badinv.e[1].kind = 'X';
+        expect(decode(b, encode(badinv, b, sizeof(b)), back) != Status::Ok, "an inventory chunk with an unknown kind is refused");
+    }
+    {
+        // Another connection (another address) presenting BRAVO's tag gets no roster and changes nothing.
+        TestClient spoof;
+        spoof.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        ENetAddress ha{};
+        enet_address_set_host_ip(&ha, "127.0.0.1");
+        ha.port = core.port();
+        spoof.peer = enet_host_connect(spoof.host, &ha, kChannelCount, 0);
+        for (int i = 0; i < 2000 && spoof.proofs == 0 && !spoof.disconnected; ++i) spoof.idle(1);
+        LobbyStatusMsg ls{};
+        ls.tag = 0x11u;
+        set_str(ls.callsign, "MALLORY");
+        ls.want_seat = 3;
+        ls.leaving = 0;
+        ls.content_hash = 0x1234u;
+        uint8_t lb[sizeof(LobbyStatusMsg)];
+        spoof.send(lb, encode(ls, lb, sizeof(lb)), kChannelReliable);
+        spoof.idle(300);
+        bool rostered = false;
+        for (const auto& g : spoof.got)
+            rostered = rostered || peek_world_type(g.bytes.data(), g.bytes.size()) == static_cast<uint8_t>(WorldType::LobbyRoster);
+        const HostCore::LobbyView sv = core.lobby_view();
+        bool bravo = false;
+        for (size_t i = 0; i < sv.count; ++i) bravo = bravo || std::strcmp(sv.rows[i].callsign, "BRAVO") == 0;
+        expect(spoof.proofs == 1 && !rostered && sv.clients == 2 && bravo,
+               "a second connection presenting another pilot's tag is refused (no roster, the row unchanged)");
+        enet_peer_disconnect(spoof.peer, 0);
+        spoof.idle(50);
+    }
+    f1.want_seat(3);
+    const bool moved = wait([&] { return f1.roster(&r1, &rtt) && r1.your_seat == 3; });
+    expect(moved, "a client's seat wish is granted through the fetch");
+    f2.want_seat(3);
+    int wseat = -1;
+    uint8_t wres = 0;
+    bool answered = false;  // wish_answer is read once: wait() asks its predicate again at the end
+    wait([&] { return answered = answered || f2.wish_answer(&wseat, &wres); });
+    const bool refused = answered && wseat == 3 && wres == kLobbySeatTaken;
+    f2.roster(&r2, &rtt);
+    expect(refused && r2.your_seat == s2, "the same seat for the second client is refused; it keeps its own");
+    // The seat a client is offered follows the book: the one it was given, and a change with the same mission.
+    expect(wait([&] { return f2.latest_seat() == s2; }), "a client is offered the seat the book gave it");
+    expect(wait([&] { return f1.latest_seat() == 3; }), "a changed seat is offered again with the same mission");
+    f1.set_ready(true, 76);
+    std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+    expect(!row_ready(core, "BRAVO"), "Ready for another mission does not count");
+    f1.set_ready(true, 77);
+    const bool ready = wait([&] { return row_ready(core, "BRAVO"); });
+    expect(ready, "Ready reaches the host");
+    // A late joiner, after the mission was set: its first round offers it a seat.
+    MissionFetch f3;
+    f3.enable_lobby("DELTA", 0x1234u);
+    f3.start("127.0.0.1", core.port(), 0x44u, test_auth(), nullptr, 400);
+    LobbyRosterMsg r3{};
+    const bool late = wait([&] { return f3.latest_id() == 77 && f3.roster(&r3, &rtt); });
+    expect(late && f3.latest_seat() != kNoSeat && f3.latest_seat() == r3.your_seat && r3.your_seat != 0 &&
+               r3.your_seat != 3 && r3.your_seat != s2,
+           "a late joiner is offered a free seat in its first round");
+    f1.leave(1000);
+    expect(core.lobby_view().clients == 2, "Leave drops the row at once");
+    // The host's own seat stays across a new mission (its SeatPlan says member 0).
+    expect(core.lobby_host("ALPHA", 3) == kLobbyOk && core.lobby_view().host_seat == 3, "the host moves to the freed seat");
+    core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 0});
+    expect(core.lobby_view().host_seat == 3 && core.lobby_view().mission_id == 78, "the host keeps its seat across a new mission");
+    expect(wait([&] { return f2.latest_id() == 78 && f2.latest_seat() == s2; }), "a client keeps its seat across a new mission");
+    // After Launch the seats are fixed.
+    core.set_lobby_launch(1u | kLaunchFlying);
+    f2.want_seat(0);
+    int lseat = -1;
+    uint8_t lres = 0;
+    bool lanswered = false;
+    wait([&] { return lanswered = lanswered || f2.wish_answer(&lseat, &lres); });
+    f2.roster(&r2, &rtt);
+    expect(lanswered && lseat == 0 && lres == kLobbySeatTaken && r2.your_seat == s2, "a seat request after Launch is refused");
+    {
+        // The pilot follows the Launch: its flight connection (another port) asks with the lobby tag and says Hello.
+        TestClient fl;
+        fl.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+        ENetAddress ha{};
+        enet_address_set_host_ip(&ha, "127.0.0.1");
+        ha.port = core.port();
+        fl.peer = enet_host_connect(fl.host, &ha, kChannelCount, 0);
+        for (int i = 0; i < 2000 && fl.proofs == 0 && !fl.disconnected; ++i) fl.idle(1);
+        uint8_t b[256];
+        MissionRequestMsg rq{};
+        rq.tag = 0x22u;
+        fl.send(b, encode(rq, b, sizeof(b)), kChannelReliable);
+        HelloMsg hm{};
+        set_str(hm.callsign, "CHARLIE");
+        set_str(hm.aircraft, "F-4E");
+        hm.world_tag = 0x22u;
+        fl.send(b, encode(hm, b, sizeof(b)), kChannelReliable);
+        fl.idle(300);
+        uint8_t offered = kNoSeat;
+        for (const auto& g : fl.got) {
+            MissionOfferMsg mo;
+            if (decode(g.bytes.data(), g.bytes.size(), mo) == Status::Ok) offered = mo.seat;
+        }
+        bool hello = false;
+        HostEvent ev[16];
+        for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
+            for (size_t i = 0; i < n; ++i)
+                hello = hello || (ev[i].kind == HostEvent::Message && ev[i].len > 3 && ev[i].data[3] == static_cast<uint8_t>(MsgType::Hello));
+        std::printf("    flight connection: offered %u, hello %d, seat_for %d (s2 %d)\n", offered, (int)hello, core.seat_for(0x22u), s2);
+        expect(fl.proofs == 1 && offered == s2 && hello && core.seat_for(0x22u) == s2,
+               "after Launch the pilot's flight connection gets the lobby seat for its tag");
+        core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 0});  // the host republishes at the start
+        const int hs = core.lobby_host_seat_for(4);
+        expect(hs >= 0 && hs != s2 && core.seat_for(0x22u) == s2, "the flight's start keeps the pilot's seat");
+        enet_peer_disconnect(fl.peer, 0);
+        fl.idle(50);
+    }
+    f2.stop();
+    f3.stop();
+    bad.stop();
+    core.stop(false);
+    f1.stop();
+}
+
+
+// The live loop: a 2-ship, the host at #1 and a lobby pilot at #2; Launch; the host loads for seconds (nothing polls the
+// core) while the pilot's fetch keeps asking; the pilot's flight connection says Hello with the lobby tag.
+void lobby_launch_tests() {
+    std::printf("lobby launch (a pilot follows the host's Launch)\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("PHANTOM", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{2, 0});
+    MissionFetch f;
+    f.enable_lobby("BOT1", 0x1234u);
+    f.start("127.0.0.1", core.port(), 0x55u, test_auth(), nullptr, 1000);
+    auto wait = [&](auto pred, int ms) {
+        for (int i = 0; i < ms / 10 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    LobbyRosterMsg r{};
+    uint32_t rtt = 0;
+    wait([&] { return f.roster(&r, &rtt) && r.your_seat == 1; }, 10000);
+    f.set_ready(true, 91);
+    wait([&] { return row_ready(core, "BOT1"); }, 10000);
+    core.set_lobby_launch(1u | kLaunchFlying);
+    TestClient fl;
+    fl.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+    ENetAddress ha{};
+    enet_address_set_host_ip(&ha, "127.0.0.1");
+    ha.port = core.port();
+    fl.peer = enet_host_connect(fl.host, &ha, kChannelCount, 0);
+    for (int i = 0; i < 3000 && fl.proofs == 0 && !fl.disconnected; ++i) fl.idle(1);
+    uint8_t b[256];
+    MissionRequestMsg rq{};
+    rq.tag = 0x55u;
+    fl.send(b, encode(rq, b, sizeof(b)), kChannelReliable);
+    HelloMsg hm{};
+    set_str(hm.callsign, "BOT1");
+    set_str(hm.aircraft, "F-4E");
+    hm.world_tag = 0x55u;
+    fl.send(b, encode(hm, b, sizeof(b)), kChannelReliable);
+    fl.idle(9500);  // the host's game thread is loading the flight
+    core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{2, 0});  // republished at the start
+    const int hs = core.lobby_host_seat_for(2);                              // slot 32
+    int seat = -2;
+    HostEvent ev[16];
+    uint8_t hello_slot = 0xff;
+    uint32_t hello_gen = 0;
+    for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
+        for (size_t i = 0; i < n; ++i)
+            if (ev[i].kind == HostEvent::Message && ev[i].len > 3 && ev[i].data[3] == static_cast<uint8_t>(MsgType::Hello)) {
+                seat = core.seat_for(0x55u);
+                hello_slot = ev[i].slot;
+                hello_gen = ev[i].gen;
+            }
+    // The game thread welcomes it now; its last packet (the Hello) is 9.5 s old.
+    core.set_welcomed(hello_slot, hello_gen, true);
+    bool cut = false;
+    for (int k = 0; k < 60; ++k) {
+        fl.idle(10);
+        for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
+            for (size_t i = 0; i < n; ++i) cut = cut || (ev[i].kind == HostEvent::Disconnect && ev[i].slot == hello_slot);
+    }
+    expect(!cut && !fl.disconnected, "the quiet timer starts again at the Welcome (not from a Hello seconds old)");
+    std::printf("    host seat %d, pilot seat at its Hello %d\n", hs, seat);
+    expect(!fl.disconnected, "a flight connection waiting for its Welcome is not cut while the host loads (9.5 s)");
+    expect(hs == 0 && seat == 1, "after the host's load the pilot's Hello with the lobby tag gets its lobby seat (#2)");
+    enet_peer_disconnect(fl.peer, 0);
+    fl.idle(50);
+    f.stop();
+    core.stop(false);
+}
+
+// The real lazysf2-bot --lobby against a loopback lobby host, as the live loop runs it: Launch, then 9.5 s in which
+// nothing polls the core (the host loads), then the bot's flight Hello. Run from build\Release with the "botloop"
+// argument (it starts tools\lazysf2-bot.exe); not in the full run.
+void bot_lobby_loop_test() {
+    std::printf("bot --lobby against a loopback lobby host\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("PHANTOM", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{2, 0});
+    char cmd[512];
+    std::snprintf(cmd, sizeof(cmd), "start \"\" /b tools\\lazysf2-bot.exe --lobby 127.0.0.1:%u --content 1234 --password %s --seat 2 --duration 5",
+                  static_cast<unsigned>(core.port()), kTestPassword);
+    std::system(cmd);
+    for (int i = 0; i < 1500; ++i) {
+        HostCore::LobbyView v = core.lobby_view();
+        if (v.clients && v.count >= 2 && (v.rows[1].flags & kLobbyRowReady)) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    core.set_lobby_launch(1u | kLaunchFlying);
+    std::this_thread::sleep_for(std::chrono::milliseconds(9500));  // the host loads; nobody polls the core
+    core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{2, 0});
+    std::printf("    host seat for 2: %d\n", core.lobby_host_seat_for(2));
+    HostEvent ev[16];
+    int seat = -2;
+    for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
+        for (size_t i = 0; i < n; ++i)
+            if (ev[i].kind == HostEvent::Message && ev[i].data[3] == static_cast<uint8_t>(MsgType::Hello)) {
+                HelloMsg h;
+                if (decode(ev[i].data, ev[i].len, h) == Status::Ok) {
+                    seat = core.seat_for(h.world_tag);
+                    core.set_welcomed(ev[i].slot, ev[i].gen, true);  // as the game thread does, after its load
+                    char row[120];
+                    core.lobby_describe(h.world_tag, row, sizeof(row));
+                    std::printf("    Hello tag 0x%08x -> seat %d (%s)\n", h.world_tag, seat, row);
+                }
+            }
+    expect(seat == 1, "the real bot's flight Hello gets its lobby seat");
+    bool cut = false;
+    for (int k = 0; k < 150; ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
+            for (size_t i = 0; i < n; ++i) cut = cut || (ev[i].kind == HostEvent::Disconnect && ev[i].reason == 1);
+    }
+    expect(!cut, "welcomed after the host's load: not cut by the 5 s quiet timer");
+    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+    core.stop(false);
+}
+
+void mission_content_tests() {
+    std::printf("mission content list (what a shared mission uses)\n");
+    namespace hk = LazyWorks::SF2Patch::hooks;
+    auto ini = [](const std::string& s) {
+        return LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(s.data()), s.size());
+    };
+    const auto msn = ini("[MissionHeader]\r\nAircraftType=F-105D\r\nMissionMap=GERMANYCE\r\n\r\n"
+                         "[AircraftMission001]\r\nAircraftType=F-105D\r\nLoadout=Strike_66\r\n\r\n"
+                         "[AircraftMission002]\r\nAircraftType=MiG-17F\r\nLoadout=AirToAir\r\n\r\n"
+                         "[AircraftMission003]\r\nAircraftType=MiG-17F\r\nLoadout=AirToAir\r\n\r\n"
+                         "[AircraftMission004]\r\nAircraftType=..\\evil\r\nLoadout=X\r\n");
+    const hk::MissionUses u = hk::mission_uses(msn);
+    expect(u.theatre == "GERMANYCE" && u.aircraft.size() == 3 && u.aircraft[0].first == "F-105D" && u.aircraft[0].second.empty() &&
+               u.aircraft[1].second == "Strike_66" && u.aircraft[2].first == "MiG-17F",
+           "content: the theatre and each aircraft type with its loadout, once; a bad name is left out");
+    const auto lo = ini("[Strike_66]\r\nLoadout[01].WeaponType=M117\r\nLoadout[01].RackType=MER_F105\r\n"
+                        "Loadout[02].WeaponType=M117\r\nLoadout[03].Quantity=2\r\n[AirToAir]\r\nLoadout[06].WeaponType=AIM-9B\r\n");
+    const auto w = hk::loadout_weapons(lo, "Strike_66");
+    expect(w.size() == 2 && w[0] == "M117" && w[1] == "MER_F105", "content: the weapons and racks of the mission's loadout section, each once");
+    const auto all = hk::loadout_weapons(lo, "Nope");
+    const auto def = hk::loadout_weapons(ini("[Default]\r\nLoadout[01].WeaponType=Mk82\r\n[Other]\r\nLoadout[01].WeaponType=Mk84\r\n"), "");
+    bool none = false;
+    hk::loadout_weapons(lo, "Nope", nullptr, &none);
+    expect(all.empty() && none && def.size() == 1 && def[0] == "Mk82",
+           "content: no loadout section named: the [Default] one, else none (not every section)");
+    const auto ty = ini("[TargetType001]\r\nName=barrack1\r\nUseGroundObject=FALSE\r\n[TargetType002]\r\nName=SA-2\r\n"
+                        "UseGroundObject=TRUE\r\n[TargetType003]\r\nName=sa-2\r\nUseGroundObject=TRUE\r\n");
+    const auto g = hk::theatre_ground_objects(ty);
+    expect(g.size() == 1 && g[0] == "SA-2", "content: the theatre's ground object types, each once");
+    const std::vector<hk::ContentEntry> host = {{'T', "GERMANYCE", 0x11}, {'A', "F-105D", 0x22}, {'A', "F-4E_67", 0x33},
+                                                {'W', "AGM-12B", 0x44}, {'G', "SA-2", 0}};
+    const std::string lines = hk::format_content(host);
+    const auto back = hk::parse_content("# sidecar\nversion=1\n" + lines + "content=X:bad:1\ncontent=A:no-hash:\n");
+    expect(back.size() == 5 && back[2].name == "F-4E_67" && back[2].hash == 0x33 && back[4].hash == 0,
+           "content: sidecar lines round trip; malformed ones are skipped");
+    std::vector<hk::ContentEntry> mine = {{'T', "germanyce", 0x11}, {'A', "F-105D", 0x22}, {'A', "F-4E_67", 0},
+                                          {'W', "AGM-12B", 0x45}, {'G', "SA-2", 0}};
+    expect(hk::content_diff(host, mine) == "missing: F-4E_67; differs: AGM-12B",
+           "content: missing and different entries named; names compare without case; absent on both sides matches");
+    mine[2].hash = 0x33;
+    mine[3].hash = 0x44;
+    expect(hk::content_diff(host, mine).empty(), "content: all the same: nothing to report");
+    mine[4].hash = 0x55;
+    expect(hk::content_diff(host, mine).empty(), "content: what the host lacks matches whatever this PC has");
+    const std::vector<hk::ContentEntry> hp = {{'P', "GroundObjects", 0x77}}, h0 = {{'P', "GroundObjects", 0}};
+    expect(hk::content_diff(hp, {{'P', "GroundObjects", 0x77}}).empty() &&
+               hk::content_diff(hp, {{'P', "GroundObjects", 0x78}}) == "differs: ground objects" &&
+               hk::content_diff(h0, {{'P', "GroundObjects", 0}}) == "differs: ground objects (could not be compared)" &&
+               hk::parse_content("content=P:GroundObjects:77\n").size() == 1,
+           "content: the ground object pool must match; unreadable on either side never matches");
+    expect(hk::content_name_ok("F-4E (USAF)") && !hk::content_name_ok(" lead") && !hk::content_name_ok("a\\b") &&
+               !hk::content_name_ok(std::string(65, 'x')),
+           "content: names with spaces inside are kept; path characters, edge spaces and long names are not");
+    std::vector<hk::ContentEntry> many;
+    for (int i = 0; i < 7; ++i) many.push_back({'W', "W" + std::to_string(i), 1});
+    expect(hk::content_diff(many, {}, 4) == "missing: W0, W1, W2, W3; and 3 more", "content: at most four named");
+}
+
+void gen_filter_tests() {
+    std::printf("generator filter (shared types)\n");
+    namespace hk = LazyWorks::SF2Patch::hooks;
+    // The type managers we call: the analysed slots, as SingleMission calls them (+0x3bc40 aircraft get at +0x14,
+    // +0x23d10 ground get at +0x10, count at slot 0), and objects that are factory + 4 (factory slot +0x10).
+    expect(hk::kAircraftTypes.get_slot * 4 == 0x14 && hk::kGroundTypes.get_slot * 4 == 0x10 && hk::kAircraftTypes.count_slot == 0 &&
+               hk::kGroundTypes.count_slot == 0 && hk::kAircraftTypes.object == 0xa7710 + 4 && hk::kGroundTypes.object == 0x4b290 + 4,
+           "filter: the type managers' slots and objects as analysed");
+    const std::vector<hk::ContentEntry> host = {{'A', "F-4E", 1}, {'A', "F-105D", 2}, {'G', "SA-2", 3}, {'G', "ZSU-23", 4},
+                                                {'W', "AIM-9B", 5}, {'A', "Mirage", 0}};
+    const std::vector<hk::ContentEntry> c1 = {{'A', "f-4e", 1}, {'A', "F-105D", 9}, {'G', "SA-2", 3}, {'G', "ZSU-23", 4}, {'A', "MiG-21", 7}};
+    const std::vector<hk::ContentEntry> c2 = {{'A', "F-4E", 1}, {'G', "SA-2", 3}};
+    const hk::SharedTypes s = hk::intersect_inventories({host, c1, c2});
+    expect(s.aircraft == std::vector<std::string>{"f-4e"} && s.ground == std::vector<std::string>{"sa-2"} && s.ordered.size() == 2,
+           "filter: only types every inventory has with the same hash (case-insensitive; hash 0 is not had)");
+    const hk::SharedTypes alone = hk::intersect_inventories({host});
+    expect(alone.aircraft.size() == 2 && alone.ground.size() == 2 && alone.ordered[1].name == "f-105d",
+           "filter: the host alone keeps what it has, in its record order");
+    const std::string lines = hk::format_shared(alone);
+    const hk::SharedTypes back = hk::parse_shared("# x\n" + lines + "shared=X:bad:1\nshared=A:..\\evil:2\nshared=A:nohash:\ncontent=A:F-4E:1\n");
+    expect(lines == "shared=A:f-4e:00000001\nshared=A:f-105d:00000002\nshared=G:sa-2:00000003\nshared=G:zsu-23:00000004\n" &&
+               back.ordered.size() == 4 && back.ordered[1].hash == 2 && back.ground == alone.ground,
+           "filter: shared lines keep the order and the hashes; malformed and unsafe ones are skipped");
+    expect(hk::shared_has(s.aircraft, "F-4E") && !hk::shared_has(s.aircraft, "F-105D") && hk::parse_shared("").empty(),
+           "filter: lookups ignore case; no lines, no filter");
+    // Every PC's records must give the host's shared sequence.
+    const std::vector<hk::ContentEntry> same = {{'A', "MiG-21", 7}, {'A', "F-4E", 1}, {'A', "F-105D", 2}, {'G', "SA-2", 3}, {'G', "ZSU-23", 4}};
+    const std::vector<hk::ContentEntry> swapped = {{'A', "F-105D", 2}, {'A', "F-4E", 1}, {'G', "SA-2", 3}, {'G', "ZSU-23", 4}};
+    const std::vector<hk::ContentEntry> other = {{'A', "F-4E", 1}, {'A', "F-105D", 8}, {'G', "SA-2", 3}, {'G', "ZSU-23", 4}};
+    const std::vector<hk::ContentEntry> lacks = {{'A', "F-4E", 1}, {'A', "F-105D", 2}, {'G', "SA-2", 3}};
+    expect(hk::verify_shared_order(alone, same).empty(), "order: other types of this PC's in between do not matter");
+    expect(hk::verify_shared_order(alone, swapped) == "the type order differs at f-4e", "order: the same types in another order are refused");
+    expect(hk::verify_shared_order(alone, other) == "f-105d differs" && hk::verify_shared_order(alone, lacks) == "zsu-23 is missing",
+           "order: a different version or a missing type is refused");
+    // The pickers' fallback with the unshared records hidden: the same on a PC that has the unshared type and one
+    // that does not.
+    std::vector<int> cand;
+    // PC A: records [X (unshared, year 1966), Y (shared, 1960)]; PC B: [Y]. Category 5, no weights, mission year 1967.
+    const int a = hk::model_ground_fallback({5, 5}, {0, 0}, {true, true}, {1966, 1960}, {true, false}, 5, 1967, true, &cand);
+    const int b = hk::model_ground_fallback({5}, {0}, {true}, {1960}, {false}, 5, 1967, true, &cand);
+    const int a_open = hk::model_ground_fallback({5, 5}, {0, 0}, {true, true}, {1966, 1960}, {false, false}, 5, 1967, true, &cand);
+    expect(a == 1 && b == 0 && a_open == 0, "fallback: with X hidden both PCs fall back to Y (unhidden, A would pick X)");
+    cand.clear();
+    const int w = hk::model_ground_fallback({5, 5, 6}, {0, 3, 9}, {true, true, true}, {1966, 1960, 1967}, {true, false, false}, 5, 1967, true, &cand);
+    expect(w == -1 && cand == std::vector<int>{1}, "fallback: weighted candidates of the category only; hidden ones never");
+}
+
+void lobby_flow_splice_tests() {
+    std::printf("lobby flow splices (L5: Single Mission and Hangar in a session; L8: Debrief)\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    {
+        const std::wstring stock =
+            L"[DebriefScreen]\r\nMenuItem004=ReflyButton\r\nMenuItem005=ExitButton\r\nMenuItem011=MissionEditorButton\r\n\r\n"
+            L"[ReflyButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=\r\nTextPosition=48,694\r\n\r\n"
+            L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\nTextPosition=976,694\r\n\r\n"
+            L"[MissionEditorButton]\r\nMenuItemType=HOTSPOT\r\nPosition=729,588\r\nDestinationMenu=MissionEditor\r\n"
+            L"Active=FALSE\r\nEnabled=FALSE\r\n";
+        std::wstring h = stock, c = stock;
+        expect(screen_item_number(stock, L"DebriefScreen", L"ExitButton") == 5 &&
+                   screen_item_number(stock, L"DebriefScreen", L"NoSuchButton") == 0,
+               "Debrief: Exit's item number from the screen's list");
+        expect(splice_debrief_for_lobby(h, true) == 12 && h.find(L"MenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
+                   h.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") !=
+                       std::wstring::npos,
+               "Debrief: a hidden way back to the lobby as the next item");
+        expect(splice_debrief_for_lobby(c, false) &&
+                   h.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
+                   c.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos,
+               "Debrief: Exit returns to the host or join screen");
+        auto section = [](const std::wstring& s, const wchar_t* name) {
+            const size_t b = s.find(name);
+            if (b == std::wstring::npos) return std::wstring();
+            const size_t e = s.find(L"\n[", b);
+            return s.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b);
+        };
+        const std::wstring refly = section(h, L"[ReflyButton]"), editor = section(h, L"[MissionEditorButton]");
+        expect(refly.find(L"TextPosition=4000,4000\r\n") != std::wstring::npos && refly.find(L"Active=FALSE") != std::wstring::npos &&
+                   refly.find(L"Enabled=FALSE") != std::wstring::npos &&
+                   editor.find(L"Position=4000,4000\r\nDestinationMenu=DebriefScreen\r\nActive=FALSE\r\nEnabled=FALSE\r\n") !=
+                       std::wstring::npos,
+               "Debrief: Refly and the Mission Editor off the screen");
+        std::wstring bad = L"[DebriefScreen]\r\n[ExitButton]\r\nDestinationMenu=MainScreen\r\n";
+        const std::wstring before = bad;
+        expect(!splice_debrief_for_lobby(bad, true) && bad == before, "Debrief without a Refly section: left stock");
+    }
+    std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
+                      L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n\r\n"
+                      L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n";
+    expect(splice_single_mission_for_lobby(sm) &&
+               sm.find(L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
+               sm.find(L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n") !=
+                   std::wstring::npos &&
+               sm.find(L"Active=FALSE") == std::wstring::npos && sm.find(L"4000,4000") == std::wstring::npos,
+           "Single Mission: Cancel back to the host screen, the editor's pencil left as it is");
+    std::wstring none = L"[Other]\r\n";
+    expect(!splice_single_mission_for_lobby(none) && none == L"[Other]\r\n", "an unexpected file stays stock");
+    const std::wstring hangar =
+        L"[HangarScreen]\r\nMenuItem006=LoadoutButton\r\nMenuItem009=FlyButton\r\nMenuItem011=HangarScreenTitle\r\n"
+        L"MenuCodeDLL=HangarScreen.dll\r\n\r\n"
+        L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n"
+        L"[FlyButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_FLY\r\nInfoTextStringID=TXT_MENU_FLY_INFO\r\n";
+    std::wstring hh = hangar;
+    const int hid = splice_hangar_for_lobby(hh, true);
+    expect(hid == 12 && hh.find(L"MenuItem011=HangarScreenTitle\r\nMenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
+               hh.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
+               hh.find(L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") != std::wstring::npos &&
+               hh.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
+           "host Hangar: Fly reads Done, a hidden item 12 back to the host screen, Loadout kept");
+    std::wstring hc = hangar;
+    const int cid = splice_hangar_for_lobby(hc, false);
+    expect(cid == 12 && hc.find(L"DestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos &&
+               hc.find(L"TextStringID=TXT_LAZY_LOBBY_READY\r\n") != std::wstring::npos &&
+               hc.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
+           "client Hangar: Fly reads Ready, back to the join screen, Loadout hidden");
+    expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
+}
+
+void sixteen_pilot_tests() {
+    std::printf("16 pilots (v14)\n");
+    static_assert(kMaxPilots == 16 && kMaxClients == kMaxPilots - 1 && kLobbyRows == kMaxPilots && LobbyBook::kMax == kMaxPilots);
+    // roster_16_rows_roundtrip
+    LobbyRosterMsg r{};
+    r.mission_id = 5;
+    r.count = 16;
+    for (int i = 0; i < 16; ++i) {
+        std::snprintf(r.rows[i].callsign, sizeof(r.rows[i].callsign), "PILOT%02d", i);
+        r.rows[i].seat = static_cast<uint8_t>(i);
+        r.rows[i].flags = static_cast<uint8_t>(i % 3);
+    }
+    uint8_t buf[sizeof(LobbyRosterMsg) + 8];
+    const size_t n = encode(r, buf, sizeof(buf));
+    LobbyRosterMsg back{};
+    expect(n == sizeof(LobbyRosterMsg) && n + kSealOverhead <= kEnetMaxPacket && decode(buf, n, back) == Status::Ok &&
+               back.count == 16 && std::strcmp(back.rows[15].callsign, "PILOT15") == 0 && back.rows[15].seat == 15,
+           "roster_16_rows_roundtrip: 16 rows come back and the sealed roster fits one packet");
+    r.count = 17;
+    const size_t n17 = encode(r, buf, sizeof(buf));
+    expect(n17 == n && decode(buf, n17, back) == Status::BadType, "roster: 17 rows are refused");
+    // host_accepts_15_refuses_16th
+    LobbyBook book;
+    book.set_host("HOST", -1);
+    book.set_members(16, 0);
+    int ok = 0;
+    uint8_t last = kLobbyOk;
+    for (uint32_t t = 1; t <= 16; ++t) {
+        char cs[16];
+        std::snprintf(cs, sizeof(cs), "C%u", t);
+        last = book.update(t, cs, false, -1, false, 1000, 0x1000 + t);
+        ok += last == kLobbyOk;
+    }
+    expect(ok == 15 && last == kLobbyFull, "host_accepts_15_refuses_16th: the host and 15 clients fit, the 16th client gets kLobbyFull");
+    LobbyRow rows[kLobbyRows];
+    expect(book.rows(rows, LobbyBook::kHostTag) == 16, "the lobby lists 16 rows");
+    // burst_15_clients_one_tick: the real HostCore rings (no thread) take a full tick, and a second one, with nothing refused.
+    {
+        HostCore core;
+        uint8_t ws[100] = {}, pf[sizeof(ws)] = {};
+        size_t pf_ok = 0, ws_ok = 0, ws_bad = 0, pf_bad = 0;
+        for (int tick = 0; tick < 2; ++tick) {
+            for (uint8_t slot = 0; slot < kMaxClients; ++slot) {
+                (core.send_peer_frames(slot, 1, pf, sizeof(pf)) ? pf_ok : pf_bad)++;
+                for (int m = 0; m < 4; ++m) (core.send_world(slot, 1, ws, sizeof(ws), false) ? ws_ok : ws_bad)++;
+            }
+            for (int m = 0; m < 4; ++m) (core.send_world(0, 1, ws, sizeof(ws), false) ? ws_ok : ws_bad)++;  // the joiners' catch-up
+        }
+        expect(pf_ok == 2 * kMaxClients && pf_bad == 0 && ws_ok == 2 * (kMaxClients * 4 + 4) && ws_bad == 0 &&
+                   ws_ok == HostCore::kWorldStatesCap,
+               "burst_ring_capacity: 15 PeerFrames and 15 clients' WorldStates plus catch-up fill two ticks of the rings, none refused (no drain here)");
+        expect(!core.send_world(0, 1, ws, sizeof(ws), false) && HostCore::kPeerFramesCap == 2 * kMaxClients,
+               "burst: the states ring is exactly two ticks deep");
+    }
+    // loadout_cache_peers_distinct: peers 5, 9 and 15 each get their own cache slot, never our own jet's
+    using namespace LazyWorks::SF2Patch::hooks;
+    expect(loadout_slot(5) == 5 && loadout_slot(9) == 9 && loadout_slot(15) == 15 && loadout_slot(16) == -1 && loadout_slot(-1) == -1 &&
+               kLoadoutSelf == 16 && kLoadoutSelf != loadout_slot(15),
+           "loadout_cache_peers_distinct: loadouts from peers 5, 9 and 15 land on distinct avatars, none on the self slot; peer 16 is rejected");
+    // peer_index_15_accepted_16_rejected
+    expect(valid_peer_id(0) && valid_peer_id(15) && !valid_peer_id(16) && !valid_peer_id(255),
+           "peer_index_15_accepted_16_rejected: ids 0..15 are pilots, 16 is not");
+}
+
+
+// A .MSN as the game saves it: UTF-16LE with a byte-order mark.
+std::vector<uint8_t> utf16_msn(const char* text) {
+    std::vector<uint8_t> out = {0xff, 0xfe};
+    for (const char* c = text; *c; ++c) {
+        out.push_back(static_cast<uint8_t>(*c));
+        out.push_back(0);
+    }
+    return out;
+}
+
+void friendly_flight_seat_tests() {
+    std::printf("seats in any friendly flight (v15)\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    // seat_wire_roundtrip
+    {
+        bool all = true;
+        for (int f = 0; f < kSeatFlights; ++f)
+            for (int m = 0; m < kSeatMembers; ++m) {
+                const uint8_t b = seat_byte(Seat{static_cast<uint8_t>(f), static_cast<uint8_t>(m)});
+                Seat back{};
+                if (f == 63 && m == 3) {
+                    all = all && b == kNoSeat;  // 0xff stays "no seat"
+                    continue;
+                }
+                all = all && b == f * 4 + m && seat_from_byte(b, &back) && back.flight == f && back.member == m &&
+                      seat_of(f, m) == b;
+            }
+        Seat none{};
+        expect(all && !seat_from_byte(kNoSeat, &none) && seat_byte(Seat{0, 4}) == kNoSeat &&
+                   seat_byte(Seat{64, 0}) == kNoSeat && seat_of(2, 4) == -1 && seat_of(-1, 0) == -1 &&
+                   seat_wire(-1) == kNoSeat && seat_wire(9) == 9,
+               "seat_wire_roundtrip: flight * 4 + member for 64 flights of four, 0xff is no seat");
+        // The seat travels in the Welcome and the seat state as that byte.
+        WelcomeMsg w{};
+        w.seat = seat_byte(Seat{2, 1});
+        w.host_seat = seat_byte(Seat{0, 0});
+        uint8_t buf[256];
+        WelcomeMsg wb{};
+        const size_t n = encode(w, buf, sizeof(buf));
+        Seat ws{};
+        expect(n && decode(buf, n, wb) == Status::Ok && seat_from_byte(wb.seat, &ws) && ws.flight == 2 && ws.member == 1 &&
+                   wb.host_seat == 0,
+               "seat_wire_roundtrip: a Welcome carries flight 2 member 1 as byte 9");
+        SeatStateMsg ss{};
+        ss.seat = seat_byte(Seat{5, 3});
+        SeatStateMsg sb{};
+        const size_t ns = encode(ss, buf, sizeof(buf));
+        expect(ns && decode(buf, ns, sb) == Status::Ok && sb.seat == 23, "seat_wire_roundtrip: a seat state keeps seat 23");
+    }
+    // lobby_lists_seats_of_all_friendly_flights
+    {
+        const std::vector<uint8_t> msn = utf16_msn(
+            "[MissionHeader]\r\nMissionType=STRIKE\r\n[MissionData]\r\nPlayerMissionID=1\r\n"
+            "[AircraftMission001]\r\nName=AUSTIN\r\nSize=2\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission002]\r\nName=DODGE\r\nSize=8\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission003]\r\nName=A003\r\nSize=4\r\nAlignment=ENEMY\r\n"
+            "[AircraftMission004]\r\nName=RAMROD\r\nSize=3\r\nAlignment=friendly\r\n"
+            "[GroundMission001]\r\nAlignment=FRIENDLY\r\n");
+        const std::vector<SeatFlight> f = friendly_flights(msn);
+        expect(f.size() == 3 && f[0].index == 0 && std::strcmp(f[0].callsign, "AUSTIN") == 0 && f[0].members == 2 &&
+                   f[1].index == 1 && std::strcmp(f[1].callsign, "DODGE") == 0 && f[1].members == 8 && f[2].index == 3 &&
+                   std::strcmp(f[2].callsign, "RAMROD") == 0 && f[2].members == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the friendly flights by list position, the enemy one and "
+               "ground groups left out");
+        const std::vector<uint8_t> seats = flight_seats(f);
+        const std::vector<uint8_t> want = {0, 1, 4, 5, 6, 7, 12, 13, 14};
+        expect(seats == want, "lobby_lists_seats_of_all_friendly_flights: 2 + 4 (of 8) + 3 seats");
+        HostCore core;
+        core.enable_lobby(7);
+        core.lobby_host("HOST", -1);
+        core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{2, 0, 0}, &f);
+        const HostCore::LobbyView v = core.lobby_view();
+        bool grouped = v.count == 9 && v.flight_count == 3 && v.host_seat == 0;
+        for (size_t i = 0; grouped && i < v.count; ++i) grouped = v.rows[i].seat == want[i];
+        expect(grouped && std::strcmp(v.flights[1].callsign, "DODGE") == 0 && v.flights[1].index == 1 &&
+                   v.flights[1].seats == 4 && v.flights[2].index == 3 && v.flights[2].seats == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the host's roster lists every seat, flight by flight");
+        expect(seat_label(5, v.flights, v.flight_count) == "DODGE 1-2" &&
+                   seat_label(0, v.flights, v.flight_count) == "AUSTIN 1-1" &&
+                   seat_label(14, v.flights, v.flight_count) == "RAMROD 1-3" && seat_label(9, v.flights, v.flight_count) == "#10" &&
+                   seat_label(-1, v.flights, v.flight_count) == "-",
+               "lobby_lists_seats_of_all_friendly_flights: a seat reads as its flight's callsign and member");
+        // The host takes a seat in the escort flight; the roster a client decodes carries the flights.
+        expect(core.lobby_host("HOST", 6) == kLobbyOk && core.lobby_view().host_seat == 6 && core.host_seat() == 6,
+               "lobby_lists_seats_of_all_friendly_flights: the host takes DODGE 1-3");
+        LobbyRosterMsg r{};
+        r.members = static_cast<uint8_t>(v.members);
+        r.count = static_cast<uint8_t>(v.count);
+        std::memcpy(r.rows, v.rows, sizeof(r.rows));
+        r.flight_count = static_cast<uint8_t>(v.flight_count);
+        std::memcpy(r.flights, v.flights, sizeof(r.flights));
+        uint8_t out[sizeof(LobbyRosterMsg) + 8];
+        const size_t n = encode(r, out, sizeof(out));
+        LobbyRosterMsg back{};
+        expect(n == sizeof(LobbyRosterMsg) && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+                   back.flight_count == 3 && back.members == 9 && std::strcmp(back.flights[2].callsign, "RAMROD") == 0 &&
+                   back.flights[2].index == 3,
+               "lobby_lists_seats_of_all_friendly_flights: the roster carries the flights and still fits one packet");
+        LobbyRosterMsg bad = r;
+        bad.flights[0].seats = 5;
+        const size_t nb = encode(bad, out, sizeof(out));
+        expect(decode(out, nb, back) == Status::BadType, "roster: a flight with five seats is refused");
+        // A mission without the flights list keeps the seats of the host's flight (members 0..n-1).
+        HostCore old;
+        old.enable_lobby(7);
+        old.lobby_host("HOST", -1);
+        old.set_mission(std::vector<uint8_t>(10, 1), 78, 10, SeatPlan{4, 1});
+        expect(old.lobby_view().count == 4 && old.lobby_view().flight_count == 0 && old.lobby_view().host_seat == 1,
+               "a mission published without flights: four seats in the host's flight as before");
+    }
+    // dead_seat_not_selectable
+    {
+        LobbyBook b;
+        b.set_host("HOST", -1);
+        const int seats[] = {0, 1, 4, 5};
+        b.set_seats(seats, 4, 0);
+        b.set_dead(4, true);
+        expect(b.update(0x8, "A", false, 4, false, 1000, 0x10) == kLobbySeatDead && b.seat_of(0x8) == 1,
+               "dead_seat_not_selectable: a wish for a lost seat is refused, the pilot keeps its seat");
+        expect(b.update(0x9, "B", false, -1, false, 1000, 0x11) == kLobbyOk && b.seat_of(0x9) == 5,
+               "dead_seat_not_selectable: a new pilot is not given the lost seat");
+        expect(b.update(0xa, "C", false, -1, false, 1000, 0x12) == kLobbyOk && b.seat_of(0xa) == -1,
+               "dead_seat_not_selectable: with only the lost seat left, a new pilot gets none");
+        LobbyRow rows[kLobbyRows];
+        const size_t n = b.rows(rows, LobbyBook::kHostTag);
+        bool flagged = false;
+        for (size_t i = 0; i < n; ++i)
+            if (rows[i].seat == 4 && !rows[i].callsign[0]) flagged = (rows[i].flags & kLobbyRowDead) != 0;
+        expect(flagged, "dead_seat_not_selectable: the roster shows the lost seat as dead");
+        LobbyBook many;
+        many.set_host("HOST", -1);
+        many.set_members(20, 1);
+        many.set_dead(0, true);
+        LobbyRow mr[kLobbyRows];
+        const size_t mn = many.rows(mr, LobbyBook::kHostTag);
+        bool zero_shown = false;
+        for (size_t i = 0; i < mn; ++i) zero_shown = zero_shown || mr[i].seat == 0;
+        expect(mn == 16 && !zero_shown, "dead_seat_not_selectable: with more seats than rows, the open seats take the rows first");
+        const int two[] = {1, 4}, only_dead[] = {4};
+        LobbyBook h;
+        h.set_host("HOST", -1);
+        h.set_seats(two, 2, 1);
+        h.set_dead(4, true);
+        expect(h.host_seat() == 1 && h.host_seat_in(only_dead, 1) == -1 && h.host_seat() == 1,
+               "dead_seat_not_selectable: the host is not given a lost seat either");
+        b.set_dead(4, false);
+        expect(b.update(0xa, "C", false, 4, false, 1000, 0x12) == kLobbyOk && b.seat_of(0xa) == 4,
+               "dead_seat_not_selectable: open again, the seat can be taken");
+        HostCore core;
+        core.enable_lobby(7);
+        core.lobby_host("HOST", -1);
+        const std::vector<SeatFlight> f = {SeatFlight{0, "ASP", 2}, SeatFlight{2, "LION", 2}};
+        core.set_mission(std::vector<uint8_t>(10, 1), 79, 10, SeatPlan{2, 0, 0}, &f);
+        core.set_lobby_seat_dead(9, true);
+        const HostCore::LobbyView v = core.lobby_view();
+        expect(v.flights[1].dead == 2 && !seat_open(9, v.flights, v.flight_count) && seat_open(8, v.flights, v.flight_count) &&
+                   !seat_open(10, v.flights, v.flight_count),
+               "dead_seat_not_selectable: the roster's flight marks LION 1-2 lost (LION has no third seat)");
+    }
+    // seat_in_airborne_flight_takes_over_in_place
+    {
+        // The seat route: another friendly flight is taken after the start, the player flight's members before it.
+        const SeatRoutePlan move = plan_seat(2, 1, 0, 2, 4, true, false);
+        const SeatRoutePlan member = plan_seat(0, 1, 0, 2, 2, true, false);
+        const SeatRoutePlan stock = plan_seat(0, 0, 0, 2, 2, true, false);
+        const SeatRoutePlan forced = plan_seat(0, 0, 0, 2, 2, true, true);
+        expect(move.route == SeatRoute::Move && move.flight == 2 && move.member == 1 && member.route == SeatRoute::Member &&
+                   stock.route == SeatRoute::Stock && forced.route == SeatRoute::Member,
+               "seat route: another flight moves after the start, the player flight's members before it");
+        expect(plan_seat(2, 3, 0, 2, 2, true, false).route == SeatRoute::Refused &&
+                   plan_seat(2, 0, 0, 2, 4, false, false).route == SeatRoute::Refused &&
+                   plan_seat(2, 0, 0, 2, 0, true, false).route == SeatRoute::Refused,
+               "seat route: too few members, an enemy flight or an unreadable one keeps the stock seat");
+        expect(seat_flight_usable(0, 0x2, 0x2, 4) && !seat_flight_usable(0, 0x4, 0x2, 4) &&
+                   !seat_flight_usable(kFlightFiller, 0x2, 0x2, 4) && !seat_flight_usable(kFlightHelp, 0x2, 0x2, 4) &&
+                   !seat_flight_usable(0, 0x2, 0x2, 0) && !seat_flight_usable(0, 0x2, 0, 4),
+               "seat flights: friendly flights with members; no fillers, no help flight");
+        // A late joiner whose seat is in an escort flight already in the air: the lobby's seat byte names the escort's
+        // list position, the start moves the player onto that flight's member, and the host's state of that seat is
+        // taken over where it flies.
+        const std::vector<SeatFlight> fl = friendly_flights(utf16_msn(
+            "[AircraftMission001]\r\nName=AUSTIN\r\nSize=2\r\nAlignment=FRIENDLY\r\n"
+            "[AircraftMission002]\r\nName=A002\r\nSize=4\r\nAlignment=ENEMY\r\n"
+            "[AircraftMission003]\r\nName=DODGE\r\nSize=4\r\nAlignment=FRIENDLY\r\n"));
+        const std::vector<uint8_t> fs = flight_seats(fl);
+        Seat es{};
+        const bool listed = fl.size() == 2 && fl[1].index == 2 && fs.size() == 6 && fs[3] == 9 && seat_from_byte(fs[3], &es) &&
+                            es.flight == 2 && es.member == 1;
+        const SeatRoutePlan route = plan_seat(es.flight, es.member, 0, 2, fl[1].members, true, true);
+        const SeatMoveWrite mw = plan_move(route, 2, 4, 0x01000007u);
+        expect(listed && route.route == SeatRoute::Move && mw.ok && mw.flight == 2 && mw.member == 1 && mw.id == 0x01000007u,
+               "seat_in_airborne_flight_takes_over_in_place: DODGE 1-2 is seat 9, flight 2 (its list position); the "
+               "start moves the player to slot 2 member 1's aircraft");
+        expect(!plan_move(route, 2, 1, 0x01000007u).ok && !plan_move(route, 2, 4, 0xffffffffu).ok &&
+                   !plan_move(route, -1, 4, 0x01000007u).ok && !plan_move(plan_seat(0, 1, 0, 2, 2, true, false), 0, 2, 5).ok,
+               "seat move: a member the start did not build, no aircraft, no slot, or no move is refused (the lobby "
+               "pilot then leaves the session)");
+        // A lobby pilot without a seat never flies: the roster's "none" wins over an older offer's seat.
+        expect(lobby_seat_now(true, 0xff, 9, 9) == -1 && lobby_seat_now(true, 6, 9, 9) == 6 &&
+                   lobby_seat_now(false, 0xff, 0xff, -1) == -1 && lobby_seat_now(false, 0xff, 9, -1) == 9 &&
+                   lobby_seat_now(false, 0xff, 0xff, 5) == 5,
+               "lobby_pilot_without_seat_never_flies: no seat in the roster is no seat, whatever an earlier offer said");
+        SeatStateMsg m{};
+        m.seat = fs[3];
+        m.flags = kSeatAlive | kSeatAirborne;
+        uint8_t buf[sizeof(SeatStateMsg) + 8];
+        SeatStateMsg back{};
+        const size_t n = encode(m, buf, sizeof(buf));
+        Seat s{};
+        expect(n && decode(buf, n, back) == Status::Ok && seat_from_byte(back.seat, &s) && s.flight == 2 && s.member == 1 &&
+                   seat_takeover_due(back, 5000.0) && !seat_takeover_due(back, 10.0),
+               "seat_in_airborne_flight_takes_over_in_place: the escort's #2 in the air is taken over where it flies");
+        SeatStateMsg ground = back;
+        ground.flags = kSeatAlive;
+        SeatStateMsg dead = back;
+        dead.flags = kSeatAirborne;
+        expect(!seat_takeover_due(ground, 5000.0) && !seat_takeover_due(dead, 5000.0),
+               "a seat on the ground or destroyed is not taken over");
+    }
+}
+
+// The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
+void player_epoch_tests() {
+    std::printf("player epoch: loss and change\n");
+    using LazyWorks::SF2Patch::hooks::PlayerEpoch;
+    PlayerEpoch e;
+    e.on_found(5);  // the first player of the run
+    expect(e.change == 0 && e.epoch == 0, "the first player is no change");
+    expect(e.on_lost() && e.lost && e.epoch == 1 && e.change == 0, "a loss moves epoch, not change");
+    expect(!e.on_lost() && e.epoch == 1, "a second loss report is nothing");
+    e.on_found(9);  // a new flight: the table emptied and refilled
+    expect(e.change == 1 && !e.lost && e.epoch == 1, "a new player after a loss is a change");
+    e.on_found(9);
+    expect(e.change == 1, "the same player found again is no change");
+    e.on_found(12);  // loss and refill noticed in one lookup
+    expect(e.change == 2 && e.epoch == 2, "a new player without a seen loss is a change and a loss");
+    e.retarget();
+    e.on_found(30);
+    expect(e.change == 2 && e.epoch == 2, "a hand-picked player is neither");
+    using LazyWorks::SF2Patch::hooks::JetLatch;
+    JetLatch j;
+    expect(!j.update(false) && !j.gone, "a jet that has not stepped yet is not gone");
+    j.update(true);
+    expect(!j.update(true) && !j.gone, "a live jet is not gone");
+    expect(j.update(false) && j.gone, "live then not live: gone, reported once");
+    expect(!j.update(false) && j.gone, "not reported twice");
+    j.reset();
+    expect(!j.update(false) && !j.gone, "a new player starts clean");
+    PlayerEpoch f;
+    f.on_found(3);
+    f.on_lost();
+    f.on_found(3);
+    expect(f.change == 0, "the same jet back after a loss is no change");
+}
+
+// Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
+// rows and seats hold through a flight; a 16th session is refused; a row with an open session never expires.
+void full_session_fetch_tests() {
+    std::printf("15 sessions and their mission fetches\n");
+    {  // the book: a tag with an open session stays, whatever its fetch rounds do
+        LobbyBook b;
+        b.set_host("HOST", -1);
+        b.set_members(4, 0);
+        b.update(5, "C5", true, -1, false, 1000, 0x1005);
+        b.update(6, "C6", false, -1, false, 1000, 0x1006);
+        const uint32_t keep[] = {5};
+        const int gone = b.expire(1000 + LobbyBook::kExpireMs + 5000, keep, 1);
+        int seat = -1;
+        uint64_t seen = 0;
+        expect(gone == 1 && b.info(5, &seat, &seen) && seat >= 0 && b.ready(5) && !b.info(6, &seat, &seen),
+               "expire: a row whose tag has an open session stays (seat and Ready kept); one without goes");
+        expect(b.expire(1000 + 2 * LobbyBook::kExpireMs + 6000) == 1, "expire: once its session closes, the row expires as before");
+    }
+    {  // the flights the lobby lists are the only ones with seats
+        std::vector<SeatFlight> all(kLobbyFlights + 4);
+        for (size_t i = 0; i < all.size(); ++i) {
+            all[i].index = static_cast<int>(i);
+            all[i].members = 4;
+        }
+        const std::vector<SeatFlight> listed = lobby_flights(all);
+        const std::vector<uint8_t> seats = flight_seats(listed);
+        expect(listed.size() == static_cast<size_t>(kLobbyFlights) && listed.back().index == kLobbyFlights - 1 &&
+                   seats.size() == static_cast<size_t>(kLobbyFlights) * 4 && lobby_flights(listed).size() == listed.size(),
+               "lobby_flights: the first 16 friendly flights, the same list the roster shows and the seats come from");
+    }
+    {  // every session slot held by a connection without a Hello: a session that lands in a fetch slot moves into one
+        FakeHost sh;
+        if (!sh.start()) return expect(false, "host core running");
+        ENetAddress a{};
+        enet_address_set_host_ip(&a, "127.0.0.1");
+        a.port = sh.core.port();
+        TestClient hold[kMaxClients];
+        int proven = 0;
+        double next_ping = 0;
+        auto keep_alive = [&] {  // without a Hello they would be quiet, and the host ends a connection quiet for 5 s
+            if (ClientCore::wall_now() < next_ping) return;
+            next_ping = ClientCore::wall_now() + 0.5;
+            PingMsg pm{};
+            pm.client_send_time = 1.0;
+            uint8_t pb[sizeof(PingMsg)];
+            for (TestClient& t : hold)
+                if (t.proofs && !t.disconnected) t.send(pb, encode(pm, pb, sizeof(pb)), kChannelUnreliable);
+        };
+        for (TestClient& t : hold) {
+            t.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+            t.peer = enet_host_connect(t.host, &a, kChannelCount, 0);
+            for (int i = 0; i < 2000 && t.proofs == 0 && !t.disconnected; ++i) {
+                t.service(1);
+                sh.pump();
+                keep_alive();
+            }
+            proven += t.proofs;
+        }
+        auto cc = std::make_unique<ClientCore>();
+        CcRx crx;
+        HelloMsg hello = cc_hello(0);
+        hello.world_tag = 0x77u;
+        cc->start("127.0.0.1", sh.core.port(), hello, nullptr, test_auth());
+        const double until = ClientCore::wall_now() + 5.0;
+        while (!crx.has(ClientEvent::Welcome) && ClientCore::wall_now() < until) {
+            sh.pump();
+            crx.pull(*cc);
+            for (TestClient& t : hold) t.service(0);
+            keep_alive();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        int still = 0;
+        for (TestClient& t : hold) still += !t.disconnected;
+        char swhat[200];
+        std::snprintf(swhat, sizeof(swhat), "a Hello in a fetch slot moves to a session slot: welcomed as client %u; %d of %d "
+                      "connections without a Hello still open", static_cast<unsigned>(cc->client_id()), still, proven);
+        expect(proven == kMaxClients && crx.has(ClientEvent::Welcome) && cc->client_id() >= 1 && cc->client_id() <= kMaxClients &&
+                   still == kMaxClients,
+               swhat);
+        cc->stop(false);
+        for (TestClient& t : hold) enet_peer_disconnect_now(t.peer, 0);
+        sh.core.stop(false);
+    }
+    FakeHost h;
+    h.core.enable_lobby(0x1234u);
+    if (!h.start()) return expect(false, "host core running");
+    h.core.lobby_host("HOST", -1);
+    std::vector<SeatFlight> flights(4);
+    for (int i = 0; i < 4; ++i) {
+        flights[i].index = i;
+        flights[i].members = 4;
+        std::snprintf(flights[i].callsign, sizeof(flights[i].callsign), "FL%d", i);
+    }
+    h.core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0}, &flights);
+    constexpr int kN = kMaxClients;
+    std::unique_ptr<ClientCore> c[kN];
+    std::unique_ptr<MissionFetch> f[kN];
+    CcRx rx[kN];
+    auto pump_all = [&](double seconds, auto done) {
+        const double until = ClientCore::wall_now() + seconds;
+        for (;;) {
+            h.pump();
+            for (int i = 0; i < kN; ++i)
+                if (c[i]) rx[i].pull(*c[i]);
+            if (done()) return true;
+            if (ClientCore::wall_now() >= until) return false;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    for (int i = 0; i < kN; ++i) {
+        char cs[16];
+        std::snprintf(cs, sizeof(cs), "P%02d", i + 1);
+        f[i] = std::make_unique<MissionFetch>();
+        f[i]->enable_lobby(cs, 0x1234u);
+        f[i]->start("127.0.0.1", h.core.port(), 0x100u + i, test_auth(), nullptr, 400);
+        HelloMsg hello = cc_hello(0);
+        set_str(hello.callsign, cs);
+        hello.world_tag = 0x100u + i;
+        c[i] = std::make_unique<ClientCore>();
+        c[i]->start("127.0.0.1", h.core.port(), hello, nullptr, test_auth());
+    }
+    auto welcomed = [&] {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += rx[i].has(ClientEvent::Welcome);
+        return n;
+    };
+    LobbyRosterMsg r{};
+    uint32_t rtt = 0;
+    uint64_t age = 0;
+    uint8_t seat0[kN];
+    auto rostered = [&](uint64_t max_age) {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += f[i]->roster(&r, &rtt, &age) && age < max_age && r.your_seat != kNoSeat;
+        return n;
+    };
+    pump_all(20.0, [&] { return welcomed() == kN && rostered(1500) == kN; });
+    for (int i = 0; i < kN; ++i) seat0[i] = f[i]->roster(&r, &rtt) ? r.your_seat : kNoSeat;
+    bool distinct = true;
+    for (int i = 0; i < kN; ++i)
+        for (int j = 0; j < i; ++j) distinct = distinct && seat0[i] != seat0[j] && seat0[i] != kNoSeat;
+    char what[200];
+    std::snprintf(what, sizeof(what), "15 sessions welcomed (%d) and all 15 fetches answered (%d), each with its own seat",
+                  welcomed(), rostered(1500));
+    expect(welcomed() == kN && rostered(1500) == kN && distinct, what);
+    // The flight: every session open, every fetch asking each round. None may be refused, no row may go.
+    pump_all(4.0, [] { return false; });
+    bool kept = true;
+    for (int i = 0; i < kN; ++i) kept = kept && f[i]->roster(&r, &rtt) && r.your_seat == seat0[i];
+    const HostCore::LobbyView v = h.core.lobby_view();
+    std::snprintf(what, sizeof(what), "in flight: every fetch still answered (%d fresh), %d client rows, seats kept", rostered(1500),
+                  v.clients);
+    expect(rostered(1500) == kN && v.clients == kN && kept, what);
+    // A 16th session finds every session slot taken: Bye 1, and the game never hears of it.
+    {
+        HelloMsg hello = cc_hello(0);
+        set_str(hello.callsign, "P16");
+        hello.world_tag = 0x1ffu;
+        auto extra = std::make_unique<ClientCore>();
+        CcRx xr;
+        extra->start("127.0.0.1", h.core.port(), hello, nullptr, test_auth());
+        const bool ended = pump_all(6.0, [&] {
+            xr.pull(*extra);
+            return xr.has(ClientEvent::Disconnected);
+        });
+        const int b = xr.find(ClientEvent::Bye);
+        expect(ended && b >= 0 && cc_bye_reason(xr.ev[b]) == 1 && !xr.has(ClientEvent::Welcome) && h.peers.count() == kN,
+               "a 16th session: Bye 1 (no room), no Welcome; the 15 stay");
+        extra->stop(false);
+    }
+    // The flight ends: the sessions close, the fetches go on; every pilot keeps its seat and its row.
+    for (int i = 0; i < kN; ++i) c[i]->bye(0);
+    pump_all(5.0, [&] {
+        int n = 0;
+        for (int i = 0; i < kN; ++i) n += rx[i].has(ClientEvent::Disconnected);
+        return n == kN;
+    });
+    pump_all(1.5, [] { return false; });
+    kept = true;
+    for (int i = 0; i < kN; ++i) kept = kept && f[i]->roster(&r, &rtt) && r.your_seat == seat0[i] && f[i]->latest_seat() == seat0[i];
+    expect(kept && rostered(1500) == kN && h.core.lobby_view().clients == kN,
+           "after the flight: every pilot keeps its row and its seat, and its fetch is answered");
+    for (int i = 0; i < kN; ++i) {
+        c[i]->stop(false);
+        f[i]->stop();
+    }
+    h.core.stop(false);
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
+        bot_lobby_loop_test();
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "fetch16") == 0) {  // 15 sessions and their fetches
+        full_session_fetch_tests();
+        std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
+        lobby_loopback_tests();
+        lobby_launch_tests();
+        std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
+    traffic_line_format();
     object_type_tests();
     std::printf("protocol_selftest\n");
     const char* why = nullptr;
     bool ok = protocol_selftest(&why);
     expect(ok, ok ? "round trips and rejections" : why);
 
+    {  // protocol v2 helpers
+        static_assert(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u);
+        expect(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u &&
+                   fnv1a(nullptr) == 0 && fnv1a("Korea") != fnv1a("korea"),
+               "fnv1a of known strings");
+        char f[8];
+        std::memset(f, 'z', sizeof(f));
+        set_str(f, "abc");
+        expect(std::memcmp(f, "abc\0\0\0\0\0", 8) == 0, "set_str zero-pads the field");
+        set_str(f, "0123456789");
+        expect(std::memcmp(f, "0123456\0", 8) == 0, "set_str truncates to N-1 and terminates");
+        set_str(f, nullptr);
+        expect(std::all_of(f, f + 8, [](char ch) { return ch == 0; }), "set_str(null) clears the field");
+        uint8_t b[96];
+        HelloMsg v1{};
+        const size_t n = encode(v1, b, sizeof(b));
+        b[2] = 1;
+        MsgType t{};
+        expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
+                   decode(b, n, v1) == Status::BadVersion,
+               "a v1 Hello is rejected with BadVersion");
+        expect(kVersion == 15 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+                   sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
+               "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
+    }
+
     loopback();
     parse_tests();
+    host_session_logic_tests();
 
     if (enet_initialize() == 0) {
         host_core_tests();
+        client_core_tests();
         enet_deinitialize();
     } else {
         expect(false, "enet_initialize");
     }
 
     bot_loopback_tests();
+    bot_two_player_tests();
     stream_tests();
     acmi_tests();
+    stream_kinds_tests();
+    net_report_tests();
+    acmi_ghost_tests();
     tracker_logic_tests();
     cursor_clip_tests();
     focus_logic_tests();
+    focus_session_tests();
     tacview_tests();
     terrain_tests();
     texture_tests();
     aerodrome_core_tests();
     structure_tests();
     placement_tests();
+    remote_jet_tests();
+    remote_avatar_tests();
+    client_logic_tests();
     gameplay_row_splice_tests();
+    lobby_splice_tests();
+    lobby_logic_tests();
+    session_lifecycle_tests();
+    session_password_tests();
+    fake_host_proof_tests();
+    encryption_tests();
+    flood_limit_tests();
+    lobby_book_tests();
+    lobby_loopback_tests();
+    lobby_launch_tests();
+    lobby_flow_splice_tests();
+    mission_content_tests();
+    gen_filter_tests();
+    fetch_lookup_tests();
     pilot_twist_tests();
     probe_snapshot_tests();
+    world_files_tests();
+    world_seat_tests();
+    world_remote_tests();
+    world_mission_tests();
+    world_key_table_same_order();
+    worldobj2_roundtrip();
+    parked_object_sent_every_5s_only();
+    world_catch_up_tests();
+    spawn_slots_match();
+    world_table_resend_tests();
+    world_stream_tests();
+    world_seat_rule_tests();
+    world_avatar_tests();
+    world_snapshot_tests();
     pilot_twist_settings_tests();
+    jet_census_tests();
+    jet_controls_tests();
+    jet_anim_tests();
+    jet_frame_tests();
+    peerframes_tests();
+    jet_mirror_tests();
+    hit_claim_tests();
+    weapon_launch_tests();
+    stores_tests();
+    damage_tests();
+    clock_ground_tests();
+    seat_takeover_tests();
+    handover_tests();
+    bot_world_join_tests();
+    sixteen_pilot_tests();
+    friendly_flight_seat_tests();
+    full_session_fetch_tests();
+    player_epoch_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

@@ -49,10 +49,18 @@ add_library(lazysf2 SHARED
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp
     src/hooks/pilot_twist.cpp
+    src/hooks/pilot_head.cpp
     src/hooks/menu_hooks.cpp
     src/hooks/focus_hooks.cpp
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
+    src/hooks/lobby_splice.cpp
+    src/hooks/lobby_screen.cpp
+    src/hooks/net_session.cpp
+    src/hooks/content_hash.cpp
+    src/hooks/mission_content.cpp
+    src/hooks/gen_filter.cpp
+    src/hooks/lobby_flow.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
     src/hooks/tacview_recorder.cpp
@@ -79,9 +87,32 @@ add_library(lazysf2 SHARED
     src/hooks/player_jump.cpp
     src/hooks/lock_probe.cpp
     src/hooks/step_order.cpp
+    src/hooks/remote_avatar.cpp
+    src/hooks/jet_census.cpp
+    src/hooks/jet_mirror.cpp
+    src/hooks/jet_mirror_core.cpp
+    src/hooks/hit_claims.cpp
+    src/hooks/weapon_net.cpp
+    src/hooks/stores_sync.cpp
+    src/hooks/damage_sync.cpp
+    src/hooks/mission_clock.cpp
+    src/hooks/remote_ground.cpp
+    src/hooks/seat_takeover.cpp
+    src/hooks/handover.cpp
+    src/hooks/world_sync.cpp
     src/net/protocol.cpp
+    src/net/auth.cpp
+    src/net/aead.cpp
+    src/net/world_proto.cpp
+    src/net/handover_format.cpp
+    src/net/mission_fetch.cpp
+    src/net/name_lookup.cpp
     src/net/host_core.cpp
+    src/net/host_session.cpp
+    src/net/client_core.cpp
     src/net/host.cpp
+    src/net/client.cpp
+    src/net/remote_jet.cpp
     src/net/stream_format.cpp
     src/net/stream_record.cpp
     src/net/enet_winmm_shim.cpp
@@ -93,7 +124,7 @@ target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
 # are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
-target_link_libraries(lazysf2 PRIVATE minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid)
+target_link_libraries(lazysf2 PRIVATE minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
 # ws2_32 is delay-loaded: it is only touched by ENet (enet_initialize, on the network thread, which only exists in
 # host mode), so a player with host mode off never has it loaded into the game.
 target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
@@ -102,11 +133,22 @@ target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
     src/net/protocol.cpp
+    src/net/auth.cpp
+    src/net/aead.cpp
+    src/net/world_proto.cpp
+    src/net/handover_format.cpp
+    src/net/mission_fetch.cpp
+    src/net/name_lookup.cpp
     src/net/host_core.cpp
+    src/net/host_session.cpp
+    src/net/client_core.cpp
+    src/net/remote_jet.cpp
     src/net/stream_format.cpp
     src/net/stream_record.cpp
     tools/bot/bot_client.cpp
+    tools/bot/bot_serve.cpp
     tools/acmi/acmi_convert.cpp
+    tools/acmi/net_report.cpp
     src/acmi/acmi_format.cpp
     src/acmi/tacview_core.cpp
     src/acmi/object_types.cpp
@@ -117,33 +159,54 @@ add_executable(lazysf2-net-tests
     src/acmi/airfields.cpp
     src/acmi/ini.cpp
     src/hooks/options_gameplay_splice.cpp
+    src/hooks/lobby_splice.cpp
+    src/hooks/jet_census.cpp
+    src/hooks/jet_mirror_core.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-net-tests PRIVATE src tools tools/bot "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm)
+target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
-# The synthetic client (console, developer tool, not shipped). A normal exe, so it links winmm and ws2_32 as usual.
+# The synthetic client, and synthetic host with --serve (console, developer tool, not shipped). A normal exe, so it
+# links winmm and ws2_32 as usual.
 add_executable(lazysf2-bot
     tools/bot/main.cpp
     tools/bot/bot_client.cpp
+    tools/bot/bot_serve.cpp
     src/net/protocol.cpp
+    src/net/auth.cpp
+    src/net/aead.cpp
+    src/net/world_proto.cpp
+    src/net/handover_format.cpp
+    src/net/mission_fetch.cpp
+    src/net/name_lookup.cpp
+    src/net/host_core.cpp
+    src/net/host_session.cpp
+    src/net/remote_jet.cpp
+    src/net/stream_format.cpp
+    src/net/stream_record.cpp
+    src/acmi/ini.cpp
+    src/acmi/acmi_format.cpp
 )
 target_compile_features(lazysf2-bot PRIVATE cxx_std_20)
+target_compile_definitions(lazysf2-bot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(lazysf2-bot PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-bot PRIVATE src tools/bot)
-target_link_libraries(lazysf2-bot PRIVATE unofficial::enet::enet ws2_32 winmm)
+target_link_libraries(lazysf2-bot PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 set_target_properties(lazysf2-bot PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # Converts a recorded host stream to Tacview ACMI text (console, developer tool, not shipped).
 add_executable(lazysf2-acmi
     tools/acmi/main.cpp
     tools/acmi/acmi_convert.cpp
+    tools/acmi/net_report.cpp
     src/acmi/acmi_format.cpp
     src/net/stream_format.cpp
     src/net/protocol.cpp
+    src/net/remote_jet.cpp
 )
 target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
 target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)

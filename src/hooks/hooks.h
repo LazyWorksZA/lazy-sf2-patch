@@ -5,8 +5,13 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "net/auth.h"
+#include "net/host_core.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 
@@ -38,8 +43,8 @@ void cursor_clip_release_at_exit();
 bool mouse_cursor_mode_active();
 
 /// <summary>
-/// Hooks the exe's focus handler and message pump ([OtherOptions] BackgroundMode): in Borderless a focus loss can keep
-/// the game running (input is still released), paced by our frame limiter while minimised; otherwise stock. Call from
+/// Hooks the exe's focus handler and message pump ([OtherOptions] BackgroundMode, or a network session): in Borderless a
+/// focus loss can keep the game running (input is still released), paced by our frame limiter while minimised; otherwise stock. Call from
 /// DllMain.
 /// </summary>
 bool install_focus_hooks();
@@ -97,6 +102,36 @@ void pilot_twist_dev_cycle_hold();
 bool install_menu_hooks();
 /// <summary>Hooks OptionsScreen.dll once it is loaded.</summary>
 void menu_on_modules_loaded();
+/// <summary>
+/// This DLL's absolute path, for the lobby screen's MenuCodeDLL, or empty while the lobby can't run (MenuSystem.dll not
+/// loaded yet, an unexpected build, an unknown path). Decides once and logs it. Menu thread.
+/// </summary>
+std::wstring lobby_menu_code_path();
+/// <summary>menu_hooks.cpp: the Hangar's hidden back-to-lobby item number in this lobby session's Hangar (0: none).</summary>
+int lobby_hangar_return_item();
+/// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
+void lobby_flow_on_modules_loaded();
+/// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
+bool game_option_int(const wchar_t* section, const wchar_t* key, int* out);
+/// <summary>lobby_screen.cpp: the Hangar's handler (self) got an event in a lobby session; true if the lobby took it
+/// (Fly: back to the lobby).</summary>
+bool lobby_hangar_event(void* self, const int* ev);
+/// <summary>Menu thread: around the Hangar's own event handler while the lobby's way back is in it, so its fly
+/// command (from any input) goes back to the lobby instead.</summary>
+void lobby_hangar_enter(void* self);
+void lobby_hangar_leave();
+/// <summary>Menu thread: the menus start again (MenuSystem.ini read), as after a flight.</summary>
+void lobby_menus_entered();
+/// <summary>lobby_screen.cpp, menu thread, with a lobby screen open: makes theatre the next flight's terrain (TER slot
+/// 9, as the New page and the Briefing do), which mounts its cat. False when not possible here.</summary>
+bool lobby_select_theatre(const std::string& theatre);
+/// <summary>Menu thread: the session Debrief's hidden way back to the lobby while it is the open screen (0: none). The
+/// screen open (lobby_flow.cpp) uses it as the record that the session Debrief is open.</summary>
+int lobby_debrief_return_item();
+/// <summary>Menu thread: one of our screens opened (the Debrief is closed).</summary>
+void lobby_debrief_closed();
+/// <summary>Join: the id of the host's mission the next load flies (0: none).</summary>
+uint32_t world_lobby_fetched_id();
 
 /// <summary>Reads LAZYSF2_PROBE_DIR once. The probe (developer tool) is active only when it is set. Call from DllMain.</summary>
 void install_probe_hooks();
@@ -238,17 +273,42 @@ inline void missile_spawn_on_present() {
 
 /// <summary>True while sim has a cached player aircraft.</summary>
 bool sim_player_known();
+/// <summary>Mission start, before the first step (game thread): forgets the cached player without counting a loss, so
+/// the next step takes the tracker's (re-designated) player.</summary>
+void sim_player_retarget();
+/// <summary>Makes obj the tracker's player (the first aircraft built is only a guess: a seat swap flies another member).
+/// False when obj is not tracked.</summary>
+bool track_set_player(const void* obj, wchar_t* name, size_t cap);
+/// <summary>The cached player aircraft, or null (game thread).</summary>
+void* sim_player_object();
+/// <summary>True when the clock follows the ObjectManager Update pass (after every aircraft of a step), not the player's Update.</summary>
+bool sim_clock_on_pass();
+/// <summary>True once the player's jet was live and no longer is (until a new player is found).</summary>
+bool sim_player_jet_gone();
+/// <summary>The cached player if its jet still steps (alive), else null (game thread).</summary>
+void* sim_live_player_object();
 /// <summary>Incremented on every player loss and change of player. A run stores it at its start and ends when it differs.</summary>
 uint32_t sim_player_epoch();
+/// <summary>Incremented only when a different player is found than the last one: a loss alone leaves it. A network session ends on it.</summary>
+uint32_t sim_player_change_epoch();
 double sim_game_time();
 uint64_t sim_step_count();
 /// <summary>
-/// Called on the game thread after an aircraft's Update returns and the clock is updated, for every aircraft.
+/// Called on the game thread after an aircraft's Update returns, for every aircraft. is_player marks the player's
+/// jet only: it is not once per step, and stops when the jet is destroyed. Use a clock callback for once-per-step work.
 /// The aircraft is valid only for the call. Keep it cheap.
 /// </summary>
 using SimStepCallback = void (*)(void* aircraft, float dt, bool is_player);
 /// <summary>Registers a step callback (8 slots; register once at install time). False if the set is full.</summary>
 bool sim_register_step_callback(SimStepCallback cb);
+/// <summary>
+/// Called on the game thread once per simulation step, after the clock has advanced by dt, whether or not the
+/// player's jet is still alive (the ObjectManager Update pass; in the fallback, after the player's Update).
+/// Use sim_live_player_object() for the jet. Keep it cheap.
+/// </summary>
+using SimClockCallback = void (*)(float dt);
+/// <summary>Registers a clock callback (12 slots; register once at install time). False if the set is full.</summary>
+bool sim_register_clock_callback(SimClockCallback cb);
 /// <summary>While a developer run (recording, replay) is active, logs one clock line per second of game time.</summary>
 void sim_set_run_active(bool active);
 
@@ -305,8 +365,9 @@ void step_order_on_modules_loaded();
 
 /// <summary>
 /// Host mode (developer tool; src/net/host.cpp): LAZYSF2_HOST=port or address:port (default 127.0.0.1) makes the
-/// mod listen for clients over UDP (ENet) and drive one AI aircraft per client as its avatar. Inert unless the
-/// probe is on. host_install() reads the variable once (DllMain, after install_probe_hooks());
+/// mod listen for clients over UDP (ENet) and drive one AI aircraft per client as its avatar. The variable needs the
+/// probe; a lobby session (host_session_start) does not. host_install() reads the variable once (DllMain, after
+/// install_probe_hooks());
 /// host_on_modules_loaded() starts the network thread and registers the step callback; host_shutdown() stops the
 /// thread and returns every avatar to the AI (DLL unload only).
 /// </summary>
@@ -315,5 +376,379 @@ void host_on_modules_loaded();
 void host_shutdown();
 /// <summary>True while any client holds an avatar. Puppet and replay refuse to start then, and the host refuses clients while one runs.</summary>
 bool host_has_clients();
+
+/// <summary>
+/// Client mode (developer tool; src/net/client.cpp): LAZYSF2_CONNECT=host:port makes the mod join a host once the
+/// player is airborne, move the own jet onto the host's wing (LAZYSF2_NET_JOIN=move, the default, or none), send its
+/// State at 20 Hz of host time and show the host and the other clients on AI aircraft. LAZYSF2_CALLSIGN names the
+/// player (default PLAYER). The variables need the probe (with LAZYSF2_HOST also set, both stay off); a lobby session
+/// (client_session_start) does not.
+/// client_install() reads the variables (DllMain, after host_install()); client_on_modules_loaded() registers the
+/// step callback; client_shutdown() ends the connection and gives the avatars back (DLL unload only).
+/// </summary>
+void client_install();
+void client_on_modules_loaded();
+void client_shutdown();
+/// <summary>True from the client's Welcome until its session ends. Any thread.</summary>
+bool client_welcomed();
+/// <summary>
+/// Shared mission world (world_sync.cpp): the variables need the probe; a lobby session (world_session_begin) does not.
+/// LAZYSF2_WORLD_SAVE=1
+/// saves each Single Mission accepted on the New page to &lt;probe dir&gt;\world_NNN.msn (plus world_NNN.sidecar.txt:
+/// seed and start options) and runs from it; LAZYSF2_WORLD_LOAD=&lt;file&gt; runs that file instead, with the
+/// sidecar's seed and options forced. Both write world_NNN.manifest.txt after the mission's objects are created.
+/// LAZYSF2_WORLD_SEED=n fixes the seed for a save. LAZYSF2_WORLD_SEAT=n puts the player in seat byte n (flight * 4 +
+/// member; n = 1 is "x-2" of the first flight) in every single mission. LAZYSF2_WORLD_REMOTE=1 makes every mission object but the player's
+/// REMOTEOBJECT after the start and blocks local damage to REMOTEOBJECT objects (the client's world).
+/// LAZYSF2_WORLD_JOIN=1 (client mode) fetches the host's mission in menus and flies it at the next Accept; a host
+/// with LAZYSF2_WORLD_SAVE serves the mission it flies. world_install() reads the variables (DllMain, after
+/// install_probe_hooks()); world_on_modules_loaded() hooks SingleMissionScreen.dll and SingleMission.dll images.
+/// </summary>
+void world_install();
+void world_on_modules_loaded();
+
+/// <summary>
+/// Lobby sessions (net_session.cpp; menus only, the menu thread): start a host or a client and the shared world at run
+/// time, without the probe, and close them again. The variables (LAZYSF2_HOST, LAZYSF2_CONNECT, LAZYSF2_WORLD_*) win:
+/// with them set, a start is refused with the reason in why.
+/// </summary>
+enum class NetRole { None, Host, Client };
+bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why);
+bool net_session_join(const char* host, uint16_t port, const char* callsign, const std::string& password,
+                      std::string* why);
+/// <summary>A joined session's mission fetch was refused for the password. Menus.</summary>
+bool net_session_wrong_password();
+/// <summary>world_sync.cpp: the mission fetch was refused for the password.</summary>
+bool world_fetch_wrong_password();
+/// <summary>world_sync.cpp: the mission fetch could not find the host (its name did not resolve).</summary>
+bool world_fetch_host_unknown();
+/// <summary>A joined session cannot find its host. Menus.</summary>
+bool net_session_host_unknown();
+void net_session_close();
+NetRole net_session_role();
+/// <summary>A lobby session is open: the aircraft and weapon trackers are wanted. Any thread.</summary>
+bool net_session_wanted();
+/// <summary>host.cpp: host mode is on (the variable or a lobby session). Any thread.</summary>
+bool host_configured();
+/// <summary>host.cpp, menus only: starts or stops host mode for a lobby session; why: a reason literal.</summary>
+bool host_session_start(const char* addr, uint16_t port, const char* callsign, const std::string& password,
+                        uint32_t content_hash, const char** why);
+/// <summary>host.cpp, lobby sessions: the roster as the host sees it; the host's own seat wish (-1: keep; also applied
+/// to its flight through world_set_own_seat); the mission summary lines and Launch count sent to the clients.</summary>
+bool host_lobby_view(net::HostCore::LobbyView* out);
+/// <summary>host.cpp: the joined pilots' complete inventories, and the callsigns of those still sending one.</summary>
+bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
+uint8_t host_lobby_seat(int want_seat);
+void host_lobby_info(const char* const lines[3]);
+void host_lobby_launch(uint32_t launch_seq);
+/// <summary>Game thread, at the flight's start: the hosting lobby's seat for the host among the mission's seats (seat
+/// bytes; the book decides, so the host never flies a client's seat); -2 outside a hosted lobby, -1 if none is free.
+/// </summary>
+int host_lobby_seat_in(const std::vector<int>& seats);
+/// <summary>Game thread, in flight: a lobby seat's aircraft is lost (destroyed or never built), or not.</summary>
+void host_lobby_seat_dead(int seat, bool dead);
+/// <summary>Game thread: the seats the hosting lobby's pilots hold (the host's too); empty outside a hosted lobby.</summary>
+std::vector<int> host_lobby_held_seats();
+/// <summary>world_sync.cpp, a joined lobby session: this flight's seat could not be taken (the Welcome is refused).
+/// world_take_seat_failure hands the status text to the lobby once.</summary>
+bool world_seat_failed();
+bool world_take_seat_failure(std::string* text);
+/// <summary>client.cpp, game thread: leaves a welcomed session because our seat could not be taken (Bye 8, no retry
+/// this flight).</summary>
+void client_leave_seat_failed();
+/// <summary>world_sync.cpp: a host session's mission is armed for the next flight (Set up mission was Accepted).</summary>
+bool world_host_armed();
+/// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
+/// </summary>
+uint32_t content_hash();
+/// <summary>mission_content.cpp: what a mission file uses, each entry hashed from this PC's files (host). Menu thread.
+/// </summary>
+struct ContentEntry;
+struct SharedTypes;
+/// <summary>shared: the set a filtered mission was generated with (its ground pool entry covers those types only).
+/// </summary>
+std::vector<ContentEntry> mission_content(const std::vector<uint8_t>& msn, const SharedTypes* shared);
+/// <summary>mission_content.cpp: the host's list (sidecar content lines) checked against this PC: "missing: ...;
+/// differs: ..." or empty when all match. Menu thread.</summary>
+std::string mission_content_check(const std::string& sidecar_text);
+/// <summary>world_sync.cpp: the content check of the host's mission (client).</summary>
+enum class ContentCheck { Pending, Passed, Lacks, Failed };
+/// <summary>world_sync.cpp: where the check of this mission stands (the fetched mission is taken and checked here
+/// when it has arrived). *text: what this PC lacks (Lacks) or why it could not check (Failed; it asks again).</summary>
+ContentCheck world_lobby_content(uint32_t mission_id, std::string* text);
+/// <summary>world_sync.cpp: the seat byte this PC's player flies (the host's lobby seat; -1: stock).</summary>
+void world_set_own_seat(int seat);
+/// <summary>world_sync.cpp, a joined lobby session: the latest roster (and round trip), Ready, a seat wish.</summary>
+/// <summary>world_sync.cpp: this PC's content hash for the joined lobby session (0: none).</summary>
+uint32_t world_lobby_hash();
+bool world_lobby_roster(net::LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms = nullptr);
+void world_lobby_ready(bool ready, uint32_t mission_id);
+void world_lobby_want_seat(int seat);
+bool world_lobby_wish_answer(int* seat, uint8_t* result);
+/// <summary>world_sync.cpp, a joined lobby session, menu thread: takes the fetched mission (0 ok, 1 none yet, 2 its
+/// theatre is not installed, 3 not usable) and its theatre; then loads it into the running Single Mission with its
+/// seed and forced options, as an Accept would (true when armed for the flight).</summary>
+int world_lobby_fetched(std::string* theatre);
+bool world_lobby_load();
+void host_session_stop();
+/// <summary>host.cpp: the bound port once the network thread runs (false before); failed: it could not bind.</summary>
+bool host_session_port(uint16_t* port, bool* failed);
+/// <summary>client.cpp, menus only: starts or stops client mode for a lobby session (it connects when a flight starts).</summary>
+bool client_session_start(const char* host, uint16_t port, const char* callsign, const std::string& password,
+                          const char** why);
+/// <summary>client.cpp: the configured client's session password (for the mission fetch).</summary>
+bool client_auth(net::AuthClient* out);
+void client_session_stop();
+/// <summary>world_sync.cpp, menus only: the shared world for a lobby session (host: save and serve each Accept;
+/// client: fetch the host's mission and fly it). dir holds the world files unless the probe is on.</summary>
+bool world_session_begin(bool host, const std::wstring& dir, const char* callsign = nullptr, uint32_t content_hash = 0);
+void world_session_end();
+
+/// <summary>
+/// Host mode: the mission package (net/world_proto.h) to serve to clients that ask for it (T5). Any thread; kept
+/// until replaced, and handed to the network core once it runs. No-op without LAZYSF2_HOST.
+/// </summary>
+/// flight, members and host_member describe the host's own flight, for the seat rule (net/world_proto.h assign_seat);
+/// flights are the mission's friendly flights, the lobby's seats.
+void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t raw, int flight, int members,
+                          int host_member, const std::vector<net::SeatFlight>& flights);
+/// <summary>Sends one world message to every welcomed client (reliable: WorldEvents). True if any took a reliable
+/// one; an unreliable one only if every client took it.</summary>
+using WorldSendFn = bool (*)(const uint8_t* data, size_t len, bool reliable);
+/// <summary>True once this host serves a mission (T5): it then streams its world to its clients (T6).</summary>
+bool world_host_streaming();
+/// <summary>
+/// Host, game thread, the player's step, with clients: sends the moving mission objects' states (10/2/1 Hz by distance to
+/// the nearest of players[0..n_players)) and, once a second, the events (destroyed, awake, asleep, damage). T6.
+/// </summary>
+/// <summary>Sends one world message to one client slot (reliable: on the events queue).</summary>
+using WorldSendToFn = bool (*)(int slot, const uint8_t* data, size_t len, bool reliable);
+/// <summary>send_to carries a joiner's catch-up (every object's state once, a few messages a tick).</summary>
+void world_host_tick(double now, const double (*players)[3], int n_players, WorldSendFn send, WorldSendToFn send_to);
+/// <summary>
+/// Host, game thread, right after a client's Welcome in a shared world: sends it the late-join snapshot (T8), a
+/// WorldSnapshot head and the current events in WorldEvents messages. False if a part could not be queued.
+/// </summary>
+bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send);
+/// <summary>Client in a world join, game thread: applies one WorldStates or WorldEvents message to the remote copies.</summary>
+void world_client_apply(const uint8_t* data, size_t len, double host_now);
+/// <summary>
+/// The aircraft in a seat (a seat byte: member of a flight), for a peer's avatar in a shared world (its seat, from
+/// the host: the Welcome or PeerInfo). Null outside a shared world, for kNoSeat, or when that member does not exist.
+/// </summary>
+void* world_member_object(int seat);
+/// <summary>Client in a world join: the tag its fetch and its Hello carry (the host's seat key); 0 when not joining.</summary>
+uint32_t world_client_tag();
+/// <summary>
+/// Client, game thread, on a Welcome: false when it flies another mission than the host's (the caller leaves with
+/// kByeWrongMission). Takes the host's seat numbers. True outside a world join.
+/// </summary>
+bool world_client_welcome(uint32_t mission_id, uint8_t seat, uint8_t host_seat);
+/// <summary>Client, game thread: the session ended; the next Accept flies only a mission fetched again.</summary>
+void world_client_session_end();
+/// <summary>True if the host's or the client's Phase 4 code drives this aircraft as an avatar (game thread).</summary>
+bool host_drives_object(const void* obj);
+bool client_drives_object(const void* obj);
+/// <summary>Sends one AvatarState of the local player's jet (to the host, or from the host to every client).</summary>
+using AvatarSendFn = bool (*)(const uint8_t* data, size_t len);
+/// <summary>
+/// Game thread, the player's step, in a shared world: sends the player's radar mode and lock target (by stable key)
+/// and its configuration bits when they change (T7).
+/// </summary>
+void world_avatar_tick(void* player, uint16_t own_peer, AvatarSendFn send);
+/// <summary>Game thread: applies a peer's AvatarState to the aircraft that is its avatar here (config, radar, RWR,
+/// throttle and engines).</summary>
+void world_avatar_apply(const uint8_t* data, size_t len, void* avatar);
+/// <summary>From the avatar's own step: writes that peer's last controls (throttle, engines) again, so an avatar taken
+/// or retaken after the state came still shows them. Does nothing before the peer's first AvatarState this flight.</summary>
+void world_avatar_refresh(int peer, void* avatar);
+/// <summary>world_sync.cpp, game thread: our jet's animation inputs (axes, throttle, engines, guns, configuration and
+/// look) for the JetFrame the sender builds on its send tick. False if they cannot be read (out is not written).</summary>
+bool world_anim_sample(void* player, net::JetAnimMsg* out);
+/// <summary>pilot_head.cpp: hooks the AircraftPilotClass head step in AircraftObject.dll (verified build) so a remote avatar's pilot head
+/// follows world_head_target. Called with the tracker's other AircraftObject hooks.</summary>
+bool pilot_head_install(HMODULE aircraft_dll);
+void pilot_head_remove(HMODULE aircraft_dll);
+/// <summary>world_sync.cpp, game thread: the look (head yaw, pitch, radians) of the player whose avatar is obj, if its
+/// last JetFrame carried one under a second ago. False for any other aircraft: the game's own pilot behaviour stays.</summary>
+bool world_head_target(const void* obj, float* yaw, float* pitch);
+/// <summary>pilot_twist.cpp, game thread: asks for the view hooks that sample our own look (session start; idempotent).</summary>
+void pilot_look_request();
+/// <summary>The player's own head yaw and pitch (radians, seat-relative, positive left) from the last inside-view update,
+/// if it was under 250 ms ago; false in an external view or with no flight.</summary>
+bool pilot_look_read(float* yaw, float* pitch);
+/// <summary>A received JetFrame's animation inputs onto that peer's avatar (kept for its refresh; with no avatar yet only
+/// kept). Never applied to our own jet.</summary>
+void world_frame_apply(const net::JetFrame& f, void* avatar);
+/// <summary>A peer left: its next state is applied as new (the RWR hears its lock again).</summary>
+void world_avatar_forget(int peer);
+/// <summary>A session starts or ends: our own state is sent again in full, and every peer's applied as new.</summary>
+void world_avatar_session_reset();
+/// <summary>Client: the aircraft that shows peer id here (its Phase 4 avatar), or null.</summary>
+void* client_avatar_object(int peer);
+
+// ---- Phase 5: keys, damage and gun hits across PCs (game thread) ----
+/// <summary>The mission key (slot and member, aircraft or ground) of an object id; false if it has none.</summary>
+bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b);
+/// <summary>The object a key names here (and its id), or null.</summary>
+void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id);
+/// <summary>No v11 stream key (world_key_of).</summary>
+inline constexpr uint16_t kNoWorldKey = 0xffff;
+/// <summary>
+/// The v11 stream key of an object (its index in the key table this PC uses: the host's own, or on a client the host's
+/// where its slot matches ours), or kNoWorldKey.
+/// </summary>
+uint16_t world_key_of(void* obj);
+/// <summary>The object a v11 stream key names here, or null (also for a slot that differs from the host's).</summary>
+void* world_obj_of(uint16_t key);
+/// <summary>The local player's object id, or 0xffffffff.</summary>
+uint32_t world_player_id();
+/// <summary>An object's position, id and whether its damage level is below destroyed. SEH-guarded.</summary>
+bool world_object_state(const void* obj, double pos[3], uint32_t* id, bool* alive);
+/// <summary>Calls the object's damage interface slot 4, 5 or 6 with the call's own arguments, after checking the slot
+/// is a function we read. 0 done, 1 refused, 2 faulted.</summary>
+int world_damage_call(void* obj, int slot, const uint32_t* args);
+/// <summary>
+/// From the damage hooks (hit_claims.cpp): a gun hit on a remote copy by our player becomes a claim to the host
+/// (remote), and on the host a gun hit on a client's avatar goes to that client. True if taken (the call is dropped).
+/// </summary>
+bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote);
+/// <summary>Host: a client's claim (checked, then applied here or forwarded to the target's owner).</summary>
+void hits_host_claim(int slot, const uint8_t* data, size_t len);
+/// <summary>Client: a hit on our own jet from the host.</summary>
+void hits_client_apply(const uint8_t* data, size_t len);
+/// <summary>A session starts or ends: the claim rate limits and shot records start again.</summary>
+void hits_session_reset();
+/// <summary>Host: a client slot was released (its limits and shots start again); its guns trigger (AvatarState) and
+/// its launches (WeaponLaunch, its own weapon id), which its claims must match.</summary>
+void hits_forget(int slot);
+void hits_note_guns(int slot, uint8_t guns);
+void hits_note_launch(int slot, uint16_t weapon_id);
+/// <summary>Host (host.cpp): the client slot whose avatar obj is, or -1; that slot's avatar; a reliable or unreliable
+/// world message for one client; and whether a shared-world session with clients is running.</summary>
+int host_avatar_slot(const void* obj);
+void* host_avatar_object(int slot);
+bool host_world_send_to(int slot, const uint8_t* data, size_t len, bool reliable);
+bool host_world_active();
+/// <summary>Client (client.cpp): a reliable world message for the host, and whether a shared-world session runs.</summary>
+bool client_world_send(const uint8_t* data, size_t len, bool reliable = true);
+bool client_world_active();
+/// <summary>Host: a reliable world message for every client (true alone or if any queued it).</summary>
+bool host_world_send_all(const uint8_t* data, size_t len, bool reliable = true);
+/// <summary>Stores and consumables (stores_sync.cpp), game thread: the player's step sends its loadout (every 10 s
+/// and on change) and consumables (every 2 s); a peer's message goes onto the avatar that shows that peer.</summary>
+void stores_tick(void* player);
+/// <summary>A peer became ready (our Welcome, or a client joined us): our loadout, damage state and jet state go out
+/// again at the next tick, whatever changed. Game thread.</summary>
+void stores_resend();
+void damage_resend();
+void world_avatar_resend();
+void stores_apply(const uint8_t* data, size_t len, void* avatar);
+/// <summary>Seat takeover helpers: an aircraft's loaded stations as wire entries; the same entries rebuilt on a local
+/// (not REMOTEOBJECT) jet through the game's rearm called directly; its internal and external fuel, read and set.</summary>
+size_t stores_read_entries(void* obj, net::LoadoutEntry* out, size_t max);
+void stores_apply_entries(void* obj, const net::LoadoutEntry* e, size_t n, const char* what);
+bool stores_read_fuel(void* obj, float* internal, float* external);
+void stores_set_fuel(void* obj, float internal, float external);
+/// <summary>Seat takeover (seat_takeover.cpp): the host sends a client its seat aircraft's state after the Welcome;
+/// the client's jet takes it over in place. world_player_object: our player's aircraft, or null.</summary>
+bool seat_state_capture(int seat, void* obj, net::SeatStateMsg* out);
+void seat_state_send(int slot, const net::SeatStateMsg& m);
+void seat_state_apply(const uint8_t* data, size_t len, double host_now);
+/// <summary>Client, game thread: the host answered our world offer (net::kHandover*), in either order with our seat's
+/// state. Where the host's own world stands, that state is applied; otherwise our jet stays where it is.</summary>
+void seat_state_offer_answered(uint8_t answer);
+/// <summary>Client, game thread, per world message: retries a seat takeover our jet could not take yet.</summary>
+void seat_state_retry();
+void* world_player_object();
+/// <summary>Client: writes the player's pose (position, velocity, angles; the matrix, heading copy and speed follow),
+/// as the join move does.</summary>
+void client_place_player(void* player, const double pos[3], const float vel[3], const float ang[3]);
+/// <summary>Damage, death, ejection and countermeasures (damage_sync.cpp), game thread: the player's step sends its
+/// jet's damage (polled 4 times a second, on change) and its chaff/flare releases; a peer's goes onto its avatar.</summary>
+void damage_tick(void* player);
+void damage_apply(const uint8_t* data, size_t len, void* avatar);
+/// <summary>The damage hooks' detours (installed with the other AircraftObject hooks in world_sync.cpp).</summary>
+void __fastcall h_aircraft_kill_event(void* obj);
+void __fastcall h_incoming_missile(void* iface, void* edx, int missile, int stage);
+extern void* g_o_aircraft_kill_event;
+extern void* g_o_incoming_missile;
+/// <summary>A joined client's world is remote (the T4 block is on); the aircraft REMOTEOBJECT mask (0 before).</summary>
+/// <summary>The mission clock (handover task 1, mission_clock.cpp): the host sends it every 2 s; a client sets its own
+/// through the mission's setter when it is off. world_*: MSN +0x10/+0x14, read, and set through MSN slot 19 (checked;
+/// 0 done, 1 refused, 2 faulted).</summary>
+void mission_clock_tick();
+/// <summary>Client: ENet's smoothed round trip to the host in seconds (0 outside a session).</summary>
+double client_rtt_s();
+void mission_clock_apply(const uint8_t* data, size_t len, double host_now);
+bool world_mission_clock(float* t10, float* t14);
+int world_set_mission_clock(float t10, float t14);
+/// <summary>The ground-contact step's detour (remote_ground.cpp, handover task 2).</summary>
+void __fastcall h_ground_contact(void* obj);
+extern void* g_o_ground_contact;
+/// <summary>Authority handover (handover.cpp, task 4): the probe's solo hand-back (Ctrl+Shift+C); the step callback;
+/// the client's offer when the host's session starts (if it loaded first); the host's handling of an offer; the
+/// client's handling of the answer.</summary>
+void handover_probe_request();
+/// <summary>From Present (game thread): runs a pending probe press even when no player step runs.</summary>
+void handover_on_present();
+void handover_on_modules_loaded();
+void handover_client_welcomed();
+void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt_s);
+void handover_client_message(const uint8_t* data, size_t len);
+/// <summary>We ran the world in this flight and offered it (no seat takeover then); the client's session ended (the
+/// unsent offer is dropped); the host's client slot was released (its offer is dropped).</summary>
+bool handover_we_owned_world();
+void handover_session_end();
+void handover_host_forget(int slot);
+/// <summary>world_sync.cpp: destroys an aircraft or ground object through its own slot 29 (checked; no kill entry).
+/// 0 done, 1 refused, 2 faulted.</summary>
+int world_destroy_object(void* obj);
+/// <summary>Logs a kill as the game does (the object's class kill event: aircraft slot 30 and its ground, vehicle and
+/// ship equivalents; slot-checked), with killer and weapon written first (+0x318/+0x31c). On the host the hooks keep
+/// it, so it lands on the host's single record. 0 done, 1 refused, 2 faulted.</summary>
+int world_log_kill(void* obj, uint32_t killer, uint32_t weapon);
+/// <summary>world_sync.cpp: a joined client's mark pass waits (it loaded first and runs the world); run it now; mark
+/// or hand back the whole world (fix-ups included; players' avatars stay remote; the count, -1 on failure); every
+/// live slot member but the player and the avatars; the flights (aircraft slots) and a flight's waypoint, read or set.</summary>
+bool world_remote_deferred();
+void world_remote_now();
+int world_set_remote_all(bool remote);
+void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx);
+int world_flight_count();
+bool world_flight_waypoint(int slot, int* wp, bool set, int value);
+bool world_remote_on();
+uint32_t world_remote_mask();
+uint32_t world_remote_mask_ground();
+/// <summary>The peer's jet was destroyed in its current life (no aircraft is taken for it until a new one).</summary>
+bool damage_peer_dead(int peer);
+template <int K>
+void __fastcall h_ground_kill_event(void* obj);
+extern void* g_o_ground_kill_event[3];
+/// <summary>The host's game time: the game time on the host, the client's estimate of it on a client.</summary>
+double net_host_now();
+double client_host_now();
+/// <summary>Weapon launches (weapon_net.cpp): the weapon id's seeker (GuidanceType != 0); a released weapon (from
+/// the weapon tracker's Release hook, in flight only); a peer's launch to replay here (host_now in host time).</summary>
+bool weapon_guided(uint32_t weapon_id);
+void weapons_on_release(void* missile);
+void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
+/// <summary>The weapon type's name for an id here; the id whose name has this weapon_name_hash (-1 none); an
+/// aircraft's remote interface event (slot 1, the game's own remote-aircraft protocol: 2 fire a station, 0x16
+/// rearm, ...; network-recon §11): 0 done, 1 refused (not the interface we read), 2 faulted.</summary>
+bool weapon_name_of(uint32_t id, char* out, size_t cap);
+int weapon_id_by_hash(uint16_t hash);
+int aircraft_remote_event(void* obj, int type, void* payload);
+/// <summary>An avatar was given back: no native fire on it is awaited any more.</summary>
+void weapons_forget_avatar(const void* avatar);
+/// <summary>Client mode: the host address and port from LAZYSF2_CONNECT; false when client mode is off.</summary>
+bool client_connect_target(char* host, size_t cap, uint16_t* port);
+/// <summary>True if the environment variable is set to a non-empty value (an empty one counts as unset).</summary>
+inline bool env_set(const wchar_t* name) {
+    wchar_t b[2];
+    return GetEnvironmentVariableW(name, b, 2) > 0;
+}
+/// <summary>A network session is running: the host has clients, or the client is welcomed. Any thread.</summary>
+inline bool net_session_active() { return host_has_clients() || client_welcomed(); }
 
 }  // namespace LazyWorks::SF2Patch::hooks

@@ -15,7 +15,7 @@ enum class BgDecision {
 
 /// <summary>
 /// The decision on a focus loss. `player_option` is BackgroundMode != Pause; `other_reason` is any further reason to
-/// keep running (none on master; the network session joins here, see focus_keep_running_reason()).
+/// keep running (a network session, see focus_keep_running_reason()).
 /// </summary>
 constexpr BgDecision bg_decision(bool player_option, bool other_reason, config::DisplayMode mode) {
     if (!player_option && !other_reason) return BgDecision::NoReason;
@@ -26,6 +26,9 @@ constexpr BgDecision bg_decision(bool player_option, bool other_reason, config::
 constexpr bool keep_running(bool player_option, bool other_reason, config::DisplayMode mode) {
     return bg_decision(player_option, other_reason, mode) == BgDecision::KeepRunning;
 }
+
+/// <summary>The network session's reason to keep running: a session is up and LAZYSF2_BG_SIM is not 0.</summary>
+constexpr bool session_reason(bool session, bool bg_sim) { return session && bg_sim; }
 
 /// <summary>
 /// True when a new secondary sound buffer gets DSBCAPS_GLOBALFOCUS: mode 2 in Borderless (decided at creation; in

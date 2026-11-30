@@ -25,7 +25,6 @@ uint32_t g_epoch = UINT32_MAX;
 double g_epoch_t0 = 0;
 bool g_measuring = false;
 LARGE_INTEGER g_freq{}, g_last{};
-uint64_t g_frame_steps0 = 0;  // sim_step_count() at the start of the frame
 int g_frame_calls = 0;        // aircraft steps in this frame so far
 int g_player_index = -1;      // index of the player's first step in this frame, -1 = not yet
 int g_player_steps = 0;       // player steps in this frame
@@ -98,7 +97,6 @@ void on_step(void* aircraft, float, bool is_player) {
         g_frame_calls = 0;
         g_player_index = -1;
         g_player_steps = 0;
-        g_frame_steps0 = sim_step_count() - (is_player ? 1 : 0);  // the clock has already counted this step
     } else if (g_frame_calls < 0) {
         return;
     } else if (gap > g_inframe_gap_max) {
@@ -107,7 +105,7 @@ void on_step(void* aircraft, float, bool is_player) {
     if (is_player) {
         if (g_player_index < 0) g_player_index = g_frame_calls;
         ++g_player_steps;
-    } else if (sim_step_count() - g_frame_steps0 >= 1) {
+    } else if (g_player_index >= 0) {
         ++g_ai_after;
     } else {
         ++g_ai_before;
