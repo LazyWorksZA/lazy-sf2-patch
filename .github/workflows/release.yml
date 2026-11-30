@@ -25,8 +25,9 @@ jobs:
         shell: pwsh
         run: |
           $v = '${{ github.ref_name }}'.TrimStart('v')
-          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "tag must be vX.Y.Z, got ${{ github.ref_name }}" }
+          if ($v -notmatch '^\d+\.\d+\.\d+(-(alpha|beta|rc)\.\d+)?$') { throw "tag must be vX.Y.Z or vX.Y.Z-alpha.N, -beta.N or -rc.N, got ${{ github.ref_name }}" }
           "version=$v" >> $env:GITHUB_OUTPUT
+          "prerelease=$($v.Contains('-').ToString().ToLower())" >> $env:GITHUB_OUTPUT
 
       - name: Create the vcpkg cache folder
         shell: pwsh
@@ -100,6 +101,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          $pre = if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '--latest' }
           gh release create '${{ github.ref_name }}' --title 'Lazy SF2 Patch ${{ steps.ver.outputs.version }}' `
-            --notes-file notes.md --verify-tag `
+            --notes-file notes.md --verify-tag $pre `
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip dist/winmm.dll dist/SHA256SUMS.txt

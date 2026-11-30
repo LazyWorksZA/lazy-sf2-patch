@@ -5,6 +5,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.0-alpha.1 (2026-11-30)
+
+**Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
+
 ### Player features
 
 - **Multiplayer lobby.** The main menu's Multiplayer button (hidden in the stock game) now opens a lobby for flying one single mission together over the network, by direct address (on a LAN, or with UDP port 7777 forwarded to the host). The button shows only on the July 2013 build, where the hooks it needs are installed.
