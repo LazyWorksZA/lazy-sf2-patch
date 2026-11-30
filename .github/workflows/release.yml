@@ -50,10 +50,14 @@ jobs:
             if ($base -notmatch '^(\d+)\.(\d+)\.(\d+)$') { throw "base must be X.Y.Z, got '$base'" }
             $minor = [int]$Matches[2]; $patch = [int]$Matches[3]
             if ($patch -gt 0) { throw "a pre-release needs a base with patch 0 (X.Y.0), got '$base': the MSI version of a pre-release must sort below the final X.Y.0 and above the previous line, which a patch release does not allow. Patches are tagged by hand (vX.Y.Z)." }
-            if ($minor -lt 1) { throw "a pre-release needs a base with minor 1 or more, got '$base': the MSI version is X.(Y-1).(10000+run number) and Y-1 would be negative." }
+            if ($minor -lt 1) { throw "a pre-release needs a base with minor 1 or more, got '$base': the MSI version is X.(Y-1).(stage block + run number) and Y-1 would be negative." }
             $v = "$base-$($env:STAGE).$($env:RUN_NUMBER)"
             $notesKey = "$base-$($env:STAGE)"
-            $msi = "$($Matches[1]).$($minor - 1).$(10000 + [int]$env:RUN_NUMBER)"
+            # alpha < beta < rc whatever the run numbers: each stage has its own 10000 block of the MSI build field.
+            $run = [int]$env:RUN_NUMBER
+            if ($run -ge 10000) { throw "run number $run is 10000 or more: the MSI build field is stage block (10000/20000/30000) plus run; widen the scheme first." }
+            $block = @{ alpha = 10000; beta = 20000; rc = 30000 }[$env:STAGE]
+            $msi = "$($Matches[1]).$($minor - 1).$($block + $run)"
             $pre = 'true'
           } else {
             $v = $env:REF_NAME.TrimStart('v')
