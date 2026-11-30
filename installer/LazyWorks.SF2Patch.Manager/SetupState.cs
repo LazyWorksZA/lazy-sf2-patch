@@ -1,58 +1,151 @@
+using System.Security.AccessControl;
+using System.Security.Principal;
+
 namespace LazyWorks.SF2Patch.Manager;
 
 /// <summary>
-/// Where the helper keeps its log and the pending-install marker: a folder Velopack never touches
-/// (its own install root is managed and cleaned around the hooks, so files there did not survive).
+/// Where the helper keeps its log and the pending-install marker: folders Velopack never touches (its own
+/// install root is managed and cleaned around the hooks, so files there did not survive).
+/// The log goes to a locked-down %ProgramData%\LazySF2Patch when elevated, else to the user's
+/// %LOCALAPPDATA%\LazySF2Patch. The marker is per user, always in %LOCALAPPDATA%: nothing acts on its content.
 /// </summary>
 static class SetupState
 {
     internal const string FolderName = "LazySF2Patch";
     internal const long MaxLogBytes = 1024 * 1024;
 
-    /// <summary>The first of %ProgramData% and %LOCALAPPDATA% (each plus the product folder) that can be created and written, or null.</summary>
-    internal static string? ChooseDir(string? programData, string? localAppData)
+    static readonly SecurityIdentifier SystemSid = new(WellKnownSidType.LocalSystemSid, null);
+    static readonly SecurityIdentifier AdminsSid = new(WellKnownSidType.BuiltinAdministratorsSid, null);
+    static readonly SecurityIdentifier UsersSid = new(WellKnownSidType.BuiltinUsersSid, null);
+
+    const FileSystemRights WriteRights = FileSystemRights.WriteData | FileSystemRights.AppendData | FileSystemRights.WriteExtendedAttributes
+        | FileSystemRights.WriteAttributes | FileSystemRights.DeleteSubdirectoriesAndFiles | FileSystemRights.Delete
+        | FileSystemRights.ChangePermissions | FileSystemRights.TakeOwnership;
+
+    internal static bool IsElevated()
     {
-        foreach (string? root in new[] { programData, localAppData })
-        {
-            if (string.IsNullOrEmpty(root)) continue;
-            string dir = Path.Combine(root, FolderName);
-            if (Writable(dir)) return dir;
-        }
-        return null;
+        using var id = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
     }
 
-    static bool Writable(string dir)
+    /// <summary>The per-user folder (log fallback, and the marker). Created if needed; null if that fails or it is a reparse point.</summary>
+    internal static string? UserDir(string? localAppData)
+    {
+        if (string.IsNullOrEmpty(localAppData)) return null;
+        string dir = Path.Combine(localAppData, FolderName);
+        try { Directory.CreateDirectory(dir); return IsReparse(dir) ? null : dir; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    /// <summary>
+    /// The log folder. Elevated: %ProgramData%\LazySF2Patch if it is created or validated as admin-only, else
+    /// the per-user folder (the reason is in <paramref name="note"/>). Not elevated: the per-user folder.
+    /// </summary>
+    internal static string? ChooseDir(string? programData, string? localAppData, bool elevated, out string? note)
+    {
+        note = null;
+        if (elevated && !string.IsNullOrEmpty(programData))
+        {
+            string dir = Path.Combine(programData, FolderName);
+            string? why = PrepareProtectedDir(dir);
+            if (why == null) return dir;
+            note = $"state folder {dir} not used: {why}";
+        }
+        return UserDir(localAppData);
+    }
+
+    /// <summary>Null when the folder is now admin-only, else the reason it is refused. Does no file I/O in a refused folder.</summary>
+    static string? PrepareProtectedDir(string dir)
     {
         try
         {
-            Directory.CreateDirectory(dir);
-            string probe = Path.Combine(dir, $"write-test-{Environment.ProcessId}.tmp");
-            File.WriteAllText(probe, "");
-            File.Delete(probe);
-            return true;
+            var info = new DirectoryInfo(dir);
+            if (info.Exists)
+            {
+                if (IsReparse(dir)) return "it is a reparse point";
+                var owner = info.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+                if (owner == null || (!owner.Equals(SystemSid) && !owner.Equals(AdminsSid))) return $"owner is {owner?.Value ?? "unknown"}";
+                info.SetAccessControl(ProtectedSecurity());
+            }
+            else
+            {
+                info.Create(ProtectedSecurity());
+            }
+            if (IsReparse(dir)) return "it is a reparse point";
+            if (HasNonAdminWrite(new DirectoryInfo(dir).GetAccessControl())) return "a non-admin can write to it";
+            return null;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException) { return e.Message; }
     }
 
-    /// <summary>Moves a log over the cap to <c>.1</c> (replacing an older one), so it is never more than about twice the cap on disk.</summary>
+    /// <summary>SYSTEM and Administrators full control, Users read and execute, no inheritance from the parent.</summary>
+    internal static DirectorySecurity ProtectedSecurity()
+    {
+        var sec = new DirectorySecurity();
+        sec.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        var inherit = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        sec.AddAccessRule(new FileSystemAccessRule(SystemSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(AdminsSid, FileSystemRights.FullControl, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.AddAccessRule(new FileSystemAccessRule(UsersSid, FileSystemRights.ReadAndExecute, inherit, PropagationFlags.None, AccessControlType.Allow));
+        sec.SetOwner(AdminsSid);
+        return sec;
+    }
+
+    /// <summary>True when an allow rule gives any SID other than SYSTEM and Administrators a write-type right.</summary>
+    internal static bool HasNonAdminWrite(FileSystemSecurity sec)
+    {
+        foreach (FileSystemAccessRule r in sec.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        {
+            if (r.AccessControlType != AccessControlType.Allow) continue;
+            var sid = (SecurityIdentifier)r.IdentityReference;
+            if (sid.Equals(SystemSid) || sid.Equals(AdminsSid)) continue;
+            if ((r.FileSystemRights & WriteRights) != 0) return true;
+        }
+        return false;
+    }
+
+    internal static bool IsReparse(string path)
+    {
+        try { return File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
+    }
+
+    /// <summary>Moves a log over the cap to <c>.1</c> (replacing an older one). Refuses reparse points.</summary>
     internal static void Rotate(string path, long maxBytes = MaxLogBytes)
     {
         try
         {
-            if (!File.Exists(path) || new FileInfo(path).Length <= maxBytes) return;
+            if (!File.Exists(path) || IsReparse(path) || IsReparse(path + ".1") || new FileInfo(path).Length <= maxBytes) return;
             File.Move(path, path + ".1", overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>Appends one line, rotating first. Never throws.</summary>
+    /// <summary>Appends one line, rotating first. Never throws; does nothing when the log or its <c>.1</c> is a reparse point.</summary>
     internal static void Append(string path, string line)
     {
         try
         {
+            if (IsReparse(path) || IsReparse(path + ".1")) return;
             Rotate(path);
             File.AppendAllText(path, line + Environment.NewLine);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// <summary>Writes the marker exclusively. Throws IOException for a reparse point.</summary>
+    internal static void WriteMarker(string path, string? text)
+    {
+        if (IsReparse(path)) throw new IOException("the marker is a reparse point");
+        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+        using var w = new StreamWriter(fs);
+        w.Write(text);
+    }
+
+    /// <summary>Deletes the marker. Throws IOException for a reparse point.</summary>
+    internal static void DeleteMarker(string path)
+    {
+        if (IsReparse(path)) throw new IOException("the marker is a reparse point");
+        File.Delete(path);
     }
 }

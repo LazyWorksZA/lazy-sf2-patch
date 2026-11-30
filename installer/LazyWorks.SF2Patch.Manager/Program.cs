@@ -12,13 +12,16 @@ namespace LazyWorks.SF2Patch.Manager;
 static class Program
 {
     /// <summary>
-    /// Log and pending-install marker folder: %ProgramData%\LazySF2Patch, else %LOCALAPPDATA%\LazySF2Patch.
-    /// Not Velopack's install root, which it manages and cleans around the hooks. The uninstall leaves it.
+    /// Log: an admin-only %ProgramData%\LazySF2Patch when elevated, else %LOCALAPPDATA%\LazySF2Patch. The marker is
+    /// always per user. Not Velopack's install root, which it manages and cleans around the hooks. The uninstall leaves both.
     /// </summary>
     static readonly string? StateDir = SetupState.ChooseDir(
         Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-    static string? PendingInstallMarker => StateDir is null ? null : Path.Combine(StateDir, "pending-install");
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        SetupState.IsElevated(), out StateNote);
+    static string? StateNote;
+    static readonly string? UserStateDir = SetupState.UserDir(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+    static string? PendingInstallMarker => UserStateDir is null ? null : Path.Combine(UserStateDir, "pending-install");
     static string? LogPath => StateDir is null ? null : Path.Combine(StateDir, "lazysf2-setup.log");
 
     [STAThread]  // the folder picker is a COM dialog
@@ -48,7 +51,11 @@ static class Program
         }
         string? game = ModInstaller.FindGameDir(Log);
         var result = Ensure(game);
-        if (PendingInstallMarker is { } marker) File.Delete(marker);
+        if (PendingInstallMarker is { } marker)
+        {
+            try { SetupState.DeleteMarker(marker); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log($"could not delete the pending-install marker: {e.Message}"); }
+        }
         if (firstRun && result == ModInstaller.Result.Ok) return (int)result;
         return (int)Interact(game, result);
     }
@@ -192,7 +199,7 @@ static class Program
         // start (Setup starts us right after installing), with a UAC prompt. The MSI runs elevated.
         if (r == ModInstaller.Result.AccessDenied)
         {
-            try { File.WriteAllText(PendingInstallMarker ?? throw new IOException("no writable state folder"), game); }
+            try { SetupState.WriteMarker(PendingInstallMarker ?? throw new IOException("no writable state folder"), game); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Log($"{what} hook: could not write the pending-install marker: {e.Message}"); }
         }
     }
@@ -296,8 +303,12 @@ static class Program
         return "/c del /f /q " + string.Join(' ', paths.Select(f => $"\"{f}\""));
     }
 
+    static bool noteLogged;
+
     static void Log(string line)
     {
-        if (LogPath is { } path) SetupState.Append(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}");
+        if (LogPath is not { } path) return;
+        if (StateNote != null && !noteLogged) { noteLogged = true; Log(StateNote); }
+        SetupState.Append(path, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {line}");
     }
 }
