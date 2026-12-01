@@ -10921,13 +10921,15 @@ void handover_tests() {
         s.vehicles.push_back(v);
     }
     for (int i = 0; i < 30; ++i) s.flights.push_back(HandoverFlight{static_cast<uint16_t>(i), 3});
+    for (int i = 0; i < 12; ++i)
+        s.routes.push_back(HandoverRoute{static_cast<uint16_t>(40 + i), static_cast<uint8_t>(i), static_cast<uint8_t>(i & 1)});
     for (int i = 0; i < 20; ++i)
         s.dead.push_back(HandoverDead{1, static_cast<uint16_t>(30 + i), 0, 1, 2, 1, 0xffffu + 4u});
     for (int i = 0; i < 300; ++i)
         s.placed.push_back(HandoverPlaced{static_cast<uint16_t>(i / 50), static_cast<uint16_t>(i), static_cast<uint8_t>(1 + i % 100)});
     const std::vector<uint8_t> raw = serialize(s);
     HandoverSnapshot back;
-    expect(raw.size() == 26 + 80 * 73 + 200 * 40 + 30 * 3 + 20 * 14 + 300 * 5 &&
+    expect(raw.size() == 28 + 80 * 73 + 200 * 40 + 30 * 3 + 12 * 4 + 20 * 14 + 300 * 5 &&
                back.placed.empty() && deserialize(raw.data(), raw.size(), &back) && back.placed.size() == 300 &&
                back.placed[299].area == 5 && back.placed[299].index == 299 && back.placed[299].damage == 100 &&
                back.placed[0].damage == 1 && !deserialize(raw.data(), raw.size() + 1, &back) && deserialize(raw.data(), raw.size(), &back) &&
@@ -10936,7 +10938,8 @@ void handover_tests() {
                back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.aircraft[79].guns == 2 &&
                back.aircraft[79].rounds[0] == 640 && back.aircraft[79].rounds[1] == 179 && back.aircraft[79].chaff == 30 &&
                back.aircraft[79].flares == 79 && back.vehicles[5].speed == 200 &&
-               back.flights[29].waypoint == 3 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
+               back.flights[29].waypoint == 3 && back.routes.size() == 12 && back.routes[11].slot == 51 &&
+               back.routes[11].index == 11 && back.routes[11].flags == 1 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
            "handover: a busy mission's snapshot (80 aircraft, 200 vehicles, 30 flights, 20 kills with killer and weapon) "
            "round trips; a short one is refused");
     {
@@ -10950,6 +10953,15 @@ void handover_tests() {
         cut.resize(cut.size() - 3);  // a structure list cut mid-record
         expect(!deserialize(rb.data(), rb.size(), &tmp) && deserialize(ro.data(), ro.size(), &tmp) && !deserialize(cut.data(), cut.size(), &tmp),
                "handover: an oversized or truncated structure list is refused");
+        HandoverSnapshot manyr = s, okr = s;
+        manyr.routes.assign(kHandoverMaxRoutes + 1, HandoverRoute{40, 1, 0});
+        okr.routes.assign(kHandoverMaxRoutes, HandoverRoute{40, 1, 0});
+        const std::vector<uint8_t> rr = serialize(manyr), rok = serialize(okr);
+        std::vector<uint8_t> cutr = rok;
+        cutr.resize(cutr.size() - 1);
+        expect(!deserialize(rr.data(), rr.size(), &tmp) && deserialize(rok.data(), rok.size(), &tmp) &&
+                   tmp.routes.size() == kHandoverMaxRoutes && !deserialize(cutr.data(), cutr.size(), &tmp),
+               "handover: an oversized or truncated route list is refused");
     }
     std::vector<uint8_t> packed, out;
     uint32_t crc = 0;

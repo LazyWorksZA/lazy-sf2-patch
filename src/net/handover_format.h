@@ -16,7 +16,7 @@ struct HandoverHead {
     uint32_t epoch;  // the handover's id (the old owner's player epoch and a counter)
     uint32_t t_ms;
     uint32_t clock_ms, clock2_ms;
-    uint16_t aircraft, vehicles, flights, dead, placed;
+    uint16_t aircraft, vehicles, flights, dead, placed, routes;
 };
 /// <summary>A live AI aircraft: pose (WorldObjState, kind/a/b its key), state word +0x5f0, damage level, throttle
 /// (input 3, 0..255), fuel (kg / 4), up to 8 loaded stations' counts, and its fixed guns' rounds and the jet's chaff
@@ -55,6 +55,13 @@ struct HandoverFlight {
     uint16_t slot;
     uint8_t waypoint;
 };
+/// <summary>A ground or ship group's route progress (its formation's route index); flags bit 0 is released, which is
+/// carried but not applied.</summary>
+struct HandoverRoute {
+    uint16_t slot;
+    uint8_t index;
+    uint8_t flags;
+};
 /// <summary>A placed structure or scenery record the old owner has damaged (1..100; 100 destroyed), keyed by area index
 /// and the record's index (+0x54) as the world stream keys it.</summary>
 struct HandoverPlaced {
@@ -62,7 +69,8 @@ struct HandoverPlaced {
     uint8_t damage;
 };
 #pragma pack(pop)
-static_assert(sizeof(HandoverHead) == 26);
+static_assert(sizeof(HandoverHead) == 28);
+static_assert(sizeof(HandoverRoute) == 4);
 static_assert(sizeof(HandoverPlaced) == 5);
 static_assert(sizeof(HandoverDead) == 14);
 static_assert(sizeof(HandoverAircraft) == 73);  // 0:35 pose, 35:4 state, 39:1 damage, 40:1 throttle, 41:2 fuel,
@@ -77,16 +85,18 @@ struct HandoverSnapshot {
     std::vector<HandoverAircraft> aircraft;
     std::vector<HandoverVehicle> vehicles;
     std::vector<HandoverFlight> flights;
+    std::vector<HandoverRoute> routes;
     std::vector<HandoverDead> dead;
     std::vector<HandoverPlaced> placed;
 };
-/// <summary>The bytes: the head, then the aircraft, vehicles, flights, dead and placed records back to back (counts in the head).</summary>
+/// <summary>The bytes: the head, then the aircraft, vehicles, flights, routes, dead and placed records back to back (counts in the head).</summary>
 std::vector<uint8_t> serialize(const HandoverSnapshot& s);
 /// <summary>The reverse; false if the sizes do not add up or there are more than kHandoverMaxPlaced placed records.</summary>
 bool deserialize(const uint8_t* data, size_t len, HandoverSnapshot* out);
 
 inline constexpr size_t kHandoverChunkData = 80;
-inline constexpr size_t kHandoverMaxPlaced = 8000;  // 40 KB raw: inside kHandoverMaxRaw and kHandoverMaxPacked
+inline constexpr size_t kHandoverMaxPlaced = 8000;
+inline constexpr size_t kHandoverMaxRoutes = 1024;  // 40 KB raw: inside kHandoverMaxRaw and kHandoverMaxPacked
 inline constexpr uint32_t kHandoverMaxPacked = 64 * 1024, kHandoverMaxRaw = 256 * 1024;
 
 #pragma pack(push, 1)

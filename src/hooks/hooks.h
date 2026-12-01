@@ -729,6 +729,12 @@ void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int 
 int world_raise_placed_damage(uint16_t area, uint16_t index, int damage);
 int world_flight_count();
 bool world_flight_waypoint(int slot, int* wp, bool set, int value);
+int world_slot_count();
+int world_first_ground_slot();
+/// <summary>A ground group's or ship group's route index (its formation's route +0x18). With `set`, moves it forward
+/// only (not past a finished route), through the route's own setter, and returns true if it did; `*index` is the index
+/// before. `flags` (bit 0 released, bit 1 finished) is read, never written. Game thread.</summary>
+bool world_ground_route(int slot, int* index, bool set, int value, int* flags = nullptr);
 bool world_remote_on();
 uint32_t world_remote_mask();
 uint32_t world_remote_mask_ground();

@@ -3718,6 +3718,67 @@ int world_flight_count() {
     return world_tables(&t, &om, nullptr) ? t.first_ground : 0;
 }
 
+int world_slot_count() {
+    SlotTable t{};
+    Om om;
+    return world_tables(&t, &om, nullptr) ? t.count : 0;
+}
+
+int world_first_ground_slot() {
+    SlotTable t{};
+    Om om;
+    return world_tables(&t, &om, nullptr) ? t.first_ground : 0;
+}
+
+namespace {
+// GroundFormation: the formation's route object (GroundFormationAIClass) is at +0x24, with the index at +0x18, the count
+// at +0x14, the finished flag at +0x1c; slot 10 (+0x3590, thiscall(int)) sets the index. The release flag is +0x54 of the
+// formation. See lazy-sf2-recon: recon-notes §33.9.
+constexpr DWORD kGfStamp = 0x51d2209d, kGfSize = 0x1c000;
+constexpr DWORD kRvaGfRouteVtable = 0x1219c, kRvaGfSetIndex = 0x3590;
+constexpr size_t kGfRouteFinished = 0x1c, kGfReleased = 0x54;
+
+struct GroundRoute {
+    int index = 0, count = 0, finished = 0, released = 0;
+};
+// 0 ok, 1 not applied (not what we expect, or not forward), 2 faulted.
+int ground_route_apply(BYTE* fo, uintptr_t gf, bool set, int value, GroundRoute* r) {
+    __try {
+        BYTE* ai = *reinterpret_cast<BYTE* const*>(fo + kFormationAi);
+        if (!ai || *reinterpret_cast<const uintptr_t*>(ai) != gf + kRvaGfRouteVtable) return 2;
+        std::memcpy(&r->index, ai + kAiWaypoint, 4);
+        std::memcpy(&r->count, ai + kAiWaypointCount, 4);
+        std::memcpy(&r->finished, ai + kGfRouteFinished, 4);
+        r->released = *(fo + kGfReleased) != 0;
+        if (!set) return 0;
+        if (r->finished || value <= r->index || value >= r->count) return 1;
+        void* fn = (*reinterpret_cast<void***>(ai))[kAiSetWaypointSlot];
+        if (reinterpret_cast<uintptr_t>(fn) != gf + kRvaGfSetIndex) return 2;
+        reinterpret_cast<void(__fastcall*)(void*, void*, int)>(fn)(ai, nullptr, value);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 2;
+    }
+}
+}  // namespace
+
+bool world_ground_route(int slot, int* index, bool set, int value, int* flags) {
+    SlotTable t{};
+    Om om;
+    if (!world_tables(&t, &om, nullptr) || slot < t.first_ground || slot >= t.count) return false;
+    const uintptr_t gf = module_if(L"GroundFormation.dll", kGfStamp, kGfSize, "GroundFormation.dll");
+    SlotRaw sr{};
+    BYTE* fo = nullptr;
+    int fg = 0;
+    if (!gf || !read_slot(t, slot, &sr) || sr.formation == 0xffffffffu || !resolve_obj(om, sr.formation, &fo, &fg)) return false;
+    GroundRoute r;
+    const int rc = ground_route_apply(fo, gf, set, value, &r);
+    if (rc == 2) return false;
+    *index = r.index;
+    if (flags) *flags = (r.released ? 1 : 0) | (r.finished ? 2 : 0);
+    return set ? rc == 0 : true;
+}
+
 bool world_flight_waypoint(int slot, int* wp, bool set, int value) {
     SlotTable t{};
     Om om;
