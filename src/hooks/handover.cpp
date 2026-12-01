@@ -235,8 +235,11 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         if (d.killer_kind) world_object_of_key(d.killer_kind, d.killer_a, d.killer_b, &killer);
         if (world_log_kill(o, killer, d.weapon) == 0) ++r.kills;
     }
-    for (const net::HandoverPlaced& x : s.placed)
-        if (world_raise_placed_damage(x.area, x.index, x.damage) == 1) ++r.structures;
+    for (const net::HandoverPlaced& x : s.placed) {
+        const int rc = world_raise_placed_damage(x.area, x.index, x.damage);
+        if (rc == 1) ++r.structures;
+        else if (rc < 0) ++r.missing;
+    }
     for (const net::HandoverFlight& f : s.flights) {
         int wp = -1;
         if (world_flight_waypoint(f.slot, &wp, true, f.waypoint)) ++r.flights;
