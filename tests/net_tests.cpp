@@ -4,6 +4,9 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <cstdarg>
+#include <source_location>
+#include <set>
 #include <atomic>
 #include <map>
 #include <numeric>
@@ -99,10 +102,130 @@ AuthClient test_auth() { return AuthClient(kTestPassword); }
 namespace {
 
 int g_fail = 0;
+const auto g_run_start = std::chrono::steady_clock::now();
+// LAZYSF2_TEST_VERBOSE=1 prints the context notes as they are taken; otherwise only a failed check shows them.
+const bool g_verbose = [] {
+    char* v = nullptr;
+    size_t n = 0;
+    const bool on = _dupenv_s(&v, &n, "LAZYSF2_TEST_VERBOSE") == 0 && v && *v && *v != '0';
+    std::free(v);
+    return on;
+}();
+std::string g_group;                 // the last unindented line printed: the test group
+std::string g_root;                  // the root cause logged in this group, if any
+std::vector<std::string> g_failed;   // one line per failed check, for the summary
+std::vector<std::string> g_roots;
+std::vector<std::string> g_notes;    // context of the current group
+size_t g_notes_shown = 0;
 
-void expect(bool ok, const char* what) {
-    std::printf("  [%s] %s\n", ok ? "ok" : "FAIL", what);
-    if (!ok) ++g_fail;
+double run_seconds() { return std::chrono::duration<double>(std::chrono::steady_clock::now() - g_run_start).count(); }
+
+std::string vformat(const char* fmt, va_list ap) {
+    va_list ap2;
+    va_copy(ap2, ap);
+    const int n = std::vsnprintf(nullptr, 0, fmt, ap2);
+    va_end(ap2);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n) + 1, '\0');
+    std::vsnprintf(out.data(), out.size(), fmt, ap);
+    out.resize(static_cast<size_t>(n));
+    return out;
+}
+
+/// printf that also tracks the test group (the last line that does not start with a space).
+void tprintf(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const std::string out = vformat(fmt, ap);
+    va_end(ap);
+    std::fwrite(out.data(), 1, out.size(), stdout);
+    if (!out.empty() && out[0] != ' ' && out[0] != '\n') {
+        g_group = out.substr(0, out.find('\n'));
+        g_notes.clear();
+        g_notes_shown = 0;
+        g_root.clear();
+    }
+}
+
+/// Context for a timing-sensitive check: shown at once with LAZYSF2_TEST_VERBOSE=1, else when a check in the group fails.
+void note(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    std::string line = vformat(fmt, ap);
+    va_end(ap);
+    if (g_verbose) std::printf("    [ctx t=%.1f] %s\n", run_seconds(), line.c_str());
+    g_notes.push_back(std::move(line));
+    if (g_notes.size() > 60) {
+        g_notes.erase(g_notes.begin());
+        if (g_notes_shown) --g_notes_shown;
+    }
+    if (g_verbose) g_notes_shown = g_notes.size();
+}
+
+const char* base_name(const char* path) {
+    const char* a = std::strrchr(path, '\\');
+    const char* b = std::strrchr(path, '/');
+    const char* c = a > b ? a : b;
+    return c ? c + 1 : path;
+}
+
+/// A step several checks depend on failed: logged once, with its cause; later failures in the group point back to it.
+void root_cause(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    const std::string line = vformat(fmt, ap);
+    va_end(ap);
+    std::printf("  [ROOT] %s (group: %s, t=%.1f s)\n", line.c_str(), g_group.c_str(), run_seconds());
+    g_root = line;
+    g_roots.push_back(g_group + ": " + line);
+}
+
+void expect(bool ok, const char* what, std::source_location loc = std::source_location::current()) {
+    if (ok) {
+        std::printf("  [ok] %s\n", what);
+        return;
+    }
+    ++g_fail;
+    char where[160];
+    std::snprintf(where, sizeof(where), "%s:%u", base_name(loc.file_name()), loc.line());
+    std::printf("  [FAIL] %s  {group: %s; %s; t=%.1f s%s}\n", what, g_group.c_str(), where, run_seconds(),
+                g_root.empty() ? "" : "; after the root cause above");
+    char tail[64];
+    std::snprintf(tail, sizeof(tail), " (%s, t=%.1f s)%s", where, run_seconds(), g_root.empty() ? "" : " [after root cause]");
+    g_failed.push_back("[" + g_group + "] " + what + tail);
+    if (g_notes_shown < g_notes.size()) {
+        for (size_t i = g_notes_shown; i < g_notes.size(); ++i) std::printf("    [ctx] %s\n", g_notes[i].c_str());
+        g_notes_shown = g_notes.size();
+    }
+}
+
+void print_failures() {
+    if (!g_roots.empty()) {
+        std::printf("root causes:\n");
+        for (const std::string& r : g_roots) std::printf("  - %s\n", r.c_str());
+    }
+    if (g_failed.empty()) return;
+    std::printf("failed checks:\n");
+    for (const std::string& f : g_failed) std::printf("  - %s\n", f.c_str());
+}
+
+int finish() {
+    print_failures();
+    std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
+    return g_fail ? 1 : 0;
+}
+
+uint16_t local_port(ENetHost* h) {
+    ENetAddress a{};
+    return h && enet_socket_get_address(h->socket, &a) == 0 ? a.port : 0;
+}
+
+/// Notes the client's local port, and whether an earlier client of this run used it (a reused port can let a late packet of the old peer in).
+void note_port(const char* who, ENetHost* h) {
+    static std::map<uint16_t, int> seen;
+    const uint16_t port = local_port(h);
+    const int times = port ? ++seen[port] : 0;
+    note("%s: local port %u%s", who, port, times > 1 ? " (REUSED by an earlier client of this run)" : "");
 }
 
 bool send_msg(ENetPeer* peer, const uint8_t* data, size_t n, uint8_t channel, bool reliable) {
@@ -112,7 +235,7 @@ bool send_msg(ENetPeer* peer, const uint8_t* data, size_t n, uint8_t channel, bo
 }
 
 void loopback() {
-    std::printf("loopback\n");
+    tprintf("loopback\n");
     const bool inited = enet_initialize() == 0;
     expect(inited, "enet_initialize");
     if (!inited) return;
@@ -219,7 +342,7 @@ void loopback() {
     expect(got_welcome, "client got Welcome");
     expect(states_sent == 100, "100 State packets sent");
     // Loopback is lossless in practice, but unreliable delivery is not guaranteed; require all here.
-    std::printf("  states received %u of %u (bad %u)\n", states_got, states_sent, states_bad);
+    tprintf("  states received %u of %u (bad %u)\n", states_got, states_sent, states_bad);
     expect(states_got == 100 && states_bad == 0, "100 State packets received intact");
     expect(seq_ordered, "State sequence numbers increase");
     (void)hpeer;
@@ -229,7 +352,7 @@ void loopback() {
 }
 
 void parse_tests() {
-    std::printf("parse_host_spec\n");
+    tprintf("parse_host_spec\n");
     char a[48];
     uint16_t port = 0;
     expect(parse_host_spec("7777", a, sizeof(a), &port) && port == 7777 && !std::strcmp(a, "127.0.0.1"),
@@ -242,7 +365,7 @@ void parse_tests() {
     bool all_bad = true;
     for (const char* b : bad) {
         if (parse_host_spec(b, a, sizeof(a), &port)) {
-            std::printf("    accepted '%s'\n", b);
+            tprintf("    accepted '%s'\n", b);
             all_bad = false;
         }
     }
@@ -373,9 +496,9 @@ size_t enc(const M& m, uint8_t* out) {
 }
 
 void host_core_tests() {
-    std::printf("host core\n");
+    tprintf("host core\n");
     HostCore core;
-    expect(core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key()), "start");
+    expect(core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key()), "start");
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     expect(core.state() == HostCore::State::Running && core.port() != 0, "the network thread bound a free port");
@@ -512,7 +635,7 @@ void host_core_tests() {
     const uint32_t range = after.dropped_range - before.dropped_range;
     const uint32_t format = after.dropped_format - before.dropped_format;
     const uint32_t state = after.dropped_state - before.dropped_state;
-    std::printf("  dropped: %u out of range, %u malformed, %u wrong phase\n", range, format, state);
+    tprintf("  dropped: %u out of range, %u malformed, %u wrong phase\n", range, format, state);
     expect(range == 6 && format == 10 && state == 1 && queue_empty(core),
            "6 out of range, 10 malformed, 1 repeated Hello, and nothing else queued");
 
@@ -589,7 +712,7 @@ void host_core_tests() {
     {
         ByeMsg got_bye{};
         const bool one = b.got.size() == 1;
-        std::printf("  Bye wait: %zu received, disconnected %d\n", b.got.size(), b.disconnected ? 1 : 0);
+        tprintf("  Bye wait: %zu received, disconnected %d\n", b.got.size(), b.disconnected ? 1 : 0);
         expect(!b.disconnected && one && b.got[0].channel == kChannelReliable &&
                    decode(b.got[0].bytes.data(), b.got[0].bytes.size(), got_bye) == Status::Ok && got_bye.reason == 9,
                "the current-generation Bye is delivered, with its content (reason 9)");
@@ -631,7 +754,7 @@ void host_core_tests() {
         if (t == MsgType::Hello) ++hellos;
     }
     const HostCounters post_flood = core.counters();
-    std::printf("  flood: %u sent, %zu States queued, %u refused; Hello %zu, Bye %zu, Disconnect %zu\n", sent, states,
+    tprintf("  flood: %u sent, %zu States queued, %u refused; Hello %zu, Bye %zu, Disconnect %zu\n", sent, states,
                 post_flood.dropped_queue - pre_flood.dropped_queue, hellos, byes, discs);
     const size_t flood_quota = (1024 - 128) / kMaxClients;
     const uint32_t flood_refused = post_flood.dropped_queue - pre_flood.dropped_queue;
@@ -714,7 +837,7 @@ void host_core_tests() {
             }
         }
         const HostCounters post = core.counters();
-        std::printf("  flood: A's States queued %zu (quota %zu), refused over quota %u; Bye %zu; B: Connect %zu, "
+        tprintf("  flood: A's States queued %zu (quota %zu), refused over quota %u; Bye %zu; B: Connect %zu, "
                     "Hello %zu, kicked %d; Disconnects %zu; wrong-phase drops %u; control lost %u\n",
                     a_states, kQuota, mid.dropped_quota[xslot] - pre.dropped_quota[xslot], bye_count, connects, hello_count,
                     y_kicked ? 1 : 0, disconnects, mid.dropped_state - pre.dropped_state, post.dropped_control);
@@ -736,10 +859,15 @@ void host_core_tests() {
     ev = collect(core, d, 2, 2000);
     expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect, "third client connects (slot reused)");
     if (ev.size() == 2) core.set_welcomed(ev[0].slot, ev[0].gen, true);  // welcomed: the plain quiet timer applies
-    std::printf("  waiting for the 5 s silence timeout...\n");
+    tprintf("  waiting for the 5 s silence timeout...\n");
     const auto t0 = std::chrono::steady_clock::now();  // timed from the events collected just above
     std::vector<HostEvent> gone;
+    double max_poll_gap = 0;
+    auto prev_poll = t0;
     for (int i = 0; i < 14000 && gone.empty(); ++i) {
+        const auto tnow = std::chrono::steady_clock::now();
+        max_poll_gap = std::fmax(max_poll_gap, std::chrono::duration<double>(tnow - prev_poll).count());
+        prev_poll = tnow;
         d.service(0);
         HostEvent e2[4];
         const size_t n = core.poll(e2, 4);
@@ -747,7 +875,10 @@ void host_core_tests() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("  Disconnect after %.1f s, reason %d\n", secs, gone.empty() ? -1 : gone[0].reason);
+    tprintf("  Disconnect after %.1f s, reason %d\n", secs, gone.empty() ? -1 : gone[0].reason);
+    note("silence timeout: %.2f s (bound 4.5..12), reason %d (want 1), %zu events, longest gap between polls %.0f ms, host port %u, "
+         "client port %u", secs, gone.empty() ? -1 : gone[0].reason, gone.size(), max_poll_gap * 1000.0, core.port(),
+         local_port(d.host));
     expect(!gone.empty() && gone[0].kind == HostEvent::Disconnect && gone[0].reason == 1 && secs >= 4.5 && secs < 12.0,
            "a silent client times out after about 5 s, by the core's timer (reason 1)");
 
@@ -760,7 +891,7 @@ void host_core_tests() {
 namespace bot = LazyWorks::SF2Patch::bot;
 
 void bot_flight_tests() {
-    std::printf("bot flight scripts\n");
+    tprintf("bot flight scripts\n");
     const double spawn[3] = {500.0, -300.0, 1200.0};
     const double g = bot::kG, V = bot::kSpeed;
 
@@ -793,7 +924,7 @@ void bot_flight_tests() {
             max_ang = std::fmax(max_ang, std::fabs(s.ang[1]));
             if (std::fabs(std::hypot(s.vel[0], s.vel[1]) - V) > 1e-3) worst = 1e9;
         }
-        std::printf("    radius %.0f m, worst deviation from the circle over 39 s: %.4f m\n", R, worst);
+        tprintf("    radius %.0f m, worst deviation from the circle over 39 s: %.4f m\n", R, worst);
         expect(worst < 0.5, "orbit: the path is a circle of radius V/w, and the speed stays 220 m/s");
         expect(max_ang <= bot::kPi, "orbit: heading stays in (-pi, pi] across the wrap");
     }
@@ -821,7 +952,7 @@ void bot_flight_tests() {
                 if (std::fabs(s.ang[2] - want) > 1e-4) alt = false;
             }
         }
-        std::printf("    heading change per 8 s segment (rad): %.2f %.2f %.2f %.2f %.2f, max roll rate %.3f rad/s\n",
+        tprintf("    heading change per 8 s segment (rad): %.2f %.2f %.2f %.2f %.2f, max roll rate %.3f rad/s\n",
                     seg_dh[0], seg_dh[1], seg_dh[2], seg_dh[3], seg_dh[4], max_roll_rate);
         expect(alt, "breaks: bank is +acos(1/6), -acos(1/6), +, -, + in successive 8 s segments");
         expect(seg_dh[0] > 1.5 && seg_dh[1] < -1.5 && seg_dh[2] > 1.5 && seg_dh[3] < -1.5 && seg_dh[4] > 1.5,
@@ -840,14 +971,14 @@ void bot_flight_tests() {
         f.advance_to(5.0 + 12.0);
         s = f.sample();
         const double gain = s.pos[2] - spawn[2];
-        std::printf("    altitude gained %.0f m\n", gain);
+        tprintf("    altitude gained %.0f m\n", gain);
         expect(std::fabs(s.ang[0]) < 1e-6 && std::fabs(s.vel[2]) < 1e-3 && gain > 900 && gain < 1200,
                "climb: level again after 10 s, having gained about 1000 m");
     }
 }
 
 void bot_clock_tests() {
-    std::printf("bot clock sync\n");
+    tprintf("bot clock sync\n");
     {
         bot::ClockSync c;
         expect(!c.on_pong(1.0, 1.1, 50.0) && c.pongs() == 0, "a Pong before the Welcome is ignored");
@@ -971,7 +1102,7 @@ void run_clock(ClockNet& n, ClockSync& c, double end, F on_step) {
 }
 
 void clock_sync_tests() {
-    std::printf("shared clock (synthetic network)\n");
+    tprintf("shared clock (synthetic network)\n");
     {  // symmetric 150 ms one way, +-10 ms jitter
         ClockNet n;
         ClockSync c;
@@ -979,7 +1110,7 @@ void clock_sync_tests() {
         run_clock(n, c, 26.0, [&](double w) {
             if (w >= 10.0 + 8.0) worst = (std::max)(worst, std::fabs(c.now(w) - n.host(w)));
         });
-        std::printf("    symmetric: worst offset error from 8 s on %.2f ms\n", worst * 1e3);
+        tprintf("    symmetric: worst offset error from 8 s on %.2f ms\n", worst * 1e3);
         expect(worst < 0.010, "symmetric 150 ms +-10 ms: the offset error stays under 10 ms from 8 s on (the window is full), over 8 s");
     }
     {  // asymmetric 150 ms up, 0 down: half the asymmetry is the limit
@@ -995,7 +1126,7 @@ void clock_sync_tests() {
                 hi = (std::max)(hi, e);
             }
         });
-        std::printf("    asymmetric 150/0: error %.1f..%.1f ms\n", lo * 1e3, hi * 1e3);
+        tprintf("    asymmetric 150/0: error %.1f..%.1f ms\n", lo * 1e3, hi * 1e3);
         expect(lo > 0.070 && hi < 0.080, "asymmetric 150/0 ms: the error is 75 ms +-5 ms (the limit of the method)");
     }
     for (double rate : {0.99, 1.01}) {  // a host clock that runs slow or fast
@@ -1006,7 +1137,7 @@ void clock_sync_tests() {
         run_clock(n, c, 26.0, [&](double w) {
             if (w >= 10.0 + 8.0) worst = (std::max)(worst, std::fabs(c.now(w) - n.host(w)));
         });
-        std::printf("    host clock at %.2f of wall: worst error over 8 s %.2f ms, skew %.4f\n", rate, worst * 1e3,
+        tprintf("    host clock at %.2f of wall: worst error over 8 s %.2f ms, skew %.4f\n", rate, worst * 1e3,
                     c.skew());
         expect(worst < 0.010, "with 1 % skew (+-10 ms jitter) the prediction error stays under 10 ms over 8 s");
         expect(std::fabs(c.skew() - (rate - 1.0)) < 0.002, "the fitted skew matches the host's rate");
@@ -1036,7 +1167,7 @@ void clock_sync_tests() {
             prev = v;
             if (sent > 0 && closed_at < 0 && std::fabs(v - c.now(wall)) < 1e-4) closed_at = wall - sent;
         }
-        std::printf("    slew: 50 ms closed in %.2f s, largest step beyond the elapsed time %.2f ms\n", closed_at,
+        tprintf("    slew: 50 ms closed in %.2f s, largest step beyond the elapsed time %.2f ms\n", closed_at,
                     max_step * 1e3);
         expect(!backwards, "HostClock never goes backwards");
         expect(closed_at > 0.9 && closed_at < 1.1, "a 50 ms correction closes in about 1 s of wall time");
@@ -1064,7 +1195,7 @@ void clock_sync_tests() {
             if (!held_seen && prev != 0 && v < prev) backwards = true;
             prev = v;
         });
-        std::printf("    freeze: resets %d, worst error from 2 s after the resume %.2f ms\n", c.resets(),
+        tprintf("    freeze: resets %d, worst error from 2 s after the resume %.2f ms\n", c.resets(),
                     worst_after * 1e3);
         expect(held_seen && held_const && hold_flags && !backwards, "a freeze holds the clock still, and the sender on hold");
         expect(resumed && c.resets() == 1 && !h.held(), "the resume resets the window, once");
@@ -1079,6 +1210,8 @@ struct BotSession {
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
+    double wall = 0, first_state_at = -1, max_rx_gap = 0, max_loop_gap = 0;  // wall seconds / worst stall seen
+    uint16_t port = 0;
 };
 
 // Runs the bot on its own thread against a HostCore, and plays the game thread: publishes a host clock, answers
@@ -1088,7 +1221,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
                            double loss, bool drop = false, double jitter_ms = 0.0) {
     BotSession out;
     HostCore core;
-    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (core.state() != HostCore::State::Running) {
@@ -1111,7 +1244,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.jitter_ms = jitter_ms;
     cfg.drop = drop;
     cfg.callsign = "BOTTEST";
-    cfg.log = [](const char* l) { std::printf("    [bot] %s\n", l); };
+    cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
     std::atomic<bool> done{false};
     std::thread th([&] {
         out.res = bot::run_bot(cfg);
@@ -1121,8 +1254,11 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     const double spawn[3] = {500.0, -300.0, 1200.0};
     double finished_at = 0;
     double first_state_at = -1;  // the pause is scheduled from the first State received, not from the test start
+    double prev_loop = secs(), prev_rx = -1;
     while (finished_at == 0 || secs() - finished_at < 0.4) {
         const double now = secs();
+        out.max_loop_gap = std::fmax(out.max_loop_gap, now - prev_loop);
+        prev_loop = now;
         const bool paused = pause_len > 0 && first_state_at >= 0 && now - first_state_at >= pause_at &&
                             now - first_state_at < pause_at + pause_len;
         if (!paused) host_time += now - last;
@@ -1137,6 +1273,8 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok) continue;
                 if (first_state_at < 0) first_state_at = now;
+                if (prev_rx >= 0) out.max_rx_gap = std::fmax(out.max_rx_gap, now - prev_rx);
+                prev_rx = now;
                 out.states.push_back(state_from_frame(f, f.seq, host_time));
                 out.host_at_rx.push_back(host_time);
                 continue;
@@ -1173,6 +1311,9 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     }
     th.join();
     out.counters = core.counters();
+    out.wall = secs();
+    out.first_state_at = first_state_at;
+    out.port = core.port();
     core.stop(false);
     return out;
 }
@@ -1189,7 +1330,7 @@ BotSession run_clean_session(A... args) {
     for (int attempt = 1; attempt <= 3; ++attempt) {
         r = run_bot_session(args...);
         if (session_clean(r)) break;
-        std::printf("    (attempt %d held %u slots and reset the clock %d times: %s)\n", attempt, r.res.held_ticks,
+        tprintf("    (attempt %d held %u slots and reset the clock %d times: %s)\n", attempt, r.res.held_ticks,
                     r.res.clock_resets, attempt < 3 ? "retrying" : "giving up");
     }
     return r;
@@ -1197,8 +1338,12 @@ BotSession run_clean_session(A... args) {
 
 void check_session(const BotSession& r, double rate, double lo_seconds, double hi_seconds, const char* label) {
     char what[160];
-    std::printf("  session: %s\n", label);
-    std::printf("    bot: %u made, %u sent, %u lost, %u held slots, %u Pongs, %d clock resets; host got %zu States\n",
+    tprintf("  session: %s\n", label);
+    note("session %s: wall %.2f s, first State at %.2f s, host port %u, %zu States (sent %u, wanted %.0f..%.0f), max gap between "
+         "States %.0f ms, max host-loop gap %.0f ms, held %u, clock resets %d",
+         label, r.wall, r.first_state_at, r.port, r.states.size(), r.res.sent, rate * lo_seconds, rate * hi_seconds + 1,
+         r.max_rx_gap * 1000.0, r.max_loop_gap * 1000.0, r.res.held_ticks, r.res.clock_resets);
+    tprintf("    bot: %u made, %u sent, %u lost, %u held slots, %u Pongs, %d clock resets; host got %zu States\n",
                 r.res.generated, r.res.sent, r.res.lost, r.res.held_ticks, r.res.pongs, r.res.clock_resets, r.states.size());
     expect(r.got_hello && r.res.code == 0 && r.res.client_id == 1, "Hello sent, Welcome received, bot exited 0");
     // Loopback loses nothing: what the bot handed to ENet is what the host got.
@@ -1233,7 +1378,10 @@ void check_session(const BotSession& r, double rate, double lo_seconds, double h
             }
         }
     }
-    std::printf("    worst |dpos - mean(vel)*dt| %.4f m (dt %.3f s); no State was more than %.3f s ahead of the host clock\n",
+    note("session %s: worst |dpos - vel*dt| %.4f m (bound %.4f, dt %.3f s), max State stamp ahead of the host clock %.3f s "
+         "(bound 0.6), strictly increasing %d",
+         label, worst, 0.05 + 0.001 * vmax, worst_dt, max_ahead, mono ? 1 : 0);
+    tprintf("    worst |dpos - mean(vel)*dt| %.4f m (dt %.3f s); no State was more than %.3f s ahead of the host clock\n",
                 worst, worst_dt, max_ahead);
     // The stamps are whole milliseconds (JetFrame): dt is off by up to 1 ms, which at speed is vmax / 1000 of a metre.
     expect(worst < 0.05 + 0.001 * vmax, "consecutive States are consistent: |dpos - vel*dt| < 5 cm plus a millisecond at speed");
@@ -1248,9 +1396,9 @@ void bot_loopback_tests() {
     clock_sync_tests();
     {  // warm-up: the first session after a build pays for cold caches and thread start-up; it is not measured
         const BotSession w = run_bot_session(bot::Script::Straight, 20.0, 0.3, 0, 0, 0);
-        std::printf("  warm-up session: %zu States\n", w.states.size());
+        tprintf("  warm-up session: %zu States\n", w.states.size());
     }
-    std::printf("bot against the host core (loopback)\n");
+    tprintf("bot against the host core (loopback)\n");
     {
         const BotSession r = run_clean_session(bot::Script::Breaks, 50.0, 3.0, 0.0, 0.0, 0.0);
         check_session(r, 50.0, 2.7, 3.2, "breaks, 50 Hz, 3 s");
@@ -1400,9 +1548,12 @@ void bot_loopback_tests() {
             if (core.state() == HostCore::State::Running) kicked = timed("127.0.0.1:" + std::to_string(core.port()));
             core.stop(false);
         }
-        std::printf("  quiet hosts: no listener %d/%.1f s; no Welcome %d/%.1f s; silent after Welcome %d/%.1f s; kicked by the core "
+        tprintf("  quiet hosts: no listener %d/%.1f s; no Welcome %d/%.1f s; silent after Welcome %d/%.1f s; kicked by the core "
                     "%d/%.1f s\n",
                     none.code, none.secs, no_welcome.code, no_welcome.secs, silent.code, silent.secs, kicked.code, kicked.secs);
+        note("quiet hosts (bounds in s): no listener %.2f (3.5..9), no Welcome %.2f (14..22), silent after Welcome %.2f (3.5..9, "
+             "welcomed %d), kicked %.2f (14..22); run t=%.1f s", none.secs, no_welcome.secs, silent.secs, silent.welcomed ? 1 : 0,
+             kicked.secs, run_seconds());
         expect(none.code == 3 && none.secs > 3.5 && none.secs < 9.0, "no answer to connect: exit code 3 after about 4 s");
         expect(no_welcome.code == 3 && no_welcome.secs > 14.0 && no_welcome.secs < 22.0,
                "connected but no Welcome: exit code 3 after about 15 s");
@@ -1419,7 +1570,7 @@ void bot_loopback_tests() {
     }
 }
 
-void stream_log(const char* line) { std::printf("    log: %s\n", line); }
+void stream_log(const char* line) { tprintf("    log: %s\n", line); }
 
 std::vector<uint8_t> read_file(const std::wstring& path) {
     std::vector<uint8_t> out;
@@ -1465,7 +1616,7 @@ StateMsg make_state(uint16_t id, uint32_t seq, double t) {
 }
 
 void stream_tests() {
-    std::printf("stream format and writer\n");
+    tprintf("stream format and writer\n");
     const std::wstring dir = make_temp_dir();
     expect(!dir.empty(), "temp dir");
     if (dir.empty()) return;
@@ -1685,7 +1836,7 @@ void stream_tests() {
         w3->close(false);
         const uint32_t dropped = w3->dropped();
         w3.reset();
-        std::printf("    200000 records in a tight loop: %u dropped\n", dropped);
+        tprintf("    200000 records in a tight loop: %u dropped\n", dropped);
         const std::vector<uint8_t> f3 = read_file(dir + L"\\stream_003.lzst");
         StreamReader r3(f3.data(), f3.size());
         StreamHeader h3{};
@@ -1700,7 +1851,7 @@ void stream_tests() {
 }
 
 void acmi_tests() {
-    std::printf("acmi export\n");
+    tprintf("acmi export\n");
     std::vector<uint8_t> f(48 + 100000);
     size_t n = encode_stream_header(10.0, "", f.data(), f.size());
     auto add = [&](StreamKind k, double t, const void* p, size_t len) {
@@ -1900,7 +2051,7 @@ void focus_logic_tests() {
     using LazyWorks::SF2Patch::config::DisplayMode;
     using LazyWorks::SF2Patch::config::parse_choice_setting;
     namespace h = LazyWorks::SF2Patch::hooks;
-    std::printf("focus logic\n");
+    tprintf("focus logic\n");
     constexpr DisplayMode B = DisplayMode::Borderless, F = DisplayMode::Fullscreen;
     static_assert(h::keep_running(true, false, B));
     expect(h::bg_decision(false, false, B) == h::BgDecision::NoReason, "bg: Pause and no other reason -> stock pause");
@@ -1979,7 +2130,7 @@ void focus_logic_tests() {
 void cursor_clip_tests() {
     using LazyWorks::SF2Patch::hooks::ClipInputs;
     using LazyWorks::SF2Patch::hooks::want_clip;
-    std::printf("cursor clip\n");
+    tprintf("cursor clip\n");
     const ClipInputs on{true, true, true, false, true};
     expect(want_clip(on), "clip: fullscreen + match cursor + foreground -> clip");
     expect(!want_clip({false, true, true, false, true}), "clip: borderless -> never");
@@ -1999,7 +2150,7 @@ void cursor_clip_tests() {
 void focus_session_tests() {
     using LazyWorks::SF2Patch::config::DisplayMode;
     namespace h = LazyWorks::SF2Patch::hooks;
-    std::printf("focus session reason\n");
+    tprintf("focus session reason\n");
     constexpr DisplayMode B = DisplayMode::Borderless, F = DisplayMode::Fullscreen;
     // BackgroundMode Pause (player_option false): the session alone decides.
     static_assert(h::keep_running(false, h::session_reason(true, true), B));
@@ -2021,7 +2172,7 @@ void tracker_logic_tests() {
     using LazyWorks::SF2Patch::hooks::AircraftSide;
     using LazyWorks::SF2Patch::hooks::classify_side;
     using LazyWorks::SF2Patch::hooks::tracking_wanted;
-    std::printf("tracker logic\n");
+    tprintf("tracker logic\n");
     // The enable rule: hooks only if the probe is on or Tacview Recording is on.
     expect(!tracking_wanted(false, false), "enable rule: neither client -> nothing hooked");
     expect(tracking_wanted(true, false), "enable rule: probe -> hooked");
@@ -2148,7 +2299,7 @@ std::string read_whole(const std::wstring& p) {
 
 void terrain_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
-    std::printf("tacview terrain\n");
+    tprintf("tacview terrain\n");
     expect(terrain_id(L"DESERT") == "LazySF2Patch.DESERT", "terrain id: plain name");
     expect(terrain_id(std::wstring(L"Angola v1/") + wchar_t(0xe9) + L",x") == "LazySF2Patch.Angola_v1___x", "terrain id: other characters become _");
     expect(terrain_id(L"A-b_9") == "LazySF2Patch.A-b_9", "terrain id: dash and underscore kept");
@@ -2209,7 +2360,7 @@ void tacview_tests() {
     addon_embed_test();
     using namespace LazyWorks::SF2Patch::acmi;
     using LazyWorks::SF2Patch::hooks::AircraftSide;
-    std::printf("tacview recorder\n");
+    tprintf("tacview recorder\n");
 
     // Header, ids, properties, sides, angles.
     {
@@ -3160,7 +3311,7 @@ void tacview_tests() {
 
 // The Gameplay row splice, on a miniature of the stock OptionsScreen.ini shape.
 void gameplay_row_splice_tests() {
-    std::printf("gameplay_row_splice\n");
+    tprintf("gameplay_row_splice\n");
     const std::wstring ini =
         L"[OptionsScreen]\r\nMenuItem009=GameplayOptionsSubMenu\r\nMenuItem014=OtherOptionsSubMenu\r\n\r\n"
         L"[OtherOptionsButton]\r\nMenuItemType=TEXTBUTTON\r\nTextPosition=\r\nActive=FALSE\r\n\r\n"
@@ -3200,7 +3351,7 @@ void gameplay_row_splice_tests() {
 }
 
 void lobby_splice_tests() {
-    std::printf("lobby splice\n");
+    tprintf("lobby splice\n");
     using namespace LazyWorks::SF2Patch::hooks;
     // Synthetic fragments shaped like the stock files (no game text).
     const std::wstring main =
@@ -3344,7 +3495,7 @@ void lobby_splice_tests() {
 }
 
 void lobby_logic_tests() {
-    std::printf("lobby logic\n");
+    tprintf("lobby logic\n");
     {
         // A pilot record: the picture name at +0x10 and the callsign at +0x90, 64-character wide fields.
         std::vector<uint8_t> rec(0x300, 0);
@@ -3413,7 +3564,7 @@ DWORD process_handles() {
 // The lobby's session cycle: a new core per session (host: HostCore; client: ClientCore and a MissionFetch against it),
 // started, used, stopped and deleted on one thread, three times. No thread or handle may be left over.
 void session_lifecycle_tests() {
-    std::printf("session lifecycle\n");
+    tprintf("session lifecycle\n");
     auto quiet = [](const char*) {};
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const int threads0 = process_threads();
@@ -3443,7 +3594,7 @@ void session_lifecycle_tests() {
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     const int threads1 = process_threads();
     const DWORD handles1 = process_handles();
-    std::printf("    threads %d -> %d, handles %lu -> %lu\n", threads0, threads1, handles0, handles1);
+    tprintf("    threads %d -> %d, handles %lu -> %lu\n", threads0, threads1, handles0, handles1);
     expect(all_ran, "three host/client sessions start, run and stop");
     expect(all_fetched, "a mission fetch starts in each session and is deleted with it");
     expect(threads1 <= threads0, "no thread left after three sessions");
@@ -3451,7 +3602,7 @@ void session_lifecycle_tests() {
 }
 
 void session_password_tests() {
-    std::printf("session password (v5: PBKDF2 key, mutual challenge and answer, limits)\n");
+    tprintf("session password (v5: PBKDF2 key, mutual challenge and answer, limits)\n");
     const uint8_t salt[kAuthSalt] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6};
     AuthKey none, right, right2, wrong, other_salt;
     expect(!derive_auth_key("", salt, kTestIterations, &none) && !none.set, "an empty password gives no key");
@@ -3474,7 +3625,7 @@ void session_password_tests() {
     AuthKey full;
     expect(make_host_key(kTestPassword, &full), "a host key over a fresh salt");
     const double derive_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    std::printf("    PBKDF2 with %u iterations: %.0f ms\n", static_cast<unsigned>(kAuthIterations), derive_ms);
+    tprintf("    PBKDF2 with %u iterations: %.0f ms\n", static_cast<unsigned>(kAuthIterations), derive_ms);
     expect(full.iterations == kAuthIterations && derive_ms > 5.0 && derive_ms < 2000.0,
            "the host key costs real work once per session");
     expect(derive_auth_key(kTestPassword, salt, kTestIterations, &right) &&
@@ -3851,7 +4002,7 @@ void session_password_tests() {
 }
 
 void fetch_lookup_tests() {
-    std::printf("mission fetch name lookup\n");
+    tprintf("mission fetch name lookup\n");
     auto* f = new MissionFetch;
     f->start("no-such-host.invalid", 7777, 0x77u, test_auth(), nullptr, 200);
     for (int i = 0; i < 1300 && !f->host_unknown() && f->state() == MissionFetch::State::Running; ++i)
@@ -3976,7 +4127,7 @@ std::vector<uint8_t> ansi(const std::string& s) { return std::vector<uint8_t>(s.
 
 void texture_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
-    std::printf("tacview texture\n");
+    tprintf("tacview texture\n");
     const auto pix = [](const Image& im, int x, int y, int c) { return im.px[(static_cast<size_t>(y) * im.w + x) * 4 + c]; };
 
     // TGA: both origins, uncompressed and RLE, 24 and 32 bpp. The picture as viewed is always the same.
@@ -4504,7 +4655,7 @@ void texture_tests() {
 void aerodrome_core_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     using LazyWorks::SF2Patch::hooks::AircraftSide;
-    std::printf("tacview aerodromes\n");
+    tprintf("tacview aerodromes\n");
     TacviewCoreConfig cfg;
     cfg.ref_lat = -4.5;
     cfg.ref_lon = -25.0;
@@ -4551,7 +4702,7 @@ void aerodrome_core_tests() {
 void structure_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     using LazyWorks::SF2Patch::hooks::AircraftSide;
-    std::printf("tacview structures\n");
+    tprintf("tacview structures\n");
     const double deg = kPi / 180;
     const auto targets = utf16le(
         L"[TargetArea001]\r\nName=Base\r\nPosition=100000,200000\r\nAirfieldDataFile=af.ini\r\n"
@@ -5147,7 +5298,7 @@ struct JetWorst {
 };
 
 void print_worst(const char* name, const JetWorst& w) {
-    std::printf("    %-24s worst of %d: pos median %5.2f p95 %6.2f max %6.2f m | ang median %5.2f p95 %6.2f deg | "
+    tprintf("    %-24s worst of %d: pos median %5.2f p95 %6.2f max %6.2f m | ang median %5.2f p95 %6.2f deg | "
                 "snaps after join %d | accel excess %+.2f g\n",
                 name, w.runs, w.med, w.p95, w.max, w.ang_med, w.ang_p95, w.snaps_after_first, w.accel_excess);
 }
@@ -5188,7 +5339,7 @@ constexpr double kDeg = rmath::kPi / 180.0;
 }  // namespace
 
 void remote_jet_tests() {
-    std::printf("remote jet: attitude helpers\n");
+    tprintf("remote jet: attitude helpers\n");
     {
         bool round = true, matrix = true;
         const double cases[][3] = {{0.3, 1.2, -0.7}, {-1.2, -3.0, 2.9}, {0.0, rmath::kPi, 0.5}, {1.5, 0.2, -3.1}};
@@ -5212,11 +5363,11 @@ void remote_jet_tests() {
                "rotation distance: the Euler flip at the vertical is 0.2 deg, a 60 deg roll is 60 deg");
     }
 
-    std::printf("remote jet (predict to the present; 150 ms +-10 ms one way, 1 %% loss, 20 Hz)\n");
+    tprintf("remote jet (predict to the present; 150 ms +-10 ms one way, 1 %% loss, 20 Hz)\n");
     {  // one run each, fixed phase and 60 Hz, for the stats
         JetRun run;
         const JetResult r = run_jet(ScriptTruth(bot::Script::Straight), run);
-        std::printf("    stats: rx %.1f Hz, age p50 %.0f p90 %.0f ms, horizon max %.0f ms\n", r.rate_hz, r.age_p50 * 1e3,
+        tprintf("    stats: rx %.1f Hz, age p50 %.0f p90 %.0f ms, horizon max %.0f ms\n", r.rate_hz, r.age_p50 * 1e3,
                     r.age_p90 * 1e3, r.horizon_max * 1e3);
         expect(r.rate_hz > 18.0 && r.rate_hz < 21.0 && r.age_p50 > 0.14 && r.age_p90 < 0.18,
                "stats: rate about 20 Hz, arrival age p50/p90 about 150-180 ms");
@@ -5246,7 +5397,7 @@ void remote_jet_tests() {
         }
     };
 
-    std::printf("  sweep: 20 seeds x 4 sender phases, sender jitter +-4 ms, receiver steps 14-20 ms, velocity noise "
+    tprintf("  sweep: 20 seeds x 4 sender phases, sender jitter +-4 ms, receiver steps 14-20 ms, velocity noise "
                 "+-0.3 m/s\n");
     JetWorst w[7];
     for (int i = 0; i < 7; ++i) {
@@ -5273,7 +5424,7 @@ void remote_jet_tests() {
     expect(smooth, "smoothness: per ~1 s window, shown acceleration <= true + 3 g");
     expect(valid, "shown pitch within +-90 deg, heading and roll within +-180 deg");
 
-    std::printf("  the same sweep with a constant clock error of up to +-10 ms\n");
+    tprintf("  the same sweep with a constant clock error of up to +-10 ms\n");
     JetWorst wc[7];
     for (int i = 0; i < 7; ++i) {
         wc[i] = run_sweep(trajs[i], 0.010);
@@ -5290,7 +5441,7 @@ void remote_jet_tests() {
     expect(wc[1].ang_p95 <= 5.0 && wc[4].ang_p95 <= 20.0, "with clock error: attitude p95 orbit <= 5 deg, breaks <= 20 deg");
 
     {  // LAN latency (20 ms +-2 ms one way): rot_lag makes the attitude lag between States; gated loosely
-        std::printf("  the sweep at 20 ms +-2 ms one way (LAN)\n");
+        tprintf("  the sweep at 20 ms +-2 ms one way (LAN)\n");
         JetRun lan;
         lan.delay = 0.020;
         lan.jitter = 0.002;
@@ -5314,7 +5465,7 @@ void remote_jet_tests() {
         JetRun run;
         run.params.mode = JetParams::Mode::Interpolate;
         const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run);
-        std::printf("    interpolate, orbit: pos median %.1f m, ang p95 %.2f deg; delay at the end %.0f ms, fastest "
+        tprintf("    interpolate, orbit: pos median %.1f m, ang p95 %.2f deg; delay at the end %.0f ms, fastest "
                     "change %.1f %% per second\n",
                     pct(r.pos_err, 0.5), pct(r.ang_err, 0.95), r.delay_end * 1e3, r.delay_rate_max * 100.0);
         expect(r.delay_end >= 0.2 && r.delay_end <= 0.3, "interpolate: the delay converges to 200-300 ms");
@@ -5347,7 +5498,7 @@ void remote_jet_tests() {
                 }
             }
         }
-        std::printf("    gaps 0.5-2.5 s (orbit, breaks): worst accel excess %+.2f g, snaps %d, coasting steps %d\n",
+        tprintf("    gaps 0.5-2.5 s (orbit, breaks): worst accel excess %+.2f g, snaps %d, coasting steps %d\n",
                     worst, snaps, coasts);
         // A snap here is the attitude only (a roll reversal missed during the gap is over 90 deg); the position
         // stays within the acceleration cap, which the next check proves.
@@ -5425,7 +5576,7 @@ void remote_jet_tests() {
         run.back_at = 15.0;
         run.back = 0.3;
         const JetResult r = run_jet(ScriptTruth(bot::Script::Orbit), run);
-        std::printf("    clock back 0.3 s: resyncs %u, snaps %d, coasting %d, smallest step move %.2f m, p95 %.1f m\n",
+        tprintf("    clock back 0.3 s: resyncs %u, snaps %d, coasting %d, smallest step move %.2f m, p95 %.1f m\n",
                     r.resyncs, r.snaps, r.outs[static_cast<int>(Out::Coast)], r.min_move, pct(r.pos_err, 0.95));
         expect(r.resyncs >= 1 && r.snaps == 1 && r.outs[static_cast<int>(Out::Coast)] == 0 && r.min_move > 1.0,
                "receiver clock 0.3 s back: re-anchored (resync), the jet keeps moving, no snap or coast");
@@ -5502,7 +5653,7 @@ void remote_jet_tests() {
             const double r0 = k.a[2];
             rr.shown(1.78, &k);
             const double step = rmath::angle_diff(k.a[2], r0);
-            std::printf("    roll held over 10 lost States: %+.1f deg in 20 ms (true +7.2)\n", step / kDeg);
+            tprintf("    roll held over 10 lost States: %+.1f deg in 20 ms (true +7.2)\n", step / kDeg);
             expect(step > 0.0, "360 deg/s roll after 10 lost States keeps rolling the right way");
         }
 
@@ -5548,7 +5699,7 @@ void remote_jet_tests() {
                 if (now > 0.3) worst = std::fmax(worst, std::fabs(ck.p[0] - 300.0 * now));
             }
             const JetStats cst = cj.take_stats();
-            std::printf("    250 ms gap at 300 m/s: worst error %.3f m, snaps %u, resyncs %u\n", worst, cst.snaps, cst.resyncs);
+            tprintf("    250 ms gap at 300 m/s: worst error %.3f m, snaps %u, resyncs %u\n", worst, cst.snaps, cst.resyncs);
             expect(!snapped && cst.resyncs == 0 && worst < 2.0, "remote_jet_coasts_250ms_gap: no re-anchor, error < 2 m");
         }
         // A 4 g turn through a 250 ms gap, and sustained 4 Hz streams (a far jet's rate); no loss, 150 ms one way.
@@ -5568,7 +5719,7 @@ void remote_jet_tests() {
             s4.duration = 5.0;
             s4.measure_from = 1.0;
             const JetResult rs = run_jet(ScriptTruth(bot::Script::Straight), s4);
-            std::printf("    4 g turn, 250 ms gap: max %.2f m, snaps after join %d; 4 Hz turn: p95 %.2f max %.2f m, snaps after join %d; 4 Hz straight 5 s: max %.2f m\n",
+            tprintf("    4 g turn, 250 ms gap: max %.2f m, snaps after join %d; 4 Hz turn: p95 %.2f max %.2f m, snaps after join %d; 4 Hz straight 5 s: max %.2f m\n",
                         pct(rg.pos_err, 1.0), rg.snaps_after_first, pct(r4.pos_err, 0.95), pct(r4.pos_err, 1.0), r4.snaps_after_first, pct(rs.pos_err, 1.0));
             expect(rg.snaps_after_first == 0 && r4.snaps_after_first == 0 && rs.snaps_after_first == 0,
                    "remote_jet_coasts_250ms_gap: a turn through the gap and 4 Hz streams do not re-anchor");
@@ -5584,8 +5735,8 @@ namespace {
 
 // --- ClientCore (the client's network thread) against HostCore, a fake host game thread, or a raw ENet host ---
 
-void cc_client_log(const char* l) { std::printf("    [client] %s\n", l); }
-void cc_host_log(const char* l) { std::printf("    [core] %s\n", l); }
+void cc_client_log(const char* l) { tprintf("    [client] %s\n", l); }
+void cc_host_log(const char* l) { tprintf("    [core] %s\n", l); }
 
 HelloMsg cc_hello(uint32_t theatre) {
     HelloMsg h{};
@@ -5652,6 +5803,8 @@ struct FakeHost {
     uint32_t theatre = 0;
     bool keep_frames = false;                        // keep every jet frame sent, for checks on the wire
     std::vector<JetFrame> frames_sent;
+    std::vector<double> frame_wall;                  // wall time of each of those (seconds since the host started)
+    double pump_prev = -1, max_pump_gap = 0, max_pump_gap_at = 0;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
     bool welcomed = false, got_hello = false, got_disconnect = false;
@@ -5707,6 +5860,12 @@ struct FakeHost {
         welcomed = false;
     }
     void pump() {  // one host step: drains at most 8 x 32 events, as host.cpp does
+        const double wall_now = ClientCore::wall_now() - t0;
+        if (pump_prev >= 0 && wall_now - pump_prev > max_pump_gap) {
+            max_pump_gap = wall_now - pump_prev;
+            max_pump_gap_at = wall_now;
+        }
+        pump_prev = wall_now;
         core.set_host_time(time());
         HostEvent ev[32];
         for (int round = 0; round < 8; ++round) {
@@ -5718,7 +5877,10 @@ struct FakeHost {
         if (peers.count() > 0 && tick.due(now)) {
             if (send_jet) {
                 const JetFrame jf = frame_pack(host_jet(++seq, now), JetAnimMsg{});
-                if (keep_frames) frames_sent.push_back(jf);
+                if (keep_frames) {
+                    frames_sent.push_back(jf);
+                    frame_wall.push_back(wall_now);
+                }
                 peers.set_host_frame(jf);
             }
             frame_batches += static_cast<unsigned>(peers.flush_frames(static_cast<uint32_t>(std::floor(now * 1000.0 + 0.5))));
@@ -5905,7 +6067,7 @@ bool fh_join_ok(const WelcomeMsg& w, int slot) {
 }
 
 void host_session_logic_tests() {
-    std::printf("host session: join position, theatre check, send schedule\n");
+    tprintf("host session: join position, theatre check, send schedule\n");
     {
         const double p[3] = {1000.0, 2000.0, 3000.0};
         double j[3];
@@ -5971,7 +6133,7 @@ void host_session_logic_tests() {
 // other's id, the Welcome v2 for its slot, PeerInfo for the host and the other client, and PeerLeft when the other
 // leaves.
 void client_core_relay_tests() {
-    std::printf("client core: two clients, the host's jet and the relay\n");
+    tprintf("client core: two clients, the host's jet and the relay\n");
     FakeHost h;
     h.theatre = fnv1a("Korea");
     if (!h.start()) return expect(false, "host core running");
@@ -6124,7 +6286,7 @@ void client_core_relay_tests() {
 // A host hitch with three clients sending fast: their backlog is relayed newest-only, and the control messages of the
 // same step (a Welcome with its PeerInfos, a PeerLeft, a Bye) all still go out.
 void client_core_hitch_tests() {
-    std::printf("client core: a host hitch with three clients flooding States\n");
+    tprintf("client core: a host hitch with three clients flooding States\n");
     FakeHost h;
     if (!h.start()) return expect(false, "host core running");
     std::unique_ptr<ClientCore> c[4];
@@ -6239,7 +6401,7 @@ JetFrame pf_frame(uint8_t peer, uint16_t seq) {
 }
 
 void peerframes_client_tests() {
-    std::printf("peerframes_old_seq_dropped_whole: a client against HostCore\n");
+    tprintf("peerframes_old_seq_dropped_whole: a client against HostCore\n");
     FakeHost h;
     if (!h.start()) return expect(false, "host core running");
     auto c = std::make_unique<ClientCore>();
@@ -6282,7 +6444,7 @@ void peerframes_client_tests() {
 }
 
 void client_core_session_tests() {
-    std::printf("client core: a session against HostCore\n");
+    tprintf("client core: a session against HostCore\n");
     FakeHost h;
     h.theatre = fnv1a("Korea");
     if (!h.start()) return expect(false, "host core running");
@@ -6333,7 +6495,7 @@ void client_core_session_tests() {
         }
         return false;
     });
-    std::printf("    clock: worst error %.2f ms over %d reads; rtt %u ms\n", worst_clock * 1000.0, samples, c->rtt_ms());
+    tprintf("    clock: worst error %.2f ms over %d reads; rtt %u ms\n", worst_clock * 1000.0, samples, c->rtt_ms());
     expect(samples > 0 && worst_clock < 0.05, "the client's estimate of host time stays within 50 ms on loopback");
     std::vector<StateMsg> got;
     for (const ClientEvent& e : rx.ev) {
@@ -6387,7 +6549,7 @@ void client_core_session_tests() {
            "PeerInfo, a relayed State (id 2) and PeerLeft for another peer arrive; its States before the PeerInfo and "
            "after the PeerLeft are dropped");
     const ClientCounters cn = c->counters();
-    std::printf("    client counters: %u received, %u Pings, %u Pongs, drops %u/%u/%u/%u/%u\n", cn.received, cn.pings, cn.pongs,
+    tprintf("    client counters: %u received, %u Pings, %u Pongs, drops %u/%u/%u/%u/%u\n", cn.received, cn.pings, cn.pongs,
                 cn.dropped_format, cn.dropped_range, cn.dropped_state, cn.dropped_queue, cn.dropped_control);
     expect(cn.dropped_format == 0 && cn.dropped_range == 0 && cn.dropped_queue == 0 && cn.dropped_control == 0,
            "the client dropped nothing");
@@ -6411,7 +6573,7 @@ void client_core_session_tests() {
 }
 
 void client_core_host_bye_tests() {
-    std::printf("client core: the host ends the session\n");
+    tprintf("client core: the host ends the session\n");
     {  // A Bye from the host (sent with the disconnect straight after it, as host.cpp does); the client is given a name.
         FakeHost h;
         if (!h.start()) return expect(false, "host core running");
@@ -6466,7 +6628,7 @@ void client_core_host_bye_tests() {
 }
 
 void client_core_refusal_tests() {
-    std::printf("client core: refusals and bad packets\n");
+    tprintf("client core: refusals and bad packets\n");
     {  // Wrong theatre: HostCore's fake host refuses with Bye 5.
         FakeHost h;
         h.theatre = fnv1a("Korea");
@@ -6526,7 +6688,7 @@ void client_core_refusal_tests() {
         cc_run(nullptr, &raw, *c, rx, 3.0, [&] { return rx.has(ClientEvent::State); });
         cc_run(nullptr, &raw, *c, rx, 0.2, [] { return false; });
         const ClientCounters cn = c->counters();
-        std::printf("    drops: %u malformed, %u out of range, %u wrong phase\n", cn.dropped_format, cn.dropped_range,
+        tprintf("    drops: %u malformed, %u out of range, %u wrong phase\n", cn.dropped_format, cn.dropped_range,
                     cn.dropped_state);
         StateMsg s{};
         const int si = rx.find(ClientEvent::State);
@@ -6537,7 +6699,7 @@ void client_core_refusal_tests() {
 }
 
 void client_core_connect_tests() {
-    std::printf("client core: connecting\n");
+    tprintf("client core: connecting\n");
     uint16_t dead_port = 0;
     {  // a port nothing listens on
         RawHost tmp;
@@ -6642,7 +6804,7 @@ bool cc_welcomed_raw(RawHost& raw, ClientCore& c, CcRx& rx) {
 }
 
 void client_core_lookup_tests() {
-    std::printf("client core: slow name lookups\n");
+    tprintf("client core: slow name lookups\n");
     ClientLimits slow;
     slow.resolve = cc_slow_resolve;
     for (int loader = 0; loader < 2; ++loader) {
@@ -6680,7 +6842,7 @@ void client_core_lookup_tests() {
 }
 
 void client_core_flood_tests() {
-    std::printf("client core: floods while the game does not poll\n");
+    tprintf("client core: floods while the game does not poll\n");
     {  // States from two sources, then a Bye with the connection kept: quotas hold, the Bye and the end still arrive.
         RawHost raw;
         auto c = std::make_unique<ClientCore>();
@@ -6771,7 +6933,7 @@ void client_core_flood_tests() {
 }
 
 void client_core_id_tests() {
-    std::printf("client core: ids, duplicates and re-Welcome\n");
+    tprintf("client core: ids, duplicates and re-Welcome\n");
     RawHost raw;
     auto c = std::make_unique<ClientCore>();
     CcRx rx;
@@ -6808,7 +6970,7 @@ void client_core_id_tests() {
     raw.send(b, kChannelReliable);  // signed by the host: good
     cc_run(nullptr, &raw, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected); });
     const ClientCounters cn = c->counters();
-    std::printf("    drops: %u malformed, %u wrong phase\n", cn.dropped_format, cn.dropped_state);
+    tprintf("    drops: %u malformed, %u wrong phase\n", cn.dropped_format, cn.dropped_state);
     const bool kinds = rx.ev.size() == 4 && rx.ev[0].kind == ClientEvent::PeerInfo && rx.ev[1].kind == ClientEvent::Welcome &&
                        rx.ev[2].kind == ClientEvent::Bye && rx.ev[3].kind == ClientEvent::Disconnected;
     expect(kinds && cn.dropped_format == 6 && cn.dropped_state == 3,
@@ -6816,7 +6978,7 @@ void client_core_id_tests() {
 }
 
 void client_core_bye_stop_tests() {
-    std::printf("client core: bye() and stop() at awkward moments, restart\n");
+    tprintf("client core: bye() and stop() at awkward moments, restart\n");
     {  // bye() before the connection exists: the client ends at once.
         uint16_t dead_port = 0;
         {
@@ -6871,7 +7033,7 @@ void client_core_bye_stop_tests() {
 }
 
 void client_core_concurrency_tests() {
-    std::printf("client core: a game thread of its own\n");
+    tprintf("client core: a game thread of its own\n");
     FakeHost h;
     if (!h.start()) return expect(false, "host core running");
     auto c = std::make_unique<ClientCore>();
@@ -6939,14 +7101,14 @@ void client_core_tests() {
 
 // --- The bot as a second player (Task 9) and as a synthetic host (Task 10) ---
 
-void bot_log(const char* l) { std::printf("    [bot] %s\n", l); }
+void bot_log(const char* l) { tprintf("    [bot] %s\n", l); }
 
 double fh_dist(const double a[3], const double b[3]) {
     return std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1]) + (a[2] - b[2]) * (a[2] - b[2]));
 }
 
 void bot_formation_logic_tests() {
-    std::printf("bot: formation geometry\n");
+    tprintf("bot: formation geometry\n");
     const double off[3] = {150.0, 50.0, 0.0};
     bool same = true;
     for (double h = -3.1; h <= 3.1; h += 0.29) {
@@ -7043,7 +7205,7 @@ FhBotRun fh_run_bot(FakeHost& h, bot::BotConfig cfg, F each) {
 }
 
 void traffic_line_format() {
-    std::printf("traffic_line_format\n");
+    tprintf("traffic_line_format\n");
     char b[200];
     const TrafficPeer two[] = {{1, 20, 0}, {2, 31, 150}};
     format_traffic_line(b, sizeof(b), 1234, 567, 89, 0, two, 2);
@@ -7068,7 +7230,7 @@ void traffic_line_format() {
 
 // M1 (Task 8 review): the bot against a host that sends its jet, PeerInfo and, at the end, a Bye signed 0.
 void bot_host_traffic_tests() {
-    std::printf("bot: against a host that sends its jet, PeerInfo and Bye 0\n");
+    tprintf("bot: against a host that sends its jet, PeerInfo and Bye 0\n");
     FakeHost h;
     h.send_jet = true;
     if (!h.start()) return expect(false, "host core running");
@@ -7090,7 +7252,7 @@ void bot_host_traffic_tests() {
         }
     });
     char what[200];
-    std::printf("    bot: code %d after %.1f s; %u host States of %u sent, %u PeerInfo, %u refused, host Bye %d\n", r.res.code,
+    tprintf("    bot: code %d after %.1f s; %u host States of %u sent, %u PeerInfo, %u refused, host Bye %d\n", r.res.code,
                 r.secs, r.res.host_states, host_sent, r.res.peer_infos, r.res.dropped_rx, r.res.host_bye);
     expect(bye_sent && r.res.code == 4 && r.res.host_bye == 3 && r.secs < 8.0,
            "the host's Bye 3 (signed 0) is logged and the bot exits 4 (the host closed the connection), at once");
@@ -7104,7 +7266,7 @@ void bot_host_traffic_tests() {
 
 // Two bots on one host: each hears of the other (PeerInfo), gets its States relayed, and hears it leave (PeerLeft).
 void bot_relay_tests() {
-    std::printf("bot: two bots, relay and PeerLeft\n");
+    tprintf("bot: two bots, relay and PeerLeft\n");
     FakeHost h;
     h.send_jet = true;
     if (!h.start()) return expect(false, "host core running");
@@ -7136,7 +7298,7 @@ void bot_relay_tests() {
     }
     ta.join();
     tb.join();
-    std::printf("    ALPHA: code %d, %u relayed, %u PeerInfo, %u PeerLeft; BRAVO: code %d, %u relayed, %u PeerInfo, %u PeerLeft\n",
+    tprintf("    ALPHA: code %d, %u relayed, %u PeerInfo, %u PeerLeft; BRAVO: code %d, %u relayed, %u PeerInfo, %u PeerLeft\n",
                 ra.code, ra.relayed_states, ra.peer_infos, ra.peer_lefts, rb.code, rb.relayed_states, rb.peer_infos,
                 rb.peer_lefts);
     expect(ra.code == 0 && rb.code == 0, "both bots exit 0");
@@ -7148,7 +7310,7 @@ void bot_relay_tests() {
 
 // Task 3: three bots on one host: each gets at most one PeerFrames per host tick (20 Hz) and still hears every other jet.
 void host_batches_one_datagram_per_client_per_tick() {
-    std::printf("host_batches_one_datagram_per_client_per_tick: 3 bots\n");
+    tprintf("host_batches_one_datagram_per_client_per_tick: 3 bots\n");
     FakeHost h;
     h.send_jet = true;
     if (!h.start()) return expect(false, "host core running");
@@ -7190,7 +7352,7 @@ void host_batches_one_datagram_per_client_per_tick() {
         char what[200];
         std::snprintf(what, sizeof(what), "bot %d: %u PeerFrames in %.1f s (%.1f/s), %u relayed, %u refused", i + 1,
                       res[i].peer_frames, secs, per_s, res[i].relayed_states, res[i].dropped_rx);
-        std::printf("    %s\n", what);
+        tprintf("    %s\n", what);
         expect(res[i].code == 0 && per_s <= 21.0 && res[i].peer_frames >= 20 && res[i].dropped_rx < 5, what);
         expect(res[i].host_states >= 20 && res[i].relayed_states >= 20, "the host's jet and the other two arrive from the batches");
     }
@@ -7200,7 +7362,7 @@ void host_batches_one_datagram_per_client_per_tick() {
 // Task 9: the FakeHost flies a script, the bot flies formation on it with --lag 150. Checked from the host side: the
 // bot's States against the host's true path plus the offset.
 void bot_formation_tests() {
-    std::printf("bot: formation on the host's jet, --lag 150\n");
+    tprintf("bot: formation on the host's jet, --lag 150\n");
     for (int k = 0; k < 2; ++k) {
         const bot::Script hs = k == 0 ? bot::Script::Breaks : bot::Script::Straight;
         const double bound = k == 0 ? 15.0 : 3.0, duration = k == 0 ? 11.0 : 4.0;
@@ -7246,13 +7408,31 @@ void bot_formation_tests() {
         bot::Flight wire_truth;
         wire_truth.start(hs, spawn, kFhHeading, 1000.0);
         std::vector<double> wire_err;
-        for (const JetFrame& jf : h.frames_sent) {
+        size_t worst_frame = 0, over_bound = 0;
+        double worst_wire = -1, max_frame_gap = 0, gap_before_worst = 0;
+        for (size_t fi = 0; fi < h.frames_sent.size(); ++fi) {
+            const JetFrame& jf = h.frames_sent[fi];
+            const double gap = fi ? h.frame_wall[fi] - h.frame_wall[fi - 1] : 0.0;
+            max_frame_gap = std::fmax(max_frame_gap, gap);
             const StateMsg fs = state_from_frame(jf, jf.seq, 1000.0);
             if (fs.game_time < wire_truth.time()) continue;
             wire_truth.advance_to(fs.game_time);
             const bot::Flight::Sample t = wire_truth.sample();
-            wire_err.push_back(std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]));
+            const double we = std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]);
+            if (we > 0.1) ++over_bound;
+            if (we > worst_wire) {
+                worst_wire = we;
+                worst_frame = fi;
+                gap_before_worst = gap;
+            }
+            wire_err.push_back(we);
         }
+        note("%s wire: %zu frames sent, %zu compared (need > %.0f), p50 %.3f p95 %.3f max %.3f m/s (bound 0.1), %zu over it; worst at "
+             "frame %zu (wall +%.2f s, %.0f ms after the previous frame); longest frame gap %.0f ms; longest host-pump gap %.0f ms "
+             "at +%.2f s; bot run %.2f s; host port %u",
+             bot::script_name(hs), h.frames_sent.size(), wire_err.size(), duration * 10, pct(wire_err, 0.5), pct(wire_err, 0.95),
+             worst_wire, over_bound, worst_frame, worst_frame < h.frame_wall.size() ? h.frame_wall[worst_frame] : 0.0,
+             gap_before_worst * 1000.0, max_frame_gap * 1000.0, h.max_pump_gap * 1000.0, h.max_pump_gap_at, r.secs, h.core.port());
         // (b) The bot's velocity averaged over 10 States (0.5 s): the tracker adds a closing speed for the position error
         // that the 1 ms stamps leave (speed x 0.5 ms, about 0.12 m), which is jitter of either sign State to State.
         std::vector<double> mean_err;
@@ -7265,10 +7445,12 @@ void bot_formation_tests() {
             mean_err.push_back(std::hypot(mx2, my2));
         }
         const double p50 = pct(err, 0.5), p95 = pct(err, 0.95), mx = pct(err, 1.0);
+        note("%s formation: %zu bot States checked (need > %.0f), p95 %.2f m (bound %.0f), velocity p95 %.2f m/s", bot::script_name(hs),
+             err.size(), duration * 20 * 0.6, p95, bound, pct(verr, 0.95));
         // Breaks: the turn rate is ~170 ms old at a reversal. Straight: the per-State jitter described above (runs: p95
         // about 1.0 m/s, p50 0.4); its 0.5 s mean is the real error.
         const double vbound = k == 0 ? 20.0 : 2.0;
-        std::printf("    host %s: %zu bot States checked, error p50 %.2f p95 %.2f max %.2f m; the bot's own estimate p50 "
+        tprintf("    host %s: %zu bot States checked, error p50 %.2f p95 %.2f max %.2f m; the bot's own estimate p50 "
                     "%.2f p95 %.2f m (%u); best rtt %.1f ms, host age p90 %.0f ms, %u of %u host States\n",
                     bot::script_name(hs), err.size(), p50, p95, mx, r.res.formation_p50, r.res.formation_p95,
                     r.res.formation_n, r.res.best_rtt * 1000.0, r.res.host_age_p90 * 1000.0, r.res.host_states, h.seq);
@@ -7414,7 +7596,7 @@ void serve_run_for(ServeClient& c, double seconds, F done) {
 }
 
 void bot_serve_tests() {
-    std::printf("bot --serve: the synthetic host, with ClientCore as the client\n");
+    tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
     {  // a start position, and a 1 s pause 2 s after the jet starts
         ServeRun s;
         s.cfg.script = bot::Script::Orbit;
@@ -7435,7 +7617,7 @@ void bot_serve_tests() {
         serve_run_for(c, 2.0, [&] { return c.ended; });
         c.core.stop(false);
         const bot::ServeResult& r = s.res;
-        std::printf("    serve: code %d, %u client(s), %u Welcome(s), %u jet States sent, %u client States, %u paused steps; "
+        tprintf("    serve: code %d, %u client(s), %u Welcome(s), %u jet States sent, %u client States, %u paused steps; "
                     "client got %zu host States\n",
                     r.code, r.clients, r.welcomes, r.jet_states, r.client_states, r.paused_steps, c.host.size());
         expect(r.code == 0 && r.clients == 1 && r.welcomes == 1, "one client, one Welcome");
@@ -7603,7 +7785,7 @@ void remote_avatar_tests() {
     using avatar_logic::flight_base;
     using avatar_logic::flight_member_no;
     using avatar_logic::same_type;
-    std::printf("remote avatar picker\n");
+    tprintf("remote avatar picker\n");
     const auto F = AircraftSide::Friendly, E = AircraftSide::Enemy, U = AircraftSide::Unknown;
 
     size_t bl = 0;
@@ -7812,7 +7994,7 @@ void remote_avatar_tests() {
         expect(std::strcmp(buf, "A?B?CDE") == 0 && nb[0] == 0, "to_ascii: '?' for non-printable, truncated, null safe");
     }
 
-    std::printf("frame order check\n");
+    tprintf("frame order check\n");
     {
         // The player first in every frame: 60 Hz frames of [player, avatar, 3 AI] 0.1 ms apart.
         FrameOrderCheck c;
@@ -7854,7 +8036,7 @@ void client_logic_tests() {
     namespace cl = LazyWorks::SF2Patch::net::client_logic;
     namespace rm = LazyWorks::SF2Patch::hooks::replay_math;
     using cl::JoinAction;
-    std::printf("client logic\n");
+    tprintf("client logic\n");
 
     {
         const double up[3] = {0, 0, 1000}, low[3] = {0, 0, 400};
@@ -8112,7 +8294,7 @@ StateMsg state_at(uint16_t id, double t, const double p[3], const double v[3], c
 
 // Task 12, L2: the new kinds through the writer and back, a truncated tail, and unknown kinds passed over.
 void stream_kinds_tests() {
-    std::printf("stream: session, local, shown, peer info and avatar records\n");
+    tprintf("stream: session, local, shown, peer info and avatar records\n");
     const SessionInfoPayload odd = make_session_info(SessionRole::Client, 3, "A\x01" "B", nullptr);
     expect(odd.role == 1 && odd.own_id == 3 && std::strcmp(odd.callsign, "A?B") == 0 && odd.aircraft[0] == 0,
            "make_session_info: non-printable bytes replaced, a null string left empty");
@@ -8199,7 +8381,7 @@ void stream_kinds_tests() {
 
 // Task 12, L1: the comparison report on synthetic streams with a known error.
 void net_report_tests() {
-    std::printf("net report\n");
+    tprintf("net report\n");
     namespace ac = LazyWorks::SF2Patch::acmi;
     // The truth: a jet flying east at 200 m/s, 60 Hz, host time 100..130.
     auto straight = [](double t, double p[3], double v[3], double a[3]) {
@@ -8360,7 +8542,7 @@ void net_report_tests() {
 
 // Task 12: client and bot files convert, and ghosts are written only with the flag.
 void acmi_ghost_tests() {
-    std::printf("acmi: client files and ghosts\n");
+    tprintf("acmi: client files and ghosts\n");
     namespace ac = LazyWorks::SF2Patch::acmi;
     MemStream c;
     c.session(SessionRole::Client, 1, "VIEW", "F-105D");
@@ -8404,7 +8586,7 @@ void acmi_ghost_tests() {
 
 void pilot_twist_tests() {
     namespace pt = LazyWorks::SF2Patch::hooks::pilot_twist;
-    std::printf("pilot twist\n");
+    tprintf("pilot twist\n");
     auto close_to = [](double a, double b, double eps) { return std::fabs(a - b) <= eps; };
     const float d = pt::kDeg;
 
@@ -8582,7 +8764,7 @@ void pilot_twist_tests() {
 
 void pilot_twist_settings_tests() {
     using LazyWorks::SF2Patch::config::parse_number_setting;
-    std::printf("pilot twist settings\n");
+    tprintf("pilot twist settings\n");
     auto is = [](const LazyWorks::SF2Patch::config::NumberSetting& s, double v, bool def, bool clamp) {
         return std::fabs(s.value - v) < 1e-9 && s.defaulted == def && s.clamped == clamp;
     };
@@ -8602,7 +8784,7 @@ void pilot_twist_settings_tests() {
 
 // Task 5: the v11 world stream (compact keys, parked objects, quantised fields).
 void world_key_table_same_order() {
-    std::printf("world key table\n");
+    tprintf("world key table\n");
     std::vector<WorldKeySlot> slots = {{0, 2, 0x11}, {1, 4, 0x22}, {2, 0, 0}, {3, 4, 0x33}, {4, 1, 0x44}};
     WorldKeyTable a, b;
     a.build(slots);
@@ -8662,7 +8844,7 @@ void world_key_table_same_order() {
 }
 
 void worldobj2_roundtrip() {
-    std::printf("world states v11\n");
+    tprintf("world states v11\n");
     expect(sizeof(WorldObjState2) == 26 && sizeof(WorldStatesHead) == 14 && kWorldStatesMax == 37 && kWorldStatesBytes == 976 &&
                kWorldStatesBytes < 1024,
            "states: 26 bytes per object (2 key, 12 pos, 6 vel, 6 att), 37 per datagram = 976 bytes");
@@ -8702,7 +8884,7 @@ void worldobj2_roundtrip() {
 }
 
 void parked_object_sent_every_5s_only() {
-    std::printf("world send clock: parked objects\n");
+    tprintf("world send clock: parked objects\n");
     WorldObjState2 still{};
     still.pos[0] = 256 * 1000;
     still.ang[1] = 1234;
@@ -8779,13 +8961,13 @@ void parked_object_sent_every_5s_only() {
         states += due;
         bytes += due ? world_states_bytes(due) : 0;
     }
-    std::printf("    estimate: GermanyCE mix = %.0f states/s, %.0f bytes/s of states before UDP/ENet headers\n", states / 60.0,
+    tprintf("    estimate: GermanyCE mix = %.0f states/s, %.0f bytes/s of states before UDP/ENet headers\n", states / 60.0,
                 bytes / 60.0);
     expect(bytes / 60.0 < 3000.0, "parked: the GermanyCE mix stays under 3 KB/s of states (target 5 KB/s with headers)");
 }
 
 void world_catch_up_tests() {
-    std::printf("world catch-up for joiners\n");
+    tprintf("world catch-up for joiners\n");
     // 15 clients join at once into a 1,200-object mission. The host core's states ring (64, HostCore::kWorldStatesCap)
     // also carries the normal stream, 4 broadcast messages a tick (one entry per client each); the network thread
     // drains 128 entries a tick. Joiner 3's first two sends are refused (its queue was full then).
@@ -8824,7 +9006,7 @@ void world_catch_up_tests() {
         every = every && g.size() == all.size();
         for (size_t i = 0; every && i < g.size(); ++i) every = g[i] == all[i].key;
     }
-    std::printf("    catch-up: %zu clients x %zu objects in %zu ticks, the ring at most %zu of %zu\n", clients, all.size(),
+    tprintf("    catch-up: %zu clients x %zu objects in %zu ticks, the ring at most %zu of %zu\n", clients, all.size(),
                 ticks, max_ring, ring_cap);
     expect(every && refused == 0 && completed == clients && gave_up == 0 && max_ring <= ring_cap,
            "catch-up: 15 joiners of a 1,200-object mission each get every state once, in order, none refused or lost");
@@ -8848,7 +9030,7 @@ void world_catch_up_tests() {
 // decisions (another seat, other install content) still spawn the same slots.
 void spawn_slots_match() {
     using namespace LazyWorks::SF2Patch::hooks;
-    std::printf("spawn draws keyed per slot\n");
+    tprintf("spawn draws keyed per slot\n");
     // A stand-in for RND: 4096 values in [0,1) from the seed, one shared index.
     struct Rnd {
         float t[kRndTableSize];
@@ -8899,7 +9081,7 @@ void spawn_slots_match() {
         differ_keyed += a != b;
         if (seed == 1) map_any = a;
     }
-    std::printf("    50 seeds: unkeyed passes differ in %d, keyed in %d\n", differ_unkeyed, differ_keyed);
+    tprintf("    50 seeds: unkeyed passes differ in %d, keyed in %d\n", differ_unkeyed, differ_keyed);
     expect(differ_unkeyed > 40 && differ_keyed == 0,
            "spawn_slots_match: with other draw counts per slot, the unkeyed passes spawn other slots and the keyed ones the same");
     const size_t ones = static_cast<size_t>(std::count(map_any.begin(), map_any.end(), '1'));
@@ -8942,7 +9124,7 @@ void spawn_slots_match() {
 // Task 5b review minors: a rebuilt table keeps the joiners that were still catching up, and a table sent again is not
 // taken as a new one.
 void world_table_resend_tests() {
-    std::printf("key table resend and catch-up restart\n");
+    tprintf("key table resend and catch-up restart\n");
     std::vector<WorldObjState2> all(100);
     for (size_t i = 0; i < all.size(); ++i) all[i].key = static_cast<uint16_t>(i);
     WorldCatchUp cu;
@@ -8986,7 +9168,7 @@ void world_table_resend_tests() {
 }
 
 void world_stream_tests() {
-    std::printf("world stream\n");
+    tprintf("world stream\n");
     expect(sizeof(WorldObjState) == 35 && sizeof(WorldEventRec) == 8 && kWorldEventsBytes == 525,
            "stream: sizes (a seat's pose 35; events 8 each, 525)");
     ObjPose p{{123456.789, -98765.4321, 3048.25}, {250.0f, -31.5f, 4.2f}, {0.2f, 3.1f, -1.4f}, {0.05f, -0.3f, 1.2f}};
@@ -9070,7 +9252,7 @@ void world_stream_tests() {
 
     // Bytes per second, the T6 estimate: 8 objects near (10 Hz) + 17 far (1 Hz) a second.
     const size_t per_s = world_states_bytes(8) * 10 + world_states_bytes(17);
-    std::printf("    estimate: 25 movers (8 near) = %zu bytes/s of states before UDP/ENet headers\n", per_s);
+    tprintf("    estimate: 25 movers (8 near) = %zu bytes/s of states before UDP/ENet headers\n", per_s);
     expect(per_s < 4000, "stream: a typical mission's states stay under 4 KB/s");
 
     // Loopback: the host core's world queue reaches a welcomed client core's world ring.
@@ -9103,7 +9285,7 @@ void world_stream_tests() {
 }
 
 void world_snapshot_tests() {
-    std::printf("world snapshot\n");
+    tprintf("world snapshot\n");
     expect(sizeof(WorldSnapshotMsg) == 15, "snapshot: a 15-byte head, then WorldEvents parts");
     WorldEventTracker tr;
     std::vector<WorldEventRec> ev;
@@ -9164,7 +9346,7 @@ void world_snapshot_tests() {
     expect(encode(h, b, sizeof(b)) == 15 && peek_world_type(b, 15) == 26 && decode(b, 15, r) == Status::Ok &&
                r.host_ms == 600000 && r.parts == 1,
            "snapshot: head round trip");
-    std::printf("    estimate: 150 records = 3 parts, %zu bytes once per join\n",
+    tprintf("    estimate: 150 records = 3 parts, %zu bytes once per join\n",
                 sizeof(WorldSnapshotMsg) + 3 * sizeof(WorldEventsHead) + 150 * sizeof(WorldEventRec));
     // The client core takes the head and its parts into the never-dropped ring, in order.
     FakeHost fh;
@@ -9190,7 +9372,7 @@ void world_snapshot_tests() {
 }
 
 void world_avatar_tests() {
-    std::printf("world jet state\n");
+    tprintf("world jet state\n");
     expect(sizeof(AvatarStateMsg) == 20, "jet state: 20 bytes (reliable, on change)");
     AvatarStateMsg a{};
     a.peer = 2;
@@ -9219,7 +9401,7 @@ void world_avatar_tests() {
     AvatarStateMsg other = a;
     other.target_b = 2;
     expect(avatar_lock_started(a, other), "jet state: a lock on another target warns that target");
-    std::printf("    estimate: a state change is 20 bytes; a few per minute (locks, gear, flaps)\n");
+    tprintf("    estimate: a state change is 20 bytes; a few per minute (locks, gear, flaps)\n");
     AvatarStateCache cache;
     AvatarStateMsg host{}, c1{}, c2{};
     host.peer = 0;
@@ -9241,7 +9423,7 @@ void world_avatar_tests() {
 }
 
 void world_seat_rule_tests() {
-    std::printf("world seats and queues\n");
+    tprintf("world seats and queues\n");
     {
         SeatBook book;
         book.reset(SeatPlan{3, 0});  // two seats to give: #2 and #3
@@ -9314,7 +9496,7 @@ void world_seat_rule_tests() {
 }
 
 void world_mission_tests() {
-    std::printf("world mission transfer\n");
+    tprintf("world mission transfer\n");
     // Sizes are part of the wire format (v3); a chunk stays under ENet's 1,024-byte packet limit and one datagram.
     expect(sizeof(MissionRequestMsg) == 12 && sizeof(MissionOfferMsg) == 23 && sizeof(MissionChunkHead) == 12 &&
                kMissionChunkMax == 972 && kMissionChunkMax < 1200,
@@ -9457,7 +9639,7 @@ void world_mission_tests() {
 
 void world_seat_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
-    std::printf("world seat\n");
+    tprintf("world seat\n");
     expect(decide_seat(1, 2).apply && decide_seat(1, 2).member == 1, "world seat: 1-2 in a two-ship");
     expect(decide_seat(3, 4).apply && decide_seat(3, 4).member == 3, "world seat: 1-4 in a four-ship");
     expect(!decide_seat(1, 1).apply && !decide_seat(2, 2).apply, "world seat: too few members is stock");
@@ -9475,7 +9657,7 @@ void world_seat_tests() {
 
 void world_remote_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
-    std::printf("world remote\n");
+    tprintf("world remote\n");
     expect(should_mark_remote(0x01000003, 0x01000001, true), "world remote: an AI object is marked");
     expect(!should_mark_remote(0x01000001, 0x01000001, true), "world remote: the player is not marked");
     expect(!should_mark_remote(0x01000003, 0x01000001, false) && !should_mark_remote(0xffffffffu, 1, true),
@@ -9500,7 +9682,7 @@ void world_remote_tests() {
 
 void world_files_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
-    std::printf("world files\n");
+    tprintf("world files\n");
     ManifestEntry a;
     a.kind = ManifestEntry::Aircraft, a.a = 3, a.b = 1, a.type = "F-4E", a.side = 'F';
     a.pos[0] = 1234.5, a.pos[1] = -0.4, a.pos[2] = -1234.5;
@@ -9621,7 +9803,7 @@ std::string jet_census(const void* object, uintptr_t ao);
 }
 
 void jet_census_tests() {
-    std::printf("jet census\n");
+    tprintf("jet census\n");
     namespace jet = LazyWorks::SF2Patch::hooks::jet;
     std::vector<uint8_t> image(jet::kAoSize), obj(0x9a8), eng(0x90), gun(0x6c), comp(0xe0);
     const uintptr_t ao = reinterpret_cast<uintptr_t>(image.data());
@@ -9669,7 +9851,7 @@ void jet_census_tests() {
 }
 
 void jet_controls_tests() {
-    std::printf("jet controls (Phase 5 T2: engine and afterburner)\n");
+    tprintf("jet controls (Phase 5 T2: engine and afterburner)\n");
     expect(kVersion >= 4 && sizeof(AvatarStateMsg) == 20, "protocol v4 and later: the jet state is 20 bytes");
     expect(throttle_to_wire(0.0f) == 0 && throttle_to_wire(1.0f) == 255 && throttle_to_wire(0.7f) == 179 &&
                throttle_to_wire(2.0f) == 255 && throttle_to_wire(-1.0f) == 0 &&
@@ -9706,7 +9888,7 @@ void jet_controls_tests() {
     const bool off = eng == 0;
     bot::jet_script_at(bot::JetScript::Ab, 15.0, &thr, &eng);
     expect(idle && mil && ab && off && thr == 0.0f && eng == 0xff, "bot --jet ab: idle, Mil, full AB, engines off, again");
-    std::printf("    estimate: 20 B a state, about 64 B on the wire with UDP, ENet and its ack; a moving throttle sends at\n"
+    tprintf("    estimate: 20 B a state, about 64 B on the wire with UDP, ENet and its ack; a moving throttle sends at\n"
                 "    most 5 a second (320 B/s per player), a steady one nothing; engines and other changes once each\n");
 
     ServeRun s;
@@ -9749,7 +9931,7 @@ void jet_controls_tests() {
 }
 
 void jet_anim_tests() {
-    std::printf("jet animation inputs (JetAnim, v7)\n");
+    tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
                kWorldTypeLast == 45,
            "JetAnim is world type 42, 22 bytes");
@@ -9798,11 +9980,11 @@ void jet_anim_tests() {
     bad.config = 0x0001;
     expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType,
            "JetAnim: a state bit outside the configuration mask is refused");
-    std::printf("    estimate: 20 B at 20 Hz = 400 B/s per player, each way\n");
+    tprintf("    estimate: 20 B at 20 Hz = 400 B/s per player, each way\n");
 }
 
 void jet_frame_tests() {
-    std::printf("JetFrame (v9)\n");
+    tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
                static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 45,
@@ -9934,12 +10116,12 @@ void jet_frame_tests() {
     expect(x.extend(65534) == 65534 && x.extend(65535) == 65535 && x.extend(0) == 65536 && x.extend(2) == 65538 &&
                x.extend(1) == 65537 && x.extend(3) == 65539,
            "seq extender: grows across the 16-bit wrap, a late one stays behind");
-    std::printf("    wire: %zu B a jet (was 78 + 22 in two datagrams)\n", kJetFrameWire);
+    tprintf("    wire: %zu B a jet (was 78 + 22 in two datagrams)\n", kJetFrameWire);
 }
 
 
 void peerframes_tests() {
-    std::printf("PeerFrames (v10)\n");
+    tprintf("PeerFrames (v10)\n");
     // peerframes_roundtrip_15
     JetFrame in[kPeerFramesMax];
     for (size_t i = 0; i < kPeerFramesMax; ++i) in[i] = pf_frame(static_cast<uint8_t>(i), static_cast<uint16_t>(1000 + i));
@@ -10005,7 +10187,7 @@ void peerframes_tests() {
             peers.flush_frames(t * 50u);
             core.discard_peer_frames();
         }
-        std::printf("    sent to slot 0 over 10 ticks: host %u c2 %u c3 %u c4 %u\n", got[0], got[2], got[3], got[4]);
+        tprintf("    sent to slot 0 over 10 ticks: host %u c2 %u c3 %u c4 %u\n", got[0], got[2], got[3], got[4]);
         bool even = true;
         for (unsigned pf : per_tick_far) even = even && pf <= 1;
         expect(got[0] == 10 && got[2] == 6 && got[3] == 4 && got[4] == 4 && got[1] == 0,
@@ -10095,7 +10277,7 @@ void peerframes_tests() {
 }
 
 void jet_mirror_tests() {
-    std::printf("jet controls on a fake aircraft (slot 22 checked and called)\n");
+    tprintf("jet controls on a fake aircraft (slot 22 checked and called)\n");
     namespace jet = LazyWorks::SF2Patch::hooks::jet;
     using LazyWorks::SF2Patch::hooks::JetControls;
     using LazyWorks::SF2Patch::hooks::JetWriteResult;
@@ -10212,7 +10394,7 @@ void jet_mirror_tests() {
 }
 
 void hit_claim_tests() {
-    std::printf("gun hits across PCs (Phase 5 T3)\n");
+    tprintf("gun hits across PCs (Phase 5 T3)\n");
     HitMsg h{};
     h.peer = 3;
     h.seq = 9;
@@ -10260,7 +10442,7 @@ void hit_claim_tests() {
     for (int i = 0; i < 80; ++i) ok += check_hit_claim(h, 800.0, true, burst, 20.0, lim) == HitVerdict::Ok;
     const bool later = check_hit_claim(h, 800.0, true, burst, 20.5, lim) == HitVerdict::Ok;
     expect(ok == 60 && later, "check: at most 60 claims at once per shooter, then 60 a second");
-    std::printf("    estimate: 43 B a hit, about 90 B on the wire; at most 60 a second per shooter while it hits\n"
+    tprintf("    estimate: 43 B a hit, about 90 B on the wire; at most 60 a second per shooter while it hits\n"
                 "    (5.4 KB/s at the cap; a 1 s burst of a 20 mm gun on a jet is typically 10..30 hits)\n");
     float thr = 0;
     uint8_t eng = 0, guns = 9;
@@ -10313,7 +10495,7 @@ void hit_claim_tests() {
 }
 
 void weapon_launch_tests() {
-    std::printf("weapon launches (Phase 5 T4)\n");
+    tprintf("weapon launches (Phase 5 T4)\n");
     WeaponLaunchMsg w{};
     w.peer = 2;
     w.seq = 5;
@@ -10405,7 +10587,7 @@ void weapon_launch_tests() {
     expect(check_hit_claim(bomb, 20000.0, true, rate, 1.0, store_limits()) == HitVerdict::Ok &&
                check_hit_claim(bomb, 20000.0, true, rate, 1.0) == HitVerdict::TooMuchEnergy,
            "check: a 1.7 GJ bomb from a jet 20 km away passes the store limits, not the gun limits");
-    std::printf("    estimate: 78 B a launch (about 120 B on the wire), relayed by the host to each other client; a few\n"
+    tprintf("    estimate: 78 B a launch (about 120 B on the wire), relayed by the host to each other client; a few\n"
                 "    a minute in combat. Bomb and rocket hits are claims (43 B each, one per object in the blast)\n");
 
     ServeRun s;
@@ -10486,7 +10668,7 @@ static void object_type_tests() {
 }
 
 void stores_tests() {
-    std::printf("stores, fuel and ammunition (Phase 5 T5)\n");
+    tprintf("stores, fuel and ammunition (Phase 5 T5)\n");
     LoadoutMsg lo{};
     lo.peer = 1;
     lo.seq = 4;
@@ -10536,7 +10718,7 @@ void stores_tests() {
            "loadout: a station a fallback airframe does not have is skipped");
     expect(fuel_scale(2000.0f, 1000.0f) == 0.5f && fuel_scale(0.0f, 1000.0f) == 1.0f && fuel_scale(100.0f, 5000.0f) == 10.0f,
            "fuel: the avatar's tanks scale to the owner's total (bounded)");
-    std::printf("    estimate: a loadout is 95 B every 10 s (about 14 B/s with headers, per player and receiver), consumables\n"
+    tprintf("    estimate: a loadout is 95 B every 10 s (about 14 B/s with headers, per player and receiver), consumables\n"
                 "    23 B every 2 s unreliable (about 30 B/s); a rearm or new loadout goes at once\n");
 
     namespace jet = LazyWorks::SF2Patch::hooks::jet;
@@ -10601,7 +10783,7 @@ void stores_tests() {
 }
 
 void damage_tests() {
-    std::printf("damage, death, ejection and countermeasures (Phase 5 T6)\n");
+    tprintf("damage, death, ejection and countermeasures (Phase 5 T6)\n");
     DamageStateMsg d{};
     d.peer = 2;
     d.level = 3;
@@ -10703,7 +10885,7 @@ void damage_tests() {
     expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
                cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
-    std::printf("    estimate: 47 B a damage change (a few in a fight, plus one every 10 s), 10 B a chaff/flare release\n");
+    tprintf("    estimate: 47 B a damage change (a few in a fight, plus one every 10 s), 10 B a chaff/flare release\n");
 
     bot::DamageStep s0 = bot::damage_script_at(1.0), s1 = bot::damage_script_at(7.0), s2 = bot::damage_script_at(12.5);
     expect(s0.level == 0 && s1.level == 2 && s1.lost == 4 && s2.level == 5 && (s2.flags & kDmgDestroyed) &&
@@ -10749,7 +10931,7 @@ void damage_tests() {
 }
 
 void clock_ground_tests() {
-    std::printf("mission clock and parked copies (handover tasks 1 and 2)\n");
+    tprintf("mission clock and parked copies (handover tasks 1 and 2)\n");
     MissionClockMsg m{};
     m.owner_ms = 100000;
     m.clock_ms = clock_to_wire(321.5f);
@@ -10783,7 +10965,7 @@ void clock_ground_tests() {
         expect(sets == 1 && std::fabs(local - (o.clock_ms / 1000.0 + 0.02)) < 1e-6,
                "clock: a 10 s pause on the client gives one correction when it runs again, then none");
     }
-    std::printf("    estimate: 20 B every 2 s from the owner to each other PC (about 25 B/s with headers)\n");
+    tprintf("    estimate: 20 B every 2 s from the owner to each other PC (about 25 B/s with headers)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
     expect(hk::copy_on_ground(0.5f, 0.8f, 3.0f) && hk::copy_on_ground(1.7f, 0.8f, 60.0f) && !hk::copy_on_ground(5.0f, 0.8f, 3.0f) &&
                !hk::copy_on_ground(0.5f, 0.8f, 150.0f),
@@ -10816,7 +10998,7 @@ void clock_ground_tests() {
 }
 
 void seat_takeover_tests() {
-    std::printf("seat takeover in place (handover task 3)\n");
+    tprintf("seat takeover in place (handover task 3)\n");
     SeatStateMsg m{};
     m.seat = 2;
     m.flags = kSeatAlive | kSeatAirborne;
@@ -10853,7 +11035,7 @@ void seat_takeover_tests() {
                !handover_host_world_stands(kHandoverRefusedBusy) && !handover_host_world_stands(kHandoverRefusedDone),
            "seat: the host's seat state is taken after an owner or bad-offer refusal or no offer; not after a take, or "
            "a refusal while another client's world is (being) taken");
-    std::printf("    estimate: 139 B once per Welcome\n");
+    tprintf("    estimate: 139 B once per Welcome\n");
 
     ServeRun s;
     s.cfg.script = bot::Script::Straight;
@@ -10881,7 +11063,7 @@ void seat_takeover_tests() {
 }
 
 void handover_tests() {
-    std::printf("authority handover (handover task 4)\n");
+    tprintf("authority handover (handover task 4)\n");
     HandoverSnapshot s;
     s.head.epoch = 0x00010002;
     s.head.t_ms = 500000;
@@ -10924,7 +11106,7 @@ void handover_tests() {
     expect(pack_handover(raw, &packed, &crc) && unpack_handover(packed, crc, static_cast<uint32_t>(raw.size()), &out) &&
                out == raw && !unpack_handover(packed, crc ^ 1, static_cast<uint32_t>(raw.size()), &out),
            "handover: packed, CRC-checked, unpacked");
-    std::printf("    estimate: %zu bytes raw, %zu packed, %zu chunks of 80 B (91 B messages); once per handover\n", raw.size(),
+    tprintf("    estimate: %zu bytes raw, %zu packed, %zu chunks of 80 B (91 B messages); once per handover\n", raw.size(),
                 packed.size(), (packed.size() + kHandoverChunkData - 1) / kHandoverChunkData);
     HandoverBeginMsg b{};
     b.epoch = s.head.epoch;
@@ -11034,7 +11216,7 @@ void handover_tests() {
 }
 
 void bot_world_join_tests() {
-    std::printf("bot --world-join (a shared-world client for host-side runs)\n");
+    tprintf("bot --world-join (a shared-world client for host-side runs)\n");
     ServeRun s;
     s.cfg.script = bot::Script::Straight;
     s.cfg.has_start = true;
@@ -11062,7 +11244,7 @@ void bot_world_join_tests() {
 
 // Eviction is rate-limited per /24 (an unseen network can always make room); the /24 pending cap spares LANs.
 void flood_limit_tests() {
-    std::printf("session password: /24 limits\n");
+    tprintf("session password: /24 limits\n");
     auto be = [](unsigned a, unsigned b, unsigned c, unsigned d) { return a | (b << 8) | (c << 16) | (d << 24); };
     expect(private_v4(be(127, 0, 0, 1)) && private_v4(be(10, 1, 2, 3)) && private_v4(be(172, 16, 0, 1)) &&
                private_v4(be(172, 31, 9, 9)) && private_v4(be(192, 168, 1, 5)) && private_v4(be(169, 254, 0, 1)) &&
@@ -11144,7 +11326,7 @@ void flood_limit_tests() {
 }
 
 void fake_host_proof_tests() {
-    std::printf("session password: a host that cannot prove it\n");
+    tprintf("session password: a host that cannot prove it\n");
     AuthKey fake;
     const uint8_t salt[kAuthSalt] = {};
     derive_auth_key("not-the-password", salt, kTestIterations, &fake);
@@ -11192,7 +11374,7 @@ void fake_host_proof_tests() {
 
 
 void encryption_tests() {
-    std::printf("encryption (AES-GCM keyed from the password handshake)\n");
+    tprintf("encryption (AES-GCM keyed from the password handshake)\n");
     uint8_t key[32], key2[32];
     for (int i = 0; i < 32; ++i) {
         key[i] = static_cast<uint8_t>(i * 7 + 1);
@@ -11313,7 +11495,7 @@ void encryption_tests() {
 
     // Loopback against a real HostCore.
     HostCore core;
-    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     expect(core.state() == HostCore::State::Running, "loopback: the host runs");
@@ -11321,12 +11503,25 @@ void encryption_tests() {
     ENetAddress addr{};
     enet_address_set_host_ip(&addr, "127.0.0.1");
     addr.port = core.port();
+    // All three client sets below run against this one host, and each starts with the same password handshake.
+    auto settle = [&](TestClient& c, const char* who) {
+        const auto t0 = std::chrono::steady_clock::now();
+        c.ready();
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        note("%s: handshake took %.0f ms, host port %u, challenges %d, proofs %d", who, ms, core.port(), c.challenges, c.proofs);
+        note_port(who, c.host);
+        if (c.proofs == 0)
+            root_cause("%s: the password handshake did not finish (%.0f ms; challenges %d, connected %d, disconnected %d, host "
+                       "state %d, counters: sealed drops %u, format drops %u); the checks after it depend on it",
+                       who, ms, c.challenges, c.connected ? 1 : 0, c.disconnected ? 1 : 0, static_cast<int>(core.state()),
+                       core.counters().dropped_sealed, core.counters().dropped_format);
+    };
     {  // session_traffic_is_sealed: a client that does not seal is not heard, and what the host sends is not readable
         TestClient c;
         c.seal_enabled = false;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        c.ready();
+        settle(c, "unsealed client");
         expect(c.proofs == 1 && !c.disconnected, "sealed: the unsealed client still passes the password handshake");
         uint8_t buf[128];
         HelloMsg h{};
@@ -11374,7 +11569,7 @@ void encryption_tests() {
         TestClient c;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        c.ready();
+        settle(c, "sealed client");
         uint8_t buf[128];
         HelloMsg h{};
         set_str(h.callsign, "SEALED");
@@ -11402,6 +11597,8 @@ void encryption_tests() {
         std::vector<uint8_t> junk(sn, 0x42);
         raw(junk.data(), junk.size());  // forged
         c.idle(200);
+        note("sealed set: dropped_sealed +%u (want 3), dropped_format %u (want 0), client link active %d, client bad_sealed %d",
+             core.counters().dropped_sealed - before, core.counters().dropped_format, c.link.active() ? 1 : 0, c.bad_sealed);
         expect(core.counters().dropped_sealed - before == 3,
                "sealed: a tampered, a replayed and a forged datagram are each counted");
         expect(core.counters().dropped_format == 0, "sealed: ... and none reaches the message checks");
@@ -11410,7 +11607,7 @@ void encryption_tests() {
         TestClient c;
         c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
         c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        c.ready();
+        settle(c, "junk client");
         uint8_t hbuf[128];
         HelloMsg hj{};
         set_str(hj.callsign, "JUNK");
@@ -11421,7 +11618,14 @@ void encryption_tests() {
         std::vector<uint8_t> junk(60, 0x42);
         bool cut = false;
         const auto t0 = std::chrono::steady_clock::now();
+        int rounds = 0;
+        double max_round = 0;
+        auto prev_round = t0;
         while (!cut && std::chrono::steady_clock::now() - t0 < std::chrono::seconds(9)) {
+            const auto rnow = std::chrono::steady_clock::now();
+            max_round = std::fmax(max_round, std::chrono::duration<double>(rnow - prev_round).count());
+            prev_round = rnow;
+            ++rounds;
             ENetPacket* p = enet_packet_create(junk.data(), junk.size(), 0);
             if (p && enet_peer_send(c.peer, kChannelUnreliable, p) != 0) enet_packet_destroy(p);
             enet_host_flush(c.host);
@@ -11430,11 +11634,14 @@ void encryption_tests() {
             const size_t n = core.poll(e, 8);
             for (size_t i = 0; i < n; ++i) cut = cut || (e[i].kind == HostEvent::Disconnect && e[i].reason == 1);
         }
+        note("junk loop: %d rounds in %.2f s (bound 9 s), longest round %.0f ms, timed out %d, host dropped_sealed %u",
+             rounds, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), max_round * 1000.0, cut ? 1 : 0,
+             core.counters().dropped_sealed);
         expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
     }
     // A fresh host for the next two checks: the earlier clients above leave their own closes to arrive late.
     core.stop(false);
-    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     addr.port = core.port();
@@ -11451,7 +11658,7 @@ void encryption_tests() {
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
         HostEvent e[4];
         const size_t left = core.poll(e, 4);
-        std::printf("  lobby polls: %zu events left, dropped_control %u (before %u)\n", left, core.counters().dropped_control,
+        tprintf("  lobby polls: %zu events left, dropped_control %u (before %u)\n", left, core.counters().dropped_control,
                     pre.dropped_control);
         expect(left == 0 && core.counters().dropped_control == 0,
                "lobby polls never reach the game: 50 authenticated rounds without a Hello leave the queue empty");
@@ -11515,7 +11722,7 @@ void encryption_tests() {
 }
 
 void lobby_book_tests() {
-    std::printf("lobby book (L4: pilots choose their seats)\n");
+    tprintf("lobby book (L4: pilots choose their seats)\n");
     LobbyBook b;
     expect(b.set_host("ALPHA", -1) == kLobbyOk && b.host_seat() == -1, "no mission: the host has no seat yet");
     expect(b.update(0xA, "BRAVO", false, -1, false, 1000) == kLobbyOk && b.seat_of(0xA) == -1 && b.clients() == 1,
@@ -11612,7 +11819,7 @@ bool row_ready(HostCore& core, const char* callsign) {
 }
 
 void lobby_loopback_tests() {
-    std::printf("lobby loopback (roster, seats, content hash)\n");
+    tprintf("lobby loopback (roster, seats, content hash)\n");
     HostCore core;
     core.enable_lobby(0x1234u);
     core.start("127.0.0.1", 0, [](const char*) {}, test_key());
@@ -11786,7 +11993,7 @@ void lobby_loopback_tests() {
         for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
             for (size_t i = 0; i < n; ++i)
                 hello = hello || (ev[i].kind == HostEvent::Message && ev[i].len > 3 && ev[i].data[3] == static_cast<uint8_t>(MsgType::Hello));
-        std::printf("    flight connection: offered %u, hello %d, seat_for %d (s2 %d)\n", offered, (int)hello, core.seat_for(0x22u), s2);
+        tprintf("    flight connection: offered %u, hello %d, seat_for %d (s2 %d)\n", offered, (int)hello, core.seat_for(0x22u), s2);
         expect(fl.proofs == 1 && offered == s2 && hello && core.seat_for(0x22u) == s2,
                "after Launch the pilot's flight connection gets the lobby seat for its tag");
         core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 0});  // the host republishes at the start
@@ -11806,7 +12013,7 @@ void lobby_loopback_tests() {
 // The live loop: a 2-ship, the host at #1 and a lobby pilot at #2; Launch; the host loads for seconds (nothing polls the
 // core) while the pilot's fetch keeps asking; the pilot's flight connection says Hello with the lobby tag.
 void lobby_launch_tests() {
-    std::printf("lobby launch (a pilot follows the host's Launch)\n");
+    tprintf("lobby launch (a pilot follows the host's Launch)\n");
     HostCore core;
     core.enable_lobby(0x1234u);
     core.start("127.0.0.1", 0, [](const char*) {}, test_key());
@@ -11866,7 +12073,7 @@ void lobby_launch_tests() {
             for (size_t i = 0; i < n; ++i) cut = cut || (ev[i].kind == HostEvent::Disconnect && ev[i].slot == hello_slot);
     }
     expect(!cut && !fl.disconnected, "the quiet timer starts again at the Welcome (not from a Hello seconds old)");
-    std::printf("    host seat %d, pilot seat at its Hello %d\n", hs, seat);
+    tprintf("    host seat %d, pilot seat at its Hello %d\n", hs, seat);
     expect(!fl.disconnected, "a flight connection waiting for its Welcome is not cut while the host loads (9.5 s)");
     expect(hs == 0 && seat == 1, "after the host's load the pilot's Hello with the lobby tag gets its lobby seat (#2)");
     enet_peer_disconnect(fl.peer, 0);
@@ -11879,10 +12086,10 @@ void lobby_launch_tests() {
 // nothing polls the core (the host loads), then the bot's flight Hello. Run from build\Release with the "botloop"
 // argument (it starts tools\lazysf2-bot.exe); not in the full run.
 void bot_lobby_loop_test() {
-    std::printf("bot --lobby against a loopback lobby host\n");
+    tprintf("bot --lobby against a loopback lobby host\n");
     HostCore core;
     core.enable_lobby(0x1234u);
-    core.start("127.0.0.1", 0, [](const char* l) { std::printf("    [core] %s\n", l); }, test_key());
+    core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     core.lobby_host("PHANTOM", -1);
@@ -11899,7 +12106,7 @@ void bot_lobby_loop_test() {
     core.set_lobby_launch(1u | kLaunchFlying);
     std::this_thread::sleep_for(std::chrono::milliseconds(9500));  // the host loads; nobody polls the core
     core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{2, 0});
-    std::printf("    host seat for 2: %d\n", core.lobby_host_seat_for(2));
+    tprintf("    host seat for 2: %d\n", core.lobby_host_seat_for(2));
     HostEvent ev[16];
     int seat = -2;
     for (size_t n = core.poll(ev, 16); n; n = core.poll(ev, 16))
@@ -11911,7 +12118,7 @@ void bot_lobby_loop_test() {
                     core.set_welcomed(ev[i].slot, ev[i].gen, true);  // as the game thread does, after its load
                     char row[120];
                     core.lobby_describe(h.world_tag, row, sizeof(row));
-                    std::printf("    Hello tag 0x%08x -> seat %d (%s)\n", h.world_tag, seat, row);
+                    tprintf("    Hello tag 0x%08x -> seat %d (%s)\n", h.world_tag, seat, row);
                 }
             }
     expect(seat == 1, "the real bot's flight Hello gets its lobby seat");
@@ -11927,7 +12134,7 @@ void bot_lobby_loop_test() {
 }
 
 void mission_content_tests() {
-    std::printf("mission content list (what a shared mission uses)\n");
+    tprintf("mission content list (what a shared mission uses)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
     auto ini = [](const std::string& s) {
         return LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(s.data()), s.size());
@@ -11985,7 +12192,7 @@ void mission_content_tests() {
 }
 
 void gen_filter_tests() {
-    std::printf("generator filter (shared types)\n");
+    tprintf("generator filter (shared types)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
     // The type managers we call: the analysed slots, as SingleMission calls them (+0x3bc40 aircraft get at +0x14,
     // +0x23d10 ground get at +0x10, count at slot 0), and objects that are factory + 4 (factory slot +0x10).
@@ -12032,7 +12239,7 @@ void gen_filter_tests() {
 }
 
 void lobby_flow_splice_tests() {
-    std::printf("lobby flow splices (L5: Single Mission and Hangar in a session; L8: Debrief)\n");
+    tprintf("lobby flow splices (L5: Single Mission and Hangar in a session; L8: Debrief)\n");
     using namespace LazyWorks::SF2Patch::hooks;
     {
         const std::wstring stock =
@@ -12102,7 +12309,7 @@ void lobby_flow_splice_tests() {
 }
 
 void sixteen_pilot_tests() {
-    std::printf("16 pilots (v14)\n");
+    tprintf("16 pilots (v14)\n");
     static_assert(kMaxPilots == 16 && kMaxClients == kMaxPilots - 1 && kLobbyRows == kMaxPilots && LobbyBook::kMax == kMaxPilots);
     // roster_16_rows_roundtrip
     LobbyRosterMsg r{};
@@ -12177,7 +12384,7 @@ std::vector<uint8_t> utf16_msn(const char* text) {
 }
 
 void friendly_flight_seat_tests() {
-    std::printf("seats in any friendly flight (v15)\n");
+    tprintf("seats in any friendly flight (v15)\n");
     using namespace LazyWorks::SF2Patch::hooks;
     // seat_wire_roundtrip
     {
@@ -12389,7 +12596,7 @@ void friendly_flight_seat_tests() {
 
 // The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
 void player_epoch_tests() {
-    std::printf("player epoch: loss and change\n");
+    tprintf("player epoch: loss and change\n");
     using LazyWorks::SF2Patch::hooks::PlayerEpoch;
     PlayerEpoch e;
     e.on_found(5);  // the first player of the run
@@ -12424,7 +12631,7 @@ void player_epoch_tests() {
 // Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
 // rows and seats hold through a flight; a 16th session is refused; a row with an open session never expires.
 void full_session_fetch_tests() {
-    std::printf("15 sessions and their mission fetches\n");
+    tprintf("15 sessions and their mission fetches\n");
     {  // the book: a tag with an open session stays, whatever its fetch rounds do
         LobbyBook b;
         b.set_host("HOST", -1);
@@ -12613,22 +12820,21 @@ int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
+        print_failures();
         return g_fail ? 1 : 0;
     }
     if (argc > 1 && std::strcmp(argv[1], "fetch16") == 0) {  // 15 sessions and their fetches
         full_session_fetch_tests();
-        std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
-        return g_fail ? 1 : 0;
+        return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
         lobby_loopback_tests();
         lobby_launch_tests();
-        std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
-        return g_fail ? 1 : 0;
+        return finish();
     }
     traffic_line_format();
     object_type_tests();
-    std::printf("protocol_selftest\n");
+    tprintf("protocol_selftest\n");
     const char* why = nullptr;
     bool ok = protocol_selftest(&why);
     expect(ok, ok ? "round trips and rejections" : why);
@@ -12742,6 +12948,5 @@ int main(int argc, char** argv) {
     full_session_fetch_tests();
     player_epoch_tests();
 
-    std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
-    return g_fail ? 1 : 0;
+    return finish();
 }

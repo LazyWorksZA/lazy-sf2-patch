@@ -7,6 +7,11 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 - **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
 
+### Developer tools (off unless enabled)
+
+- **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
+et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
