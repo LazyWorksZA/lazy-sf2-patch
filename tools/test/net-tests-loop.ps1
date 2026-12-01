@@ -68,7 +68,7 @@ try {
                 $fails = @([pscustomobject]@{ Key = '(crash or hang)'; Text = "exit code $rc, no check named"; Raw = ''; Values = @() })
             }
             foreach ($f in $fails) {
-                if (-not $groups.ContainsKey($f.Key)) {
+                if (-not $groups.Contains($f.Key)) {
                     $groups[$f.Key] = [pscustomobject]@{ Key = $f.Key; Text = $f.Text; Times = 0; Runs = [System.Collections.Generic.List[int]]::new(); Vals = @() }
                 }
                 $g = $groups[$f.Key]
@@ -95,7 +95,7 @@ if ($groups.Count) {
     $groups.Values | Sort-Object Times -Descending | ForEach-Object {
         $ranges = @($_.Vals | ForEach-Object {
             $mn = ($_ | Measure-Object -Minimum).Minimum; $mx = ($_ | Measure-Object -Maximum).Maximum
-            if ($mn -ne $mx) { '{0}..{1}' -f $mn, $mx }
+            if ($mn -ne $mx) { '{0}..{1}' -f $mn.ToString([Globalization.CultureInfo]::InvariantCulture), $mx.ToString([Globalization.CultureInfo]::InvariantCulture) }
         })
         [pscustomobject]@{
             Times  = $_.Times
