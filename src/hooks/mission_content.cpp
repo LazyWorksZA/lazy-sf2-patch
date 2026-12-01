@@ -104,12 +104,21 @@ uint32_t add_file(uint32_t h, const std::string& name, const std::vector<uint8_t
 constexpr uint32_t kSeed = 0x811C9DC5u;
 
 // The hash of a main ini and the files it names (same folder) under any of keys; 0 if the main ini is missing.
+// With aircraft set, the main ini and the named inis are hashed in their canonical form (canonical_aircraft_ini), so
+// cosmetic differences do not count; the bytes in *named stay the file's own.
 uint32_t hash_object(const std::wstring& folder, const std::string& name, const std::vector<std::string>& keys,
-                     acmi::Ini* main_out = nullptr, std::vector<std::pair<std::string, std::vector<uint8_t>>>* named = nullptr) {
+                     acmi::Ini* main_out = nullptr, std::vector<std::pair<std::string, std::vector<uint8_t>>>* named = nullptr,
+                     bool aircraft = false) {
     std::vector<uint8_t> bytes;
     if (!read_content_file(folder + L"\\" + widen_ansi(name) + L".ini", &bytes)) return 0;
-    uint32_t h = add_file(kSeed, name + ".ini", bytes);
     const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
+    uint32_t h;
+    if (aircraft) {
+        const std::string c = canonical_aircraft_ini(ini, AircraftIniKind::Main);
+        h = add_file(kSeed, name + ".ini", std::vector<uint8_t>(c.begin(), c.end()));
+    } else {
+        h = add_file(kSeed, name + ".ini", bytes);
+    }
     for (const acmi::IniSection& s : ini.sections) {
         for (const auto& kv : s.items) {
             bool wanted = false;
@@ -117,7 +126,13 @@ uint32_t hash_object(const std::wstring& folder, const std::string& name, const 
             if (!wanted || !content_name_ok(kv.second)) continue;
             std::vector<uint8_t> f;
             const bool have = read_content_file(folder + L"\\" + widen_ansi(kv.second), &f);
-            h = add_file(h, kv.second, have ? f : std::vector<uint8_t>{});
+            if (aircraft && have) {
+                const std::string c = canonical_aircraft_ini(
+                    acmi::parse_ini(f.data(), f.size()), kv.first == "aircraftdatafile" ? AircraftIniKind::Data : AircraftIniKind::Other);
+                h = add_file(h, kv.second, std::vector<uint8_t>(c.begin(), c.end()));
+            } else {
+                h = add_file(h, kv.second, have ? f : std::vector<uint8_t>{});
+            }
             if (named && have) named->emplace_back(acmi::to_lower_ascii(kv.first), std::move(f));
         }
     }
@@ -217,7 +232,7 @@ uint32_t ground_pool_hash() {
 uint32_t content_hash_in(char kind, const std::wstring& dir, const std::string& name) {
     g_source = nullptr;
     if (!content_name_ok(name) || dir.empty()) return 0;
-    if (kind == 'A') return hash_object(dir, name, kAircraftFiles);
+    if (kind == 'A') return hash_object(dir, name, kAircraftFiles, nullptr, nullptr, true);
     if (kind == 'G') return hash_object(dir, name, {});
     return 0;
 }
@@ -233,7 +248,7 @@ uint32_t content_entry_hash(char kind, const std::string& name, const char** sou
     if (!content_name_ok(name)) return 0;
     switch (kind) {
         case 'T': return hash_theatre(name, nullptr);
-        case 'A': return hash_object(L"Objects\\Aircraft\\" + widen_ansi(name), name, kAircraftFiles);
+        case 'A': return hash_object(L"Objects\\Aircraft\\" + widen_ansi(name), name, kAircraftFiles, nullptr, nullptr, true);
         case 'W': return hash_weapon(name);
         case 'P': return ground_pool_hash();
         case 'G': return hash_object(L"Objects\\GroundObject\\" + widen_ansi(name), name, {});
@@ -265,7 +280,7 @@ std::vector<ContentEntry> mission_content(const std::vector<uint8_t>& msn, const
     for (const auto& [type, loadout] : uses.aircraft) {
         acmi::Ini main;
         std::vector<std::pair<std::string, std::vector<uint8_t>>> named;
-        const uint32_t h = hash_object(L"Objects\\Aircraft\\" + widen_ansi(type), type, kAircraftFiles, &main, &named);
+        const uint32_t h = hash_object(L"Objects\\Aircraft\\" + widen_ansi(type), type, kAircraftFiles, &main, &named, true);
         if (!have('A', type)) out.push_back({'A', type, h});
         for (const auto& [key, bytes] : named) {
             if (key != "loadoutfile") continue;

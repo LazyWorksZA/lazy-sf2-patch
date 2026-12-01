@@ -2005,7 +2005,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v16") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v17") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -12192,6 +12192,39 @@ void mission_content_tests() {
     expect(u.theatre == "GERMANYCE" && u.aircraft.size() == 3 && u.aircraft[0].first == "F-105D" && u.aircraft[0].second.empty() &&
                u.aircraft[1].second == "Strike_66" && u.aircraft[2].first == "MiG-17F",
            "content: the theatre and each aircraft type with its loadout, once; a bad name is left out");
+    {  // The aircraft inis are hashed in a canonical form: cosmetic differences do not count, flight data does.
+        using K = hk::AircraftIniKind;
+        const std::string main = "[AircraftData]\r\nAircraftDataFile=A_data.ini\r\nCockpitDataFile=A_cockpit.ini\r\n"
+                                 "[LOD001]\r\nFilename=A.lod\r\nDistance=100\r\n[Shadow]\r\nCastShadow=TRUE\r\n"
+                                 "[TextureSet001]\r\nDirectory=Silver\r\nName=Silver\r\n";
+        const auto cm = [&](const std::string& t) { return hk::canonical_aircraft_ini(ini(t), K::Main); };
+        expect(cm(main) == cm(main + "[TextureSet018]\r\nDirectory=Mine\r\nName=Livery\r\n") &&
+                   cm(main) == cm("[AircraftData]\r\nAircraftDataFile=A_data.ini\r\n[LOD001]\r\nFilename=B.lod\r\n"),
+               "content hash: a livery, model or cockpit reference in the main ini does not change it");
+        expect(cm(main) != cm(main + "[AircraftData]\r\nAvionicsDataFilename=other.ini\r\n") &&
+                   cm("[AircraftData]\r\nAircraftDataFile=A_data.ini\r\n") != cm("[AircraftData]\r\nAircraftDataFile=B_data.ini\r\n"),
+               "content hash: the files the main ini names for gameplay still count");
+        const std::string data = "[Sound]\r\nEngineSoundName=JetEngine\r\n[AircraftData]\r\nDestroyedModel=D.LOD\r\nDestroyedEffect=Fire\r\n"
+                                 "EmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\nAfterburnerEffectSize=2\r\n";
+        const auto cd = [&](const std::string& t) { return hk::canonical_aircraft_ini(ini(t), K::Data); };
+        expect(cd(data) == cd("[AircraftData]\r\nEmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\n"),
+               "content hash: sounds, effects and the destroyed model in the data ini do not change it");
+        expect(cd(data) != cd(data + "[Fuselage]\r\nCLa=0.15\r\n") && cd(data) != cd("[AircraftData]\r\nEmptyMass=12000\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\n") &&
+                   cd(data) != cd("[AircraftData]\r\nEmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=other\r\nCLa=0.1495\r\n"),
+               "content hash: a flight-model value or a model node name still changes it");
+        expect(cd("[B]\r\nX=1\r\nY=2\r\n[A]\r\nz=3\r\n") == cd("; note\r\n[a]\r\n\r\nZ = 3 \r\n[b]\r\ny=2\r\nx=1\r\n"),
+               "content hash: section and key order, case, spaces and comments do not matter");
+        const std::string ansi = "[AircraftData]\r\nEmptyMass=12181.4\r\n";
+        std::string u16 = "\xff\xfe";
+        for (char c : ansi) {
+            u16 += c;
+            u16 += '\0';
+        }
+        const auto w16 = LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(u16.data()), u16.size());
+        expect(hk::canonical_aircraft_ini(w16, K::Data) == cd(ansi), "content hash: a UTF-16 file and the same text in ANSI hash alike");
+        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Other) == "[sound]\nenginesoundname=x\n",
+               "content hash: a loadout or avionics ini leaves nothing out");
+    }
     const auto lo = ini("[Strike_66]\r\nLoadout[01].WeaponType=M117\r\nLoadout[01].RackType=MER_F105\r\n"
                         "Loadout[02].WeaponType=M117\r\nLoadout[03].Quantity=2\r\n[AirToAir]\r\nLoadout[06].WeaponType=AIM-9B\r\n");
     const auto w = hk::loadout_weapons(lo, "Strike_66");
@@ -12904,7 +12937,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 16 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 17 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }

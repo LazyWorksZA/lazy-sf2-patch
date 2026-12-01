@@ -2,6 +2,7 @@
 // What a shared mission uses (the theatre, every aircraft type, the weapons in their loadouts, the theatre's ground
 // object types), each with a hash of its defining files, so a joining PC can check it has the same (L4). The pure part
 // is here (unit tested); the file reads are in mission_content.cpp.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -126,6 +127,60 @@ inline std::vector<std::string> theatre_ground_objects(const acmi::Ini& types) {
         bool seen = false;
         for (const auto& g : out) seen = seen || acmi::to_lower_ascii(g) == acmi::to_lower_ascii(name);
         if (!seen) out.push_back(name);
+    }
+    return out;
+}
+
+/// <summary>Which aircraft ini a canonical form is made of: the main ini, the aircraft data ini, or any other file
+/// (loadout, avionics: nothing is left out).</summary>
+enum class AircraftIniKind { Main, Data, Other };
+
+namespace detail {
+inline bool starts_with_digits(const std::string& s, const char* prefix) {
+    const size_t n = std::char_traits<char>::length(prefix);
+    if (s.size() <= n || s.compare(0, n, prefix) != 0) return false;
+    for (size_t i = n; i < s.size(); ++i)
+        if (s[i] < '0' || s[i] > '9') return false;
+    return true;
+}
+inline bool ends_with(const std::string& s, const char* suffix) {
+    const size_t n = std::char_traits<char>::length(suffix);
+    return s.size() >= n && s.compare(s.size() - n, n, suffix) == 0;
+}
+inline bool cosmetic_section(AircraftIniKind kind, const std::string& sec) {
+    if (kind == AircraftIniKind::Main)
+        return starts_with_digits(sec, "textureset") || starts_with_digits(sec, "lod") || sec == "shadow" || sec == "damagetexture";
+    return kind == AircraftIniKind::Data && sec == "sound";
+}
+inline bool cosmetic_key(AircraftIniKind kind, const std::string& key) {
+    if (kind == AircraftIniKind::Main)
+        return key == "cockpitdatafile" || key == "loadoutimage" || key == "hangarscreen" || key == "loadingscreen" || key == "userlist";
+    if (kind != AircraftIniKind::Data) return false;
+    return ends_with(key, "sound") || ends_with(key, "soundname") || ends_with(key, "effect") || ends_with(key, "effectsize") ||
+           ends_with(key, "emittername") || key == "destroyedmodel" || key == "pilotmodelname" || key == "seatmodelname";
+}
+}  // namespace detail
+
+/// <summary>The text an aircraft ini is hashed as: sections sorted by name, the keys of each sorted (a stable sort,
+/// so repeated keys keep their file order), as "[section]" and "key=value" lines. Names are lower case and values
+/// trimmed (the parser's); comments, blank lines, byte order and encoding do not matter. Left out: in the main ini
+/// the livery ([TextureSetNNN]), model ([LODnnn]), [Shadow] and [DamageTexture] sections and the cockpit, screen and
+/// user-list references; in the data ini the [Sound] section and the keys that name sounds, effects, emitters and the
+/// destroyed, pilot and seat models. Model node names (ModelNodeName, DestroyedNodeName and the like) stay: whether
+/// they steer which component a hit lands on is not settled (lazy-sf2-recon: recon-notes §35).</summary>
+inline std::string canonical_aircraft_ini(const acmi::Ini& ini, AircraftIniKind kind) {
+    std::vector<const acmi::IniSection*> secs;
+    for (const acmi::IniSection& s : ini.sections)
+        if (!detail::cosmetic_section(kind, s.name)) secs.push_back(&s);
+    std::stable_sort(secs.begin(), secs.end(), [](const acmi::IniSection* a, const acmi::IniSection* b) { return a->name < b->name; });
+    std::string out;
+    for (const acmi::IniSection* s : secs) {
+        std::vector<const std::pair<std::string, std::string>*> items;
+        for (const auto& kv : s->items)
+            if (!detail::cosmetic_key(kind, kv.first)) items.push_back(&kv);
+        std::stable_sort(items.begin(), items.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
+        out += '[' + s->name + "]\n";
+        for (const auto* kv : items) out += kv->first + '=' + kv->second + '\n';
     }
     return out;
 }
