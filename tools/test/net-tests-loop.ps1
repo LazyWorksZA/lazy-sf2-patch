@@ -13,16 +13,45 @@
 param(
     [int]$Runs = 20,
     [string]$Out = (Join-Path $env:TEMP 'lazysf2-net-tests'),
-    [string]$Exe = ''
+    [string]$Exe = '',
+    [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
+
+# Parses a "  [FAIL] text  {group: G; file.cpp:N; t=1.2 s[; after the root cause above]}" line from
+# tests/net_tests.cpp. The key is group + file:line, so measured values in the text do not split one check.
+# Returns $null for other lines. Numbers in the text are replaced by '#' and returned in Values.
+function Read-FailLine([string]$Line) {
+    if ($Line -notmatch '^\s*\[FAIL\] (?<what>.*?)\s+\{group: (?<group>.*?); (?<where>[^;]+\.\w+:\d+); t=[0-9.]+ s(?:; [^}]*)?\}\s*$') { return $null }
+    $what = $Matches.what
+    $vals = @([regex]::Matches($what, '(?<![\w.])-?\d+(?:\.\d+)?') | ForEach-Object { [double]::Parse($_.Value, [Globalization.CultureInfo]::InvariantCulture) })
+    [pscustomobject]@{
+        Key    = '[{0}] {1}' -f $Matches.group, $Matches.where
+        Text   = [regex]::Replace($what, '(?<![\w.])-?\d+(?:\.\d+)?', '#')
+        Raw    = $what
+        Values = $vals
+    }
+}
+
+if ($SelfTest) {
+    $lines = @(
+        '  [FAIL] snapshot p95 0.575 m under 0.5  {group: puppet; net_tests.cpp:5301; t=12.3 s}',
+        '  [FAIL] snapshot p95 0.588 m under 0.5  {group: puppet; net_tests.cpp:5301; t=40.0 s; after the root cause above}',
+        '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s}',
+        '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)')
+    $parsed = @($lines | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
+    $ok = ($parsed.Count -eq 3) -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
+          ($parsed[0].Text -eq $parsed[1].Text) -and ($parsed[1].Values[0] -eq 0.588) -and ($parsed[2].Values.Count -eq 0)
+    $parsed | Format-List Key, Text, Values
+    if ($ok) { Write-Host 'self-test passed'; exit 0 } else { Write-Host 'self-test FAILED'; exit 1 }
+}
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $work = Join-Path $repo 'build\Release'
 if (-not $Exe) { $Exe = Join-Path $work 'tools\lazysf2-net-tests.exe' }
 if (-not (Test-Path $Exe)) { throw "Not built: $Exe (run .\build.ps1)" }
 New-Item -ItemType Directory -Force $Out | Out-Null
 
-$counts = @{}
+$groups = [ordered]@{}
 $failedRuns = 0
 Push-Location $work
 try {
@@ -32,13 +61,23 @@ try {
         & $Exe *> $log
         $rc = $LASTEXITCODE
         $text = Get-Content $log
-        $fails = @($text | Where-Object { $_ -match '^\s+- \[.*\] .* \(\w+\.cpp:\d+, t=' } | ForEach-Object { $_.Trim().Substring(2) })
+        $fails = @($text | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
         if ($rc -ne 0 -or $fails.Count) {
             $failedRuns++
-            if (-not $fails.Count) { $fails = @('(exit code ' + $rc + ', no check named: crash or hang?)') }
+            if (-not $fails.Count) {
+                $fails = @([pscustomobject]@{ Key = '(crash or hang)'; Text = "exit code $rc, no check named"; Raw = ''; Values = @() })
+            }
             foreach ($f in $fails) {
-                $key = $f -replace ' \((\w+\.cpp:\d+), t=[0-9.]+ s\)( \[after root cause\])?$', ' ($1)$2'
-                $counts[$key] = 1 + [int]$counts[$key]
+                if (-not $groups.Contains($f.Key)) {
+                    $groups[$f.Key] = [pscustomobject]@{ Key = $f.Key; Text = $f.Text; Times = 0; Runs = [System.Collections.Generic.List[int]]::new(); Vals = @() }
+                }
+                $g = $groups[$f.Key]
+                $g.Times++
+                if (-not $g.Runs.Contains($i)) { $g.Runs.Add($i) }
+                for ($k = 0; $k -lt $f.Values.Count; $k++) {
+                    if ($k -ge $g.Vals.Count) { $g.Vals += ,[System.Collections.Generic.List[double]]::new() }
+                    $g.Vals[$k].Add($f.Values[$k])
+                }
             }
             Write-Host ('run {0}/{1}: FAILED ({2} checks, {3:N0} s), saved {4}' -f $i, $Runs, $fails.Count, $sw.Elapsed.TotalSeconds, $log)
         } else {
@@ -52,8 +91,19 @@ try {
 
 Write-Host ''
 Write-Host ('{0} of {1} runs failed. Output of failing runs: {2}' -f $failedRuns, $Runs, $Out)
-if ($counts.Count) {
-    $counts.GetEnumerator() | Sort-Object Value -Descending |
-        ForEach-Object { [pscustomobject]@{ Times = $_.Value; Check = $_.Key } } | Format-Table -AutoSize -Wrap
+if ($groups.Count) {
+    $groups.Values | Sort-Object Times -Descending | ForEach-Object {
+        $ranges = @($_.Vals | ForEach-Object {
+            $mn = ($_ | Measure-Object -Minimum).Minimum; $mx = ($_ | Measure-Object -Maximum).Maximum
+            if ($mn -ne $mx) { '{0}..{1}' -f $mn.ToString([Globalization.CultureInfo]::InvariantCulture), $mx.ToString([Globalization.CultureInfo]::InvariantCulture) }
+        })
+        [pscustomobject]@{
+            Times  = $_.Times
+            Check  = $_.Key
+            Text   = $_.Text
+            Range  = $ranges -join '; '
+            Runs   = $_.Runs -join ','
+        }
+    } | Format-Table -AutoSize -Wrap
 }
 if ($failedRuns) { exit 1 }
