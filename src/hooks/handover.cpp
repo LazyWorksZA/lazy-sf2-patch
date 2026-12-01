@@ -152,7 +152,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
 }
 
 struct Applied {
-    int aircraft = 0, vehicles = 0, flights = 0, missing = 0, destroyed = 0, kills = 0, structures = 0;
+    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, missing = 0, destroyed = 0, kills = 0, structures = 0;
 };
 
 // Writes a snapshot into our world, `age` seconds after it was taken. The objects keep their REMOTEOBJECT state.
@@ -219,6 +219,11 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         wr(o + kObjAngles, p.ang);
         wr(o + kObjSpeed, static_cast<float>(x.speed / 20.0));
         wr(o + kObjHeading, ang_back(x.heading));
+        // Damage only rises, as on the aircraft; destruction (5) goes through the dead list and its kill event.
+        if (x.damage > here && x.damage < 5) {
+            wr(o + jet::kDamage, static_cast<int32_t>(x.damage));
+            ++r.damaged;
+        }
         ++r.vehicles;
     }
     for (const net::HandoverDead& d : s.dead) {
@@ -360,9 +365,9 @@ void probe_step() {
     const Applied a = apply_snapshot(g_probe_snap, 0.0);
     const int n = world_set_remote_all(false);
     g_probe_marked = false;
-    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles, %d flights, %d structures, %d missing) and handed %d "
-        "object(s) back to their AI",
-        a.aircraft, a.vehicles, a.flights, a.structures, a.missing, n);
+    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles (%d damage raised), %d flights, %d structures, "
+        "%d missing) and handed %d object(s) back to their AI",
+        a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.missing, n);
     log_ai("at the hand-back");
     g_probe_log_at = wall_s() + 10.0;
 }
@@ -483,9 +488,11 @@ void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt
     }
     const Applied a = apply_snapshot(s, rtt_s * 0.5);
     g_arbiter.on_complete(slot, true);
-    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles, %d flights, %d structures written, %d destroyed as there "
-        "(%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; we own the world and stream it",
-        slot + 1, a.aircraft, a.vehicles, a.flights, a.structures, a.destroyed, a.kills, a.missing, s.head.clock_ms / 1000.0);
+    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles (%d damage raised), %d flights, %d structures "
+        "written, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; "
+        "we own the world and stream it",
+        slot + 1, a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.destroyed, a.kills, a.missing,
+        s.head.clock_ms / 1000.0);
     answer(slot, b.epoch, net::kHandoverTaken);
 }
 
