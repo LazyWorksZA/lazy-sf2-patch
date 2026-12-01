@@ -13,7 +13,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Known issues
 
-- **Wrong password:** joining with the wrong session password opens the lobby screen instead of a clear "cannot connect" message.
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Loadouts:** every pilot flies the loadout the host set for the mission.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
@@ -39,6 +38,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Far jets update less often.** The host sends each client the other jets in one batch per tick (PeerFrames), not a message per jet: a jet within 5 km of that client's jet goes 20 times a second, one within 20 km 10 times, and one farther away 4 times, which cuts the host's upload in a spread-out session.
 - **The log when the game folder is not writable.** A game installed under Program Files and started without administrator rights could not write `lazysf2.log`, so the mod ran without one. It now writes `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` instead, and its first line says why.
 - **Fixed: the cursor stays on the game's screen in Fullscreen with Match Windows cursor.** The Windows cursor is kept inside the game window while the game is active, and released when you switch away.
+- **Fixed: joining with the wrong password.** The Join button now waits for the host to prove the password and answer, and only then opens the lobby screen. With the wrong password (or an unknown host, or no answer within 10 s) the connect screen stays and says "Cannot connect: wrong password." (or the other reason).
 
 ### Developer tools (off unless enabled)
 

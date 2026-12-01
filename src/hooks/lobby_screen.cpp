@@ -421,6 +421,10 @@ void start_host() {
     post(kCmdGoTo, lobby_item::kHost);
 }
 
+bool g_joining = false;  // a join waits for the host's first roster
+ULONGLONG g_join_deadline = 0;
+constexpr ULONGLONG kJoinWaitMs = 10000;
+
 void start_join() {
     const std::wstring a = take_address();
     char host[64] = {};
@@ -454,13 +458,48 @@ void start_join() {
     g_join_address = widen_ansi(host) + L":" + std::to_wstring(port);
     reset_session_state();
     LOG("lobby: joining %s:%u as \"%s\"", host, static_cast<unsigned>(port), cs.c_str());
-    post(kCmdGoTo, lobby_item::kJoin);
+    // The join screen opens only once the host has proved the password (its first roster): see connect_frame.
+    g_joining = true;
+    g_join_deadline = GetTickCount64() + kJoinWaitMs;
+    set_status(L"Connecting...");
+}
+
+/// <summary>Connect screen, while a join waits for the host: on its roster go to the join screen, on a refusal or
+/// silence close the session and stay here with the reason.</summary>
+void connect_frame() {
+    if (!g_joining) return;
+    const wchar_t* fail = nullptr;
+    net::LobbyRosterMsg m;
+    uint32_t rtt = 0;
+    if (net_session_wrong_password()) {
+        LOG("lobby: the host refused the session password");
+        fail = L"Cannot connect: wrong password.";
+    } else if (net_session_host_unknown()) {
+        LOG("lobby: the host's name did not resolve");
+        fail = L"Cannot connect: couldn't find the host. Check the address.";
+    } else if (world_lobby_roster(&m, &rtt)) {
+        g_joining = false;
+        post(kCmdGoTo, lobby_item::kJoin);
+        return;
+    } else if (GetTickCount64() > g_join_deadline) {
+        LOG("lobby: no answer from the host; the join is abandoned");
+        fail = L"Cannot connect: the host did not answer.";
+    }
+    if (!fail) return;
+    g_joining = false;
+    net_session_close();
+    set_status(fail);
 }
 
 void connect_click(int item) {
+    if (g_joining && item != lobby_item::kBack) return;
     switch (item) {
         case lobby_item::kBack:
             take_address();
+            if (g_joining) {
+                g_joining = false;
+                net_session_close();
+            }
             LOG("lobby: Back");
             post(kCmdGoTo, item);
             break;
@@ -887,7 +926,13 @@ void session_click(int item) {
 class LobbyHandler {
 public:
     virtual void frame() {
-        if (g_mnu && g_screen != Screen::Connect) session_frame();
+        if (g_mnu) {
+            if (g_screen == Screen::Connect) {
+                connect_frame();
+            } else {
+                session_frame();
+            }
+        }
     }
     // 0 when a popup or another screen opens over this one (MenuSystem +0xbde0), 1 when it is on top again (+0xbe70).
     virtual void activate(int /*on_top*/) {}
@@ -919,6 +964,7 @@ Screen identify_screen() {
 }
 
 void init_connect_screen() {
+    g_joining = false;
     // The connect screen is outside any session: one still open (a way out we did not see) closes here.
     if (net_session_role() != NetRole::None) {
         LOG("lobby: a session was still open on the connect screen; closing it");

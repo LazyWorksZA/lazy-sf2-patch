@@ -3784,6 +3784,11 @@ void session_password_tests() {
     std::vector<uint8_t> packed;
     MissionOfferMsg o{};
     expect(bad_fetch.wrong_password() && !bad_fetch.take(&packed, &o), "a fetch with the wrong password is refused, no mission");
+    {
+        LobbyRosterMsg lm{};
+        uint32_t rtt = 0;
+        expect(!bad_fetch.roster(&lm, &rtt) && !bad_fetch.host_unknown(), "a fetch with the wrong password gets no roster: the join stays on the connect screen");
+    }
     bad_fetch.stop();
     MissionFetch good_fetch;
     good_fetch.start("127.0.0.1", core.port(), 0x9au, test_auth(), nullptr, 200);
