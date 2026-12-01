@@ -12214,6 +12214,11 @@ void mission_content_tests() {
                "content hash: a flight-model value or a model node name still changes it");
         expect(cd("[B]\r\nX=1\r\nY=2\r\n[A]\r\nz=3\r\n") == cd("; note\r\n[a]\r\n\r\nZ = 3 \r\n[b]\r\ny=2\r\nx=1\r\n"),
                "content hash: section and key order, case, spaces and comments do not matter");
+        expect(cd("[Gun]\r\nFireSound=1\r\nMuzzleEffect=2.5\r\n") != cd("[Gun]\r\n") &&
+                   cd("[Gun]\r\nFireSound=gun\r\nMuzzleEffect=\r\nAfterburnerEffectSize=3\r\n") == cd("[Gun]\r\n"),
+               "content hash: a numeric sound or effect key still counts; a named one and any effectsize do not");
+        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Data) != std::string(),
+               "content hash: a present ini that is all left out differs from a missing file (empty)");
         const std::string ansi = "[AircraftData]\r\nEmptyMass=12181.4\r\n";
         std::string u16 = "\xff\xfe";
         for (char c : ansi) {
@@ -12222,7 +12227,7 @@ void mission_content_tests() {
         }
         const auto w16 = LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(u16.data()), u16.size());
         expect(hk::canonical_aircraft_ini(w16, K::Data) == cd(ansi), "content hash: a UTF-16 file and the same text in ANSI hash alike");
-        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Other) == "[sound]\nenginesoundname=x\n",
+        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Other) == "#ini\n[sound]\nenginesoundname=x\n",
                "content hash: a loadout or avionics ini leaves nothing out");
     }
     const auto lo = ini("[Strike_66]\r\nLoadout[01].WeaponType=M117\r\nLoadout[01].RackType=MER_F105\r\n"

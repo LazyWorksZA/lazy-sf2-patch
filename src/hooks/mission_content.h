@@ -152,12 +152,20 @@ inline bool cosmetic_section(AircraftIniKind kind, const std::string& sec) {
         return starts_with_digits(sec, "textureset") || starts_with_digits(sec, "lod") || sec == "shadow" || sec == "damagetexture";
     return kind == AircraftIniKind::Data && sec == "sound";
 }
-inline bool cosmetic_key(AircraftIniKind kind, const std::string& key) {
+inline bool is_number(const std::string& v) {
+    if (v.empty()) return false;
+    char* end = nullptr;
+    std::strtod(v.c_str(), &end);
+    return end && *end == '\0';
+}
+inline bool cosmetic_key(AircraftIniKind kind, const std::string& key, const std::string& value) {
     if (kind == AircraftIniKind::Main)
         return key == "cockpitdatafile" || key == "loadoutimage" || key == "hangarscreen" || key == "loadingscreen" || key == "userlist";
     if (kind != AircraftIniKind::Data) return false;
-    return ends_with(key, "sound") || ends_with(key, "soundname") || ends_with(key, "effect") || ends_with(key, "effectsize") ||
-           ends_with(key, "emittername") || key == "destroyedmodel" || key == "pilotmodelname" || key == "seatmodelname";
+    if (key == "destroyedmodel" || key == "pilotmodelname" || key == "seatmodelname" || ends_with(key, "effectsize")) return true;
+    // A name, not a number: a numeric value of such a key may gate behaviour in a mod. effectsize is the exception.
+    return !is_number(value) && (ends_with(key, "sound") || ends_with(key, "soundname") || ends_with(key, "effect") ||
+                                 ends_with(key, "emittername"));
 }
 }  // namespace detail
 
@@ -173,11 +181,11 @@ inline std::string canonical_aircraft_ini(const acmi::Ini& ini, AircraftIniKind 
     for (const acmi::IniSection& s : ini.sections)
         if (!detail::cosmetic_section(kind, s.name)) secs.push_back(&s);
     std::stable_sort(secs.begin(), secs.end(), [](const acmi::IniSection* a, const acmi::IniSection* b) { return a->name < b->name; });
-    std::string out;
+    std::string out = "#ini\n";  // a present file never hashes like a missing one, even when all of it is left out
     for (const acmi::IniSection* s : secs) {
         std::vector<const std::pair<std::string, std::string>*> items;
         for (const auto& kv : s->items)
-            if (!detail::cosmetic_key(kind, kv.first)) items.push_back(&kv);
+            if (!detail::cosmetic_key(kind, kv.first, kv.second)) items.push_back(&kv);
         std::stable_sort(items.begin(), items.end(), [](const auto* a, const auto* b) { return a->first < b->first; });
         out += '[' + s->name + "]\n";
         for (const auto* kv : items) out += kv->first + '=' + kv->second + '\n';
