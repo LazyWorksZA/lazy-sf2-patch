@@ -10706,7 +10706,7 @@ void damage_tests() {
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
     {
         int16_t dd[3] = {10, 20, 5};
-        expect(cm_lower(dd, 3, 22) == 22 && dd[0] == 0 && dd[1] == 8 && dd[2] == 5, "cm_lower: lowers across dispensers in order");
+        expect(cm_lower(dd, 3, 22) == 22 && dd[0] == 0 && dd[1] == 17 && dd[2] == 5, "cm_lower: lowers across dispensers in order");
         int16_t e[2] = {4, 6};
         expect(cm_lower(e, 2, 50) == 10 && e[0] == 4 && e[1] == 6, "cm_lower: a target above the sum changes nothing");
         expect(cm_lower(e, 2, 0) == 0 && e[0] == 0 && e[1] == 0, "cm_lower: 0 empties them");
