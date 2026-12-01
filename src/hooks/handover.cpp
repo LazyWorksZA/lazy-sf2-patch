@@ -166,7 +166,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
 }
 
 struct Applied {
-    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, routes = 0, missing = 0, destroyed = 0, kills = 0, structures = 0, consumables = 0;
+    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, routes = 0, missing = 0, destroyed = 0, kills = 0, structures = 0, consumables = 0, to_release = 0;
 };
 
 // Writes a snapshot into our world, `age` seconds after it was taken. The objects keep their REMOTEOBJECT state.
@@ -282,12 +282,14 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         int wp = -1;
         if (world_flight_waypoint(f.slot, &wp, true, f.waypoint)) ++r.flights;
     }
-    for (const net::HandoverRoute& x : s.routes) {
-        int idx = -1;
-        if (world_ground_route(x.slot, &idx, true, x.index)) ++r.routes;
-    }
+    // The clock first: a convoy's start delay is an absolute time on it, so its next update releases it.
     const float t10 = static_cast<float>(s.head.clock_ms / 1000.0 + age), t14 = static_cast<float>(s.head.clock2_ms / 1000.0 + age);
     if (s.head.clock_ms) world_set_mission_clock(t10, t14);
+    for (const net::HandoverRoute& x : s.routes) {
+        int idx = -1, fl = 0;
+        if ((x.flags & 1) && world_ground_route(x.slot, &idx, false, 0, &fl) && !(fl & 1)) ++r.to_release;
+        if (world_ground_route(x.slot, &idx, true, x.index)) ++r.routes;
+    }
     return r;
 }
 
@@ -526,10 +528,10 @@ void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt
     const Applied a = apply_snapshot(s, rtt_s * 0.5);
     g_arbiter.on_complete(slot, true);
     LOG("handover: client %d's world taken over: %d aircraft, %d vehicles (%d damage raised), %d flights, %d routes, %d structures "
-        "written, %d aircraft with fewer gun rounds, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; "
+        "written, %d aircraft with fewer rounds or countermeasures, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s, %d convoys to be released by the clock; "
         "we own the world and stream it",
         slot + 1, a.aircraft, a.vehicles, a.damaged, a.flights, a.routes, a.structures, a.consumables, a.destroyed, a.kills, a.missing,
-        s.head.clock_ms / 1000.0);
+        s.head.clock_ms / 1000.0, a.to_release);
     answer(slot, b.epoch, net::kHandoverTaken);
 }
 
