@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -439,15 +440,20 @@ bool host_lobby_view(net::HostCore::LobbyView* out);
 /// <summary>host.cpp: the joined pilots' complete inventories, and the callsigns of those still sending one.</summary>
 bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
 /// <summary>host.cpp: each joined pilot's callsign and inventory (complete or still arriving).</summary>
-bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out);
+bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want);
 /// <summary>A joined pilot that cannot fly the armed mission, and why ("missing: ...; differs: ...").</summary>
 struct HostPilotLack {
     std::string callsign, diff;
 };
+struct HostMissionReport {
+    std::vector<HostPilotLack> lacks;
+    std::vector<std::string> waiting;  // joined pilots whose inventory has not all arrived
+    size_t pilots = 0;                 // joined pilots
+};
 /// <summary>world_sync.cpp, menu thread: the joined pilots whose complete inventories lack what the mission armed and
-/// published as mission_id uses. False when no such mission is armed or no lobby is hosted. Logs each result once per
-/// mission and pilot; compares again whenever an inventory or the mission changes.</summary>
-bool host_mission_lacks(uint32_t mission_id, std::vector<HostPilotLack>* out);
+/// published as mission_id uses, and those not checked yet. False when no such mission is armed or no lobby is
+/// hosted. Logs each result once per mission and pilot; compares again when an inventory or the mission changes.</summary>
+bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out);
 uint8_t host_lobby_seat(int want_seat);
 void host_lobby_info(const char* const lines[3]);
 void host_lobby_launch(uint32_t launch_seq);

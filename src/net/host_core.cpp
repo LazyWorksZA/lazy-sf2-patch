@@ -392,6 +392,7 @@ void HostCore::lobby_inventory_chunk(const LobbyInventoryMsg& m, uint64_t from) 
     for (int i = 0; i < m.count; ++i) {
         const size_t at = static_cast<size_t>(m.first) + static_cast<size_t>(i);
         inv->e[at] = m.e[i];
+        ++inv->version;
         if (!inv->got[at]) {
             inv->got[at] = 1;
             ++inv->have;
@@ -415,7 +416,7 @@ void HostCore::lobby_inventories(std::vector<std::vector<InventoryEntry>>* compl
     }
 }
 
-std::vector<HostCore::LobbyPilotInventory> HostCore::lobby_pilot_inventories() const {
+std::vector<HostCore::LobbyPilotInventory> HostCore::lobby_pilot_inventories(const std::function<bool(uint32_t, uint32_t)>& want) const {
     std::lock_guard<std::mutex> lock(mission_mx_);
     uint32_t tags[LobbyBook::kMax];
     const char* names[LobbyBook::kMax];
@@ -428,7 +429,8 @@ std::vector<HostCore::LobbyPilotInventory> HostCore::lobby_pilot_inventories() c
         for (const Inventory& x : inventories_) {
             if (x.tag != tags[i]) continue;
             p.complete = x.total > 0 && x.have == x.total;
-            p.e = x.e;
+            p.version = x.version;
+            if (p.complete && want(p.tag, p.version)) p.e = x.e;
         }
         out.push_back(std::move(p));
     }

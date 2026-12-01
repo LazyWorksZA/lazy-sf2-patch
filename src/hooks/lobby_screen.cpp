@@ -669,20 +669,19 @@ void show_roster(const Roster& r) {
 /// <summary>Host: warns on the status line, and marks in the roster, the joined pilots whose inventories say they
 /// cannot fly the shared mission. Only a warning: the host can still launch.</summary>
 void show_host_warning(uint32_t mission_id) {
-    std::vector<HostPilotLack> lacks;
+    HostMissionReport rep;
     g_lacking.clear();
-    const bool have = host_mission_lacks(mission_id, &lacks);
-    if (have)
-        for (const HostPilotLack& l : lacks) g_lacking.push_back(l.callsign);
+    const bool have = host_mission_lacks(mission_id, &rep);
+    for (const HostPilotLack& l : rep.lacks) g_lacking.push_back(l.callsign);
     std::vector<std::pair<std::string, std::string>> pairs;
-    for (const HostPilotLack& l : lacks) pairs.emplace_back(l.callsign, l.diff);
-    const std::string text = host_warning_text(pairs);
+    for (const HostPilotLack& l : rep.lacks) pairs.emplace_back(l.callsign, l.diff);
+    // No line while nobody has joined or no mission is shared; "everyone is fine" only when every pilot was checked.
+    std::string text = host_warning_text(pairs, rep.waiting);
+    if (text.empty() && have && rep.pilots) text = "Every joined pilot has the content this mission uses.";
     if (text == g_lacking_shown) return;
     const bool cleared = text.empty();
     g_lacking_shown = text;
-    set_status(!cleared ? widen_ansi(text.c_str()).c_str()
-                        : have ? L"Every joined pilot has the content this mission uses."
-                               : L"Set up the mission when you are ready.");
+    set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : widen_ansi(text.c_str()).c_str());
 }
 
 void session_frame() {

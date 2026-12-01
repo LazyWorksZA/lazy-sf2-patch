@@ -12289,6 +12289,13 @@ void mission_content_tests() {
     inv.pop_back();
     expect(hk::host_check_pilot(mis, pool, inv) == "differs: ground objects", "host check: a ground type the pilot lacks changes the pool");
     expect(hk::host_check_pilot(mis, {}, inv).empty(), "host check: no pool to compare with leaves it out");
+    std::vector<hk::ContentEntry> wide = {{'A', "MiG-17F", 0x21}, {'A', "F-105D", 0x22}, {'G', "SA-2", 5}, {'G', "zsu-23", 6}, {'G', "Extra", 7}};
+    expect(hk::host_check_pilot(mis, pool, wide, true).empty() && hk::host_check_pilot(mis, pool, wide, false) == "differs: ground objects",
+           "host check: a filtered pool is the shared set, so the pilot's extra ground types do not count");
+    wide.erase(wide.begin() + 3);
+    expect(hk::host_check_pilot(mis, pool, wide, true) == "differs: ground objects", "host check: a shared type the pilot lacks still counts");
+    expect(hk::host_warning_text({}, {"Viper"}) == "Viper: not checked yet." && hk::host_warning_text({}).empty(),
+           "host warning: pilots not checked yet are named");
     inv[0].hash = 0;
     inv.pop_back();
     expect(hk::host_check_pilot(mis, pool, inv) == "missing: MiG-17F; differs: ground objects",
@@ -12297,7 +12304,7 @@ void mission_content_tests() {
                hk::host_warning_text({{"Phantom", "differs: MiG-17F; ground objects"}}) ==
                    "Phantom cannot fly this mission: differs: MiG-17F; ground objects." &&
                hk::host_warning_text({{"A", "x"}, {"B", "y"}}).find("2 pilots cannot fly this mission: A, B") == 0 &&
-               hk::host_warning_text({{"A", "x"}, {"B", "y"}, {"C", "z"}, {"D", "w"}}).find("A, B, C and 1 more") != std::string::npos,
+               hk::host_warning_text({{"A", "x"}, {"B", "y"}, {"C", "z"}, {"D", "w"}}).find("A, B, C, +1 more") != std::string::npos,
            "host warning: none, one pilot with the details, several named");
 }
 

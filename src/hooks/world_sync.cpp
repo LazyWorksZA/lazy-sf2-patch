@@ -645,6 +645,8 @@ SharedTypes g_host_shared;   // ... and the set itself
 // pilot's inventory (host_mission_lacks). The menu thread writes and reads them.
 struct HostMissionContent {
     uint32_t id = 0;
+    uint32_t seq = 0;  // counts publications: a cached check is for one of them
+    bool pool_is_shared = false;
     std::vector<ContentEntry> entries;
     std::vector<std::string> pool;
 };
@@ -1410,7 +1412,9 @@ void publish_mission(const Armed& a) {
     static std::string listed;
     static std::vector<ContentEntry> listed_entries;
     static std::vector<std::string> listed_pool;
-    if (a.msn_path != listed_path || msn.size() != listed_size) {
+    static std::string listed_shared;
+    if (a.msn_path != listed_path || msn.size() != listed_size || g_armed_shared != listed_shared) {
+        listed_shared = g_armed_shared;
         listed_entries = mission_content(msn, g_host_shared.empty() ? nullptr : &g_host_shared);
         listed = format_content(listed_entries);
         listed_pool.clear();
@@ -1435,7 +1439,7 @@ void publish_mission(const Armed& a) {
             friendly.size(), g_seat_flights.size());
     logged_friendly = friendly.size();
     host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
-    g_host_content = HostMissionContent{id, listed_entries, listed_pool};
+    g_host_content = HostMissionContent{id, g_host_content.seq + 1, !g_host_shared.empty(), listed_entries, listed_pool};
     g_published_id = id;
     g_published_theatre = a.sidecar.theatre;
     int seats = 0;
@@ -2364,26 +2368,41 @@ HostStream* g_hs = nullptr;  // game thread
 
 }  // namespace
 
-bool host_mission_lacks(uint32_t mission_id, std::vector<HostPilotLack>* out) {
+bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out) {
     if (!mission_id || g_host_content.id != mission_id) return false;
+    // Each pilot's result is kept for one publication and one version of its inventory.
+    struct Checked {
+        uint32_t seq, tag, version;
+        std::string diff;
+    };
+    static std::unordered_map<std::string, Checked> checked;
+    const uint32_t seq = g_host_content.seq;
     std::vector<net::HostCore::LobbyPilotInventory> pilots;
-    if (!host_lobby_pilots(&pilots)) return false;
-    static std::unordered_map<std::string, std::string> logged;  // callsign -> the result last logged for the mission
-    static uint32_t logged_mission = 0;
-    if (logged_mission != mission_id) {
-        logged.clear();
-        logged_mission = mission_id;
+    const auto want = [&](uint32_t tag, uint32_t version) {
+        for (const auto& c : checked)
+            if (c.second.tag == tag && c.second.seq == seq && c.second.version == version) return false;
+        return true;
+    };
+    if (!host_lobby_pilots(&pilots, want)) return false;
+    for (auto it = checked.begin(); it != checked.end();) {  // a pilot that has left logs again when it returns
+        const bool here = std::any_of(pilots.begin(), pilots.end(), [&](const auto& p) { return p.callsign == it->first; });
+        it = here ? std::next(it) : checked.erase(it);
     }
+    out->pilots = pilots.size();
     for (const auto& p : pilots) {
-        if (!p.complete) continue;
-        std::vector<ContentEntry> inv;
-        inv.reserve(p.e.size());
-        for (const auto& w : p.e) inv.push_back({static_cast<char>(w.kind), w.name, w.hash});
-        const std::string diff = host_check_pilot(g_host_content.entries, g_host_content.pool, inv);
-        const std::string result = std::to_string(p.e.size()) + "|" + diff;  // a changed inventory is logged again
-        const auto it = logged.find(p.callsign);
-        if (it == logged.end() || it->second != result) {
-            logged[p.callsign] = result;
+        if (!p.complete) {
+            out->waiting.push_back(p.callsign);
+            continue;
+        }
+        auto it = checked.find(p.callsign);
+        if (it == checked.end() || it->second.seq != seq || it->second.tag != p.tag || it->second.version != p.version) {
+            std::vector<ContentEntry> inv;
+            inv.reserve(p.e.size());
+            for (const auto& w : p.e) inv.push_back({static_cast<char>(w.kind), w.name, w.hash});
+            const std::string diff =
+                host_check_pilot(g_host_content.entries, g_host_content.pool, inv, g_host_content.pool_is_shared);
+            checked[p.callsign] = Checked{seq, p.tag, p.version, diff};
+            it = checked.find(p.callsign);
             if (diff.empty())
                 LOG("lobby: %s has what the mission uses (aircraft and ground objects from their inventory; the theatre and "
                     "weapons are not checked by the host)",
@@ -2393,10 +2412,11 @@ bool host_mission_lacks(uint32_t mission_id, std::vector<HostPilotLack>* out) {
                     "are not checked by the host)",
                     p.callsign.c_str(), diff.c_str());
         }
-        if (!diff.empty()) out->push_back({p.callsign, diff});
+        if (!it->second.diff.empty()) out->lacks.push_back({p.callsign, it->second.diff});
     }
     return true;
 }
+
 
 bool world_host_streaming() { return g_world_host.load(std::memory_order_acquire); }
 

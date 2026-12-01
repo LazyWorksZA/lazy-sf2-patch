@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -187,10 +188,12 @@ public:
         uint32_t tag = 0;
         std::string callsign;
         bool complete = false;  // every entry has arrived
-        std::vector<InventoryEntry> e;
+        uint32_t version = 0;   // changes whenever a chunk of the inventory is stored
+        std::vector<InventoryEntry> e;  // only filled when want(tag, version) said so
     };
-    /// <summary>Any thread: each joined pilot's callsign and inventory (partial while it is still arriving).</summary>
-    std::vector<LobbyPilotInventory> lobby_pilot_inventories() const;
+    /// <summary>Any thread: each joined pilot's callsign and inventory version; the entries are copied only for the
+    /// pilots want() asks for.</summary>
+    std::vector<LobbyPilotInventory> lobby_pilot_inventories(const std::function<bool(uint32_t, uint32_t)>& want) const;
     /// <summary>For a log line: the lobby book's view of tag (row, seat, last heard of), into out.</summary>
     void lobby_describe(uint32_t tag, char* out, size_t cap) const;
     uint32_t mission_id() const;
@@ -312,6 +315,7 @@ private:
     struct Inventory {  // under mission_mx_
         uint32_t tag = 0;
         uint16_t total = 0, have = 0;
+        uint32_t version = 0;
         std::vector<InventoryEntry> e;
         std::vector<uint8_t> got;
     };

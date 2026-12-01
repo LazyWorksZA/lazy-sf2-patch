@@ -1063,9 +1063,9 @@ bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* compl
     return true;
 }
 
-bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out) {
+bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want) {
     if (!g_running.load() || !g_core || !g_lobby_hash) return false;
-    *out = g_core->lobby_pilot_inventories();
+    *out = g_core->lobby_pilot_inventories(want);
     return true;
 }
 

@@ -294,7 +294,8 @@ inline std::string content_diff(const std::vector<ContentEntry>& host, const std
 /// category part is not rebuilt); it is left out when host_pool is empty or the mission's pool hash is 0. The theatre
 /// and the weapons are not in an inventory: they are not checked here (the pilot's own check covers them).</summary>
 inline std::string host_check_pilot(const std::vector<ContentEntry>& mission, const std::vector<std::string>& host_pool,
-                                    const std::vector<ContentEntry>& pilot_inv, size_t max_names = 4) {
+                                    const std::vector<ContentEntry>& pilot_inv, bool pool_is_shared_subset = false,
+                                    size_t max_names = 4) {
     std::vector<ContentEntry> local;
     std::vector<ContentEntry> wanted;
     for (const ContentEntry& e : mission) {
@@ -307,11 +308,16 @@ inline std::string host_check_pilot(const std::vector<ContentEntry>& mission, co
             if (e.hash == 0 || host_pool.empty()) continue;
             std::vector<std::string> a, b;
             for (const std::string& n : host_pool) a.push_back(acmi::to_lower_ascii(n));
-            for (const ContentEntry& p : pilot_inv)
-                if (p.kind == 'G') b.push_back(acmi::to_lower_ascii(p.name));
             std::sort(a.begin(), a.end());
-            std::sort(b.begin(), b.end());
             a.erase(std::unique(a.begin(), a.end()), a.end());
+            for (const ContentEntry& p : pilot_inv) {
+                if (p.kind != 'G') continue;
+                const std::string n = acmi::to_lower_ascii(p.name);
+                // A filtered mission's pool is the shared set: the pilot's other types are not in it.
+                if (pool_is_shared_subset && !std::binary_search(a.begin(), a.end(), n)) continue;
+                b.push_back(n);
+            }
+            std::sort(b.begin(), b.end());
             b.erase(std::unique(b.begin(), b.end()), b.end());
             m.hash = a == b ? e.hash : e.hash ^ 1u;
         }
@@ -321,15 +327,27 @@ inline std::string host_check_pilot(const std::vector<ContentEntry>& mission, co
     return content_diff(wanted, local, max_names);
 }
 
-/// <summary>The host screen's warning line for the pilots that cannot fly the armed mission (callsign, diff): empty
-/// for none; one pilot's diff in full; several named (three at most) with the details left to the log.</summary>
-inline std::string host_warning_text(const std::vector<std::pair<std::string, std::string>>& lacking) {
-    if (lacking.empty()) return {};
-    if (lacking.size() == 1) return lacking[0].first + " cannot fly this mission: " + lacking[0].second + ".";
-    std::string names;
-    for (size_t i = 0; i < lacking.size() && i < 3; ++i) names += (i ? ", " : "") + lacking[i].first;
-    if (lacking.size() > 3) names += " and " + std::to_string(lacking.size() - 3) + " more";
-    return std::to_string(lacking.size()) + " pilots cannot fly this mission: " + names + " (details in the log).";
+/// <summary>The host screen's compatibility line: the pilots that cannot fly the armed mission (callsign, diff) and
+/// those not checked yet. Empty when both are empty. One lacking pilot gets the diff in full; several are named (three
+/// at most, then "+N more") with the details left to the log.</summary>
+inline std::string host_warning_text(const std::vector<std::pair<std::string, std::string>>& lacking,
+                                     const std::vector<std::string>& waiting = {}) {
+    auto names = [](const std::vector<std::string>& v) {
+        std::string s;
+        for (size_t i = 0; i < v.size() && i < 3; ++i) s += (i ? ", " : "") + v[i];
+        if (v.size() > 3) s += ", +" + std::to_string(v.size() - 3) + " more";
+        return s;
+    };
+    std::string out;
+    if (lacking.size() == 1) {
+        out = lacking[0].first + " cannot fly this mission: " + lacking[0].second + ".";
+    } else if (lacking.size() > 1) {
+        std::vector<std::string> n;
+        for (const auto& l : lacking) n.push_back(l.first);
+        out = std::to_string(lacking.size()) + " pilots cannot fly this mission: " + names(n) + " (details in the log).";
+    }
+    if (!waiting.empty()) out += std::string(out.empty() ? "" : " ") + names(waiting) + ": not checked yet.";
+    return out;
 }
 
 /// <summary>mission_content.cpp: the hash of an aircraft ('A') or ground object ('G') type from its own folder (a
