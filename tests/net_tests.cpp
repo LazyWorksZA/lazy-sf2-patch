@@ -12294,6 +12294,16 @@ void mission_content_tests() {
            "host check: a filtered pool is the shared set, so the pilot's extra ground types do not count");
     wide.erase(wide.begin() + 3);
     expect(hk::host_check_pilot(mis, pool, wide, true) == "differs: ground objects", "host check: a shared type the pilot lacks still counts");
+    hk::HostCheckCache cache;
+    expect(cache.store(1, 5, 1, "missing: X") && cache.store(2, 5, 1, "") && !cache.fresh(3, 5, 1) &&
+               cache.fresh(1, 5, 1) && cache.fresh(2, 5, 1) && *cache.diff(1) == "missing: X" && cache.diff(2)->empty(),
+           "host check: two pilots with one callsign are separate results, by tag");
+    expect(!cache.fresh(1, 5, 2) && !cache.store(1, 5, 2, "missing: X") && cache.fresh(1, 5, 2) && cache.store(1, 5, 3, "") &&
+               cache.store(1, 6, 3, ""),
+           "host check: a recompute with the same result is not logged again; a new result or mission is");
+    cache.prune({2});
+    expect(!cache.fresh(1, 6, 3) && cache.diff(1) == nullptr && cache.fresh(2, 5, 1) && cache.store(1, 6, 3, ""),
+           "host check: a pilot that left is forgotten, and logs again when it returns");
     expect(hk::host_warning_text({}, {"Viper"}) == "Viper: not checked yet." && hk::host_warning_text({}).empty(),
            "host warning: pilots not checked yet are named");
     inv[0].hash = 0;

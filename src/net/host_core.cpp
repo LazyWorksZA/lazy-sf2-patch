@@ -391,8 +391,8 @@ void HostCore::lobby_inventory_chunk(const LobbyInventoryMsg& m, uint64_t from) 
     }
     for (int i = 0; i < m.count; ++i) {
         const size_t at = static_cast<size_t>(m.first) + static_cast<size_t>(i);
+        if (!inv->got[at] || std::memcmp(&inv->e[at], &m.e[i], sizeof(InventoryEntry)) != 0) ++inv->version;
         inv->e[at] = m.e[i];
-        ++inv->version;
         if (!inv->got[at]) {
             inv->got[at] = 1;
             ++inv->have;

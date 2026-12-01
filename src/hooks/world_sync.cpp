@@ -2370,49 +2370,42 @@ HostStream* g_hs = nullptr;  // game thread
 
 bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out) {
     if (!mission_id || g_host_content.id != mission_id) return false;
-    // Each pilot's result is kept for one publication and one version of its inventory.
-    struct Checked {
-        uint32_t seq, tag, version;
-        std::string diff;
-    };
-    static std::unordered_map<std::string, Checked> checked;
+    static hooks::HostCheckCache checked;  // by pilot tag: callsigns are not unique
     const uint32_t seq = g_host_content.seq;
     std::vector<net::HostCore::LobbyPilotInventory> pilots;
-    const auto want = [&](uint32_t tag, uint32_t version) {
-        for (const auto& c : checked)
-            if (c.second.tag == tag && c.second.seq == seq && c.second.version == version) return false;
-        return true;
-    };
+    const auto want = [&](uint32_t tag, uint32_t version) { return !checked.fresh(tag, seq, version); };
     if (!host_lobby_pilots(&pilots, want)) return false;
-    for (auto it = checked.begin(); it != checked.end();) {  // a pilot that has left logs again when it returns
-        const bool here = std::any_of(pilots.begin(), pilots.end(), [&](const auto& p) { return p.callsign == it->first; });
-        it = here ? std::next(it) : checked.erase(it);
-    }
+    std::vector<uint32_t> tags;
+    for (const auto& p : pilots) tags.push_back(p.tag);
+    checked.prune(tags);  // a pilot that has left logs again when it returns
     out->pilots = pilots.size();
     for (const auto& p : pilots) {
         if (!p.complete) {
             out->waiting.push_back(p.callsign);
             continue;
         }
-        auto it = checked.find(p.callsign);
-        if (it == checked.end() || it->second.seq != seq || it->second.tag != p.tag || it->second.version != p.version) {
+        if (!checked.fresh(p.tag, seq, p.version)) {
+            if (p.e.empty()) {  // not copied: never check an inventory that is not there
+                out->waiting.push_back(p.callsign);
+                continue;
+            }
             std::vector<ContentEntry> inv;
             inv.reserve(p.e.size());
             for (const auto& w : p.e) inv.push_back({static_cast<char>(w.kind), w.name, w.hash});
             const std::string diff =
                 host_check_pilot(g_host_content.entries, g_host_content.pool, inv, g_host_content.pool_is_shared);
-            checked[p.callsign] = Checked{seq, p.tag, p.version, diff};
-            it = checked.find(p.callsign);
-            if (diff.empty())
-                LOG("lobby: %s has what the mission uses (aircraft and ground objects from their inventory; the theatre and "
-                    "weapons are not checked by the host)",
-                    p.callsign.c_str());
-            else
-                LOG("lobby: %s cannot fly this mission: %s (ground objects compared by type names; the theatre and weapons "
-                    "are not checked by the host)",
-                    p.callsign.c_str(), diff.c_str());
+            if (checked.store(p.tag, seq, p.version, diff)) {
+                if (diff.empty())
+                    LOG("lobby: %s has what the mission uses (aircraft and ground objects from their inventory; the theatre "
+                        "and weapons are not checked by the host)",
+                        p.callsign.c_str());
+                else
+                    LOG("lobby: %s cannot fly this mission: %s (ground objects compared by type names; the theatre and "
+                        "weapons are not checked by the host)",
+                        p.callsign.c_str(), diff.c_str());
+            }
         }
-        if (!it->second.diff.empty()) out->lacks.push_back({p.callsign, it->second.diff});
+        if (const std::string* d = checked.diff(p.tag); d && !d->empty()) out->lacks.push_back({p.callsign, *d});
     }
     return true;
 }

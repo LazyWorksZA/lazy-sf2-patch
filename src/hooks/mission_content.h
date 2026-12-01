@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -326,6 +327,40 @@ inline std::string host_check_pilot(const std::vector<ContentEntry>& mission, co
     }
     return content_diff(wanted, local, max_names);
 }
+
+/// <summary>The host's results of checking joined pilots against the armed mission, by pilot tag (callsigns are not
+/// unique). A result holds for one publication of the mission and one version of the pilot's inventory.</summary>
+class HostCheckCache {
+public:
+    bool fresh(uint32_t tag, uint32_t seq, uint32_t version) const {
+        const auto it = m_.find(tag);
+        return it != m_.end() && it->second.seq == seq && it->second.version == version;
+    }
+    /// <summary>Keeps a result; true when it should be logged: the pilot's first for this mission, or a different diff.
+    /// </summary>
+    bool store(uint32_t tag, uint32_t seq, uint32_t version, const std::string& diff) {
+        const auto it = m_.find(tag);
+        const bool log = it == m_.end() || it->second.seq != seq || it->second.diff != diff;
+        m_[tag] = Entry{seq, version, diff};
+        return log;
+    }
+    const std::string* diff(uint32_t tag) const {
+        const auto it = m_.find(tag);
+        return it == m_.end() ? nullptr : &it->second.diff;
+    }
+    /// <summary>Forgets the pilots that are not in tags.</summary>
+    void prune(const std::vector<uint32_t>& tags) {
+        for (auto it = m_.begin(); it != m_.end();)
+            it = std::find(tags.begin(), tags.end(), it->first) != tags.end() ? std::next(it) : m_.erase(it);
+    }
+
+private:
+    struct Entry {
+        uint32_t seq, version;
+        std::string diff;
+    };
+    std::map<uint32_t, Entry> m_;
+};
 
 /// <summary>The host screen's compatibility line: the pilots that cannot fly the armed mission (callsign, diff) and
 /// those not checked yet. Empty when both are empty. One lacking pilot gets the diff in full; several are named (three
