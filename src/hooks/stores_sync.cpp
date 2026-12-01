@@ -420,6 +420,30 @@ void stores_set_fuel(void* obj, float internal, float external) {
     }
 }
 
+bool stores_read_rounds(void* obj, int16_t rounds[4], int* guns, int16_t* chaff, int16_t* flares) {
+    Consum c;
+    const uintptr_t ao = ao_base();
+    if (!obj || !ao || !read_consumables(obj, ao, &c)) return false;
+    std::memcpy(rounds, c.rounds, sizeof(c.rounds));
+    *guns = c.guns;
+    *chaff = static_cast<int16_t>(c.chaff);
+    *flares = static_cast<int16_t>(c.flares);
+    return true;
+}
+
+void stores_set_rounds(void* obj, const int16_t* rounds, int guns) {
+    const uintptr_t ao = ao_base();
+    if (!obj || !ao) return;
+    SysRef sys[kMaxSys];
+    const int n = jet_list_systems(obj, ao, sys, kMaxSys);
+    int g = 0;
+    __try {
+        for (int i = 0; i < n && g < guns; ++i)
+            if (sys[i].vt == kRvaFixedGun) std::memcpy(sys[i].sys + jet::kGunRounds, &rounds[g++], 2);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
+
 void stores_resend() { g_tx.next_loadout = 0; }
 
 void stores_tick(void* player) {

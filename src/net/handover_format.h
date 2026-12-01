@@ -19,7 +19,8 @@ struct HandoverHead {
     uint16_t aircraft, vehicles, flights, dead, placed;
 };
 /// <summary>A live AI aircraft: pose (WorldObjState, kind/a/b its key), state word +0x5f0, damage level, throttle
-/// (input 3, 0..255), fuel (kg / 4), and up to 8 loaded stations' counts.</summary>
+/// (input 3, 0..255), fuel (kg / 4), up to 8 loaded stations' counts, and its fixed guns' rounds and the jet's chaff
+/// and flare totals.</summary>
 struct HandoverAircraft {
     WorldObjState pose;
     uint32_t state;
@@ -29,6 +30,9 @@ struct HandoverAircraft {
     uint8_t stations;
     uint8_t station[8];
     uint8_t count[8];
+    uint8_t guns;
+    uint16_t rounds[4];
+    uint16_t chaff, flares;
 };
 /// <summary>A live vehicle or ship: pose, current speed (+0x154, 0.05 m/s) and heading (+0x150, 2^-16 turns), damage.</summary>
 struct HandoverVehicle {
@@ -61,8 +65,9 @@ struct HandoverPlaced {
 static_assert(sizeof(HandoverHead) == 26);
 static_assert(sizeof(HandoverPlaced) == 5);
 static_assert(sizeof(HandoverDead) == 14);
-static_assert(sizeof(HandoverAircraft) == 60);  // 0:35 pose, 35:4 state, 39:1 damage, 40:1 throttle, 41:2 fuel,
-                                                // 43:1 stations, 44:8 station, 52:8 count
+static_assert(sizeof(HandoverAircraft) == 73);  // 0:35 pose, 35:4 state, 39:1 damage, 40:1 throttle, 41:2 fuel,
+                                                // 43:1 stations, 44:8 station, 52:8 count, 60:1 guns, 61:8 rounds,
+                                                // 69:2 chaff, 71:2 flares
 static_assert(sizeof(HandoverVehicle) == 40);
 static_assert(sizeof(HandoverFlight) == 3);
 

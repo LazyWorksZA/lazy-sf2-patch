@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Authority handover:** the world a client hands to the host now includes the damage to buildings, bridges and other placed structures, so what the client destroyed stays damaged on the host. A structure taken over at 100 is marked destroyed without an explosion or wreck, as the world stream does today. Protocol v16: v15 builds and bots are refused.
+- **Authority handover:** the world a client hands to the host now includes the damage to buildings, bridges and other placed structures, so what the client destroyed stays damaged on the host. A structure taken over at 100 is marked destroyed without an explosion or wreck, as the world stream does today. It also carries each aircraft's gun rounds, chaff and flares; the host lowers gun rounds to the client's count (they never rise), while chaff and flares are carried but not yet applied. Protocol v16: v15 builds and bots are refused.
 - **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
 - **Shared mission world: the handover keeps ground and ship damage.** When the host takes over a client's world, vehicles and ships that the client damaged but did not destroy now keep their damage level on the host. The level only rises. A unit destroyed on the client is still destroyed on the host, and its kill is logged, as before. The host's log line counts the damaged units.
 

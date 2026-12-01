@@ -650,6 +650,10 @@ size_t stores_read_entries(void* obj, net::LoadoutEntry* out, size_t max);
 void stores_apply_entries(void* obj, const net::LoadoutEntry* e, size_t n, const char* what);
 bool stores_read_fuel(void* obj, float* internal, float* external);
 void stores_set_fuel(void* obj, float internal, float external);
+/// <summary>Fixed guns' rounds (system order, up to 4; *guns is the count read) and the jet's chaff and flare totals.</summary>
+bool stores_read_rounds(void* obj, int16_t rounds[4], int* guns, int16_t* chaff, int16_t* flares);
+/// <summary>Writes the first `guns` fixed guns' rounds.</summary>
+void stores_set_rounds(void* obj, const int16_t* rounds, int guns);
 /// <summary>Seat takeover (seat_takeover.cpp): the host sends a client its seat aircraft's state after the Welcome;
 /// the client's jet takes it over in place. world_player_object: our player's aircraft, or null.</summary>
 bool seat_state_capture(int seat, void* obj, net::SeatStateMsg* out);

@@ -100,6 +100,14 @@ void collect(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
         if (rd(o + jet::kInputs, &in) && in && rd(in + jet::kInputThrottle, &thr)) x.throttle = net::throttle_to_wire(thr);
         float internal = 0, external = 0;
         if (stores_read_fuel(obj, &internal, &external)) x.fuel = net::fuel_to_wire(internal + external);
+        int16_t rounds[4] = {}, chaff = 0, flares = 0;
+        int guns = 0;
+        if (stores_read_rounds(obj, rounds, &guns, &chaff, &flares)) {
+            x.guns = static_cast<uint8_t>(guns);
+            for (int i = 0; i < guns; ++i) x.rounds[i] = static_cast<uint16_t>(rounds[i] < 0 ? 0 : rounds[i]);
+            x.chaff = static_cast<uint16_t>(chaff < 0 ? 0 : chaff);
+            x.flares = static_cast<uint16_t>(flares < 0 ? 0 : flares);
+        }
         net::LoadoutEntry e[12];
         const size_t n = stores_read_entries(obj, e, 12);
         for (size_t i = 0; i < n && x.stations < 8; ++i) {
@@ -152,7 +160,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
 }
 
 struct Applied {
-    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, missing = 0, destroyed = 0, kills = 0, structures = 0;
+    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, missing = 0, destroyed = 0, kills = 0, structures = 0, consumables = 0;
 };
 
 // Writes a snapshot into our world, `age` seconds after it was taken. The objects keep their REMOTEOBJECT state.
@@ -201,6 +209,22 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
                         want[nw++].count = x.count[i];
                     }
             stores_apply_entries(o, want, nw, "handover stores");
+        }
+        // Gun rounds only fall here. Chaff and flares are carried but not applied: the game's decrement (jet total or
+        // dispenser counts) is not settled.
+        int16_t have_r[4] = {}, ch = 0, fl = 0;
+        int ng = 0;
+        if (x.guns && stores_read_rounds(o, have_r, &ng, &ch, &fl)) {
+            bool lowered = false;
+            for (int i = 0; i < ng && i < x.guns && i < 4; ++i)
+                if (x.rounds[i] < have_r[i]) {
+                    have_r[i] = static_cast<int16_t>(x.rounds[i]);
+                    lowered = true;
+                }
+            if (lowered) {
+                stores_set_rounds(o, have_r, ng);
+                ++r.consumables;
+            }
         }
         ++r.aircraft;
     }
@@ -366,8 +390,8 @@ void probe_step() {
     const int n = world_set_remote_all(false);
     g_probe_marked = false;
     LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles (%d damage raised), %d flights, %d structures, "
-        "%d missing) and handed %d object(s) back to their AI",
-        a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.missing, n);
+        "%d with fewer rounds, %d missing) and handed %d object(s) back to their AI",
+        a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.consumables, a.missing, n);
     log_ai("at the hand-back");
     g_probe_log_at = wall_s() + 10.0;
 }
@@ -489,9 +513,9 @@ void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt
     const Applied a = apply_snapshot(s, rtt_s * 0.5);
     g_arbiter.on_complete(slot, true);
     LOG("handover: client %d's world taken over: %d aircraft, %d vehicles (%d damage raised), %d flights, %d structures "
-        "written, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; "
+        "written, %d aircraft with fewer gun rounds, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; "
         "we own the world and stream it",
-        slot + 1, a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.destroyed, a.kills, a.missing,
+        slot + 1, a.aircraft, a.vehicles, a.damaged, a.flights, a.structures, a.consumables, a.destroyed, a.kills, a.missing,
         s.head.clock_ms / 1000.0);
     answer(slot, b.epoch, net::kHandoverTaken);
 }

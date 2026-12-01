@@ -10897,6 +10897,11 @@ void handover_tests() {
         a.stations = 2;
         a.station[0] = 1;
         a.count[0] = 2;
+        a.guns = 2;
+        a.rounds[0] = 640;
+        a.rounds[1] = static_cast<uint16_t>(100 + i);
+        a.chaff = 30;
+        a.flares = static_cast<uint16_t>(i);
         s.aircraft.push_back(a);
     }
     for (int i = 0; i < 200; ++i) {
@@ -10914,13 +10919,15 @@ void handover_tests() {
         s.placed.push_back(HandoverPlaced{static_cast<uint16_t>(i / 50), static_cast<uint16_t>(i), static_cast<uint8_t>(1 + i % 100)});
     const std::vector<uint8_t> raw = serialize(s);
     HandoverSnapshot back;
-    expect(raw.size() == 26 + 80 * 60 + 200 * 40 + 30 * 3 + 20 * 14 + 300 * 5 &&
+    expect(raw.size() == 26 + 80 * 73 + 200 * 40 + 30 * 3 + 20 * 14 + 300 * 5 &&
                back.placed.empty() && deserialize(raw.data(), raw.size(), &back) && back.placed.size() == 300 &&
                back.placed[299].area == 5 && back.placed[299].index == 299 && back.placed[299].damage == 100 &&
                back.placed[0].damage == 1 && !deserialize(raw.data(), raw.size() + 1, &back) && deserialize(raw.data(), raw.size(), &back) &&
                back.dead.size() == 20 && back.dead[19].a == 49 && back.dead[19].killer_kind == 1 &&
                back.dead[19].killer_a == 2 && back.dead[19].killer_b == 1 && back.dead[19].weapon == 0xffffu + 4u &&
-               back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.vehicles[5].speed == 200 &&
+               back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.aircraft[79].guns == 2 &&
+               back.aircraft[79].rounds[0] == 640 && back.aircraft[79].rounds[1] == 179 && back.aircraft[79].chaff == 30 &&
+               back.aircraft[79].flares == 79 && back.vehicles[5].speed == 200 &&
                back.flights[29].waypoint == 3 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
            "handover: a busy mission's snapshot (80 aircraft, 200 vehicles, 30 flights, 20 kills with killer and weapon) "
            "round trips; a short one is refused");
