@@ -5,15 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Authority handover:** the world a client hands to the host now includes the damage to buildings, bridges and other placed structures, so what the client destroyed stays damaged on the host. A structure taken over at 100 is marked destroyed without an explosion or wreck, as the world stream does today. It also carries each aircraft's gun rounds, chaff and flares; the host lowers gun rounds, chaff and flares to the client's counts (they never rise). It also carries each ground group's and ship group's route progress (convoys, fleets): the host moves a group's route forward to the client's waypoint, never back and not past a finished route. A convoy or ship group with a start delay follows the synced mission clock, which the host sets before the routes, so a group released on the client is released on the host. Protocol v16: v15 builds and bots are refused.
-- **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
-- **Shared mission world: the handover keeps ground and ship damage.** When the host takes over a client's world, vehicles and ships that the client damaged but did not destroy now keep their damage level on the host. The level only rises. A unit destroyed on the client is still destroyed on the host, and its kill is logged, as before. The host's log line counts the damaged units.
-
-### Developer tools (off unless enabled)
-
-- **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
-et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
-
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
@@ -23,6 +14,7 @@ et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), kee
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Loadouts:** every pilot flies the loadout the host set for the mission.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
+- **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), only that pilot is told, and their Ready stays off. The host gets no warning yet. To fly together, generate the mission on the New page.
 
 ### Player features
 
@@ -46,6 +38,9 @@ et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), kee
 - **The log when the game folder is not writable.** A game installed under Program Files and started without administrator rights could not write `lazysf2.log`, so the mod ran without one. It now writes `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` instead, and its first line says why.
 - **Fixed: the cursor stays on the game's screen in Fullscreen with Match Windows cursor.** The Windows cursor is kept inside the game window while the game is active, and released when you switch away.
 - **Fixed: joining with the wrong password.** The Join button now waits for the host to prove the password and answer, and only then opens the lobby screen. With the wrong password (or an unknown host, or no answer within 10 s) the connect screen stays and says "Cannot connect: wrong password." (or the other reason).
+- **Authority handover:** the world a client hands to the host now includes the damage to buildings, bridges and other placed structures, so what the client destroyed stays damaged on the host. A structure taken over at 100 is marked destroyed without an explosion or wreck, as the world stream does today. It also carries each aircraft's gun rounds, chaff and flares; the host lowers gun rounds, chaff and flares to the client's counts (they never rise). It also carries each ground group's and ship group's route progress (convoys, fleets): the host moves a group's route forward to the client's waypoint, never back and not past a finished route. A convoy or ship group with a start delay follows the synced mission clock, which the host sets before the routes, so a group released on the client is released on the host. Protocol v16: v15 builds and bots are refused.
+- **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
+- **Shared mission world: the handover keeps ground and ship damage.** When the host takes over a client's world, vehicles and ships that the client damaged but did not destroy now keep their damage level on the host. The level only rises. A unit destroyed on the client is still destroyed on the host, and its kill is logged, as before. The host's log line counts the damaged units.
 
 ### Developer tools (off unless enabled)
 
@@ -93,6 +88,8 @@ et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), kee
 - **Host: a Bye sent just before a disconnect now arrives.** The host's refusals and goodbyes (for example Bye 5, wrong theatre) were discarded by the disconnect that followed them.
 - **The game keeps flying in the background during a session.** While a network session runs (the host has a client, or the client is welcomed) and Display Mode is Borderless, Alt-Tab no longer pauses the game: the flight keeps simulating and drawing, and only the keyboard, mouse and joystick are let go until you come back. This works whatever `[OtherOptions] BackgroundMode` says, and minimised the frames are paced as with BackgroundMode 1. `LAZYSF2_BG_SIM=0` turns this off (BackgroundMode still applies). Fullscreen keeps the stock pause (it logs "Borderless only" once). If the session ends while the game is in the background and BackgroundMode is 0, the stock pause applies at once. Sound follows BackgroundMode: it goes silent in the background unless BackgroundMode is 2.
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
+- **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
+et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
 ## 1.1.3 (2026-11-26)
 
 ### Tacview
