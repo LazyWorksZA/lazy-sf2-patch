@@ -344,7 +344,7 @@ bool read_slot(const SlotTable& t, int i, SlotRaw* s) {
 }
 
 struct Om {
-    uintptr_t mgr = 0, aircraft_grp = 0, ground_grp = 0;
+    uintptr_t mgr = 0, aircraft_grp = 0, ground_grp = 0, gformation_grp = 0;
 };
 bool group_named(const wchar_t* w, const wchar_t* base) {
     size_t k = 0;
@@ -367,6 +367,7 @@ bool read_om(HMODULE om, Om* o) {
             if (!nm) continue;
             if (group_named(nm, L"Aircraft")) o->aircraft_grp = grp;
             else if (group_named(nm, L"GroundObject")) o->ground_grp = grp;
+            else if (group_named(nm, L"GroundFormation")) o->gformation_grp = grp;
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1961,7 +1962,7 @@ bool resolve_obj(const Om& o, uint32_t id, BYTE** obj, int* group_kind) {
         const uintptr_t* slots = *reinterpret_cast<const uintptr_t* const*>(grp + kGrpSlots);
         if (!slots || slot >= count || slot >= kMaxGroupSlots) return false;
         *obj = reinterpret_cast<BYTE*>(slots[slot]);
-        *group_kind = grp == o.aircraft_grp ? 1 : grp == o.ground_grp ? 2 : 0;
+        *group_kind = grp == o.aircraft_grp ? 1 : grp == o.ground_grp ? 2 : grp == o.gformation_grp ? 3 : 0;
         return *obj != nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -2864,7 +2865,8 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         wt == static_cast<uint8_t>(net::WorldType::DamageState) || wt == static_cast<uint8_t>(net::WorldType::Countermeasure)) {
         uint16_t peer = 0;
         if (len >= sizeof(net::Header) + 2) std::memcpy(&peer, data + sizeof(net::Header), 2);
-        if (wt <= static_cast<uint8_t>(net::WorldType::Consumables)) stores_apply(data, len, client_avatar_object(peer));
+        if (wt <= static_cast<uint8_t>(net::WorldType::Consumables) || wt == static_cast<uint8_t>(net::WorldType::Countermeasure))
+            stores_apply(data, len, client_avatar_object(peer));
         else damage_apply(data, len, client_avatar_object(peer));
         return;
     }
@@ -3682,10 +3684,100 @@ void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void
     }
 }
 
+void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int damage, void* ctx), void* ctx) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    if (!cb || !sm || !read_areas_head(at_rva(sm, kRvaMsn), &areas, &n_areas)) return;
+    for (int i = 0; i < n_areas; ++i) {
+        AreaRaw ar{};
+        if (!read_area(areas, i, &ar)) break;
+        if (ar.active != 1) continue;
+        for (int j = 0; j < ar.n_placed; ++j) {
+            PlacedRaw p{};
+            int16_t dmg = 0;
+            if (read_placed(ar, j, &p) && read_i16(ar.placed[j] + kPlacedDamage, &dmg) && dmg > 0)
+                cb(static_cast<uint16_t>(i), static_cast<uint16_t>(p.index), dmg, ctx);
+        }
+    }
+}
+
+int world_raise_placed_damage(uint16_t area, uint16_t index, int damage) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    if (!sm) return -1;
+    BYTE* rec = find_placed(at_rva(sm, kRvaMsn), area, index);
+    int16_t here = 0;
+    if (!rec || !read_i16(rec + kPlacedDamage, &here)) return -1;
+    if (damage > 100) damage = 100;
+    if (damage <= here) return 0;
+    return write_i16(rec + kPlacedDamage, static_cast<int16_t>(damage)) ? 1 : -1;
+}
+
 int world_flight_count() {
     SlotTable t{};
     Om om;
     return world_tables(&t, &om, nullptr) ? t.first_ground : 0;
+}
+
+int world_slot_count() {
+    SlotTable t{};
+    Om om;
+    return world_tables(&t, &om, nullptr) ? t.count : 0;
+}
+
+int world_first_ground_slot() {
+    SlotTable t{};
+    Om om;
+    return world_tables(&t, &om, nullptr) ? t.first_ground : 0;
+}
+
+namespace {
+// GroundFormation: the formation's route object (GroundFormationAIClass) is at +0x24, with the index at +0x18, the count
+// at +0x14, the finished flag at +0x1c; slot 10 (+0x3590, thiscall(int)) sets the index. The release flag is +0x54 of the
+// formation. See lazy-sf2-recon: recon-notes §33.9.
+constexpr DWORD kGfStamp = 0x51d2209d, kGfSize = 0x1c000;
+constexpr DWORD kRvaGfRouteVtable = 0x1219c, kRvaGfSetIndex = 0x3590;
+constexpr size_t kGfRouteFinished = 0x1c, kGfReleased = 0x54;
+
+struct GroundRoute {
+    int index = 0, count = 0, finished = 0, released = 0;
+};
+// 0 ok, 1 not applied (not what we expect, or not forward), 2 faulted.
+int ground_route_apply(BYTE* fo, uintptr_t gf, bool set, int value, GroundRoute* r) {
+    __try {
+        BYTE* ai = *reinterpret_cast<BYTE* const*>(fo + kFormationAi);
+        if (!ai || *reinterpret_cast<const uintptr_t*>(ai) != gf + kRvaGfRouteVtable) return 2;
+        std::memcpy(&r->index, ai + kAiWaypoint, 4);
+        std::memcpy(&r->count, ai + kAiWaypointCount, 4);
+        std::memcpy(&r->finished, ai + kGfRouteFinished, 4);
+        r->released = *(fo + kGfReleased) != 0;
+        if (!set) return 0;
+        if (r->finished || value <= r->index || value >= r->count) return 1;
+        void* fn = (*reinterpret_cast<void***>(ai))[kAiSetWaypointSlot];
+        if (reinterpret_cast<uintptr_t>(fn) != gf + kRvaGfSetIndex) return 2;
+        reinterpret_cast<void(__fastcall*)(void*, void*, int)>(fn)(ai, nullptr, value);
+        return 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 2;
+    }
+}
+}  // namespace
+
+bool world_ground_route(int slot, int* index, bool set, int value, int* flags) {
+    SlotTable t{};
+    Om om;
+    if (!world_tables(&t, &om, nullptr) || slot < t.first_ground || slot >= t.count) return false;
+    const uintptr_t gf = module_if(L"GroundFormation.dll", kGfStamp, kGfSize, "GroundFormation.dll");
+    SlotRaw sr{};
+    BYTE* fo = nullptr;
+    int fg = 0;
+    if (!gf || !read_slot(t, slot, &sr) || sr.formation == 0xffffffffu || !resolve_obj(om, sr.formation, &fo, &fg) || fg != 3) return false;
+    GroundRoute r;
+    const int rc = ground_route_apply(fo, gf, set, value, &r);
+    if (rc == 2) return false;
+    *index = r.index;
+    if (flags) *flags = (r.released ? 1 : 0) | (r.finished ? 2 : 0);
+    return set ? rc == 0 : true;
 }
 
 bool world_flight_waypoint(int slot, int* wp, bool set, int value) {

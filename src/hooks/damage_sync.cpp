@@ -1,8 +1,8 @@
-// Damage, death, ejection and countermeasures across PCs (Phase 5 T6). The owner polls its jet 4 times a second
+// Damage, death and ejection across PCs (Phase 5 T6). The owner polls its jet 4 times a second
 // (damage level, fire, pilot gone, parts lost or showing damage, systems destroyed, the last attacker) and sends
 // what changed; the avatar mirrors it through the game's own remote-aircraft events (3 part lost, 0xc part shows
-// damage, 4 system destroyed, 8 level, 0xb destroy). Chaff and flare releases go out as they happen and are queued on
-// the avatar's dispenser, which releases them itself. Two hooks keep copies honest: an avatar's incoming-missile
+// damage, 4 system destroyed, 8 level, 0xb destroy). Chaff and flare releases are in stores_sync.cpp. Two hooks keep
+// copies honest: an avatar's incoming-missile
 // notice no longer leaves the auto-dispense bits set, and on a joined client a remote copy's death makes no kill
 // entry (only the owner's and the host's records count). Game thread. See lazy-sf2-recon: network-recon §11.4, §11.5.
 #include <windows.h>
@@ -26,7 +26,6 @@ void* g_o_incoming_missile = nullptr;
 namespace {
 
 constexpr double kPollEvery = 0.25, kResendEvery = 10.0;  // game seconds
-constexpr uint32_t kRvaDispenser = 0x9335c;
 constexpr size_t kObjAttacker = 0x318, kObjAttackerWeapon = 0x31c, kCompCount = 0x330, kRequestCmBits = 0x6;  // +0x5f4: 2 flares, 4 chaff
 constexpr uint32_t kFlagFire = 0x10, kFlagKillLogged = 0x80000000u, kStatePilotGone = 0x2000000u;
 constexpr int kMaxSys = 256;
@@ -105,7 +104,6 @@ struct Tx {
     double next_poll = 0, next_resend = 0;
     net::DamageStateMsg last{};
     bool have = false;
-    int chaff = -1, flares = -1;
     uint16_t seq = 0;
 };
 Tx g_tx;
@@ -115,7 +113,7 @@ bool send(const uint8_t* d, size_t n) { return host_world_active() ? host_world_
 struct Rx {
     uint32_t epoch = 0;
     net::PeerDamage peer[1 + net::kMaxClients];
-    uint64_t events = 0, cm = 0, kills_blocked = 0, notices = 0, dead_ignored = 0;
+    uint64_t events = 0, kills_blocked = 0, notices = 0, dead_ignored = 0;
 };
 Rx g_rx;
 
@@ -170,38 +168,6 @@ void apply_damage(const net::DamageStateMsg& m, BYTE* av, uintptr_t ao) {
             std::popcount(p.lose), sent, refused ? "; some REFUSED (not the interface we read)" : "");
 }
 
-void apply_cm(const net::CountermeasureMsg& m, BYTE* av, uintptr_t ao) {
-    SysRef sys[kMaxSys];
-    const int n = jet_list_systems(av, ao, sys, kMaxSys);
-    for (int i = 0; i < n; ++i) {
-        if (sys[i].vt != kRvaDispenser) continue;
-        int16_t chaff = 0, flares = 0;
-        if (!rd(sys[i].sys + jet::kDispChaffDue, &chaff) || !rd(sys[i].sys + jet::kDispFlaresDue, &flares)) return;
-        wr(sys[i].sys + jet::kDispChaffDue, static_cast<int16_t>(chaff + m.chaff));
-        wr(sys[i].sys + jet::kDispFlaresDue, static_cast<int16_t>(flares + m.flares));
-        if (log_milestone(++g_rx.cm))
-            LOG("countermeasures: peer %u released %u chaff, %u flares; queued on its avatar (%llu so far)",
-                static_cast<unsigned>(m.peer), static_cast<unsigned>(m.chaff), static_cast<unsigned>(m.flares),
-                static_cast<unsigned long long>(g_rx.cm));
-        return;
-    }
-    if (log_milestone(++g_rx.cm)) LOG("countermeasures: peer %u's avatar has no dispenser here", static_cast<unsigned>(m.peer));
-}
-
-// Every dispenser of the jet still works (a destroyed one drops its counts without releasing anything).
-bool dispensers_work(void* obj, uintptr_t ao) {
-    SysRef sys[kMaxSys];
-    const int n = jet_list_systems(obj, ao, sys, kMaxSys);
-    int found = 0;
-    for (int i = 0; i < n; ++i) {
-        if (sys[i].vt != kRvaDispenser) continue;
-        int32_t working = 0;
-        if (!rd(sys[i].sys + jet::kSysWorking, &working) || !working) return false;
-        ++found;
-    }
-    return found > 0;
-}
-
 bool is_remote_copy(void* obj) {
     uint32_t flags = 0;
     return rd(static_cast<BYTE*>(obj) + 0x0c, &flags) && (flags & world_remote_mask());
@@ -221,27 +187,6 @@ void damage_tick(void* player) {
     if (g_tx.epoch != sim_player_epoch()) {
         g_tx = Tx{};
         g_tx.epoch = sim_player_epoch();
-    }
-    // Countermeasures every step: a release goes out at once.
-    int16_t chaff = 0, flares = 0;
-    BYTE* o = static_cast<BYTE*>(player);
-    if (rd(o + jet::kChaffTotal, &chaff) && rd(o + jet::kFlareTotal, &flares)) {
-        if (g_tx.chaff >= 0 && (chaff < g_tx.chaff || flares < g_tx.flares)) {
-            int32_t level = 0;
-            const bool alive = rd(o + jet::kDamage, &level) && level < 5;
-            net::CountermeasureMsg m{};
-            const bool ok = dispensers_work(player, ao);
-            m.chaff = net::cm_released(g_tx.chaff, chaff, alive, ok);
-            m.flares = net::cm_released(g_tx.flares, flares, alive, ok);
-            if (m.chaff || m.flares) {
-                m.seq = ++g_tx.seq;
-                uint8_t buf[sizeof(m)];
-                const size_t n = net::encode(m, buf, sizeof(buf));
-                if (n) send(buf, n);
-            }
-        }
-        g_tx.chaff = chaff;
-        g_tx.flares = flares;
     }
     if (now < g_tx.next_poll) return;
     g_tx.next_poll = now + kPollEvery;
@@ -272,9 +217,6 @@ void damage_apply(const uint8_t* data, size_t len, void* avatar) {
     if (wt == static_cast<uint8_t>(net::WorldType::DamageState)) {
         net::DamageStateMsg m;
         if (net::decode(data, len, m) == net::Status::Ok) apply_damage(m, static_cast<BYTE*>(avatar), ao);
-    } else if (avatar && wt == static_cast<uint8_t>(net::WorldType::Countermeasure)) {
-        net::CountermeasureMsg m;
-        if (net::decode(data, len, m) == net::Status::Ok) apply_cm(m, static_cast<BYTE*>(avatar), ao);
     }
 }
 

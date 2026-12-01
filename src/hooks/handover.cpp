@@ -100,6 +100,14 @@ void collect(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
         if (rd(o + jet::kInputs, &in) && in && rd(in + jet::kInputThrottle, &thr)) x.throttle = net::throttle_to_wire(thr);
         float internal = 0, external = 0;
         if (stores_read_fuel(obj, &internal, &external)) x.fuel = net::fuel_to_wire(internal + external);
+        int16_t rounds[4] = {}, chaff = 0, flares = 0;
+        int guns = 0;
+        if (stores_read_rounds(obj, rounds, &guns, &chaff, &flares)) {
+            x.guns = static_cast<uint8_t>(guns);
+            for (int i = 0; i < guns; ++i) x.rounds[i] = static_cast<uint16_t>(rounds[i] < 0 ? 0 : rounds[i]);
+            x.chaff = static_cast<uint16_t>(chaff < 0 ? 0 : chaff);
+            x.flares = static_cast<uint16_t>(flares < 0 ? 0 : flares);
+        }
         net::LoadoutEntry e[12];
         const size_t n = stores_read_entries(obj, e, 12);
         for (size_t i = 0; i < n && x.stations < 8; ++i) {
@@ -124,6 +132,12 @@ void collect(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
     }
 }
 
+void collect_placed(uint16_t area, uint16_t index, int damage, void* ctx) {
+    net::HandoverSnapshot& s = *static_cast<Build*>(ctx)->s;
+    if (s.placed.size() < net::kHandoverMaxPlaced)
+        s.placed.push_back(net::HandoverPlaced{area, index, static_cast<uint8_t>(damage > 100 ? 100 : damage)});
+}
+
 net::HandoverSnapshot build_snapshot(uint32_t epoch) {
     net::HandoverSnapshot s;
     s.head.epoch = epoch;
@@ -135,17 +149,24 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
     }
     Build b{&s};
     world_for_each_object(collect, &b);
+    world_for_each_placed_damage(collect_placed, &b);
     const int flights = world_flight_count();
     for (int i = 0; i < flights; ++i) {
         int wp = -1;
         if (world_flight_waypoint(i, &wp, false, 0) && wp >= 0 && wp < 256)
             s.flights.push_back(net::HandoverFlight{static_cast<uint16_t>(i), static_cast<uint8_t>(wp)});
     }
+    const int slots = world_slot_count();
+    for (int i = world_first_ground_slot(); i < slots; ++i) {
+        int idx = -1, fl = 0;
+        if (s.routes.size() < net::kHandoverMaxRoutes && world_ground_route(i, &idx, false, 0, &fl) && idx >= 0 && idx < 256)
+            s.routes.push_back(net::HandoverRoute{static_cast<uint16_t>(i), static_cast<uint8_t>(idx), static_cast<uint8_t>(fl & 1)});
+    }
     return s;
 }
 
 struct Applied {
-    int aircraft = 0, vehicles = 0, flights = 0, missing = 0, destroyed = 0, kills = 0;
+    int aircraft = 0, vehicles = 0, damaged = 0, flights = 0, routes = 0, missing = 0, destroyed = 0, kills = 0, structures = 0, consumables = 0, to_release = 0;
 };
 
 // Writes a snapshot into our world, `age` seconds after it was taken. The objects keep their REMOTEOBJECT state.
@@ -195,6 +216,25 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
                     }
             stores_apply_entries(o, want, nw, "handover stores");
         }
+        // Gun rounds, chaff and flares only fall here. The countermeasures are checked against the dispensers' own sum,
+        // not the jet totals, which can be stale on this frame.
+        int16_t have_r[4] = {}, ch = 0, fl = 0;
+        int ng = 0;
+        bool lowered = false;
+        if (x.guns && stores_read_rounds(o, have_r, &ng, &ch, &fl)) {
+            bool guns_lowered = false;
+            for (int i = 0; i < ng && i < x.guns && i < 4; ++i)
+                if (x.rounds[i] < have_r[i]) {
+                    have_r[i] = static_cast<int16_t>(x.rounds[i]);
+                    guns_lowered = true;
+                }
+            if (guns_lowered) {
+                stores_set_rounds(o, have_r, ng);
+                lowered = true;
+            }
+        }
+        if (stores_set_countermeasures(o, x.chaff, x.flares)) lowered = true;
+        if (lowered) ++r.consumables;
         ++r.aircraft;
     }
     for (const net::HandoverVehicle& x : s.vehicles) {
@@ -212,6 +252,11 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         wr(o + kObjAngles, p.ang);
         wr(o + kObjSpeed, static_cast<float>(x.speed / 20.0));
         wr(o + kObjHeading, ang_back(x.heading));
+        // Damage only rises, as on the aircraft; destruction (5) goes through the dead list and its kill event.
+        if (x.damage > here && x.damage < 5) {
+            wr(o + jet::kDamage, static_cast<int32_t>(x.damage));
+            ++r.damaged;
+        }
         ++r.vehicles;
     }
     for (const net::HandoverDead& d : s.dead) {
@@ -228,12 +273,23 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         if (d.killer_kind) world_object_of_key(d.killer_kind, d.killer_a, d.killer_b, &killer);
         if (world_log_kill(o, killer, d.weapon) == 0) ++r.kills;
     }
+    for (const net::HandoverPlaced& x : s.placed) {
+        const int rc = world_raise_placed_damage(x.area, x.index, x.damage);
+        if (rc == 1) ++r.structures;
+        else if (rc < 0) ++r.missing;
+    }
     for (const net::HandoverFlight& f : s.flights) {
         int wp = -1;
         if (world_flight_waypoint(f.slot, &wp, true, f.waypoint)) ++r.flights;
     }
+    // The clock first: a convoy's start delay is an absolute time on it, so its next update releases it.
     const float t10 = static_cast<float>(s.head.clock_ms / 1000.0 + age), t14 = static_cast<float>(s.head.clock2_ms / 1000.0 + age);
     if (s.head.clock_ms) world_set_mission_clock(t10, t14);
+    for (const net::HandoverRoute& x : s.routes) {
+        int idx = -1, fl = 0;
+        if ((x.flags & 1) && world_ground_route(x.slot, &idx, false, 0, &fl) && !(fl & 1)) ++r.to_release;
+        if (world_ground_route(x.slot, &idx, true, x.index)) ++r.routes;
+    }
     return r;
 }
 
@@ -271,9 +327,10 @@ bool queue_offer(const net::HandoverSnapshot& s) {
         net::encode(c, cm.data(), cm.size());
         g_out.push_back(std::move(cm));
     }
-    LOG("handover: our world offered to the host: %zu aircraft, %zu vehicles, %zu flights, clock %.1f s; %zu bytes, %u "
+    LOG("handover: our world offered to the host: %zu aircraft, %zu vehicles, %zu flights, %zu routes, %zu damaged structures, clock %.1f s; %zu bytes, %u "
         "bytes packed in %u chunks",
-        s.aircraft.size(), s.vehicles.size(), s.flights.size(), s.head.clock_ms / 1000.0, raw.size(),
+        s.aircraft.size(), s.vehicles.size(), s.flights.size(), s.routes.size(), s.placed.size(), s.head.clock_ms / 1000.0,
+        raw.size(),
         static_cast<unsigned>(b.packed), static_cast<unsigned>(b.chunks));
     return true;
 }
@@ -339,17 +396,17 @@ void probe_step() {
         g_probe_snap = build_snapshot(new_epoch());
         const int r = world_set_remote_all(true);
         g_probe_marked = r > 0;
-        LOG("handover probe: captured %zu aircraft, %zu vehicles, %zu flights at clock %.1f s; world marked remote: %s",
-            g_probe_snap.aircraft.size(), g_probe_snap.vehicles.size(), g_probe_snap.flights.size(),
+        LOG("handover probe: captured %zu aircraft, %zu vehicles, %zu flights, %zu routes at clock %.1f s; world marked remote: %s",
+            g_probe_snap.aircraft.size(), g_probe_snap.vehicles.size(), g_probe_snap.flights.size(), g_probe_snap.routes.size(),
             g_probe_snap.head.clock_ms / 1000.0, g_probe_marked ? "yes" : "NO");
         return;
     }
     const Applied a = apply_snapshot(g_probe_snap, 0.0);
     const int n = world_set_remote_all(false);
     g_probe_marked = false;
-    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles, %d flights, %d missing) and handed %d "
-        "object(s) back to their AI",
-        a.aircraft, a.vehicles, a.flights, a.missing, n);
+    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles (%d damage raised), %d flights, %d routes, %d structures, "
+        "%d with fewer rounds, %d missing) and handed %d object(s) back to their AI",
+        a.aircraft, a.vehicles, a.damaged, a.flights, a.routes, a.structures, a.consumables, a.missing, n);
     log_ai("at the hand-back");
     g_probe_log_at = wall_s() + 10.0;
 }
@@ -470,9 +527,11 @@ void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt
     }
     const Applied a = apply_snapshot(s, rtt_s * 0.5);
     g_arbiter.on_complete(slot, true);
-    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles, %d flights written, %d destroyed as there "
-        "(%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; we own the world and stream it",
-        slot + 1, a.aircraft, a.vehicles, a.flights, a.destroyed, a.kills, a.missing, s.head.clock_ms / 1000.0);
+    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles (%d damage raised), %d flights, %d routes, %d structures "
+        "written, %d aircraft with fewer rounds or countermeasures, %d destroyed as there (%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s, %d convoys to be released by the clock; "
+        "we own the world and stream it",
+        slot + 1, a.aircraft, a.vehicles, a.damaged, a.flights, a.routes, a.structures, a.consumables, a.destroyed, a.kills, a.missing,
+        s.head.clock_ms / 1000.0, a.to_release);
     answer(slot, b.epoch, net::kHandoverTaken);
 }
 

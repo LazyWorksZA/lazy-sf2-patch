@@ -81,6 +81,7 @@
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
 #include "net/handover_format.h"
+#include "net/cm_logic.h"
 #include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
@@ -2004,7 +2005,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v15") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v16") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -10885,6 +10886,13 @@ void damage_tests() {
     expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
                cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
+    {
+        int16_t dd[3] = {10, 20, 5};
+        expect(cm_lower(dd, 3, 22) == 22 && dd[0] == 0 && dd[1] == 17 && dd[2] == 5, "cm_lower: lowers across dispensers in order");
+        int16_t e[2] = {4, 6};
+        expect(cm_lower(e, 2, 50) == 10 && e[0] == 4 && e[1] == 6, "cm_lower: a target above the sum changes nothing");
+        expect(cm_lower(e, 2, 0) == 0 && e[0] == 0 && e[1] == 0, "cm_lower: 0 empties them");
+    }
     tprintf("    estimate: 47 B a damage change (a few in a fight, plus one every 10 s), 10 B a chaff/flare release\n");
 
     bot::DamageStep s0 = bot::damage_script_at(1.0), s1 = bot::damage_script_at(7.0), s2 = bot::damage_script_at(12.5);
@@ -11079,6 +11087,11 @@ void handover_tests() {
         a.stations = 2;
         a.station[0] = 1;
         a.count[0] = 2;
+        a.guns = 2;
+        a.rounds[0] = 640;
+        a.rounds[1] = static_cast<uint16_t>(100 + i);
+        a.chaff = 30;
+        a.flares = static_cast<uint16_t>(i);
         s.aircraft.push_back(a);
     }
     for (int i = 0; i < 200; ++i) {
@@ -11090,17 +11103,48 @@ void handover_tests() {
         s.vehicles.push_back(v);
     }
     for (int i = 0; i < 30; ++i) s.flights.push_back(HandoverFlight{static_cast<uint16_t>(i), 3});
+    for (int i = 0; i < 12; ++i)
+        s.routes.push_back(HandoverRoute{static_cast<uint16_t>(40 + i), static_cast<uint8_t>(i), static_cast<uint8_t>(i & 1)});
     for (int i = 0; i < 20; ++i)
         s.dead.push_back(HandoverDead{1, static_cast<uint16_t>(30 + i), 0, 1, 2, 1, 0xffffu + 4u});
+    for (int i = 0; i < 300; ++i)
+        s.placed.push_back(HandoverPlaced{static_cast<uint16_t>(i / 50), static_cast<uint16_t>(i), static_cast<uint8_t>(1 + i % 100)});
     const std::vector<uint8_t> raw = serialize(s);
     HandoverSnapshot back;
-    expect(raw.size() == 24 + 80 * 60 + 200 * 40 + 30 * 3 + 20 * 14 && deserialize(raw.data(), raw.size(), &back) &&
+    expect(raw.size() == 28 + 80 * 73 + 200 * 40 + 30 * 3 + 12 * 4 + 20 * 14 + 300 * 5 &&
+               back.placed.empty() && deserialize(raw.data(), raw.size(), &back) && back.placed.size() == 300 &&
+               back.placed[299].area == 5 && back.placed[299].index == 299 && back.placed[299].damage == 100 &&
+               back.placed[0].damage == 1 && !deserialize(raw.data(), raw.size() + 1, &back) && deserialize(raw.data(), raw.size(), &back) &&
                back.dead.size() == 20 && back.dead[19].a == 49 && back.dead[19].killer_kind == 1 &&
                back.dead[19].killer_a == 2 && back.dead[19].killer_b == 1 && back.dead[19].weapon == 0xffffu + 4u &&
-               back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.vehicles[5].speed == 200 &&
-               back.flights[29].waypoint == 3 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
+               back.aircraft.size() == 80 && back.aircraft[79].pose.pos[0] == 7900000 && back.aircraft[79].guns == 2 &&
+               back.aircraft[79].rounds[0] == 640 && back.aircraft[79].rounds[1] == 179 && back.aircraft[79].chaff == 30 &&
+               back.aircraft[79].flares == 79 && back.vehicles[5].speed == 200 &&
+               back.flights[29].waypoint == 3 && back.routes.size() == 12 && back.routes[11].slot == 51 &&
+               back.routes[11].index == 11 && back.routes[11].flags == 1 && back.head.clock_ms == 812000 && !deserialize(raw.data(), raw.size() - 1, &back),
            "handover: a busy mission's snapshot (80 aircraft, 200 vehicles, 30 flights, 20 kills with killer and weapon) "
            "round trips; a short one is refused");
+    {
+        HandoverSnapshot big = s;
+        big.placed.assign(kHandoverMaxPlaced + 1, HandoverPlaced{0, 1, 100});
+        const std::vector<uint8_t> rb = serialize(big);
+        HandoverSnapshot ok = s, tmp;
+        ok.placed.assign(kHandoverMaxPlaced, HandoverPlaced{0, 1, 100});
+        const std::vector<uint8_t> ro = serialize(ok);
+        std::vector<uint8_t> cut = raw;
+        cut.resize(cut.size() - 3);  // a structure list cut mid-record
+        expect(!deserialize(rb.data(), rb.size(), &tmp) && deserialize(ro.data(), ro.size(), &tmp) && !deserialize(cut.data(), cut.size(), &tmp),
+               "handover: an oversized or truncated structure list is refused");
+        HandoverSnapshot manyr = s, okr = s;
+        manyr.routes.assign(kHandoverMaxRoutes + 1, HandoverRoute{40, 1, 0});
+        okr.routes.assign(kHandoverMaxRoutes, HandoverRoute{40, 1, 0});
+        const std::vector<uint8_t> rr = serialize(manyr), rok = serialize(okr);
+        std::vector<uint8_t> cutr = rok;
+        cutr.resize(cutr.size() - 1);
+        expect(!deserialize(rr.data(), rr.size(), &tmp) && deserialize(rok.data(), rok.size(), &tmp) &&
+                   tmp.routes.size() == kHandoverMaxRoutes && !deserialize(cutr.data(), cutr.size(), &tmp),
+               "handover: an oversized or truncated route list is refused");
+    }
     std::vector<uint8_t> packed, out;
     uint32_t crc = 0;
     expect(pack_handover(raw, &packed, &crc) && unpack_handover(packed, crc, static_cast<uint32_t>(raw.size()), &out) &&
@@ -12860,7 +12904,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 15 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 16 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }

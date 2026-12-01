@@ -47,14 +47,18 @@ std::vector<uint8_t> serialize(const HandoverSnapshot& s) {
     h.aircraft = static_cast<uint16_t>(s.aircraft.size());
     h.vehicles = static_cast<uint16_t>(s.vehicles.size());
     h.flights = static_cast<uint16_t>(s.flights.size());
+    h.routes = static_cast<uint16_t>(s.routes.size());
     h.dead = static_cast<uint16_t>(s.dead.size());
+    h.placed = static_cast<uint16_t>(s.placed.size());
     v.reserve(sizeof(h) + s.aircraft.size() * sizeof(HandoverAircraft) + s.vehicles.size() * sizeof(HandoverVehicle) +
-              s.flights.size() * sizeof(HandoverFlight) + s.dead.size() * sizeof(HandoverDead));
+              s.flights.size() * sizeof(HandoverFlight) + s.routes.size() * sizeof(HandoverRoute) + s.dead.size() * sizeof(HandoverDead) + s.placed.size() * sizeof(HandoverPlaced));
     put(v, h);
     for (const auto& a : s.aircraft) put(v, a);
     for (const auto& x : s.vehicles) put(v, x);
     for (const auto& f : s.flights) put(v, f);
+    for (const auto& x : s.routes) put(v, x);
     for (const auto& d : s.dead) put(v, d);
+    for (const auto& x : s.placed) put(v, x);
     return v;
 }
 
@@ -62,9 +66,11 @@ bool deserialize(const uint8_t* data, size_t len, HandoverSnapshot* out) {
     if (!data || len < sizeof(HandoverHead)) return false;
     HandoverSnapshot s;
     std::memcpy(&s.head, data, sizeof(s.head));
+    if (s.head.placed > kHandoverMaxPlaced || s.head.routes > kHandoverMaxRoutes) return false;
     const size_t want = sizeof(HandoverHead) + s.head.aircraft * sizeof(HandoverAircraft) +
                         s.head.vehicles * sizeof(HandoverVehicle) + s.head.flights * sizeof(HandoverFlight) +
-                        s.head.dead * sizeof(HandoverDead);
+                        s.head.routes * sizeof(HandoverRoute) +
+                        s.head.dead * sizeof(HandoverDead) + s.head.placed * sizeof(HandoverPlaced);
     if (len != want) return false;
     const uint8_t* p = data + sizeof(HandoverHead);
     s.aircraft.resize(s.head.aircraft);
@@ -76,8 +82,14 @@ bool deserialize(const uint8_t* data, size_t len, HandoverSnapshot* out) {
     p += s.vehicles.size() * sizeof(HandoverVehicle);
     if (!s.flights.empty()) std::memcpy(s.flights.data(), p, s.flights.size() * sizeof(HandoverFlight));
     p += s.flights.size() * sizeof(HandoverFlight);
+    s.routes.resize(s.head.routes);
+    if (!s.routes.empty()) std::memcpy(s.routes.data(), p, s.routes.size() * sizeof(HandoverRoute));
+    p += s.routes.size() * sizeof(HandoverRoute);
     s.dead.resize(s.head.dead);
     if (!s.dead.empty()) std::memcpy(s.dead.data(), p, s.dead.size() * sizeof(HandoverDead));
+    p += s.dead.size() * sizeof(HandoverDead);
+    s.placed.resize(s.head.placed);
+    if (!s.placed.empty()) std::memcpy(s.placed.data(), p, s.placed.size() * sizeof(HandoverPlaced));
     *out = std::move(s);
     return true;
 }

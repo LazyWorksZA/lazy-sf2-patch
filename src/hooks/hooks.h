@@ -650,6 +650,13 @@ size_t stores_read_entries(void* obj, net::LoadoutEntry* out, size_t max);
 void stores_apply_entries(void* obj, const net::LoadoutEntry* e, size_t n, const char* what);
 bool stores_read_fuel(void* obj, float* internal, float* external);
 void stores_set_fuel(void* obj, float internal, float external);
+/// <summary>Fixed guns' rounds (system order, up to 4; *guns is the count read) and the jet's chaff and flare totals.</summary>
+bool stores_read_rounds(void* obj, int16_t rounds[4], int* guns, int16_t* chaff, int16_t* flares);
+/// <summary>Writes the first `guns` fixed guns' rounds.</summary>
+void stores_set_rounds(void* obj, const int16_t* rounds, int guns);
+/// <summary>Lowers the jet's chaff and flares to the targets across its dispensers (never raises; the due-counts are
+/// untouched). True when either was lowered.</summary>
+bool stores_set_countermeasures(void* obj, int chaff, int flares);
 /// <summary>Seat takeover (seat_takeover.cpp): the host sends a client its seat aircraft's state after the Welcome;
 /// the client's jet takes it over in place. world_player_object: our player's aircraft, or null.</summary>
 bool seat_state_capture(int seat, void* obj, net::SeatStateMsg* out);
@@ -715,8 +722,19 @@ bool world_remote_deferred();
 void world_remote_now();
 int world_set_remote_all(bool remote);
 void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx);
+/// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
+/// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
+/// already as high, -1 not found).</summary>
+void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int damage, void* ctx), void* ctx);
+int world_raise_placed_damage(uint16_t area, uint16_t index, int damage);
 int world_flight_count();
 bool world_flight_waypoint(int slot, int* wp, bool set, int value);
+int world_slot_count();
+int world_first_ground_slot();
+/// <summary>A ground group's or ship group's route index (its formation's route +0x18). With `set`, moves it forward
+/// only (not past a finished route), through the route's own setter, and returns true if it did; `*index` is the index
+/// before. `flags` (bit 0 released, bit 1 finished) is read, never written. Game thread.</summary>
+bool world_ground_route(int slot, int* index, bool set, int value, int* flags = nullptr);
 bool world_remote_on();
 uint32_t world_remote_mask();
 uint32_t world_remote_mask_ground();
