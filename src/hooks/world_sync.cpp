@@ -344,7 +344,7 @@ bool read_slot(const SlotTable& t, int i, SlotRaw* s) {
 }
 
 struct Om {
-    uintptr_t mgr = 0, aircraft_grp = 0, ground_grp = 0;
+    uintptr_t mgr = 0, aircraft_grp = 0, ground_grp = 0, gformation_grp = 0;
 };
 bool group_named(const wchar_t* w, const wchar_t* base) {
     size_t k = 0;
@@ -367,6 +367,7 @@ bool read_om(HMODULE om, Om* o) {
             if (!nm) continue;
             if (group_named(nm, L"Aircraft")) o->aircraft_grp = grp;
             else if (group_named(nm, L"GroundObject")) o->ground_grp = grp;
+            else if (group_named(nm, L"GroundFormation")) o->gformation_grp = grp;
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1961,7 +1962,7 @@ bool resolve_obj(const Om& o, uint32_t id, BYTE** obj, int* group_kind) {
         const uintptr_t* slots = *reinterpret_cast<const uintptr_t* const*>(grp + kGrpSlots);
         if (!slots || slot >= count || slot >= kMaxGroupSlots) return false;
         *obj = reinterpret_cast<BYTE*>(slots[slot]);
-        *group_kind = grp == o.aircraft_grp ? 1 : grp == o.ground_grp ? 2 : 0;
+        *group_kind = grp == o.aircraft_grp ? 1 : grp == o.ground_grp ? 2 : grp == o.gformation_grp ? 3 : 0;
         return *obj != nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -3770,7 +3771,7 @@ bool world_ground_route(int slot, int* index, bool set, int value, int* flags) {
     SlotRaw sr{};
     BYTE* fo = nullptr;
     int fg = 0;
-    if (!gf || !read_slot(t, slot, &sr) || sr.formation == 0xffffffffu || !resolve_obj(om, sr.formation, &fo, &fg)) return false;
+    if (!gf || !read_slot(t, slot, &sr) || sr.formation == 0xffffffffu || !resolve_obj(om, sr.formation, &fo, &fg) || fg != 3) return false;
     GroundRoute r;
     const int rc = ground_route_apply(fo, gf, set, value, &r);
     if (rc == 2) return false;

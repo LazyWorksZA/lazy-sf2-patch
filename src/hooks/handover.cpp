@@ -159,7 +159,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
     const int slots = world_slot_count();
     for (int i = world_first_ground_slot(); i < slots; ++i) {
         int idx = -1, fl = 0;
-        if (world_ground_route(i, &idx, false, 0, &fl) && idx >= 0 && idx < 256)
+        if (s.routes.size() < net::kHandoverMaxRoutes && world_ground_route(i, &idx, false, 0, &fl) && idx >= 0 && idx < 256)
             s.routes.push_back(net::HandoverRoute{static_cast<uint16_t>(i), static_cast<uint8_t>(idx), static_cast<uint8_t>(fl & 1)});
     }
     return s;

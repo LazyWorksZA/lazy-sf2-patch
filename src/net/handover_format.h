@@ -95,8 +95,8 @@ std::vector<uint8_t> serialize(const HandoverSnapshot& s);
 bool deserialize(const uint8_t* data, size_t len, HandoverSnapshot* out);
 
 inline constexpr size_t kHandoverChunkData = 80;
-inline constexpr size_t kHandoverMaxPlaced = 8000;
-inline constexpr size_t kHandoverMaxRoutes = 1024;  // 40 KB raw: inside kHandoverMaxRaw and kHandoverMaxPacked
+inline constexpr size_t kHandoverMaxPlaced = 8000;  // 40 KB raw: inside kHandoverMaxRaw and kHandoverMaxPacked
+inline constexpr size_t kHandoverMaxRoutes = 1024;
 inline constexpr uint32_t kHandoverMaxPacked = 64 * 1024, kHandoverMaxRaw = 256 * 1024;
 
 #pragma pack(push, 1)
