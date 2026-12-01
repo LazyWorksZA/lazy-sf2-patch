@@ -654,6 +654,9 @@ void stores_set_fuel(void* obj, float internal, float external);
 bool stores_read_rounds(void* obj, int16_t rounds[4], int* guns, int16_t* chaff, int16_t* flares);
 /// <summary>Writes the first `guns` fixed guns' rounds.</summary>
 void stores_set_rounds(void* obj, const int16_t* rounds, int guns);
+/// <summary>Lowers the jet's chaff and flares to the targets across its dispensers (never raises; the due-counts are
+/// untouched). True when either was lowered.</summary>
+bool stores_set_countermeasures(void* obj, int chaff, int flares);
 /// <summary>Seat takeover (seat_takeover.cpp): the host sends a client its seat aircraft's state after the Welcome;
 /// the client's jet takes it over in place. world_player_object: our player's aircraft, or null.</summary>
 bool seat_state_capture(int seat, void* obj, net::SeatStateMsg* out);

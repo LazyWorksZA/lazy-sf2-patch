@@ -210,22 +210,28 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
                     }
             stores_apply_entries(o, want, nw, "handover stores");
         }
-        // Gun rounds only fall here. Chaff and flares are carried but not applied: the game's decrement (jet total or
-        // dispenser counts) is not settled.
+        // Gun rounds, chaff and flares only fall here.
         int16_t have_r[4] = {}, ch = 0, fl = 0;
         int ng = 0;
-        if (x.guns && stores_read_rounds(o, have_r, &ng, &ch, &fl)) {
-            bool lowered = false;
-            for (int i = 0; i < ng && i < x.guns && i < 4; ++i)
-                if (x.rounds[i] < have_r[i]) {
-                    have_r[i] = static_cast<int16_t>(x.rounds[i]);
+        bool lowered = false;
+        if (stores_read_rounds(o, have_r, &ng, &ch, &fl)) {
+            if (x.guns) {
+                bool guns_lowered = false;
+                for (int i = 0; i < ng && i < x.guns && i < 4; ++i)
+                    if (x.rounds[i] < have_r[i]) {
+                        have_r[i] = static_cast<int16_t>(x.rounds[i]);
+                        guns_lowered = true;
+                    }
+                if (guns_lowered) {
+                    stores_set_rounds(o, have_r, ng);
                     lowered = true;
                 }
-            if (lowered) {
-                stores_set_rounds(o, have_r, ng);
-                ++r.consumables;
             }
+            if ((x.chaff < static_cast<uint16_t>(ch) || x.flares < static_cast<uint16_t>(fl)) &&
+                stores_set_countermeasures(o, x.chaff, x.flares))
+                lowered = true;
         }
+        if (lowered) ++r.consumables;
         ++r.aircraft;
     }
     for (const net::HandoverVehicle& x : s.vehicles) {

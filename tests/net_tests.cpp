@@ -78,6 +78,7 @@
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
 #include "net/handover_format.h"
+#include "net/cm_logic.h"
 #include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
@@ -10703,6 +10704,13 @@ void damage_tests() {
     expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
                cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
+    {
+        int16_t dd[3] = {10, 20, 5};
+        expect(cm_lower(dd, 3, 22) == 22 && dd[0] == 0 && dd[1] == 8 && dd[2] == 5, "cm_lower: lowers across dispensers in order");
+        int16_t e[2] = {4, 6};
+        expect(cm_lower(e, 2, 50) == 10 && e[0] == 4 && e[1] == 6, "cm_lower: a target above the sum changes nothing");
+        expect(cm_lower(e, 2, 0) == 0 && e[0] == 0 && e[1] == 0, "cm_lower: 0 empties them");
+    }
     std::printf("    estimate: 47 B a damage change (a few in a fight, plus one every 10 s), 10 B a chaff/flare release\n");
 
     bot::DamageStep s0 = bot::damage_script_at(1.0), s1 = bot::damage_script_at(7.0), s2 = bot::damage_script_at(12.5);

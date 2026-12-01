@@ -16,6 +16,7 @@
 #include "hooks/jet_mirror.h"
 #include "hooks/world_logic.h"
 #include "log.h"
+#include "net/cm_logic.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -495,6 +496,37 @@ void stores_set_rounds(void* obj, const int16_t* rounds, int guns) {
             if (sys[i].vt == kRvaFixedGun) std::memcpy(sys[i].sys + jet::kGunRounds, &rounds[g++], 2);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+}
+
+bool stores_set_countermeasures(void* obj, int chaff, int flares) {
+    const uintptr_t ao = ao_base();
+    if (!obj || !ao) return false;
+    SysRef sys[kMaxSys];
+    const int n = jet_list_systems(obj, ao, sys, kMaxSys);
+    bool lowered = false;
+    __try {
+        const size_t offs[2] = {jet::kDispChaff, jet::kDispFlares}, totals[2] = {jet::kChaffTotal, jet::kFlareTotal};
+        const int target[2] = {chaff, flares};
+        for (int t = 0; t < 2; ++t) {
+            int16_t c[kMaxSys];
+            BYTE* at[kMaxSys];
+            int m = 0, before = 0;
+            for (int i = 0; i < n; ++i) {
+                if (sys[i].vt != kRvaDispenser) continue;
+                std::memcpy(&c[m], sys[i].sys + offs[t], 2);
+                before += c[m] > 0 ? c[m] : 0;
+                at[m++] = sys[i].sys + offs[t];
+            }
+            const int after = net::cm_lower(c, m, target[t]);
+            if (after >= before) continue;
+            for (int i = 0; i < m; ++i) std::memcpy(at[i], &c[i], 2);
+            const int16_t total = static_cast<int16_t>(after);
+            std::memcpy(static_cast<BYTE*>(obj) + totals[t], &total, 2);
+            lowered = true;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return lowered;
 }
 
 void stores_resend() { g_tx.next_loadout = 0; }
