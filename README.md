@@ -99,6 +99,8 @@ Smaller items:
 - Voice commands to wingmen through a FoxVox plugin.
 - Tougher AI air combat: enemy pilots that are harder to out-turn and out-fly (needs recon on the AI skill settings and manoeuvre logic).
 - Mission creation: limit a new mission's aircraft to chosen DLC packs or mods (needs recon on whether the game can tell them apart).
+- Multiplayer: mission templates for generating shared missions, probably built on campaigns, since a campaign already limits the aircraft and units it uses.
+- Multiplayer lobby: let the host reopen the briefing of the mission it has generated or loaded.
 - Rear-view mirror performance: the mirror re-renders the whole world every frame; make it optional or update it less often.
 - Tacview: sharp ground everywhere at low level. The add-on streams the game's own ground tiles at native resolution around the camera (prototype works: about 0.16 ms a tile, no extra load time).
 - Tacview: record radar and weapon locks, so Tacview draws who is locked on to whom.
