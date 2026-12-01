@@ -641,6 +641,15 @@ void publish_mission(const Armed& a);  // below, with the start
 std::string g_armed_shared;  // host: the shared= lines of the mission armed and published (empty: not filtered)
 SharedTypes g_host_shared;   // ... and the set itself
 
+// Host: what the published mission uses and the ground object pool it was hashed from, for the check of each joined
+// pilot's inventory (host_mission_lacks). The menu thread writes and reads them.
+struct HostMissionContent {
+    uint32_t id = 0;
+    std::vector<ContentEntry> entries;
+    std::vector<std::string> pool;
+};
+HostMissionContent g_host_content;
+
 // Host, before the New page generates while pilots are joined: the generator (and the load and start after it) may
 // pick only the types every joined pilot's inventory has with the same hash. Not ready or not as expected: the
 // mission is generated unfiltered, and the per-mission check keeps out any pilot it does not fit.
@@ -1399,8 +1408,15 @@ void publish_mission(const Armed& a) {
     static std::wstring listed_path;
     static size_t listed_size = 0;
     static std::string listed;
+    static std::vector<ContentEntry> listed_entries;
+    static std::vector<std::string> listed_pool;
     if (a.msn_path != listed_path || msn.size() != listed_size) {
-        listed = format_content(mission_content(msn, g_host_shared.empty() ? nullptr : &g_host_shared));
+        listed_entries = mission_content(msn, g_host_shared.empty() ? nullptr : &g_host_shared);
+        listed = format_content(listed_entries);
+        listed_pool.clear();
+        if (std::vector<ContentEntry> inv; gen_inventory(&inv, nullptr))
+            for (const ContentEntry& e : inv)
+                if (e.kind == 'G' && (g_host_shared.empty() || shared_has(g_host_shared.ground, e.name))) listed_pool.push_back(e.name);
         listed_path = a.msn_path;
         listed_size = msn.size();
     }
@@ -1419,6 +1435,7 @@ void publish_mission(const Armed& a) {
             friendly.size(), g_seat_flights.size());
     logged_friendly = friendly.size();
     host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
+    g_host_content = HostMissionContent{id, listed_entries, listed_pool};
     g_published_id = id;
     g_published_theatre = a.sidecar.theatre;
     int seats = 0;
@@ -2346,6 +2363,40 @@ HostStream* g_hs = nullptr;  // game thread
 
 
 }  // namespace
+
+bool host_mission_lacks(uint32_t mission_id, std::vector<HostPilotLack>* out) {
+    if (!mission_id || g_host_content.id != mission_id) return false;
+    std::vector<net::HostCore::LobbyPilotInventory> pilots;
+    if (!host_lobby_pilots(&pilots)) return false;
+    static std::unordered_map<std::string, std::string> logged;  // callsign -> the result last logged for the mission
+    static uint32_t logged_mission = 0;
+    if (logged_mission != mission_id) {
+        logged.clear();
+        logged_mission = mission_id;
+    }
+    for (const auto& p : pilots) {
+        if (!p.complete) continue;
+        std::vector<ContentEntry> inv;
+        inv.reserve(p.e.size());
+        for (const auto& w : p.e) inv.push_back({static_cast<char>(w.kind), w.name, w.hash});
+        const std::string diff = host_check_pilot(g_host_content.entries, g_host_content.pool, inv);
+        const std::string result = std::to_string(p.e.size()) + "|" + diff;  // a changed inventory is logged again
+        const auto it = logged.find(p.callsign);
+        if (it == logged.end() || it->second != result) {
+            logged[p.callsign] = result;
+            if (diff.empty())
+                LOG("lobby: %s has what the mission uses (aircraft and ground objects from their inventory; the theatre and "
+                    "weapons are not checked by the host)",
+                    p.callsign.c_str());
+            else
+                LOG("lobby: %s cannot fly this mission: %s (ground objects compared by type names; the theatre and weapons "
+                    "are not checked by the host)",
+                    p.callsign.c_str(), diff.c_str());
+        }
+        if (!diff.empty()) out->push_back({p.callsign, diff});
+    }
+    return true;
+}
 
 bool world_host_streaming() { return g_world_host.load(std::memory_order_acquire); }
 

@@ -287,6 +287,51 @@ inline std::string content_diff(const std::vector<ContentEntry>& host, const std
     return out;
 }
 
+/// <summary>The host's view of whether one joined pilot can fly its mission, from the pilot's inventory (aircraft and
+/// ground object types with hashes) alone: "missing: ...; differs: ..." as content_diff words it, empty when the
+/// pilot can. Aircraft ('A') and ground ('G') entries are compared by hash. The ground pool ('P') hashes each type's
+/// category, which an inventory does not carry, so the pool is compared by the set of ground type names (the hash's
+/// category part is not rebuilt); it is left out when host_pool is empty or the mission's pool hash is 0. The theatre
+/// and the weapons are not in an inventory: they are not checked here (the pilot's own check covers them).</summary>
+inline std::string host_check_pilot(const std::vector<ContentEntry>& mission, const std::vector<std::string>& host_pool,
+                                    const std::vector<ContentEntry>& pilot_inv, size_t max_names = 4) {
+    std::vector<ContentEntry> local;
+    std::vector<ContentEntry> wanted;
+    for (const ContentEntry& e : mission) {
+        ContentEntry m = e;
+        if (e.kind == 'A' || e.kind == 'G') {
+            m.hash = 0;
+            for (const ContentEntry& p : pilot_inv)
+                if (p.kind == e.kind && acmi::to_lower_ascii(p.name) == acmi::to_lower_ascii(e.name)) m.hash = p.hash;
+        } else if (e.kind == 'P') {
+            if (e.hash == 0 || host_pool.empty()) continue;
+            std::vector<std::string> a, b;
+            for (const std::string& n : host_pool) a.push_back(acmi::to_lower_ascii(n));
+            for (const ContentEntry& p : pilot_inv)
+                if (p.kind == 'G') b.push_back(acmi::to_lower_ascii(p.name));
+            std::sort(a.begin(), a.end());
+            std::sort(b.begin(), b.end());
+            a.erase(std::unique(a.begin(), a.end()), a.end());
+            b.erase(std::unique(b.begin(), b.end()), b.end());
+            m.hash = a == b ? e.hash : e.hash ^ 1u;
+        }
+        wanted.push_back(e);
+        local.push_back(m);
+    }
+    return content_diff(wanted, local, max_names);
+}
+
+/// <summary>The host screen's warning line for the pilots that cannot fly the armed mission (callsign, diff): empty
+/// for none; one pilot's diff in full; several named (three at most) with the details left to the log.</summary>
+inline std::string host_warning_text(const std::vector<std::pair<std::string, std::string>>& lacking) {
+    if (lacking.empty()) return {};
+    if (lacking.size() == 1) return lacking[0].first + " cannot fly this mission: " + lacking[0].second + ".";
+    std::string names;
+    for (size_t i = 0; i < lacking.size() && i < 3; ++i) names += (i ? ", " : "") + lacking[i].first;
+    if (lacking.size() > 3) names += " and " + std::to_string(lacking.size() - 3) + " more";
+    return std::to_string(lacking.size()) + " pilots cannot fly this mission: " + names + " (details in the log).";
+}
+
 /// <summary>mission_content.cpp: the hash of an aircraft ('A') or ground object ('G') type from its own folder (a
 /// type record's data path, absolute or relative to the game folder), as the content list hashes it. 0 if missing.
 /// </summary>

@@ -415,6 +415,26 @@ void HostCore::lobby_inventories(std::vector<std::vector<InventoryEntry>>* compl
     }
 }
 
+std::vector<HostCore::LobbyPilotInventory> HostCore::lobby_pilot_inventories() const {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    uint32_t tags[LobbyBook::kMax];
+    const char* names[LobbyBook::kMax];
+    const size_t n = book_.client_tags(tags, names, LobbyBook::kMax);
+    std::vector<LobbyPilotInventory> out;
+    for (size_t i = 0; i < n; ++i) {
+        LobbyPilotInventory p;
+        p.tag = tags[i];
+        p.callsign = names[i];
+        for (const Inventory& x : inventories_) {
+            if (x.tag != tags[i]) continue;
+            p.complete = x.total > 0 && x.have == x.total;
+            p.e = x.e;
+        }
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
 void HostCore::lobby_describe(uint32_t tag, char* out, size_t cap) const {
     std::lock_guard<std::mutex> lock(mission_mx_);
     int seat = -1;

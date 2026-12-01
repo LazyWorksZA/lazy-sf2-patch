@@ -183,6 +183,14 @@ public:
     /// <summary>Any thread: the complete inventories of the pilots in the lobby (in book order), and the callsigns of
     /// those whose inventory has not all arrived.</summary>
     void lobby_inventories(std::vector<std::vector<InventoryEntry>>* complete, std::vector<std::string>* waiting) const;
+    struct LobbyPilotInventory {
+        uint32_t tag = 0;
+        std::string callsign;
+        bool complete = false;  // every entry has arrived
+        std::vector<InventoryEntry> e;
+    };
+    /// <summary>Any thread: each joined pilot's callsign and inventory (partial while it is still arriving).</summary>
+    std::vector<LobbyPilotInventory> lobby_pilot_inventories() const;
     /// <summary>For a log line: the lobby book's view of tag (row, seat, last heard of), into out.</summary>
     void lobby_describe(uint32_t tag, char* out, size_t cap) const;
     uint32_t mission_id() const;

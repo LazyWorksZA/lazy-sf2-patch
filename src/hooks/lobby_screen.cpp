@@ -4,10 +4,12 @@
 // object. See lazy-sf2-recon: recon-notes §28.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <vector>
 
 #include "acmi/ini.h"
 #include "config.h"
@@ -15,6 +17,7 @@
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/mission_content.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -595,6 +598,8 @@ Roster read_roster(bool host) {
 }
 
 bool g_refusal_shown = false;
+std::vector<std::string> g_lacking;  // host: callsigns of the pilots that cannot fly the armed mission
+std::string g_lacking_shown;         // host: the warning last put on the status line (empty: none, or cleared)
 ULONGLONG g_next_roster = 0;  // the roster is redrawn twice a second
 size_t g_rows_shown = 0;        // the rows as last drawn: a click on row n means the seat shown there
 net::LobbyRow g_rows[net::kLobbyRows] = {};
@@ -617,6 +622,9 @@ void show_roster(const Roster& r) {
                 if (you) label += L" (you)";
                 colour = you ? session_item::kRowOwn : session_item::kRowOther;
                 st = (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
+                if (host && !(row.flags & net::kLobbyRowHost) &&
+                    std::find(g_lacking.begin(), g_lacking.end(), row.callsign) != g_lacking.end())
+                    st = L"Can't fly";
             } else if (row.flags & net::kLobbyRowDead) {
                 label += L"lost";
                 st = L"Closed";
@@ -658,6 +666,25 @@ void show_roster(const Roster& r) {
     }
 }
 
+/// <summary>Host: warns on the status line, and marks in the roster, the joined pilots whose inventories say they
+/// cannot fly the shared mission. Only a warning: the host can still launch.</summary>
+void show_host_warning(uint32_t mission_id) {
+    std::vector<HostPilotLack> lacks;
+    g_lacking.clear();
+    const bool have = host_mission_lacks(mission_id, &lacks);
+    if (have)
+        for (const HostPilotLack& l : lacks) g_lacking.push_back(l.callsign);
+    std::vector<std::pair<std::string, std::string>> pairs;
+    for (const HostPilotLack& l : lacks) pairs.emplace_back(l.callsign, l.diff);
+    const std::string text = host_warning_text(pairs);
+    if (text == g_lacking_shown) return;
+    const bool cleared = text.empty();
+    g_lacking_shown = text;
+    set_status(!cleared ? widen_ansi(text.c_str()).c_str()
+                        : have ? L"Every joined pilot has the content this mission uses."
+                               : L"Set up the mission when you are ready.");
+}
+
 void session_frame() {
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
@@ -687,6 +714,7 @@ void session_frame() {
     g_next_roster = now + 500;
     const Roster r = read_roster(g_screen == Screen::Host);
     if (!r.have) return;
+    if (g_screen == Screen::Host) show_host_warning(r.mission_id);
     // Before the roster is drawn: a stale one keeps "not answering" in the header instead of its old answer time.
     if (g_screen == Screen::Join && r.age_ms > kHostGoneMs) {  // the fetch asks every second: the host is gone
         if (!g_host_gone) {
@@ -1012,6 +1040,8 @@ void init_session_screen() {
     const NetRole role = net_session_role();
     g_next_roster = 0;
     g_refusal_shown = false;
+    g_lacking_shown.clear();
+    g_lacking.clear();
     if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
     if (role != (host ? NetRole::Host : NetRole::Client)) {
         set_text(session_item::kHeader, L"Not in a session");

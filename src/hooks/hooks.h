@@ -438,6 +438,16 @@ bool host_session_start(const char* addr, uint16_t port, const char* callsign, c
 bool host_lobby_view(net::HostCore::LobbyView* out);
 /// <summary>host.cpp: the joined pilots' complete inventories, and the callsigns of those still sending one.</summary>
 bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
+/// <summary>host.cpp: each joined pilot's callsign and inventory (complete or still arriving).</summary>
+bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out);
+/// <summary>A joined pilot that cannot fly the armed mission, and why ("missing: ...; differs: ...").</summary>
+struct HostPilotLack {
+    std::string callsign, diff;
+};
+/// <summary>world_sync.cpp, menu thread: the joined pilots whose complete inventories lack what the mission armed and
+/// published as mission_id uses. False when no such mission is armed or no lobby is hosted. Logs each result once per
+/// mission and pilot; compares again whenever an inventory or the mission changes.</summary>
+bool host_mission_lacks(uint32_t mission_id, std::vector<HostPilotLack>* out);
 uint8_t host_lobby_seat(int want_seat);
 void host_lobby_info(const char* const lines[3]);
 void host_lobby_launch(uint32_t launch_seq);

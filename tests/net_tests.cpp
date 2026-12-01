@@ -12271,6 +12271,34 @@ void mission_content_tests() {
     std::vector<hk::ContentEntry> many;
     for (int i = 0; i < 7; ++i) many.push_back({'W', "W" + std::to_string(i), 1});
     expect(hk::content_diff(many, {}, 4) == "missing: W0, W1, W2, W3; and 3 more", "content: at most four named");
+    // The host's check of a joined pilot, from the pilot's inventory.
+    const std::vector<hk::ContentEntry> mis = {{'T', "GERMANYCE", 0x11}, {'A', "MiG-17F", 0x21}, {'A', "F-105D", 0x22},
+                                               {'W', "AGM-12B", 0x44}, {'P', "GroundObjects", 0x77}};
+    const std::vector<std::string> pool = {"SA-2", "ZSU-23"};
+    std::vector<hk::ContentEntry> inv = {{'A', "mig-17f", 0x21}, {'A', "F-105D", 0x22}, {'A', "Other", 9}, {'G', "SA-2", 5}, {'G', "zsu-23", 6}};
+    expect(hk::host_check_pilot(mis, pool, inv).empty(),
+           "host check: same aircraft hashes and ground types (names without case); theatre and weapons are not checked");
+    inv[0].hash = 0x20;
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: MiG-17F", "host check: a different aircraft hash");
+    inv.erase(inv.begin());
+    expect(hk::host_check_pilot(mis, pool, inv) == "missing: MiG-17F", "host check: an aircraft the pilot lacks");
+    inv.insert(inv.begin(), {'A', "MiG-17F", 0x21});
+    inv.push_back({'G', "Extra", 7});
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: ground objects", "host check: a ground type the host lacks changes the pool");
+    inv.pop_back();
+    inv.pop_back();
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: ground objects", "host check: a ground type the pilot lacks changes the pool");
+    expect(hk::host_check_pilot(mis, {}, inv).empty(), "host check: no pool to compare with leaves it out");
+    inv[0].hash = 0;
+    inv.pop_back();
+    expect(hk::host_check_pilot(mis, pool, inv) == "missing: MiG-17F; differs: ground objects",
+           "host check: aircraft and pool together");
+    expect(hk::host_warning_text({}).empty() &&
+               hk::host_warning_text({{"Phantom", "differs: MiG-17F; ground objects"}}) ==
+                   "Phantom cannot fly this mission: differs: MiG-17F; ground objects." &&
+               hk::host_warning_text({{"A", "x"}, {"B", "y"}}).find("2 pilots cannot fly this mission: A, B") == 0 &&
+               hk::host_warning_text({{"A", "x"}, {"B", "y"}, {"C", "z"}, {"D", "w"}}).find("A, B, C and 1 more") != std::string::npos,
+           "host warning: none, one pilot with the details, several named");
 }
 
 void gen_filter_tests() {
