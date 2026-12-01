@@ -458,6 +458,10 @@ bool world_take_seat_failure(std::string* text);
 void client_leave_seat_failed();
 /// <summary>world_sync.cpp: a host session's mission is armed for the next flight (Set up mission was Accepted).</summary>
 bool world_host_armed();
+/// <summary>world_sync.cpp, a host session: the theatre of the mission it has armed or shares (empty: none yet).</summary>
+std::string world_host_mission_theatre();
+/// <summary>lobby_screen.cpp: the host's Briefing... opened the Hangar (read-only: Loadout hidden, Done returns).</summary>
+bool lobby_host_briefing();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
 /// </summary>
 uint32_t content_hash();

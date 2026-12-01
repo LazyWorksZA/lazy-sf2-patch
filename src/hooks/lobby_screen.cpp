@@ -4,6 +4,7 @@
 // object. See lazy-sf2-recon: recon-notes §28.
 #include <windows.h>
 
+#include <atomic>
 #include <cstring>
 #include <cwchar>
 #include <string>
@@ -87,6 +88,7 @@ uint32_t g_session = 0;        // client: the host session the roster comes from
 bool g_host_gone = false;      // client: "the host has gone" is shown
 enum class Screen { Connect, Host, Join };
 Screen g_screen = Screen::Connect;
+std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
 void* opt_object() {
@@ -868,6 +870,24 @@ void take_seat_row(int row) {
     g_next_roster = 0;
 }
 
+/// <summary>Host screen, Briefing...: the mission already armed or shared into the stock Hangar, read-only. Nothing is
+/// armed, published or loaded here: only the theatre is selected and the Hangar opened.</summary>
+void host_briefing(int item) {
+    const std::string theatre = world_host_mission_theatre();
+    if (theatre.empty()) {
+        set_status(L"Set up the mission first.");
+        return;
+    }
+    LOG("lobby: host Briefing: opening the Hangar (theatre %s)", theatre.c_str());
+    if (!select_single_mission() || !select_terrain(theatre)) {
+        LOG("lobby: host Briefing: could not select Single Mission or theatre %s", theatre.c_str());
+        set_status(L"The mission's theatre could not be selected.");
+        return;
+    }
+    g_host_briefing = true;
+    post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+}
+
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
     switch (item) {
@@ -903,6 +923,7 @@ void session_click(int item) {
             break;
         case session_item::kMissionButton:
             if (host) {
+                g_host_briefing = false;
                 if (!select_single_mission()) {
                     LOG("lobby: Set up mission: the mission manager is not as expected");
                     set_status(L"The Single Mission screen cannot be opened from here.");
@@ -914,6 +935,9 @@ void session_click(int item) {
                 LOG("lobby: Briefing: opening the Hangar");
                 post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
             }
+            break;
+        case session_item::kHostBriefing:
+            if (host) host_briefing(item);
             break;
         default:
             take_seat_row(session_item::row_of_button(item));
@@ -988,6 +1012,7 @@ void init_session_screen() {
     const NetRole role = net_session_role();
     g_next_roster = 0;
     g_refusal_shown = false;
+    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
     if (role != (host ? NetRole::Host : NetRole::Client)) {
         set_text(session_item::kHeader, L"Not in a session");
         set_status(L"The session has ended. Go back to start a new one.");
@@ -1036,6 +1061,8 @@ void pin_this_module() {
 }  // namespace
 
 bool lobby_select_theatre(const std::string& theatre) { return select_terrain(theatre); }
+
+bool lobby_host_briefing() { return g_host_briefing.load(); }
 
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
     wchar_t buf[32] = {};

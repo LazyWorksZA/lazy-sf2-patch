@@ -3420,7 +3420,7 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kCount && items(j) == session_item::kCount,
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
            "contiguous item counts: connect 16, host and join 71");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
@@ -12383,6 +12383,10 @@ void lobby_flow_splice_tests() {
                hc.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
            "client Hangar: Fly reads Ready, back to the join screen, Loadout hidden");
     expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
+    std::wstring hb = hangar;
+    expect(splice_hangar_for_lobby(hb, true, true) == 12 && hb.find(L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") != std::wstring::npos &&
+               hb.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
+           "host briefing Hangar: Fly reads Done, Loadout hidden");
 }
 
 void sixteen_pilot_tests() {

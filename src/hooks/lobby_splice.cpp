@@ -142,6 +142,7 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
         names.push_back(n(L"RowButton" + k));
         for (const wchar_t* c : {L"Own", L"Other", L"Open"}) names.push_back(n(L"RowStatus" + k + c));
     }
+    if (host) names.push_back(n(L"BriefingButton"));
     ini.screen(host ? kLobbyHostScreen : kLobbyJoinScreen, L"RosterScreen.JPG", names, dll);
     auto at = [&](int item) { return names[item - 1].c_str(); };
 
@@ -154,6 +155,10 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     ini.button(at(session_item::kMissionButton), host ? L"SingleMissionScreen" : L"HangarScreen", L"LargerTextCenter",
                host ? L"TXT_LAZY_LOBBY_SETUP" : L"TXT_LAZY_LOBBY_BRIEFING", 298, 575,
                host ? L"TXT_LAZY_LOBBY_SETUP_INFO" : L"TXT_LAZY_LOBBY_BRIEFING_INFO");
+    if (host) {
+        ini.button(at(session_item::kHostBriefing), L"HangarScreen", L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEFING", 438, 575,
+                   L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO");
+    }
     ini.text(at(4), L"LazyLobbyTitleText", L"TXT_MENU_MULTIPLAYER_TITLE", -1, -1);
     ini.text(at(session_item::kHeader), L"LargerTextCenter", kLobbyBlankKey, 513, 120);
     ini.text(at(6), L"LargerTextLeft", host ? L"TXT_LAZY_LOBBY_MISSION" : L"TXT_LAZY_LOBBY_HOST_MISSION", 108, 172);
@@ -285,7 +290,7 @@ int add_return_item(std::wstring& t, const wchar_t* screen, bool host) {
 
 }  // namespace
 
-int splice_hangar_for_lobby(std::wstring& text, bool host) {
+int splice_hangar_for_lobby(std::wstring& text, bool host, bool briefing) {
     std::wstring t = text;
     size_t b = 0, e = 0;
     const int id = add_return_item(t, L"HangarScreen", host);
@@ -294,7 +299,7 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
         set_key(t, b, e, L"TextStringID", host ? L"TXT_LAZY_LOBBY_DONE" : L"TXT_LAZY_LOBBY_READY");
         set_key(t, b, e, L"InfoTextStringID", host ? L"TXT_LAZY_LOBBY_DONE_INFO" : L"TXT_LAZY_LOBBY_HANGAR_READY");
     }
-    if (!host && section_range(t, L"LoadoutButton", b, e)) {  // clients fly the host's loadout (v1)
+    if ((!host || briefing) && section_range(t, L"LoadoutButton", b, e)) {  // clients fly the host's loadout (v1)
         set_key(t, b, e, L"Active", L"FALSE");
         set_key(t, b, e, L"Enabled", L"FALSE");
     }

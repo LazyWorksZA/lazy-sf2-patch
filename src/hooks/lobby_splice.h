@@ -40,6 +40,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_READY_INFO", L"Tell the host you are ready to fly."},
     {L"TXT_LAZY_LOBBY_BRIEFING", L"Briefing..."},
     {L"TXT_LAZY_LOBBY_BRIEFING_INFO", L"Read the host's mission in the Hangar."},
+    {L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO", L"Read this mission's briefing in the Hangar. Nothing changes."},
     {L"TXT_LAZY_LOBBY_MISSION", L"Mission"},
     {L"TXT_LAZY_LOBBY_HOST_MISSION", L"Host's mission"},
     {L"TXT_LAZY_LOBBY_PILOTS", L"Pilots"},
@@ -93,6 +94,7 @@ inline constexpr int row_of_button(int item) {
                : -1;
 }
 inline constexpr int kCount = kRowFirst + kRowItems * net::kLobbyRows - 1;
+inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the Hangar, read-only)
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
@@ -126,8 +128,9 @@ bool splice_single_mission_for_lobby(std::wstring& text);
 /// HANGARSCREEN.INI in a lobby session (L5, L6): Fly reads Done (host) or Ready (client), the client's Loadout button
 /// is hidden, and a hidden button going back to the lobby screen is added as the next MenuItem. Returns that item's
 /// number (the Hangar hook posts it instead of Fly), or 0 and leaves the text untouched if the file is not as expected.
+/// A host's briefing (the lobby's Briefing... button) hides Loadout too.
 /// </summary>
-int splice_hangar_for_lobby(std::wstring& text, bool host);
+int splice_hangar_for_lobby(std::wstring& text, bool host, bool briefing = false);
 /// <summary>DEBRIEFSCREEN.INI in a lobby session (L8): Exit (the Accept button) goes back to the host or join screen,
 /// also through a hidden [LazyLobbyReturn] item (the screen's code sets Exit's destination itself); Refly and the
 /// Mission Editor are moved off the screen. Returns the hidden item's number, or 0 (text untouched) if the file is not

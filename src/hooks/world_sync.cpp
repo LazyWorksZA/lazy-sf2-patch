@@ -124,6 +124,7 @@ int g_host_seat = 0;              // join: the member the host flies
 net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
+std::string g_published_theatre;  // its theatre (game thread)
 std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
 bool g_remote = false;            // LAZYSF2_WORLD_REMOTE=1
 int g_seat = -1;                  // LAZYSF2_WORLD_SEAT: the player's member index, or -1 (stock)
@@ -1419,6 +1420,7 @@ void publish_mission(const Armed& a) {
     logged_friendly = friendly.size();
     host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
     g_published_id = id;
+    g_published_theatre = a.sidecar.theatre;
     int seats = 0;
     for (const net::SeatFlight& f : g_seat_flights) seats += f.members < net::kSeatMembers ? f.members : net::kSeatMembers;
     // The lobby's summary of it (three short ASCII lines).
@@ -4141,6 +4143,7 @@ void world_session_end() {
     g_remote_deferred = nullptr;
     g_world_host = false;
     g_published_id = 0;
+    g_published_theatre.clear();
     g_mode = Mode::Off;
     g_join = false;
     g_remote = false;
@@ -4231,6 +4234,13 @@ bool world_host_armed() {
     const bool armed = g_mode == Mode::Save && g_armed.on;
     ReleaseSRWLockShared(&g_lock);
     return armed;
+}
+
+std::string world_host_mission_theatre() {
+    AcquireSRWLockShared(&g_lock);
+    std::string t = g_mode == Mode::Save && g_armed.on ? g_armed.sidecar.theatre : std::string();
+    ReleaseSRWLockShared(&g_lock);
+    return t.empty() && g_published_id ? g_published_theatre : t;
 }
 
 int world_lobby_fetched(std::string* theatre) {
