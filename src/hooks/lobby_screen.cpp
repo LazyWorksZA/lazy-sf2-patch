@@ -1064,6 +1064,10 @@ bool lobby_select_theatre(const std::string& theatre) { return select_terrain(th
 
 bool lobby_host_briefing() { return g_host_briefing.load(); }
 
+void lobby_host_briefing_end() {
+    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: ended on another screen");
+}
+
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
     wchar_t buf[32] = {};
     return read_option(section, key, buf, _countof(buf)) && parse_int(buf, out);

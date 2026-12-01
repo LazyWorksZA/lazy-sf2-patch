@@ -462,6 +462,8 @@ bool world_host_armed();
 std::string world_host_mission_theatre();
 /// <summary>lobby_screen.cpp: the host's Briefing... opened the Hangar (read-only: Loadout hidden, Done returns).</summary>
 bool lobby_host_briefing();
+/// <summary>menu_hooks.cpp: a screen other than the lobby or the Hangar opened: the host's briefing is over.</summary>
+void lobby_host_briefing_end();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
 /// </summary>
 uint32_t content_hash();
