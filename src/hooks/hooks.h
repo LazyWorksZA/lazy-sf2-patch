@@ -715,6 +715,11 @@ bool world_remote_deferred();
 void world_remote_now();
 int world_set_remote_all(bool remote);
 void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx);
+/// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
+/// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
+/// already as high, -1 not found).</summary>
+void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int damage, void* ctx), void* ctx);
+int world_raise_placed_damage(uint16_t area, uint16_t index, int damage);
 int world_flight_count();
 bool world_flight_waypoint(int slot, int* wp, bool set, int value);
 bool world_remote_on();

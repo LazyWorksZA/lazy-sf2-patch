@@ -5,6 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Authority handover:** the world a client hands to the host now includes the damage to buildings, bridges and other placed structures, so what the client destroyed stays damaged on the host.
 - **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
 
 ## 1.2.0-alpha

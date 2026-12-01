@@ -3682,6 +3682,35 @@ void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void
     }
 }
 
+void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int damage, void* ctx), void* ctx) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    if (!cb || !sm || !read_areas_head(at_rva(sm, kRvaMsn), &areas, &n_areas)) return;
+    for (int i = 0; i < n_areas; ++i) {
+        AreaRaw ar{};
+        if (!read_area(areas, i, &ar)) break;
+        if (ar.active != 1) continue;
+        for (int j = 0; j < ar.n_placed; ++j) {
+            PlacedRaw p{};
+            int16_t dmg = 0;
+            if (read_placed(ar, j, &p) && read_i16(ar.placed[j] + kPlacedDamage, &dmg) && dmg > 0)
+                cb(static_cast<uint16_t>(i), static_cast<uint16_t>(p.index), dmg, ctx);
+        }
+    }
+}
+
+int world_raise_placed_damage(uint16_t area, uint16_t index, int damage) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    if (!sm) return -1;
+    BYTE* rec = find_placed(at_rva(sm, kRvaMsn), area, index);
+    int16_t here = 0;
+    if (!rec || !read_i16(rec + kPlacedDamage, &here)) return -1;
+    if (damage > 100) damage = 100;
+    if (damage <= here) return 0;
+    return write_i16(rec + kPlacedDamage, static_cast<int16_t>(damage)) ? 1 : -1;
+}
+
 int world_flight_count() {
     SlotTable t{};
     Om om;

@@ -124,6 +124,12 @@ void collect(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
     }
 }
 
+void collect_placed(uint16_t area, uint16_t index, int damage, void* ctx) {
+    net::HandoverSnapshot& s = *static_cast<Build*>(ctx)->s;
+    if (s.placed.size() < net::kHandoverMaxPlaced)
+        s.placed.push_back(net::HandoverPlaced{area, index, static_cast<uint8_t>(damage > 100 ? 100 : damage)});
+}
+
 net::HandoverSnapshot build_snapshot(uint32_t epoch) {
     net::HandoverSnapshot s;
     s.head.epoch = epoch;
@@ -135,6 +141,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
     }
     Build b{&s};
     world_for_each_object(collect, &b);
+    world_for_each_placed_damage(collect_placed, &b);
     const int flights = world_flight_count();
     for (int i = 0; i < flights; ++i) {
         int wp = -1;
@@ -145,7 +152,7 @@ net::HandoverSnapshot build_snapshot(uint32_t epoch) {
 }
 
 struct Applied {
-    int aircraft = 0, vehicles = 0, flights = 0, missing = 0, destroyed = 0, kills = 0;
+    int aircraft = 0, vehicles = 0, flights = 0, missing = 0, destroyed = 0, kills = 0, structures = 0;
 };
 
 // Writes a snapshot into our world, `age` seconds after it was taken. The objects keep their REMOTEOBJECT state.
@@ -228,6 +235,8 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         if (d.killer_kind) world_object_of_key(d.killer_kind, d.killer_a, d.killer_b, &killer);
         if (world_log_kill(o, killer, d.weapon) == 0) ++r.kills;
     }
+    for (const net::HandoverPlaced& x : s.placed)
+        if (world_raise_placed_damage(x.area, x.index, x.damage) == 1) ++r.structures;
     for (const net::HandoverFlight& f : s.flights) {
         int wp = -1;
         if (world_flight_waypoint(f.slot, &wp, true, f.waypoint)) ++r.flights;
@@ -271,9 +280,10 @@ bool queue_offer(const net::HandoverSnapshot& s) {
         net::encode(c, cm.data(), cm.size());
         g_out.push_back(std::move(cm));
     }
-    LOG("handover: our world offered to the host: %zu aircraft, %zu vehicles, %zu flights, clock %.1f s; %zu bytes, %u "
+    LOG("handover: our world offered to the host: %zu aircraft, %zu vehicles, %zu flights, %zu damaged structures, clock %.1f s; %zu bytes, %u "
         "bytes packed in %u chunks",
-        s.aircraft.size(), s.vehicles.size(), s.flights.size(), s.head.clock_ms / 1000.0, raw.size(),
+        s.aircraft.size(), s.vehicles.size(), s.flights.size(), s.placed.size(), s.head.clock_ms / 1000.0,
+        raw.size(),
         static_cast<unsigned>(b.packed), static_cast<unsigned>(b.chunks));
     return true;
 }
@@ -347,9 +357,9 @@ void probe_step() {
     const Applied a = apply_snapshot(g_probe_snap, 0.0);
     const int n = world_set_remote_all(false);
     g_probe_marked = false;
-    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles, %d flights, %d missing) and handed %d "
+    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles, %d flights, %d structures, %d missing) and handed %d "
         "object(s) back to their AI",
-        a.aircraft, a.vehicles, a.flights, a.missing, n);
+        a.aircraft, a.vehicles, a.flights, a.structures, a.missing, n);
     log_ai("at the hand-back");
     g_probe_log_at = wall_s() + 10.0;
 }
@@ -470,9 +480,9 @@ void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt
     }
     const Applied a = apply_snapshot(s, rtt_s * 0.5);
     g_arbiter.on_complete(slot, true);
-    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles, %d flights written, %d destroyed as there "
+    LOG("handover: client %d's world taken over: %d aircraft, %d vehicles, %d flights, %d structures written, %d destroyed as there "
         "(%d kills logged), %d not found or destroyed here, the mission clock set to %.1f s; we own the world and stream it",
-        slot + 1, a.aircraft, a.vehicles, a.flights, a.destroyed, a.kills, a.missing, s.head.clock_ms / 1000.0);
+        slot + 1, a.aircraft, a.vehicles, a.flights, a.structures, a.destroyed, a.kills, a.missing, s.head.clock_ms / 1000.0);
     answer(slot, b.epoch, net::kHandoverTaken);
 }
 
