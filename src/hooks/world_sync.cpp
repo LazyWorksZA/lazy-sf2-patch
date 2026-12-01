@@ -2864,7 +2864,8 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         wt == static_cast<uint8_t>(net::WorldType::DamageState) || wt == static_cast<uint8_t>(net::WorldType::Countermeasure)) {
         uint16_t peer = 0;
         if (len >= sizeof(net::Header) + 2) std::memcpy(&peer, data + sizeof(net::Header), 2);
-        if (wt <= static_cast<uint8_t>(net::WorldType::Consumables)) stores_apply(data, len, client_avatar_object(peer));
+        if (wt <= static_cast<uint8_t>(net::WorldType::Consumables) || wt == static_cast<uint8_t>(net::WorldType::Countermeasure))
+            stores_apply(data, len, client_avatar_object(peer));
         else damage_apply(data, len, client_avatar_object(peer));
         return;
     }

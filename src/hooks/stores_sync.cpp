@@ -1,8 +1,9 @@
 // Stores and consumables across PCs (Phase 5 T5). The owner sends its loadout table (every 10 s and when a station's
 // weapon changes or its count grows, as after a rearm) and its fuel, gun rounds and countermeasure counts (every
-// 2 s, unreliable). The avatar takes the owner's stores through the game's own rearm (remote event 0x16 after
+// 2 s, unreliable), and its chaff and flare releases as they happen (queued on the avatar's dispenser, which releases
+// them itself). The avatar takes the owner's stores through the game's own rearm (remote event 0x16 after
 // writing the entry's weapon and the station's full count), its fuel by scaling its tanks to the owner's total, and
-// its guns' rounds; the countermeasure counts are T6's. Firing and jettison come through WeaponLaunch and the jet
+// its guns' rounds. Firing and jettison come through WeaponLaunch and the jet
 // state's configuration bits. Game thread only. See lazy-sf2-recon: network-recon §11.3 and §11.4.
 #include <windows.h>
 
@@ -22,9 +23,28 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr double kLoadoutEvery = 10.0, kConsumablesEvery = 2.0;  // game seconds
-constexpr uint32_t kRvaFuelTank = 0x93abc, kRvaFixedGun = 0x94bec, kRvaStation = 0x94cdc;
+constexpr uint32_t kRvaDispenser = 0x9335c, kRvaFuelTank = 0x93abc, kRvaFixedGun = 0x94bec, kRvaStation = 0x94cdc;
 constexpr int kRearmEvent = 0x16;
 constexpr int kMaxSys = 256;
+
+template <typename T>
+bool rd(const void* p, T* v) {
+    __try {
+        std::memcpy(v, p, sizeof(T));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+template <typename T>
+bool wr(void* p, const T& v) {
+    __try {
+        std::memcpy(p, &v, sizeof(T));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 uintptr_t ao_base() {
     static HMODULE seen = nullptr;
@@ -97,6 +117,7 @@ struct Tx {
     Entry last[jet::kLoadoutStations];
     bool have = false;
     uint16_t seq = 0;
+    int chaff = -1, flares = -1;
 };
 Tx g_tx;
 
@@ -177,7 +198,7 @@ struct Rx {
     void* avatar[kLoadoutSelf + 1] = {};     // peers 0..kMaxClients, and kLoadoutSelf for our own jet (a seat takeover)
     Tried tried[kLoadoutSelf + 1][jet::kLoadoutStations];
     TankMax tanks[64];
-    uint64_t rearms = 0, gave_up = 0, empty = 0, unknown = 0, fuel = 0;
+    uint64_t rearms = 0, gave_up = 0, empty = 0, unknown = 0, fuel = 0, cm = 0;
 };
 Rx g_rx;
 
@@ -386,6 +407,38 @@ void apply_consumables(const net::ConsumablesMsg& m, BYTE* avatar, uintptr_t ao)
             total[1], static_cast<unsigned>(m.guns), guns);
 }
 
+void apply_cm(const net::CountermeasureMsg& m, BYTE* av, uintptr_t ao) {
+    SysRef sys[kMaxSys];
+    const int n = jet_list_systems(av, ao, sys, kMaxSys);
+    for (int i = 0; i < n; ++i) {
+        if (sys[i].vt != kRvaDispenser) continue;
+        int16_t chaff = 0, flares = 0;
+        if (!rd(sys[i].sys + jet::kDispChaffDue, &chaff) || !rd(sys[i].sys + jet::kDispFlaresDue, &flares)) return;
+        wr(sys[i].sys + jet::kDispChaffDue, static_cast<int16_t>(chaff + m.chaff));
+        wr(sys[i].sys + jet::kDispFlaresDue, static_cast<int16_t>(flares + m.flares));
+        if (log_milestone(++g_rx.cm))
+            LOG("countermeasures: peer %u released %u chaff, %u flares; queued on its avatar (%llu so far)",
+                static_cast<unsigned>(m.peer), static_cast<unsigned>(m.chaff), static_cast<unsigned>(m.flares),
+                static_cast<unsigned long long>(g_rx.cm));
+        return;
+    }
+    if (log_milestone(++g_rx.cm)) LOG("countermeasures: peer %u's avatar has no dispenser here", static_cast<unsigned>(m.peer));
+}
+
+// Every dispenser of the jet still works (a destroyed one drops its counts without releasing anything).
+bool dispensers_work(void* obj, uintptr_t ao) {
+    SysRef sys[kMaxSys];
+    const int n = jet_list_systems(obj, ao, sys, kMaxSys);
+    int found = 0;
+    for (int i = 0; i < n; ++i) {
+        if (sys[i].vt != kRvaDispenser) continue;
+        int32_t working = 0;
+        if (!rd(sys[i].sys + jet::kSysWorking, &working) || !working) return false;
+        ++found;
+    }
+    return found > 0;
+}
+
 }  // namespace
 
 size_t stores_read_entries(void* obj, net::LoadoutEntry* out, size_t max) {
@@ -454,6 +507,27 @@ void stores_tick(void* player) {
         g_tx = Tx{};
         g_tx.epoch = sim_player_epoch();
     }
+    // Countermeasures every step: a release goes out at once.
+    int16_t chaff = 0, flares = 0;
+    BYTE* o = static_cast<BYTE*>(player);
+    if (rd(o + jet::kChaffTotal, &chaff) && rd(o + jet::kFlareTotal, &flares)) {
+        if (g_tx.chaff >= 0 && (chaff < g_tx.chaff || flares < g_tx.flares)) {
+            int32_t level = 0;
+            const bool alive = rd(o + jet::kDamage, &level) && level < 5;
+            net::CountermeasureMsg m{};
+            const bool ok = dispensers_work(player, ao);
+            m.chaff = net::cm_released(g_tx.chaff, chaff, alive, ok);
+            m.flares = net::cm_released(g_tx.flares, flares, alive, ok);
+            if (m.chaff || m.flares) {
+                m.seq = ++g_tx.seq;
+                uint8_t buf[sizeof(m)];
+                const size_t n = net::encode(m, buf, sizeof(buf));
+                if (n) send(buf, n, true);
+            }
+        }
+        g_tx.chaff = chaff;
+        g_tx.flares = flares;
+    }
     Entry e[jet::kLoadoutStations];
     if (read_loadout(player, e)) {
         bool changed = !g_tx.have;
@@ -505,6 +579,9 @@ void stores_apply(const uint8_t* data, size_t len, void* avatar) {
     } else if (wt == static_cast<uint8_t>(net::WorldType::Consumables)) {
         net::ConsumablesMsg m;
         if (net::decode(data, len, m) == net::Status::Ok) apply_consumables(m, static_cast<BYTE*>(avatar), ao);
+    } else if (wt == static_cast<uint8_t>(net::WorldType::Countermeasure)) {
+        net::CountermeasureMsg m;
+        if (net::decode(data, len, m) == net::Status::Ok) apply_cm(m, static_cast<BYTE*>(avatar), ao);
     }
 }
 

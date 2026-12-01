@@ -676,7 +676,8 @@ void handle_message(const HostEvent& e, void* player, double now) {
                 const bool reliable = wt != static_cast<uint8_t>(net::WorldType::Consumables);
                 join_cache_note(slot, e.data, e.len);
                 if (!g_av[slot].parked) {
-                    if (wt <= static_cast<uint8_t>(net::WorldType::Consumables)) stores_apply(e.data, e.len, g_av[slot].h.obj);
+                    if (wt <= static_cast<uint8_t>(net::WorldType::Consumables) || wt == static_cast<uint8_t>(net::WorldType::Countermeasure))
+                        stores_apply(e.data, e.len, g_av[slot].h.obj);
                     else damage_apply(e.data, e.len, g_av[slot].h.obj);
                 }
                 for (int s = 0; s < net::kMaxClients; ++s)
