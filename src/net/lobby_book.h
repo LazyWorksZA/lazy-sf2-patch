@@ -118,6 +118,18 @@ public:
         return r;
     }
 
+    /// <summary>Whether the pilot has a briefing screen open; opening one also clears Ready. False for a tag with no row.</summary>
+    void set_briefing(uint32_t tag, bool briefing) {
+        if (Pilot* p = find(tag)) {
+            p->briefing = briefing;
+            if (briefing) p->ready = false;
+        }
+    }
+    bool briefing(uint32_t tag) const {
+        const Pilot* p = find(tag);
+        return p && p->briefing;
+    }
+
     /// <summary>Drops clients not heard of since now_ms - kExpireMs. Returns how many.</summary>
     /// <param name="keep">Tags with an open session: their rows stay (and count as heard of now).</param>
     int expire(uint64_t now_ms, const uint32_t* keep = nullptr, size_t n_keep = 0) {
@@ -222,7 +234,7 @@ public:
             r = LobbyRow{};
             set_str(r.callsign, p_[i].callsign);
             r.seat = p_[i].seat >= 0 ? static_cast<uint8_t>(p_[i].seat) : kNoSeat;
-            r.flags = static_cast<uint8_t>((p_[i].tag == kHostTag ? kLobbyRowHost : 0) | (p_[i].ready ? kLobbyRowReady : 0) |
+            r.flags = static_cast<uint8_t>((p_[i].tag == kHostTag ? kLobbyRowHost : 0) | (p_[i].ready ? kLobbyRowReady : 0) | (p_[i].briefing ? kLobbyRowBriefing : 0) |
                                            (p_[i].tag == you ? kLobbyRowYou : 0));
         }
         // Free seats, the open ones first: a lost seat only fills a row that is left over.
@@ -251,6 +263,7 @@ private:
         char callsign[16] = {};
         int seat = -1;
         bool ready = false;
+        bool briefing = false;  // a briefing screen is open there (set by the pilot's own status)
         uint64_t seen_ms = 0;
         uint64_t from = 0;
         int number = 0;  // join order, for a callsign that cannot be shown

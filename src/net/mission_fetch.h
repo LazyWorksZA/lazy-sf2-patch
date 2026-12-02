@@ -65,6 +65,8 @@ public:
     /// <summary>Any thread: Ready on or off, and a seat wish (-1: none); both go out on the next round, which they
     /// start at once.</summary>
     void set_ready(bool ready, uint32_t mission_id);
+    /// <summary>A briefing screen is open on this PC: it counts as not Ready, and the host's roster says so.</summary>
+    void set_briefing(bool briefing);
     void want_seat(int seat);
     /// <summary>Any thread, once per answer: the seat last wished for and the host's kLobby* answer to it.</summary>
     bool wish_answer(int* seat, uint8_t* result);
@@ -102,7 +104,7 @@ private:
     bool lobby_ = false;  // set before start()
     char callsign_[16] = {};
     uint32_t content_hash_ = 0;
-    std::atomic<bool> ready_{false}, poke_{false}, leaving_{false}, left_{false};
+    std::atomic<bool> ready_{false}, briefing_{false}, poke_{false}, leaving_{false}, left_{false};
     std::atomic<uint32_t> ready_mission_{0};
     std::atomic<bool> refetch_{false};
     mutable std::mutex lo_mx_;

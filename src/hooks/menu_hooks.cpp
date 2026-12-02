@@ -407,7 +407,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         const bool host = net_session_role() == NetRole::Host;
         int item = 0;
         const bool ok = kind == MenuFile::SingleMission ? splice_single_mission_for_lobby(text)
-                                                        : (item = splice_hangar_for_lobby(text, host, host && lobby_host_briefing())) != 0;
+                                                        : (item = splice_hangar_for_lobby(text, host)) != 0;
         const size_t need = ok ? encode_ini(text, wide, buf, bytes) : 0;
         if (!need) {
             LOG("menu: %s left stock in the lobby session (not as expected, or no room)",
@@ -417,7 +417,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         }
         if (kind == MenuFile::Hangar) g_hangar_return = item;
         LOG("menu: %s set for the lobby session%s", kind == MenuFile::SingleMission ? "Single Mission" : "Hangar",
-            kind == MenuFile::Hangar ? (host ? (lobby_host_briefing() ? " (briefing: Fly reads Done, no Loadout)" : " (Fly reads Done)") : " (Fly reads Ready, no Loadout)") : " (Cancel returns to the lobby)");
+            kind == MenuFile::Hangar ? (host ? " (Fly reads Done)" : " (Fly reads Ready)") : " (Cancel returns to the lobby)");
         return static_cast<int>(need);
     }
     if (kind == MenuFile::MenuSystem) {

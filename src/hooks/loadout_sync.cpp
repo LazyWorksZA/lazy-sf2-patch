@@ -381,6 +381,8 @@ void __fastcall h_exit(void* self, void* edx) {
 
 }  // namespace
 
+void* sm_msn_object() { return msn_object(); }
+
 void loadout_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"SingleMission.dll");
     if (!m || lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all
@@ -434,6 +436,7 @@ void loadout_moment(const char* why, bool send) {
 }
 
 void loadout_session_end() {
+    briefing_seat_restore("the session ended");
     g_loaded_id = 0;
     g_have_base = false;
     g_base.clear();

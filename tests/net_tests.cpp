@@ -54,6 +54,7 @@
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/pilot_twist_math.h"
+#include "hooks/briefing_seat_logic.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include "bot_serve.h"
@@ -2005,7 +2006,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v18") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v19") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -12195,6 +12196,61 @@ AircraftLoadout laircraft(uint32_t mission, int flight, int member, std::vector<
     return a;
 }
 
+void briefing_seat_tests() {
+    tprintf("briefing seat\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    {
+        const uint8_t flags[4] = {0, 0, 1, 1};
+        const float times[4] = {100.f, 200.f, 300.f, 400.f};
+        expect(objective_time(flags, times, 4) == 300.f, "the objective time is the first flagged waypoint's");
+        const uint8_t none[3] = {0, 0, 0};
+        const float t3[3] = {5.f, 6.f, 7.f};
+        expect(objective_time(none, t3, 3) == 7.f && objective_time(none, t3, 0) == 0.f,
+               "with no flagged waypoint it is the last one's, 0 for none");
+        const uint8_t odd[2] = {0x02, 0x03};
+        expect(objective_time(odd, times, 2) == 200.f, "only bit 0 of the flag byte marks an objective");
+    }
+    {
+        const std::vector<float> obj = {1000.f, 1400.f, 900.f};
+        const std::vector<float> a = time_offsets(obj, 0), b = time_offsets(obj, 2);
+        expect(a.size() == 3 && a[0] == 0.f && a[1] == 400.f && a[2] == -100.f, "offsets are relative to the player flight");
+        expect(b[0] == 100.f && b[1] == 500.f && b[2] == 0.f, "another player flight gives other offsets, its own 0");
+        expect(time_offsets(obj, 7) == std::vector<float>(3, 0.f) && time_offsets({}, 0).empty(), "no such player flight: all 0");
+    }
+    {
+        SeatState st;
+        SeatCanon live;
+        live.flight = 1;
+        live.member = 0;
+        live.offsets = {0.f, 5.f};
+        int m1 = 0, m2 = 0;
+        expect(st.take_canon(&m1, live) && st.canon.flight == 1, "the canon is taken when nothing is applied");
+        live.flight = 0;  // the briefing moved the player flight
+        st.applied = true;
+        expect(!st.take_canon(&m1, live) && st.canon.flight == 1, "an applied seat's fields are never read as the canon");
+        expect(st.take_canon(&m2, live) && st.canon.flight == 0, "another mission object recaptures");
+        st.forget();
+        expect(!st.applied && st.msn == nullptr && st.canon.offsets.empty(), "forget drops everything");
+    }
+    LobbyBook b;
+    b.set_members(4);
+    b.set_host("ALPHA", -1);
+    b.update(0xA, "BRAVO", true, -1, false, 1000);
+    expect(b.ready(0xA) && !b.briefing(0xA), "a pilot is Ready, not in the briefing");
+    b.set_briefing(0xA, true);
+    LobbyRow rows[kLobbyRows];
+    const size_t n = b.rows(rows, 0xA);
+    bool found = false;
+    for (size_t i = 0; i < n; ++i)
+        if (std::strcmp(rows[i].callsign, "BRAVO") == 0)
+            found = (rows[i].flags & kLobbyRowBriefing) && !(rows[i].flags & kLobbyRowReady);
+    expect(found && !b.ready(0xA), "opening the briefing clears Ready and the row says In briefing");
+    b.set_briefing(0xA, false);
+    expect(!b.briefing(0xA), "closing it clears the flag");
+    b.set_briefing(LobbyBook::kHostTag, true);
+    expect(b.briefing(LobbyBook::kHostTag), "the host's own row can be in the briefing");
+}
+
 void loadout_codec_tests() {
     tprintf("aircraft loadouts: codec\n");
     uint8_t b[kAircraftLoadoutMax];
@@ -12659,13 +12715,9 @@ void lobby_flow_splice_tests() {
     const int cid = splice_hangar_for_lobby(hc, false);
     expect(cid == 12 && hc.find(L"DestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos &&
                hc.find(L"TextStringID=TXT_LAZY_LOBBY_READY\r\n") != std::wstring::npos &&
-               hc.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
-           "client Hangar: Fly reads Ready, back to the join screen, Loadout hidden");
+               hc.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
+           "client Hangar: Fly reads Ready, back to the join screen, Loadout kept");
     expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
-    std::wstring hb = hangar;
-    expect(splice_hangar_for_lobby(hb, true, true) == 12 && hb.find(L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") != std::wstring::npos &&
-               hb.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
-           "host briefing Hangar: Fly reads Done, Loadout hidden");
 }
 
 void sixteen_pilot_tests() {
@@ -13226,7 +13278,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 18 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 19 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -13274,6 +13326,7 @@ int main(int argc, char** argv) {
     lobby_book_tests();
     lobby_loopback_tests();
     lobby_launch_tests();
+    briefing_seat_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();

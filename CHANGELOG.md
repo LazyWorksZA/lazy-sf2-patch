@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **The seat you pick is your flight in the briefing.** In a lobby session the Hangar, Loadout and Planning Map show the flight of the seat you took (the host's too), with its own aircraft, loadout, route and times, instead of the mission's own player flight; the flight itself still starts as before. Loadout is no longer hidden in any briefing: any pilot edits the aircraft of their flight there (the host any flight), and the Loadout screen's Fly button goes back to the Hangar instead of starting the flight. Opening a briefing screen clears your Ready, and the roster shows you as "In briefing" until you are back in the lobby. Protocol version 19.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.

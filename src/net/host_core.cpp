@@ -295,6 +295,11 @@ uint8_t HostCore::lobby_host(const char* callsign, int want_seat) {
     return book_.set_host(callsign, want_seat);
 }
 
+void HostCore::set_lobby_host_briefing(bool briefing) {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    book_.set_briefing(LobbyBook::kHostTag, briefing);
+}
+
 void HostCore::set_lobby_info(const char* const lines[3]) {
     std::lock_guard<std::mutex> lock(mission_mx_);
     for (int i = 0; i < 3; ++i) set_str(summary_[i], lines[i]);
@@ -352,9 +357,10 @@ size_t HostCore::lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* o
         // After Launch the seats are fixed: the flying pilots' Welcomes are checked against them.
         const bool flying = (launch_seq_ & kLaunchFlying) != 0;
         const int want = s.want_seat == kLobbyNoWish || flying ? -1 : s.want_seat;
-        const bool ready = s.ready != 0 && mission_ && s.ready_mission == mission_->id;  // Ready for this mission only
+        const bool ready = (s.ready & kStatusReady) != 0 && !(s.ready & kStatusBriefing) && mission_ && s.ready_mission == mission_->id;  // Ready for this mission only
         r.result = book_.update(s.tag, s.callsign, ready, want, s.leaving != 0, now_ms(), from);
         if (r.result == LobbyBook::kRefused) return 0;
+        book_.set_briefing(s.tag, (s.ready & kStatusBriefing) != 0);
         if (flying && s.want_seat != kLobbyNoWish && r.result == kLobbyOk && book_.seat_of(s.tag) != s.want_seat)
             r.result = kLobbySeatTaken;
     }

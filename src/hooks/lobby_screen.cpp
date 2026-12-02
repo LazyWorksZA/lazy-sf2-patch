@@ -46,6 +46,7 @@ constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
+constexpr int kCmdBack = 4;         // go back (the stock Cancel buttons post (4,0))
 constexpr int kCmdLeave = 0;        // leave the menus: (0,1) flies the selected mission
 constexpr DWORD kMmgStamp = 0x51d21faa, kMmgSize = 0x25000;  // Core\MissionManager.dll
 constexpr DWORD kMmgVtableRva = 0x1b2c4;
@@ -621,7 +622,8 @@ void show_roster(const Roster& r) {
                 const bool you = (row.flags & net::kLobbyRowYou) != 0;
                 if (you) label += L" (you)";
                 colour = you ? session_item::kRowOwn : session_item::kRowOther;
-                st = (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
+                st = (row.flags & net::kLobbyRowBriefing) ? L"In briefing"
+                     : (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
                 if (host && !(row.flags & net::kLobbyRowHost) &&
                     std::find(g_lacking.begin(), g_lacking.end(), row.callsign) != g_lacking.end())
                     st = L"Can't fly";
@@ -930,6 +932,7 @@ void session_click(int item) {
                     set_status(L"Set up the mission first.");
                     break;
                 }
+                briefing_seat_restore("host Launch");  // the start reads the mission's own player flight
                 loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
                 host_lobby_launch(g_launches | net::kLaunchFlying);
@@ -1044,6 +1047,7 @@ void init_session_screen() {
     g_lacking_shown.clear();
     g_lacking.clear();
     if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
+    lobby_briefing_closed();
     if (role != (host ? NetRole::Host : NetRole::Client)) {
         set_text(session_item::kHeader, L"Not in a session");
         set_status(L"The session has ended. Go back to start a new one.");
@@ -1099,6 +1103,39 @@ void lobby_host_briefing_end() {
     if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: ended on another screen");
 }
 
+namespace {
+bool g_in_briefing = false;  // menu thread: a briefing screen is open (the roster says so)
+}
+
+void lobby_briefing_opened() {
+    const NetRole role = net_session_role();
+    if (role == NetRole::None) return;
+    if (g_ready) {
+        g_ready = false;
+        g_ready_mission = 0;
+        g_next_roster = 0;
+        LOG("lobby: a briefing screen opened: Ready is off");
+    }
+    if (g_in_briefing) return;
+    g_in_briefing = true;
+    if (role == NetRole::Host)
+        host_lobby_briefing(true);
+    else
+        world_lobby_briefing(true);
+    LOG("lobby: in the briefing (the roster says so)");
+}
+
+void lobby_briefing_closed() {
+    if (!g_in_briefing) return;
+    g_in_briefing = false;
+    const NetRole role = net_session_role();
+    if (role == NetRole::Host)
+        host_lobby_briefing(false);
+    else if (role == NetRole::Client)
+        world_lobby_briefing(false);
+    LOG("lobby: back from the briefing");
+}
+
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
     wchar_t buf[32] = {};
     return read_option(section, key, buf, _countof(buf)) && parse_int(buf, out);
@@ -1107,6 +1144,7 @@ bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
 namespace {
 
 int g_in_hangar = 0;  // menu thread: inside the Hangar's event handler with the lobby's way back in it
+int g_in_loadout = 0;  // menu thread: inside the Loadout screen's event handler
 PostCommand_t g_post = nullptr;  // MNU's own PostCommand, once guard_fly has replaced its vtable slot
 
 // The Hangar's Fly, from the lobby: back to the lobby screen instead (a client's Ready through the lobby's checks).
@@ -1120,6 +1158,7 @@ bool hangar_back(void* mnu, const char* how) {
         return false;
     }
     const NetRole role = net_session_role();
+    lobby_briefing_closed();  // before Ready: closing the briefing never clears it
     if (role == NetRole::Client && !g_ready) {
         const wchar_t* why = try_ready();
         g_pending_status = why ? why : L"Ready: the host can launch the mission.";
@@ -1135,6 +1174,13 @@ bool hangar_back(void* mnu, const char* how) {
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
     if (g_in_hangar > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0 && hangar_back(mnu, "fly command"))
         return;
+    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0) {
+        static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
+        if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
+        logged = true;
+        g_post(mnu, edx, kCmdBack, 0, kCmdArg);
+        return;
+    }
     g_post(mnu, edx, cmd, a, b);
 }
 
@@ -1188,6 +1234,17 @@ void lobby_hangar_enter(void* self) {
     HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
     if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
     ++g_in_hangar;
+}
+
+void lobby_loadout_event_enter(void* self) {
+    void* mnu = self ? *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4) : nullptr;  // the menu-code base class keeps MNU there
+    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+    if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
+    ++g_in_loadout;
+}
+
+void lobby_loadout_event_leave() {
+    if (g_in_loadout > 0) --g_in_loadout;
 }
 
 void lobby_hangar_leave() {

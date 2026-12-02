@@ -125,12 +125,12 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll);
 bool splice_single_mission_for_lobby(std::wstring& text);
 
 /// <summary>
-/// HANGARSCREEN.INI in a lobby session (L5, L6): Fly reads Done (host) or Ready (client), the client's Loadout button
-/// is hidden, and a hidden button going back to the lobby screen is added as the next MenuItem. Returns that item's
+/// HANGARSCREEN.INI in a lobby session (L5, L6): Fly reads Done (host) or Ready (client), Loadout is kept,
+/// and a hidden button going back to the lobby screen is added as the next MenuItem. Returns that item's
 /// number (the Hangar hook posts it instead of Fly), or 0 and leaves the text untouched if the file is not as expected.
-/// A host's briefing (the lobby's Briefing... button) hides Loadout too.
+/// Loadout stays, for the host and the pilots: the briefing seat (briefing_seat.cpp) points it at the pilot's flight.
 /// </summary>
-int splice_hangar_for_lobby(std::wstring& text, bool host, bool briefing = false);
+int splice_hangar_for_lobby(std::wstring& text, bool host);
 /// <summary>DEBRIEFSCREEN.INI in a lobby session (L8): Exit (the Accept button) goes back to the host or join screen,
 /// also through a hidden [LazyLobbyReturn] item (the screen's code sets Exit's destination itself); Refly and the
 /// Mission Editor are moved off the screen. Returns the hidden item's number, or 0 (text untouched) if the file is not

@@ -55,6 +55,15 @@ void MissionFetch::set_ready(bool ready, uint32_t mission_id) {
     poke_.store(true);
 }
 
+void MissionFetch::set_briefing(bool briefing) {
+    if (briefing) {  // opening a briefing clears Ready
+        ready_mission_.store(0);
+        ready_.store(false);
+    }
+    briefing_.store(briefing);
+    poke_.store(true);
+}
+
 bool MissionFetch::wish_answer(int* seat, uint8_t* result) {
     const uint32_t a = wish_answer_.exchange(0);
     if (!a) return false;
@@ -255,7 +264,7 @@ void MissionFetch::run() {
                             LobbyStatusMsg ls{};
                             ls.tag = tag_;
                             set_str(ls.callsign, callsign_);
-                            ls.ready = ready_.load() ? 1 : 0;
+                            ls.ready = static_cast<uint8_t>((ready_.load() ? kStatusReady : 0) | (briefing_.load() ? kStatusBriefing : 0));
                             ls.ready_mission = ready_mission_.load();
                             ls.want_seat = wish >= 0 && wish < 255 ? static_cast<uint8_t>(wish) : kLobbyNoWish;
                             ls.leaving = leaving ? 1 : 0;

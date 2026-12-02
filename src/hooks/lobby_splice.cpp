@@ -290,7 +290,7 @@ int add_return_item(std::wstring& t, const wchar_t* screen, bool host) {
 
 }  // namespace
 
-int splice_hangar_for_lobby(std::wstring& text, bool host, bool briefing) {
+int splice_hangar_for_lobby(std::wstring& text, bool host) {
     std::wstring t = text;
     size_t b = 0, e = 0;
     const int id = add_return_item(t, L"HangarScreen", host);
@@ -298,10 +298,6 @@ int splice_hangar_for_lobby(std::wstring& text, bool host, bool briefing) {
     if (section_range(t, L"FlyButton", b, e)) {
         set_key(t, b, e, L"TextStringID", host ? L"TXT_LAZY_LOBBY_DONE" : L"TXT_LAZY_LOBBY_READY");
         set_key(t, b, e, L"InfoTextStringID", host ? L"TXT_LAZY_LOBBY_DONE_INFO" : L"TXT_LAZY_LOBBY_HANGAR_READY");
-    }
-    if ((!host || briefing) && section_range(t, L"LoadoutButton", b, e)) {  // clients fly the host's loadout (v1)
-        set_key(t, b, e, L"Active", L"FALSE");
-        set_key(t, b, e, L"Enabled", L"FALSE");
     }
     text = std::move(t);
     return id;

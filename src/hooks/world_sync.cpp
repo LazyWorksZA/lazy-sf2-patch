@@ -239,6 +239,7 @@ bool read_rnd(void* rnd, int* index, int* seed) {
 
 // 0 ok, 1 the call faulted.
 int call_save(void* msn, const wchar_t* path) {
+    briefing_seat_restore("before the mission is saved");  // Save writes PlayerMissionID from the live player flight
     __try {
         reinterpret_cast<Save_t>((*static_cast<void***>(msn))[1])(msn, nullptr, path);
         return 0;
@@ -249,6 +250,7 @@ int call_save(void* msn, const wchar_t* path) {
 
 // 0 loaded, 1 Load returned false, 2 the call faulted.
 int call_load(void* msn, const wchar_t* path) {
+    briefing_seat_forget();
     __try {
         return reinterpret_cast<Load_t>((*static_cast<void***>(msn))[0])(msn, nullptr, path) ? 0 : 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -1079,6 +1081,7 @@ int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
 using EditorSave_t = int(__fastcall*)(void* editor, void* edx, int ask_name);
 EditorSave_t o_EditorSave = nullptr;
 int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
+    briefing_seat_restore("before the editor saves the mission");
     const void* ret = _ReturnAddress();
     const int r = o_EditorSave(editor, edx, ask_name);
     HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
@@ -1461,6 +1464,7 @@ void publish_mission(const Armed& a) {
 }
 
 int __fastcall h_Start(void* msn) {
+    briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
     if (g_mode == Mode::Off) {
@@ -1920,6 +1924,7 @@ void host_lobby_seat(void* msn) {
 int __fastcall h_Slot32(void* msn) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const bool ours = sm && msn == at_rva(sm, kRvaMsn);
+    if (ours) briefing_seat_restore("the flight starts");  // the start's player rules read the mission's own player flight
     // A shared world or its replay: every PC (and a LAZYSF2_WORLD_LOAD run of its file) builds the same one.
     const bool world = g_mode != Mode::Off || g_join;
     if (ours && g_mode == Mode::Save) host_lobby_seat(msn);
@@ -4305,6 +4310,9 @@ bool world_lobby_roster(net::LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* ag
 }
 void world_lobby_ready(bool ready, uint32_t mission_id) {
     if (g_fetch) g_fetch->set_ready(ready, mission_id);
+}
+void world_lobby_briefing(bool briefing) {
+    if (g_fetch) g_fetch->set_briefing(briefing);
 }
 bool world_lobby_wish_answer(int* seat, uint8_t* result) { return g_fetch && g_fetch->wish_answer(seat, result); }
 void world_lobby_want_seat(int seat) {
