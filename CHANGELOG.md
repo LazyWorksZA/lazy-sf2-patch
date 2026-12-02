@@ -90,6 +90,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
 - **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
 et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+## 1.1.4 (2026-12-02)
+
+- **Borderless no longer hangs while creating or saving a campaign or mission.** The game's swap chain now uses the flip model in Borderless (with the system DXGI), so Present no longer waits for the desktop compositor to hand out the window's surface.
+
 ## 1.1.3 (2026-11-26)
 
 ### Tacview

@@ -12,6 +12,7 @@
 #include <atomic>
 
 #include "config.h"
+#include "hooks/flip_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "log.h"
@@ -55,6 +56,7 @@ std::atomic<IDXGIFactory*> g_factory{nullptr};
 HWND g_output_window = nullptr;
 DXGI_MODE_DESC g_target_mode = {};
 bool g_have_target_mode = false;
+std::atomic<bool> g_flip{false};  // the game's swap chain was created with the flip model (Borderless only)
 bool g_game_wants_fullscreen = false;  // the game's own fullscreen flag, as seen through its calls
 
 void set_alt_enter_handling(bool borderless) {
@@ -73,6 +75,10 @@ HRESULT STDMETHODCALLTYPE h_SetFullscreenState(IDXGISwapChain* self, BOOL fullsc
         LOG("dxgi: SetFullscreenState(TRUE) from %s suppressed (borderless)", caller);
         return S_OK;
     }
+    if (fullscreen && self == g_swapchain.load() && g_flip.load()) {
+        LOG("dxgi: SetFullscreenState(TRUE) from %s suppressed (flip chain stays windowed)", caller);
+        return S_OK;
+    }
     HRESULT hr = o_SetFullscreenState(self, fullscreen, target);
     BOOL now = FALSE;
     self->GetFullscreenState(&now, nullptr);
@@ -86,7 +92,7 @@ HRESULT STDMETHODCALLTYPE h_ResizeTarget(IDXGISwapChain* self, const DXGI_MODE_D
         g_target_mode = *mode;  // the mode the game wants for exclusive fullscreen
         g_have_target_mode = true;
     }
-    if (!config::borderless()) {
+    if (!config::borderless() && !(self == tracked && g_flip.load())) {
         // Fullscreen on a chosen Screen whose size differs from the game's mode: switch that
         // monitor to its own size (DXGI scales the back buffer) instead of growing the window past it.
         RECT r;
@@ -132,17 +138,43 @@ HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags)
     puppet_on_present();
     missile_spawn_on_present();
     handover_on_present();
+    const bool watch = self == g_swapchain.load() && config::borderless();
+    // Flip model unbinds the back buffer from the output merger at Present: rebind what the game had bound.
+    ID3D10RenderTargetView* rtvs[D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D10DepthStencilView* dsv = nullptr;
+    ID3D10Device* device = nullptr;
+    const bool flip = self == g_swapchain.load() && g_flip.load(std::memory_order_relaxed);
+    if (flip && SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
+        device->OMGetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
+    }
+    const DWORD t0 = watch ? GetTickCount() : 0;
     HRESULT hr = o_Present(self, sync, flags);
+    if (device) {
+        device->OMSetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
+        for (ID3D10RenderTargetView* rtv : rtvs) {
+            if (rtv) rtv->Release();
+        }
+        if (dsv) dsv->Release();
+        device->Release();
+    }
+    if (watch) {
+        static bool slow_logged = false;
+        const DWORD took = GetTickCount() - t0;
+        if (took > 1000 && !slow_logged) {
+            slow_logged = true;
+            LOG("dxgi: Borderless Present took %lu ms (once)", took);
+        }
+    }
     ++g_frames_since_change;
     if (self == g_swapchain.load() && hr != g_last_present) {
         const DWORD now = GetTickCount();
         LOG("dxgi: Present -> 0x%08lx %s (was %s for %u frames, %lu ms)", hr, present_result_name(hr),
             present_result_name(g_last_present), g_frames_since_change, now - g_last_present_tick);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-            ID3D10Device* device = nullptr;
-            if (SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
-                LOG("dxgi: device removed reason 0x%08lx", device->GetDeviceRemovedReason());
-                device->Release();
+            ID3D10Device* dev = nullptr;
+            if (SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&dev))) && dev) {
+                LOG("dxgi: device removed reason 0x%08lx", dev->GetDeviceRemovedReason());
+                dev->Release();
             }
         }
         g_last_present = hr;
@@ -162,6 +194,7 @@ HRESULT STDMETHODCALLTYPE h_ResizeBuffers(IDXGISwapChain* self, UINT count, UINT
     char caller[96];
     describe_address(_ReturnAddress(), caller, sizeof(caller));
     const UINT asked_w = w, asked_h = h;
+    if (self == g_swapchain.load() && g_flip.load() && count < 2) count = 0;  // a flip chain keeps its buffer count
     if (self == g_swapchain.load()) {
         if (w && h) {
             g_game_buffer_w = w;
@@ -187,7 +220,10 @@ void* g_factory_release_addr = nullptr;  // set before the swap chain is hooked
 
 void forget_released(IUnknown* self) {
     IDXGISwapChain* sc = static_cast<IDXGISwapChain*>(self);
-    if (g_swapchain.compare_exchange_strong(sc, nullptr)) LOG("dxgi: game released the swap chain; forgetting it");
+    if (g_swapchain.compare_exchange_strong(sc, nullptr)) {
+        g_flip = false;
+        LOG("dxgi: game released the swap chain; forgetting it");
+    }
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
     if (g_factory.compare_exchange_strong(f, nullptr)) LOG("dxgi: game released the factory; forgetting it");
 }
@@ -224,6 +260,19 @@ void hook_swapchain(IDXGISwapChain* sc) {
     }
 }
 
+/// <summary>True when the factory's CreateSwapChain lives in the system dxgi.dll (not DXVK or another replacement).</summary>
+bool is_system_dxgi(IDXGIFactory* factory) {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(vtable_slot(factory, kFactoryCreateSwapChain)), &mod) || !mod) {
+        return false;
+    }
+    wchar_t path[MAX_PATH] = {}, sys[MAX_PATH] = {};
+    if (!GetModuleFileNameW(mod, path, MAX_PATH) || !GetSystemDirectoryW(sys, MAX_PATH)) return false;
+    const size_t n = wcslen(sys);
+    return _wcsnicmp(path, sys, n) == 0 && path[n] == L'\\' && _wcsicmp(path + n + 1, L"dxgi.dll") == 0;
+}
+
 HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
     if (desc) {
@@ -244,9 +293,38 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
     }
 
-    HRESULT hr = o_CreateSwapChain(self, device, desc, out);
-    LOG("dxgi: CreateSwapChain -> 0x%08lx", hr);
+    bool flip = false;
+    HRESULT hr = E_FAIL;
+    if (desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self)) {
+        FlipCandidate c;
+        c.format = static_cast<uint32_t>(desc->BufferDesc.Format);
+        c.sample_count = desc->SampleDesc.Count;
+        c.buffer_count = desc->BufferCount;
+        c.flags = desc->Flags;
+        c.swap_effect = static_cast<uint32_t>(desc->SwapEffect);
+        if (can_use_flip(c)) {
+            const DXGI_SWAP_CHAIN_DESC original = *desc;
+            for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
+                *desc = original;
+                desc->SwapEffect = effect;
+                hr = o_CreateSwapChain(self, device, desc, out);
+                LOG("dxgi: Borderless flip model %s -> 0x%08lx",
+                    effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
+                if (SUCCEEDED(hr)) {
+                    flip = true;
+                    break;
+                }
+            }
+            if (!flip) *desc = original;
+        } else {
+            LOG("dxgi: Borderless keeps the blt model (fmt=%d msaa=%u buffers=%u flags=0x%x effect=%d)",
+                desc->BufferDesc.Format, desc->SampleDesc.Count, desc->BufferCount, desc->Flags, desc->SwapEffect);
+        }
+    }
+    if (!flip) hr = o_CreateSwapChain(self, device, desc, out);
+    LOG("dxgi: CreateSwapChain -> 0x%08lx%s", hr, flip ? " (flip model)" : "");
     if (SUCCEEDED(hr) && out && *out && desc && desc->OutputWindow == game_window()) {
+        g_flip = flip;
         g_swapchain = *out;
         g_game_buffer_w = desc->BufferDesc.Width;  // the game's resolution
         g_game_buffer_h = desc->BufferDesc.Height;
@@ -317,6 +395,15 @@ void dxgi_apply_display_mode() {
                      target.right - target.left, target.bottom - target.top, SWP_NOACTIVATE | SWP_FRAMECHANGED);
         LOG("dxgi: moved the game window to (%ld,%ld)-(%ld,%ld)", target.left, target.top, target.right, target.bottom);
     }
+    static bool blt_noted = false, flip_noted = false;
+    if (borderless && !g_flip.load() && !blt_noted) {
+        blt_noted = true;
+        LOG("dxgi: Borderless applies its flip model when the game next creates its swap chain (blt chain kept)");
+    }
+    if (!borderless && g_flip.load() && !flip_noted) {
+        flip_noted = true;
+        LOG("dxgi: Fullscreen applies when the game next creates its swap chain (flip chain kept windowed)");
+    }
     if (borderless) {
         set_alt_enter_handling(true);
         SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -324,9 +411,9 @@ void dxgi_apply_display_mode() {
     }
 
     // Fullscreen: only enter exclusive mode if the game itself runs fullscreen (its stock state).
-    set_alt_enter_handling(false);
+    set_alt_enter_handling(g_flip.load());  // DXGI's own Alt+Enter would take a flip chain exclusive
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
-    if (!g_game_wants_fullscreen || exclusive) return;
+    if (!g_game_wants_fullscreen || exclusive || g_flip.load()) return;
     // Same sequence as the game's _DoFullScreen. ResizeBuffers is left out: the game still holds its
     // back-buffer view, and the buffers already match the mode.
     DXGI_MODE_DESC mode = g_target_mode;
