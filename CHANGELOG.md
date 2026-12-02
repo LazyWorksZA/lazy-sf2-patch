@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- Borderless no longer freezes on the menu picture when OBS Game Capture is on while entering a flight: the game now flushes its device and retries when Windows refuses the new swap chain.
+- Borderless no longer freezes on the menu picture when OBS Game Capture is on while entering a flight: the mod now waits for the graphics card to finish its queued work and retries when Windows refuses the new swap chain.
 
 ## 1.2.0-alpha
 

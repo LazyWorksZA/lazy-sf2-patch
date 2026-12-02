@@ -377,6 +377,31 @@ bool is_system_dxgi(IDXGIFactory* factory) {
     return _wcsnicmp(path, sys, n) == 0 && path[n] == L'\\' && _wcsicmp(path + n + 1, L"dxgi.dll") == 0;
 }
 
+constexpr DWORD kGpuWaitTimedOut = 0xFFFFFFFF;
+
+/// Flushes the device and waits (at most 500 ms) for the GPU to finish all queued work.
+/// Returns the wait in ms, or kGpuWaitTimedOut.
+DWORD wait_for_gpu(ID3D10Device* dev) {
+    const DWORD t0 = GetTickCount();
+    dev->Flush();
+    D3D10_QUERY_DESC qd = {};
+    qd.Query = D3D10_QUERY_EVENT;
+    ID3D10Query* q = nullptr;
+    if (FAILED(dev->CreateQuery(&qd, &q)) || !q) return kGpuWaitTimedOut;
+    q->End();
+    DWORD result = kGpuWaitTimedOut;
+    for (;;) {
+        if (q->GetData(nullptr, 0, 0) == S_OK) {
+            result = GetTickCount() - t0;
+            break;
+        }
+        if (GetTickCount() - t0 >= 500) break;
+        Sleep(1);
+    }
+    q->Release();
+    return result;
+}
+
 HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
     if (desc) {
@@ -424,7 +449,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
         if (plan != FlipPlan::None) {
             const DXGI_SWAP_CHAIN_DESC original = *desc;
-            bool flushed = false;
+            bool waited = false;
             for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
                 for (;;) {
                     *desc = original;
@@ -437,18 +462,44 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
                         flip = true;
                         break;
                     }
-                    // The old flip chain's destruction can be deferred while the command buffer still references
-                    // its back buffer (a capture hook copying from it); a flush lets it go.
+                    // The old flip chain's destruction can wait for queued GPU work that references its back buffer
+                    // (a capture hook copying from it); wait for the GPU to finish it, then retry for a while.
                     ID3D10Device* d3d10 = nullptr;
-                    if (hr != E_ACCESSDENIED || flushed || !device ||
+                    if (hr != E_ACCESSDENIED || waited || !device ||
                         FAILED(device->QueryInterface(__uuidof(ID3D10Device), reinterpret_cast<void**>(&d3d10))) ||
                         !d3d10) {
                         break;
                     }
-                    flushed = true;
-                    d3d10->Flush();
+                    waited = true;
+                    LOG("dxgi: flip chain refused (0x%08lx); waiting for the GPU and retrying", hr);
+                    const DWORD t0 = GetTickCount();
+                    const DWORD gpu_ms = wait_for_gpu(d3d10);
                     d3d10->Release();
-                    LOG("dxgi: flip chain refused (0x%08lx); flushed the device and retrying", hr);
+                    int retries = 0;
+                    for (; retries < 20; ++retries) {
+                        Sleep(10);
+                        *desc = original;
+                        desc->SwapEffect = effect;
+                        if (proxy) desc->SampleDesc = {1, 0};
+                        hr = o_CreateSwapChain(self, device, desc, out);
+                        if (hr != E_ACCESSDENIED) {
+                            ++retries;
+                            break;
+                        }
+                    }
+                    if (gpu_ms == kGpuWaitTimedOut) {
+                        LOG("dxgi: flip chain retry: GPU wait timed out, %d retries, %lu ms total, hr=0x%08lx", retries,
+                            GetTickCount() - t0, hr);
+                    } else {
+                        LOG("dxgi: flip chain retry: GPU wait %lu ms, %d retries, %lu ms total, hr=0x%08lx", gpu_ms,
+                            retries, GetTickCount() - t0, hr);
+                    }
+                    LOG("dxgi: Borderless flip model %s -> 0x%08lx",
+                        effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
+                    if (SUCCEEDED(hr)) {
+                        flip = true;
+                    }
+                    break;
                 }
                 if (flip) break;
             }
