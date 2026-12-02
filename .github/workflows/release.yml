@@ -6,6 +6,21 @@ name: Release
 on:
   push:
     tags: ['v*.*.*']
+  # Pre-releases are built from the release branch with that branch's own version of this file (cut-release). GitHub
+  # only offers Run workflow when the default branch declares the trigger, so it is declared here too. Run from
+  # master, the version step below fails at once ("tag must be vX.Y.Z"): master only ever releases by tag.
+  workflow_dispatch:
+    inputs:
+      base:
+        description: 'Version the pre-release leads to (X.Y.Z, for example 1.2.0)'
+        required: true
+        type: string
+      stage:
+        description: 'Stage'
+        required: true
+        type: choice
+        options: [alpha, beta, rc]
+        default: alpha
 
 permissions:
   contents: write      # create the release
