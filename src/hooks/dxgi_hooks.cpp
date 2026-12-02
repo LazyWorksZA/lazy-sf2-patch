@@ -24,6 +24,7 @@ namespace {
 constexpr int kFactoryCreateSwapChain = 10;
 // IDXGISwapChain vtable slots
 constexpr int kSwapPresent = 8;
+constexpr int kSwapGetBuffer = 9;
 constexpr int kSwapSetFullscreenState = 10;
 constexpr int kSwapResizeBuffers = 13;
 constexpr int kSwapResizeTarget = 14;
@@ -35,6 +36,7 @@ using SetFullscreenState_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, BOOL, 
 using ResizeTarget_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, const DXGI_MODE_DESC*);
 using Present_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using ResizeBuffers_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using GetBuffer_t = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, REFIID, void**);
 
 CreateDXGIFactory_t o_CreateDXGIFactory = nullptr;
 CreateSwapChain_t o_CreateSwapChain = nullptr;
@@ -42,6 +44,7 @@ SetFullscreenState_t o_SetFullscreenState = nullptr;
 ResizeTarget_t o_ResizeTarget = nullptr;
 Present_t o_Present = nullptr;
 ResizeBuffers_t o_ResizeBuffers = nullptr;
+GetBuffer_t o_GetBuffer = nullptr;
 
 std::atomic<bool> g_dxgi_hooked{false};
 std::atomic<bool> g_factory_hooked{false};
@@ -58,6 +61,83 @@ DXGI_MODE_DESC g_target_mode = {};
 bool g_have_target_mode = false;
 std::atomic<bool> g_flip{false};  // the game's swap chain was created with the flip model (Borderless only)
 bool g_game_wants_fullscreen = false;  // the game's own fullscreen flag, as seen through its calls
+HWND g_flip_window = nullptr;          // a flip chain was created on this window: a later blt chain may show nothing
+
+// Borderless with anti-aliasing: the flip chain has one sample, and the game gets this multisampled texture as its
+// back buffer 0 (GetBuffer); Present resolves it into the real buffer. Belongs to g_swapchain; render thread only,
+// except that the Release hook may drop it.
+std::atomic<ID3D10Texture2D*> g_proxy{nullptr};
+DXGI_SAMPLE_DESC g_proxy_samples = {1, 0};
+UINT g_proxy_bind = 0;
+bool g_proxy_resolved_logged = false;
+
+ID3D10Texture2D* create_proxy(ID3D10Device* device, UINT w, UINT h, DXGI_FORMAT fmt) {
+    D3D10_TEXTURE2D_DESC td = {};
+    td.Width = w;
+    td.Height = h;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc = g_proxy_samples;
+    td.Usage = D3D10_USAGE_DEFAULT;
+    td.BindFlags = g_proxy_bind;
+    ID3D10Texture2D* tex = nullptr;
+    HRESULT hr = device->CreateTexture2D(&td, nullptr, &tex);
+    if (FAILED(hr) && (g_proxy_bind & D3D10_BIND_SHADER_RESOURCE)) {
+        td.BindFlags = D3D10_BIND_RENDER_TARGET;  // a multisampled shader view needs D3D10.1
+        hr = device->CreateTexture2D(&td, nullptr, &tex);
+        if (SUCCEEDED(hr)) g_proxy_bind = D3D10_BIND_RENDER_TARGET;
+    }
+    if (FAILED(hr)) {
+        LOG("dxgi: MSAA proxy %ux%u fmt=%d samples=%u/%u creation failed -> 0x%08lx", w, h, fmt, td.SampleDesc.Count,
+            td.SampleDesc.Quality, hr);
+        return nullptr;
+    }
+    return tex;
+}
+
+void drop_proxy() {
+    if (ID3D10Texture2D* old = g_proxy.exchange(nullptr)) old->Release();
+}
+
+HRESULT STDMETHODCALLTYPE h_GetBuffer(IDXGISwapChain* self, UINT buffer, REFIID riid, void** surface) {
+    ID3D10Texture2D* const proxy = g_proxy.load();
+    if (proxy && buffer == 0 && self == g_swapchain.load()) {
+        static bool logged = false;
+        const HRESULT hr = proxy->QueryInterface(riid, surface);  // AddRefs like the real GetBuffer
+        if (!logged) {
+            logged = true;
+            LOG("dxgi: GetBuffer(0) returns the MSAA proxy -> 0x%08lx (once)", hr);
+        }
+        return hr;
+    }
+    return o_GetBuffer(self, buffer, riid, surface);
+}
+
+/// <summary>Resolves the proxy into the flip chain's real back buffer 0, before Present.</summary>
+void resolve_proxy(IDXGISwapChain* self, ID3D10Device* device) {
+    ID3D10Texture2D* const proxy = g_proxy.load();
+    if (!proxy || !device) return;
+    ID3D10Texture2D* real = nullptr;
+    const HRESULT hr = o_GetBuffer(self, 0, __uuidof(ID3D10Texture2D), reinterpret_cast<void**>(&real));
+    if (FAILED(hr) || !real) {
+        static bool failed_logged = false;
+        if (!failed_logged) {
+            failed_logged = true;
+            LOG("dxgi: MSAA proxy resolve skipped: real GetBuffer(0) -> 0x%08lx (once)", hr);
+        }
+        return;
+    }
+    D3D10_TEXTURE2D_DESC td = {};
+    proxy->GetDesc(&td);
+    device->ResolveSubresource(real, 0, proxy, 0, td.Format);
+    real->Release();
+    if (!g_proxy_resolved_logged) {
+        g_proxy_resolved_logged = true;
+        LOG("dxgi: first MSAA proxy resolve (%ux%u fmt=%d samples=%u)", td.Width, td.Height, td.Format,
+            td.SampleDesc.Count);
+    }
+}
 
 void set_alt_enter_handling(bool borderless) {
     IDXGIFactory* factory = g_factory.load();
@@ -145,6 +225,7 @@ HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags)
     const bool flip = self == g_swapchain.load() && g_flip.load(std::memory_order_relaxed);
     if (flip && SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
         device->OMGetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
+        resolve_proxy(self, device);
     }
     const DWORD t0 = watch ? GetTickCount() : 0;
     HRESULT hr = o_Present(self, sync, flags);
@@ -203,7 +284,27 @@ HRESULT STDMETHODCALLTYPE h_ResizeBuffers(IDXGISwapChain* self, UINT count, UINT
             h = g_game_buffer_h;
         }
     }
+    const bool proxied = self == g_swapchain.load() && g_proxy.load() != nullptr;
+    if (proxied) drop_proxy();  // our reference; the game's own views keep the old texture alive until it frees them
     HRESULT hr = o_ResizeBuffers(self, count, w, h, fmt, flags);
+    if (proxied) {
+        // Recreate at the chain's size (0 = window size is resolved by the chain), also after a failed resize.
+        DXGI_SWAP_CHAIN_DESC now = {};
+        ID3D10Device* device = nullptr;
+        ID3D10Texture2D* tex = nullptr;
+        if (SUCCEEDED(self->GetDesc(&now)) &&
+            SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
+            tex = create_proxy(device, now.BufferDesc.Width, now.BufferDesc.Height, now.BufferDesc.Format);
+            device->Release();
+        }
+        if (tex) {
+            g_proxy = tex;
+            LOG("dxgi: MSAA proxy recreated %ux%u fmt=%d", now.BufferDesc.Width, now.BufferDesc.Height,
+                now.BufferDesc.Format);
+        } else {
+            LOG("dxgi: WARNING MSAA proxy not recreated after ResizeBuffers; the picture may freeze or be wrong");
+        }
+    }
     LOG("dxgi: ResizeBuffers(%u, %ux%u%s, fmt %d, flags 0x%x) from %s -> 0x%08lx", count, asked_w, asked_h,
         (w != asked_w || h != asked_h) ? " -> game resolution" : "", fmt, flags, caller, hr);
     return hr;
@@ -221,6 +322,7 @@ void forget_released(IUnknown* self) {
     IDXGISwapChain* sc = static_cast<IDXGISwapChain*>(self);
     if (g_swapchain.compare_exchange_strong(sc, nullptr)) {
         g_flip = false;
+        drop_proxy();
         LOG("dxgi: game released the swap chain; forgetting it");
     }
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
@@ -244,6 +346,8 @@ void hook_swapchain(IDXGISwapChain* sc) {
     g_last_present_tick = GetTickCount();
     create_and_enable(vtable_slot(sc, kSwapPresent), reinterpret_cast<void*>(&h_Present),
                       reinterpret_cast<void**>(&o_Present), "IDXGISwapChain::Present");
+    create_and_enable(vtable_slot(sc, kSwapGetBuffer), reinterpret_cast<void*>(&h_GetBuffer),
+                      reinterpret_cast<void**>(&o_GetBuffer), "IDXGISwapChain::GetBuffer");
     create_and_enable(vtable_slot(sc, kSwapResizeBuffers), reinterpret_cast<void*>(&h_ResizeBuffers),
                       reinterpret_cast<void**>(&o_ResizeBuffers), "IDXGISwapChain::ResizeBuffers");
     create_and_enable(vtable_slot(sc, kSwapSetFullscreenState), reinterpret_cast<void*>(&h_SetFullscreenState),
@@ -293,6 +397,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
     }
 
     bool flip = false;
+    ID3D10Texture2D* proxy = nullptr;
     HRESULT hr = E_FAIL;
     if (desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self)) {
         FlipCandidate c;
@@ -301,11 +406,27 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         c.buffer_count = desc->BufferCount;
         c.flags = desc->Flags;
         c.swap_effect = static_cast<uint32_t>(desc->SwapEffect);
-        if (can_use_flip(c)) {
+        FlipPlan plan = flip_plan(c);
+        if (plan == FlipPlan::FlipMsaaProxy) {
+            ID3D10Device* d3d10 = nullptr;
+            if (desc->OutputWindow == game_window() && device &&
+                SUCCEEDED(device->QueryInterface(__uuidof(ID3D10Device), reinterpret_cast<void**>(&d3d10))) && d3d10) {
+                g_proxy_samples = desc->SampleDesc;
+                g_proxy_bind = D3D10_BIND_RENDER_TARGET;
+                if (desc->BufferUsage & DXGI_USAGE_SHADER_INPUT) g_proxy_bind |= D3D10_BIND_SHADER_RESOURCE;
+                proxy = create_proxy(d3d10, desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format);
+                d3d10->Release();
+            } else {
+                LOG("dxgi: MSAA proxy needs the game's window and a D3D10 device");
+            }
+            if (!proxy) plan = FlipPlan::None;
+        }
+        if (plan != FlipPlan::None) {
             const DXGI_SWAP_CHAIN_DESC original = *desc;
             for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
                 *desc = original;
                 desc->SwapEffect = effect;
+                if (proxy) desc->SampleDesc = {1, 0};
                 hr = o_CreateSwapChain(self, device, desc, out);
                 LOG("dxgi: Borderless flip model %s -> 0x%08lx",
                     effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
@@ -314,15 +435,32 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
                     break;
                 }
             }
-            if (!flip) *desc = original;
+            if (!flip) {
+                *desc = original;
+                if (proxy) proxy->Release();
+                proxy = nullptr;
+            } else {
+                g_flip_window = desc->OutputWindow;
+                if (proxy) desc->SampleDesc = original.SampleDesc;
+            }
         } else {
             LOG("dxgi: Borderless keeps the blt model (fmt=%d msaa=%u buffers=%u flags=0x%x effect=%d)",
                 desc->BufferDesc.Format, desc->SampleDesc.Count, desc->BufferCount, desc->Flags, desc->SwapEffect);
         }
     }
-    if (!flip) hr = o_CreateSwapChain(self, device, desc, out);
-    LOG("dxgi: CreateSwapChain -> 0x%08lx%s", hr, flip ? " (flip model)" : "");
+    if (!flip) {
+        if (desc && config::borderless() && desc->OutputWindow && desc->OutputWindow == g_flip_window) {
+            LOG("dxgi: WARNING a blt swap chain on a window that had a flip chain: the picture may freeze. "
+                "Fullscreen, or anti-aliasing off, avoids it");
+        }
+        hr = o_CreateSwapChain(self, device, desc, out);
+    }
+    LOG("dxgi: CreateSwapChain -> 0x%08lx%s%s", hr, flip ? " (flip model)" : "", proxy ? " with an MSAA proxy" : "");
     if (SUCCEEDED(hr) && out && *out && desc && desc->OutputWindow == game_window()) {
+        drop_proxy();
+        g_proxy = proxy;
+        proxy = nullptr;
+        g_proxy_resolved_logged = false;
         g_flip = flip;
         g_swapchain = *out;
         g_game_buffer_w = desc->BufferDesc.Width;  // the game's resolution
@@ -333,6 +471,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         hook_swapchain(*out);
         if (config::borderless()) set_alt_enter_handling(true);
     }
+    if (proxy) proxy->Release();  // chain not tracked
     return hr;
 }
 
