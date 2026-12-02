@@ -2072,6 +2072,17 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
+    h::KeptFlipKey k;
+    k.window = 0x100, k.device = 0x200, k.factory = 0x300, k.width = 2560, k.height = 1440, k.format = 28;
+    k.buffer_count = 2, k.flags = 0x2, k.sample_count = 4, k.buffer_usage = 0x20;
+    auto kept = [&](auto change) { h::KeptFlipKey d = k; change(d); return h::kept_flip_matches(k, d); };
+    expect(kept([](auto&) {}), "kept flip: an identical request matches");
+    expect(!kept([](auto& d) { d.window = 0x101; }) && !kept([](auto& d) { d.device = 0x201; }) &&
+               !kept([](auto& d) { d.factory = 0x301; }),
+           "kept flip: another window, device or factory does not");
+    expect(!kept([](auto& d) { d.width = 1920; }) && !kept([](auto& d) { d.sample_count = 1; }) &&
+               !kept([](auto& d) { d.buffer_usage = 0x10; }),
+           "kept flip: another size, sample count or usage does not");
 }
 
 void focus_logic_tests() {

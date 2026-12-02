@@ -319,20 +319,33 @@ Release_t o_SwapRelease = nullptr;
 Release_t o_FactoryRelease = nullptr;
 void* g_factory_release_addr = nullptr;  // set before the swap chain is hooked
 
-void forget_released(IUnknown* self) {
+// The flip chain kept for reuse: we hold one extra reference (see h_CreateSwapChain). Parked = the game let go of it.
+std::atomic<IDXGISwapChain*> g_kept{nullptr};
+std::atomic<bool> g_kept_parked{false};
+KeptFlipKey g_kept_key;  // written before g_kept is set, render thread only
+
+bool forget_swapchain(IUnknown* self) {
     IDXGISwapChain* sc = static_cast<IDXGISwapChain*>(self);
-    if (g_swapchain.compare_exchange_strong(sc, nullptr)) {
-        g_flip = false;
-        drop_proxy();
-        LOG("dxgi: game released the swap chain; forgetting it");
-    }
+    if (!g_swapchain.compare_exchange_strong(sc, nullptr)) return false;
+    g_flip = false;
+    drop_proxy();
+    return true;
+}
+
+void forget_released(IUnknown* self) {
+    if (forget_swapchain(self)) LOG("dxgi: game released the swap chain; forgetting it");
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
     if (g_factory.compare_exchange_strong(f, nullptr)) LOG("dxgi: game released the factory; forgetting it");
 }
 
 ULONG STDMETHODCALLTYPE h_SwapRelease(IUnknown* self) {
     const ULONG refs = o_SwapRelease(self);
-    if (refs == 0) forget_released(self);
+    if (refs == 0) {
+        forget_released(self);
+    } else if (refs == 1 && self == g_kept.load() && !g_kept_parked.exchange(true)) {
+        forget_swapchain(self);  // only our reference is left
+        LOG("dxgi: game released the flip chain; kept for reuse");
+    }
     return refs;
 }
 
@@ -377,38 +390,47 @@ bool is_system_dxgi(IDXGIFactory* factory) {
     return _wcsnicmp(path, sys, n) == 0 && path[n] == L'\\' && _wcsicmp(path + n + 1, L"dxgi.dll") == 0;
 }
 
-constexpr DWORD kGpuWaitTimedOut = 0xFFFFFFFF;
-
-/// Flushes the device and waits (at most 500 ms) for the GPU to finish all queued work.
-/// Returns the wait in ms, or kGpuWaitTimedOut.
-DWORD wait_for_gpu(ID3D10Device* dev) {
-    const DWORD t0 = GetTickCount();
-    dev->Flush();
-    D3D10_QUERY_DESC qd = {};
-    qd.Query = D3D10_QUERY_EVENT;
-    ID3D10Query* q = nullptr;
-    if (FAILED(dev->CreateQuery(&qd, &q)) || !q) return kGpuWaitTimedOut;
-    q->End();
-    DWORD result = kGpuWaitTimedOut;
-    for (;;) {
-        if (q->GetData(nullptr, 0, 0) == S_OK) {
-            result = GetTickCount() - t0;
-            break;
-        }
-        if (GetTickCount() - t0 >= 500) break;
-        Sleep(1);
+/// <summary>Identity of a request, for comparison with the kept chain.</summary>
+KeptFlipKey make_key(IDXGIFactory* factory, IUnknown* device, const DXGI_SWAP_CHAIN_DESC& d) {
+    KeptFlipKey k;
+    k.window = reinterpret_cast<uintptr_t>(d.OutputWindow);
+    k.factory = reinterpret_cast<uintptr_t>(factory);
+    IUnknown* id = nullptr;
+    if (device && SUCCEEDED(device->QueryInterface(__uuidof(IUnknown), reinterpret_cast<void**>(&id))) && id) {
+        k.device = reinterpret_cast<uintptr_t>(id);
+        id->Release();  // identity only; the chain keeps the device alive
     }
-    q->Release();
-    return result;
+    k.width = d.BufferDesc.Width;
+    k.height = d.BufferDesc.Height;
+    k.format = static_cast<uint32_t>(d.BufferDesc.Format);
+    k.buffer_count = d.BufferCount;
+    k.flags = d.Flags;
+    k.sample_count = d.SampleDesc.Count;
+    k.sample_quality = d.SampleDesc.Quality;
+    k.buffer_usage = d.BufferUsage;
+    return k;
+}
+
+/// <summary>Lets go of our reference on the kept chain when it is parked, or when the request is for its window.</summary>
+void release_kept(const DXGI_SWAP_CHAIN_DESC* desc, const char* reason) {
+    IDXGISwapChain* k = g_kept.load();
+    if (!k) return;
+    const bool parked = g_kept_parked.load();
+    if (!parked && !(desc && reinterpret_cast<uintptr_t>(desc->OutputWindow) == g_kept_key.window)) return;
+    if (!g_kept.compare_exchange_strong(k, nullptr)) return;
+    g_kept_parked = false;
+    LOG("dxgi: released the kept flip chain (%s)", reason);
+    if (o_SwapRelease) o_SwapRelease(k); else k->Release();  // not through our hook: not the game's Release
 }
 
 HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
     if (desc) {
-        LOG("dxgi: CreateSwapChain %ux%u fmt=%d refresh=%u/%u msaa=%u buffers=%u windowed=%d flags=0x%x hwnd=%p",
+        LOG("dxgi: CreateSwapChain %ux%u fmt=%d refresh=%u/%u msaa=%u buffers=%u windowed=%d flags=0x%x hwnd=%p device=%p",
             desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format,
             desc->BufferDesc.RefreshRate.Numerator, desc->BufferDesc.RefreshRate.Denominator, desc->SampleDesc.Count,
-            desc->BufferCount, desc->Windowed, desc->Flags, static_cast<void*>(desc->OutputWindow));
+            desc->BufferCount, desc->Windowed, desc->Flags, static_cast<void*>(desc->OutputWindow),
+            static_cast<void*>(device));
         if (!desc->Windowed && config::borderless()) {
             LOG("dxgi: forcing Windowed=TRUE");
             desc->Windowed = TRUE;
@@ -422,9 +444,16 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
     }
 
-    bool flip = false;
+    bool flip = false, reused = false;
     ID3D10Texture2D* proxy = nullptr;
     HRESULT hr = E_FAIL;
+    KeptFlipKey key;
+    bool can_reuse = false;
+    if (desc && desc->OutputWindow && out) {
+        key = make_key(self, device, *desc);
+        can_reuse = g_kept_parked.load() && g_kept.load() && kept_flip_matches(g_kept_key, key);
+    }
+    if (!can_reuse) release_kept(desc, "another request");
     if (desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self)) {
         FlipCandidate c;
         c.format = static_cast<uint32_t>(desc->BufferDesc.Format);
@@ -449,9 +478,17 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
         if (plan != FlipPlan::None) {
             const DXGI_SWAP_CHAIN_DESC original = *desc;
-            bool waited = false;
-            for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
-                for (;;) {
+            if (can_reuse) {
+                IDXGISwapChain* k = g_kept.load();
+                k->AddRef();
+                g_kept_parked = false;
+                *out = k;
+                hr = S_OK;
+                flip = reused = true;
+                LOG("dxgi: CreateSwapChain reuses the kept flip chain");
+            } else {
+                release_kept(desc, "request differs");
+                for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
                     *desc = original;
                     desc->SwapEffect = effect;
                     if (proxy) desc->SampleDesc = {1, 0};
@@ -462,46 +499,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
                         flip = true;
                         break;
                     }
-                    // The old flip chain's destruction can wait for queued GPU work that references its back buffer
-                    // (a capture hook copying from it); wait for the GPU to finish it, then retry for a while.
-                    ID3D10Device* d3d10 = nullptr;
-                    if (hr != E_ACCESSDENIED || waited || !device ||
-                        FAILED(device->QueryInterface(__uuidof(ID3D10Device), reinterpret_cast<void**>(&d3d10))) ||
-                        !d3d10) {
-                        break;
-                    }
-                    waited = true;
-                    LOG("dxgi: flip chain refused (0x%08lx); waiting for the GPU and retrying", hr);
-                    const DWORD t0 = GetTickCount();
-                    const DWORD gpu_ms = wait_for_gpu(d3d10);
-                    d3d10->Release();
-                    int retries = 0;
-                    for (; retries < 20; ++retries) {
-                        Sleep(10);
-                        *desc = original;
-                        desc->SwapEffect = effect;
-                        if (proxy) desc->SampleDesc = {1, 0};
-                        hr = o_CreateSwapChain(self, device, desc, out);
-                        if (hr != E_ACCESSDENIED) {
-                            ++retries;
-                            break;
-                        }
-                    }
-                    if (gpu_ms == kGpuWaitTimedOut) {
-                        LOG("dxgi: flip chain retry: GPU wait timed out, %d retries, %lu ms total, hr=0x%08lx", retries,
-                            GetTickCount() - t0, hr);
-                    } else {
-                        LOG("dxgi: flip chain retry: GPU wait %lu ms, %d retries, %lu ms total, hr=0x%08lx", gpu_ms,
-                            retries, GetTickCount() - t0, hr);
-                    }
-                    LOG("dxgi: Borderless flip model %s -> 0x%08lx",
-                        effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
-                    if (SUCCEEDED(hr)) {
-                        flip = true;
-                    }
-                    break;
                 }
-                if (flip) break;
             }
             if (!flip) {
                 *desc = original;
@@ -517,6 +515,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
     }
     if (!flip) {
+        release_kept(desc, "no flip chain for this request");
         if (desc && config::borderless() && desc->OutputWindow && desc->OutputWindow == g_flip_window) {
             LOG("dxgi: WARNING a blt swap chain on a window that had a flip chain: the picture may freeze. "
                 "Likely cause: another program hooked into the game (OBS Game Capture, an overlay) holds the old "
@@ -537,6 +536,12 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         g_factory = self;  // the game keeps its factory alive with the swap chain
         g_output_window = desc->OutputWindow;
         g_have_target_mode = false;
+        if (flip && !reused && !g_kept.load()) {
+            (*out)->AddRef();  // our reference: the chain outlives the game's last Release, see h_SwapRelease
+            g_kept_key = key;
+            g_kept_parked = false;
+            g_kept = *out;
+        }
         hook_swapchain(*out);
         if (config::borderless()) set_alt_enter_handling(true);
     }
