@@ -1069,6 +1069,18 @@ bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, con
     return true;
 }
 
+bool host_loadout_local(const net::AircraftLoadout& m, net::LoadoutResult* result) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *result = g_core->loadout_local(m);
+    return true;
+}
+
+bool host_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *out = g_core->loadouts_after(after, mission, seq);
+    return true;
+}
+
 bool host_lobby_view(net::HostCore::LobbyView* out) {
     if (!g_running.load() || !g_core || !g_lobby_hash) return false;
     *out = g_core->lobby_view();

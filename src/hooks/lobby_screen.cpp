@@ -711,6 +711,7 @@ void session_frame() {
     const ULONGLONG now = GetTickCount64();
     if (now < g_next_roster || net_session_role() == NetRole::None) return;
     g_next_roster = now + 500;
+    loadout_moment("lobby tick");  // aircraft edited since, sent; edits that arrived, applied
     const Roster r = read_roster(g_screen == Screen::Host);
     if (!r.have) return;
     if (g_screen == Screen::Host) show_host_warning(r.mission_id);
@@ -929,6 +930,7 @@ void session_click(int item) {
                     set_status(L"Set up the mission first.");
                     break;
                 }
+                loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
                 host_lobby_launch(g_launches | net::kLaunchFlying);
                 LOG("lobby: Launch %u: the host flies; ready pilots follow, the others may join late", g_launches);

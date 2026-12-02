@@ -110,6 +110,18 @@ void menu_on_modules_loaded();
 std::wstring lobby_menu_code_path();
 /// <summary>menu_hooks.cpp: the Hangar's hidden back-to-lobby item number in this lobby session's Hangar (0: none).</summary>
 int lobby_hangar_return_item();
+/// <summary>loadout_sync.cpp: hooks SingleMission.dll's Loadout screen exit, so an aircraft the pilot edited there is sent. Module
+/// watch callback.</summary>
+void loadout_on_modules_loaded();
+/// <summary>loadout_sync.cpp, menu thread: this PC has just loaded the shared mission `mission_id` (0: unshared): the aircraft's
+/// stores are what the file says, so the shared edits of that mission are applied again and what is there now is what later
+/// edits are measured against.</summary>
+void loadout_loaded(uint32_t mission_id);
+/// <summary>loadout_sync.cpp, menu thread: sends the aircraft this PC edited since it last looked, then applies the edits that
+/// have arrived. Cheap outside a lobby session.</summary>
+void loadout_moment(const char* why);
+/// <summary>loadout_sync.cpp: the lobby session ended; what it held is forgotten.</summary>
+void loadout_session_end();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
@@ -441,6 +453,17 @@ bool host_lobby_view(net::HostCore::LobbyView* out);
 bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
 /// <summary>host.cpp: each joined pilot's callsign and inventory (complete or still arriving).</summary>
 bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want);
+/// <summary>host.cpp, a hosted lobby, any thread: the host's own edit of an aircraft's stores into the table the pilots'
+/// statuses are answered from. False outside a hosted lobby.</summary>
+bool host_loadout_local(const net::AircraftLoadout& m, net::LoadoutResult* result);
+/// <summary>host.cpp, a hosted lobby, any thread: the table's edits numbered after `after`, the host's mission and the newest
+/// number. False outside a hosted lobby.</summary>
+bool host_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq);
+/// <summary>world_sync.cpp, a joined lobby session, any thread: an edit of an aircraft's stores to the host; the edits the
+/// host has sent that are numbered after `after`; the world tag; the seat the lobby gave this pilot (-1: none).</summary>
+bool world_loadout_send(const net::AircraftLoadout& m);
+bool world_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq);
+int world_own_seat();
 /// <summary>A joined pilot that cannot fly the armed mission, and why ("missing: ...; differs: ...").</summary>
 struct HostPilotLack {
     std::string callsign, diff;

@@ -637,6 +637,7 @@ bool load_page_path(const void* page, wchar_t* out, size_t cap) {
 }
 
 void publish_mission(const Armed& a);  // below, with the start
+bool g_publish_ok = false;  // the last publish_mission took (the host's table is for the mission it published)
 
 std::string g_armed_shared;  // host: the shared= lines of the mission armed and published (empty: not filtered)
 SharedTypes g_host_shared;   // ... and the set itself
@@ -765,10 +766,12 @@ void accept_save(const Ctx& c, void* page, const wchar_t* source) {
             write_text(side_path, format_sidecar(early.sidecar), false)) {
             publish_mission(early);
             LOG("world: shared at Accept (density %d, mission start %d)", early.sidecar.density, early.sidecar.mission_start);
-        } else {
-            LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
+            loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
+            return;
         }
+        LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
     }
+    loadout_loaded(0);
 }
 
 uint32_t g_content_id = 0;      // join: the fetched mission whose content list was checked
@@ -1400,6 +1403,7 @@ bool own_flight(int* index, int* members, int* member);  // the player flight, i
 
 // Host: the saved file and its final sidecar, packed, for clients that ask (T5).
 void publish_mission(const Armed& a) {
+    g_publish_ok = false;
     std::vector<uint8_t> msn, packed;
     uint32_t id = 0, raw = 0;
     if (!read_bytes(a.msn_path, &msn)) {
@@ -1453,6 +1457,7 @@ void publish_mission(const Armed& a) {
     const char* const lines[3] = {l1, l2, l3};
     host_lobby_info(lines);
     g_world_host.store(true, std::memory_order_release);
+    g_publish_ok = true;
 }
 
 int __fastcall h_Start(void* msn) {
@@ -4228,10 +4233,23 @@ void world_session_end() {
     g_session_dir.clear();
     g_lobby_hash = 0;
     world_set_own_seat(-1);
+    loadout_session_end();
     LOG("world: session ended; Single Mission is stock again");
 }
 
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }
+
+bool world_loadout_send(const net::AircraftLoadout& m) {
+    if (!g_join || !g_fetch) return false;
+    g_fetch->send_loadout(m);
+    return true;
+}
+bool world_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_join || !g_fetch) return false;
+    *out = g_fetch->loadouts_after(after, mission, seq);
+    return true;
+}
+int world_own_seat() { return g_seat; }
 
 bool world_fetch_wrong_password() { return g_fetch && g_fetch->wrong_password(); }
 
@@ -4325,11 +4343,13 @@ uint32_t world_lobby_fetched_id() { return g_load_path.empty() ? 0 : g_fetched_i
 bool world_lobby_load() {
     Ctx c{};
     if (!g_join || g_load_path.empty() || !resolve(&c, "lobby briefing")) return false;
+    loadout_moment("before the mission is loaded again");  // the load puts every aircraft's stores back to the file's
     accept_load(c, nullptr, false);  // the theatre is selected already (no New page here)
     apply_lobby_seat();               // the seat this pilot picked in the lobby, after any new offer's
     AcquireSRWLockExclusive(&g_lock);
     const bool armed = g_armed.on && g_armed.msn == c.msn && g_armed.msn_path == g_load_path;
     ReleaseSRWLockExclusive(&g_lock);
+    if (armed) loadout_loaded(g_fetched_id);  // the shared edits go onto the freshly loaded aircraft
     return armed;
 }
 
