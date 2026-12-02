@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.
+
 ## 1.1.5 (2026-12-02)
 
 - **Borderless with anti-aliasing no longer shows a frozen picture in flight.** The game renders to a multisampled buffer that the mod resolves into the flip-model swap chain, so anti-aliasing works in Borderless.
