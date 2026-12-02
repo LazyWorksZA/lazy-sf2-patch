@@ -42,8 +42,10 @@ enum class WorldType : uint8_t {
                           // inputs in one quantised message; it replaces State and JetAnim for player jets (v9)
     PeerFrames = 44,      // host to a client, unreliable, once per host send tick: the latest JetFrame of every other jet (v10)
     WorldKeyTable = 45,   // host to clients, reliable, in parts: the slot layout the WorldStates keys index (v11)
+    AircraftLoadout = 46, // the stores of one aircraft of the mission, reliable, on the lobby's fetch connections: a pilot's
+                          // edit to the host, the host's table to every pilot, answering its status (v18)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 45;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 46;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -165,17 +167,20 @@ inline constexpr uint8_t kLobbyContent = 2;     // the client's game content dif
 inline constexpr uint8_t kLobbyFull = 3;        // no room for another pilot
 inline constexpr uint8_t kLobbySeatDead = 4;    // the wished seat's aircraft is destroyed or was never built
 inline constexpr uint8_t kLobbyRowHost = 1, kLobbyRowReady = 2, kLobbyRowYou = 4, kLobbyRowDead = 8;  // dead: a free seat no one can take
+inline constexpr uint8_t kLobbyRowBriefing = 16;  // v19: the pilot has a briefing screen open (Ready is off then)
+inline constexpr uint8_t kStatusReady = 1, kStatusBriefing = 2;  // v19: the bits of LobbyStatusMsg::ready
 inline constexpr uint8_t kLobbyNoWish = 0xff;   // want_seat: keep the seat
 inline constexpr uint32_t kLaunchFlying = 0x80000000u;  // launch_seq: the host is flying that Launch (late joiners may)
 struct LobbyStatusMsg {
     Header h;
     uint32_t tag;           // the client's world tag (as in its mission request)
     char callsign[16];
-    uint8_t ready;
+    uint8_t ready;          // kStatusReady | kStatusBriefing (v19; v18 sent 0 or 1)
     uint8_t want_seat;      // a seat byte (Seat), or kLobbyNoWish
     uint8_t leaving;        // 1: the pilot leaves the session (the host drops its row at once)
     uint32_t content_hash;  // hooks/content_hash: what the host compares with its own
     uint32_t ready_mission; // the mission id Ready was pressed for: Ready counts only while it is the host's mission
+    uint32_t loadout_seq;   // v18: the newest AircraftLoadout (host's seq) this pilot holds; the host answers with newer ones
 };
 struct LobbyRow {
     char callsign[16];  // empty: a free seat (the AI flies it)
@@ -210,7 +215,7 @@ struct LobbyRosterMsg {
     uint32_t session;     // random per host session: a client still joined when the host hosts again sees it change
     uint32_t content_hash;  // the host's (hooks/content_hash), shown to a client it keeps out
     uint16_t inventory_have;  // entries of this pilot's inventory the host holds (it sends all again while short)
-    uint16_t pad;
+    uint16_t loadout_epoch;   // v18: the generation of the host's loadout table (low byte)
     uint8_t flight_count;     // v15: the flights with seats, in seat order
     LobbyFlight flights[kLobbyFlights];
 };
@@ -243,7 +248,7 @@ struct MissionChunkHead {
     uint16_t len;  // payload bytes that follow (1..kMissionChunkData; only the last chunk may be shorter)
 };
 #pragma pack(pop)
-static_assert(sizeof(LobbyStatusMsg) == 35 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 15);
+static_assert(sizeof(LobbyStatusMsg) == 39 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 15);
 static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 15);
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
@@ -252,6 +257,60 @@ static_assert(sizeof(MissionOfferMsg) == 23);    // 4:4 id, 8:4 packed, 12:4 raw
 static_assert(sizeof(MissionChunkHead) == 12);   // 4:4 id, 8:2 index, 10:2 len, then the payload
 inline constexpr size_t kMissionChunkMax = sizeof(MissionChunkHead) + kMissionChunkData;
 static_assert(kMissionChunkMax == 972 && kMissionChunkMax < 1024);
+
+/// <summary>
+/// Hand-edited stores of one aircraft (v18). The stock Loadout screen writes the aircraft's own record (recon-notes §37.3),
+/// and the ids it holds are local to each install, so a station is sent by the weapon's and the rack's names.
+/// Wire: AircraftLoadoutHead, then `count` stations, each LoadoutStationHead and its two names (no terminator).
+/// </summary>
+inline constexpr int kLoadoutStations = 32;      // the member record's station table
+inline constexpr int kLoadoutMembers = 32;       // members of a flight record
+inline constexpr int kLoadoutMaxFlight = 254;    // flight index in the mission's list (kNoSeat's 0xff is never a flight)
+inline constexpr int kLoadoutMaxQuantity = 32;   // the stock loader's clamp
+inline constexpr size_t kLoadoutMaxName = 31;    // characters of a weapon or rack name
+inline constexpr size_t kAircraftLoadoutMax = 1000;  // the cores' world message limit
+#pragma pack(push, 1)
+struct AircraftLoadoutHead {
+    Header h;
+    uint32_t mission_id;  // the host's mission the edit belongs to
+    uint32_t seq;         // the host's number for it (0 in a pilot's message to the host: the host numbers it)
+    uint32_t origin;      // the world tag of the pilot who made it (0: the host)
+    uint32_t flight_key;  // hash of the flight's callsign and size: a receiver whose flight at that index differs drops the edit
+    uint8_t flight;       // index in the mission's flight list
+    uint8_t member;       // the aircraft in it
+    uint8_t count;        // stations used, 0..kLoadoutStations
+    uint8_t epoch;        // the host's table generation (it changes whenever the table is cleared)
+};
+struct LoadoutStationHead {
+    uint8_t station;  // 0..kLoadoutStations-1, strictly ascending in a message
+    uint8_t quantity; // 0..kLoadoutMaxQuantity
+    uint8_t weapon_len;  // 1..kLoadoutMaxName
+    uint8_t rack_len;    // 0..kLoadoutMaxName (0: no rack)
+};
+#pragma pack(pop)
+static_assert(sizeof(AircraftLoadoutHead) == 24 && sizeof(LoadoutStationHead) == 4);
+struct LoadoutStation {
+    uint8_t station = 0;
+    uint8_t quantity = 0;
+    std::string weapon, rack;
+    bool operator==(const LoadoutStation& o) const {
+        return station == o.station && quantity == o.quantity && weapon == o.weapon && rack == o.rack;
+    }
+};
+struct AircraftLoadout {
+    uint32_t mission_id = 0, seq = 0, origin = 0, flight_key = 0;
+    uint8_t flight = 0, member = 0, epoch = 0;
+    std::vector<LoadoutStation> stations;  // the used stations only, ascending; every other one is empty
+    /// <summary>The aircraft's stores, whoever made the edit and whichever number it has.</summary>
+    bool same_stores(const AircraftLoadout& o) const {
+        return flight == o.flight && member == o.member && stations == o.stations;
+    }
+};
+/// <summary>The bytes of m, or 0 when it is not valid (see decode) or does not fit cap or kAircraftLoadoutMax.</summary>
+size_t encode(const AircraftLoadout& m, uint8_t* out, size_t cap);
+/// <summary>Checks the header, every index, count, quantity and name length against the limits above, that the stations
+/// ascend, that names are printable ASCII, and the exact length. Ok fills out; anything else leaves it empty.</summary>
+Status decode(const uint8_t* data, size_t len, AircraftLoadout& out);
 
 size_t encode(const MissionRequestMsg& m, uint8_t* out, size_t cap);
 size_t encode(const MissionOfferMsg& m, uint8_t* out, size_t cap);

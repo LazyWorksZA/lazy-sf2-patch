@@ -16,6 +16,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -24,6 +25,7 @@
 
 #include "net/auth.h"
 #include "net/lobby_book.h"
+#include "net/loadout_table.h"
 #include "net/protocol.h"
 #include "net/world_proto.h"
 
@@ -155,6 +157,8 @@ public:
     void enable_lobby(uint32_t content_hash);
     /// <summary>Game thread: the host's own row (callsign, seat wish or -1). Returns kLobbyOk or kLobbySeatTaken.</summary>
     uint8_t lobby_host(const char* callsign, int want_seat);
+    /// <summary>Menu thread: the host has a briefing screen open (its row says so).</summary>
+    void set_lobby_host_briefing(bool briefing);
     /// <summary>Game thread: the mission summary (three ASCII lines) every roster carries.</summary>
     void set_lobby_info(const char* const lines[3]);
     /// <summary>Game thread: the Launch count (with kLaunchFlying while the host flies it).</summary>
@@ -183,6 +187,23 @@ public:
     /// <summary>Any thread: the complete inventories of the pilots in the lobby (in book order), and the callsigns of
     /// those whose inventory has not all arrived.</summary>
     void lobby_inventories(std::vector<std::vector<InventoryEntry>>* complete, std::vector<std::string>* waiting) const;
+    struct LobbyPilotInventory {
+        uint32_t tag = 0;
+        std::string callsign;
+        bool complete = false;  // every entry has arrived
+        uint32_t version = 0;   // changes whenever a chunk of the inventory is stored
+        std::vector<InventoryEntry> e;  // only filled when want(tag, version) said so
+    };
+    /// <summary>Any thread: each joined pilot's callsign and inventory version; the entries are copied only for the
+    /// pilots want() asks for.</summary>
+    std::vector<LobbyPilotInventory> lobby_pilot_inventories(const std::function<bool(uint32_t, uint32_t)>& want) const;
+    /// <summary>Menu thread, the host's own edit of an aircraft's stores (any flight): numbered (in.mission_id must be the
+    /// host's mission: another gives WrongMission) and, like a pilot's, handed to every pilot on its next status. The origin is set here.
+    /// </summary>
+    LoadoutResult loadout_local(AircraftLoadout in);
+    /// <summary>Any thread: the aircraft edits numbered after `after`, oldest first, with the host's mission and the newest
+    /// number. Includes the host's own, whose origin is 0.</summary>
+    std::vector<AircraftLoadout> loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
     /// <summary>For a log line: the lobby book's view of tag (row, seat, last heard of), into out.</summary>
     void lobby_describe(uint32_t tag, char* out, size_t cap) const;
     uint32_t mission_id() const;
@@ -298,12 +319,17 @@ private:
     uint32_t session_id_ = 0;            // under mission_mx_; drawn by enable_lobby
     /// <summary>Network thread: a client's LobbyStatus, answered with its roster (under mission_mx_).</summary>
     size_t lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* out, size_t cap, bool* content_refused);
+    /// <summary>Network thread: a pilot's edit of an aircraft's stores, kept if the sending address owns the pilot's row and
+    /// the pilot sits in that flight.</summary>
+    LoadoutResult loadout_submit(AircraftLoadout in, uint32_t tag, uint64_t from);
+    LoadoutTable loadouts_;  // under mission_mx_
     /// <summary>Network thread: a chunk of a pilot's inventory, kept if the sending address owns the pilot's row.
     /// </summary>
     void lobby_inventory_chunk(const LobbyInventoryMsg& m, uint64_t from);
     struct Inventory {  // under mission_mx_
         uint32_t tag = 0;
         uint16_t total = 0, have = 0;
+        uint32_t version = 0;
         std::vector<InventoryEntry> e;
         std::vector<uint8_t> got;
     };

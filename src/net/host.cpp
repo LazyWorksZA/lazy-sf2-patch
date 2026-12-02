@@ -1063,6 +1063,26 @@ bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* compl
     return true;
 }
 
+bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *out = g_core->lobby_pilot_inventories(want);
+    return true;
+}
+
+bool host_loadout_local(const net::AircraftLoadout& m, net::LoadoutResult* result) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *result = g_core->loadout_local(m);
+    return true;
+}
+
+bool host_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *out = g_core->loadouts_after(after, mission, seq);
+    return true;
+}
+
+bool host_lobby_on() { return g_running.load() && g_core && g_lobby_hash; }
+
 bool host_lobby_view(net::HostCore::LobbyView* out) {
     if (!g_running.load() || !g_core || !g_lobby_hash) return false;
     *out = g_core->lobby_view();
@@ -1096,6 +1116,10 @@ std::vector<int> host_lobby_held_seats() {
 
 void host_lobby_seat_dead(int seat, bool dead) {
     if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_seat_dead(seat, dead);
+}
+
+void host_lobby_briefing(bool briefing) {
+    if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_host_briefing(briefing);
 }
 
 void host_lobby_launch(uint32_t launch_seq) {

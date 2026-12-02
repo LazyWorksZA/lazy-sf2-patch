@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -109,6 +110,37 @@ void menu_on_modules_loaded();
 std::wstring lobby_menu_code_path();
 /// <summary>menu_hooks.cpp: the Hangar's hidden back-to-lobby item number in this lobby session's Hangar (0: none).</summary>
 int lobby_hangar_return_item();
+/// <summary>loadout_sync.cpp: hooks SingleMission.dll's Loadout screen exit, so an aircraft the pilot edited there is sent. Module
+/// watch callback.</summary>
+void loadout_on_modules_loaded();
+/// <summary>loadout_sync.cpp, menu thread: this PC has just loaded the shared mission `mission_id` (0: unshared): the aircraft's
+/// stores are what the file says, so the shared edits of that mission are applied again and what is there now is what later
+/// edits are measured against.</summary>
+void loadout_loaded(uint32_t mission_id);
+/// <summary>loadout_sync.cpp, menu thread: sends the aircraft this PC edited since it last looked (only when send: the Loadout
+/// screen's exit, Launch, before a reload), then applies the edits that have arrived. Cheap outside a lobby session.</summary>
+void loadout_moment(const char* why, bool send = true);
+/// <summary>loadout_sync.cpp: the lobby session ended; what it held is forgotten.</summary>
+void loadout_session_end();
+/// <summary>loadout_sync.cpp: SingleMission.dll's mission object (the MSN, not the +0xc0 view the screens use), or null when the DLL
+/// is not the expected build or not loaded.</summary>
+void* sm_msn_object();
+/// <summary>briefing_seat.cpp, menu thread: a screen is about to open. In a lobby session a briefing screen (Hangar, Loadout,
+/// Planning Map) points the mission's player flight at this pilot's seat, and opening it clears Ready; any other screen puts the
+/// mission's own player flight back.</summary>
+void briefing_seat_screen(const wchar_t* name);
+/// <summary>briefing_seat.cpp, menu thread: puts the mission's own player flight back if the briefing moved it. Before a start,
+/// a Save, a Launch and wherever the mission is read as shared.</summary>
+void briefing_seat_restore(const char* why);
+/// <summary>briefing_seat.cpp: hooks the Loadout screen's event handler (module watch callback).</summary>
+void briefing_seat_on_modules_loaded();
+/// <summary>lobby_screen.cpp, menu thread: a briefing screen opens (Ready is cleared and the roster says "In briefing"), and the
+/// lobby is back (the roster says it no more).</summary>
+void lobby_briefing_opened();
+void lobby_briefing_closed();
+/// <summary>lobby_screen.cpp, menu thread: inside the Loadout screen's event handler (its Fly button goes back instead).</summary>
+void lobby_loadout_event_enter(void* self);
+void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
@@ -436,11 +468,41 @@ bool host_session_start(const char* addr, uint16_t port, const char* callsign, c
 /// <summary>host.cpp, lobby sessions: the roster as the host sees it; the host's own seat wish (-1: keep; also applied
 /// to its flight through world_set_own_seat); the mission summary lines and Launch count sent to the clients.</summary>
 bool host_lobby_view(net::HostCore::LobbyView* out);
+/// <summary>Hosting a lobby session (not a plain host session).</summary>
+bool host_lobby_on();
 /// <summary>host.cpp: the joined pilots' complete inventories, and the callsigns of those still sending one.</summary>
 bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
+/// <summary>host.cpp: each joined pilot's callsign and inventory (complete or still arriving).</summary>
+bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want);
+/// <summary>host.cpp, a hosted lobby, any thread (the menu thread's capture): the host's own edit of an aircraft's stores into the table the pilots'
+/// statuses are answered from. False outside a hosted lobby.</summary>
+bool host_loadout_local(const net::AircraftLoadout& m, net::LoadoutResult* result);
+/// <summary>host.cpp, a hosted lobby, any thread: the table's edits numbered after `after`, the host's mission and the newest
+/// number. False outside a hosted lobby.</summary>
+bool host_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq);
+/// <summary>world_sync.cpp, a joined lobby session, any thread: an edit of an aircraft's stores to the host; the edits the
+/// host has sent that are numbered after `after`; the world tag; the seat the lobby gave this pilot (-1: none).</summary>
+bool world_loadout_send(const net::AircraftLoadout& m);
+bool world_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq);
+int world_own_seat();
+/// <summary>A joined pilot that cannot fly the armed mission, and why ("missing: ...; differs: ...").</summary>
+struct HostPilotLack {
+    std::string callsign, diff;
+};
+struct HostMissionReport {
+    std::vector<HostPilotLack> lacks;
+    std::vector<std::string> waiting;  // joined pilots whose inventory has not all arrived
+    size_t pilots = 0;                 // joined pilots
+};
+/// <summary>world_sync.cpp, menu thread: the joined pilots whose complete inventories lack what the mission armed and
+/// published as mission_id uses, and those not checked yet. False when no such mission is armed or no lobby is
+/// hosted. Logs each result once per mission and pilot; compares again when an inventory or the mission changes.</summary>
+bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out);
 uint8_t host_lobby_seat(int want_seat);
 void host_lobby_info(const char* const lines[3]);
 void host_lobby_launch(uint32_t launch_seq);
+/// <summary>Hosting a lobby: the host has a briefing screen open (its roster row says so).</summary>
+void host_lobby_briefing(bool briefing);
 /// <summary>Game thread, at the flight's start: the hosting lobby's seat for the host among the mission's seats (seat
 /// bytes; the book decides, so the host never flies a client's seat); -2 outside a hosted lobby, -1 if none is free.
 /// </summary>
@@ -458,6 +520,12 @@ bool world_take_seat_failure(std::string* text);
 void client_leave_seat_failed();
 /// <summary>world_sync.cpp: a host session's mission is armed for the next flight (Set up mission was Accepted).</summary>
 bool world_host_armed();
+/// <summary>world_sync.cpp, a host session: the theatre of the mission it has armed or shares (empty: none yet).</summary>
+std::string world_host_mission_theatre();
+/// <summary>lobby_screen.cpp: the host's Briefing... opened the Hangar (read-only: Loadout hidden, Done returns).</summary>
+bool lobby_host_briefing();
+/// <summary>menu_hooks.cpp: a screen other than the lobby or the Hangar opened: the host's briefing is over.</summary>
+void lobby_host_briefing_end();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
 /// </summary>
 uint32_t content_hash();
@@ -483,6 +551,8 @@ void world_set_own_seat(int seat);
 uint32_t world_lobby_hash();
 bool world_lobby_roster(net::LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms = nullptr);
 void world_lobby_ready(bool ready, uint32_t mission_id);
+/// <summary>world_sync.cpp, a joined lobby session: a briefing screen is open (not Ready; the host's roster says so).</summary>
+void world_lobby_briefing(bool briefing);
 void world_lobby_want_seat(int seat);
 bool world_lobby_wish_answer(int* seat, uint8_t* result);
 /// <summary>world_sync.cpp, a joined lobby session, menu thread: takes the fetched mission (0 ok, 1 none yet, 2 its

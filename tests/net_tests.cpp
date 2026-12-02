@@ -55,6 +55,7 @@
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/pilot_twist_math.h"
+#include "hooks/briefing_seat_logic.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include "bot_serve.h"
@@ -2006,7 +2007,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v16") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v19") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -3436,7 +3437,7 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kCount && items(j) == session_item::kCount,
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
            "contiguous item counts: connect 16, host and join 71");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
@@ -9950,7 +9951,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 45,
+               kWorldTypeLast == 46,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -10004,7 +10005,7 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 45,
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 46,
            "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
     StateMsg s{};
     s.client_id = 3;
@@ -12193,6 +12194,290 @@ void bot_lobby_loop_test() {
     core.stop(false);
 }
 
+// Aircraft loadouts (v18): the codec, the host's table, and the edits' way through a real host and two pilots' fetches.
+LoadoutStation lstation(int station, int qty, const char* weapon, const char* rack = "") {
+    LoadoutStation s;
+    s.station = static_cast<uint8_t>(station);
+    s.quantity = static_cast<uint8_t>(qty);
+    s.weapon = weapon;
+    s.rack = rack;
+    return s;
+}
+AircraftLoadout laircraft(uint32_t mission, int flight, int member, std::vector<LoadoutStation> st) {
+    AircraftLoadout a;
+    a.mission_id = mission;
+    a.flight = static_cast<uint8_t>(flight);
+    a.member = static_cast<uint8_t>(member);
+    a.stations = std::move(st);
+    return a;
+}
+
+void briefing_seat_tests() {
+    tprintf("briefing seat\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    {
+        const uint8_t flags[4] = {0, 0, 1, 1};
+        const float times[4] = {100.f, 200.f, 300.f, 400.f};
+        expect(objective_time(flags, times, 4) == 300.f, "the objective time is the first flagged waypoint's");
+        const uint8_t none[3] = {0, 0, 0};
+        const float t3[3] = {5.f, 6.f, 7.f};
+        expect(objective_time(none, t3, 3) == 7.f && objective_time(none, t3, 0) == 0.f,
+               "with no flagged waypoint it is the last one's, 0 for none");
+        const uint8_t odd[2] = {0x02, 0x03};
+        expect(objective_time(odd, times, 2) == 200.f, "only bit 0 of the flag byte marks an objective");
+    }
+    {
+        const std::vector<float> obj = {1000.f, 1400.f, 900.f};
+        const std::vector<float> a = time_offsets(obj, 0), b = time_offsets(obj, 2);
+        expect(a.size() == 3 && a[0] == 0.f && a[1] == 400.f && a[2] == -100.f, "offsets are relative to the player flight");
+        expect(b[0] == 100.f && b[1] == 500.f && b[2] == 0.f, "another player flight gives other offsets, its own 0");
+        expect(time_offsets(obj, 7) == std::vector<float>(3, 0.f) && time_offsets({}, 0).empty(), "no such player flight: all 0");
+    }
+    {
+        SeatState st;
+        SeatCanon live;
+        live.flight = 1;
+        live.member = 0;
+        live.offsets = {0.f, 5.f};
+        int m1 = 0, m2 = 0;
+        expect(st.take_canon(&m1, live) && st.canon.flight == 1, "the canon is taken when nothing is applied");
+        live.flight = 0;  // the briefing moved the player flight
+        st.applied = true;
+        expect(!st.take_canon(&m1, live) && st.canon.flight == 1, "an applied seat's fields are never read as the canon");
+        expect(st.take_canon(&m2, live) && st.canon.flight == 0, "another mission object recaptures");
+        st.forget();
+        expect(!st.applied && st.msn == nullptr && st.canon.offsets.empty(), "forget drops everything");
+    }
+    LobbyBook b;
+    b.set_members(4);
+    b.set_host("ALPHA", -1);
+    b.update(0xA, "BRAVO", true, -1, false, 1000);
+    expect(b.ready(0xA) && !b.briefing(0xA), "a pilot is Ready, not in the briefing");
+    b.set_briefing(0xA, true);
+    LobbyRow rows[kLobbyRows];
+    const size_t n = b.rows(rows, 0xA);
+    bool found = false;
+    for (size_t i = 0; i < n; ++i)
+        if (std::strcmp(rows[i].callsign, "BRAVO") == 0)
+            found = (rows[i].flags & kLobbyRowBriefing) && !(rows[i].flags & kLobbyRowReady);
+    expect(found && !b.ready(0xA), "opening the briefing clears Ready and the row says In briefing");
+    b.set_briefing(0xA, false);
+    expect(!b.briefing(0xA), "closing it clears the flag");
+    b.set_briefing(LobbyBook::kHostTag, true);
+    expect(b.briefing(LobbyBook::kHostTag), "the host's own row can be in the briefing");
+}
+
+void loadout_codec_tests() {
+    tprintf("aircraft loadouts: codec\n");
+    uint8_t b[kAircraftLoadoutMax];
+    AircraftLoadout a = laircraft(0xabcdef01u, 3, 7, {lstation(0, 1, "AIM-9B", "LAU-7"), lstation(4, 2, "Mk82_500lb"), lstation(31, 32, "M61")});
+    a.seq = 9;
+    a.origin = 0x1234u;
+    const size_t n = encode(a, b, sizeof(b));
+    AircraftLoadout back;
+    expect(sizeof(AircraftLoadoutHead) == 24 && static_cast<uint8_t>(WorldType::AircraftLoadout) == 46 && peek_world_type(b, n) == 46 &&
+               n == 24 + 3 * 4 + 6 + 5 + 10 + 3 && decode(b, n, back) == Status::Ok && back.mission_id == a.mission_id && back.seq == 9 &&
+               back.origin == 0x1234u && back.flight == 3 && back.member == 7 && back.stations == a.stations && back.same_stores(a),
+           "a loadout round-trips with its names, quantities, numbers and origin");
+    AircraftLoadout empty = laircraft(5, 0, 0, {});
+    expect(encode(empty, b, sizeof(b)) == sizeof(AircraftLoadoutHead) && decode(b, sizeof(AircraftLoadoutHead), back) == Status::Ok &&
+               back.stations.empty(),
+           "an aircraft with no stores round-trips (an edit that emptied it)");
+    expect(encode(a, b, n - 1) == 0, "encode refuses a buffer that is too small");
+    AircraftLoadout bad = a;
+    bad.flight = 255;
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses flight 255");
+    bad = a;
+    bad.member = 32;
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses member 32");
+    bad = a;
+    bad.stations[1].station = 40;
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses station 40");
+    bad = a;
+    bad.stations[1].station = 0;
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses stations that do not ascend");
+    bad = a;
+    bad.stations[0].quantity = 33;
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses a quantity over 32");
+    bad = a;
+    bad.stations[0].weapon.clear();
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses a station without a weapon");
+    bad = a;
+    bad.stations[0].weapon = std::string(32, 'x');
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses a name of 32 characters");
+    bad.stations[0].weapon = std::string(31, 'x');
+    expect(encode(bad, b, sizeof(b)) > 0, "a name of 31 characters is the longest");
+    bad = a;
+    bad.stations[0].rack = "LAU\n7";
+    expect(encode(bad, b, sizeof(b)) == 0, "encode refuses a name with a control character");
+    AircraftLoadout big = laircraft(1, 0, 0, {});
+    for (int i = 0; i < 32; ++i) big.stations.push_back(lstation(i, 1, std::string(31, 'w').c_str(), std::string(31, 'r').c_str()));
+    expect(encode(big, b, sizeof(b)) == 0, "stores that do not fit 1,000 bytes are refused, not cut");
+    big.stations.resize(14);
+    expect(encode(big, b, sizeof(b)) == 24 + 14 * 66 && decode(b, 24 + 14 * 66, back) == Status::Ok, "14 stations of the longest names fit");
+    // Decode checks, on the first message (offsets: head 24, then station 0 at 24: station, quantity, weapon length, rack length).
+    const size_t m = encode(a, b, sizeof(b));
+    uint8_t c[kAircraftLoadoutMax + 8];
+    auto mutated = [&](size_t at, uint8_t v) {
+        std::memcpy(c, b, m);
+        c[at] = v;
+        return decode(c, m, back);
+    };
+    expect(decode(b, m - 1, back) == Status::Truncated && back.stations.empty(), "decode: a short message is Truncated");
+    std::memcpy(c, b, m);
+    c[m] = 0;
+    expect(decode(c, m + 1, back) == Status::Oversized, "decode: a trailing byte is Oversized");
+    expect(mutated(20, 254) == Status::Ok && mutated(20, 255) == Status::BadType, "decode: flight 255 is refused");
+    expect(mutated(21, 32) == Status::BadType, "decode: member 32 is refused");
+    expect(mutated(22, 33) == Status::BadType, "decode: more than 32 stations is refused");
+    expect(mutated(23, 9) == Status::Ok && back.epoch == 9, "decode: the table generation is carried");
+    expect(mutated(24, 32) == Status::BadType, "decode: station 32 is refused");
+    expect(mutated(25, 33) == Status::BadType, "decode: a quantity over 32 is refused");
+    expect(mutated(26, 0) == Status::BadType && mutated(26, 32) == Status::BadType, "decode: a weapon name of 0 or 32 is refused");
+    expect(mutated(27, 32) == Status::BadType, "decode: a rack name of 32 is refused");
+    expect(mutated(28, 7) == Status::BadType, "decode: a control character in a name is refused");
+    expect(mutated(28, 0xe9) == Status::BadType, "decode: a non-ASCII byte in a name is refused");
+    // The second station starts at 24 + 4 + 6 + 5 = 39.
+    expect(mutated(39, 0) == Status::BadType, "decode: stations that do not ascend are refused");
+    std::memcpy(c, b, m);
+    c[2] = 17;
+    expect(decode(c, m, back) == Status::BadVersion, "decode: the version is checked");
+}
+
+void loadout_table_tests() {
+    tprintf("aircraft loadouts: the host's table\n");
+    LoadoutTable t;
+    const AircraftLoadout a = laircraft(77, 0, 1, {lstation(0, 1, "AIM-9B")});
+    expect(t.submit(a, kLoadoutSenderHost) == LoadoutResult::NoMission, "no mission: nothing is taken");
+    t.reset(77);
+    expect(t.submit(a, kLoadoutSenderHost) == LoadoutResult::Stored && t.seq() == 1 && t.size() == 1, "the host's edit is stored and numbered");
+    expect(t.submit(a, kLoadoutSenderHost) == LoadoutResult::Unchanged && t.seq() == 1, "the same stores again change nothing and take no number");
+    AircraftLoadout a2 = a;
+    a2.stations[0].quantity = 2;
+    expect(t.submit(a2, kLoadoutSenderHost) == LoadoutResult::Stored && t.seq() == 2 && t.size() == 1 && t.since(0)[0].seq == 2,
+           "a changed edit replaces the aircraft's entry with a new number (the last change wins)");
+    expect(t.submit(laircraft(78, 0, 1, {}), kLoadoutSenderHost) == LoadoutResult::WrongMission, "an edit for another mission is refused");
+    // A pilot: seat byte = flight * 4 + member.
+    expect(t.submit(laircraft(77, 0, 3, {lstation(0, 1, "M61")}), seat_of(0, 2)) == LoadoutResult::Stored,
+           "a pilot seated in the flight may edit any aircraft of it, not only its own");
+    expect(t.submit(laircraft(77, 1, 0, {lstation(0, 1, "M61")}), seat_of(0, 2)) == LoadoutResult::NotSeated,
+           "a pilot may not edit another flight");
+    expect(t.submit(laircraft(77, 1, 0, {lstation(0, 1, "M61")}), -1) == LoadoutResult::NotSeated, "a pilot without a seat may not edit");
+    expect(t.submit(laircraft(77, 5, 0, {lstation(0, 1, "M61")}), kLoadoutSenderHost) == LoadoutResult::Stored,
+           "the host may edit any flight");
+    const std::vector<AircraftLoadout> after2 = t.since(2);
+    expect(t.seq() == 4 && after2.size() == 2 && after2[0].seq == 3 && after2[1].seq == 4 && t.since(0, 2).size() == 2,
+           "since() lists the newer entries oldest first, up to a maximum");
+    t.reset(77);
+    expect(t.size() == 3, "the same mission keeps its table");
+    t.reset(80);
+    expect(t.size() == 0 && t.mission() == 80 && t.seq() == 4, "another mission clears the table, and the numbers go on");
+    expect(t.submit(laircraft(80, 0, 0, {}), kLoadoutSenderHost) == LoadoutResult::Stored && t.seq() == 5, "the new mission's first edit is next in line");
+    LoadoutTable full;
+    full.reset(1);
+    LoadoutResult last = LoadoutResult::Stored;
+    for (size_t i = 0; i <= LoadoutTable::kMaxEntries; ++i)
+        last = full.submit(laircraft(1, static_cast<int>(i / 32), static_cast<int>(i % 32), {lstation(0, 1, "W")}), kLoadoutSenderHost);
+    expect(last == LoadoutResult::Full && full.size() == LoadoutTable::kMaxEntries, "the table holds at most 512 aircraft");
+    // A pilot's copy.
+    LoadoutTable c;
+    AircraftLoadout e = laircraft(77, 0, 1, {lstation(0, 1, "AIM-9B")});
+    e.seq = 5;
+    expect(!c.store_remote(laircraft(77, 0, 1, {})) && c.store_remote(e) && c.mission() == 77 && c.seq() == 5,
+           "a pilot keeps the host's entry (an unnumbered one is not the host's)");
+    AircraftLoadout old = e;
+    old.seq = 4;
+    expect(!c.store_remote(old) && !c.store_remote(e) && c.since(0).size() == 1, "an older or repeated entry is ignored");
+    AircraftLoadout next = laircraft(78, 2, 2, {lstation(0, 1, "M61")});
+    next.seq = 9;
+    expect(c.store_remote(next) && c.mission() == 78 && c.since(0).size() == 1 && c.since(0)[0].flight == 2 && c.seq() == 9,
+           "an entry of another mission starts the pilot's copy over");
+    c.clear_all();
+    expect(c.seq() == 0 && c.mission() == 0 && c.size() == 0, "a new host session clears the copy and the count");
+    LoadoutTable h;
+    h.reset(1);
+    const uint8_t e1 = h.epoch();
+    h.reset(2);
+    h.reset(1);
+    expect(h.epoch() == static_cast<uint8_t>(e1 + 2) && h.mission() == 1, "the host's table generation changes with every clearing, also back to an earlier mission");
+    LoadoutTable p;
+    AircraftLoadout x = laircraft(1, 0, 0, {lstation(0, 1, "W")});
+    x.seq = 3;
+    x.epoch = e1;
+    p.store_remote(x);
+    p.adopt_epoch(h.epoch());
+    expect(p.size() == 0 && p.epoch() == h.epoch(), "a pilot drops its copy when the host's generation is another one");
+}
+
+void loadout_loopback_tests() {
+    tprintf("aircraft loadouts: through a host and two pilots\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("ALPHA", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0});
+    MissionFetch f1, f2;
+    f1.enable_lobby("BRAVO", 0x1234u);
+    f2.enable_lobby("CHARLIE", 0x1234u);
+    f1.start("127.0.0.1", core.port(), 0x11u, test_auth(), nullptr, 400);
+    f2.start("127.0.0.1", core.port(), 0x22u, test_auth(), nullptr, 400);
+    auto wait = [&](auto pred) {
+        for (int i = 0; i < 1000 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    LobbyRosterMsg r1{}, r2{};
+    uint32_t rtt = 0;
+    wait([&] { return f1.roster(&r1, &rtt) && f2.roster(&r2, &rtt) && r1.your_seat != kNoSeat && r2.your_seat != kNoSeat; });
+    uint32_t mission = 0, seq = 0;
+    // A pilot's edit reaches the host, and from it the other pilot.
+    f1.send_loadout(laircraft(77, 0, 3, {lstation(0, 2, "AIM-9B", "LAU-7"), lstation(5, 1, "Mk82_500lb")}));
+    std::vector<AircraftLoadout> got2;
+    const bool relayed = wait([&] {
+        got2 = f2.loadouts_after(0, &mission, &seq);
+        return !got2.empty();
+    });
+    std::vector<AircraftLoadout> held = core.loadouts_after(0, &mission, &seq);
+    expect(relayed && held.size() == 1 && held[0].origin == 0x11u && held[0].seq == 1 && mission == 77 && got2[0].origin == 0x11u &&
+               got2[0].stations.size() == 2 && got2[0].stations[0].rack == "LAU-7" && got2[0].mission_id == 77,
+           "a pilot's edit is kept by the host and handed to the other pilot with its origin");
+    // The host's own edit reaches both pilots.
+    expect(core.loadout_local(laircraft(77, 0, 0, {lstation(0, 1, "M61")})) == LoadoutResult::Stored, "the host's own edit is taken");
+    std::vector<AircraftLoadout> got1;
+    const bool both = wait([&] {
+        got1 = f1.loadouts_after(0, &mission, &seq);
+        got2 = f2.loadouts_after(0, &mission, &seq);
+        return got1.size() == 2 && got2.size() == 2;
+    });
+    expect(both && got1[1].origin == 0 && got1[1].flight == 0 && got1[1].member == 0,
+           "the host's edit reaches both pilots, the first of them too (the pilot skips its own origin when it applies)");
+    // Refused: another flight than the pilot's, another mission.
+    f1.send_loadout(laircraft(77, 1, 0, {lstation(0, 1, "M61")}));
+    f1.send_loadout(laircraft(99, 0, 2, {lstation(0, 1, "M61")}));
+    f1.send_loadout(laircraft(77, 0, 2, {lstation(1, 1, "M61")}));  // valid: the same round, so the others were handled
+    const bool third = wait([&] { return core.loadouts_after(0, &mission, &seq).size() == 3; });
+    held = core.loadouts_after(0, &mission, &seq);
+    bool leaked = false;
+    for (const AircraftLoadout& h : held) leaked = leaked || h.flight == 1 || h.mission_id == 99;
+    expect(third && !leaked, "an edit for a flight the pilot is not in, or for another mission, is refused");
+    // A new mission clears the table; the pilots drop the old edits when the new ones come.
+    core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 0});
+    expect(core.loadouts_after(0, &mission, &seq).empty() && mission == 78, "a new mission clears the host's table");
+    expect(core.loadout_local(laircraft(78, 0, 1, {lstation(0, 1, "Mk84")})) == LoadoutResult::Stored &&
+               core.loadout_local(laircraft(77, 0, 1, {lstation(0, 1, "Mk84")})) == LoadoutResult::WrongMission,
+           "the host's edits are for the current mission");
+    const bool fresh = wait([&] {
+        got2 = f2.loadouts_after(0, &mission, &seq);
+        return mission == 78 && got2.size() == 1 && got2[0].member == 1;
+    });
+    expect(fresh && core.loadouts_after(0, &mission, &seq).size() == 1,
+           "a pilot's copy follows the new mission");
+    f1.stop();
+    f2.stop();
+    core.stop(false);
+}
+
 void mission_content_tests() {
     tprintf("mission content list (what a shared mission uses)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
@@ -12208,6 +12493,44 @@ void mission_content_tests() {
     expect(u.theatre == "GERMANYCE" && u.aircraft.size() == 3 && u.aircraft[0].first == "F-105D" && u.aircraft[0].second.empty() &&
                u.aircraft[1].second == "Strike_66" && u.aircraft[2].first == "MiG-17F",
            "content: the theatre and each aircraft type with its loadout, once; a bad name is left out");
+    {  // The aircraft inis are hashed in a canonical form: cosmetic differences do not count, flight data does.
+        using K = hk::AircraftIniKind;
+        const std::string main = "[AircraftData]\r\nAircraftDataFile=A_data.ini\r\nCockpitDataFile=A_cockpit.ini\r\n"
+                                 "[LOD001]\r\nFilename=A.lod\r\nDistance=100\r\n[Shadow]\r\nCastShadow=TRUE\r\n"
+                                 "[TextureSet001]\r\nDirectory=Silver\r\nName=Silver\r\n";
+        const auto cm = [&](const std::string& t) { return hk::canonical_aircraft_ini(ini(t), K::Main); };
+        expect(cm(main) == cm(main + "[TextureSet018]\r\nDirectory=Mine\r\nName=Livery\r\n") &&
+                   cm(main) == cm("[AircraftData]\r\nAircraftDataFile=A_data.ini\r\n[LOD001]\r\nFilename=B.lod\r\n"),
+               "content hash: a livery, model or cockpit reference in the main ini does not change it");
+        expect(cm(main) != cm(main + "[AircraftData]\r\nAvionicsDataFilename=other.ini\r\n") &&
+                   cm("[AircraftData]\r\nAircraftDataFile=A_data.ini\r\n") != cm("[AircraftData]\r\nAircraftDataFile=B_data.ini\r\n"),
+               "content hash: the files the main ini names for gameplay still count");
+        const std::string data = "[Sound]\r\nEngineSoundName=JetEngine\r\n[AircraftData]\r\nDestroyedModel=D.LOD\r\nDestroyedEffect=Fire\r\n"
+                                 "EmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\nAfterburnerEffectSize=2\r\n";
+        const auto cd = [&](const std::string& t) { return hk::canonical_aircraft_ini(ini(t), K::Data); };
+        expect(cd(data) == cd("[AircraftData]\r\nEmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\n"),
+               "content hash: sounds, effects and the destroyed model in the data ini do not change it");
+        expect(cd(data) != cd(data + "[Fuselage]\r\nCLa=0.15\r\n") && cd(data) != cd("[AircraftData]\r\nEmptyMass=12000\r\n[Fuselage]\r\nModelNodeName=fuselage_P\r\nCLa=0.1495\r\n") &&
+                   cd(data) != cd("[AircraftData]\r\nEmptyMass=12181.4\r\n[Fuselage]\r\nModelNodeName=other\r\nCLa=0.1495\r\n"),
+               "content hash: a flight-model value or a model node name still changes it");
+        expect(cd("[B]\r\nX=1\r\nY=2\r\n[A]\r\nz=3\r\n") == cd("; note\r\n[a]\r\n\r\nZ = 3 \r\n[b]\r\ny=2\r\nx=1\r\n"),
+               "content hash: section and key order, case, spaces and comments do not matter");
+        expect(cd("[Gun]\r\nFireSound=1\r\nMuzzleEffect=2.5\r\n") != cd("[Gun]\r\n") &&
+                   cd("[Gun]\r\nFireSound=gun\r\nMuzzleEffect=\r\nAfterburnerEffectSize=3\r\n") == cd("[Gun]\r\n"),
+               "content hash: a numeric sound or effect key still counts; a named one and any effectsize do not");
+        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Data) != std::string(),
+               "content hash: a present ini that is all left out differs from a missing file (empty)");
+        const std::string ansi = "[AircraftData]\r\nEmptyMass=12181.4\r\n";
+        std::string u16 = "\xff\xfe";
+        for (char c : ansi) {
+            u16 += c;
+            u16 += '\0';
+        }
+        const auto w16 = LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(u16.data()), u16.size());
+        expect(hk::canonical_aircraft_ini(w16, K::Data) == cd(ansi), "content hash: a UTF-16 file and the same text in ANSI hash alike");
+        expect(hk::canonical_aircraft_ini(ini("[Sound]\r\nEngineSoundName=x\r\n"), K::Other) == "#ini\n[sound]\nenginesoundname=x\n",
+               "content hash: a loadout or avionics ini leaves nothing out");
+    }
     const auto lo = ini("[Strike_66]\r\nLoadout[01].WeaponType=M117\r\nLoadout[01].RackType=MER_F105\r\n"
                         "Loadout[02].WeaponType=M117\r\nLoadout[03].Quantity=2\r\n[AirToAir]\r\nLoadout[06].WeaponType=AIM-9B\r\n");
     const auto w = hk::loadout_weapons(lo, "Strike_66");
@@ -12249,6 +12572,51 @@ void mission_content_tests() {
     std::vector<hk::ContentEntry> many;
     for (int i = 0; i < 7; ++i) many.push_back({'W', "W" + std::to_string(i), 1});
     expect(hk::content_diff(many, {}, 4) == "missing: W0, W1, W2, W3; and 3 more", "content: at most four named");
+    // The host's check of a joined pilot, from the pilot's inventory.
+    const std::vector<hk::ContentEntry> mis = {{'T', "GERMANYCE", 0x11}, {'A', "MiG-17F", 0x21}, {'A', "F-105D", 0x22},
+                                               {'W', "AGM-12B", 0x44}, {'P', "GroundObjects", 0x77}};
+    const std::vector<std::string> pool = {"SA-2", "ZSU-23"};
+    std::vector<hk::ContentEntry> inv = {{'A', "mig-17f", 0x21}, {'A', "F-105D", 0x22}, {'A', "Other", 9}, {'G', "SA-2", 5}, {'G', "zsu-23", 6}};
+    expect(hk::host_check_pilot(mis, pool, inv).empty(),
+           "host check: same aircraft hashes and ground types (names without case); theatre and weapons are not checked");
+    inv[0].hash = 0x20;
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: MiG-17F", "host check: a different aircraft hash");
+    inv.erase(inv.begin());
+    expect(hk::host_check_pilot(mis, pool, inv) == "missing: MiG-17F", "host check: an aircraft the pilot lacks");
+    inv.insert(inv.begin(), {'A', "MiG-17F", 0x21});
+    inv.push_back({'G', "Extra", 7});
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: ground objects", "host check: a ground type the host lacks changes the pool");
+    inv.pop_back();
+    inv.pop_back();
+    expect(hk::host_check_pilot(mis, pool, inv) == "differs: ground objects", "host check: a ground type the pilot lacks changes the pool");
+    expect(hk::host_check_pilot(mis, {}, inv).empty(), "host check: no pool to compare with leaves it out");
+    std::vector<hk::ContentEntry> wide = {{'A', "MiG-17F", 0x21}, {'A', "F-105D", 0x22}, {'G', "SA-2", 5}, {'G', "zsu-23", 6}, {'G', "Extra", 7}};
+    expect(hk::host_check_pilot(mis, pool, wide, true).empty() && hk::host_check_pilot(mis, pool, wide, false) == "differs: ground objects",
+           "host check: a filtered pool is the shared set, so the pilot's extra ground types do not count");
+    wide.erase(wide.begin() + 3);
+    expect(hk::host_check_pilot(mis, pool, wide, true) == "differs: ground objects", "host check: a shared type the pilot lacks still counts");
+    hk::HostCheckCache cache;
+    expect(cache.store(1, 5, 1, "missing: X") && cache.store(2, 5, 1, "") && !cache.fresh(3, 5, 1) &&
+               cache.fresh(1, 5, 1) && cache.fresh(2, 5, 1) && *cache.diff(1) == "missing: X" && cache.diff(2)->empty(),
+           "host check: two pilots with one callsign are separate results, by tag");
+    expect(!cache.fresh(1, 5, 2) && !cache.store(1, 5, 2, "missing: X") && cache.fresh(1, 5, 2) && cache.store(1, 5, 3, "") &&
+               cache.store(1, 6, 3, ""),
+           "host check: a recompute with the same result is not logged again; a new result or mission is");
+    cache.prune({2});
+    expect(!cache.fresh(1, 6, 3) && cache.diff(1) == nullptr && cache.fresh(2, 5, 1) && cache.store(1, 6, 3, ""),
+           "host check: a pilot that left is forgotten, and logs again when it returns");
+    expect(hk::host_warning_text({}, {"Viper"}) == "Viper: not checked yet." && hk::host_warning_text({}).empty(),
+           "host warning: pilots not checked yet are named");
+    inv[0].hash = 0;
+    inv.pop_back();
+    expect(hk::host_check_pilot(mis, pool, inv) == "missing: MiG-17F; differs: ground objects",
+           "host check: aircraft and pool together");
+    expect(hk::host_warning_text({}).empty() &&
+               hk::host_warning_text({{"Phantom", "differs: MiG-17F; ground objects"}}) ==
+                   "Phantom cannot fly this mission: differs: MiG-17F; ground objects." &&
+               hk::host_warning_text({{"A", "x"}, {"B", "y"}}).find("2 pilots cannot fly this mission: A, B") == 0 &&
+               hk::host_warning_text({{"A", "x"}, {"B", "y"}, {"C", "z"}, {"D", "w"}}).find("A, B, C, +1 more") != std::string::npos,
+           "host warning: none, one pilot with the details, several named");
 }
 
 void gen_filter_tests() {
@@ -12363,8 +12731,8 @@ void lobby_flow_splice_tests() {
     const int cid = splice_hangar_for_lobby(hc, false);
     expect(cid == 12 && hc.find(L"DestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos &&
                hc.find(L"TextStringID=TXT_LAZY_LOBBY_READY\r\n") != std::wstring::npos &&
-               hc.find(L"Active=FALSE\r\nEnabled=FALSE\r\n[FlyButton]") != std::wstring::npos,
-           "client Hangar: Fly reads Ready, back to the join screen, Loadout hidden");
+               hc.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
+           "client Hangar: Fly reads Ready, back to the join screen, Loadout kept");
     expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
 }
 
@@ -12887,6 +13255,12 @@ int main(int argc, char** argv) {
         full_session_fetch_tests();
         return finish();
     }
+    if (argc > 1 && std::strcmp(argv[1], "loadout") == 0) {  // the aircraft loadout tests alone
+        loadout_codec_tests();
+        loadout_table_tests();
+        loadout_loopback_tests();
+        return finish();
+    }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
         lobby_loopback_tests();
         lobby_launch_tests();
@@ -12920,7 +13294,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 16 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 19 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -12969,6 +13343,10 @@ int main(int argc, char** argv) {
     lobby_book_tests();
     lobby_loopback_tests();
     lobby_launch_tests();
+    briefing_seat_tests();
+    loadout_codec_tests();
+    loadout_table_tests();
+    loadout_loopback_tests();
     lobby_flow_splice_tests();
     mission_content_tests();
     gen_filter_tests();

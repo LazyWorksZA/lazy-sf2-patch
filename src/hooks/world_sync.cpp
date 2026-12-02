@@ -124,6 +124,7 @@ int g_host_seat = 0;              // join: the member the host flies
 net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
+std::string g_published_theatre;  // its theatre (game thread)
 std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
 bool g_remote = false;            // LAZYSF2_WORLD_REMOTE=1
 int g_seat = -1;                  // LAZYSF2_WORLD_SEAT: the player's member index, or -1 (stock)
@@ -238,6 +239,7 @@ bool read_rnd(void* rnd, int* index, int* seed) {
 
 // 0 ok, 1 the call faulted.
 int call_save(void* msn, const wchar_t* path) {
+    briefing_seat_restore("before the mission is saved");  // Save writes PlayerMissionID from the live player flight
     __try {
         reinterpret_cast<Save_t>((*static_cast<void***>(msn))[1])(msn, nullptr, path);
         return 0;
@@ -248,6 +250,7 @@ int call_save(void* msn, const wchar_t* path) {
 
 // 0 loaded, 1 Load returned false, 2 the call faulted.
 int call_load(void* msn, const wchar_t* path) {
+    briefing_seat_restore("before the mission is loaded");  // a failed Load must not leave the seat applied
     __try {
         return reinterpret_cast<Load_t>((*static_cast<void***>(msn))[0])(msn, nullptr, path) ? 0 : 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -636,9 +639,21 @@ bool load_page_path(const void* page, wchar_t* out, size_t cap) {
 }
 
 void publish_mission(const Armed& a);  // below, with the start
+bool g_publish_ok = false;  // the last publish_mission took (the host's table is for the mission it published)
 
 std::string g_armed_shared;  // host: the shared= lines of the mission armed and published (empty: not filtered)
 SharedTypes g_host_shared;   // ... and the set itself
+
+// Host: what the published mission uses and the ground object pool it was hashed from, for the check of each joined
+// pilot's inventory (host_mission_lacks). The menu thread writes and reads them.
+struct HostMissionContent {
+    uint32_t id = 0;
+    uint32_t seq = 0;  // counts publications: a cached check is for one of them
+    bool pool_is_shared = false;
+    std::vector<ContentEntry> entries;
+    std::vector<std::string> pool;
+};
+HostMissionContent g_host_content;
 
 // Host, before the New page generates while pilots are joined: the generator (and the load and start after it) may
 // pick only the types every joined pilot's inventory has with the same hash. Not ready or not as expected: the
@@ -753,10 +768,12 @@ void accept_save(const Ctx& c, void* page, const wchar_t* source) {
             write_text(side_path, format_sidecar(early.sidecar), false)) {
             publish_mission(early);
             LOG("world: shared at Accept (density %d, mission start %d)", early.sidecar.density, early.sidecar.mission_start);
-        } else {
-            LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
+            loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
+            return;
         }
+        LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
     }
+    loadout_loaded(0);
 }
 
 uint32_t g_content_id = 0;      // join: the fetched mission whose content list was checked
@@ -1064,6 +1081,7 @@ int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
 using EditorSave_t = int(__fastcall*)(void* editor, void* edx, int ask_name);
 EditorSave_t o_EditorSave = nullptr;
 int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
+    briefing_seat_restore("before the editor saves the mission");
     const void* ret = _ReturnAddress();
     const int r = o_EditorSave(editor, edx, ask_name);
     HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
@@ -1388,6 +1406,7 @@ bool own_flight(int* index, int* members, int* member);  // the player flight, i
 
 // Host: the saved file and its final sidecar, packed, for clients that ask (T5).
 void publish_mission(const Armed& a) {
+    g_publish_ok = false;
     std::vector<uint8_t> msn, packed;
     uint32_t id = 0, raw = 0;
     if (!read_bytes(a.msn_path, &msn)) {
@@ -1398,8 +1417,17 @@ void publish_mission(const Armed& a) {
     static std::wstring listed_path;
     static size_t listed_size = 0;
     static std::string listed;
-    if (a.msn_path != listed_path || msn.size() != listed_size) {
-        listed = format_content(mission_content(msn, g_host_shared.empty() ? nullptr : &g_host_shared));
+    static std::vector<ContentEntry> listed_entries;
+    static std::vector<std::string> listed_pool;
+    static std::string listed_shared;
+    if (a.msn_path != listed_path || msn.size() != listed_size || g_armed_shared != listed_shared) {
+        listed_shared = g_armed_shared;
+        listed_entries = mission_content(msn, g_host_shared.empty() ? nullptr : &g_host_shared);
+        listed = format_content(listed_entries);
+        listed_pool.clear();
+        if (std::vector<ContentEntry> inv; gen_inventory(&inv, nullptr))
+            for (const ContentEntry& e : inv)
+                if (e.kind == 'G' && (g_host_shared.empty() || shared_has(g_host_shared.ground, e.name))) listed_pool.push_back(e.name);
         listed_path = a.msn_path;
         listed_size = msn.size();
     }
@@ -1418,7 +1446,9 @@ void publish_mission(const Armed& a) {
             friendly.size(), g_seat_flights.size());
     logged_friendly = friendly.size();
     host_publish_mission(packed.data(), packed.size(), id, raw, flight, members, host_member, g_seat_flights);
+    g_host_content = HostMissionContent{id, g_host_content.seq + 1, !g_host_shared.empty(), listed_entries, listed_pool};
     g_published_id = id;
+    g_published_theatre = a.sidecar.theatre;
     int seats = 0;
     for (const net::SeatFlight& f : g_seat_flights) seats += f.members < net::kSeatMembers ? f.members : net::kSeatMembers;
     // The lobby's summary of it (three short ASCII lines).
@@ -1430,9 +1460,11 @@ void publish_mission(const Armed& a) {
     const char* const lines[3] = {l1, l2, l3};
     host_lobby_info(lines);
     g_world_host.store(true, std::memory_order_release);
+    g_publish_ok = true;
 }
 
 int __fastcall h_Start(void* msn) {
+    briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
     if (g_mode == Mode::Off) {
@@ -1892,6 +1924,7 @@ void host_lobby_seat(void* msn) {
 int __fastcall h_Slot32(void* msn) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const bool ours = sm && msn == at_rva(sm, kRvaMsn);
+    if (ours) briefing_seat_restore("the flight starts");  // the start's player rules read the mission's own player flight
     // A shared world or its replay: every PC (and a LAZYSF2_WORLD_LOAD run of its file) builds the same one.
     const bool world = g_mode != Mode::Off || g_join;
     if (ours && g_mode == Mode::Save) host_lobby_seat(msn);
@@ -2344,6 +2377,49 @@ HostStream* g_hs = nullptr;  // game thread
 
 
 }  // namespace
+
+bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out) {
+    if (!mission_id || g_host_content.id != mission_id) return false;
+    static hooks::HostCheckCache checked;  // by pilot tag: callsigns are not unique
+    const uint32_t seq = g_host_content.seq;
+    std::vector<net::HostCore::LobbyPilotInventory> pilots;
+    const auto want = [&](uint32_t tag, uint32_t version) { return !checked.fresh(tag, seq, version); };
+    if (!host_lobby_pilots(&pilots, want)) return false;
+    std::vector<uint32_t> tags;
+    for (const auto& p : pilots) tags.push_back(p.tag);
+    checked.prune(tags);  // a pilot that has left logs again when it returns
+    out->pilots = pilots.size();
+    for (const auto& p : pilots) {
+        if (!p.complete) {
+            out->waiting.push_back(p.callsign);
+            continue;
+        }
+        if (!checked.fresh(p.tag, seq, p.version)) {
+            if (p.e.empty()) {  // not copied: never check an inventory that is not there
+                out->waiting.push_back(p.callsign);
+                continue;
+            }
+            std::vector<ContentEntry> inv;
+            inv.reserve(p.e.size());
+            for (const auto& w : p.e) inv.push_back({static_cast<char>(w.kind), w.name, w.hash});
+            const std::string diff =
+                host_check_pilot(g_host_content.entries, g_host_content.pool, inv, g_host_content.pool_is_shared);
+            if (checked.store(p.tag, seq, p.version, diff)) {
+                if (diff.empty())
+                    LOG("lobby: %s has what the mission uses (aircraft and ground objects from their inventory; the theatre "
+                        "and weapons are not checked by the host)",
+                        p.callsign.c_str());
+                else
+                    LOG("lobby: %s cannot fly this mission: %s (ground objects compared by type names; the theatre and "
+                        "weapons are not checked by the host)",
+                        p.callsign.c_str(), diff.c_str());
+            }
+        }
+        if (const std::string* d = checked.diff(p.tag); d && !d->empty()) out->lacks.push_back({p.callsign, *d});
+    }
+    return true;
+}
+
 
 bool world_host_streaming() { return g_world_host.load(std::memory_order_acquire); }
 
@@ -4141,6 +4217,7 @@ void world_session_end() {
     g_remote_deferred = nullptr;
     g_world_host = false;
     g_published_id = 0;
+    g_published_theatre.clear();
     g_mode = Mode::Off;
     g_join = false;
     g_remote = false;
@@ -4161,10 +4238,23 @@ void world_session_end() {
     g_session_dir.clear();
     g_lobby_hash = 0;
     world_set_own_seat(-1);
+    loadout_session_end();
     LOG("world: session ended; Single Mission is stock again");
 }
 
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }
+
+bool world_loadout_send(const net::AircraftLoadout& m) {
+    if (!g_join || !g_fetch) return false;
+    g_fetch->send_loadout(m);
+    return true;
+}
+bool world_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_join || !g_fetch) return false;
+    *out = g_fetch->loadouts_after(after, mission, seq);
+    return true;
+}
+int world_own_seat() { return g_seat; }
 
 bool world_fetch_wrong_password() { return g_fetch && g_fetch->wrong_password(); }
 
@@ -4221,6 +4311,9 @@ bool world_lobby_roster(net::LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* ag
 void world_lobby_ready(bool ready, uint32_t mission_id) {
     if (g_fetch) g_fetch->set_ready(ready, mission_id);
 }
+void world_lobby_briefing(bool briefing) {
+    if (g_fetch) g_fetch->set_briefing(briefing);
+}
 bool world_lobby_wish_answer(int* seat, uint8_t* result) { return g_fetch && g_fetch->wish_answer(seat, result); }
 void world_lobby_want_seat(int seat) {
     if (g_fetch) g_fetch->want_seat(seat);
@@ -4231,6 +4324,13 @@ bool world_host_armed() {
     const bool armed = g_mode == Mode::Save && g_armed.on;
     ReleaseSRWLockShared(&g_lock);
     return armed;
+}
+
+std::string world_host_mission_theatre() {
+    AcquireSRWLockShared(&g_lock);
+    std::string t = g_mode == Mode::Save && g_armed.on ? g_armed.sidecar.theatre : std::string();
+    ReleaseSRWLockShared(&g_lock);
+    return t.empty() && g_published_id ? g_published_theatre : t;
 }
 
 int world_lobby_fetched(std::string* theatre) {
@@ -4251,11 +4351,13 @@ uint32_t world_lobby_fetched_id() { return g_load_path.empty() ? 0 : g_fetched_i
 bool world_lobby_load() {
     Ctx c{};
     if (!g_join || g_load_path.empty() || !resolve(&c, "lobby briefing")) return false;
+    loadout_moment("before the mission is loaded again");  // the load puts every aircraft's stores back to the file's
     accept_load(c, nullptr, false);  // the theatre is selected already (no New page here)
     apply_lobby_seat();               // the seat this pilot picked in the lobby, after any new offer's
     AcquireSRWLockExclusive(&g_lock);
     const bool armed = g_armed.on && g_armed.msn == c.msn && g_armed.msn_path == g_load_path;
     ReleaseSRWLockExclusive(&g_lock);
+    if (armed) loadout_loaded(g_fetched_id);  // the shared edits go onto the freshly loaded aircraft
     return armed;
 }
 

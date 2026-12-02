@@ -49,6 +49,7 @@ Open_t o_open = nullptr;
 // Whether the Debrief is the open screen is our own record (its ini was read, no other screen's since): MNU's own
 // current name still holds the screen before the flight then.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
+    loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
     // The host's flight came from Single Mission; a pilot's from its join screen (perhaps by the Hangar): any stock
     // screen the Debrief returns to becomes the lobby.
     if (name && lobby_debrief_return_item() > 0 &&
@@ -57,8 +58,10 @@ int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
         const wchar_t* lobby = net_session_role() == NetRole::Host ? kLobbyHostScreen : kLobbyJoinScreen;
         LOG("lobby: Debrief Accept: %ls opens instead of %ls", lobby, name);
         lobby_debrief_closed();
+        briefing_seat_screen(lobby);  // the lobby is no briefing screen: the mission's own player flight is back
         return o_open(mnu, edx, lobby, remember);
     }
+    briefing_seat_screen(name);  // a briefing screen shows the pilot's seat; any other the mission's own player flight
     return o_open(mnu, edx, name, remember);
 }
 

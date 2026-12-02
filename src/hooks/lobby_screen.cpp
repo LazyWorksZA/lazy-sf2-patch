@@ -4,9 +4,12 @@
 // object. See lazy-sf2-recon: recon-notes §28.
 #include <windows.h>
 
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <cwchar>
 #include <string>
+#include <vector>
 
 #include "acmi/ini.h"
 #include "config.h"
@@ -14,6 +17,7 @@
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/mission_content.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -42,6 +46,7 @@ constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
+constexpr int kCmdBack = 4;         // go back (the stock Cancel buttons post (4,0))
 constexpr int kCmdLeave = 0;        // leave the menus: (0,1) flies the selected mission
 constexpr DWORD kMmgStamp = 0x51d21faa, kMmgSize = 0x25000;  // Core\MissionManager.dll
 constexpr DWORD kMmgVtableRva = 0x1b2c4;
@@ -87,6 +92,7 @@ uint32_t g_session = 0;        // client: the host session the roster comes from
 bool g_host_gone = false;      // client: "the host has gone" is shown
 enum class Screen { Connect, Host, Join };
 Screen g_screen = Screen::Connect;
+std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
 void* opt_object() {
@@ -593,6 +599,8 @@ Roster read_roster(bool host) {
 }
 
 bool g_refusal_shown = false;
+std::vector<std::string> g_lacking;  // host: callsigns of the pilots that cannot fly the armed mission
+std::string g_lacking_shown;         // host: the warning last put on the status line (empty: none, or cleared)
 ULONGLONG g_next_roster = 0;  // the roster is redrawn twice a second
 size_t g_rows_shown = 0;        // the rows as last drawn: a click on row n means the seat shown there
 net::LobbyRow g_rows[net::kLobbyRows] = {};
@@ -614,7 +622,11 @@ void show_roster(const Roster& r) {
                 const bool you = (row.flags & net::kLobbyRowYou) != 0;
                 if (you) label += L" (you)";
                 colour = you ? session_item::kRowOwn : session_item::kRowOther;
-                st = (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
+                st = (row.flags & net::kLobbyRowBriefing) ? L"In briefing"
+                     : (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
+                if (host && !(row.flags & net::kLobbyRowHost) &&
+                    std::find(g_lacking.begin(), g_lacking.end(), row.callsign) != g_lacking.end())
+                    st = L"Can't fly";
             } else if (row.flags & net::kLobbyRowDead) {
                 label += L"lost";
                 st = L"Closed";
@@ -656,6 +668,24 @@ void show_roster(const Roster& r) {
     }
 }
 
+/// <summary>Host: warns on the status line, and marks in the roster, the joined pilots whose inventories say they
+/// cannot fly the shared mission. Only a warning: the host can still launch.</summary>
+void show_host_warning(uint32_t mission_id) {
+    HostMissionReport rep;
+    g_lacking.clear();
+    const bool have = host_mission_lacks(mission_id, &rep);
+    for (const HostPilotLack& l : rep.lacks) g_lacking.push_back(l.callsign);
+    std::vector<std::pair<std::string, std::string>> pairs;
+    for (const HostPilotLack& l : rep.lacks) pairs.emplace_back(l.callsign, l.diff);
+    // No line while nobody has joined or no mission is shared; "everyone is fine" only when every pilot was checked.
+    std::string text = host_warning_text(pairs, rep.waiting);
+    if (text.empty() && have && rep.pilots) text = "Every joined pilot has the content this mission uses.";
+    if (text == g_lacking_shown) return;
+    const bool cleared = text.empty();
+    g_lacking_shown = text;
+    set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : widen_ansi(text.c_str()).c_str());
+}
+
 void session_frame() {
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
@@ -683,8 +713,10 @@ void session_frame() {
     const ULONGLONG now = GetTickCount64();
     if (now < g_next_roster || net_session_role() == NetRole::None) return;
     g_next_roster = now + 500;
+    loadout_moment("lobby tick", false);  // edits that arrived are applied
     const Roster r = read_roster(g_screen == Screen::Host);
     if (!r.have) return;
+    if (g_screen == Screen::Host) show_host_warning(r.mission_id);
     // Before the roster is drawn: a stale one keeps "not answering" in the header instead of its old answer time.
     if (g_screen == Screen::Join && r.age_ms > kHostGoneMs) {  // the fetch asks every second: the host is gone
         if (!g_host_gone) {
@@ -868,6 +900,24 @@ void take_seat_row(int row) {
     g_next_roster = 0;
 }
 
+/// <summary>Host screen, Briefing...: the mission already armed or shared into the stock Hangar, read-only. Nothing is
+/// armed, published or loaded here: only the theatre is selected and the Hangar opened.</summary>
+void host_briefing(int item) {
+    const std::string theatre = world_host_mission_theatre();
+    if (theatre.empty()) {
+        set_status(L"Set up the mission first.");
+        return;
+    }
+    LOG("lobby: host Briefing: opening the Hangar (theatre %s)", theatre.c_str());
+    if (!select_single_mission() || !select_terrain(theatre)) {
+        LOG("lobby: host Briefing: could not select Single Mission or theatre %s", theatre.c_str());
+        set_status(L"The mission's theatre could not be selected.");
+        return;
+    }
+    g_host_briefing = true;
+    post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+}
+
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
     switch (item) {
@@ -882,6 +932,8 @@ void session_click(int item) {
                     set_status(L"Set up the mission first.");
                     break;
                 }
+                briefing_seat_restore("host Launch");  // the start reads the mission's own player flight
+                loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
                 host_lobby_launch(g_launches | net::kLaunchFlying);
                 LOG("lobby: Launch %u: the host flies; ready pilots follow, the others may join late", g_launches);
@@ -903,6 +955,7 @@ void session_click(int item) {
             break;
         case session_item::kMissionButton:
             if (host) {
+                g_host_briefing = false;
                 if (!select_single_mission()) {
                     LOG("lobby: Set up mission: the mission manager is not as expected");
                     set_status(L"The Single Mission screen cannot be opened from here.");
@@ -914,6 +967,9 @@ void session_click(int item) {
                 LOG("lobby: Briefing: opening the Hangar");
                 post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
             }
+            break;
+        case session_item::kHostBriefing:
+            if (host) host_briefing(item);
             break;
         default:
             take_seat_row(session_item::row_of_button(item));
@@ -988,6 +1044,10 @@ void init_session_screen() {
     const NetRole role = net_session_role();
     g_next_roster = 0;
     g_refusal_shown = false;
+    g_lacking_shown.clear();
+    g_lacking.clear();
+    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
+    lobby_briefing_closed();
     if (role != (host ? NetRole::Host : NetRole::Client)) {
         set_text(session_item::kHeader, L"Not in a session");
         set_status(L"The session has ended. Go back to start a new one.");
@@ -1037,6 +1097,45 @@ void pin_this_module() {
 
 bool lobby_select_theatre(const std::string& theatre) { return select_terrain(theatre); }
 
+bool lobby_host_briefing() { return g_host_briefing.load(); }
+
+void lobby_host_briefing_end() {
+    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: ended on another screen");
+}
+
+namespace {
+bool g_in_briefing = false;  // menu thread: a briefing screen is open (the roster says so)
+}
+
+void lobby_briefing_opened() {
+    const NetRole role = net_session_role();
+    if (role == NetRole::None) return;
+    if (g_ready) {
+        g_ready = false;
+        g_ready_mission = 0;
+        g_next_roster = 0;
+        LOG("lobby: a briefing screen opened: Ready is off");
+    }
+    if (g_in_briefing) return;
+    g_in_briefing = true;
+    if (role == NetRole::Host)
+        host_lobby_briefing(true);
+    else
+        world_lobby_briefing(true);
+    LOG("lobby: in the briefing (the roster says so)");
+}
+
+void lobby_briefing_closed() {
+    if (!g_in_briefing) return;
+    g_in_briefing = false;
+    const NetRole role = net_session_role();
+    if (role == NetRole::Host)
+        host_lobby_briefing(false);
+    else if (role == NetRole::Client)
+        world_lobby_briefing(false);
+    LOG("lobby: back from the briefing");
+}
+
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
     wchar_t buf[32] = {};
     return read_option(section, key, buf, _countof(buf)) && parse_int(buf, out);
@@ -1045,6 +1144,7 @@ bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
 namespace {
 
 int g_in_hangar = 0;  // menu thread: inside the Hangar's event handler with the lobby's way back in it
+int g_in_loadout = 0;  // menu thread: inside the Loadout screen's event handler
 PostCommand_t g_post = nullptr;  // MNU's own PostCommand, once guard_fly has replaced its vtable slot
 
 // The Hangar's Fly, from the lobby: back to the lobby screen instead (a client's Ready through the lobby's checks).
@@ -1058,6 +1158,7 @@ bool hangar_back(void* mnu, const char* how) {
         return false;
     }
     const NetRole role = net_session_role();
+    lobby_briefing_closed();  // before Ready: closing the briefing never clears it
     if (role == NetRole::Client && !g_ready) {
         const wchar_t* why = try_ready();
         g_pending_status = why ? why : L"Ready: the host can launch the mission.";
@@ -1073,6 +1174,13 @@ bool hangar_back(void* mnu, const char* how) {
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
     if (g_in_hangar > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0 && hangar_back(mnu, "fly command"))
         return;
+    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0) {
+        static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
+        if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
+        logged = true;
+        g_post(mnu, edx, kCmdBack, 0, kCmdArg);
+        return;
+    }
     g_post(mnu, edx, cmd, a, b);
 }
 
@@ -1126,6 +1234,17 @@ void lobby_hangar_enter(void* self) {
     HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
     if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
     ++g_in_hangar;
+}
+
+void lobby_loadout_event_enter(void* self) {
+    void* mnu = self ? *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4) : nullptr;  // the menu-code base class keeps MNU there
+    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+    if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
+    ++g_in_loadout;
+}
+
+void lobby_loadout_event_leave() {
+    if (g_in_loadout > 0) --g_in_loadout;
 }
 
 void lobby_hangar_leave() {

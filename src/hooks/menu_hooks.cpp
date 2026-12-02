@@ -91,6 +91,8 @@ MenuFile menu_file(const wchar_t* name) {
         if (n >= 10 && _wcsicmp(name + n - 10, L"Screen.ini") == 0 && !ends_with_file(name, L"DebriefScreen.ini"))
             g_debrief_return = 0;
     }
+    // The host's briefing Hangar must not outlive its way back: the Single Mission screen and the main menu are stock.
+    if (ends_with_file(name, L"SingleMissionScreen.ini") || ends_with_file(name, L"MainScreen.ini")) lobby_host_briefing_end();
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
     if (ends_with_file(name, L"MenuSystem.ini")) return MenuFile::MenuSystem;
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
@@ -415,7 +417,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         }
         if (kind == MenuFile::Hangar) g_hangar_return = item;
         LOG("menu: %s set for the lobby session%s", kind == MenuFile::SingleMission ? "Single Mission" : "Hangar",
-            kind == MenuFile::Hangar ? (host ? " (Fly reads Done)" : " (Fly reads Ready, no Loadout)") : " (Cancel returns to the lobby)");
+            kind == MenuFile::Hangar ? (host ? " (Fly reads Done)" : " (Fly reads Ready)") : " (Cancel returns to the lobby)");
         return static_cast<int>(need);
     }
     if (kind == MenuFile::MenuSystem) {
