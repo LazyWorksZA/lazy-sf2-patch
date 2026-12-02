@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- Borderless keeps its swap chain across screen changes, so OBS Game Capture no longer freezes the window on the menu picture when a flight starts.
+- Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.
 
 ## 1.2.0-alpha
 

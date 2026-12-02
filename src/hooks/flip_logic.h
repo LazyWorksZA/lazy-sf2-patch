@@ -38,19 +38,4 @@ constexpr FlipPlan flip_plan(const FlipCandidate& c) {
     return c.sample_count > 1 && can_use_flip(single) ? FlipPlan::FlipMsaaProxy : FlipPlan::None;
 }
 
-/// <summary>What identifies a request the kept flip chain can answer: window, device and factory identities (compared
-/// only, never dereferenced) and the game's original description fields.</summary>
-struct KeptFlipKey {
-    uintptr_t window = 0, device = 0, factory = 0;
-    uint32_t width = 0, height = 0, format = 0, buffer_count = 0, flags = 0;
-    uint32_t sample_count = 0, sample_quality = 0, buffer_usage = 0;
-};
-
-constexpr bool kept_flip_matches(const KeptFlipKey& a, const KeptFlipKey& b) {
-    return a.window == b.window && a.device == b.device && a.factory == b.factory && a.width == b.width &&
-           a.height == b.height && a.format == b.format && a.buffer_count == b.buffer_count && a.flags == b.flags &&
-           a.sample_count == b.sample_count && a.sample_quality == b.sample_quality &&
-           a.buffer_usage == b.buffer_usage;
-}
-
 }  // namespace LazyWorks::SF2Patch::hooks
