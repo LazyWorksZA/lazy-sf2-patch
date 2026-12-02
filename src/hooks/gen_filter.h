@@ -19,7 +19,11 @@ namespace LazyWorks::SF2Patch::hooks {
 struct SharedTypes {
     std::vector<ContentEntry> ordered;
     std::vector<std::string> aircraft, ground;
-    bool empty() const { return ordered.empty(); }
+    /// <summary>A mission the host did not generate (Load page, Mission Editor): only the ground objects the game picks
+    /// at run time are limited to the shared set; every aircraft stays available, so saved flights load as saved.
+    /// `ordered` and `aircraft` hold no aircraft then.</summary>
+    bool ground_only = false;
+    bool empty() const { return ordered.empty() && !ground_only; }
 };
 
 inline void sort_unique(std::vector<std::string>* v) {
@@ -37,11 +41,12 @@ inline void index_names(SharedTypes* s) {
 
 /// <summary>The aircraft and ground object entries every inventory has with the same hash (an entry with hash 0 is
 /// not had), in the order of the first inventory (the host's, built in its record order).</summary>
-inline SharedTypes intersect_inventories(const std::vector<std::vector<ContentEntry>>& inventories) {
+inline SharedTypes intersect_inventories(const std::vector<std::vector<ContentEntry>>& inventories, bool ground_only = false) {
     SharedTypes out;
+    out.ground_only = ground_only;
     if (inventories.empty()) return out;
     for (const ContentEntry& e : inventories[0]) {
-        if ((e.kind != 'A' && e.kind != 'G') || e.hash == 0) continue;
+        if ((e.kind != 'A' && e.kind != 'G') || e.hash == 0 || (ground_only && e.kind == 'A')) continue;
         const std::string name = acmi::to_lower_ascii(e.name);
         bool all = true;
         for (size_t i = 1; i < inventories.size() && all; ++i) {
@@ -59,7 +64,7 @@ inline SharedTypes intersect_inventories(const std::vector<std::vector<ContentEn
 /// <summary>Sidecar lines "shared=K:name:hash", in the host's record order: the set a mission was generated with,
 /// checked and applied by every PC at its load and start.</summary>
 inline std::string format_shared(const SharedTypes& s) {
-    std::string out;
+    std::string out = s.ground_only ? "shared=ground-only\n" : "";
     char line[96];
     for (const ContentEntry& e : s.ordered) {
         std::snprintf(line, sizeof(line), "shared=%c:%s:%08lx\n", e.kind, e.name.c_str(), static_cast<unsigned long>(e.hash));
@@ -79,6 +84,10 @@ inline SharedTypes parse_shared(const std::string& text) {
         std::string line = text.substr(pos, eol - pos);
         pos = eol + 1;
         while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+        if (line == "shared=ground-only") {
+            s.ground_only = true;
+            continue;
+        }
         if (line.size() < 12 || line.rfind("shared=", 0) != 0 || line[8] != ':' || (line[7] != 'A' && line[7] != 'G')) continue;
         const size_t last = line.rfind(':');
         if (last <= 9) continue;
@@ -97,6 +106,7 @@ inline SharedTypes parse_shared(const std::string& text) {
 /// else what differs first.</summary>
 inline std::string verify_shared_order(const SharedTypes& host, const std::vector<ContentEntry>& mine) {
     for (const char kind : {'A', 'G'}) {
+        if (kind == 'A' && host.ground_only) continue;
         const std::vector<std::string>& names = kind == 'A' ? host.aircraft : host.ground;
         std::vector<const ContentEntry*> want, have;
         for (const ContentEntry& e : host.ordered)

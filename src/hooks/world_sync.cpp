@@ -660,12 +660,18 @@ HostMissionContent g_host_content;
 // Host, before the New page generates while pilots are joined: the generator (and the load and start after it) may
 // pick only the types every joined pilot's inventory has with the same hash. Not ready or not as expected: the
 // mission is generated unfiltered, and the per-mission check keeps out any pilot it does not fit.
-void prepare_host_filter() {
+//
+// ground_only: for a mission the host did not generate (Load page, Mission Editor): only the ground objects picked at
+// run time are limited to the shared set; aircraft are not, so the saved flights load as saved.
+void prepare_host_filter(bool ground_only = false) {
     g_armed_shared.clear();
     g_host_shared = SharedTypes{};
     gen_filter_clear();
     net::HostCore::LobbyView v;
-    if (!host_lobby_view(&v) || v.clients == 0) return;
+    if (!host_lobby_view(&v) || v.clients == 0) {
+        LOG("world: shared content: no pilots are joined; the mission is not filtered (the per-mission check decides)");
+        return;
+    }
     std::vector<ContentEntry> mine;
     std::string why;
     if (!gen_inventory(&mine, &why) || mine.empty()) {
@@ -688,15 +694,24 @@ void prepare_host_filter() {
         for (const auto& w : inv) e.push_back({static_cast<char>(w.kind), w.name, w.hash});
         all.push_back(std::move(e));
     }
-    SharedTypes shared = intersect_inventories(all);
+    SharedTypes shared = intersect_inventories(all, ground_only);
+    if (ground_only && shared.ground.empty()) {
+        LOG("world: shared content: the joined PCs share no ground object type; the mission is not filtered (the "
+            "per-mission check decides)");
+        return;
+    }
     if (!gen_filter_apply(shared, &why)) {
         LOG("world: shared content: the filter is unavailable (%s); the mission is generated unfiltered", why.c_str());
         return;
     }
     g_host_shared = shared;
     g_armed_shared = format_shared(shared);
-    LOG("world: shared content: generating from %zu aircraft and %zu ground object types every PC has (%zu inventories)",
-        shared.aircraft.size(), shared.ground.size(), all.size());
+    if (ground_only)
+        LOG("world: shared content: the ground objects this mission picks come from the %zu types every PC has (%zu "
+            "inventories); aircraft are not limited", shared.ground.size(), all.size());
+    else
+        LOG("world: shared content: generating from %zu aircraft and %zu ground object types every PC has (%zu inventories)",
+            shared.aircraft.size(), shared.ground.size(), all.size());
 }
 
 // source: null for the generated mission (written by MSN Save); else the Load page's file, copied byte for byte (loose
@@ -1057,15 +1072,24 @@ int __fastcall h_NewEvent(void* page, void* edx, int ev) {
 // one; a client in a world join flies the host's mission instead, as on the New page.
 NewEvent_t o_LoadEvent = nullptr;
 int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
+    // Armed before the stock handler loads the file, as on the New page and on a client.
+    const bool host_accept = g_mode == Mode::Save && (ev == kEventAccept || ev == kEventFly);
+    if (host_accept) prepare_host_filter(true);
     const int r = o_LoadEvent(page, edx, ev);
     if (g_mode == Mode::Off || (ev != kEventAccept && ev != kEventFly)) return r;
     Ctx c{};
-    if (!resolve(&c, "Load page Accept")) return r;
+    if (!resolve(&c, "Load page Accept")) {
+        if (host_accept) {
+            g_armed_shared.clear();
+            g_host_shared = SharedTypes{};
+            gen_filter_clear();
+        }
+        return r;
+    }
     if (g_mode == Mode::Save) {
-        // A Load-page mission is not generated: no filter, the per-mission check decides who can fly it.
-        g_armed_shared.clear();
-        g_host_shared = SharedTypes{};
-        gen_filter_clear();
+        // A Load-page mission is not generated: its flights load as saved (the per-mission check decides who can fly
+        // them), but the ground objects the game picks at run time come from the types every joined PC has (armed
+        // above).
         wchar_t src[MAX_PATH] = {};
         if (!load_page_path(page, src, MAX_PATH)) {
             LOG("world: Load page Accept: refused (the chosen file's path is not readable)");
@@ -1087,15 +1111,20 @@ EditorSave_t o_EditorSave = nullptr;
 int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
     briefing_seat_restore("before the editor saves the mission");
     const void* ret = _ReturnAddress();
-    const int r = o_EditorSave(editor, edx, ask_name);
     HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
-    if (!r || ask_name || g_mode != Mode::Save || !me || ret != at_rva(me, kRvaEditorAcceptRet)) return r;
+    const bool accept = !ask_name && g_mode == Mode::Save && me && ret == at_rva(me, kRvaEditorAcceptRet);
+    // An edited mission is not generated: ground-only filter, as for the Load page, armed before the save.
+    if (accept) prepare_host_filter(true);
+    const int r = o_EditorSave(editor, edx, ask_name);
     Ctx c{};
-    if (!resolve(&c, "Mission Editor Accept")) return r;
-    // An edited mission is not generated: no filter, the per-mission check decides who can fly it.
-    g_armed_shared.clear();
-    g_host_shared = SharedTypes{};
-    gen_filter_clear();
+    if (!r || !accept || !resolve(&c, "Mission Editor Accept")) {
+        if (accept) {
+            g_armed_shared.clear();
+            g_host_shared = SharedTypes{};
+            gen_filter_clear();
+        }
+        return r;
+    }
     LOG("world: Mission Editor Accept: sharing the edited mission");
     accept_save(c, nullptr, nullptr);
     return r;
