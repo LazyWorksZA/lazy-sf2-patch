@@ -77,6 +77,8 @@ inline constexpr int kTabY = 168, kTabFlightsX = 380, kTabPilotsX = 480;  // the
 inline constexpr int kHintX = 590, kHintY = 172;
 inline constexpr int kHeadY = 192;
 inline constexpr int kListX = 380, kListY = 214, kListW = 560, kListH = 330;
+inline constexpr int kRowStep = 22;                     // the list's row step (Arial 16, Spacing 2)
+inline constexpr int kListRows = kListH / kRowStep;      // rows visible at once
 inline constexpr int kColumns = 5;
 inline constexpr int kColOffset[kColumns] = {0, 160, 240, 325, 410};
 inline constexpr int kColLimit[kColumns] = {0, 78, 80, 80, 130};

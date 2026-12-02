@@ -638,7 +638,7 @@ void render_list() {
                     reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c,
                                                                                   rows[i].cell[c].c_str(), kCellLeft,
                                                                                   rows[i].selectable() ? 1 : 0);
-        const int last = std::max(0, static_cast<int>(rows.size()) - 15);  // about a screenful: never scrolled past the end
+        const int last = std::max(0, static_cast<int>(rows.size()) - session_layout::kListRows);  // never scrolled past the end
         reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
         g_listed = rows;
         g_listed_tab = g_tab;
@@ -707,6 +707,11 @@ void render_picker() {
 
 void show_roster(const Roster& r) {
     const bool host = g_screen == Screen::Host;
+    static uint32_t picked_mission = 0;  // a new mission: the pane follows the pilot's own seat again
+    if (r.mission_id != picked_mission) {
+        picked_mission = r.mission_id;
+        g_picked = false;
+    }
     g_model = P::build_model(r.flights, r.flight_count, r.facts, P::pilots_of(r.rows, r.count, g_lacking));
     if (g_logged_flights != g_model.flights.size() || g_logged_named != g_model.named) {
         g_logged_flights = g_model.flights.size();
@@ -721,7 +726,7 @@ void show_roster(const Roster& r) {
     set_text(session_item::kListHint,
              g_model.flights.empty() ? L" "
              : !g_model.named        ? L"Waiting for the host's mission file..."
-             : g_tab == P::Tab::Flights ? L"Click a flight, then a free seat on the left."
+             : g_tab == P::Tab::Flights ? L"Pick a flight, then a free seat on the left."
                                         : L"Click a pilot to open their flight.");
     const std::wstring players = std::to_wstring(r.clients) + (r.clients == 1 ? L" player joined" : L" players joined");
     if (host) {
@@ -729,23 +734,23 @@ void show_roster(const Roster& r) {
         bool failed = false;
         host_session_port(&port, &failed);
         set_text(session_item::kHeader, (L"Hosting on port " + std::to_wstring(port) + L" - " + players).c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, r.summary[i].c_str());
+        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
         if (r.summary[0].empty()) set_text(session_item::kSummary, L"No mission yet: Set up mission...");
     } else {
         std::wstring h = L"Host " + (r.host_callsign.empty() ? std::wstring(L"?") : r.host_callsign) + L" - " +
                          g_join_address + L" - answers in " + std::to_wstring(r.rtt_ms) + L" ms";
         set_text(session_item::kHeader, h.c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, r.summary[i].c_str());
+        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
         if (r.summary[0].empty()) set_text(session_item::kSummary, L"The host has not set up a mission yet.");
     }
     if (r.members == 0) {
         set_text(session_item::kYouFly, L"Seats appear once the host has set up the mission.");
     } else if (r.you < 0) {
-        set_text(session_item::kYouFly, L"No seat yet: click a free seat in the list.");
+        set_text(session_item::kYouFly, L"No seat yet: pick a flight, then a free seat on the left.");
     } else {
         std::wstring y = L"You fly " + seat_text(r.you);
         if (!host) y += L" with the host's loadout";
-        set_text(session_item::kYouFly, (y + L".").c_str());
+        set_text(session_item::kYouFly, P::fit(y + L".", P::kPaneChars).c_str());
     }
 }
 

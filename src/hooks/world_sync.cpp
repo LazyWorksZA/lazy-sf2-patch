@@ -1442,7 +1442,13 @@ void publish_mission(const Armed& a) {
     int flight = 0, members = 0, host_member = 0;
     own_flight(&flight, &members, &host_member);
     // Only the flights the lobby lists have seats: the host's seat, the summary and the seat checks use the same list.
-    const std::vector<net::SeatFlight> friendly = net::friendly_flights(msn);
+    size_t left_out = 0;
+    const std::vector<net::SeatFlight> friendly = net::friendly_flights(msn, &left_out);
+    static size_t logged_left_out = 0;
+    if (left_out && left_out != logged_left_out)
+        LOG("world: %zu friendly flights sit in aircraft sections past the 64th (the seat number's limit); they have no seats and fly with the AI",
+            left_out);
+    logged_left_out = left_out;
     g_seat_flights = net::lobby_flights(friendly);
     static size_t logged_friendly = 0;
     if (friendly.size() != g_seat_flights.size() && friendly.size() != logged_friendly)

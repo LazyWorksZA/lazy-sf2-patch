@@ -14,6 +14,8 @@ namespace LazyWorks::SF2Patch::hooks::picker {
 
 inline constexpr int kColumns = 5;
 inline constexpr int kSeatRows = net::kSeatMembers;  // the seats pane: the first four members of a flight
+// Characters that fit the left column (x 108 to the list at 380) and the seat label before its status (x 290), Arial 16.
+inline constexpr size_t kPaneChars = 36, kLabelChars = 24, kTitleChars = 24;
 
 enum class Tab { Flights, Pilots };
 
@@ -121,7 +123,9 @@ inline Model build_model(const net::LobbyFlight* flights, size_t n, const std::v
     for (size_t i = 0; i < n; ++i) {
         FlightView f;
         f.index = flights[i].index;
-        f.seats = (std::min<int>)(flights[i].seats, net::kSeatMembers);
+        f.seats = 0;
+        for (int s = 0; s < (std::min<int>)(flights[i].seats, net::kSeatMembers); ++s)
+            if (net::seat_of(f.index, s) >= 0) f.seats = s + 1;  // flight 63 has no fourth seat: byte 255 is none
         f.dead = flights[i].dead;
         f.members = f.seats;
         char name[24];
@@ -294,15 +298,15 @@ inline std::vector<SeatRow> seat_rows(const Model& m, const FlightView& f) {
         if (f.holder[s] >= 0) {
             const Pilot& p = m.pilots[static_cast<size_t>(f.holder[s])];
             r.kind = p.you ? SeatKind::Own : SeatKind::Other;
-            r.label = head + fit(wide(p.callsign), p.you ? 11 : 15) + (p.you ? L" (you)" : L"");
+            r.label = fit(head + wide(p.callsign) + (p.you ? L" (you)" : L""), kLabelChars);
             r.status = pilot_status(p, false);
         } else if ((f.dead >> s) & 1) {
             r.kind = SeatKind::Lost;
-            r.label = head + L"lost";
+            r.label = fit(head + L"lost", kLabelChars);
             r.status = L"Closed";
         } else {
             r.kind = SeatKind::Free;
-            r.label = head + L"free (AI)";
+            r.label = fit(head + L"free (AI)", kLabelChars);
             r.status = L"Open";
         }
     }
@@ -316,17 +320,19 @@ struct PaneText {
 
 inline PaneText pane_text(const FlightView& f) {
     PaneText t;
-    t.title = wide(f.callsign);
-    if (!f.aircraft.empty()) t.title += L"  " + wide(f.aircraft);
-    if (!f.task.empty()) t.title += L"  " + wide(f.task);
-    t.info = f.base.empty() ? L"" : wide(f.base);
-    if (f.start >= 60) t.info += (t.info.empty() ? L"" : L", ") + std::wstring(L"starts in ") + std::to_wstring(f.start / 60) + L" min";
+    std::wstring title = wide(f.callsign);
+    if (!f.aircraft.empty()) title += L"  " + wide(f.aircraft);
+    if (!f.task.empty()) title += L"  " + wide(f.task);
+    t.title = fit(title, kTitleChars);
+    std::wstring info = f.base.empty() ? L"" : wide(f.base);
+    if (f.start >= 60) info += (info.empty() ? L"" : L", ") + std::wstring(L"starts in ") + std::to_wstring(f.start / 60) + L" min";
+    t.info = fit(info, kPaneChars);
     if (f.members > f.seats) {
-        t.note = L"+" + std::to_wstring(f.members - f.seats) + L" AI: the other " + std::wstring(f.members - f.seats == 1 ? L"aircraft flies" : L"aircraft fly") + L" with the AI";
+        t.note = L"+" + std::to_wstring(f.members - f.seats) + L" AI: the rest fly with the AI";
     } else {
         t.note = L"Click a free seat to take it.";
     }
-    t.loadout = f.loadout.empty() ? L"" : L"Loadout: " + wide(f.loadout);
+    t.loadout = f.loadout.empty() ? L"" : fit(L"Loadout: " + wide(f.loadout), kPaneChars);
     return t;
 }
 

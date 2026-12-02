@@ -197,7 +197,8 @@ void ascii_field(const std::string& in, char* out, size_t cap) {
 }
 }  // namespace
 
-std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn, size_t* left_out) {
+    if (left_out) *left_out = 0;
     std::vector<SeatFlight> out;
     const acmi::Ini ini = acmi::parse_ini(msn.data(), msn.size());
     int index = 0;
@@ -218,7 +219,11 @@ std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
             if (kv.first == "loadout") first(loadout, kv.second);
             if (kv.first == "starttime") first(start, kv.second);
         }
-        if (align != "friendly" || i >= kSeatFlights) continue;
+        if (align != "friendly") continue;
+        if (i >= kSeatFlights) {
+            if (left_out) ++*left_out;
+            continue;
+        }
         SeatFlight f;
         f.index = i;
         f.members = size.empty() ? 1 : std::atoi(size.c_str());

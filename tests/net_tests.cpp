@@ -13192,7 +13192,7 @@ void seat_picker_tests() {
                    sr[0].seat == seat_of(1, 0) && sr[3].seat == seat_of(1, 3),
                "seat rows: who holds each of the flight's four seats, free seats, and the seat a click means");
         const PaneText t = pane_text(f);
-        expect(t.title == L"GOPHER  F-100D  Escort" && t.info == L"Da Nang, starts in 10 min" && t.note == L"+4 AI: the other aircraft fly with the AI" &&
+        expect(t.title == L"GOPHER  F-100D  Escort" && t.info == L"Da Nang, starts in 10 min" && t.note == L"+4 AI: the rest fly with the AI" &&
                    t.loadout == L"Loadout: ESCORT",
                "pane text: callsign, aircraft and task; base and start; the other four of a flight of 8 fly with the AI; the loadout");
         const FlightView& mole = m.flights[static_cast<size_t>(find_flight(m, 6))];
@@ -13239,6 +13239,41 @@ void seat_picker_tests() {
         const Model g = build_model(big, kLobbyFlights, many, {});
         expect(flight_rows(g).size() == 64 + 3 && g.flights[0].base == "BASE 0" && g.flights[21].base == "BASE 0" && g.flights[22].base == "BASE 1",
                "picker: 64 flights in three bases: 67 rows, grouped by base");
+    }
+    {  // text is clipped to its column; flight index 63 has no fourth seat; flights past section 64 are counted
+        FlightView longv;
+        longv.callsign = "VIPERLEAD";
+        longv.aircraft = "F-105D_66";
+        longv.task = "Armed recon";
+        longv.base = "Kryzwan Airbase with a very long name";
+        longv.loadout = "A very long loadout preset name indeed";
+        longv.start = 3600;
+        longv.members = 8;
+        longv.seats = 4;
+        longv.holder[0] = 0;
+        Model lm;
+        Pilot lp;
+        lp.callsign = "CALLSIGNCALLSIGN";
+        lp.you = true;
+        lp.seat = 0;
+        lm.pilots.push_back(lp);
+        const std::vector<SeatRow> lr = seat_rows(lm, longv);
+        const PaneText lt = pane_text(longv);
+        expect(lr[0].label.size() <= kLabelChars && lr[0].label.back() == L'.' && lt.title.size() <= kTitleChars && lt.info.size() <= kPaneChars &&
+                   lt.note.size() <= kPaneChars && lt.loadout.size() <= kPaneChars,
+               "picker: seat label, title, base line, note and loadout are clipped to their column");
+        LobbyFlight last[1] = {{63, 4, 0}};
+        const Model lm63 = build_model(last, 1, {}, {});
+        const std::vector<SeatRow> r63 = seat_rows(lm63, lm63.flights[0]);
+        expect(lm63.flights[0].seats == 3 && lm63.flights[0].available == 3 && lm63.flights[0].open == 3 && r63[3].kind == SeatKind::None && r63[3].seat == -1,
+               "picker: flight 63 has three seats (byte 255 is none): no phantom fourth row, not counted");
+        std::string many = "[AircraftMission001]\r\nName=A\r\nAlignment=FRIENDLY\r\n";
+        for (int i = 2; i <= 67; ++i)
+            many += "[AircraftMission" + std::to_string(i) + "]\r\nName=E\r\nAlignment=" + (i >= 65 ? "FRIENDLY" : "ENEMY") + "\r\n";
+        size_t left = 99;
+        const std::vector<SeatFlight> ff = friendly_flights(utf16_msn(many.c_str()), &left);
+        expect(ff.size() == 1 && left == 3, "friendly_flights: friendly flights in sections past the 64th are counted as left out");
+        expect(session_layout::kListRows == 15, "the list shows kListH / kRowStep rows");
     }
     expect(task_text("STRIKE") == "Strike" && task_text("sead") == "SEAD" && task_text("ARMED_RECON") == "Armed recon" && task_text("") == "" &&
                task_text("Bombing_Run") == "BOMBING RUN",

@@ -129,9 +129,9 @@ struct SeatFlight {
 /// <summary>
 /// The friendly flights of a saved mission (.MSN, UTF-16 or 8-bit ini text): every [AircraftMissionNNN] section with
 /// Alignment=FRIENDLY. The index is the section's position among the [AircraftMissionNNN] sections (the order Load
-/// builds the flight list in). Sections without a Size count 1; flights past kSeatFlights are left out.
+/// builds the flight list in). Sections without a Size count 1; flights in sections past kSeatFlights are left out (counted in *left_out).
 /// </summary>
-std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn);
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn, size_t* left_out = nullptr);
 /// <summary>The seat bytes of those flights, flight by flight (members 0..min(size, kSeatMembers)).</summary>
 std::vector<uint8_t> flight_seats(const std::vector<SeatFlight>& flights);
 /// <summary>
