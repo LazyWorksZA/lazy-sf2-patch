@@ -424,17 +424,33 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
         if (plan != FlipPlan::None) {
             const DXGI_SWAP_CHAIN_DESC original = *desc;
+            bool flushed = false;
             for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
-                *desc = original;
-                desc->SwapEffect = effect;
-                if (proxy) desc->SampleDesc = {1, 0};
-                hr = o_CreateSwapChain(self, device, desc, out);
-                LOG("dxgi: Borderless flip model %s -> 0x%08lx",
-                    effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
-                if (SUCCEEDED(hr)) {
-                    flip = true;
-                    break;
+                for (;;) {
+                    *desc = original;
+                    desc->SwapEffect = effect;
+                    if (proxy) desc->SampleDesc = {1, 0};
+                    hr = o_CreateSwapChain(self, device, desc, out);
+                    LOG("dxgi: Borderless flip model %s -> 0x%08lx",
+                        effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
+                    if (SUCCEEDED(hr)) {
+                        flip = true;
+                        break;
+                    }
+                    // The old flip chain's destruction can be deferred while the command buffer still references
+                    // its back buffer (a capture hook copying from it); a flush lets it go.
+                    ID3D10Device* d3d10 = nullptr;
+                    if (hr != E_ACCESSDENIED || flushed || !device ||
+                        FAILED(device->QueryInterface(__uuidof(ID3D10Device), reinterpret_cast<void**>(&d3d10))) ||
+                        !d3d10) {
+                        break;
+                    }
+                    flushed = true;
+                    d3d10->Flush();
+                    d3d10->Release();
+                    LOG("dxgi: flip chain refused (0x%08lx); flushed the device and retrying", hr);
                 }
+                if (flip) break;
             }
             if (!flip) {
                 *desc = original;
@@ -452,7 +468,8 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
     if (!flip) {
         if (desc && config::borderless() && desc->OutputWindow && desc->OutputWindow == g_flip_window) {
             LOG("dxgi: WARNING a blt swap chain on a window that had a flip chain: the picture may freeze. "
-                "Fullscreen, or anti-aliasing off, avoids it");
+                "Likely cause: another program hooked into the game (OBS Game Capture, an overlay) holds the old "
+                "swap chain; OBS Window Capture or Fullscreen avoids it");
         }
         hr = o_CreateSwapChain(self, device, desc, out);
     }

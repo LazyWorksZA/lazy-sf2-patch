@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- Borderless no longer freezes on the menu picture when OBS Game Capture is on while entering a flight: the game now flushes its device and retries when Windows refuses the new swap chain.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
