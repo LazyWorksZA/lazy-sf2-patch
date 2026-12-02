@@ -1545,7 +1545,7 @@ void flip_logic_tests() {
     namespace h = LazyWorks::SF2Patch::hooks;
     std::printf("flip logic\n");
     h::FlipCandidate c;
-    c.format = 28, c.buffer_count = 2, c.flags = 0x2, c.size_matches_window = true;
+    c.format = 28, c.buffer_count = 2, c.flags = 0x2;
     expect(h::can_use_flip(c), "flip: the game's swap chain (fmt 28, 2 buffers, ALLOW_MODE_SWITCH) qualifies");
     auto with = [&](auto change) { h::FlipCandidate d = c; change(d); return h::can_use_flip(d); };
     expect(with([](auto& d) { d.format = 87; }) && with([](auto& d) { d.format = 10; }), "flip: BGRA8 and RGBA16F qualify");
@@ -1554,7 +1554,6 @@ void flip_logic_tests() {
     expect(!with([](auto& d) { d.buffer_count = 1; }), "flip: one buffer does not");
     expect(!with([](auto& d) { d.flags |= 0x4; }), "flip: GDI_COMPATIBLE does not");
     expect(!with([](auto& d) { d.swap_effect = 3; }), "flip: an already flip effect is left alone");
-    expect(!with([](auto& d) { d.size_matches_window = false; }), "flip: a window of another size does not");
 }
 
 void focus_logic_tests() {
