@@ -319,20 +319,33 @@ Release_t o_SwapRelease = nullptr;
 Release_t o_FactoryRelease = nullptr;
 void* g_factory_release_addr = nullptr;  // set before the swap chain is hooked
 
-void forget_released(IUnknown* self) {
+// The game window's flip chain: we hold one extra reference (see h_CreateSwapChain). Parked = the game let go of it.
+std::atomic<IDXGISwapChain*> g_kept{nullptr};
+std::atomic<bool> g_kept_parked{false};
+uintptr_t g_kept_window = 0;  // written before g_kept is set, render thread only
+
+bool forget_swapchain(IUnknown* self) {
     IDXGISwapChain* sc = static_cast<IDXGISwapChain*>(self);
-    if (g_swapchain.compare_exchange_strong(sc, nullptr)) {
-        g_flip = false;
-        drop_proxy();
-        LOG("dxgi: game released the swap chain; forgetting it");
-    }
+    if (!g_swapchain.compare_exchange_strong(sc, nullptr)) return false;
+    g_flip = false;
+    drop_proxy();
+    return true;
+}
+
+void forget_released(IUnknown* self) {
+    if (forget_swapchain(self)) LOG("dxgi: game released the swap chain; forgetting it");
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
     if (g_factory.compare_exchange_strong(f, nullptr)) LOG("dxgi: game released the factory; forgetting it");
 }
 
 ULONG STDMETHODCALLTYPE h_SwapRelease(IUnknown* self) {
     const ULONG refs = o_SwapRelease(self);
-    if (refs == 0) forget_released(self);
+    if (refs == 0) {
+        forget_released(self);
+    } else if (refs == 1 && self == g_kept.load() && !g_kept_parked.exchange(true)) {
+        forget_swapchain(self);  // only our reference is left
+        LOG("dxgi: game released the flip chain; kept until the next request");
+    }
     return refs;
 }
 
@@ -377,13 +390,40 @@ bool is_system_dxgi(IDXGIFactory* factory) {
     return _wcsnicmp(path, sys, n) == 0 && path[n] == L'\\' && _wcsicmp(path + n + 1, L"dxgi.dll") == 0;
 }
 
+/// <summary>Lets go of our reference on the kept chain when it is parked, or when the request is for its window.
+/// With <paramref name="retire"/> and a parked chain for the request's window, first calls ResizeBuffers on it through its
+/// vtable, so a hooking overlay (OBS Game Capture) frees the resources it created on the old device; only then can DXGI
+/// give the window a new flip chain.</summary>
+void release_kept(const DXGI_SWAP_CHAIN_DESC* desc, const char* reason, bool retire = false) {
+    IDXGISwapChain* k = g_kept.load();
+    if (!k) return;
+    const bool parked = g_kept_parked.load();
+    const bool same_window = desc && reinterpret_cast<uintptr_t>(desc->OutputWindow) == g_kept_window;
+    if (!parked && !same_window) return;
+    if (!g_kept.compare_exchange_strong(k, nullptr)) return;
+    g_kept_parked = false;
+    if (retire && parked && same_window) {
+        DXGI_SWAP_CHAIN_DESC own = {};
+        const HRESULT gd = k->GetDesc(&own);
+        if (SUCCEEDED(gd)) {
+            const HRESULT hr = k->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, own.Flags);  // through the vtable: other hooks see it
+            LOG("dxgi: retired the old flip chain: ResizeBuffers -> 0x%08lx", hr);
+        } else {
+            LOG("dxgi: retire skipped: GetDesc -> 0x%08lx", gd);
+        }
+    }
+    LOG("dxgi: released the kept flip chain (%s)", reason);
+    if (o_SwapRelease) o_SwapRelease(k); else k->Release();  // not through our hook: not the game's Release
+}
+
 HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
     if (desc) {
-        LOG("dxgi: CreateSwapChain %ux%u fmt=%d refresh=%u/%u msaa=%u buffers=%u windowed=%d flags=0x%x hwnd=%p",
+        LOG("dxgi: CreateSwapChain %ux%u fmt=%d refresh=%u/%u msaa=%u buffers=%u windowed=%d flags=0x%x hwnd=%p device=%p",
             desc->BufferDesc.Width, desc->BufferDesc.Height, desc->BufferDesc.Format,
             desc->BufferDesc.RefreshRate.Numerator, desc->BufferDesc.RefreshRate.Denominator, desc->SampleDesc.Count,
-            desc->BufferCount, desc->Windowed, desc->Flags, static_cast<void*>(desc->OutputWindow));
+            desc->BufferCount, desc->Windowed, desc->Flags, static_cast<void*>(desc->OutputWindow),
+            static_cast<void*>(device));
         if (!desc->Windowed && config::borderless()) {
             LOG("dxgi: forcing Windowed=TRUE");
             desc->Windowed = TRUE;
@@ -400,7 +440,9 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
     bool flip = false;
     ID3D10Texture2D* proxy = nullptr;
     HRESULT hr = E_FAIL;
-    if (desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self)) {
+    const bool flip_request = desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self);
+    release_kept(desc, "another request", flip_request);
+    if (flip_request) {
         FlipCandidate c;
         c.format = static_cast<uint32_t>(desc->BufferDesc.Format);
         c.sample_count = desc->SampleDesc.Count;
@@ -452,7 +494,8 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
     if (!flip) {
         if (desc && config::borderless() && desc->OutputWindow && desc->OutputWindow == g_flip_window) {
             LOG("dxgi: WARNING a blt swap chain on a window that had a flip chain: the picture may freeze. "
-                "Fullscreen, or anti-aliasing off, avoids it");
+                "Likely cause: another program hooked into the game (OBS Game Capture, an overlay) holds the old "
+                "swap chain; OBS Window Capture or Fullscreen avoids it");
         }
         hr = o_CreateSwapChain(self, device, desc, out);
     }
@@ -469,6 +512,12 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         g_factory = self;  // the game keeps its factory alive with the swap chain
         g_output_window = desc->OutputWindow;
         g_have_target_mode = false;
+        if (flip && !g_kept.load()) {
+            (*out)->AddRef();  // our reference: the chain outlives the game's last Release, see h_SwapRelease
+            g_kept_window = reinterpret_cast<uintptr_t>(desc->OutputWindow);
+            g_kept_parked = false;
+            g_kept = *out;
+        }
         hook_swapchain(*out);
         if (config::borderless()) set_alt_enter_handling(true);
     }
