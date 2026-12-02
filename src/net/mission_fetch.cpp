@@ -68,6 +68,27 @@ void MissionFetch::want_seat(int seat) {
     poke_.store(true);
 }
 
+void MissionFetch::send_loadout(const AircraftLoadout& m) {
+    {
+        std::lock_guard<std::mutex> lock(lo_mx_);
+        bool replaced = false;
+        for (AircraftLoadout& o : lo_out_)
+            if (o.flight == m.flight && o.member == m.member) {
+                o = m;
+                replaced = true;
+            }
+        if (!replaced && lo_out_.size() < kMaxOutLoadouts) lo_out_.push_back(m);
+    }
+    poke_.store(true);
+}
+
+std::vector<AircraftLoadout> MissionFetch::loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const {
+    std::lock_guard<std::mutex> lock(lo_mx_);
+    *mission = lo_in_.mission();
+    *seq = lo_in_.seq();
+    return lo_in_.since(after);
+}
+
 bool MissionFetch::roster(LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms) const {
     std::lock_guard<std::mutex> lock(roster_mx_);
     if (!have_roster_) return false;
@@ -172,6 +193,7 @@ void MissionFetch::run() {
         uint64_t t0 = ms_now(), last_rx = t0;
         uint64_t status_sent = t0;
         bool inventory_sent = false;
+        std::vector<AircraftLoadout> sent_edits;  // lo_out_ entries sent this round
         while (!stop_.load() && !round_done && !refused) {
             ENetEvent ev;
             const int r = enet_host_service(host, &ev, 10);
@@ -238,9 +260,19 @@ void MissionFetch::run() {
                             ls.want_seat = wish >= 0 && wish < 255 ? static_cast<uint8_t>(wish) : kLobbyNoWish;
                             ls.leaving = leaving ? 1 : 0;
                             ls.content_hash = content_hash_;
+                            std::vector<AircraftLoadout> out_edits;
+                            {
+                                std::lock_guard<std::mutex> lock(lo_mx_);
+                                ls.loadout_seq = lo_in_.seq();
+                                out_edits = lo_out_;
+                            }
                             uint8_t lb[sizeof(LobbyStatusMsg)];
                             send(lb, encode(ls, lb, sizeof(lb)));
                             status_sent = ms_now();
+                            // The pilot's own edits follow its status (the host binds the connection to the pilot by it).
+                            uint8_t eb[kAircraftLoadoutMax];
+                            for (const AircraftLoadout& e : out_edits) send(eb, encode(e, eb, sizeof(eb)));
+                            sent_edits = std::move(out_edits);
                         }
                         MissionRequestMsg rq{};
                         rq.have_id = refetch_.exchange(false) ? 0 : have;  // 0: send it all again
@@ -262,9 +294,23 @@ void MissionFetch::run() {
                     refused = true;
                 } else if (!proved) {
                     // An offer, a chunk or anything else from a host that has not proven the password: unread.
+                } else if (wt == static_cast<uint8_t>(WorldType::AircraftLoadout)) {
+                    AircraftLoadout am;
+                    if (decode(d, n, am) == Status::Ok) {
+                        std::lock_guard<std::mutex> lock(lo_mx_);
+                        lo_in_.store_remote(am);
+                    }
                 } else if (wt == static_cast<uint8_t>(WorldType::LobbyRoster)) {
                     LobbyRosterMsg rr;
                     if (decode(d, n, rr) == Status::Ok) {
+                        {
+                            // A host that started a new session counts its edits from the start again.
+                            std::lock_guard<std::mutex> lock(lo_mx_);
+                            if (rr.session != lo_session_) {
+                                if (lo_session_) lo_in_.clear_all();
+                                lo_session_ = rr.session;
+                            }
+                        }
                         {
                             std::lock_guard<std::mutex> lock(roster_mx_);
                             roster_ = rr;
@@ -339,6 +385,12 @@ void MissionFetch::run() {
             }
             round_done = offer_done && roster_done;
             if ((!connected && now - t0 > kConnectMs) || (connected && now - last_rx > kSilenceMs)) break;
+        }
+        if (round_done && !sent_edits.empty()) {  // only what went out: a newer edit of the same aircraft stays
+            std::lock_guard<std::mutex> lock(lo_mx_);
+            for (const AircraftLoadout& e : sent_edits)
+                lo_out_.erase(std::remove_if(lo_out_.begin(), lo_out_.end(), [&](const AircraftLoadout& o) { return o.same_stores(e); }),
+                              lo_out_.end());
         }
         // Leave between asks: a waiting client holds no host slot (the host keeps its seat by tag while free).
         if (connected) {

@@ -29,10 +29,13 @@ uint64_t now_ms() {
 
 constexpr uint32_t kMaxPingsPerSecond = 100;  // per peer; more are dropped
 constexpr uint32_t kMaxLobbyPerSecond = 4;    // LobbyStatus per connection (a client sends one a round, plus changes)
+constexpr uint32_t kMaxLoadoutsPerSecond = 64;  // AircraftLoadout per connection (a round sends the edits made since the last)
+constexpr size_t kMaxLoadoutsPerAnswer = 32;  // the host's table entries sent in answer to one status; the rest follow next round
 constexpr size_t kMaxPacket = sizeof(HostEvent::data);
 // The biggest messages still fit one datagram, and the ENet packet limit, once sealed.
 static_assert(kWorldStatesBytes + kSealOverhead <= kEnetMaxPacket && kMissionChunkMax + kSealOverhead <= kEnetMaxPacket &&
-                  kPeerFramesMaxWire + kSealOverhead <= kEnetMaxPacket && sizeof(LobbyInventoryMsg) + kSealOverhead <= kEnetMaxPacket,
+                  kPeerFramesMaxWire + kSealOverhead <= kEnetMaxPacket && sizeof(LobbyInventoryMsg) + kSealOverhead <= kEnetMaxPacket &&
+                  kAircraftLoadoutMax + kSealOverhead <= kEnetMaxPacket,
               "sealed messages exceed the ENet packet limit");
 constexpr size_t kMaxServiceLoop = 512;  // events handled per pass, so a flood cannot starve the queues
 
@@ -437,6 +440,26 @@ std::vector<HostCore::LobbyPilotInventory> HostCore::lobby_pilot_inventories(con
     return out;
 }
 
+LoadoutResult HostCore::loadout_submit(AircraftLoadout in, uint32_t tag, uint64_t from) {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    if (!lobby_ || !book_.owns(tag, from)) return LoadoutResult::NotSeated;
+    in.origin = tag;
+    return loadouts_.submit(std::move(in), book_.seat_of(tag));
+}
+
+LoadoutResult HostCore::loadout_local(AircraftLoadout in) {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    in.origin = LobbyBook::kHostTag;
+    return loadouts_.submit(std::move(in), kLoadoutSenderHost);
+}
+
+std::vector<AircraftLoadout> HostCore::loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    *mission = loadouts_.mission();
+    *seq = loadouts_.seq();
+    return loadouts_.since(after);
+}
+
 void HostCore::lobby_describe(uint32_t tag, char* out, size_t cap) const {
     std::lock_guard<std::mutex> lock(mission_mx_);
     int seat = -1;
@@ -504,6 +527,7 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
     }
     std::lock_guard<std::mutex> lock(mission_mx_);
     mission_ = std::move(b);
+    loadouts_.reset(mission_ ? mission_->id : 0);  // another mission: its aircraft start from the file again
     seats_.reset(seats);  // a new mission: seats are given out again
     flight_count_ = 0;
     std::memset(flights_, 0, sizeof(flights_));
@@ -573,6 +597,8 @@ void HostCore::run() {
     uint64_t last_rx[kConns] = {};
     uint32_t pings[kConns] = {};
     uint32_t lobby_msgs[kConns] = {};
+    uint32_t loadout_msgs[kConns] = {};
+    uint32_t loadout_refused_logged = 0;
     uint32_t content_logged[16] = {};  // addresses whose content refusal was logged
     size_t content_logged_n = 0;
     uint32_t gens[kConns] = {};
@@ -647,6 +673,7 @@ void HostCore::run() {
         std::swap(last_rx[a], last_rx[b]);
         std::swap(pings[a], pings[b]);
         std::swap(lobby_msgs[a], lobby_msgs[b]);
+        std::swap(loadout_msgs[a], loadout_msgs[b]);
         std::swap(mission_ask_ms[a], mission_ask_ms[b]);
         std::swap(slot_tag[a], slot_tag[b]);
         std::swap(authed[a], authed[b]);
@@ -830,6 +857,31 @@ void HostCore::run() {
             lobby_inventory_chunk(im, (static_cast<uint64_t>(peers[slot]->address.host) << 16) | peers[slot]->address.port);
             return;
         }
+        if (wt == static_cast<uint8_t>(WorldType::AircraftLoadout)) {  // a pilot's edit: kept here, handed on with the answers
+            AircraftLoadout am;
+            if (channel != kChannelReliable || decode(data, len, am) != Status::Ok) return drop(n_format_);
+            if (!lobby_ || !slot_tag[slot]) return drop(n_state_);  // after its status
+            if (++loadout_msgs[slot] > kMaxLoadoutsPerSecond) return drop(n_state_);
+            const uint32_t tag = slot_tag[slot];
+            const LoadoutResult r =
+                loadout_submit(am, tag, (static_cast<uint64_t>(peers[slot]->address.host) << 16) | peers[slot]->address.port);
+            if (r == LoadoutResult::Stored) {
+                say("lobby: loadout of flight %u aircraft %u (%zu stations) taken from pilot 0x%08x", static_cast<unsigned>(am.flight),
+                    static_cast<unsigned>(am.member), am.stations.size(), static_cast<unsigned>(tag));
+            } else if (r != LoadoutResult::Unchanged) {
+                drop(n_state_);
+                if (loadout_refused_logged < 8) {  // a pilot that edits after the mission changed is normal; a flood is not logged
+                    ++loadout_refused_logged;
+                    say("lobby: loadout of flight %u aircraft %u from pilot 0x%08x refused: %s", static_cast<unsigned>(am.flight),
+                        static_cast<unsigned>(am.member), static_cast<unsigned>(tag),
+                        r == LoadoutResult::WrongMission ? "for another mission"
+                        : r == LoadoutResult::NotSeated  ? "the pilot does not sit in that flight"
+                        : r == LoadoutResult::Full       ? "the table is full"
+                                                         : "no mission");
+                }
+            }
+            return;
+        }
         if (wt == static_cast<uint8_t>(WorldType::LobbyStatus)) {  // answered here, like a mission request
             LobbyStatusMsg ls;
             if (channel != kChannelReliable || decode(data, len, ls) != Status::Ok || ls.tag == 0) return drop(n_format_);
@@ -855,6 +907,17 @@ void HostCore::run() {
                     say("lobby: %s (\"%s\") kept out: its build check 0x%08x differs from ours 0x%08x", ip_text(peers[slot], ip, sizeof(ip)),
                         cs, static_cast<unsigned>(ls.content_hash), static_cast<unsigned>(content_hash_));
                 }
+            }
+            // The aircraft edits this pilot does not hold yet go first, so a roster read by the menu thread means they have
+            // arrived (the channel is reliable and in order).
+            if (!refused) {
+                std::vector<AircraftLoadout> news;
+                {
+                    std::lock_guard<std::mutex> lock(mission_mx_);
+                    news = loadouts_.since(ls.loadout_seq, kMaxLoadoutsPerAnswer);
+                }
+                uint8_t lbuf[kAircraftLoadoutMax];
+                for (const AircraftLoadout& e : news) send_raw(slot, lbuf, encode(e, lbuf, sizeof(lbuf)));
             }
             send_raw(slot, out, n);
             return;
@@ -985,7 +1048,8 @@ void HostCore::run() {
         n_received_.fetch_add(1, std::memory_order_relaxed);
         // Inventory chunks are answered on this thread and never queued: the only message over the queue's size.
         if (len > kMaxPacket && !(len == sizeof(LobbyInventoryMsg) &&
-                                  peek_world_type(data, len) == static_cast<uint8_t>(WorldType::LobbyInventory)))
+                                  peek_world_type(data, len) == static_cast<uint8_t>(WorldType::LobbyInventory)) &&
+            !(len <= kAircraftLoadoutMax && peek_world_type(data, len) == static_cast<uint8_t>(WorldType::AircraftLoadout)))
             return drop(n_format_);
         if (!authed[slot]) return handle_auth(slot, channel, data, len);
         if (const uint8_t wt = peek_world_type(data, len)) return handle_world(slot, channel, wt, data, len);
@@ -1347,6 +1411,7 @@ void HostCore::run() {
             }
             for (uint32_t& p : pings) p = 0;
             for (uint32_t& m : lobby_msgs) m = 0;
+            for (uint32_t& m : loadout_msgs) m = 0;
             const HostCounters c = counters();
             uint32_t quota_now = 0, quota_before = 0;
             for (int i = 0; i < kMaxClients; ++i) {

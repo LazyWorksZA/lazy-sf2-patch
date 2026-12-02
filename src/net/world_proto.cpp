@@ -92,6 +92,93 @@ Status decode(const uint8_t* d, size_t n, LobbyRosterMsg& out) {
     return Status::Ok;
 }
 
+namespace {
+bool printable_name(const std::string& n, size_t min_len) {
+    if (n.size() < min_len || n.size() > kLoadoutMaxName) return false;
+    for (const char c : n)
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) return false;
+    return true;
+}
+}  // namespace
+
+size_t encode(const AircraftLoadout& m, uint8_t* out, size_t cap) {
+    if (!out || m.flight > kLoadoutMaxFlight || m.member >= kLoadoutMembers || m.stations.size() > kLoadoutStations) return 0;
+    size_t need = sizeof(AircraftLoadoutHead);
+    int prev = -1;
+    for (const LoadoutStation& st : m.stations) {
+        if (st.station >= kLoadoutStations || st.station <= prev || st.quantity > kLoadoutMaxQuantity ||
+            !printable_name(st.weapon, 1) || !printable_name(st.rack, 0))
+            return 0;
+        prev = st.station;
+        need += sizeof(LoadoutStationHead) + st.weapon.size() + st.rack.size();
+    }
+    if (need > cap || need > kAircraftLoadoutMax) return 0;
+    AircraftLoadoutHead h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::AircraftLoadout)};
+    h.mission_id = m.mission_id;
+    h.seq = m.seq;
+    h.origin = m.origin;
+    h.flight = m.flight;
+    h.member = m.member;
+    h.count = static_cast<uint8_t>(m.stations.size());
+    std::memcpy(out, &h, sizeof(h));
+    size_t at = sizeof(h);
+    for (const LoadoutStation& st : m.stations) {
+        const LoadoutStationHead sh{st.station, st.quantity, static_cast<uint8_t>(st.weapon.size()),
+                                    static_cast<uint8_t>(st.rack.size())};
+        std::memcpy(out + at, &sh, sizeof(sh));
+        at += sizeof(sh);
+        std::memcpy(out + at, st.weapon.data(), st.weapon.size());
+        at += st.weapon.size();
+        std::memcpy(out + at, st.rack.data(), st.rack.size());
+        at += st.rack.size();
+    }
+    return at;
+}
+
+Status decode(const uint8_t* data, size_t len, AircraftLoadout& out) {
+    out = AircraftLoadout{};
+    const Status st = check(data, len, WorldType::AircraftLoadout);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(AircraftLoadoutHead)) return Status::Truncated;
+    if (len > kAircraftLoadoutMax) return Status::Oversized;
+    AircraftLoadoutHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.flight > kLoadoutMaxFlight || h.member >= kLoadoutMembers || h.count > kLoadoutStations || h.pad != 0)
+        return Status::BadType;
+    AircraftLoadout m;
+    m.mission_id = h.mission_id;
+    m.seq = h.seq;
+    m.origin = h.origin;
+    m.flight = h.flight;
+    m.member = h.member;
+    size_t at = sizeof(h);
+    int prev = -1;
+    for (int i = 0; i < h.count; ++i) {
+        if (len - at < sizeof(LoadoutStationHead)) return Status::Truncated;
+        LoadoutStationHead sh;
+        std::memcpy(&sh, data + at, sizeof(sh));
+        at += sizeof(sh);
+        if (sh.station >= kLoadoutStations || sh.station <= prev || sh.quantity > kLoadoutMaxQuantity ||
+            sh.weapon_len < 1 || sh.weapon_len > kLoadoutMaxName || sh.rack_len > kLoadoutMaxName)
+            return Status::BadType;
+        if (len - at < static_cast<size_t>(sh.weapon_len) + sh.rack_len) return Status::Truncated;
+        LoadoutStation s;
+        s.station = sh.station;
+        s.quantity = sh.quantity;
+        s.weapon.assign(reinterpret_cast<const char*>(data + at), sh.weapon_len);
+        at += sh.weapon_len;
+        s.rack.assign(reinterpret_cast<const char*>(data + at), sh.rack_len);
+        at += sh.rack_len;
+        if (!printable_name(s.weapon, 1) || !printable_name(s.rack, 0)) return Status::BadType;
+        prev = sh.station;
+        m.stations.push_back(std::move(s));
+    }
+    if (at != len) return Status::Oversized;
+    out = std::move(m);
+    return Status::Ok;
+}
+
 std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
     std::vector<SeatFlight> out;
     const acmi::Ini ini = acmi::parse_ini(msn.data(), msn.size());

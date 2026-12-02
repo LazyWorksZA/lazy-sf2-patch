@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "net/auth.h"
+#include "net/loadout_table.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::net {
@@ -70,6 +71,14 @@ public:
     /// <summary>Any thread: the latest roster, the time from this round's status to its roster (ms, a round trip
     /// including the host's answer), and optionally how long ago it came (ms). False before the first.</summary>
     bool roster(LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms = nullptr) const;
+    /// <summary>Any thread: an edit of an aircraft's stores for the host (message with mission_id and the aircraft; the host
+    /// numbers it). Goes out on the next round, which it starts; a newer edit of the same aircraft replaces one still
+    /// waiting. At most kMaxOutLoadouts wait.</summary>
+    void send_loadout(const AircraftLoadout& m);
+    static constexpr size_t kMaxOutLoadouts = 64;
+    /// <summary>Any thread: the edits the host has sent this pilot that are numbered after `after` (oldest first), with
+    /// the mission they belong to and the newest number held. Another host session clears them.</summary>
+    std::vector<AircraftLoadout> loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
     /// <summary>Tells the host this pilot leaves (one more round), waiting at most wait_ms; the fetch then stops.</summary>
     void leave(int wait_ms);
     /// <summary>The host's name did not resolve (or not in time): the fetch has stopped. Any thread.</summary>
@@ -96,6 +105,10 @@ private:
     std::atomic<bool> ready_{false}, poke_{false}, leaving_{false}, left_{false};
     std::atomic<uint32_t> ready_mission_{0};
     std::atomic<bool> refetch_{false};
+    mutable std::mutex lo_mx_;
+    LoadoutTable lo_in_;                    // under lo_mx_: what the host has sent
+    std::vector<AircraftLoadout> lo_out_;   // under lo_mx_: edits waiting to go to the host
+    uint32_t lo_session_ = 0;               // under lo_mx_: the host session lo_in_ is from
     std::mutex inv_mx_;
     std::vector<InventoryEntry> inventory_;  // under inv_mx_
     std::atomic<int> want_{-1};
