@@ -250,7 +250,7 @@ int call_save(void* msn, const wchar_t* path) {
 
 // 0 loaded, 1 Load returned false, 2 the call faulted.
 int call_load(void* msn, const wchar_t* path) {
-    briefing_seat_forget();
+    briefing_seat_restore("before the mission is loaded");  // a failed Load must not leave the seat applied
     __try {
         return reinterpret_cast<Load_t>((*static_cast<void***>(msn))[0])(msn, nullptr, path) ? 0 : 1;
     } __except (EXCEPTION_EXECUTE_HANDLER) {

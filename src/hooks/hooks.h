@@ -132,8 +132,6 @@ void briefing_seat_screen(const wchar_t* name);
 /// <summary>briefing_seat.cpp, menu thread: puts the mission's own player flight back if the briefing moved it. Before a start,
 /// a Save, a Launch and wherever the mission is read as shared.</summary>
 void briefing_seat_restore(const char* why);
-/// <summary>briefing_seat.cpp, menu thread: the mission is about to be loaded over: forgets what was applied.</summary>
-void briefing_seat_forget();
 /// <summary>briefing_seat.cpp: hooks the Loadout screen's event handler (module watch callback).</summary>
 void briefing_seat_on_modules_loaded();
 /// <summary>lobby_screen.cpp, menu thread: a briefing screen opens (Ready is cleared and the roster says "In briefing"), and the

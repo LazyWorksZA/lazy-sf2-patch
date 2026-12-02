@@ -233,12 +233,6 @@ void briefing_seat_restore(const char* why) {
     g_seat = -1;
 }
 
-void briefing_seat_forget() {
-    if (g_state.applied) LOG("briefing seat: the mission is loaded again; what was applied is gone with it");
-    g_state.forget();
-    g_seat = -1;
-}
-
 void briefing_seat_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"SingleMission.dll");
     if (!m || lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all

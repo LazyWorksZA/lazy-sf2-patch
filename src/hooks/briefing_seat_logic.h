@@ -41,7 +41,7 @@ struct SeatCanon {
 /// <summary>Whether the briefing seat is applied, and what to put back. The mission object tells a new image from the one
 /// the canon was taken from.</summary>
 struct SeatState {
-    const void* msn = nullptr;
+    const void* msn = nullptr;  // catches only a DLL reload; a new mission is covered because every non-briefing screen restores first
     bool applied = false;
     SeatCanon canon;
 
