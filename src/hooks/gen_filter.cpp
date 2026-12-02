@@ -356,7 +356,7 @@ bool gen_filter_apply(const SharedTypes& s, std::string* why) {
     for (const TypeRecord& r : types) {
         if (r.kind == 'A') {
             ++na;
-            if (shared_has(s.aircraft, r.name))
+            if (s.ground_only || shared_has(s.aircraft, r.name))
                 ++aircraft_kept;
             else
                 subs.push_back(r.ptr + kAircraftSub);
@@ -379,8 +379,12 @@ bool gen_filter_apply(const SharedTypes& s, std::string* why) {
     g_active = true;
     g_logged_pick = false;
     ReleaseSRWLockExclusive(&g_lock);
-    LOG("gen filter: on: %zu of %d aircraft types and %zu of %d ground object types are shared and may be picked",
-        aircraft_kept, na, ground_kept, ng);
+    if (s.ground_only)
+        LOG("gen filter: on (ground objects only): %zu of %d ground object types are shared and may be picked; aircraft "
+            "are not limited", ground_kept, ng);
+    else
+        LOG("gen filter: on: %zu of %d aircraft types and %zu of %d ground object types are shared and may be picked",
+            aircraft_kept, na, ground_kept, ng);
     return true;
 }
 

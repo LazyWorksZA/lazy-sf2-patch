@@ -12687,6 +12687,26 @@ void gen_filter_tests() {
     expect(hk::verify_shared_order(alone, swapped) == "the type order differs at f-4e", "order: the same types in another order are refused");
     expect(hk::verify_shared_order(alone, other) == "f-105d differs" && hk::verify_shared_order(alone, lacks) == "zsu-23 is missing",
            "order: a different version or a missing type is refused");
+    // A mission the host did not generate: only the ground objects are limited, aircraft stay available.
+    const hk::SharedTypes g = hk::intersect_inventories({host, c1, c2}, true);
+    expect(g.ground_only && !g.empty() && g.aircraft.empty() && g.ground == std::vector<std::string>{"sa-2"} && g.ordered.size() == 1,
+           "ground-only filter: the ground objects every inventory has, no aircraft");
+    const hk::SharedTypes none = hk::intersect_inventories({host, {{'A', "F-4E", 1}}}, true);
+    expect(none.ground_only && !none.empty() && none.ordered.empty(), "ground-only filter: no shared ground types still filters");
+    const std::string gl = hk::format_shared(g);
+    const hk::SharedTypes gb = hk::parse_shared("# x\n" + gl + "content=A:F-4E:1\n");
+    expect(gl == "shared=ground-only\nshared=G:sa-2:00000003\n" && gb.ground_only && gb.ordered.size() == 1 && gb.ground == g.ground &&
+               gb.aircraft.empty() && !hk::parse_shared(hk::format_shared(s)).ground_only,
+           "ground-only filter: format and parse round trip; a full set is not ground-only");
+    expect(hk::verify_shared_order(g, {{'A', "MiG-21", 7}, {'G', "ZSU-23", 4}, {'G', "SA-2", 3}}).empty() &&
+               hk::verify_shared_order(g, {{'G', "SA-2", 8}}) == "sa-2 differs",
+           "ground-only filter: the order check skips aircraft and checks ground objects");
+    // Host check with a ground-only pool: extra ground types of the client do not count; a missing aircraft still shows.
+    const std::vector<hk::ContentEntry> mis = {{'A', "F-4E", 1}, {'G', "SA-2", 3}, {'P', "", 77}};
+    const std::vector<std::string> gpool = {"SA-2"};
+    const std::vector<hk::ContentEntry> client = {{'A', "F-4E", 1}, {'G', "SA-2", 3}, {'G', "Other", 5}};
+    expect(hk::host_check_pilot(mis, gpool, client, true).empty(), "ground-only host check: the client's extra ground types do not count");
+    expect(hk::host_check_pilot(mis, gpool, {{'G', "SA-2", 3}}, true) == "missing: F-4E", "ground-only host check: a missing aircraft is still reported");
     // The pickers' fallback with the unshared records hidden: the same on a PC that has the unshared type and one
     // that does not.
     std::vector<int> cand;
