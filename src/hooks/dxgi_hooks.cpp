@@ -410,7 +410,7 @@ void dxgi_apply_display_mode() {
     }
 
     // Fullscreen: only enter exclusive mode if the game itself runs fullscreen (its stock state).
-    set_alt_enter_handling(false);
+    set_alt_enter_handling(g_flip.load());  // DXGI's own Alt+Enter would take a flip chain exclusive
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
     if (!g_game_wants_fullscreen || exclusive || g_flip.load()) return;
     // Same sequence as the game's _DoFullScreen. ResizeBuffers is left out: the game still holds its
