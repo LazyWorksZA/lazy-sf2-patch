@@ -404,9 +404,12 @@ void release_kept(const DXGI_SWAP_CHAIN_DESC* desc, const char* reason, bool ret
     g_kept_parked = false;
     if (retire && parked && same_window) {
         DXGI_SWAP_CHAIN_DESC own = {};
-        if (SUCCEEDED(k->GetDesc(&own))) {
+        const HRESULT gd = k->GetDesc(&own);
+        if (SUCCEEDED(gd)) {
             const HRESULT hr = k->ResizeBuffers(0, 0, 0, DXGI_FORMAT_UNKNOWN, own.Flags);  // through the vtable: other hooks see it
             LOG("dxgi: retired the old flip chain: ResizeBuffers -> 0x%08lx", hr);
+        } else {
+            LOG("dxgi: retire skipped: GetDesc -> 0x%08lx", gd);
         }
     }
     LOG("dxgi: released the kept flip chain (%s)", reason);
@@ -439,7 +442,7 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
     HRESULT hr = E_FAIL;
     const bool flip_request = desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self);
     release_kept(desc, "another request", flip_request);
-    if (flip_request && desc->OutputWindow && is_system_dxgi(self)) {
+    if (flip_request) {
         FlipCandidate c;
         c.format = static_cast<uint32_t>(desc->BufferDesc.Format);
         c.sample_count = desc->SampleDesc.Count;
@@ -489,7 +492,6 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
     }
     if (!flip) {
-        release_kept(desc, "no flip chain for this request");
         if (desc && config::borderless() && desc->OutputWindow && desc->OutputWindow == g_flip_window) {
             LOG("dxgi: WARNING a blt swap chain on a window that had a flip chain: the picture may freeze. "
                 "Likely cause: another program hooked into the game (OBS Game Capture, an overlay) holds the old "
