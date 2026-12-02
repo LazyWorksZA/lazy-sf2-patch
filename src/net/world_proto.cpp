@@ -118,8 +118,10 @@ size_t encode(const AircraftLoadout& m, uint8_t* out, size_t cap) {
     h.mission_id = m.mission_id;
     h.seq = m.seq;
     h.origin = m.origin;
+    h.flight_key = m.flight_key;
     h.flight = m.flight;
     h.member = m.member;
+    h.epoch = m.epoch;
     h.count = static_cast<uint8_t>(m.stations.size());
     std::memcpy(out, &h, sizeof(h));
     size_t at = sizeof(h);
@@ -144,14 +146,16 @@ Status decode(const uint8_t* data, size_t len, AircraftLoadout& out) {
     if (len > kAircraftLoadoutMax) return Status::Oversized;
     AircraftLoadoutHead h;
     std::memcpy(&h, data, sizeof(h));
-    if (h.flight > kLoadoutMaxFlight || h.member >= kLoadoutMembers || h.count > kLoadoutStations || h.pad != 0)
+    if (h.flight > kLoadoutMaxFlight || h.member >= kLoadoutMembers || h.count > kLoadoutStations)
         return Status::BadType;
     AircraftLoadout m;
     m.mission_id = h.mission_id;
     m.seq = h.seq;
     m.origin = h.origin;
+    m.flight_key = h.flight_key;
     m.flight = h.flight;
     m.member = h.member;
+    m.epoch = h.epoch;
     size_t at = sizeof(h);
     int prev = -1;
     for (int i = 0; i < h.count; ++i) {

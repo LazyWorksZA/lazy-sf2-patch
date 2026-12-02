@@ -52,11 +52,13 @@ struct Stores {
 struct FlightRef {
     BYTE* rec = nullptr;
     int members = 0;
+    uint32_t key = 0;  // hash of the flight's callsign and size: tells a flight list that changed under an index
 };
 
 // Menu thread only.
 uint32_t g_loaded_id = 0;           // the shared mission this PC's aircraft were last loaded from (0: none)
 bool g_have_base = false;
+std::vector<uint32_t> g_flight_keys;  // the flights' keys when the baseline was taken
 std::map<unsigned, Stores> g_base;  // (flight << 8 | member): the stores as last sent, received or loaded
 uint32_t g_applied_seq = 0;         // the newest table number applied (or this PC's own)
 std::map<unsigned, net::AircraftLoadout> g_mine;  // client: what this PC sent for g_loaded_id, until the table shows it
@@ -102,6 +104,14 @@ bool read_flights(const BYTE* msn, std::vector<FlightRef>* out) {
             int16_t members = 0;
             if (f.rec) std::memcpy(&members, f.rec + kFlightMembers, sizeof(members));
             f.members = members < 0 ? 0 : members > net::kLoadoutMembers ? net::kLoadoutMembers : members;
+            uint32_t h = 2166136261u;  // FNV-1a over the callsign (wide characters, at most 16) and the size
+            for (int c = 0; f.rec && c < 16; ++c) {
+                wchar_t ch = 0;
+                std::memcpy(&ch, f.rec + 2 * c, sizeof(ch));
+                if (!ch) break;
+                h = (h ^ static_cast<uint32_t>(ch)) * 16777619u;
+            }
+            f.key = (h ^ static_cast<uint32_t>(f.members)) * 16777619u;
             out->push_back(f);
         }
         return true;
@@ -231,6 +241,8 @@ Stores from_message(void* reg, const net::AircraftLoadout& m) {
 /// <summary>Every aircraft's stores as they are now: what later edits are measured against.</summary>
 void snapshot(const std::vector<FlightRef>& flights) {
     g_base.clear();
+    g_flight_keys.clear();
+    for (const FlightRef& f : flights) g_flight_keys.push_back(f.key);
     for (size_t f = 0; f < flights.size() && f <= static_cast<size_t>(net::kLoadoutMaxFlight); ++f)
         for (int m = 0; m < flights[f].members; ++m) {
             Stores st;
@@ -239,19 +251,26 @@ void snapshot(const std::vector<FlightRef>& flights) {
     g_have_base = true;
 }
 
-/// <summary>Applies one edit to this PC's aircraft; the baseline follows what is read back. False: no such aircraft here.
-/// </summary>
-bool apply_one(void* reg, const std::vector<FlightRef>& flights, const net::AircraftLoadout& e) {
-    if (e.flight >= flights.size() || e.member >= flights[e.flight].members) {
-        log_once("no aircraft " + std::to_string(e.member) + " in flight " + std::to_string(e.flight) +
+/// <summary>Applies one edit to this PC's aircraft; the baseline follows what is read back. 0: not applied (no such
+/// aircraft here, or the flight at that index is another one), 1: the stores were already these, 2: written.</summary>
+int apply_one(void* reg, const std::vector<FlightRef>& flights, const net::AircraftLoadout& e) {
+    if (e.flight >= flights.size() || e.member >= flights[e.flight].members || e.flight_key != flights[e.flight].key) {
+        log_once("no aircraft " + std::to_string(e.member) + " of the same flight " + std::to_string(e.flight) +
                  " on this PC; that edit is not applied");
-        return false;
+        return 0;
     }
     const FlightRef& f = flights[e.flight];
-    if (!write_stores(f, e.member, from_message(reg, e))) return false;
+    const Stores want = from_message(reg, e);
+    Stores now;
+    const unsigned key = key_of(e.flight, e.member);
+    if (read_stores(f, e.member, &now) && now == want) {
+        g_base[key] = now;
+        return 1;
+    }
+    const bool wrote = write_stores(f, e.member, want);
     Stores back;
-    if (read_stores(f, e.member, &back)) g_base[key_of(e.flight, e.member)] = back;
-    return true;
+    if (read_stores(f, e.member, &back)) g_base[key] = back;  // also after a fault part-way: it is not this pilot's edit
+    return wrote ? 2 : 0;
 }
 
 bool own_edits_only(int* flight) {
@@ -272,15 +291,24 @@ void apply_table(void* reg, const std::vector<FlightRef>& flights, bool all) {
     std::vector<net::AircraftLoadout> edits;
     uint32_t mission = 0, seq = 0;
     if (g_loaded_id == 0) return;
+    if (!all && g_applied_seq > 0) {  // a host that numbers from the start again (a new session): ask for everything
+        uint32_t m2 = 0, s2 = 0;
+        std::vector<net::AircraftLoadout> none;
+        if (fetch_table(UINT32_MAX, &none, &m2, &s2) && s2 < g_applied_seq) g_applied_seq = 0;
+    }
     if (!fetch_table(all ? 0 : g_applied_seq, &edits, &mission, &seq) || mission != g_loaded_id) {
         if (!all) return;  // the table is for another mission, or not here yet: nothing to take
         edits.clear();
         seq = 0;
     }
     const uint32_t own = net_session_role() == NetRole::Host ? 0 : world_client_tag();
+    // Every edit in the host's order, this PC's own echo too: the host decides which change is the last.
     for (const net::AircraftLoadout& e : edits) {
-        if (!all && e.origin == own) continue;  // this PC's own edit is in its aircraft already
-        if (apply_one(reg, flights, e))
+        if (e.origin == own && own != 0) {  // the host has it (unless this PC edited the aircraft again since)
+            const auto mine = g_mine.find(key_of(e.flight, e.member));
+            if (mine != g_mine.end() && mine->second.same_stores(e)) g_mine.erase(mine);
+        }
+        if (apply_one(reg, flights, e) == 2)
             LOG("loadout: applied flight %u aircraft %u (%zu stations) from %s, number %u", static_cast<unsigned>(e.flight),
                 static_cast<unsigned>(e.member), e.stations.size(), e.origin == own ? "this PC" : e.origin == 0 ? "the host" : "a pilot",
                 static_cast<unsigned>(e.seq));
@@ -292,7 +320,7 @@ void apply_table(void* reg, const std::vector<FlightRef>& flights, bool all) {
             bool newer = false;
             for (const net::AircraftLoadout& e : edits)
                 if (e.flight == kv.second.flight && e.member == kv.second.member && e.origin != own) newer = true;
-            if (!newer && apply_one(reg, flights, kv.second))
+            if (!newer && apply_one(reg, flights, kv.second) == 2)
                 LOG("loadout: applied flight %u aircraft %u again (this PC's edit, not in the host's table yet)",
                     static_cast<unsigned>(kv.second.flight), static_cast<unsigned>(kv.second.member));
         }
@@ -308,6 +336,10 @@ void capture(void* reg, const std::vector<FlightRef>& flights) {
     if (role == NetRole::Client && !own_edits_only(&only_flight)) return;
     for (size_t f = 0; f < flights.size() && f <= static_cast<size_t>(net::kLoadoutMaxFlight); ++f) {
         if (only_flight >= 0 && static_cast<int>(f) != only_flight) continue;
+        if (f >= g_flight_keys.size() || g_flight_keys[f] != flights[f].key) {
+            log_once("flight " + std::to_string(f) + " is not the flight the stores were loaded for (the mission was edited); its aircraft are not shared");
+            continue;
+        }
         for (int m = 0; m < flights[f].members; ++m) {
             Stores now;
             if (!read_stores(flights[f], m, &now)) continue;
@@ -318,6 +350,7 @@ void capture(void* reg, const std::vector<FlightRef>& flights) {
             if (base == g_base.end()) continue;  // not in the mission as loaded: nothing to measure against
             net::AircraftLoadout msg = to_message(reg, static_cast<int>(f), m, now);
             msg.mission_id = g_loaded_id;
+            msg.flight_key = flights[f].key;
             uint8_t probe[net::kAircraftLoadoutMax];
             if (net::encode(msg, probe, sizeof(probe)) == 0) {
                 log_once("flight " + std::to_string(f) + " aircraft " + std::to_string(m) + " has stores that do not fit one message; not shared");
@@ -374,6 +407,7 @@ void loadout_loaded(uint32_t mission_id) {
     g_have_base = false;
     g_base.clear();
     g_applied_seq = 0;
+    g_flight_keys.clear();
     for (auto it = g_mine.begin(); it != g_mine.end();) it = it->second.mission_id == mission_id ? std::next(it) : g_mine.erase(it);
     if (!msn || !read_flights(msn, &flights)) return;
     snapshot(flights);
@@ -381,7 +415,7 @@ void loadout_loaded(uint32_t mission_id) {
     if (mission_id && reg && net_session_role() != NetRole::None) apply_table(reg, flights, true);
 }
 
-void loadout_moment(const char* why) {
+void loadout_moment(const char* why, bool send) {
     if (net_session_role() == NetRole::None || !g_loaded_id || !g_have_base) return;
     BYTE* msn = msn_object();
     void* reg = registry();
@@ -395,7 +429,7 @@ void loadout_moment(const char* why) {
         uint32_t mission = 0, seq = 0;
         if (!host_loadouts(UINT32_MAX, &none, &mission, &seq) || mission != g_loaded_id) return;
     }
-    capture(reg, flights);
+    if (send) capture(reg, flights);
     apply_table(reg, flights, false);
 }
 
@@ -403,6 +437,7 @@ void loadout_session_end() {
     g_loaded_id = 0;
     g_have_base = false;
     g_base.clear();
+    g_flight_keys.clear();
     g_mine.clear();
     g_applied_seq = 0;
 }

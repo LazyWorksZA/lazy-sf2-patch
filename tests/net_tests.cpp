@@ -12203,8 +12203,8 @@ void loadout_codec_tests() {
     a.origin = 0x1234u;
     const size_t n = encode(a, b, sizeof(b));
     AircraftLoadout back;
-    expect(sizeof(AircraftLoadoutHead) == 20 && static_cast<uint8_t>(WorldType::AircraftLoadout) == 46 && peek_world_type(b, n) == 46 &&
-               n == 20 + 3 * 4 + 6 + 5 + 10 + 3 && decode(b, n, back) == Status::Ok && back.mission_id == a.mission_id && back.seq == 9 &&
+    expect(sizeof(AircraftLoadoutHead) == 24 && static_cast<uint8_t>(WorldType::AircraftLoadout) == 46 && peek_world_type(b, n) == 46 &&
+               n == 24 + 3 * 4 + 6 + 5 + 10 + 3 && decode(b, n, back) == Status::Ok && back.mission_id == a.mission_id && back.seq == 9 &&
                back.origin == 0x1234u && back.flight == 3 && back.member == 7 && back.stations == a.stations && back.same_stores(a),
            "a loadout round-trips with its names, quantities, numbers and origin");
     AircraftLoadout empty = laircraft(5, 0, 0, {});
@@ -12242,8 +12242,8 @@ void loadout_codec_tests() {
     for (int i = 0; i < 32; ++i) big.stations.push_back(lstation(i, 1, std::string(31, 'w').c_str(), std::string(31, 'r').c_str()));
     expect(encode(big, b, sizeof(b)) == 0, "stores that do not fit 1,000 bytes are refused, not cut");
     big.stations.resize(14);
-    expect(encode(big, b, sizeof(b)) == 20 + 14 * 66 && decode(b, 20 + 14 * 66, back) == Status::Ok, "14 stations of the longest names fit");
-    // Decode checks, on the first message (offsets: head 20, then station 0 at 20: station, quantity, weapon length, rack length).
+    expect(encode(big, b, sizeof(b)) == 24 + 14 * 66 && decode(b, 24 + 14 * 66, back) == Status::Ok, "14 stations of the longest names fit");
+    // Decode checks, on the first message (offsets: head 24, then station 0 at 24: station, quantity, weapon length, rack length).
     const size_t m = encode(a, b, sizeof(b));
     uint8_t c[kAircraftLoadoutMax + 8];
     auto mutated = [&](size_t at, uint8_t v) {
@@ -12255,18 +12255,18 @@ void loadout_codec_tests() {
     std::memcpy(c, b, m);
     c[m] = 0;
     expect(decode(c, m + 1, back) == Status::Oversized, "decode: a trailing byte is Oversized");
-    expect(mutated(16, 254) == Status::Ok && mutated(16, 255) == Status::BadType, "decode: flight 255 is refused");
-    expect(mutated(17, 32) == Status::BadType, "decode: member 32 is refused");
-    expect(mutated(18, 33) == Status::BadType, "decode: more than 32 stations is refused");
-    expect(mutated(19, 1) == Status::BadType, "decode: a nonzero pad is refused");
-    expect(mutated(20, 32) == Status::BadType, "decode: station 32 is refused");
-    expect(mutated(21, 33) == Status::BadType, "decode: a quantity over 32 is refused");
-    expect(mutated(22, 0) == Status::BadType && mutated(22, 32) == Status::BadType, "decode: a weapon name of 0 or 32 is refused");
-    expect(mutated(23, 32) == Status::BadType, "decode: a rack name of 32 is refused");
-    expect(mutated(24, 7) == Status::BadType, "decode: a control character in a name is refused");
-    expect(mutated(24, 0xe9) == Status::BadType, "decode: a non-ASCII byte in a name is refused");
-    // The second station starts at 20 + 4 + 6 + 5 = 35.
-    expect(mutated(35, 0) == Status::BadType, "decode: stations that do not ascend are refused");
+    expect(mutated(20, 254) == Status::Ok && mutated(20, 255) == Status::BadType, "decode: flight 255 is refused");
+    expect(mutated(21, 32) == Status::BadType, "decode: member 32 is refused");
+    expect(mutated(22, 33) == Status::BadType, "decode: more than 32 stations is refused");
+    expect(mutated(23, 9) == Status::Ok && back.epoch == 9, "decode: the table generation is carried");
+    expect(mutated(24, 32) == Status::BadType, "decode: station 32 is refused");
+    expect(mutated(25, 33) == Status::BadType, "decode: a quantity over 32 is refused");
+    expect(mutated(26, 0) == Status::BadType && mutated(26, 32) == Status::BadType, "decode: a weapon name of 0 or 32 is refused");
+    expect(mutated(27, 32) == Status::BadType, "decode: a rack name of 32 is refused");
+    expect(mutated(28, 7) == Status::BadType, "decode: a control character in a name is refused");
+    expect(mutated(28, 0xe9) == Status::BadType, "decode: a non-ASCII byte in a name is refused");
+    // The second station starts at 24 + 4 + 6 + 5 = 39.
+    expect(mutated(39, 0) == Status::BadType, "decode: stations that do not ascend are refused");
     std::memcpy(c, b, m);
     c[2] = 17;
     expect(decode(c, m, back) == Status::BadVersion, "decode: the version is checked");
@@ -12322,6 +12322,19 @@ void loadout_table_tests() {
            "an entry of another mission starts the pilot's copy over");
     c.clear_all();
     expect(c.seq() == 0 && c.mission() == 0 && c.size() == 0, "a new host session clears the copy and the count");
+    LoadoutTable h;
+    h.reset(1);
+    const uint8_t e1 = h.epoch();
+    h.reset(2);
+    h.reset(1);
+    expect(h.epoch() == static_cast<uint8_t>(e1 + 2) && h.mission() == 1, "the host's table generation changes with every clearing, also back to an earlier mission");
+    LoadoutTable p;
+    AircraftLoadout x = laircraft(1, 0, 0, {lstation(0, 1, "W")});
+    x.seq = 3;
+    x.epoch = e1;
+    p.store_remote(x);
+    p.adopt_epoch(h.epoch());
+    expect(p.size() == 0 && p.epoch() == h.epoch(), "a pilot drops its copy when the host's generation is another one");
 }
 
 void loadout_loopback_tests() {

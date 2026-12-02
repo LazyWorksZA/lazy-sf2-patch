@@ -213,7 +213,7 @@ struct LobbyRosterMsg {
     uint32_t session;     // random per host session: a client still joined when the host hosts again sees it change
     uint32_t content_hash;  // the host's (hooks/content_hash), shown to a client it keeps out
     uint16_t inventory_have;  // entries of this pilot's inventory the host holds (it sends all again while short)
-    uint16_t pad;
+    uint16_t loadout_epoch;   // v18: the generation of the host's loadout table (low byte)
     uint8_t flight_count;     // v15: the flights with seats, in seat order
     LobbyFlight flights[kLobbyFlights];
 };
@@ -273,10 +273,11 @@ struct AircraftLoadoutHead {
     uint32_t mission_id;  // the host's mission the edit belongs to
     uint32_t seq;         // the host's number for it (0 in a pilot's message to the host: the host numbers it)
     uint32_t origin;      // the world tag of the pilot who made it (0: the host)
+    uint32_t flight_key;  // hash of the flight's callsign and size: a receiver whose flight at that index differs drops the edit
     uint8_t flight;       // index in the mission's flight list
     uint8_t member;       // the aircraft in it
     uint8_t count;        // stations used, 0..kLoadoutStations
-    uint8_t pad;
+    uint8_t epoch;        // the host's table generation (it changes whenever the table is cleared)
 };
 struct LoadoutStationHead {
     uint8_t station;  // 0..kLoadoutStations-1, strictly ascending in a message
@@ -285,7 +286,7 @@ struct LoadoutStationHead {
     uint8_t rack_len;    // 0..kLoadoutMaxName (0: no rack)
 };
 #pragma pack(pop)
-static_assert(sizeof(AircraftLoadoutHead) == 20 && sizeof(LoadoutStationHead) == 4);
+static_assert(sizeof(AircraftLoadoutHead) == 24 && sizeof(LoadoutStationHead) == 4);
 struct LoadoutStation {
     uint8_t station = 0;
     uint8_t quantity = 0;
@@ -295,8 +296,8 @@ struct LoadoutStation {
     }
 };
 struct AircraftLoadout {
-    uint32_t mission_id = 0, seq = 0, origin = 0;
-    uint8_t flight = 0, member = 0;
+    uint32_t mission_id = 0, seq = 0, origin = 0, flight_key = 0;
+    uint8_t flight = 0, member = 0, epoch = 0;
     std::vector<LoadoutStation> stations;  // the used stations only, ascending; every other one is empty
     /// <summary>The aircraft's stores, whoever made the edit and whichever number it has.</summary>
     bool same_stores(const AircraftLoadout& o) const {

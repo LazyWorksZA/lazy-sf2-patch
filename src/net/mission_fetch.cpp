@@ -304,12 +304,13 @@ void MissionFetch::run() {
                     LobbyRosterMsg rr;
                     if (decode(d, n, rr) == Status::Ok) {
                         {
-                            // A host that started a new session counts its edits from the start again.
+                            // A host that cleared its table (a new mission, even back to an earlier one) or started a new session counts its edits from the start again.
                             std::lock_guard<std::mutex> lock(lo_mx_);
                             if (rr.session != lo_session_) {
                                 if (lo_session_) lo_in_.clear_all();
                                 lo_session_ = rr.session;
                             }
+                            lo_in_.adopt_epoch(static_cast<uint8_t>(rr.loadout_epoch));
                         }
                         {
                             std::lock_guard<std::mutex> lock(roster_mx_);

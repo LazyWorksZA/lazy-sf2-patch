@@ -362,6 +362,7 @@ size_t HostCore::lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* o
     r.launch_seq = launch_seq_;
     r.session = session_id_;
     r.content_hash = content_hash_;
+    r.loadout_epoch = loadouts_.epoch();
     for (const Inventory& x : inventories_)
         if (x.tag == s.tag) r.inventory_have = x.have;
     r.members = static_cast<uint8_t>(book_.members());
@@ -598,7 +599,7 @@ void HostCore::run() {
     uint32_t pings[kConns] = {};
     uint32_t lobby_msgs[kConns] = {};
     uint32_t loadout_msgs[kConns] = {};
-    uint32_t loadout_refused_logged = 0;
+    uint32_t loadout_logged = 0;  // lines about edits this second
     uint32_t content_logged[16] = {};  // addresses whose content refusal was logged
     size_t content_logged_n = 0;
     uint32_t gens[kConns] = {};
@@ -866,12 +867,11 @@ void HostCore::run() {
             const LoadoutResult r =
                 loadout_submit(am, tag, (static_cast<uint64_t>(peers[slot]->address.host) << 16) | peers[slot]->address.port);
             if (r == LoadoutResult::Stored) {
-                say("lobby: loadout of flight %u aircraft %u (%zu stations) taken from pilot 0x%08x", static_cast<unsigned>(am.flight),
+                if (++loadout_logged <= 4) say("lobby: loadout of flight %u aircraft %u (%zu stations) taken from pilot 0x%08x", static_cast<unsigned>(am.flight),
                     static_cast<unsigned>(am.member), am.stations.size(), static_cast<unsigned>(tag));
             } else if (r != LoadoutResult::Unchanged) {
                 drop(n_state_);
-                if (loadout_refused_logged < 8) {  // a pilot that edits after the mission changed is normal; a flood is not logged
-                    ++loadout_refused_logged;
+                if (++loadout_logged <= 4) {  // at most a few lines a second
                     say("lobby: loadout of flight %u aircraft %u from pilot 0x%08x refused: %s", static_cast<unsigned>(am.flight),
                         static_cast<unsigned>(am.member), static_cast<unsigned>(tag),
                         r == LoadoutResult::WrongMission ? "for another mission"
@@ -915,6 +915,7 @@ void HostCore::run() {
                 {
                     std::lock_guard<std::mutex> lock(mission_mx_);
                     news = loadouts_.since(ls.loadout_seq, kMaxLoadoutsPerAnswer);
+                    for (AircraftLoadout& e : news) e.epoch = loadouts_.epoch();
                 }
                 uint8_t lbuf[kAircraftLoadoutMax];
                 for (const AircraftLoadout& e : news) send_raw(slot, lbuf, encode(e, lbuf, sizeof(lbuf)));
@@ -1412,6 +1413,7 @@ void HostCore::run() {
             for (uint32_t& p : pings) p = 0;
             for (uint32_t& m : lobby_msgs) m = 0;
             for (uint32_t& m : loadout_msgs) m = 0;
+            loadout_logged = 0;
             const HostCounters c = counters();
             uint32_t quota_now = 0, quota_before = 0;
             for (int i = 0; i < kMaxClients; ++i) {

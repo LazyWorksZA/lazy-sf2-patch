@@ -195,7 +195,7 @@ public:
     /// <summary>Any thread: each joined pilot's callsign and inventory version; the entries are copied only for the
     /// pilots want() asks for.</summary>
     std::vector<LobbyPilotInventory> lobby_pilot_inventories(const std::function<bool(uint32_t, uint32_t)>& want) const;
-    /// <summary>Game thread, the host's own edit of an aircraft's stores (any flight): numbered (in.mission_id must be the
+    /// <summary>Menu thread, the host's own edit of an aircraft's stores (any flight): numbered (in.mission_id must be the
     /// host's mission: another gives WrongMission) and, like a pilot's, handed to every pilot on its next status. The origin is set here.
     /// </summary>
     LoadoutResult loadout_local(AircraftLoadout in);

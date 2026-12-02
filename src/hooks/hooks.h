@@ -117,9 +117,9 @@ void loadout_on_modules_loaded();
 /// stores are what the file says, so the shared edits of that mission are applied again and what is there now is what later
 /// edits are measured against.</summary>
 void loadout_loaded(uint32_t mission_id);
-/// <summary>loadout_sync.cpp, menu thread: sends the aircraft this PC edited since it last looked, then applies the edits that
-/// have arrived. Cheap outside a lobby session.</summary>
-void loadout_moment(const char* why);
+/// <summary>loadout_sync.cpp, menu thread: sends the aircraft this PC edited since it last looked (only when send: the Loadout
+/// screen's exit, Launch, before a reload), then applies the edits that have arrived. Cheap outside a lobby session.</summary>
+void loadout_moment(const char* why, bool send = true);
 /// <summary>loadout_sync.cpp: the lobby session ended; what it held is forgotten.</summary>
 void loadout_session_end();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
@@ -453,7 +453,7 @@ bool host_lobby_view(net::HostCore::LobbyView* out);
 bool host_lobby_inventories(std::vector<std::vector<net::InventoryEntry>>* complete, std::vector<std::string>* waiting);
 /// <summary>host.cpp: each joined pilot's callsign and inventory (complete or still arriving).</summary>
 bool host_lobby_pilots(std::vector<net::HostCore::LobbyPilotInventory>* out, const std::function<bool(uint32_t, uint32_t)>& want);
-/// <summary>host.cpp, a hosted lobby, any thread: the host's own edit of an aircraft's stores into the table the pilots'
+/// <summary>host.cpp, a hosted lobby, any thread (the menu thread's capture): the host's own edit of an aircraft's stores into the table the pilots'
 /// statuses are answered from. False outside a hosted lobby.</summary>
 bool host_loadout_local(const net::AircraftLoadout& m, net::LoadoutResult* result);
 /// <summary>host.cpp, a hosted lobby, any thread: the table's edits numbered after `after`, the host's mission and the newest

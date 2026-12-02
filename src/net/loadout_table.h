@@ -31,6 +31,7 @@ public:
     /// <summary>The number of the newest edit taken (numbers keep counting across missions, so a pilot that holds number n
     /// asks for the ones after it whatever the mission).</summary>
     uint32_t seq() const { return seq_; }
+    uint8_t epoch() const { return epoch_; }
     size_t size() const { return e_.size(); }
 
     /// <summary>The host's mission is now `mission` (0: none): every entry goes when it is another one.</summary>
@@ -38,11 +39,20 @@ public:
         if (mission == mission_) return;
         mission_ = mission;
         e_.clear();
+        ++epoch_;  // a pilot holding the old table can tell, even if the mission id comes back
     }
     /// <summary>Forgets everything, the count included (a pilot whose host started a new session).</summary>
     void clear_all() {
         mission_ = 0;
         seq_ = 0;
+        epoch_ = 0;
+        e_.clear();
+    }
+    /// <summary>A pilot: the host's table generation is another one (its table was cleared): the held edits go.</summary>
+    void adopt_epoch(uint8_t epoch) {
+        if (epoch == epoch_) return;
+        epoch_ = epoch;
+        mission_ = 0;
         e_.clear();
     }
 
@@ -71,7 +81,11 @@ public:
     /// for that mission; one no newer than the held one for its aircraft is ignored. True when it was kept.</summary>
     bool store_remote(const AircraftLoadout& in) {
         if (in.mission_id == 0 || in.seq == 0) return false;
-        if (in.mission_id != mission_) reset(in.mission_id);
+        adopt_epoch(in.epoch);
+        if (in.mission_id != mission_) {  // the host's generation counts, not ours
+            mission_ = in.mission_id;
+            e_.clear();
+        }
         AircraftLoadout* at = find(in.flight, in.member);
         if (at && at->seq >= in.seq) return false;
         if (!at && e_.size() >= kMaxEntries) return false;
@@ -102,6 +116,7 @@ private:
     }
 
     uint32_t mission_ = 0, seq_ = 0;
+    uint8_t epoch_ = 0;
     std::vector<AircraftLoadout> e_;
 };
 

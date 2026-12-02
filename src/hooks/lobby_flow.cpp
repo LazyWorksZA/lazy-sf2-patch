@@ -49,7 +49,7 @@ Open_t o_open = nullptr;
 // Whether the Debrief is the open screen is our own record (its ini was read, no other screen's since): MNU's own
 // current name still holds the screen before the flight then.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
-    loadout_moment("a screen opens");  // edits that arrived while the pilot was in the stock screens are applied between them
+    loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
     // The host's flight came from Single Mission; a pilot's from its join screen (perhaps by the Hangar): any stock
     // screen the Debrief returns to becomes the lobby.
     if (name && lobby_debrief_return_item() > 0 &&

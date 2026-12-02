@@ -711,7 +711,7 @@ void session_frame() {
     const ULONGLONG now = GetTickCount64();
     if (now < g_next_roster || net_session_role() == NetRole::None) return;
     g_next_roster = now + 500;
-    loadout_moment("lobby tick");  // aircraft edited since, sent; edits that arrived, applied
+    loadout_moment("lobby tick", false);  // edits that arrived are applied
     const Roster r = read_roster(g_screen == Screen::Host);
     if (!r.have) return;
     if (g_screen == Screen::Host) show_host_warning(r.mission_id);
