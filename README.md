@@ -108,6 +108,7 @@ Smaller items:
 - Multiplayer: a bullseye reference point per mission (in Tacview, later on the in-game map) so players can call positions to each other.
 - Tacview: draw whole aerodromes (taxiways, aprons and ramps), not just runways.
 - Tacview: non-ASCII aerodrome names show as "?"; check the IcelandNA theatre.
+- HUD clipped to the HUD glass: the HUD is drawn over everything at the end of the frame, so it can show outside the combiner (needs recon on the glass mesh and the HUD draw calls; probably a stencil mask).
 
 **Developer tools**
 
@@ -118,6 +119,7 @@ Smaller items:
 - Auto-update, and Authenticode signing of the installer.
 - Keep the game simulating in the background in exclusive Fullscreen during a network session (Phase 4 covers Borderless).
 - A headless dedicated server (needs its own licensed install; revisit after Phase 6).
+- Extension points for other mods: let other DLLs add their own hooks and features alongside ours, instead of everything living in our one `winmm.dll` (design first).
 
 ## Contributing
 
