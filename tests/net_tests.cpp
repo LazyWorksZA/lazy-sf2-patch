@@ -1554,6 +1554,15 @@ void flip_logic_tests() {
     expect(!with([](auto& d) { d.buffer_count = 1; }), "flip: one buffer does not");
     expect(!with([](auto& d) { d.flags |= 0x4; }), "flip: GDI_COMPATIBLE does not");
     expect(!with([](auto& d) { d.swap_effect = 3; }), "flip: an already flip effect is left alone");
+    auto plan = [&](auto change) { h::FlipCandidate d = c; change(d); return h::flip_plan(d); };
+    expect(h::flip_plan(c) == h::FlipPlan::Flip, "flip plan: one sample -> flip");
+    expect(plan([](auto& d) { d.sample_count = 2; }) == h::FlipPlan::FlipMsaaProxy &&
+               plan([](auto& d) { d.sample_count = 8; }) == h::FlipPlan::FlipMsaaProxy,
+           "flip plan: MSAA -> flip with an MSAA proxy");
+    expect(plan([](auto& d) { d.sample_count = 4; d.format = 29; }) == h::FlipPlan::None, "flip plan: MSAA with sRGB -> none");
+    expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
+    expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
+    expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
 }
 
 void focus_logic_tests() {

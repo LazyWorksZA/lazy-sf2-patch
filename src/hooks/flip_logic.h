@@ -22,4 +22,20 @@ constexpr bool can_use_flip(const FlipCandidate& c) {
            c.swap_effect <= 1;
 }
 
+/// <summary>What Borderless does with the game's swap chain.</summary>
+enum class FlipPlan {
+    None,           ///< keep the blt model
+    Flip,           ///< flip model as asked
+    FlipMsaaProxy,  ///< flip model with one sample; the game renders to an MSAA proxy that is resolved at Present
+};
+
+/// <summary>A multisampled chain that would qualify with one sample gets the flip model plus an MSAA proxy: after a
+/// flip Present on a window, a later blt chain on it shows nothing.</summary>
+constexpr FlipPlan flip_plan(const FlipCandidate& c) {
+    if (can_use_flip(c)) return FlipPlan::Flip;
+    FlipCandidate single = c;
+    single.sample_count = 1;
+    return c.sample_count > 1 && can_use_flip(single) ? FlipPlan::FlipMsaaProxy : FlipPlan::None;
+}
+
 }  // namespace LazyWorks::SF2Patch::hooks
