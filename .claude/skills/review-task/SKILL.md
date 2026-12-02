@@ -5,14 +5,14 @@ description: Review a branch or task before merge - build a diff package, brief 
 
 # Review a task
 
-Reviews never merge or push. Merging into `master` needs the owner's explicit OK (AGENTS.md).
+Reviews never merge or push. Merging into `master` or a release branch needs the owner's explicit OK (AGENTS.md).
 
 ## 1. Build the review package
 
-Run in the task's worktree. `BASE` is the branch point (usually `master`).
+Run in the task's worktree. `BASE` is the branch point: `master` for a fix to the production version, `release-X.Y` for work on the next version (AGENTS.md, Workflow).
 
 ```powershell
-$BASE = git merge-base master HEAD
+$BASE = git merge-base <master or release-X.Y> HEAD
 $pkg = '<scratch>\review-<task>.diff'
 (git log --oneline "$BASE..HEAD"; git diff --stat "$BASE..HEAD"; git diff -U10 "$BASE..HEAD") | Set-Content -Encoding utf8 $pkg
 ```
