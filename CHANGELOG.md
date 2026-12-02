@@ -5,8 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **The seat you pick is your flight in the briefing.** In a lobby session the Hangar, Loadout and Planning Map show the flight of the seat you took (the host's too), with its own aircraft, loadout, route and times, instead of the mission's own player flight; the flight itself still starts as before. Loadout is no longer hidden in any briefing: any pilot edits the aircraft of their flight there (the host any flight), and the Loadout screen's Fly button goes back to the Hangar instead of starting the flight. Opening a briefing screen clears your Ready, and the roster shows you as "In briefing" until you are back in the lobby. Protocol version 19.
-
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
@@ -14,12 +12,12 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 ### Known issues
 
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
-- **Loadouts:** every pilot flies the loadout the host set for the mission.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets), but the mission is not filtered: to have it use only shared content, generate it on the New page.
 
 ### Player features
 
+- **The seat you pick is your flight in the briefing.** In a lobby session the Hangar, Loadout and Planning Map show the flight of the seat you took (the host's too), with its own aircraft, loadout, route and times, instead of the mission's own player flight; the flight itself still starts as before. Loadout is no longer hidden in any briefing: any pilot edits the aircraft of their flight there (the host any flight), and the Loadout screen's Fly button goes back to the Hangar instead of starting the flight. Opening a briefing screen clears your Ready, and the roster shows you as "In briefing" until you are back in the lobby. Protocol version 19.
 - **Multiplayer lobby.** The main menu's Multiplayer button (hidden in the stock game) now opens a lobby for flying one single mission together over the network, by direct address (on a LAN, or with UDP port 7777 forwarded to the host). The button shows only on the July 2013 build, where the hooks it needs are installed.
   - **Connect:** the screen shows the active pilot's callsign (as Pilot Record shows it), the host's address (the last one used is kept in `Options.ini`, `[OtherOptions] LobbyAddress`) and a session password, with Host and Join.
   - **Session password:** hosting needs one, and joining needs the host's. It never travels over the network: both PCs prove they know it (a challenge and answer each way, the key stretched with PBKDF2). Wrong guesses from one address are slowed down and then blocked for a while. Once the password is proven, all traffic between the PCs is encrypted and authenticated (AES-256-GCM, with keys derived from the password and that connection's handshake), so a forged, altered or replayed datagram is dropped, and what is sent cannot be read on the network. The password is never written to disk; the field shows it as typed, because the game's edit field cannot hide it.
