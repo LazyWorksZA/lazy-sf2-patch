@@ -546,7 +546,6 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
     const std::vector<SeatFlight> listed = lobby_flights(*flights);
     for (const SeatFlight& f : listed) {
         LobbyFlight& lf = flights_[flight_count_++];
-        set_str(lf.callsign, f.callsign);
         lf.index = static_cast<uint8_t>(f.index);
         lf.seats = static_cast<uint8_t>(f.members < kSeatMembers ? f.members : kSeatMembers);
     }

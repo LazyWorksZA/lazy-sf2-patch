@@ -113,6 +113,38 @@ struct Ini {
         line(L"InfoTextStringID", info);
         t += L"\r\n";
     }
+    // A TEXTLIST whose selection stays (the menu code polls it: no event messages). Columns are anchors, left-aligned by
+    // the menu code; a limit squeezes a column's text to that many pixels.
+    void list(const wchar_t* name, int x, int y, int w, int h, const int* offsets, const int* limits, int columns,
+              const wchar_t* info) {
+        t += L"[" + std::wstring(name) + L"]\r\n";
+        line(L"MenuItemType", L"TEXTLIST");
+        line(L"TextSetting", L"MediumTextLeft");
+        line(L"ScrollBarSetting", L"ScrollBarSetting");
+        line(L"Position", pos(x, y));
+        line(L"Width", std::to_wstring(w));
+        line(L"Height", std::to_wstring(h));
+        line(L"Spacing", L"2");
+        wchar_t key[32];
+        for (int c = 0; c < columns; ++c) {
+            swprintf_s(key, L"ColumnOffset[%02d]", c + 1);
+            line(key, std::to_wstring(offsets[c]));
+        }
+        for (int c = 0; c < columns; ++c) {
+            if (!limits[c]) continue;
+            swprintf_s(key, L"WidthLimit[%02d]", c + 1);
+            line(key, std::to_wstring(limits[c]));
+        }
+        line(L"MouseDownColor", L"48,8,230");
+        line(L"MouseOverColor", L"8,220,48");
+        line(L"SelectedColor", L"48,8,220");
+        line(L"DisabledColor", L"128,128,128");
+        line(L"StickySelection", L"TRUE");
+        line(L"GenerateEventMessage", L"FALSE");
+        line(L"InfoTextSetting", L"InfoTextSetting");
+        line(L"InfoTextStringID", info);
+        t += L"\r\n";
+    }
     void area(const wchar_t* name, int x, int y, int w, int h, bool scroll) {
         t += L"[" + std::wstring(name) + L"]\r\n";
         line(L"MenuItemType", L"TEXTAREA");
@@ -126,17 +158,21 @@ struct Ini {
     }
 };
 
-// The host and join screens: the Roster background's wide panel (x 88-938, header rule at y 146), mission on the
-// left, pilots on the right (one TEXT per cell: run-time text needs TEXT items, see kLobbyBlankKey), the session's own
-// buttons in the bottom bar like Exit and Fly on the stock screens.
+// The host and join screens: the Roster background's wide panel (x 88-938, header rule at y 146), the mission and the
+// selected flight's seats on the left, the Flights and Pilots lists (one TEXTLIST) on the right (one TEXT per cell of
+// the seats pane: run-time text needs TEXT items, see kLobbyBlankKey), the session's own buttons in the bottom bar like
+// Exit and Fly on the stock screens. Positions: session_layout in lobby_splice.h.
 void session_screen(Ini& ini, bool host, const std::wstring& dll) {
+    namespace L = session_layout;
     const std::wstring p = host ? L"LazyHost" : L"LazyJoin";
     auto n = [&](const std::wstring& s) { return p + s; };
-    std::vector<std::wstring> names = {n(L"LeaveButton"), n(L"ActionButton"), n(L"MissionButton"), n(L"Title"),
-                                       n(L"Header"),      n(L"MissionLabel"), n(L"Summary1"),      n(L"Summary2"),
-                                       n(L"Summary3"),    n(L"PilotsLabel"),  n(L"SeatHead"),      n(L"CallsignHead"),
-                                       n(L"StatusHead"),  n(L"Status"),       n(L"YouFly")};
-    for (int r = 0; r < net::kLobbyRows; ++r) {
+    std::vector<std::wstring> names = {n(L"LeaveButton"),  n(L"ActionButton"), n(L"MissionButton"), n(L"Title"),
+                                       n(L"Header"),       n(L"MissionLabel"), n(L"Summary1"),      n(L"Summary2"),
+                                       n(L"Summary3"),     n(L"TabFlights"),   n(L"TabPilots"),     n(L"ListHint")};
+    for (int c = 0; c < L::kColumns; ++c) names.push_back(n(L"ColHead" + std::to_wstring(c + 1)));
+    for (const wchar_t* s : {L"List", L"Status", L"YouFly", L"PaneTitle", L"PaneInfo", L"PaneNote", L"PaneLoadout"})
+        names.push_back(n(s));
+    for (int r = 0; r < session_item::kSeatRows; ++r) {
         const std::wstring k = std::to_wstring(r + 1);
         for (const wchar_t* c : {L"Own", L"Other", L"Open"}) names.push_back(n(L"RowLabel" + k + c));
         names.push_back(n(L"RowButton" + k));
@@ -163,20 +199,30 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     ini.text(at(session_item::kHeader), L"LargerTextCenter", kLobbyBlankKey, 513, 120);
     ini.text(at(6), L"LargerTextLeft", host ? L"TXT_LAZY_LOBBY_MISSION" : L"TXT_LAZY_LOBBY_HOST_MISSION", 108, 172);
     for (int i = 0; i < 3; ++i) ini.text(at(session_item::kSummary + i), L"MediumTextLeft", kLobbyBlankKey, 108, 200 + 22 * i);
-    ini.text(at(10), L"LargerTextLeft", L"TXT_LAZY_LOBBY_PILOTS", 528, 172);
-    ini.text(at(11), L"MediumTextLeft", L"TXT_LAZY_LOBBY_SEAT_CALLSIGN", 528, 192);
-    ini.text(at(12), L"MediumTextLeft", kLobbyBlankKey, 600, 192);
-    ini.text(at(13), L"MediumTextLeft", L"TXT_LAZY_LOBBY_COL_STATUS", 800, 192);
+    // The tabs: buttons that only change what the list shows (the menu code switches it).
+    ini.button(at(session_item::kTabFlights), L"", L"LargerTextLeft", L"TXT_LAZY_LOBBY_FLIGHTS", L::kTabFlightsX, L::kTabY,
+               L"TXT_LAZY_LOBBY_TAB_FLIGHTS_INFO");
+    ini.button(at(session_item::kTabPilots), L"", L"LargerTextLeft", L"TXT_LAZY_LOBBY_PILOTS", L::kTabPilotsX, L::kTabY,
+               L"TXT_LAZY_LOBBY_TAB_PILOTS_INFO");
+    ini.text(at(session_item::kListHint), L"MediumTextLeft", kLobbyBlankKey, L::kHintX, L::kHintY);
+    for (int c = 0; c < L::kColumns; ++c)
+        ini.text(at(session_item::kColHead + c), L"MediumTextLeft", kLobbyBlankKey, L::kListX + L::kColOffset[c], L::kHeadY);
+    ini.list(at(session_item::kList), L::kListX, L::kListY, L::kListW, L::kListH, L::kColOffset, L::kColLimit, L::kColumns,
+             L"TXT_LAZY_LOBBY_LIST_INFO");
     ini.text(at(session_item::kStatus), L"MediumTextLeft", kLobbyBlankKey, 108, 612);
     ini.text(at(session_item::kYouFly), L"MediumTextLeft", kLobbyBlankKey, 108, 532);
-    // Each row's seat and callsign is a button in the rows' own text style (it lights up under the pointer, as the
-    // stock buttons do); its text is set at run time (lobby_screen.cpp, through the button's text object).
-    for (int r = 0; r < net::kLobbyRows; ++r) {
-        const int y = 214 + 22 * r;
+    ini.text(at(session_item::kPaneTitle), L"LargerTextLeft", kLobbyBlankKey, L::kPaneX, L::kPaneTitleY);
+    ini.text(at(session_item::kPaneInfo), L"MediumTextLeft", kLobbyBlankKey, L::kPaneX, L::kPaneInfoY);
+    ini.text(at(session_item::kPaneNote), L"MediumTextLeft", kLobbyBlankKey, L::kPaneX, L::kPaneNoteY);
+    ini.text(at(session_item::kPaneLoadout), L"MediumTextLeft", kLobbyBlankKey, L::kPaneX, L::kPaneLoadoutY);
+    // Each seat's row is a button in the rows' own text style (it lights up under the pointer, as the stock buttons do);
+    // the coloured TEXT items over it show the seat (lobby_screen.cpp).
+    for (int r = 0; r < session_item::kSeatRows; ++r) {
+        const int y = L::kSeatY + L::kSeatStep * r;
         static const wchar_t* const kStyles[3] = {L"LazyRowOwnText", L"LazyRowOtherText", L"LazyRowOpenText"};
-        for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_label(r, c)), kStyles[c], kLobbyBlankKey, 528, y);
-        ini.button(at(session_item::row_button(r)), L"", L"MediumTextLeft", session_item::kLobbyRowBlankKey, 528, y, L"TXT_LAZY_LOBBY_ROW_INFO");
-        for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_status(r, c)), kStyles[c], kLobbyBlankKey, 800, y);
+        for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_label(r, c)), kStyles[c], kLobbyBlankKey, L::kPaneX, y);
+        ini.button(at(session_item::row_button(r)), L"", L"MediumTextLeft", session_item::kLobbyRowBlankKey, L::kPaneX, y, L"TXT_LAZY_LOBBY_ROW_INFO");
+        for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_status(r, c)), kStyles[c], kLobbyBlankKey, L::kSeatStatusX, y);
     }
 }
 

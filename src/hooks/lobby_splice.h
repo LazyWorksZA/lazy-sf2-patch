@@ -44,16 +44,17 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_MISSION", L"Mission"},
     {L"TXT_LAZY_LOBBY_HOST_MISSION", L"Host's mission"},
     {L"TXT_LAZY_LOBBY_PILOTS", L"Pilots"},
-    {L"TXT_LAZY_LOBBY_SEAT", L"Seat"},
-    {L"TXT_LAZY_LOBBY_COL_STATUS", L"Status"},
+    {L"TXT_LAZY_LOBBY_FLIGHTS", L"Flights"},
+    {L"TXT_LAZY_LOBBY_TAB_FLIGHTS_INFO", L"List the friendly flights by home base."},
+    {L"TXT_LAZY_LOBBY_TAB_PILOTS_INFO", L"List the pilots. Click one to see their flight."},
     {L"TXT_LAZY_LOBBY_PASSWORD", L"Session password"},
     {L"TXT_LAZY_LOBBY_PASS_HINT", L"Required. The host sets it; players type the same."},
     {L"TXT_LAZY_LOBBY_DONE", L"Done"},
     {L"TXT_LAZY_LOBBY_DONE_INFO", L"Back to the lobby: the players get this mission."},
     {L"TXT_LAZY_LOBBY_HANGAR_READY", L"Ready: back to the lobby."},
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
+    {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
-    {L"TXT_LAZY_LOBBY_SEAT_CALLSIGN", L"Seat and callsign"},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -68,6 +69,22 @@ inline constexpr int kPassword = 15;  // EDIT; not masked (the menu system's EDI
 inline constexpr int kCount = 16;
 }  // namespace lobby_item
 
+/// <summary>Pixel positions of the host and join screens' picker (the one place to change them: a later version can read
+/// them from a Menu ini). The list's columns are offsets from its left edge; a limit of 0 leaves the column's text
+/// unsqueezed.</summary>
+namespace session_layout {
+inline constexpr int kTabY = 168, kTabFlightsX = 380, kTabPilotsX = 480;  // the two tab buttons (left-aligned)
+inline constexpr int kHintX = 590, kHintY = 172;
+inline constexpr int kHeadY = 192;
+inline constexpr int kListX = 380, kListY = 214, kListW = 560, kListH = 330;
+inline constexpr int kColumns = 5;
+inline constexpr int kColOffset[kColumns] = {0, 160, 240, 325, 410};
+inline constexpr int kColLimit[kColumns] = {0, 78, 80, 80, 130};
+inline constexpr int kPaneX = 108, kPaneTitleY = 282, kPaneInfoY = 312;
+inline constexpr int kSeatY = 340, kSeatStep = 22, kSeatStatusX = 290;
+inline constexpr int kPaneNoteY = 432, kPaneLoadoutY = 454;
+}  // namespace session_layout
+
 /// <summary>Item numbers shared by the host and join screens (the menu code tells them apart by the session's role).</summary>
 namespace session_item {
 inline constexpr int kLeave = 1;          // Close session / Leave; also Esc
@@ -75,25 +92,35 @@ inline constexpr int kAction = 2;         // Launch / Ready
 inline constexpr int kMissionButton = 3;  // Set up mission... / Briefing...
 inline constexpr int kHeader = 5;
 inline constexpr int kSummary = 7;        // three lines: 7, 8, 9
-inline constexpr int kStatus = 14;
-inline constexpr int kYouFly = 15;
-// kLobbyRows rows of seven items: the seat and callsign as three TEXT items in the three row colours (your seat, another
-// pilot's, a free one; one shows the text, the others a space), a TEXTBUTTON of spaces over them (the click area), and
-// the status as three TEXT items in the same colours. TEXT is the item kind known to show run-time text; a style
-// cannot be switched at run time, so each colour is its own item.
-inline constexpr int kRowFirst = 16;
+inline constexpr int kTabFlights = 10;    // TEXTBUTTONs over the list
+inline constexpr int kTabPilots = 11;
+inline constexpr int kListHint = 12;
+inline constexpr int kColHead = 13;       // five TEXT headings: 13..17
+inline constexpr int kList = 18;          // the TEXTLIST (flights or pilots)
+inline constexpr int kStatus = 19;
+inline constexpr int kYouFly = 20;
+inline constexpr int kPaneTitle = 21;     // the selected flight: callsign, aircraft, task
+inline constexpr int kPaneInfo = 22;      // its base and start
+inline constexpr int kPaneNote = 23;      // "+n AI" or the hint to click a seat
+inline constexpr int kPaneLoadout = 24;
+// kSeatRows rows of seven items for the selected flight's seats: the seat and callsign as three TEXT items in the three
+// row colours (your seat, another pilot's, a free one; one shows the text, the others a space), a TEXTBUTTON of spaces
+// over them (the click area), and the status as three TEXT items in the same colours. TEXT is the item kind known to
+// show run-time text; a style cannot be switched at run time, so each colour is its own item.
+inline constexpr int kSeatRows = net::kSeatMembers;
+inline constexpr int kRowFirst = 25;
 inline constexpr int kRowItems = 7;
 enum RowColour { kRowOwn = 0, kRowOther = 1, kRowOpen = 2 };
 inline constexpr int row_label(int r, int colour) { return kRowFirst + kRowItems * r + colour; }
 inline constexpr int row_button(int r) { return kRowFirst + kRowItems * r + 3; }
 inline constexpr int row_status(int r, int colour) { return kRowFirst + kRowItems * r + 4 + colour; }
-/// <summary>The row whose button is item, or -1.</summary>
+/// <summary>The seat row whose button is item, or -1.</summary>
 inline constexpr int row_of_button(int item) {
-    return item >= kRowFirst && item < kRowFirst + kRowItems * net::kLobbyRows && (item - kRowFirst) % kRowItems == 3
+    return item >= kRowFirst && item < kRowFirst + kRowItems * kSeatRows && (item - kRowFirst) % kRowItems == 3
                ? (item - kRowFirst) / kRowItems
                : -1;
 }
-inline constexpr int kCount = kRowFirst + kRowItems * net::kLobbyRows - 1;
+inline constexpr int kCount = kRowFirst + kRowItems * kSeatRows - 1;
 inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the Hangar, read-only)
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
