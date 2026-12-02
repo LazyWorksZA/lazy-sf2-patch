@@ -43,8 +43,6 @@ FocusHandler_t o_FocusHandler = nullptr;
 AppPump_t o_AppPump = nullptr;
 // Window (= game) thread only; atomic so the pump's check is a plain relaxed load.
 std::atomic<bool> g_kept_running{false};
-std::atomic<uint32_t> g_last_pump_tick{0};
-std::atomic<DWORD> g_pump_thread{0};
 bool g_pump_hooked = false;  // set once in DllMain; without it a minimised window falls back to the stock pause
 
 /// <summary>
@@ -203,8 +201,6 @@ void pace_frame() {
 }
 
 int __fastcall h_AppPump(void* self, void* edx) {
-    g_pump_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
-    g_last_pump_tick.store(GetTickCount() | 1, std::memory_order_relaxed);
     // Mode Pause with no other reason: one call and a relaxed load per frame, then stock.
     static const bool enabled = player_option();  // first pump call: game thread, outside the loader lock
     if (enabled || g_kept_running.load(std::memory_order_relaxed)) pace_frame();
@@ -212,33 +208,6 @@ int __fastcall h_AppPump(void* self, void* edx) {
 }
 
 }  // namespace
-
-unsigned long ms_since_game_pump() {
-    const uint32_t last = g_last_pump_tick.load(std::memory_order_relaxed);
-    return last ? static_cast<unsigned long>(static_cast<uint32_t>(GetTickCount() - last)) : 0;
-}
-
-void service_messages_before_present() {
-    static const bool enabled = [] {
-        wchar_t v[8] = {};
-        const bool off = GetEnvironmentVariableW(L"LAZYSF2_BORDERLESS_PUMP", v, 8) && v[0] == L'0';
-        if (off) LOG("borderless: pump before Present disabled (LAZYSF2_BORDERLESS_PUMP=0)");
-        return !off;
-    }();
-    if (!enabled || !config::borderless() || GetCurrentThreadId() != g_pump_thread.load(std::memory_order_relaxed)) return;
-    const uint32_t last = g_last_pump_tick.load(std::memory_order_relaxed);
-    const uint32_t now = GetTickCount();
-    if (!pump_stalled(now, last)) return;
-    static bool logged = false;
-    if (!logged) {
-        logged = true;
-        LOG("borderless: game pump idle for %lu ms at Present: answering sent messages first (once)",
-            static_cast<unsigned long>(now - last));
-    }
-    // A queue check with PM_NOREMOVE dispatches only sent messages, and marks the thread as responsive for DWM.
-    MSG m;
-    PeekMessageW(&m, nullptr, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE);
-}
 
 bool install_focus_hooks() {
     g_exe = GetModuleHandleW(nullptr);

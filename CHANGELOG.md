@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Borderless no longer hangs while creating or saving a campaign or mission.**
+- **Borderless no longer hangs while creating or saving a campaign or mission.** The game's swap chain now uses the flip model in Borderless (with the system DXGI), so Present no longer waits for the desktop compositor to hand out the window's surface.
 
 ## 1.1.3 (2026-11-26)
 

@@ -12,6 +12,7 @@
 #include <atomic>
 
 #include "config.h"
+#include "hooks/flip_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "log.h"
@@ -123,6 +124,8 @@ const char* present_result_name(HRESULT hr) {
     }
 }
 
+std::atomic<bool> g_flip{false};  // the game's swap chain was created with the flip model (Borderless only)
+
 HRESULT g_last_present = S_OK;
 std::atomic<long> g_last_present_result{S_OK};  // copy of g_last_present for other features (any thread)
 DWORD g_last_present_tick = 0;
@@ -132,15 +135,28 @@ HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags)
     puppet_on_present();
     missile_spawn_on_present();
     const bool watch = self == g_swapchain.load() && config::borderless();
-    if (watch) service_messages_before_present();
+    // Flip model unbinds the back buffer from the output merger at Present: rebind what the game had bound.
+    ID3D10RenderTargetView* rtv = nullptr;
+    ID3D10DepthStencilView* dsv = nullptr;
+    ID3D10Device* device = nullptr;
+    if (watch && g_flip.load(std::memory_order_relaxed) &&
+        SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
+        device->OMGetRenderTargets(1, &rtv, &dsv);
+    }
     const DWORD t0 = watch ? GetTickCount() : 0;
     HRESULT hr = o_Present(self, sync, flags);
+    if (device) {
+        if (rtv || dsv) device->OMSetRenderTargets(rtv ? 1 : 0, &rtv, dsv);
+        if (rtv) rtv->Release();
+        if (dsv) dsv->Release();
+        device->Release();
+    }
     if (watch) {
         static bool slow_logged = false;
         const DWORD took = GetTickCount() - t0;
         if (took > 1000 && !slow_logged) {
             slow_logged = true;
-            LOG("dxgi: Borderless Present took %lu ms, game pump idle %lu ms (once)", took, ms_since_game_pump());
+            LOG("dxgi: Borderless Present took %lu ms (once)", took);
         }
     }
     ++g_frames_since_change;
@@ -149,10 +165,10 @@ HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags)
         LOG("dxgi: Present -> 0x%08lx %s (was %s for %u frames, %lu ms)", hr, present_result_name(hr),
             present_result_name(g_last_present), g_frames_since_change, now - g_last_present_tick);
         if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-            ID3D10Device* device = nullptr;
-            if (SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) && device) {
-                LOG("dxgi: device removed reason 0x%08lx", device->GetDeviceRemovedReason());
-                device->Release();
+            ID3D10Device* dev = nullptr;
+            if (SUCCEEDED(self->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&dev))) && dev) {
+                LOG("dxgi: device removed reason 0x%08lx", dev->GetDeviceRemovedReason());
+                dev->Release();
             }
         }
         g_last_present = hr;
@@ -172,6 +188,7 @@ HRESULT STDMETHODCALLTYPE h_ResizeBuffers(IDXGISwapChain* self, UINT count, UINT
     char caller[96];
     describe_address(_ReturnAddress(), caller, sizeof(caller));
     const UINT asked_w = w, asked_h = h;
+    if (self == g_swapchain.load() && g_flip.load() && count < 2) count = 0;  // a flip chain keeps its buffer count
     if (self == g_swapchain.load()) {
         if (w && h) {
             g_game_buffer_w = w;
@@ -234,6 +251,19 @@ void hook_swapchain(IDXGISwapChain* sc) {
     }
 }
 
+/// <summary>True when the factory's CreateSwapChain lives in the system dxgi.dll (not DXVK or another replacement).</summary>
+bool is_system_dxgi(IDXGIFactory* factory) {
+    HMODULE mod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            static_cast<LPCWSTR>(vtable_slot(factory, kFactoryCreateSwapChain)), &mod) || !mod) {
+        return false;
+    }
+    wchar_t path[MAX_PATH] = {}, sys[MAX_PATH] = {};
+    if (!GetModuleFileNameW(mod, path, MAX_PATH) || !GetSystemDirectoryW(sys, MAX_PATH)) return false;
+    const size_t n = wcslen(sys);
+    return _wcsnicmp(path, sys, n) == 0 && path[n] == L'\\' && _wcsicmp(path + n + 1, L"dxgi.dll") == 0;
+}
+
 HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device, DXGI_SWAP_CHAIN_DESC* desc,
                                             IDXGISwapChain** out) {
     if (desc) {
@@ -254,9 +284,42 @@ HRESULT STDMETHODCALLTYPE h_CreateSwapChain(IDXGIFactory* self, IUnknown* device
         }
     }
 
-    HRESULT hr = o_CreateSwapChain(self, device, desc, out);
-    LOG("dxgi: CreateSwapChain -> 0x%08lx", hr);
+    bool flip = false;
+    HRESULT hr = E_FAIL;
+    if (desc && config::borderless() && desc->OutputWindow && is_system_dxgi(self)) {
+        RECT rc{};
+        FlipCandidate c;
+        c.format = static_cast<uint32_t>(desc->BufferDesc.Format);
+        c.sample_count = desc->SampleDesc.Count;
+        c.buffer_count = desc->BufferCount;
+        c.flags = desc->Flags;
+        c.swap_effect = static_cast<uint32_t>(desc->SwapEffect);
+        c.size_matches_window = GetClientRect(desc->OutputWindow, &rc) &&
+                                static_cast<UINT>(rc.right - rc.left) == desc->BufferDesc.Width &&
+                                static_cast<UINT>(rc.bottom - rc.top) == desc->BufferDesc.Height;
+        if (can_use_flip(c)) {
+            const DXGI_SWAP_CHAIN_DESC original = *desc;
+            for (const DXGI_SWAP_EFFECT effect : {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL}) {
+                *desc = original;
+                desc->SwapEffect = effect;
+                hr = o_CreateSwapChain(self, device, desc, out);
+                LOG("dxgi: Borderless flip model %s -> 0x%08lx", effect == DXGI_SWAP_EFFECT_FLIP_DISCARD ? "FLIP_DISCARD" : "FLIP_SEQUENTIAL", hr);
+                if (SUCCEEDED(hr)) {
+                    flip = true;
+                    break;
+                }
+            }
+            if (!flip) *desc = original;
+        } else {
+            LOG("dxgi: Borderless keeps the blt model (fmt=%d msaa=%u buffers=%u flags=0x%x effect=%d window size match=%d)",
+                desc->BufferDesc.Format, desc->SampleDesc.Count, desc->BufferCount, desc->Flags, desc->SwapEffect,
+                c.size_matches_window ? 1 : 0);
+        }
+    }
+    if (!flip) hr = o_CreateSwapChain(self, device, desc, out);
+    LOG("dxgi: CreateSwapChain -> 0x%08lx%s", hr, flip ? " (flip model)" : "");
     if (SUCCEEDED(hr) && out && *out && desc && desc->OutputWindow == game_window()) {
+        g_flip = flip;
         g_swapchain = *out;
         g_game_buffer_w = desc->BufferDesc.Width;  // the game's resolution
         g_game_buffer_h = desc->BufferDesc.Height;

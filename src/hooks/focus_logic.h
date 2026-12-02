@@ -76,12 +76,3 @@ constexpr PaceStep pace_step(int64_t now_us, int64_t last_deadline_us, int64_t p
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
-
-namespace LazyWorks::SF2Patch::hooks {
-/// <summary>Borderless: the game's pump has not run for this long, so a Present would leave the window thread unresponsive.</summary>
-inline constexpr uint32_t kPumpStallMs = 100;
-/// <summary>True when the pump last ran `stall_ms` or more before `now` (tick counts; wrap-safe). A never-run pump (0) is not a stall.</summary>
-constexpr bool pump_stalled(uint32_t now, uint32_t last_pump, uint32_t stall_ms = kPumpStallMs) {
-    return last_pump != 0 && static_cast<uint32_t>(now - last_pump) >= stall_ms;
-}
-}  // namespace LazyWorks::SF2Patch::hooks
