@@ -45,6 +45,16 @@ bool mouse_cursor_mode_active();
 bool install_focus_hooks();
 
 /// <summary>
+/// Borderless only, called before every Present on the game thread: when the game's pump has not run for a while (a menu
+/// step such as campaign creation presents frames in the middle of a long blocking call), answers pending sent messages
+/// so the windowed Present is not left waiting on DWM. Off with LAZYSF2_BORDERLESS_PUMP=0.
+/// </summary>
+void service_messages_before_present();
+
+/// <summary>Milliseconds since the game's pump last ran (0 if it never has). For diagnostics.</summary>
+unsigned long ms_since_game_pump();
+
+/// <summary>
 /// BackgroundMode 2: hooks dsound!DirectSoundCreate8, then IDirectSound8::CreateSoundBuffer, so new secondary buffers
 /// get DSBCAPS_GLOBALFOCUS. Module watch callback; reads no settings.
 /// </summary>

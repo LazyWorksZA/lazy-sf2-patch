@@ -131,7 +131,18 @@ unsigned g_frames_since_change = 0;
 HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags) {
     puppet_on_present();
     missile_spawn_on_present();
+    const bool watch = self == g_swapchain.load() && config::borderless();
+    if (watch) service_messages_before_present();
+    const DWORD t0 = watch ? GetTickCount() : 0;
     HRESULT hr = o_Present(self, sync, flags);
+    if (watch) {
+        static bool slow_logged = false;
+        const DWORD took = GetTickCount() - t0;
+        if (took > 1000 && !slow_logged) {
+            slow_logged = true;
+            LOG("dxgi: Borderless Present took %lu ms, game pump idle %lu ms (once)", took, ms_since_game_pump());
+        }
+    }
     ++g_frames_since_change;
     if (self == g_swapchain.load() && hr != g_last_present) {
         const DWORD now = GetTickCount();

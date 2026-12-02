@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Borderless no longer hangs while creating or saving a campaign or mission.**
+
 ## 1.1.3 (2026-11-26)
 
 ### Tacview
