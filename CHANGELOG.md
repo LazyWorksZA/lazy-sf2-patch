@@ -47,6 +47,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Installer log:** `lazysf2-setup.log` now lives in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`), where an install or upgrade keeps it, and uninstall leaves it. It is capped at about 1 MB.
 - **Shared mission world: the handover keeps ground and ship damage.** When the host takes over a client's world, vehicles and ships that the client damaged but did not destroy now keep their damage level on the host. The level only rises. A unit destroyed on the client is still destroyed on the host, and its kill is logged, as before. The host's log line counts the damaged units.
 
+### Fixed
+
+- **Borderless with anti-aliasing no longer shows a frozen picture in flight.** The game renders to a multisampled buffer that the mod resolves into the flip-model swap chain, so anti-aliasing works in Borderless.
+
 ### Developer tools (off unless enabled)
 
 - **Seats without a lobby are developer-only.** A host started with `LAZYSF2_HOST` (no lobby) still gives seats by the join-order rule: members 0..3 of its own flight, so at most three clients get a seat; the others fly without one. The lobby has no such limit.
