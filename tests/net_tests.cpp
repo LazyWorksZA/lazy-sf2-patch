@@ -40,6 +40,7 @@
 #include "hooks/gen_filter.h"
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/lobby_picker.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -2007,7 +2008,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v19") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v20") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -3438,7 +3439,7 @@ void lobby_splice_tests() {
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
     expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
-           "contiguous item counts: connect 16, host and join 71");
+           "contiguous item counts: connect 16, join 52, host 53");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -3459,7 +3460,7 @@ void lobby_splice_tests() {
                    has(screen, session_item::kSummary + 2, L"MenuItemType=TEXT") &&
                    has(screen, session_item::kStatus, L"MenuItemType=TEXT") &&
                    has(screen, session_item::kYouFly, L"MenuItemType=TEXT");
-        for (int r = 0; r < kLobbyRows; ++r)
+        for (int r = 0; r < session_item::kSeatRows; ++r)
             session &= has(screen, session_item::row_button(r), L"MenuItemType=TEXTBUTTON") &&
                        has(screen, session_item::row_button(r), L"DestinationMenu=") &&
                        has(screen, session_item::row_button(r), L"TextStringID=" + std::wstring(session_item::kLobbyRowBlankKey)) &&
@@ -3472,7 +3473,40 @@ void lobby_splice_tests() {
                        has(screen, session_item::row_status(r, 0), L"MenuItemType=TEXT") &&
                        has(screen, session_item::row_status(r, 0), L"TextStringID=" + std::wstring(kLobbyBlankKey));
     }
-    expect(session, "host and join: Leave, buttons, header, summary lines, status, 8 seat rows (3 coloured labels, a button, 3 coloured statuses)");
+    expect(session, "host and join: Leave, buttons, header, summary lines, status, 4 seat rows (3 coloured labels, a button, 3 coloured statuses)");
+    {
+        // The picker: two tab buttons, five column headings, one TEXTLIST whose selection stays and which posts no events,
+        // laid out from session_layout (the one place the positions live).
+        namespace L = session_layout;
+        bool picker_ok = true;
+        for (const std::wstring& screen : {h, j}) {
+            picker_ok &= has(screen, session_item::kTabFlights, L"MenuItemType=TEXTBUTTON") &&
+                         has(screen, session_item::kTabPilots, L"MenuItemType=TEXTBUTTON") &&
+                         has(screen, session_item::kTabFlights, L"TextPosition=380,168") &&
+                         has(screen, session_item::kListHint, L"MenuItemType=TEXT") &&
+                         has(screen, session_item::kList, L"MenuItemType=TEXTLIST") &&
+                         has(screen, session_item::kList, L"StickySelection=TRUE") &&
+                         has(screen, session_item::kList, L"GenerateEventMessage=FALSE") &&
+                         has(screen, session_item::kList, L"Position=" + std::to_wstring(L::kListX) + L"," + std::to_wstring(L::kListY)) &&
+                         has(screen, session_item::kList, L"Width=" + std::to_wstring(L::kListW)) &&
+                         has(screen, session_item::kList, L"Height=" + std::to_wstring(L::kListH)) &&
+                         has(screen, session_item::kList, L"ScrollBarSetting=ScrollBarSetting");
+            for (int col = 0; col < L::kColumns; ++col) {
+                wchar_t key[40];
+                swprintf_s(key, L"ColumnOffset[%02d]=%d", col + 1, L::kColOffset[col]);
+                picker_ok &= has(screen, session_item::kList, key) && has(screen, session_item::kColHead + col, L"MenuItemType=TEXT");
+                swprintf_s(key, L"WidthLimit[%02d]=%d", col + 1, L::kColLimit[col]);
+                picker_ok &= has(screen, session_item::kList, key) == (L::kColLimit[col] != 0);
+            }
+            picker_ok &= !has(screen, session_item::kList, L"ColumnOffset[06]=0");
+        }
+        expect(picker_ok, "host and join: Flights and Pilots tab buttons, five column headings and the TEXTLIST (sticky selection, no events, session_layout geometry)");
+        // The seats pane's four rows (and their text items) lie inside the left column, clear of the list.
+        expect(L::kSeatY + L::kSeatStep * (session_item::kSeatRows - 1) < L::kPaneNoteY && L::kSeatStatusX < L::kListX &&
+                   L::kListY + L::kListH < 575 && session_item::row_of_button(session_item::kCount) == -1 &&
+                   session_item::kRowFirst == session_item::kPaneLoadout + 1,
+               "the seats pane and the list do not overlap, and the seat rows follow the pane's items");
+    }
     expect(s.find(L"[LazyRowOwnText]\r\n") != std::wstring::npos && s.find(L"ForegroundColor=110,230,110\r\n") != std::wstring::npos &&
                s.find(L"[LazyRowOpenText]\r\n") != std::wstring::npos,
            "the three row colour styles are defined");
@@ -12875,13 +12909,12 @@ void friendly_flight_seat_tests() {
         const HostCore::LobbyView v = core.lobby_view();
         bool grouped = v.count == 9 && v.flight_count == 3 && v.host_seat == 0;
         for (size_t i = 0; grouped && i < v.count; ++i) grouped = v.rows[i].seat == want[i];
-        expect(grouped && std::strcmp(v.flights[1].callsign, "DODGE") == 0 && v.flights[1].index == 1 &&
+        expect(grouped && v.flights[1].index == 1 &&
                    v.flights[1].seats == 4 && v.flights[2].index == 3 && v.flights[2].seats == 3,
                "lobby_lists_seats_of_all_friendly_flights: the host's roster lists every seat, flight by flight");
-        expect(seat_label(5, v.flights, v.flight_count) == "DODGE 1-2" &&
-                   seat_label(0, v.flights, v.flight_count) == "AUSTIN 1-1" &&
-                   seat_label(14, v.flights, v.flight_count) == "RAMROD 1-3" && seat_label(9, v.flights, v.flight_count) == "#10" &&
-                   seat_label(-1, v.flights, v.flight_count) == "-",
+        expect(seat_label(5, f.data(), f.size()) == "DODGE 1-2" && seat_label(0, f.data(), f.size()) == "AUSTIN 1-1" &&
+                   seat_label(14, f.data(), f.size()) == "RAMROD 1-3" && seat_label(9, f.data(), f.size()) == "#10" &&
+                   seat_label(-1, f.data(), f.size()) == "-",
                "lobby_lists_seats_of_all_friendly_flights: a seat reads as its flight's callsign and member");
         // The host takes a seat in the escort flight; the roster a client decodes carries the flights.
         expect(core.lobby_host("HOST", 6) == kLobbyOk && core.lobby_view().host_seat == 6 && core.host_seat() == 6,
@@ -12896,8 +12929,7 @@ void friendly_flight_seat_tests() {
         const size_t n = encode(r, out, sizeof(out));
         LobbyRosterMsg back{};
         expect(n == sizeof(LobbyRosterMsg) && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
-                   back.flight_count == 3 && back.members == 9 && std::strcmp(back.flights[2].callsign, "RAMROD") == 0 &&
-                   back.flights[2].index == 3,
+                   back.flight_count == 3 && back.members == 9 && back.flights[2].index == 3 && back.flights[2].seats == 3,
                "lobby_lists_seats_of_all_friendly_flights: the roster carries the flights and still fits one packet");
         LobbyRosterMsg bad = r;
         bad.flights[0].seats = 5;
@@ -13023,6 +13055,233 @@ void friendly_flight_seat_tests() {
 }
 
 // The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
+// The lobby's seat picker: the mission file's flight facts, the 64-flight roster, and what the lists and the seats pane show.
+void seat_picker_tests() {
+    tprintf("seat picker\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    {  // parse_flight_facts: AircraftType, MissionType, BaseArea, Loadout and StartTime of the friendly flights
+        const std::vector<uint8_t> msn = utf16_msn(
+            "[AircraftMission001]\r\nName=OYSTER\r\nAircraftType=A-4B\r\nSize=2\r\nAlignment=FRIENDLY\r\nMissionType=STRIKE\r\n"
+            "BaseArea=D5 Airfield\r\nLoadout=Strike\r\nStartTime=0.000000\r\n"
+            "[AircraftMission002]\r\nName=GOPHER\r\nAircraftType=F-100D\r\nSize=4\r\nAlignment=FRIENDLY\r\nMissionType=ESCORT\r\n"
+            "BaseArea=K\xf6ln-Wahn Airbase\r\nLoadout=SEAD\r\nStartTime=-221.5\r\n"
+            "[AircraftMission003]\r\nName=ENEMY\r\nAlignment=ENEMY\r\nMissionType=INTERCEPT\r\nBaseArea=Kryzwan Airbase\r\n"
+            "[AircraftMission004]\r\nName=LATE\r\nAlignment=FRIENDLY\r\nStartTime=745\r\nStartTime=1\r\n");
+        const std::vector<SeatFlight> f = friendly_flights(msn);
+        expect(f.size() == 3 && std::strcmp(f[0].aircraft, "A-4B") == 0 && std::strcmp(f[0].task, "STRIKE") == 0 &&
+                   std::strcmp(f[0].base, "D5 Airfield") == 0 && std::strcmp(f[0].loadout, "Strike") == 0 && f[0].start == 0,
+               "parse_flight_facts: aircraft, task, base, loadout and start time of a friendly flight");
+        expect(std::strcmp(f[1].base, "K?ln-Wahn Airbase") == 0 && f[1].start == -221 && std::strcmp(f[1].task, "ESCORT") == 0,
+               "parse_flight_facts: a non-ASCII letter in a base name shows as '?', a negative start time is kept");
+        expect(f[2].index == 3 && f[2].aircraft[0] == 0 && f[2].task[0] == 0 && f[2].base[0] == 0 && f[2].start == 745 && f[2].members == 1,
+               "parse_flight_facts: missing keys stay empty, the first value of a repeated key counts, the index skips the enemy flight");
+    }
+    {  // The roster lists every friendly flight the seat byte allows, in one sealed packet.
+        std::vector<SeatFlight> all(kSeatFlights + 6);
+        for (size_t i = 0; i < all.size(); ++i) {
+            all[i].index = static_cast<int>(i);
+            all[i].members = 4;
+        }
+        HostCore core;
+        core.enable_lobby(7);
+        core.lobby_host("HOST", -1);
+        core.set_mission(std::vector<uint8_t>(10, 1), 91, 10, SeatPlan{4, 0, 0}, &all);
+        const HostCore::LobbyView v = core.lobby_view();
+        expect(kLobbyFlights == 64 && v.flight_count == 64 && v.flights[63].index == 63 && v.members == 255 && v.host_seat == 0,
+               "roster_lists_64_flights: 64 flights listed, 255 seats offered (flight 63 has three: byte 255 is none)");
+        LobbyRosterMsg r{};
+        r.members = static_cast<uint8_t>(v.members);
+        r.count = static_cast<uint8_t>(v.count);
+        std::memcpy(r.rows, v.rows, sizeof(r.rows));
+        r.flight_count = static_cast<uint8_t>(v.flight_count);
+        std::memcpy(r.flights, v.flights, sizeof(r.flights));
+        uint8_t out[sizeof(LobbyRosterMsg) + 8];
+        const size_t n = encode(r, out, sizeof(out));
+        LobbyRosterMsg back{};
+        expect(n == 629 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+                   back.flight_count == 64 && back.flights[63].index == 63 && back.flights[63].seats == 4,
+               "roster_lists_64_flights: 629 bytes (it was 677 with 16 flights), sealed 653 of 1024, decoded intact");
+        LobbyRosterMsg bad = r;
+        bad.flights[5].index = static_cast<uint8_t>(kSeatFlights);
+        expect(decode(out, encode(bad, out, sizeof(out)), back) == Status::BadType, "roster: a flight index past 63 is refused");
+        expect(kVersion == 20, "the roster change is protocol v20");
+    }
+    // The model: three bases, flights in file order, a flight of 8, a lost seat, pilots in every state.
+    auto flight = [](int index, const char* name, const char* type, const char* task, const char* base, int members, int start = 0) {
+        SeatFlight f;
+        f.index = index;
+        f.members = members;
+        std::snprintf(f.callsign, sizeof(f.callsign), "%s", name);
+        std::snprintf(f.aircraft, sizeof(f.aircraft), "%s", type);
+        std::snprintf(f.task, sizeof(f.task), "%s", task);
+        std::snprintf(f.base, sizeof(f.base), "%s", base);
+        std::snprintf(f.loadout, sizeof(f.loadout), "%s", task);
+        f.start = start;
+        return f;
+    };
+    const std::vector<SeatFlight> facts = {flight(0, "OYSTER", "A-4B", "STRIKE", "D5 Airfield", 2),
+                                           flight(1, "GOPHER", "F-100D", "ESCORT", "Da Nang", 8, 600),
+                                           flight(3, "TUNA", "F-4C", "CAP", "D5 Airfield", 3),
+                                           flight(4, "LION", "F-4C", "ARMED_RECON", "", 1),
+                                           flight(6, "MOLE", "A-4B", "BOMBING_RUN", "Da Nang", 4)};
+    LobbyFlight lf[5] = {{0, 2, 0}, {1, 4, 0}, {3, 3, 0}, {4, 1, 0}, {6, 4, 2}};  // MOLE 1-2 lost
+    LobbyRow rows[7] = {};
+    auto row = [&](int i, const char* name, int seat, uint8_t flags) {
+        std::snprintf(rows[i].callsign, sizeof(rows[i].callsign), "%s", name);
+        rows[i].seat = seat < 0 ? kNoSeat : static_cast<uint8_t>(seat);
+        rows[i].flags = flags;
+    };
+    row(0, "HOST", seat_of(0, 0), kLobbyRowHost | kLobbyRowYou);
+    row(1, "ZED", seat_of(1, 2), kLobbyRowReady);
+    row(2, "ANNA", seat_of(1, 0), kLobbyRowBriefing);
+    row(3, "BOB", -1, 0);
+    row(4, "CY", seat_of(3, 1), 0);
+    row(5, "DEE", seat_of(0, 1), kLobbyRowReady);
+    rows[6].seat = static_cast<uint8_t>(seat_of(6, 1));  // a free seat's row (no callsign): not a pilot
+    rows[6].flags = kLobbyRowDead;
+    using namespace LazyWorks::SF2Patch::hooks::picker;
+    const Model m = build_model(lf, 5, facts, pilots_of(rows, 7, {"CY"}));
+    expect(m.pilots.size() == 6 && m.named && m.flights.size() == 5, "picker: six pilots (the free-seat row is none), five flights");
+    {
+        std::vector<int> order;
+        for (const FlightView& f : m.flights) order.push_back(f.index);
+        expect(order == std::vector<int>({0, 3, 1, 6, 4}),
+               "picker_groups_flights_by_base: D5 Airfield (0, 3), Da Nang (1, 6), no base (4): bases by first flight, flights in file order");
+    }
+    {
+        const std::vector<ListRow> fr = flight_rows(m);
+        expect(fr.size() == 8 && !fr[0].selectable() && fr[0].cell[0] == L"-- D5 AIRFIELD --" && fr[1].flight == 0 && fr[2].flight == 1 &&
+                   !fr[3].selectable() && fr[3].cell[0] == L"-- DA NANG --" && fr[4].flight == 2 && fr[5].flight == 3 &&
+                   !fr[6].selectable() && fr[6].cell[0] == L"-- NO BASE --" && fr[7].flight == 4,
+               "picker rows: a heading row (not clickable) before each base's flights");
+        expect(fr[1].cell[0] == L"OYSTER" && fr[1].cell[1] == L"A-4B" && fr[1].cell[2] == L"Strike" && fr[1].cell[3] == L"2/2" &&
+                   fr[1].cell[4] == L"HOST, DEE",
+               "picker rows: callsign, aircraft, task, seats taken of available and who is in it");
+        expect(fr[4].cell[2] == L"Escort" && fr[4].cell[3] == L"2/4" && fr[4].cell[4] == L"ANNA, ZED" && fr[5].cell[3] == L"0/3" &&
+                   fr[5].cell[2] == L"BOMBING RUN" && fr[7].cell[2] == L"Armed recon" && fr[7].cell[3] == L"0/1" && fr[7].cell[4].empty(),
+               "picker rows: a flight of 8 shows its 4 seats; an unnamed task shows as written; an empty flight shows nobody");
+        const FlightView& mole = m.flights[3];
+        expect(mole.index == 6 && mole.seats == 4 && mole.available == 3 && mole.open == 3 && mole.taken == 0 && fr[5].flight == 3,
+               "picker: a lost seat is neither available nor open (MOLE 1-2): 0 of 3");
+        expect(fr[2].cell[4].size() <= 18, "picker rows: the pilots column stays short");
+    }
+    {
+        const std::vector<ListRow> pr = pilot_rows(m);
+        expect(pr.size() == 6 && pr[0].cell[0] == L"HOST (you)" && pr[0].cell[1] == L"OYSTER 1-1" && pr[0].cell[2] == L"A-4B" &&
+                   pr[0].cell[3] == L"D5 Airfield" && pr[0].cell[4] == L"Host",
+               "pilot rows: pilot, seat, aircraft, base and status; one row per pilot, no free seats");
+        expect(pr[1].cell[4] == L"Ready" && pr[2].cell[4] == L"In briefing" && pr[3].cell[4] == L"No seat" && pr[3].cell[1] == L"-" &&
+                   pr[3].cell[2].empty() && pr[4].cell[4] == L"Can't fly" && pr[5].cell[4] == L"Ready",
+               "pilot rows: Ready, In briefing, No seat, Can't fly (the host's warning)");
+        Pilot hb;
+        hb.host = hb.briefing = true;
+        hb.seat = 0;
+        Pilot nr;
+        nr.seat = 0;
+        expect(pilot_status(hb, true) == L"Host, in briefing" && pilot_status(hb, false) == L"In briefing" && pilot_status(nr, true) == L"Not ready",
+               "pilot status: the host in the briefing reads Host, in briefing on the Pilots tab; Not ready");
+        expect(pilots_of(rows, 7, {"HOST"})[0].lacks == false, "pilots_of: the host is never marked Can't fly");
+    }
+    {
+        const int gopher = find_flight(m, 1);
+        const FlightView& f = m.flights[static_cast<size_t>(gopher)];
+        const std::vector<SeatRow> sr = seat_rows(m, f);
+        expect(gopher == 2 && sr.size() == 4 && sr[0].kind == SeatKind::Other && sr[0].label == L"GOPHER 1-1   ANNA" &&
+                   sr[0].status == L"In briefing" && sr[1].kind == SeatKind::Free && sr[1].label == L"GOPHER 1-2   free (AI)" &&
+                   sr[1].status == L"Open" && sr[2].kind == SeatKind::Other && sr[2].status == L"Ready" && sr[3].kind == SeatKind::Free &&
+                   sr[0].seat == seat_of(1, 0) && sr[3].seat == seat_of(1, 3),
+               "seat rows: who holds each of the flight's four seats, free seats, and the seat a click means");
+        const PaneText t = pane_text(f);
+        expect(t.title == L"GOPHER  F-100D  Escort" && t.info == L"Da Nang, starts in 10 min" && t.note == L"+4 AI: the rest fly with the AI" &&
+                   t.loadout == L"Loadout: ESCORT",
+               "pane text: callsign, aircraft and task; base and start; the other four of a flight of 8 fly with the AI; the loadout");
+        const FlightView& mole = m.flights[static_cast<size_t>(find_flight(m, 6))];
+        const std::vector<SeatRow> mr = seat_rows(m, mole);
+        expect(mr[1].kind == SeatKind::Lost && mr[1].label == L"MOLE 1-2   lost" && mr[1].status == L"Closed" &&
+                   mr[0].kind == SeatKind::Free && pane_text(mole).note == L"Click a free seat to take it.",
+               "seat rows: a lost seat reads lost and Closed");
+        const FlightView& tuna = m.flights[static_cast<size_t>(find_flight(m, 3))];
+        const std::vector<SeatRow> tr = seat_rows(m, tuna);
+        expect(tr[1].kind == SeatKind::Other && tr[2].kind == SeatKind::Free && tr[3].kind == SeatKind::None && tr[3].seat == -1 &&
+                   tr[3].label.empty(),
+               "seat rows: a flight of 3 has three seats and a blank fourth row");
+        const FlightView& oyster = m.flights[static_cast<size_t>(find_flight(m, 0))];
+        const std::vector<SeatRow> orows = seat_rows(m, oyster);
+        expect(orows[0].kind == SeatKind::Own && orows[0].label == L"OYSTER 1-1   HOST (you)" && orows[0].status == L"Host",
+               "seat rows: your own seat");
+    }
+    {
+        const std::vector<ListRow> fr = flight_rows(m), pr = pilot_rows(m);
+        expect(flight_of_row(m, fr, 0) == -1 && flight_of_row(m, fr, 1) == 0 && flight_of_row(m, fr, 4) == 2 && flight_of_row(m, fr, 99) == -1 &&
+                   flight_of_row(m, fr, -1) == -1,
+               "click to flight: a heading and an out-of-range row select nothing, a flight row its flight");
+        expect(flight_of_row(m, pr, 1) == 2 && m.flights[2].index == 1 && flight_of_row(m, pr, 3) == -1 && flight_of_row(m, pr, 0) == 0,
+               "click to flight: a pilot's row selects that pilot's flight, a pilot with no seat none");
+        expect(row_of_flight(fr, 2) == 4 && row_of_flight(fr, 4) == 7 && row_of_flight(fr, 9) == -1 && row_of_flight(fr, -1) == -1,
+               "flight to row: the list row showing a flight");
+        expect(default_flight(m) == 0 && default_flight(Model()) == -1 && find_flight(m, 5) == -1,
+               "default flight: the one holding your seat; none without flights");
+        expect(seat_text(m, seat_of(1, 2)) == L"GOPHER 1-3" && seat_text(m, seat_of(9, 0)) == L"#37" && seat_text(m, -1) == L"-",
+               "seat text: callsign and member, #n for a flight not listed");
+    }
+    {  // flights the file does not name: placeholders; every flight of a 64-flight mission is listed, none dropped
+        LobbyFlight big[kLobbyFlights];
+        for (int i = 0; i < kLobbyFlights; ++i) big[i] = LobbyFlight{static_cast<uint8_t>(i), 4, 0};
+        const Model u = build_model(big, kLobbyFlights, {}, {});
+        expect(!u.named && u.flights.size() == 64 && u.flights[0].callsign == "FLIGHT 1" && flight_rows(u).size() == 65,
+               "picker: 64 flights are all listed (one base heading), named FLIGHT n while the mission file is missing");
+        std::vector<SeatFlight> many(kLobbyFlights);
+        for (int i = 0; i < kLobbyFlights; ++i) {
+            many[static_cast<size_t>(i)].index = i;
+            many[static_cast<size_t>(i)].members = 4;
+            std::snprintf(many[static_cast<size_t>(i)].base, sizeof(many[0].base), "BASE %d", i % 3);
+        }
+        const Model g = build_model(big, kLobbyFlights, many, {});
+        expect(flight_rows(g).size() == 64 + 3 && g.flights[0].base == "BASE 0" && g.flights[21].base == "BASE 0" && g.flights[22].base == "BASE 1",
+               "picker: 64 flights in three bases: 67 rows, grouped by base");
+    }
+    {  // text is clipped to its column; flight index 63 has no fourth seat; flights past section 64 are counted
+        FlightView longv;
+        longv.callsign = "VIPERLEAD";
+        longv.aircraft = "F-105D_66";
+        longv.task = "Armed recon";
+        longv.base = "Kryzwan Airbase with a very long name";
+        longv.loadout = "A very long loadout preset name indeed";
+        longv.start = 3600;
+        longv.members = 8;
+        longv.seats = 4;
+        longv.holder[0] = 0;
+        Model lm;
+        Pilot lp;
+        lp.callsign = "CALLSIGNCALLSIGN";
+        lp.you = true;
+        lp.seat = 0;
+        lm.pilots.push_back(lp);
+        const std::vector<SeatRow> lr = seat_rows(lm, longv);
+        const PaneText lt = pane_text(longv);
+        expect(lr[0].label.size() <= kLabelChars && lr[0].label.back() == L'.' && lt.title.size() <= kTitleChars && lt.info.size() <= kPaneChars &&
+                   lt.note.size() <= kPaneChars && lt.loadout.size() <= kPaneChars,
+               "picker: seat label, title, base line, note and loadout are clipped to their column");
+        LobbyFlight last[1] = {{63, 4, 0}};
+        const Model lm63 = build_model(last, 1, {}, {});
+        const std::vector<SeatRow> r63 = seat_rows(lm63, lm63.flights[0]);
+        expect(lm63.flights[0].seats == 3 && lm63.flights[0].available == 3 && lm63.flights[0].open == 3 && r63[3].kind == SeatKind::None && r63[3].seat == -1,
+               "picker: flight 63 has three seats (byte 255 is none): no phantom fourth row, not counted");
+        std::string many = "[AircraftMission001]\r\nName=A\r\nAlignment=FRIENDLY\r\n";
+        for (int i = 2; i <= 67; ++i)
+            many += "[AircraftMission" + std::to_string(i) + "]\r\nName=E\r\nAlignment=" + (i >= 65 ? "FRIENDLY" : "ENEMY") + "\r\n";
+        size_t left = 99;
+        const std::vector<SeatFlight> ff = friendly_flights(utf16_msn(many.c_str()), &left);
+        expect(ff.size() == 1 && left == 3, "friendly_flights: friendly flights in sections past the 64th are counted as left out");
+        expect(session_layout::kListRows == 15, "the list shows kListH / kRowStep rows");
+    }
+    expect(task_text("STRIKE") == "Strike" && task_text("sead") == "SEAD" && task_text("ARMED_RECON") == "Armed recon" && task_text("") == "" &&
+               task_text("Bombing_Run") == "BOMBING RUN",
+           "task text: the known mission types in words, others as written");
+    expect(fit(L"ABCDEFGHIJ", 6) == L"ABCDE." && fit(L"ABC", 6) == L"ABC" && flight_rows(Model()).empty() && pilot_rows(Model()).empty(),
+           "picker: long cells are cut with a dot, an empty model has no rows");
+}
+
 void player_epoch_tests() {
     tprintf("player epoch: loss and change\n");
     using LazyWorks::SF2Patch::hooks::PlayerEpoch;
@@ -13083,8 +13342,8 @@ void full_session_fetch_tests() {
         const std::vector<SeatFlight> listed = lobby_flights(all);
         const std::vector<uint8_t> seats = flight_seats(listed);
         expect(listed.size() == static_cast<size_t>(kLobbyFlights) && listed.back().index == kLobbyFlights - 1 &&
-                   seats.size() == static_cast<size_t>(kLobbyFlights) * 4 && lobby_flights(listed).size() == listed.size(),
-               "lobby_flights: the first 16 friendly flights, the same list the roster shows and the seats come from");
+                   seats.size() == 255 && lobby_flights(listed).size() == listed.size(),
+               "lobby_flights: the first 64 friendly flights, the same list the roster shows and the seats come from (flight 63 has three seats: byte 255 is none)");
     }
     {  // every session slot held by a connection without a Hello: a session that lands in a fetch slot moves into one
         FakeHost sh;
@@ -13294,7 +13553,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 19 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 20 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -13384,6 +13643,7 @@ int main(int argc, char** argv) {
     bot_world_join_tests();
     sixteen_pilot_tests();
     friendly_flight_seat_tests();
+    seat_picker_tests();
     full_session_fetch_tests();
     player_epoch_tests();
 

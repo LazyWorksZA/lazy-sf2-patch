@@ -85,9 +85,8 @@ Status decode(const uint8_t* d, size_t n, LobbyRosterMsg& out) {
     for (auto& line : out.summary) line[sizeof(line) - 1] = 0;
     for (LobbyRow& r : out.rows) r.callsign[sizeof(r.callsign) - 1] = 0;
     for (int i = 0; i < out.flight_count; ++i) {
-        LobbyFlight& f = out.flights[i];
+        const LobbyFlight& f = out.flights[i];
         if (f.seats < 1 || f.seats > kSeatMembers || f.index >= kSeatFlights) return Status::BadType;
-        f.callsign[sizeof(f.callsign) - 1] = 0;
     }
     return Status::Ok;
 }
@@ -183,20 +182,48 @@ Status decode(const uint8_t* data, size_t len, AircraftLoadout& out) {
     return Status::Ok;
 }
 
-std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
+namespace {
+// Printable ASCII only, as the lobby's text is (the menu font); a UTF-8 or Latin-1 letter outside it becomes one '?'.
+void ascii_field(const std::string& in, char* out, size_t cap) {
+    size_t k = 0;
+    for (const char ch : in) {
+        const unsigned char c = static_cast<unsigned char>(ch);
+        if (c >= 0x80 && c < 0xc0) continue;  // a UTF-8 continuation byte: part of the '?' before it
+        if (k + 1 >= cap) break;
+        out[k++] = c >= 0x20 && c < 0x7f ? static_cast<char>(c) : '?';
+    }
+    while (k > 0 && out[k - 1] == ' ') --k;
+    out[k] = 0;
+}
+}  // namespace
+
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn, size_t* left_out) {
+    if (left_out) *left_out = 0;
     std::vector<SeatFlight> out;
     const acmi::Ini ini = acmi::parse_ini(msn.data(), msn.size());
     int index = 0;
     for (const acmi::IniSection& s : ini.sections) {
         if (s.name.rfind("aircraftmission", 0) != 0) continue;
         const int i = index++;
-        std::string name, align, size;
+        std::string name, align, size, type, task, base, loadout, start;
+        auto first = [](std::string& dst, const std::string& v) {
+            if (dst.empty()) dst = v;
+        };
         for (const auto& kv : s.items) {
-            if (kv.first == "name" && name.empty()) name = kv.second;
+            if (kv.first == "name") first(name, kv.second);
             if (kv.first == "alignment" && align.empty()) align = acmi::to_lower_ascii(kv.second);
-            if (kv.first == "size" && size.empty()) size = kv.second;
+            if (kv.first == "size") first(size, kv.second);
+            if (kv.first == "aircrafttype") first(type, kv.second);
+            if (kv.first == "missiontype") first(task, kv.second);
+            if (kv.first == "basearea") first(base, kv.second);
+            if (kv.first == "loadout") first(loadout, kv.second);
+            if (kv.first == "starttime") first(start, kv.second);
         }
-        if (align != "friendly" || i >= kSeatFlights) continue;
+        if (align != "friendly") continue;
+        if (i >= kSeatFlights) {
+            if (left_out) ++*left_out;
+            continue;
+        }
         SeatFlight f;
         f.index = i;
         f.members = size.empty() ? 1 : std::atoi(size.c_str());
@@ -206,6 +233,11 @@ std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn) {
             if (k + 1 < sizeof(f.callsign) && static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7f)
                 f.callsign[k++] = c;
         f.callsign[k] = 0;
+        ascii_field(type, f.aircraft, sizeof(f.aircraft));
+        ascii_field(task, f.task, sizeof(f.task));
+        ascii_field(base, f.base, sizeof(f.base));
+        ascii_field(loadout, f.loadout, sizeof(f.loadout));
+        f.start = static_cast<int>(std::strtod(start.c_str(), nullptr));
         out.push_back(f);
     }
     return out;
@@ -230,10 +262,12 @@ const LobbyFlight* flight_of(int seat, const LobbyFlight* flights, size_t n, Sea
 }
 }  // namespace
 
-std::string seat_label(int seat, const LobbyFlight* flights, size_t n) {
+std::string seat_label(int seat, const SeatFlight* flights, size_t n) {
     Seat s;
     if (seat < 0 || !seat_from_byte(seat_wire(seat), &s)) return "-";
-    const LobbyFlight* f = flight_of(seat, flights, n, &s);
+    const SeatFlight* f = nullptr;
+    for (size_t i = 0; i < n && !f; ++i)
+        if (flights[i].index == s.flight) f = &flights[i];
     char b[32];
     if (!f) {
         std::snprintf(b, sizeof(b), "#%d", seat + 1);

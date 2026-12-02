@@ -113,19 +113,25 @@ struct SeatPlan {
     int flight = 0;       // the host's flight: the join-order rule gives seats in it
 };
 
-/// <summary>A friendly flight whose first members are lobby seats: its index, callsign (the mission's Name) and
-/// size.</summary>
+/// <summary>A friendly flight whose first members are lobby seats: its index, callsign (the mission's Name), size and
+/// the facts the lobby shows of it (the saved mission's AircraftType, MissionType, BaseArea, Loadout and StartTime;
+/// printable ASCII, empty when the file has none). Every PC holds the same file, so these never travel on the wire.</summary>
 struct SeatFlight {
     int index = 0;
     char callsign[12] = {};
     int members = 0;  // the flight's size; its seats are the first kSeatMembers
+    char aircraft[24] = {};
+    char task[20] = {};
+    char base[40] = {};
+    char loadout[24] = {};
+    int start = 0;  // StartTime, whole seconds since the mission start (negative: already in the air)
 };
 /// <summary>
 /// The friendly flights of a saved mission (.MSN, UTF-16 or 8-bit ini text): every [AircraftMissionNNN] section with
 /// Alignment=FRIENDLY. The index is the section's position among the [AircraftMissionNNN] sections (the order Load
-/// builds the flight list in). Sections without a Size count 1; flights past kSeatFlights are left out.
+/// builds the flight list in). Sections without a Size count 1; flights in sections past kSeatFlights are left out (counted in *left_out).
 /// </summary>
-std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn);
+std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn, size_t* left_out = nullptr);
 /// <summary>The seat bytes of those flights, flight by flight (members 0..min(size, kSeatMembers)).</summary>
 std::vector<uint8_t> flight_seats(const std::vector<SeatFlight>& flights);
 /// <summary>
@@ -187,17 +193,17 @@ struct LobbyRow {
     uint8_t seat;       // a seat byte (Seat), kNoSeat: none yet
     uint8_t flags;      // kLobbyRow*
 };
-inline constexpr int kLobbyFlights = 16;
+/// <summary>Every friendly flight the seat byte allows (kSeatFlights) is listed and has seats (v20; v19 listed 16).</summary>
+inline constexpr int kLobbyFlights = kSeatFlights;
 /// <summary>The flights the lobby lists, and so the only ones with seats: the first kLobbyFlights.</summary>
 inline std::vector<SeatFlight> lobby_flights(const std::vector<SeatFlight>& all) {
     return all.size() <= static_cast<size_t>(kLobbyFlights)
                ? all
                : std::vector<SeatFlight>(all.begin(), all.begin() + kLobbyFlights);
 }
-/// <summary>A flight with seats in the roster: its index, callsign, seat count and the seats that cannot be taken
-/// (bit m: member m is destroyed or was never built).</summary>
+/// <summary>A flight with seats in the roster: its index, seat count and the seats that cannot be taken (bit m: member
+/// m is destroyed or was never built). Its callsign and the rest come from the mission file (SeatFlight).</summary>
 struct LobbyFlight {
-    char callsign[12];
     uint8_t index;
     uint8_t seats;  // 1..kSeatMembers
     uint8_t dead;
@@ -219,8 +225,9 @@ struct LobbyRosterMsg {
     uint8_t flight_count;     // v15: the flights with seats, in seat order
     LobbyFlight flights[kLobbyFlights];
 };
-/// <summary>"CALLSIGN 1-n" for a seat of these flights; "#n" when its flight is not listed, "-" for kNoSeat.</summary>
-std::string seat_label(int seat, const LobbyFlight* flights, size_t n);
+/// <summary>"CALLSIGN 1-n" for a seat of these flights (the mission's); "#n" when its flight is not among them, "-" for
+/// kNoSeat.</summary>
+std::string seat_label(int seat, const SeatFlight* flights, size_t n);
 /// <summary>Whether a seat is one of these flights' and not dead.</summary>
 bool seat_open(int seat, const LobbyFlight* flights, size_t n);
 /// <summary>One type of a pilot's inventory: kind 'A' aircraft or 'G' ground object, the content list's hash.</summary>
@@ -248,8 +255,9 @@ struct MissionChunkHead {
     uint16_t len;  // payload bytes that follow (1..kMissionChunkData; only the last chunk may be shorter)
 };
 #pragma pack(pop)
-static_assert(sizeof(LobbyStatusMsg) == 39 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 15);
-static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 15);
+static_assert(sizeof(LobbyStatusMsg) == 39 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 3);
+static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 3);
+static_assert(sizeof(LobbyRosterMsg) + 24 <= 1000, "a sealed roster must fit one ENet packet (kEnetMaxPacket 1024)");
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
 static_assert(sizeof(MissionOfferMsg) == 23);    // 4:4 id, 8:4 packed, 12:4 raw, 16:2 chunk, 18:2 count, 20:1 status,

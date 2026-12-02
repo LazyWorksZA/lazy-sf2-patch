@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
+#include "hooks/lobby_picker.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
 #include "log.h"
@@ -39,9 +40,16 @@ constexpr int kSysReleaseService = 0x0c / 4;  // ReleaseService(tag, void** p)
 constexpr int kMnuItemUnderPointer = 0x10 / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
-constexpr int kIfaceSelection = 2, kIfaceText = 4, kIfaceEdit = 7, kIfaceTextButton = 9;
-constexpr DWORD kStaticTextVtableRva = 0x305ac;  // mnuStaticTextClass's own vtable (a TEXTBUTTON's text object)
-constexpr int kStaticTextSetText = 0x34 / 4;      // +0x11b00, as the TEXT interface's SetText calls it
+constexpr int kIfaceSelection = 2, kIfaceText = 4, kIfaceEdit = 7, kIfaceList = 14;
+// The TEXTLIST's list interface (MenuSystem; see lazy-sf2-recon: recon-notes §36.2).
+constexpr DWORD kListVtableRva = 0x30a44;
+constexpr int kListClear = 0x14 / 4;        // Clear()
+constexpr int kListSetCell = 0x18 / 4;      // SetCell(row, col, text, flags, selectable): a row out of range appends one
+constexpr int kListSetSelected = 0x20 / 4;  // SetSelected(row), -1 none
+constexpr int kListGetSelected = 0x24 / 4;  // GetSelected(): the selected row, -1 none
+constexpr int kListGetTop = 0x30 / 4;       // GetTopRow(): the scroll position
+constexpr int kListSetTop = 0x34 / 4;       // SetTopRow(n)
+constexpr int kCellLeft = 10;               // SetCell flags the stock name columns use: left-aligned at the column
 constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
@@ -73,6 +81,9 @@ using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, in
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
+using ListSetCell_t = int(__fastcall*)(void* list, void* edx, int row, int col, const wchar_t* text, int flags, int selectable);
+using ListGet_t = int(__fastcall*)(void* list, void* edx);
+using ListSet_t = void(__fastcall*)(void* list, void* edx, int v);
 
 // Menu thread only: the menu system calls InitMenuCode, the handler and ExitMenuCode on its own thread.
 void* g_sys = nullptr;
@@ -90,6 +101,7 @@ uint32_t g_trying = 0;         // client: the Launch it is loading the mission f
 uint32_t g_closed = 0;         // host: the Launch whose late joins were closed on the return to the menus
 uint32_t g_session = 0;        // client: the host session the roster comes from (a new one resets the Launch state)
 bool g_host_gone = false;      // client: "the host has gone" is shown
+bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join };
 Screen g_screen = Screen::Connect;
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
@@ -145,42 +157,6 @@ void* item_iface(int item, int type) {
 void set_text(int item, const wchar_t* text) {
     if (!text || !*text) text = L" ";
     if (void* t = item_iface(item, kIfaceText)) reinterpret_cast<SetText_t>(vtable_slot(t, kTextSet))(t, nullptr, text);
-}
-
-void set_button_text(int item, const wchar_t* text);
-
-/// <summary>The seat row's button keeps its placeholder of spaces (its click area): the coloured TEXT items under it
-/// show the row. Its text object is looked at once, for the log (a later version may draw the row with it).</summary>
-void note_button(int item) {
-    static bool done = false;
-    if (done) return;
-    done = true;
-    set_button_text(item, nullptr);
-}
-
-/// <summary>Sets a TEXTBUTTON's text at run time, through the text object the button draws (MenuSystem: the button's
-/// interface 9 at +0x4f4 holds it at -0xc, a static text whose slot 13 is SetText; see lazy-sf2-recon: recon-notes
-/// §28.4). Checked against the static text's vtable; logs once and does nothing if not as expected.</summary>
-void set_button_text(int item, const wchar_t* text) {
-    void* iface = item_iface(item, kIfaceTextButton);
-    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-    void* inner = nullptr;
-    if (iface && mnu_dll) {
-        __try {
-            inner = *reinterpret_cast<void**>(static_cast<BYTE*>(iface) - 0xc);
-            if (inner && *static_cast<void**>(inner) != at_rva(mnu_dll, kStaticTextVtableRva)) inner = nullptr;
-        } __except (EXCEPTION_EXECUTE_HANDLER) {
-            inner = nullptr;
-        }
-    }
-    static bool traced = false;  // the first look, for the live check of this path
-    if (!traced) {
-        traced = true;
-        LOG("lobby: seat row button %d: interface %p, text object %p (%s)", item, iface, inner,
-            inner ? "as expected" : "not as expected");
-    }
-    if (!inner || !text) return;
-    reinterpret_cast<SetText_t>(vtable_slot(inner, kStaticTextSetText))(inner, nullptr, text);
 }
 
 void set_status(const wchar_t* text) {
@@ -394,6 +370,7 @@ void clear_password_field() {
 
 /// <summary>Everything one lobby session keeps on this side, back to its start (a new session, host or join).</summary>
 void reset_session_state() {
+    g_picked = false;
     g_ready = false;
     g_ready_mission = 0;
     g_pending_status.clear();
@@ -524,11 +501,12 @@ void connect_click(int item) {
 
 std::wstring widen(const char* s) { return widen_ansi(s); }
 
-// The flights of the last roster drawn: a seat is shown as its flight's callsign and member ("ASP 1-2").
-net::LobbyFlight g_flights[net::kLobbyFlights] = {};
-size_t g_flight_count = 0;
+namespace P = picker;
 
-std::wstring seat_text(int seat) { return widen_ansi(net::seat_label(seat, g_flights, g_flight_count).c_str()); }
+// What the picker shows, as of the last roster drawn (menu thread). A seat is named by its flight's callsign and member
+// ("ASP 1-2"), from the mission file's flights.
+P::Model g_model;
+std::wstring seat_text(int seat) { return P::seat_text(g_model, seat); }
 
 // What the screens show, from the host's own view or the client's latest roster.
 struct Roster {
@@ -549,6 +527,7 @@ struct Roster {
     net::LobbyRow rows[net::kLobbyRows] = {};
     size_t flight_count = 0;
     net::LobbyFlight flights[net::kLobbyFlights] = {};
+    std::vector<net::SeatFlight> facts;  // the flights' callsigns, aircraft, tasks and bases, from the mission file held here
 };
 
 constexpr uint64_t kHostGoneMs = 5000;
@@ -574,6 +553,7 @@ Roster read_roster(bool host) {
         r.flight_count = v.flight_count;
         std::memcpy(r.flights, v.flights, sizeof(r.flights));
         for (int i = 0; i < 3; ++i) r.summary[i] = widen(v.summary[i]);
+        if (r.flight_count) world_lobby_flights(r.mission_id, &r.facts);
     } else {
         net::LobbyRosterMsg m;
         if (!world_lobby_roster(&m, &r.rtt_ms, &r.age_ms)) return r;
@@ -590,6 +570,7 @@ Roster read_roster(bool host) {
         r.flight_count = m.flight_count;
         std::memcpy(r.flights, m.flights, sizeof(r.flights));
         for (int i = 0; i < 3; ++i) r.summary[i] = widen(m.summary[i]);
+        if (r.flight_count) world_lobby_flights(r.mission_id, &r.facts);
         for (size_t i = 0; i < r.count; ++i) {
             if (r.rows[i].flags & net::kLobbyRowHost) r.host_callsign = widen(r.rows[i].callsign);
             if (r.rows[i].callsign[0] && !(r.rows[i].flags & net::kLobbyRowHost)) ++r.clients;
@@ -602,69 +583,174 @@ bool g_refusal_shown = false;
 std::vector<std::string> g_lacking;  // host: callsigns of the pilots that cannot fly the armed mission
 std::string g_lacking_shown;         // host: the warning last put on the status line (empty: none, or cleared)
 ULONGLONG g_next_roster = 0;  // the roster is redrawn twice a second
-size_t g_rows_shown = 0;        // the rows as last drawn: a click on row n means the seat shown there
-net::LobbyRow g_rows[net::kLobbyRows] = {};
+
+// The picker: the Flights or Pilots list, the flight whose seats the pane shows, and what was last put on screen.
+P::Tab g_tab = P::Tab::Flights;
+int g_picked_index = -1;  // ... its index in the mission
+std::vector<P::ListRow> g_listed;  // the rows the TEXTLIST holds
+P::Tab g_listed_tab = P::Tab::Flights;
+bool g_listed_valid = false;
+int g_list_sel = -1;  // the row the list reports selected as of our last look or SetSelected
+size_t g_logged_flights = ~size_t(0);
+bool g_logged_named = false;
+
+void* list_iface() {
+    static bool bad = false;
+    if (bad) return nullptr;
+    void* l = item_iface(session_item::kList, kIfaceList);
+    if (!l) return nullptr;
+    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+    if (!mnu_dll || *static_cast<void**>(l) != at_rva(mnu_dll, kListVtableRva)) {
+        bad = true;
+        LOG("lobby: the seat list is not as expected (interface %p); it stays empty", l);
+        return nullptr;
+    }
+    return l;
+}
+
+/// <summary>The flight (index in g_model.flights) the pane shows: the picked one while it exists, else the pilot's own.</summary>
+int current_flight() {
+    int fi = g_picked ? P::find_flight(g_model, g_picked_index) : -1;
+    if (fi < 0) {
+        g_picked = false;
+        fi = P::default_flight(g_model);
+    }
+    return fi;
+}
+
+/// <summary>Puts the Flights or Pilots tab in the TEXTLIST. The list is refilled only when its rows changed, with the
+/// scroll position kept, so the twice-a-second redraw neither flickers nor scrolls back.</summary>
+void render_list() {
+    const std::vector<P::ListRow> rows = g_tab == P::Tab::Flights ? P::flight_rows(g_model) : P::pilot_rows(g_model);
+    const wchar_t* const* heads = P::column_heads(g_tab);
+    for (int c = 0; c < P::kColumns; ++c) set_text(session_item::kColHead + c, heads[c]);
+    void* l = list_iface();
+    if (!l) return;
+    const bool same = g_listed_valid && g_listed_tab == g_tab && rows == g_listed;
+    if (!same) {
+        const int top = g_listed_valid && g_listed_tab == g_tab
+                            ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetTop))(l, nullptr)
+                            : 0;
+        reinterpret_cast<ListGet_t>(vtable_slot(l, kListClear))(l, nullptr);
+        for (size_t i = 0; i < rows.size(); ++i)
+            for (int c = 0; c < P::kColumns; ++c)
+                if (!rows[i].cell[c].empty())
+                    reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c,
+                                                                                  rows[i].cell[c].c_str(), kCellLeft,
+                                                                                  rows[i].selectable() ? 1 : 0);
+        const int last = std::max(0, static_cast<int>(rows.size()) - session_layout::kListRows);  // never scrolled past the end
+        reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
+        g_listed = rows;
+        g_listed_tab = g_tab;
+        g_listed_valid = true;
+        g_list_sel = -1;
+    }
+    // The picked flight stays highlighted on the Flights tab.
+    const int want = g_tab == P::Tab::Flights ? P::row_of_flight(g_listed, current_flight()) : -1;
+    if (g_tab == P::Tab::Flights && want != g_list_sel) {
+        reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, want);
+        g_list_sel = want;
+    }
+}
+
+void blank_seat_row(int r) {
+    for (int c = 0; c < 3; ++c) {
+        set_text(session_item::row_label(r, c), L" ");
+        set_text(session_item::row_status(r, c), L" ");
+    }
+}
+
+/// <summary>The seats pane: the selected flight, its four seats, its extra aircraft and its loadout.</summary>
+void render_pane() {
+    const int fi = current_flight();
+    if (fi < 0) {
+        set_text(session_item::kPaneTitle, L" ");
+        set_text(session_item::kPaneInfo, L" ");
+        set_text(session_item::kPaneNote, L" ");
+        set_text(session_item::kPaneLoadout, L" ");
+        for (int r = 0; r < P::kSeatRows; ++r) blank_seat_row(r);
+        return;
+    }
+    const P::FlightView& f = g_model.flights[static_cast<size_t>(fi)];
+    const P::PaneText t = P::pane_text(f);
+    set_text(session_item::kPaneTitle, t.title.c_str());
+    set_text(session_item::kPaneInfo, t.info.c_str());
+    set_text(session_item::kPaneNote, t.note.c_str());
+    set_text(session_item::kPaneLoadout, t.loadout.c_str());
+    const std::vector<P::SeatRow> seats = P::seat_rows(g_model, f);
+    for (int r = 0; r < P::kSeatRows; ++r) {
+        const P::SeatRow& row = seats[static_cast<size_t>(r)];
+        if (row.kind == P::SeatKind::None) {
+            blank_seat_row(r);
+            continue;
+        }
+        const int colour = row.kind == P::SeatKind::Own     ? session_item::kRowOwn
+                           : row.kind == P::SeatKind::Other ? session_item::kRowOther
+                                                            : session_item::kRowOpen;
+        // One colour's items carry the text; the other two hold a space.
+        for (int c = 0; c < 3; ++c) {
+            set_text(session_item::row_label(r, c), c == colour ? row.label.c_str() : L" ");
+            set_text(session_item::row_status(r, c), c == colour ? row.status.c_str() : L" ");
+        }
+    }
+    static int pane_logged = -1;  // logged when the pane changes flight, not at every redraw
+    if (pane_logged != f.index) {
+        pane_logged = f.index;
+        LOG("lobby: seats pane: flight %d %s (%d of %d seats taken, %d open)", f.index, f.callsign.c_str(), f.taken, f.available, f.open);
+    }
+}
+
+void render_picker() {
+    render_list();
+    render_pane();
+}
 
 void show_roster(const Roster& r) {
     const bool host = g_screen == Screen::Host;
-    g_rows_shown = r.count;
-    std::memcpy(g_rows, r.rows, sizeof(g_rows));
-    g_flight_count = r.flight_count;
-    std::memcpy(g_flights, r.flights, sizeof(g_flights));
-    for (int i = 0; i < net::kLobbyRows; ++i) {
-        std::wstring label, st;
-        int colour = session_item::kRowOpen;
-        if (static_cast<size_t>(i) < r.count) {
-            const net::LobbyRow& row = r.rows[i];
-            label = seat_text(row.seat) + L"   ";
-            if (row.callsign[0]) {
-                label += widen(row.callsign);
-                const bool you = (row.flags & net::kLobbyRowYou) != 0;
-                if (you) label += L" (you)";
-                colour = you ? session_item::kRowOwn : session_item::kRowOther;
-                st = (row.flags & net::kLobbyRowBriefing) ? L"In briefing"
-                     : (row.flags & net::kLobbyRowHost) ? L"Host" : (row.flags & net::kLobbyRowReady) ? L"Ready" : L"Not ready";
-                if (host && !(row.flags & net::kLobbyRowHost) &&
-                    std::find(g_lacking.begin(), g_lacking.end(), row.callsign) != g_lacking.end())
-                    st = L"Can't fly";
-            } else if (row.flags & net::kLobbyRowDead) {
-                label += L"lost";
-                st = L"Closed";
-            } else {
-                label += L"free (AI)";
-                st = L"Open";
-            }
-        }
-        // One colour's items carry the text; the other two hold a space.
-        for (int c = 0; c < 3; ++c) {
-            set_text(session_item::row_label(i, c), c == colour ? label.c_str() : L" ");
-            set_text(session_item::row_status(i, c), c == colour ? st.c_str() : L" ");
-        }
-        note_button(session_item::row_button(i));
+    static uint32_t picked_mission = 0;  // a new mission: the pane follows the pilot's own seat again
+    if (r.mission_id != picked_mission) {
+        picked_mission = r.mission_id;
+        g_picked = false;
     }
+    g_model = P::build_model(r.flights, r.flight_count, r.facts, P::pilots_of(r.rows, r.count, g_lacking));
+    if (g_logged_flights != g_model.flights.size() || g_logged_named != g_model.named) {
+        g_logged_flights = g_model.flights.size();
+        g_logged_named = g_model.named;
+        std::vector<std::string> bases;
+        for (const P::FlightView& f : g_model.flights)
+            if (std::find(bases.begin(), bases.end(), f.base) == bases.end()) bases.push_back(f.base);
+        LOG("lobby: %zu flights in %zu bases listed (%s), %zu pilots", g_model.flights.size(), bases.size(),
+            g_model.named ? "named from the mission file" : "the mission file is not here yet", g_model.pilots.size());
+    }
+    render_picker();
+    set_text(session_item::kListHint,
+             g_model.flights.empty() ? L" "
+             : !g_model.named        ? L"Waiting for the host's mission file..."
+             : g_tab == P::Tab::Flights ? L"Pick a flight, then a free seat on the left."
+                                        : L"Click a pilot to open their flight.");
     const std::wstring players = std::to_wstring(r.clients) + (r.clients == 1 ? L" player joined" : L" players joined");
     if (host) {
         uint16_t port = 0;
         bool failed = false;
         host_session_port(&port, &failed);
         set_text(session_item::kHeader, (L"Hosting on port " + std::to_wstring(port) + L" - " + players).c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, r.summary[i].c_str());
+        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
         if (r.summary[0].empty()) set_text(session_item::kSummary, L"No mission yet: Set up mission...");
     } else {
         std::wstring h = L"Host " + (r.host_callsign.empty() ? std::wstring(L"?") : r.host_callsign) + L" - " +
                          g_join_address + L" - answers in " + std::to_wstring(r.rtt_ms) + L" ms";
         set_text(session_item::kHeader, h.c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, r.summary[i].c_str());
+        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
         if (r.summary[0].empty()) set_text(session_item::kSummary, L"The host has not set up a mission yet.");
     }
     if (r.members == 0) {
         set_text(session_item::kYouFly, L"Seats appear once the host has set up the mission.");
     } else if (r.you < 0) {
-        set_text(session_item::kYouFly, L"No seat yet: click a free seat in the list.");
+        set_text(session_item::kYouFly, L"No seat yet: pick a flight, then a free seat on the left.");
     } else {
         std::wstring y = L"You fly " + seat_text(r.you);
         if (!host) y += L" with the host's loadout";
-        set_text(session_item::kYouFly, (y + L".").c_str());
+        set_text(session_item::kYouFly, P::fit(y + L".", P::kPaneChars).c_str());
     }
 }
 
@@ -856,18 +942,19 @@ const wchar_t* try_ready() {
     return nullptr;
 }
 
-/// <summary>A click on seat row `row`: a free seat is asked for (the host decides); this pilot's own row and other
-/// pilots' rows only say so; an unused row does nothing.</summary>
+/// <summary>A click on row `row` of the seats pane (the shown flight's member): a free seat is asked for (the host
+/// decides); this pilot's own seat and other pilots' seats only say so; an unused row does nothing.</summary>
 void take_seat_row(int row) {
-    if (row < 0 || static_cast<size_t>(row) >= g_rows_shown) return;
-    const net::LobbyRow pick = g_rows[row];
-    if (pick.seat == net::kNoSeat) return;
-    if (pick.flags & net::kLobbyRowYou) return;
-    if (pick.callsign[0]) {
-        set_status((L"Seat " + seat_text(pick.seat) + L" is " + widen(pick.callsign) + L"'s.").c_str());
+    const int fi = current_flight();
+    if (row < 0 || fi < 0) return;
+    const P::SeatRow pick = P::seat_rows(g_model, g_model.flights[static_cast<size_t>(fi)])[static_cast<size_t>(row)];
+    if (pick.kind == P::SeatKind::None || pick.kind == P::SeatKind::Own || pick.seat < 0) return;
+    if (pick.kind == P::SeatKind::Other) {
+        const P::FlightView& f = g_model.flights[static_cast<size_t>(fi)];
+        set_status((L"Seat " + seat_text(pick.seat) + L" is " + P::wide(g_model.pilots[static_cast<size_t>(f.holder[row])].callsign) + L"'s.").c_str());
         return;
     }
-    if (pick.flags & net::kLobbyRowDead) {
+    if (pick.kind == P::SeatKind::Lost) {
         set_status((L"Seat " + seat_text(pick.seat) + L" is lost: its aircraft is destroyed.").c_str());
         return;
     }
@@ -971,10 +1058,49 @@ void session_click(int item) {
         case session_item::kHostBriefing:
             if (host) host_briefing(item);
             break;
+        case session_item::kTabFlights:
+        case session_item::kTabPilots: {
+            const P::Tab t = item == session_item::kTabFlights ? P::Tab::Flights : P::Tab::Pilots;
+            if (t != g_tab) {
+                g_tab = t;
+                LOG("lobby: the %s tab", t == P::Tab::Flights ? "Flights" : "Pilots");
+                render_picker();
+            }
+            break;
+        }
         default:
             take_seat_row(session_item::row_of_button(item));
             break;
     }
+}
+
+/// <summary>Every frame: the list's selection, polled (StickySelection keeps it; no event message is used). A click on a
+/// flight shows its seats; a click on a pilot opens their flight on the Flights tab.</summary>
+void poll_list() {
+    void* l = list_iface();
+    if (!l) return;
+    const int sel = reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetSelected))(l, nullptr);
+    if (sel == g_list_sel) return;
+    g_list_sel = sel;
+    if (sel < 0 || static_cast<size_t>(sel) >= g_listed.size()) return;
+    const int fi = P::flight_of_row(g_model, g_listed, sel);
+    if (g_tab == P::Tab::Pilots) {
+        const P::Pilot& p = g_model.pilots[static_cast<size_t>(g_listed[static_cast<size_t>(sel)].pilot)];
+        if (fi < 0) {
+            set_status((P::wide(p.callsign) + L" has no seat yet.").c_str());
+            reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, -1);  // so the next click on the row counts
+            g_list_sel = -1;
+            return;
+        }
+        g_tab = P::Tab::Flights;
+        LOG("lobby: a pilot's row opened its flight %d on the Flights tab", g_model.flights[static_cast<size_t>(fi)].index);
+    } else if (fi < 0) {
+        return;
+    }
+    g_picked = true;
+    g_picked_index = g_model.flights[static_cast<size_t>(fi)].index;
+    if (g_tab == P::Tab::Flights) LOG("lobby: flight %d picked", g_picked_index);
+    render_picker();
 }
 
 /// <summary>The handler object the menu system calls (thiscall slots: 0 frame(), 1 activate(int), 2 refresh(),
@@ -986,6 +1112,7 @@ public:
             if (g_screen == Screen::Connect) {
                 connect_frame();
             } else {
+                poll_list();
                 session_frame();
             }
         }
@@ -1046,6 +1173,11 @@ void init_session_screen() {
     g_refusal_shown = false;
     g_lacking_shown.clear();
     g_lacking.clear();
+    g_tab = P::Tab::Flights;
+    g_listed_valid = false;
+    g_list_sel = -1;
+    g_model = P::Model();
+    g_logged_flights = ~size_t(0);
     if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
     lobby_briefing_closed();
     if (role != (host ? NetRole::Host : NetRole::Client)) {

@@ -126,6 +126,8 @@ std::atomic<bool> g_world_host{false};  // a mission was published: this host st
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
 std::string g_published_theatre;  // its theatre (game thread)
 std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
+std::vector<net::SeatFlight> g_fetched_flights;  // join: the friendly flights of the host's latest mission file (menu thread)
+uint32_t g_fetched_flights_id = 0;               // ... and its mission id
 bool g_remote = false;            // LAZYSF2_WORLD_REMOTE=1
 int g_seat = -1;                  // LAZYSF2_WORLD_SEAT: the player's member index, or -1 (stock)
 bool g_seed_from_env = false;
@@ -864,6 +866,8 @@ void take_fetched_mission() {
         g_content_fail = std::string("it did not unpack (") + why + ")";
         return;
     }
+    g_fetched_flights = net::lobby_flights(net::friendly_flights(msn));  // for the lobby's flight list, whatever happens to the file below
+    g_fetched_flights_id = offer.mission_id;
     const std::wstring dir = world_files_dir();
     if (dir.empty()) {
         LOG("world: join: no folder for the world files; the host's mission is not kept");
@@ -1438,7 +1442,13 @@ void publish_mission(const Armed& a) {
     int flight = 0, members = 0, host_member = 0;
     own_flight(&flight, &members, &host_member);
     // Only the flights the lobby lists have seats: the host's seat, the summary and the seat checks use the same list.
-    const std::vector<net::SeatFlight> friendly = net::friendly_flights(msn);
+    size_t left_out = 0;
+    const std::vector<net::SeatFlight> friendly = net::friendly_flights(msn, &left_out);
+    static size_t logged_left_out = 0;
+    if (left_out && left_out != logged_left_out)
+        LOG("world: %zu friendly flights sit in aircraft sections past the 64th (the seat number's limit); they have no seats and fly with the AI",
+            left_out);
+    logged_left_out = left_out;
     g_seat_flights = net::lobby_flights(friendly);
     static size_t logged_friendly = 0;
     if (friendly.size() != g_seat_flights.size() && friendly.size() != logged_friendly)
@@ -1641,7 +1651,8 @@ void seat_failed(const char* why) {
     std::string label = "seat " + std::to_string(g_seat);
     net::LobbyRosterMsg r{};
     uint32_t rtt = 0;
-    if (g_fetch && g_fetch->roster(&r, &rtt)) label = net::seat_label(g_seat, r.flights, r.flight_count);
+    if (g_fetch && g_fetch->roster(&r, &rtt) && g_fetched_flights_id == r.mission_id)
+        label = net::seat_label(g_seat, g_fetched_flights.data(), g_fetched_flights.size());
     g_seat_fail = "Couldn't take seat " + label + ": " + why + ". You left the session for this flight.";
     g_seat_fail_shown = false;
     LOG("world: seat: ERR %s", g_seat_fail.c_str());
@@ -4177,6 +4188,8 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
     gen_inventory_start();  // once per game run, on a worker: the shared-content generator needs every PC's
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
+    g_fetched_flights.clear();
+    g_fetched_flights_id = 0;
     g_host_seat = 0;
     if (host) {
         g_mode = Mode::Save;
@@ -4227,6 +4240,8 @@ void world_session_end() {
     g_tag = 0;
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
+    g_fetched_flights.clear();
+    g_fetched_flights_id = 0;
     g_content_id = 0;
     g_content_diff.clear();
     g_content_failed_id = 0;
@@ -4344,6 +4359,19 @@ int world_lobby_fetched(std::string* theatre) {
         return 3;
     *theatre = s.theatre;
     return theatre_installed(s.theatre) ? 0 : 2;
+}
+
+bool world_lobby_flights(uint32_t mission_id, std::vector<net::SeatFlight>* out) {
+    if (!mission_id) return false;
+    if (g_join) {
+        if (g_fetch && g_fetched_flights_id != mission_id && g_fetch->has_fresh()) take_fetched_mission();  // it may have arrived since the last look
+        if (g_fetched_flights_id != mission_id) return false;
+        *out = g_fetched_flights;
+        return true;
+    }
+    if (g_published_id != mission_id) return false;
+    *out = g_seat_flights;
+    return true;
 }
 
 uint32_t world_lobby_fetched_id() { return g_load_path.empty() ? 0 : g_fetched_id; }

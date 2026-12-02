@@ -560,6 +560,10 @@ bool world_lobby_wish_answer(int* seat, uint8_t* result);
 /// seed and forced options, as an Accept would (true when armed for the flight).</summary>
 int world_lobby_fetched(std::string* theatre);
 bool world_lobby_load();
+/// <summary>world_sync.cpp, the lobby's menu thread: the friendly flights (with their facts) of the shared mission
+/// mission_id, from this host's published mission or the joined client's fetched file. False when this PC does not hold
+/// that mission (yet): the roster then lists flights it cannot name.</summary>
+bool world_lobby_flights(uint32_t mission_id, std::vector<net::SeatFlight>* out);
 void host_session_stop();
 /// <summary>host.cpp: the bound port once the network thread runs (false before); failed: it could not bind.</summary>
 bool host_session_port(uint16_t* port, bool* failed);
