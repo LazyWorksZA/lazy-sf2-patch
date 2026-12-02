@@ -5,7 +5,9 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.
+## 1.1.6 (2026-12-02)
+
+- **Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.** The game makes a new device at every screen change, and OBS kept the old one alive, so Windows refused the new flip-model swap chain; the mod now retires the old chain through OBS first.
 
 ## 1.1.5 (2026-12-02)
 
