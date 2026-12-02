@@ -99,7 +99,12 @@ Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format 
 
 ## Workflow
 
-- **GitHub flow, without pull requests.** Do each piece of work on its own branch off `master`, and commit there. **Never commit to `master` directly.** Merge into `master` and push it **only when the user explicitly says so**. Don't open pull requests.
+- **Branches, without pull requests.**
+  - **`master` holds released versions only:** the code of the latest production release and its patch releases. Pre-release work never lands on it.
+  - **The next version collects on `release-X.Y`** (now `release-1.2`). Its pre-releases (alpha, beta, rc) are built from that branch, and the final release merges it into `master` (see `cut-release`).
+  - **New features** for the next version: branch off `release-X.Y`, and merge back into it.
+  - **Fixes for the production version:** branch off `master`. Merge the fix into `master` (for a patch release) and also into `release-X.Y`, so the next version keeps it.
+  - Do each piece of work on its own branch and commit there. **Never commit to `master` or a release branch directly.** Merge and push **only when the user explicitly says so**. Don't open pull requests.
 - Delete branches after they are merged.
 - **Scripts that contain Windows paths go in a file.** Write the script to a file, then run it. Don't inline it in a shell heredoc or a quoted `-Command` string: backslashes get mangled (`\\` collapses, `\L` turns into something else). The same applies to Python that edits paths.
 - **Live tests use the scripts in `tools/test/`** (`sf2drive.ps1`, `tvshot.ps1`), not ad-hoc input or screenshot code. Read the `-small.png` copies; the full-size shots are for the user.
