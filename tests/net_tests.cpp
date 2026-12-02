@@ -31,6 +31,7 @@
 #include "hooks/world_walk_logic.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/cursor_clip_logic.h"
+#include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "config_parse.h"
@@ -1538,6 +1539,21 @@ void acmi_tests() {
     std::vector<uint8_t> bad(f.begin(), f.begin() + 60);
     bad[0] = 'X';
     expect(!LazyWorks::SF2Patch::acmi::convert_stream(bad.data(), bad.size(), opt, o3, i3), "bad magic: rejected");
+}
+
+void flip_logic_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("flip logic\n");
+    h::FlipCandidate c;
+    c.format = 28, c.buffer_count = 2, c.flags = 0x2;
+    expect(h::can_use_flip(c), "flip: the game's swap chain (fmt 28, 2 buffers, ALLOW_MODE_SWITCH) qualifies");
+    auto with = [&](auto change) { h::FlipCandidate d = c; change(d); return h::can_use_flip(d); };
+    expect(with([](auto& d) { d.format = 87; }) && with([](auto& d) { d.format = 10; }), "flip: BGRA8 and RGBA16F qualify");
+    expect(!with([](auto& d) { d.format = 29; }) && !with([](auto& d) { d.format = 91; }), "flip: sRGB formats do not");
+    expect(!with([](auto& d) { d.sample_count = 4; }), "flip: MSAA does not");
+    expect(!with([](auto& d) { d.buffer_count = 1; }), "flip: one buffer does not");
+    expect(!with([](auto& d) { d.flags |= 0x4; }), "flip: GDI_COMPATIBLE does not");
+    expect(!with([](auto& d) { d.swap_effect = 3; }), "flip: an already flip effect is left alone");
 }
 
 void focus_logic_tests() {
@@ -4075,6 +4091,7 @@ int main() {
     tracker_logic_tests();
     cursor_clip_tests();
     focus_logic_tests();
+    flip_logic_tests();
     tacview_tests();
     terrain_tests();
     texture_tests();
