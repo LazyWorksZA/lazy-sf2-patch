@@ -193,7 +193,7 @@ struct LobbyRow {
     uint8_t seat;       // a seat byte (Seat), kNoSeat: none yet
     uint8_t flags;      // kLobbyRow*
 };
-/// <summary>Every friendly flight the seat byte allows (kSeatFlights) is listed and has seats (v20; v19 listed 16).</summary>
+/// <summary>Every friendly flight the seat byte allows (kSeatFlights) is listed and has seats (v20; v19 listed 16; v21 changed the shared set only).</summary>
 inline constexpr int kLobbyFlights = kSeatFlights;
 /// <summary>The flights the lobby lists, and so the only ones with seats: the first kLobbyFlights.</summary>
 inline std::vector<SeatFlight> lobby_flights(const std::vector<SeatFlight>& all) {
