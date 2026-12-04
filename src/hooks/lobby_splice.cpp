@@ -98,11 +98,11 @@ struct Ini {
         if (x >= 0) line(L"TextPosition", pos(x, y));
         t += L"\r\n";
     }
-    void edit(const wchar_t* name, int x, int y, int chars, const wchar_t* info) {
+    void edit(const wchar_t* name, int x, int y, int chars, const wchar_t* info, int width = 280) {
         t += L"[" + std::wstring(name) + L"]\r\n";
         line(L"MenuItemType", L"EDIT");
         line(L"Position", pos(x, y));
-        line(L"Width", L"280");
+        line(L"Width", std::to_wstring(width));
         line(L"Height", L"22");
         line(L"EditFieldSetting", L"EditFieldSetting");
         line(L"TextBufferSize", std::to_wstring(chars + 1));
@@ -178,6 +178,7 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
         names.push_back(n(L"RowButton" + k));
         for (const wchar_t* c : {L"Own", L"Other", L"Open"}) names.push_back(n(L"RowStatus" + k + c));
     }
+    names.push_back(n(L"BriefButton"));
     if (host) names.push_back(n(L"BriefingButton"));
     ini.screen(host ? kLobbyHostScreen : kLobbyJoinScreen, L"RosterScreen.JPG", names, dll);
     auto at = [&](int item) { return names[item - 1].c_str(); };
@@ -191,6 +192,8 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     ini.button(at(session_item::kMissionButton), host ? L"SingleMissionScreen" : L"HangarScreen", L"LargerTextCenter",
                host ? L"TXT_LAZY_LOBBY_SETUP" : L"TXT_LAZY_LOBBY_BRIEFING", 298, 575,
                host ? L"TXT_LAZY_LOBBY_SETUP_INFO" : L"TXT_LAZY_LOBBY_BRIEFING_INFO");
+    ini.button(at(session_item::kBrief), kLobbyBriefScreen, L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEF", host ? 578 : 438, 575,
+               L"TXT_LAZY_LOBBY_BRIEF_INFO");
     if (host) {
         ini.button(at(session_item::kHostBriefing), L"HangarScreen", L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEFING", 438, 575,
                    L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO");
@@ -223,6 +226,80 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
         for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_label(r, c)), kStyles[c], kLobbyBlankKey, L::kPaneX, y);
         ini.button(at(session_item::row_button(r)), L"", L"MediumTextLeft", session_item::kLobbyRowBlankKey, L::kPaneX, y, L"TXT_LAZY_LOBBY_ROW_INFO");
         for (int c = 0; c < 3; ++c) ini.text(at(session_item::row_status(r, c)), kStyles[c], kLobbyBlankKey, L::kSeatStatusX, y);
+    }
+}
+
+// The brief screen: positions in brief_layout, numbers in brief_item (lobby_splice.h). The map's rectangle holds no items.
+void brief_screen(Ini& ini, const std::wstring& dll) {
+    namespace L = brief_layout;
+    namespace I = brief_item;
+    std::vector<std::wstring> names = {L"LazyBriefBackButton", L"LazyBriefTitle",   L"LazyBriefPrev",      L"LazyBriefNext",
+                                       L"LazyBriefArea",       L"LazyBriefBanner",  L"LazyBriefCardTitle"};
+    for (int i = 0; i < L::kCardLines; ++i) names.push_back(L"LazyBriefCard" + std::to_wstring(i + 1));
+    for (const wchar_t* s : {L"CardOver", L"SpeedLabel", L"SpeedEdit", L"AltLabel", L"AltEdit", L"ChangeButton", L"Note",
+                             L"TabTiming", L"TabLegs", L"TabLog", L"UndoButton"})
+        names.push_back(std::wstring(L"LazyBrief") + s);
+    for (int c = 0; c < L::kColumns; ++c) names.push_back(L"LazyBriefColHead" + std::to_wstring(c + 1));
+    names.push_back(L"LazyBriefList");
+    names.push_back(L"LazyBriefPromptTitle");
+    for (const wchar_t* g : {L"OptHold", L"OptCruise", L"OptTakeoff", L"OptTot"}) names.push_back(std::wstring(L"LazyBrief") + g);
+    for (const wchar_t* g : {L"Reason", L"Grey"})
+        for (int i = 0; i < L::kOptions; ++i) names.push_back(std::wstring(L"LazyBrief") + g + std::to_wstring(i + 1));
+    names.push_back(L"LazyBriefApplyButton");
+    names.push_back(L"LazyBriefCancelButton");
+    names.push_back(L"LazyBriefToHost");
+    names.push_back(L"LazyBriefToJoin");
+    ini.screen(kLobbyBriefScreen, L"RosterScreen.JPG", names, dll);
+    auto at = [&](int item) { return names[static_cast<size_t>(item - 1)].c_str(); };
+
+    ini.button(at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", L::kBackX, L::kBackY, L"TXT_LAZY_BRIEF_BACK_INFO");
+    ini.text(at(I::kTitle), L"LazyLobbyTitleText", L"TXT_MENU_MULTIPLAYER_TITLE", -1, -1);
+    ini.button(at(I::kPrev), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_PREV", L::kPrevX, L::kAreaY, L"TXT_LAZY_BRIEF_PREV_INFO");
+    ini.button(at(I::kNext), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_NEXT", L::kNextX, L::kAreaY, L"TXT_LAZY_BRIEF_NEXT_INFO");
+    ini.text(at(I::kArea), L"LargerTextLeft", kLobbyBlankKey, L::kAreaX, L::kAreaY);
+    ini.text(at(I::kBanner), L"MediumTextLeft", kLobbyBlankKey, L::kBannerX, L::kBannerY);
+    ini.text(at(I::kCardTitle), L"MediumTextLeft", kLobbyBlankKey, L::kRightX, L::kCardTitleY);
+    for (int i = 0; i < L::kCardLines; ++i)
+        ini.text(at(I::kCard + i), L"MediumTextLeft", kLobbyBlankKey, L::kRightX, L::kCardY + L::kCardStep * i);
+    ini.text(at(I::kCardOver), L"LazyBriefOverText", kLobbyBlankKey, L::kRightX, L::kCardY + L::kCardStep * (L::kCardLines - 1));
+    ini.text(at(I::kSpeedLabel), L"MediumTextLeft", L"TXT_LAZY_BRIEF_SPEED", L::kRightX, L::kSpeedY);
+    ini.edit(at(I::kSpeedEdit), L::kEditX, L::kSpeedY - 3, 15, L"TXT_LAZY_BRIEF_EDIT_INFO", L::kEditW);
+    ini.text(at(I::kAltLabel), L"MediumTextLeft", L"TXT_LAZY_BRIEF_ALT", L::kRightX, L::kAltY);
+    ini.edit(at(I::kAltEdit), L::kEditX, L::kAltY - 3, 15, L"TXT_LAZY_BRIEF_EDIT_INFO", L::kEditW);
+    ini.button(at(I::kChange), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_CHANGE", L::kRightX, L::kChangeY, L"TXT_LAZY_BRIEF_CHANGE_INFO");
+    ini.text(at(I::kNote), L"MediumTextLeft", kLobbyBlankKey, L::kRightX, L::kNoteY);
+    ini.button(at(I::kTabTiming), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_TAB_TIMING", L::kTabTimingX, L::kTabY,
+               L"TXT_LAZY_BRIEF_TAB_TIMING_INFO");
+    ini.button(at(I::kTabLegs), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_TAB_LEGS", L::kTabLegsX, L::kTabY, L"TXT_LAZY_BRIEF_TAB_LEGS_INFO");
+    ini.button(at(I::kTabLog), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_TAB_LOG", L::kTabLogX, L::kTabY, L"TXT_LAZY_BRIEF_TAB_LOG_INFO");
+    ini.button(at(I::kUndo), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_UNDO", L::kUndoX, L::kTabY, L"TXT_LAZY_BRIEF_UNDO_INFO");
+    for (int c = 0; c < L::kColumns; ++c)
+        ini.text(at(I::kColHead + c), L"MediumTextLeft", kLobbyBlankKey, L::kListX + L::kColOffset[c], L::kHeadY);
+    ini.list(at(I::kList), L::kListX, L::kListY, L::kListW, L::kListH, L::kColOffset, L::kColLimit, L::kColumns,
+             L"TXT_LAZY_BRIEF_LIST_INFO");
+    ini.text(at(I::kPromptTitle), L"MediumTextLeft", kLobbyBlankKey, L::kRightX, L::kPromptTitleY);
+    static const wchar_t* const kOptText[L::kOptions] = {L"TXT_LAZY_BRIEF_OPT_HOLD", L"TXT_LAZY_BRIEF_OPT_CRUISE",
+                                                         L"TXT_LAZY_BRIEF_OPT_TAKEOFF", L"TXT_LAZY_BRIEF_OPT_TOT"};
+    for (int i = 0; i < L::kOptions; ++i) {
+        const int y = L::kOptY + L::kOptStep * i;
+        ini.button(at(I::kOption + i), L"", L"LargerTextLeft", kOptText[i], L::kRightX, y, L"TXT_LAZY_BRIEF_OPT_INFO");
+        ini.text(at(I::kReason + i), L"MediumTextLeft", kLobbyBlankKey, L::kRightX, y + L::kReasonDy);
+        ini.text(at(I::kGrey + i), L"LazyBriefGreyText", kLobbyBlankKey, L::kRightX, y + L::kReasonDy);
+    }
+    ini.button(at(I::kApply), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_APPLY", L::kApplyX, L::kApplyY, L"TXT_LAZY_BRIEF_APPLY_INFO");
+    ini.button(at(I::kCancel), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_CANCEL", L::kCancelX, L::kCancelY, L"TXT_LAZY_BRIEF_CANCEL_INFO");
+    // The Back button posts a go-to for one of these (as the Hangar's way back does), by the session's role; off screen.
+    for (const auto& [item, dest] : {std::pair{I::kReturnHost, kLobbyHostScreen}, std::pair{I::kReturnJoin, kLobbyJoinScreen}}) {
+        ini.t += L"[" + std::wstring(at(item)) + L"]\r\n";
+        ini.line(L"MenuItemType", L"TEXTBUTTON");
+        ini.line(L"DestinationMenu", dest);
+        ini.line(L"TextSetting", L"LargerTextLeft");
+        ini.line(L"ButtonSetting", L"MenuButtonSetting");
+        ini.line(L"TextStringID", kLobbyBlankKey);
+        ini.line(L"TextPosition", L"-200,-200");
+        ini.line(L"Active", L"FALSE");
+        ini.line(L"Enabled", L"FALSE");
+        ini.t += L"\r\n";
     }
 }
 
@@ -351,7 +428,7 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
     const std::wstring low = lower(text);
-    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen}) {
+    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
         if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
     }
     // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
@@ -395,6 +472,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
 
     session_screen(ini, true, menu_code_dll);
     session_screen(ini, false, menu_code_dll);
+    brief_screen(ini, menu_code_dll);
 
     // The stock screen title style lives in TitleTextSetting.ini, which MenuSystem.ini does not include.
     ini.t += L"[LazyLobbyTitleText]\r\n"
@@ -413,8 +491,10 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
              L"Position=999,25\r\n";
     // The seat rows' colours (MediumTextLeft otherwise): your seat green, another pilot's blue, a free one yellow, all
     // light enough for the dark panel.
+    // The brief's greyed (refused option) and highlighted (cruise power at or above 100%) lines use the same text style.
     for (const auto& [name, colour] : {std::pair{L"LazyRowOwnText", L"110,230,110"}, std::pair{L"LazyRowOtherText", L"130,180,255"},
-                                       std::pair{L"LazyRowOpenText", L"235,215,90"}}) {
+                                       std::pair{L"LazyRowOpenText", L"235,215,90"}, std::pair{L"LazyBriefGreyText", L"150,150,150"},
+                                       std::pair{L"LazyBriefOverText", L"255,120,80"}}) {
         ini.t += L"[" + std::wstring(name) + L"]\r\n"
                  L"TextFontName=Arial\r\n"
                  L"TextSize=16\r\n"

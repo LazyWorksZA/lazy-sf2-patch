@@ -125,6 +125,9 @@ void loadout_loaded(uint32_t mission_id);
 void loadout_moment(const char* why, bool send = true);
 /// <summary>loadout_sync.cpp: the lobby session ended; what it held is forgotten.</summary>
 void loadout_session_end();
+/// <summary>loadout_sync.cpp, menu thread: the stores of a flight's lead aircraft (member 0) as this PC's game holds them now;
+/// false when no lobby mission is loaded here yet.</summary>
+bool loadout_flight_stations(int flight, std::vector<net::LoadoutStation>* out);
 /// <summary>route_sync.cpp, menu thread: the lobby's shared mission `mission_id` as received (host: as published), kept as it is.
 /// Another id drops the old one and everything built on it.</summary>
 void route_mission_held(uint32_t mission_id, const std::vector<uint8_t>& msn);
@@ -157,6 +160,14 @@ bool route_submit(net::RouteKind kind, std::string summary, const route::Plan& b
 bool route_undo(uint32_t seq, std::string summary, std::string& refusal);
 /// <summary>route_sync.cpp, menu thread: the host refused this pilot's newest edit (once), as a sentence for the screen.</summary>
 bool route_poll_refusal(std::string* text);
+/// <summary>route_sync.cpp, menu thread: the held mission's table entries, oldest first (false without a held mission).</summary>
+bool route_entries(std::vector<net::RouteEdit>* out);
+/// <summary>route_sync.cpp, menu thread: the plan as it was before the table's newest entry (false when the table is empty).</summary>
+bool route_plan_before_newest(route::Plan* out);
+/// <summary>lobby_brief_screen.cpp, menu thread: the lobby brief's absorb prompt for a route edit made anywhere (a leg typed
+/// on the brief, a waypoint dragged on a map): `edited` is the plan right after the change, `flight` its index. The prompt
+/// shows on the brief screen; Apply sends the change through route_submit.</summary>
+void brief_open_prompt(const route::Plan& edited, int flight);
 /// <summary>host.cpp, a hosted lobby: the host's own route entry; the route entries numbered after `after`; the flights pilots'
 /// edits are checked against. False outside a hosted lobby.</summary>
 bool host_route_local(const net::RouteEdit& m, net::RouteResult* result);

@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
+#include "hooks/lobby_menu.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
@@ -102,7 +103,7 @@ uint32_t g_closed = 0;         // host: the Launch whose late joins were closed 
 uint32_t g_session = 0;        // client: the host session the roster comes from (a new one resets the Launch state)
 bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
-enum class Screen { Connect, Host, Join };
+enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
@@ -608,6 +609,20 @@ void* list_iface() {
     return l;
 }
 
+/// <summary>The TEXTLIST item `item`, if it is the list interface the menu system has (else nullptr, logged once).</summary>
+void* list_of(int item) {
+    void* l = item_iface(item, kIfaceList);
+    if (!l) return nullptr;
+    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+    if (!mnu_dll || *static_cast<void**>(l) != at_rva(mnu_dll, kListVtableRva)) {
+        static bool logged = false;
+        if (!logged) LOG("lobby: the brief's list is not as expected (interface %p); it stays empty", l);
+        logged = true;
+        return nullptr;
+    }
+    return l;
+}
+
 /// <summary>The flight (index in g_model.flights) the pane shows: the picked one while it exists, else the pilot's own.</summary>
 int current_flight() {
     int fi = g_picked ? P::find_flight(g_model, g_picked_index) : -1;
@@ -1061,6 +1076,10 @@ void session_click(int item) {
         case session_item::kHostBriefing:
             if (host) host_briefing(item);
             break;
+        case session_item::kBrief:
+            LOG("lobby: Brief: opening the brief screen");
+            post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
+            break;
         case session_item::kTabFlights:
         case session_item::kTabPilots: {
             const P::Tab t = item == session_item::kTabFlights ? P::Tab::Flights : P::Tab::Pilots;
@@ -1114,6 +1133,8 @@ public:
         if (g_mnu) {
             if (g_screen == Screen::Connect) {
                 connect_frame();
+            } else if (g_screen == Screen::Brief) {
+                brief_screen_frame();
             } else {
                 poll_list();
                 session_frame();
@@ -1125,7 +1146,7 @@ public:
     virtual void refresh() {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
-        if (g_screen != Screen::Connect && is_esc(ev)) {
+        if ((g_screen == Screen::Host || g_screen == Screen::Join) && is_esc(ev)) {
             // The game has no yes/no box we can use here: Esc does not end a session (the Close / Leave button does).
             set_status(g_screen == Screen::Host ? L"Esc does not close the session: use Close session."
                                                 : L"Esc does not leave the session: use Leave.");
@@ -1135,6 +1156,8 @@ public:
         if (item <= 0) return;
         if (g_screen == Screen::Connect) {
             connect_click(item);
+        } else if (g_screen == Screen::Brief) {
+            brief_screen_click(item);
         } else {
             session_click(item);
         }
@@ -1145,6 +1168,7 @@ LobbyHandler g_handler;
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
 Screen identify_screen() {
+    if (item_iface(brief_item::kSpeedEdit, kIfaceEdit)) return Screen::Brief;
     if (item_iface(lobby_item::kAddress, kIfaceEdit)) return Screen::Connect;
     return net_session_role() == NetRole::Host ? Screen::Host : Screen::Join;
 }
@@ -1206,7 +1230,7 @@ void log_overridden_screen_files() {
     std::wstring game = (n && n < MAX_PATH) ? exe : L"";
     game = game.substr(0, game.find_last_of(L'\\') + 1);
     const std::wstring data = config::game_data_dir();
-    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen}) {
+    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
         for (const std::wstring& dir : {game, game + L"Menu\\", data.empty() ? data : data + L"\\Menu\\"}) {
             if (dir.empty()) continue;
             const std::wstring file = dir + screen + L".ini";
@@ -1231,6 +1255,63 @@ void pin_this_module() {
 }  // namespace
 
 bool lobby_select_theatre(const std::string& theatre) { return select_terrain(theatre); }
+
+namespace lobby_menu {
+
+void set_text(int item, const wchar_t* text) { hooks::set_text(item, text); }
+
+std::wstring edit_text(int item) {
+    wchar_t buf[64] = {};
+    if (void* e = item_iface(item, kIfaceEdit)) reinterpret_cast<GetText_t>(vtable_slot(e, kEditGet))(e, nullptr, buf, _countof(buf));
+    buf[_countof(buf) - 1] = L'\0';
+    return buf;
+}
+
+void set_edit(int item, const wchar_t* text) {
+    if (void* e = item_iface(item, kIfaceEdit)) reinterpret_cast<SetText_t>(vtable_slot(e, kEditSet))(e, nullptr, text ? text : L"");
+}
+
+void post(int cmd, int arg) {
+    if (g_mnu) hooks::post(cmd, arg);
+}
+
+bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top, int selected, int visible_rows) {
+    void* l = list_of(item);
+    if (!l) return false;
+    const int top = keep_top ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetTop))(l, nullptr) : 0;
+    reinterpret_cast<ListGet_t>(vtable_slot(l, kListClear))(l, nullptr);
+    for (size_t i = 0; i < rows.size(); ++i)
+        for (int c = 0; c < picker::kColumns; ++c)
+            if (!rows[i].cell[c].empty())
+                reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c, rows[i].cell[c].c_str(),
+                                                                              kCellLeft, rows[i].selectable() ? 1 : 0);
+    const int last = std::max(0, static_cast<int>(rows.size()) - visible_rows);
+    reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
+    reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, selected);
+    return true;
+}
+
+int list_selected(int item) {
+    void* l = list_of(item);
+    return l ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetSelected))(l, nullptr) : -1;
+}
+
+void list_select(int item, int row) {
+    if (void* l = list_of(item)) reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, row);
+}
+
+Who who() {
+    Who w;
+    w.host = net_session_role() == NetRole::Host;
+    const Roster r = read_roster(w.host);
+    if (!r.have) return w;
+    w.you = r.you;
+    for (size_t i = 0; i < r.count; ++i)
+        if (r.rows[i].callsign[0] && r.rows[i].seat != net::kNoSeat) w.seats.push_back(r.rows[i].seat);
+    return w;
+}
+
+}  // namespace lobby_menu
 
 bool lobby_host_briefing() { return g_host_briefing.load(); }
 
@@ -1443,6 +1524,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {
         init_connect_screen();
+    } else if (g_screen == Screen::Brief) {
+        brief_screen_open();
     } else {
         init_session_screen();
     }
@@ -1451,6 +1534,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 
 /// <summary>Menu-code exit: the menu system calls it when the lobby screen closes, before it frees the DLL reference.</summary>
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
+    if (g_screen == Screen::Brief) brief_screen_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;
     g_sys = nullptr;

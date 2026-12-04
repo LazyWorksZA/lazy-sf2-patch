@@ -12,6 +12,8 @@ inline constexpr wchar_t kLobbyScreen[] = L"NetworkConnectScreen";
 /// <summary>The lobby's screens while hosting and while joined (same menu code, see lobby_screen.cpp).</summary>
 inline constexpr wchar_t kLobbyHostScreen[] = L"LazyLobbyHostScreen";
 inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
+/// <summary>The brief: package timing, leg edits, the performance card and the change log (opened from the host and join screens).</summary>
+inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
 
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
@@ -55,6 +57,38 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
     {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
+    {L"TXT_LAZY_LOBBY_BRIEF", L"Brief"},
+    {L"TXT_LAZY_LOBBY_BRIEF_INFO", L"Package timing, routes and the performance card for the flights."},
+    {L"TXT_LAZY_BRIEF_BACK", L"Back"},
+    {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
+    {L"TXT_LAZY_BRIEF_PREV", L"<"},
+    {L"TXT_LAZY_BRIEF_NEXT", L">"},
+    {L"TXT_LAZY_BRIEF_PREV_INFO", L"The previous objective."},
+    {L"TXT_LAZY_BRIEF_NEXT_INFO", L"The next objective."},
+    {L"TXT_LAZY_BRIEF_SPEED", L"Speed"},
+    {L"TXT_LAZY_BRIEF_ALT", L"Altitude"},
+    {L"TXT_LAZY_BRIEF_EDIT_INFO", L"Type a value in the game's units, then press Change."},
+    {L"TXT_LAZY_BRIEF_CHANGE", L"Change"},
+    {L"TXT_LAZY_BRIEF_CHANGE_INFO", L"Change the selected leg. The flight's lead and the host can."},
+    {L"TXT_LAZY_BRIEF_TAB_TIMING", L"Timing"},
+    {L"TXT_LAZY_BRIEF_TAB_LEGS", L"Legs"},
+    {L"TXT_LAZY_BRIEF_TAB_LOG", L"Change log"},
+    {L"TXT_LAZY_BRIEF_TAB_TIMING_INFO", L"Take-off, hold and time on target of the objective's flights."},
+    {L"TXT_LAZY_BRIEF_TAB_LEGS_INFO", L"The selected flight's legs. Click one to edit it."},
+    {L"TXT_LAZY_BRIEF_TAB_LOG_INFO", L"Every change to the plan, newest first."},
+    {L"TXT_LAZY_BRIEF_UNDO", L"Undo"},
+    {L"TXT_LAZY_BRIEF_UNDO_INFO", L"Take back the selected change. Only the host can."},
+    {L"TXT_LAZY_BRIEF_LIST_INFO", L"Click a flight, a leg or a change."},
+    {L"TXT_LAZY_BRIEF_PROMPT", L"Absorb the change with:"},
+    {L"TXT_LAZY_BRIEF_OPT_HOLD", L"Hold"},
+    {L"TXT_LAZY_BRIEF_OPT_CRUISE", L"Cruise speed"},
+    {L"TXT_LAZY_BRIEF_OPT_TAKEOFF", L"Take-off"},
+    {L"TXT_LAZY_BRIEF_OPT_TOT", L"TOT"},
+    {L"TXT_LAZY_BRIEF_OPT_INFO", L"Choose what takes up the time change, then press Apply."},
+    {L"TXT_LAZY_BRIEF_APPLY", L"Apply"},
+    {L"TXT_LAZY_BRIEF_APPLY_INFO", L"Make the change."},
+    {L"TXT_LAZY_BRIEF_CANCEL", L"Cancel"},
+    {L"TXT_LAZY_BRIEF_CANCEL_INFO", L"Drop the change."},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -123,10 +157,65 @@ inline constexpr int row_of_button(int item) {
                : -1;
 }
 inline constexpr int kCount = kRowFirst + kRowItems * kSeatRows - 1;
-inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the Hangar, read-only)
+inline constexpr int kBrief = kCount + 1;         // Brief (the brief screen), on both screens
+inline constexpr int kHostBriefing = kCount + 2;  // the host screen only: Briefing... (the Hangar, read-only)
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
+
+/// <summary>Pixel positions of the brief screen (1024x768): the objective switcher and banner on top, the map's reserved
+/// rectangle (nothing is drawn in it), the card and the leg editor and the absorb prompt in the right column, and one
+/// TEXTLIST (timing, legs or change log) under the map. The list's columns serve all three tabs.</summary>
+namespace brief_layout {
+inline constexpr int kBackX = 48, kBackY = 694;
+inline constexpr int kPrevX = 108, kNextX = 134, kAreaX = 164, kAreaY = 150, kBannerX = 108, kBannerY = 178;
+inline constexpr int kMapX = 108, kMapY = 204, kMapW = 600, kMapH = 286;
+inline constexpr int kRightX = 724, kCardTitleY = 204, kCardY = 228, kCardStep = 22, kCardLines = 6;
+inline constexpr int kSpeedY = 374, kAltY = 402, kEditX = 800, kEditW = 136, kChangeY = 430, kNoteY = 458;
+inline constexpr int kTabY = 498, kTabTimingX = 108, kTabLegsX = 200, kTabLogX = 270, kUndoX = 420;
+inline constexpr int kHeadY = 524, kListX = 108, kListY = 546, kListW = 600, kListH = 144;
+inline constexpr int kRowStep = 22, kListRows = kListH / kRowStep;
+inline constexpr int kColumns = 5;
+inline constexpr int kColOffset[kColumns] = {0, 74, 198, 290, 414};
+inline constexpr int kColLimit[kColumns] = {70, 0, 0, 0, 186};
+inline constexpr int kPromptTitleY = 486, kOptY = 508, kOptStep = 40, kReasonDy = 20, kOptions = 4;
+inline constexpr int kApplyX = 976, kApplyY = 694, kCancelX = 880, kCancelY = 694;
+}  // namespace brief_layout
+
+/// <summary>The brief screen's MenuItemNNN numbers. Item 16 is an EDIT: the menu code tells this screen from the connect
+/// screen by it (the connect screen's EDITs are items 9 and 15).</summary>
+namespace brief_item {
+inline constexpr int kBack = 1;  // also what Esc reports
+inline constexpr int kTitle = 2;
+inline constexpr int kPrev = 3;
+inline constexpr int kNext = 4;
+inline constexpr int kArea = 5;
+inline constexpr int kBanner = 6;
+inline constexpr int kCardTitle = 7;
+inline constexpr int kCard = 8;       // six lines: 8..13
+inline constexpr int kCardOver = 14;  // the last line again, highlighted when the cruise power is at or above 100%
+inline constexpr int kSpeedLabel = 15;
+inline constexpr int kSpeedEdit = 16;
+inline constexpr int kAltLabel = 17;
+inline constexpr int kAltEdit = 18;
+inline constexpr int kChange = 19;
+inline constexpr int kNote = 20;
+inline constexpr int kTabTiming = 21;
+inline constexpr int kTabLegs = 22;
+inline constexpr int kTabLog = 23;
+inline constexpr int kUndo = 24;
+inline constexpr int kColHead = 25;  // five headings: 25..29
+inline constexpr int kList = 30;
+inline constexpr int kPromptTitle = 31;
+inline constexpr int kOption = 32;   // four buttons: 32..35 (Hold, Cruise speed, Take-off, TOT)
+inline constexpr int kReason = 36;   // each one's reason text: 36..39
+inline constexpr int kGrey = 40;     // ... and the same text greyed, for a refused option: 40..43
+inline constexpr int kApply = 44;
+inline constexpr int kCancel = 45;
+inline constexpr int kReturnHost = 46;  // hidden buttons the Back button's click goes through (to the host or join screen)
+inline constexpr int kReturnJoin = 47;
+inline constexpr int kCount = 47;
+}  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>
 inline constexpr int kLobbyAddressChars = 63;

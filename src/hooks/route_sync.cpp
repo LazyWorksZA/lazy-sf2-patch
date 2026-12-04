@@ -118,7 +118,7 @@ const char* refusal_text(net::RouteResult r) {
     case net::RouteResult::HostOnly: return "Only the host can undo.";
     case net::RouteResult::NoUndoTarget: return "There is nothing to undo.";
     case net::RouteResult::TooBig: return "The change is too big to send.";
-    case net::RouteResult::Launched: return "The flight has started: the routes are fixed.";
+    case net::RouteResult::Launched: return "The flight has launched. Changes are closed.";
     case net::RouteResult::Full: return "No more route changes can be made in this session.";
     default: return "The change is not valid.";
     }
@@ -309,6 +309,24 @@ bool route_poll_refusal(std::string* text) {
     uint32_t base = 0;
     if (!world_route_refusal(&r, &base)) return false;
     *text = refusal_text(r);
+    return true;
+}
+
+bool route_entries(std::vector<net::RouteEdit>* out) {
+    out->clear();
+    if (!g_have) return false;
+    uint32_t seq = 0;
+    held_entries(out, &seq);
+    return true;
+}
+
+bool route_plan_before_newest(route::Plan* out) {
+    std::vector<net::RouteEdit> entries;
+    if (!route_entries(&entries) || entries.empty()) return false;
+    entries.pop_back();
+    std::vector<bool> touched;
+    size_t skipped = 0;
+    *out = route::apply_entries(g_plan, entries, &touched, &skipped);
     return true;
 }
 

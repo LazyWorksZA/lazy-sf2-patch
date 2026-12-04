@@ -42,6 +42,7 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
+#include "hooks/lobby_brief.h"
 #include "hooks/route_plan.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_lineup.h"
@@ -3454,8 +3455,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
-           "contiguous item counts: connect 16, join 52, host 53");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kBrief,
+           "contiguous item counts: connect 16, join 53, host 54");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -3535,6 +3536,40 @@ void lobby_splice_tests() {
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
 
+    {   // The brief screen: the item numbers the menu code addresses, the empty map rectangle, the shared Brief buttons.
+        namespace BI = brief_item;
+        namespace BL = brief_layout;
+        const std::wstring b = kLobbyBriefScreen;
+        expect(section(b).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(b) == BI::kCount && BI::kCount == 47 &&
+                   has(h, session_item::kBrief, L"DestinationMenu=" + b) && has(j, session_item::kBrief, L"DestinationMenu=" + b) &&
+                   has(h, session_item::kHostBriefing, L"DestinationMenu=HangarScreen"),
+               "the brief screen has this DLL as menu code, 47 items, and a Brief button on the host and join screens");
+        expect(has(b, BI::kSpeedEdit, L"MenuItemType=EDIT") && has(b, BI::kAltEdit, L"MenuItemType=EDIT") &&
+                   has(b, BI::kSpeedEdit, L"TextBufferSize=16") && has(b, BI::kSpeedEdit, L"Width=" + std::to_wstring(BL::kEditW)) &&
+                   !has(c, BI::kSpeedEdit, L"MenuItemType=EDIT") && !has(h, BI::kSpeedEdit, L"MenuItemType=EDIT") &&
+                   !has(b, lobby_item::kAddress, L"MenuItemType=EDIT") && !has(b, lobby_item::kPassword, L"MenuItemType=EDIT"),
+               "the brief's speed and altitude fields are EDITs; item 16 is an EDIT only on this screen");
+        expect(has(b, BI::kList, L"MenuItemType=TEXTLIST") && has(b, BI::kList, L"GenerateEventMessage=FALSE") &&
+                   has(b, BI::kList, L"Position=" + std::to_wstring(BL::kListX) + L"," + std::to_wstring(BL::kListY)) &&
+                   has(b, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(b, BI::kApply, L"MenuItemType=TEXTBUTTON") &&
+                   has(b, BI::kOption + 3, L"TextStringID=TXT_LAZY_BRIEF_OPT_TOT") && has(b, BI::kGrey, L"TextSetting=LazyBriefGreyText") &&
+                   has(b, BI::kCardOver, L"TextSetting=LazyBriefOverText") && s.find(L"[LazyBriefGreyText]\r\n") != std::wstring::npos,
+               "the brief's list, buttons, option rows and card highlight are laid out");
+        // Nothing is drawn in the map's rectangle (Task 10 fills it), and the right column clears it.
+        bool clear = BL::kRightX >= BL::kMapX + BL::kMapW && BL::kTabY > BL::kMapY + BL::kMapH && BL::kListX + BL::kListW <= BL::kRightX &&
+                     BL::kOptY + BL::kOptStep * (BL::kOptions - 1) + BL::kReasonDy + BL::kRowStep < BL::kApplyY && BL::kListY + BL::kListH <= 692;
+        for (int n = 1; n <= BI::kCount; ++n) {
+            const std::wstring item = section(item_name(b, n));
+            const size_t tp = item.find(L"TextPosition=");
+            const size_t pp = item.find(L"\r\nPosition=");
+            const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
+            if (at == std::wstring::npos) continue;
+            int x = 0, y = 0;
+            if (swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
+            clear &= !(x < BL::kMapX + BL::kMapW && x >= BL::kMapX && y >= BL::kMapY && y < BL::kMapY + BL::kMapH);
+        }
+        expect(clear, "no brief item starts in the map's 600x286 rectangle, and the columns do not overlap");
+    }
     bool keys_known = true;
     for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {
         const std::wstring key = s.substr(p, s.find_first_of(L"\r\n", p) - p);
@@ -14558,6 +14593,152 @@ void perf_card_tests() {
            "dry thrust fades out at the Mach limit");
 }
 
+// The lobby brief's rows and texts.
+void lobby_brief_tests() {
+    tprintf("lobby brief\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    // A flight holds 45 s at its first waypoint (a marshal point), then flies 10 km at 200 m/s to its objective: TOT = StartTime + 95.
+    auto flight = [](const char* name, const char* task, const char* area, float tot, const char* type = "Test Jet") {
+        R::Flight f;
+        f.name = name;
+        f.type = type;
+        f.alignment = "friendly";
+        f.mission_type = task;
+        f.target_area = area;
+        f.start = tot - 95;
+        R::Waypoint a;
+        a.cmd = R::Cmd::Marshal;
+        a.speed_tas = 200;
+        a.alt = 3000;
+        a.loiter = 45;
+        R::Waypoint b;
+        b.cmd = R::Cmd::Objective;
+        b.objective = true;
+        b.x = 10000;
+        b.speed_tas = 200;
+        b.alt = 3000;
+        f.wps = {a, b};
+        return f;
+    };
+    R::Plan before;
+    before.flights = {flight("ANVIL", "STRIKE", "Depot", 39267), flight("GOPHER", "ESCORT", "Depot", 39270),
+                      flight("SWEEP", "SWEEP", "Depot", 39200), flight("OTHER", "STRIKE", "Bridge", 20000)};
+    R::Plan after = before;
+    after.flights[0].start = 39376 - 95;  // the strike's TOT moved 1:49 later
+    after.flights[1].start = 39379 - 95;
+    const std::vector<int> pkg = B::area_flights(after, "Depot");
+    expect(pkg.size() == 3 && pkg[0] == 0 && pkg[1] == 1 && pkg[2] == 2, "the area's flights: the package first, then the others at that area");
+    expect(B::areas(after) == std::vector<std::string>({"Depot", "Bridge"}), "the objective switcher lists the target areas with friendly flights");
+    const auto rows = B::timing_rows(after, pkg, &before, 0);
+    expect(rows.size() == 3 && rows[0].cell[3] == L"10:56:16 \u25B2 +1:49", "a changed TOT cell reads the time, an arrow and the shift");
+    expect(rows[0].cell[1] == L"10:54:41 \u25B2 +1:49", "the take-off cell shows its shift too");
+    expect(rows[0].cell[2] == L"0:45", "an unchanged hold shows no marker");
+    expect(rows[2].cell[4] == L"now 2:56 ahead of the strike", "a sweep outside the package that did not move gets the check text");
+    expect(rows[2].cell[3] == L"10:53:20", "a TOT that did not move has no marker");
+    expect(rows[1].cell[4] == L"in the package", "a flight inside the package says so");
+    expect(B::timing_rows(after, pkg, nullptr, 0)[0].cell[3] == L"10:56:16", "no earlier plan: no markers");
+    {
+        R::Plan early = before;
+        early.flights[2].start = 39300 - 95;
+        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[3] == L"10:55:00 \u25B2 +1:40", "a later TOT");
+        early.flights[2].start = 39100 - 95;
+        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[3] == L"10:51:40 \u25BC -1:40", "an earlier TOT");
+        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[4] == L"now 2:47 ahead of the strike", "the check follows the strike");
+        early.flights[2].start = 39500 - 95;
+        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[4] == L"now 3:53 behind the strike", "behind the strike");
+    }
+
+    // Legs: default or set, in the display unit; indicated speed.
+    R::Flight lf = before.flights[0];
+    lf.wps[1].set_speed = true;
+    lf.wps[1].speed_tas = 250;
+    const auto legs = B::leg_rows(lf, nullptr, 0);
+    expect(legs.size() == 2 && legs[0].cell[3] == L"default" && legs[1].cell[3] == L"set", "legs read default or set");
+    expect(legs[1].cell[0] == L"2 Target" && legs[1].cell[2] == L"9800 ft", "a leg row names the point and shows the altitude");
+    expect(B::leg_rows(lf, nullptr, 1)[1].cell[2] == L"3000 m", "metric altitude");
+    expect(legs[1].flight == 1 && legs[0].selectable(), "a leg row carries its waypoint index");
+    {
+        R::Flight bf = lf;
+        bf.wps[1].speed_tas = 200;
+        expect(B::leg_rows(lf, &bf, 0)[1].cell[4] == L"changed" && B::leg_rows(lf, &bf, 0)[0].cell[4].empty(), "a leg the last edit changed is marked");
+    }
+
+    // The card.
+    perf::Card c;
+    c.takeoff = 93.0f;
+    c.climb = 268.0f;
+    c.cruise = 220.8f;
+    c.approach = 140.0f;
+    c.stall = 77.7f;
+    c.cruise_power = 0.612f;
+    const std::vector<std::string> lines = B::card_lines(c, 0);
+    expect(lines.size() == 6 && lines[0] == "Take-off ~181 kt" && lines[3] == "Approach ~272 kt" && lines[5] == "Cruise power 61% mil",
+           "the card has six lines, with ~ on take-off and approach");
+    expect(lines[1] == "Climb 521 kt" && lines[2] == "Cruise 429 kt" && lines[4] == "Stall 151 kt", "the card's speeds in knots");
+    expect(B::card_lines(c, 1)[2] == "Cruise 795 km/h", "the card in km/h");
+    perf::Card none;
+    expect(B::card_lines(none, 0)[0] == "Take-off \xE2\x80\x94" && B::card_lines(none, 0)[5] == "Cruise power \xE2\x80\x94", "an unknown value is a dash");
+
+    // The absorb prompt.
+    R::Plan edited = before;
+    edited.flights[0].wps[1].x = 60000;  // a longer route
+    auto lim = [](const std::string&) { return R::Limits{0.0f, 1e9f, 1e9f}; };
+    const std::vector<R::Option> opts = R::options(before, edited, 0, lim, 0);
+    const std::vector<std::string> ol = B::option_lines(opts);
+    expect(ol.size() == 4 && !opts[0].allowed, "the hold cannot absorb a longer route when it is short");
+    expect(ol[0].find(opts[0].reason) != std::string::npos && !opts[0].reason.empty(), "a refused option's line contains its reason");
+    expect(opts[2].allowed && ol[2].find("earlier") != std::string::npos, "the take-off option says it moves earlier");
+    std::vector<R::Option> shift = opts;
+    shift[2].new_mission_start_shift = -75;
+    expect(B::prompt_warning(shift) == "Every other flight waits 1:15 longer", "a take-off before the mission start warns the others");
+    expect(B::prompt_warning(opts).empty(), "no warning when the mission start stays");
+
+    // Who may edit, and what the fields take.
+    expect(B::can_edit(true, -1, {}, 3) && !B::can_edit(false, -1, {}, 3), "the host edits any flight");
+    expect(B::can_edit(false, 8, {8, 9, 4}, 2) && !B::can_edit(false, 9, {8, 9, 4}, 2) && !B::can_edit(false, 4, {8, 9, 4}, 2),
+           "the lead is the lowest human seat in the flight (seat / 4)");
+    expect(!B::can_edit(false, 8, {8}, 0), "a pilot cannot edit another flight");
+    expect(B::parse_alt("5000", 0).value() > 1523.0f && B::parse_alt("5000 ft", 0).value() < 1525.0f && B::parse_alt("1500 m", 1).value() == 1500.0f,
+           "typed altitudes");
+    expect(!B::parse_alt("abc", 0) && !B::parse_alt("-5", 0) && !B::parse_alt("100 m", 0), "bad altitudes are refused");
+    const R::Flight el = B::edit_leg(before.flights[0], 1, R::parse_speed("432 kt", 0), B::parse_alt("5000", 0));
+    expect(el.wps[1].set_speed && el.wps[1].set_alt && std::fabs(el.wps[1].alt - 1524.0f) < 0.5f &&
+               std::fabs(R::ias_from_tas(el.wps[1].speed_tas, el.wps[1].alt) - 432.0f / 1.94268f) < 0.1f,
+           "a leg edit stores the typed indicated speed as a true airspeed at the typed altitude");
+    const R::Flight ea = B::edit_leg(before.flights[0], 1, std::nullopt, B::parse_alt("5000", 0));
+    expect(ea.wps[1].speed_tas == before.flights[0].wps[1].speed_tas && ea.wps[1].set_alt && !ea.wps[1].set_speed,
+           "an altitude edit keeps the true airspeed");
+    const std::string sum = B::change_summary(before.flights[0], el, R::Absorb::Takeoff, 0);
+    expect(sum.size() <= 80 && sum.find("ANVIL") == 0 && sum.find("432 kt") != std::string::npos && sum.find("take-off") != std::string::npos,
+           "a change summary names the flight, the leg and what absorbs it");
+    {
+        const std::string tot_sum = B::change_summary(before.flights[0], el, R::Absorb::Tot, 1);
+        expect(std::all_of(tot_sum.begin(), tot_sum.end(), [](char ch) { return ch >= 0x20 && ch < 0x7f; }), "a summary is printable ASCII");
+    }
+    expect(B::same_plan(before, before) && !B::same_plan(before, after) && !B::same_plan(before, edited), "plans compare by start and route");
+
+    // The change log.
+    std::vector<RouteEdit> edits(3);
+    edits[0].seq = 1;
+    edits[0].kind = RouteKind::LineUp;
+    edits[0].author = "host";
+    edits[0].summary = "Line-up";
+    edits[1].seq = 2;
+    edits[1].author = "ASP 1";
+    edits[1].summary = "ASP leg 2: 450 kt";
+    edits[2].seq = 3;
+    edits[2].kind = RouteKind::Undo;
+    edits[2].undoes = 2;
+    edits[2].author = "host";
+    edits[2].summary = "Undo of #2";
+    const auto log = B::log_rows(edits);
+    expect(log.size() == 3 && log[0].cell[0] == L"#3" && log[0].cell[2] == L"Undo" && log[0].flight == 2 && log[2].cell[0] == L"#1" && log[2].cell[2] == L"Line-up",
+           "the log lists the newest edit first, with its kind");
+    expect(log[1].cell[1] == L"ASP 1" && log[1].cell[3] == L"ASP leg 2: 450 kt", "the log row shows the author and the summary");
+    expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -14593,6 +14774,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
         lobby_loopback_tests();
         lobby_launch_tests();
+        lobby_brief_tests();
         return finish();
     }
     traffic_line_format();
@@ -14672,6 +14854,7 @@ int main(int argc, char** argv) {
     lobby_book_tests();
     lobby_loopback_tests();
     lobby_launch_tests();
+    lobby_brief_tests();
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();

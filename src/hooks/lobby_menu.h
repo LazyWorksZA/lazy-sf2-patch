@@ -1,0 +1,42 @@
+#pragma once
+// What the lobby's other menu code (the brief screen, lobby_brief_screen.cpp) uses of lobby_screen.cpp's menu access. All
+// of it on the menu thread, while one of the lobby's screens is open.
+#include <string>
+#include <vector>
+
+#include "hooks/lobby_picker.h"
+
+namespace LazyWorks::SF2Patch::hooks::lobby_menu {
+
+inline constexpr int kCmdGoTo = 3;  // go to the item's DestinationMenu
+inline constexpr int kCmdBack = 4;  // go back (the stock Cancel buttons post it)
+
+/// <summary>Sets a TEXT item's text (never empty: see kLobbyBlankKey).</summary>
+void set_text(int item, const wchar_t* text);
+std::wstring edit_text(int item);
+void set_edit(int item, const wchar_t* text);
+/// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
+void post(int cmd, int arg);
+/// <summary>Replaces the rows of the TEXTLIST `item` (the scroll position kept when keep_top) and selects `selected` (-1: none).
+/// False if the list is not the one analysed.</summary>
+bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top, int selected, int visible_rows);
+int list_selected(int item);  // -1: none
+void list_select(int item, int row);
+
+/// <summary>This pilot as the roster shows it: the host flag, its seat (-1: none) and every pilot's seat.</summary>
+struct Who {
+    bool host = false;
+    int you = -1;
+    std::vector<int> seats;
+};
+Who who();
+
+}  // namespace LazyWorks::SF2Patch::hooks::lobby_menu
+
+namespace LazyWorks::SF2Patch::hooks {
+/// <summary>lobby_brief_screen.cpp: the brief screen's menu code, driven by lobby_screen.cpp's handler (frame, click, open, close).</summary>
+void brief_screen_open();
+void brief_screen_frame();
+void brief_screen_click(int item);
+void brief_screen_close();
+}  // namespace LazyWorks::SF2Patch::hooks

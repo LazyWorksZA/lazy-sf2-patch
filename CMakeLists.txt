@@ -56,6 +56,7 @@ add_library(lazysf2 SHARED
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
     src/hooks/lobby_screen.cpp
+    src/hooks/lobby_brief_screen.cpp
     src/hooks/net_session.cpp
     src/hooks/content_hash.cpp
     src/hooks/mission_content.cpp
