@@ -13241,29 +13241,53 @@ void route_loopback_tests() {
     for (size_t i = 0; i < got3.size(); ++i) ordered = ordered && got3[i].seq == i + 1;
     expect(late && ordered && got3[13].origin == 0 && got3[13].author == "ALPHA" && got3[13].after[0].wps[0].x == 21,
            "a pilot that joins later receives the whole table, in the host's order, 8 an answer");
-    // A new mission empties the table; the pilots learn its generation from the roster, so the first edit can be a pilot's.
-    LobbyRosterMsg before_roster{};
-    lead.roster(&before_roster, &rtt);
-    core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 3});
-    core.set_route_model(rmodel(78));
-    expect(core.routes_after(0, &mission, &seq).empty() && mission == 78, "a new mission empties the host's table");
-    const uint32_t next = seq;
+    // A new mission empties the table. A pilot's edit stamps the generation it holds (from the roster): sent before the new
+    // roster arrives it is refused WrongEpoch and the pilot is told; once the roster has come, its next edit is taken.
+    // The window is a round wide, so try a few missions until the first edit loses the race against the roster.
+    LobbyRosterMsg held_roster{};
+    lead.roster(&held_roster, &rtt);
+    bool stale_epoch = false;
+    uint32_t cur = 77;
+    uint32_t next = 0;
+    for (uint32_t k = 0; k < 6 && !stale_epoch; ++k) {
+        cur = 78 + k;
+        core.set_mission(std::vector<uint8_t>(10, static_cast<uint8_t>(2 + k)), cur, 10, SeatPlan{4, 3});
+        core.set_route_model(rmodel(cur));
+        core.routes_after(0, &mission, &seq);
+        next = seq;
+        lead.send_route(redit(cur, next, {rflight(11, 0, {rwp(5, 1)})}));
+        for (int i = 0; i < 300 && !stale_epoch; ++i) {
+            RouteResult w = RouteResult::Stored;
+            uint32_t b = 0;
+            if (lead.route_refusal(&w, &b)) stale_epoch = w == RouteResult::WrongEpoch;
+            if (!stale_epoch && core.routes_after(0, &mission, &seq).size() == 1) break;  // lost the race: stored
+            if (!stale_epoch) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        wait([&] {  // the roster with the new generation has come
+            LobbyRosterMsg rr{};
+            return lead.roster(&rr, &rtt) && rr.mission_id == cur;
+        });
+    }
+    expect(stale_epoch && core.routes_after(0, &mission, &seq).empty() && mission == cur,
+           "a pilot's edit made before the new roster arrived carries the old generation: refused WrongEpoch, and the pilot is told");
+    const uint32_t old_epoch = held_roster.route_epoch;
     const bool learned = wait([&] {
         LobbyRosterMsg rr{};
-        return lead.roster(&rr, &rtt) && rr.route_epoch != before_roster.route_epoch;
+        return lead.roster(&rr, &rtt) && rr.route_epoch != old_epoch;
     });
-    lead.send_route(redit(78, next, {rflight(11, 0, {rwp(7, 1)})}));
+    core.routes_after(0, &mission, &seq);
+    lead.send_route(redit(cur, seq, {rflight(11, 0, {rwp(7, 1)})}));
     const bool first = wait([&] { return core.routes_after(0, &mission, &seq).size() == 1; });
     held = core.routes_after(0, &mission, &seq);
     expect(learned && first && held[0].origin == lead_tag && held[0].after[0].wps[0].x == 7,
-           "after a new mission the pilot's first edit is taken (the generation came with the roster)");
+           "once the roster has brought the generation, the pilot's next edit is taken");
     RouteResult hr = core.route_local(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
     expect(hr == RouteResult::WrongMission, "the host's edits are for the current mission");
-    hr = core.route_local(redit(78, 0, {rflight(12, 5, {rwp(1, 1)})}));
+    hr = core.route_local(redit(cur, seq, {rflight(12, 5, {rwp(1, 1)})}));
     expect(hr == RouteResult::Stored, "the host's edit of the current mission is taken");
     const bool fresh = wait([&] {
         got2 = wing.routes_after(0, &mission, &seq);
-        return mission == 78 && got2.size() == 2;
+        return mission == cur && got2.size() == 2;
     });
     expect(fresh, "a pilot's copy follows the new mission");
     f1.stop();
