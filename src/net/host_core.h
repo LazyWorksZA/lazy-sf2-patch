@@ -212,8 +212,9 @@ public:
     /// <summary>Any thread: the route entries numbered after `after`, oldest first, with the host's mission and the newest
     /// number. Includes the host's own, whose origin is 0.</summary>
     std::vector<RouteEdit> routes_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
-    /// <summary>The package check for pilots' route edits (RouteTable::set_package).</summary>
-    void set_route_package(RouteTable::PackageFn f);
+    /// <summary>Menu thread, as the mission is published: the host's flights of it (sections, seat flights, packages) that
+    /// pilots' route edits are checked against. Plain data, copied under the lock; another mission drops it.</summary>
+    void set_route_model(RouteModel model);
     /// <summary>For a log line: the lobby book's view of tag (row, seat, last heard of), into out.</summary>
     void lobby_describe(uint32_t tag, char* out, size_t cap) const;
     uint32_t mission_id() const;
@@ -337,6 +338,12 @@ private:
     RouteResult route_submit(RouteEdit in, uint32_t tag, uint64_t from);
     SeatLeads seat_leads_locked() const;
     RouteTable routes_;  // under mission_mx_
+    struct RouteRefusal {  // under mission_mx_: the newest refusal of a pilot's route edit, told with its next roster
+        uint32_t tag = 0;
+        uint8_t result = 0;
+        uint32_t base = 0;
+    };
+    std::vector<RouteRefusal> route_refusals_;
     /// <summary>Network thread: a chunk of a pilot's inventory, kept if the sending address owns the pilot's row.
     /// </summary>
     void lobby_inventory_chunk(const LobbyInventoryMsg& m, uint64_t from);

@@ -151,6 +151,11 @@ public:
         return p ? p->seat : -1;
     }
     int host_seat() const { return seat_of(kHostTag); }
+    /// <summary>The cleaned callsign of tag's row ("" when there is none).</summary>
+    const char* callsign_of(uint32_t tag) const {
+        const Pilot* p = find(tag);
+        return p ? p->callsign : "";
+    }
     /// <summary>The seats of every pilot that has one, the host's included, into out (at most cap): the humans.</summary>
     size_t human_seats(int* out, size_t cap) const {
         size_t k = 0;

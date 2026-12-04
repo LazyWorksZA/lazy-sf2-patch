@@ -85,7 +85,10 @@ public:
     /// <summary>Any thread: a route edit for the host (mission_id, base_seq and the flights; the host numbers it). Goes out
     /// on the next round, which it starts, in the order sent. False (not queued) when kMaxOutRoutes already wait.</summary>
     bool send_route(const RouteEdit& m);
-    static constexpr size_t kMaxOutRoutes = 16;
+    static constexpr size_t kMaxOutRoutes = 8;  // a round sends at most these (8 x 6 KB stays under the host's waiting-data cap)
+    /// <summary>Any thread: why the host refused this pilot's newest route edit (a RouteResult) and that edit's base_seq,
+    /// once; false when there is none. Stale means "The plan changed. Check it and try again."</summary>
+    bool route_refusal(RouteResult* result, uint32_t* base_seq);
     /// <summary>Any thread: the route entries the host has sent this pilot that are numbered after `after` (oldest first),
     /// with the mission they belong to and the newest number held. Another host session clears them.</summary>
     std::vector<RouteEdit> routes_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
@@ -121,6 +124,8 @@ private:
     uint32_t lo_session_ = 0;               // under lo_mx_: the host session lo_in_ is from
     RouteTable rt_in_;                      // under lo_mx_: the route entries the host has sent
     std::vector<RouteEdit> rt_out_;         // under lo_mx_: route edits waiting to go to the host
+    uint8_t rt_refusal_ = 0;                // under lo_mx_: the host's last refusal, until read
+    uint32_t rt_refused_base_ = 0;
     std::mutex inv_mx_;
     std::vector<InventoryEntry> inventory_;  // under inv_mx_
     std::atomic<int> want_{-1};

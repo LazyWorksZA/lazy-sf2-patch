@@ -99,12 +99,23 @@ std::vector<AircraftLoadout> MissionFetch::loadouts_after(uint32_t after, uint32
 }
 
 bool MissionFetch::send_route(const RouteEdit& m) {
+    const size_t bytes = route_edit_size(m);
+    if (bytes == 0 || bytes > kRouteEditMax) return false;
     {
         std::lock_guard<std::mutex> lock(lo_mx_);
         if (rt_out_.size() >= kMaxOutRoutes) return false;
         rt_out_.push_back(m);
     }
     poke_.store(true);
+    return true;
+}
+
+bool MissionFetch::route_refusal(RouteResult* result, uint32_t* base_seq) {
+    std::lock_guard<std::mutex> lock(lo_mx_);
+    if (!rt_refusal_) return false;
+    *result = static_cast<RouteResult>(rt_refusal_);
+    *base_seq = rt_refused_base_;
+    rt_refusal_ = 0;
     return true;
 }
 
@@ -191,12 +202,12 @@ void MissionFetch::run() {
         enet_deinitialize();
         return finish();
     }
-    host->maximumPacketSize = kEnetMaxPacket;  // a sealed chunk is 996 bytes
+    host->maximumPacketSize = kEnetMaxLobbyPacket;  // a sealed route edit is 6024 bytes
     say("net: mission fetch from %s:%u, asking every %u ms", host_.c_str(), static_cast<unsigned>(port_),
         static_cast<unsigned>(poll_ms_));
 
     uint32_t have = 0;  // the id of the newest mission received
-    uint8_t open_buf[kEnetMaxPacket];
+    uint8_t open_buf[kEnetMaxLobbyPacket];
     bool sealed_logged = false;
     bool logged_none = false, logged_lost = false, refused = false;
     while (!stop_.load() && !refused) {
@@ -354,6 +365,11 @@ void MissionFetch::run() {
                                 lo_session_ = rr.session;
                             }
                             lo_in_.adopt_epoch(static_cast<uint8_t>(rr.loadout_epoch));
+                            rt_in_.adopt_epoch(rr.route_epoch);
+                            if (rr.route_refusal) {
+                                rt_refusal_ = rr.route_refusal;
+                                rt_refused_base_ = rr.route_refused_base;
+                            }
                         }
                         {
                             std::lock_guard<std::mutex> lock(roster_mx_);

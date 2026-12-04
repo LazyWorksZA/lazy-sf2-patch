@@ -37,7 +37,7 @@ constexpr size_t kMaxPacket = sizeof(HostEvent::data);
 // The biggest messages still fit one datagram, and the ENet packet limit, once sealed.
 static_assert(kWorldStatesBytes + kSealOverhead <= kEnetMaxPacket && kMissionChunkMax + kSealOverhead <= kEnetMaxPacket &&
                   kPeerFramesMaxWire + kSealOverhead <= kEnetMaxPacket && sizeof(LobbyInventoryMsg) + kSealOverhead <= kEnetMaxPacket &&
-                  kAircraftLoadoutMax + kSealOverhead <= kEnetMaxPacket && kRouteEditMax + kSealOverhead <= kEnetMaxPacket,
+                  kAircraftLoadoutMax + kSealOverhead <= kEnetMaxPacket && kRouteEditMax + kSealOverhead <= kEnetMaxLobbyPacket,
               "sealed messages exceed the ENet packet limit");
 constexpr size_t kMaxServiceLoop = 512;  // events handled per pass, so a flood cannot starve the queues
 
@@ -371,6 +371,14 @@ size_t HostCore::lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* o
     r.session = session_id_;
     r.content_hash = content_hash_;
     r.loadout_epoch = loadouts_.epoch();
+    r.route_epoch = routes_.epoch();
+    for (size_t i = 0; i < route_refusals_.size(); ++i)
+        if (route_refusals_[i].tag == s.tag) {
+            r.route_refusal = route_refusals_[i].result;
+            r.route_refused_base = route_refusals_[i].base;
+            route_refusals_.erase(route_refusals_.begin() + static_cast<std::ptrdiff_t>(i));
+            break;
+        }
     for (const Inventory& x : inventories_)
         if (x.tag == s.tag) r.inventory_have = x.have;
     r.members = static_cast<uint8_t>(book_.members());
@@ -482,13 +490,23 @@ RouteResult HostCore::route_submit(RouteEdit in, uint32_t tag, uint64_t from) {
     if (!lobby_ || !book_.owns(tag, from)) return RouteResult::NotLead;
     in.origin = tag;
     in.seq = 0;
-    return routes_.submit(in, book_.seat_of(tag), seat_leads_locked());
+    in.author = book_.callsign_of(tag);  // never the sender's own text
+    const RouteResult r = routes_.submit(in, book_.seat_of(tag), seat_leads_locked());
+    if (r != RouteResult::Stored) {
+        RouteRefusal* at = nullptr;
+        for (RouteRefusal& x : route_refusals_)
+            if (x.tag == tag) at = &x;
+        if (!at && route_refusals_.size() < LobbyBook::kMax) at = &route_refusals_.emplace_back();
+        if (at) *at = RouteRefusal{tag, static_cast<uint8_t>(r), in.base_seq};
+    }
+    return r;
 }
 
 RouteResult HostCore::route_local(RouteEdit in) {
     std::lock_guard<std::mutex> lock(mission_mx_);
     in.origin = LobbyBook::kHostTag;
     in.seq = 0;
+    in.author = book_.callsign_of(LobbyBook::kHostTag);
     return routes_.submit(in, kLoadoutSenderHost, seat_leads_locked());
 }
 
@@ -499,9 +517,9 @@ std::vector<RouteEdit> HostCore::routes_after(uint32_t after, uint32_t* mission,
     return routes_.since(after);
 }
 
-void HostCore::set_route_package(RouteTable::PackageFn f) {
+void HostCore::set_route_model(RouteModel model) {
     std::lock_guard<std::mutex> lock(mission_mx_);
-    routes_.set_package(std::move(f));
+    routes_.set_model(std::move(model));
 }
 
 void HostCore::lobby_describe(uint32_t tag, char* out, size_t cap) const {
@@ -573,6 +591,7 @@ void HostCore::set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t ra
     mission_ = std::move(b);
     loadouts_.reset(mission_ ? mission_->id : 0);  // another mission: its aircraft start from the file again
     routes_.reset(mission_ ? mission_->id : 0);
+    route_refusals_.clear();
     seats_.reset(seats);  // a new mission: seats are given out again
     flight_count_ = 0;
     std::memset(flights_, 0, sizeof(flights_));
@@ -626,7 +645,7 @@ void HostCore::run() {
         finished_.store(true);
         return;
     }
-    host->maximumPacketSize = kEnetMaxPacket;  // refuse big ones and fragment floods
+    host->maximumPacketSize = kEnetMaxLobbyPacket;  // refuse big ones and fragment floods
     host->maximumWaitingData = 64 * 1024;
     port_.store(host->address.port, std::memory_order_release);
     state_.store(State::Running, std::memory_order_release);
@@ -659,7 +678,7 @@ void HostCore::run() {
     // Everything after the AuthProof travels sealed (net/aead.h): one link per connection, started with the traffic keys
     // the handshake gave, wiped when the connection ends.
     SecureLink links[kConns];
-    uint8_t open_buf[kEnetMaxPacket];
+    uint8_t open_buf[kEnetMaxLobbyPacket];
     bool sealed_logged = false;
     bool auth_refused[kConns] = {};
     uint8_t nonce[kConns][kAuthNonce] = {};
@@ -946,6 +965,7 @@ void HostCore::run() {
                         : r == RouteResult::WrongEpoch  ? "for another table generation"
                         : r == RouteResult::NotLead     ? "the pilot does not lead that flight"
                         : r == RouteResult::NotPackage  ? "a flight is not in the lead's package"
+                        : r == RouteResult::NoModel     ? "the host has not published the mission's flights"
                         : r == RouteResult::Stale       ? "the plan changed since the pilot's base"
                         : r == RouteResult::HostOnly    ? "only the host undoes"
                         : r == RouteResult::NoUndoTarget ? "it undoes nothing"

@@ -4,7 +4,7 @@
 // a copy of what the host has sent it. Same shape as LoadoutTable. No network or game calls (unit tested).
 #include <cstddef>
 #include <cstdint>
-#include <functional>
+#include <algorithm>
 #include <utility>
 #include <vector>
 
@@ -19,12 +19,13 @@ enum class RouteResult : uint8_t {
     WrongEpoch,    // the edit was made against another generation of the table
     NotLead,       // the sender does not lead the flight of the edit's first `after` flight
     NotPackage,    // another `after` flight is not in the first one's package
+    NoModel,       // the host has not published the flights of this mission (who leads which section, the packages)
     Stale,         // a flight the edit touches has an entry newer than its base_seq: "The plan changed. Check it and try again."
     HostOnly,      // a pilot's Undo
     NoUndoTarget,  // an Undo that names no entry of the table
     TooBig,        // over kRouteEditMax bytes
-    Invalid,       // malformed: counts, text, numbers or no `after` flight
-    Full,          // the table holds kMaxEntries entries already
+    Invalid,       // malformed: counts, text, numbers, no `after` flight, or a (section, flight_key) the host's model does not hold
+    Full,          // the table, or the sender's share of it, is full
     NoMission,     // the host has no mission yet
 };
 
@@ -46,11 +47,29 @@ private:
     std::vector<int> seats_;
 };
 
+/// <summary>The host's own view of a mission's flights, plain data copied in on the menu thread when the mission is
+/// published (the table never calls back): each [AircraftMissionNNN] section with the flight index the seats use and
+/// the package it belongs to (-1: none).</summary>
+struct RouteModelFlight {
+    uint16_t section = 0;
+    uint32_t flight_key = 0;
+    int package = -1;
+};
+struct RouteModel {
+    uint32_t mission_id = 0;
+    std::vector<RouteModelFlight> flights;
+    const RouteModelFlight* find(uint16_t section) const {
+        for (const RouteModelFlight& f : flights)
+            if (f.section == section) return &f;
+        return nullptr;
+    }
+};
+
 class RouteTable {
 public:
     static constexpr size_t kMaxEntries = 256;
-    /// <summary>Whether the mission section `other` is in the package of the one `lead` belongs to, on the host's model.</summary>
-    using PackageFn = std::function<bool(uint16_t lead_section, uint16_t other_section)>;
+    static constexpr size_t kMaxPerOrigin = 64;   // entries one pilot may hold, so one cannot fill the table
+    static constexpr size_t kHostReserve = 32;    // entries only the host may take (its Undo and line-up must always fit)
 
     uint32_t mission() const { return mission_; }
     /// <summary>The number of the newest entry taken (numbers keep counting across missions).</summary>
@@ -58,14 +77,16 @@ public:
     uint8_t epoch() const { return epoch_; }
     size_t size() const { return e_.size(); }
 
-    /// <summary>The package check of submit(); unset, only the first `after` flight's own flight is allowed.</summary>
-    void set_package(PackageFn f) { package_ = std::move(f); }
+    /// <summary>The host's flights of its mission (model.mission_id); until it matches the table's mission every edit is
+    /// refused NoModel. Another mission drops it.</summary>
+    void set_model(RouteModel model) { model_ = std::move(model); }
 
     /// <summary>The host's mission is now `mission` (0: none): every entry goes when it is another one.</summary>
     void reset(uint32_t mission) {
         if (mission == mission_) return;
         mission_ = mission;
         e_.clear();
+        model_ = RouteModel{};
         bump_epoch();
     }
     /// <summary>Forgets everything, the count included (a pilot whose host started a new session).</summary>
@@ -74,6 +95,7 @@ public:
         seq_ = 0;
         epoch_ = 0;
         e_.clear();
+        model_ = RouteModel{};
     }
     /// <summary>A pilot: the host's table generation is another one: the held entries go.</summary>
     void adopt_epoch(uint8_t epoch) {
@@ -84,8 +106,13 @@ public:
     }
 
     /// <summary>The host takes an edit for its mission from a pilot (sender_seat, a seat byte; -1 none) or from itself
-    /// (kLoadoutSenderHost), whose entries skip the lead and package checks but not the others. A taken edit gets the next
-    /// number and the table's epoch. An edit's epoch 0 means the sender holds none yet.</summary>
+    /// (kLoadoutSenderHost), whose entries skip the lead and package checks but not the others. Every section of the edit
+    /// must be one the model holds with the same flight_key. A pilot leads when it holds the lowest human seat of the
+    /// model's flight of `after[0]`, and every other `after` section must be in `after[0]`'s package. A taken edit gets
+    /// the next number, the table's epoch and `before` filled by the host: the newest state this table holds for each
+    /// touched section (a section with no entry yet is left out, meaning "as in the mission file"), whatever the sender
+    /// sent. A pilot holds at most kMaxPerOrigin entries (by `in.origin`) and leaves kHostReserve for the host. An
+    /// edit's epoch 0 means the sender holds none yet.</summary>
     RouteResult submit(const RouteEdit& in, int sender_seat, const SeatLeads& leads) {
         if (mission_ == 0) return RouteResult::NoMission;
         if (in.mission_id != mission_) return RouteResult::WrongMission;
@@ -93,18 +120,20 @@ public:
         const size_t bytes = route_edit_size(in);
         if (bytes == 0) return RouteResult::Invalid;
         if (bytes > kRouteEditMax) return RouteResult::TooBig;
+        if (model_.mission_id != mission_) return RouteResult::NoModel;
+        if (!in_model(in.after) || !in_model(in.before)) return RouteResult::Invalid;
         const bool host = sender_seat == kLoadoutSenderHost;
+        if (in.base_seq > seq_) return RouteResult::Stale;
         if (!host) {
             if (in.kind == RouteKind::Undo) return RouteResult::HostOnly;
-            const uint32_t key = in.after[0].flight_key;
-            const int lead = leads.lead_of(key);
+            const RouteModelFlight* first = model_.find(in.after[0].section);
+            const int lead = leads.lead_of(first->flight_key);
             if (sender_seat < 0 || lead != sender_seat) return RouteResult::NotLead;
-            for (const RouteFlight& f : in.after)
-                if (f.flight_key != key && !(package_ && package_(in.after[0].section, f.section))) return RouteResult::NotPackage;
+            for (const RouteFlight& f : in.after) {
+                const RouteModelFlight* m = model_.find(f.section);
+                if (m != first && (first->package < 0 || m->package != first->package)) return RouteResult::NotPackage;
+            }
         }
-        for (size_t i = 0; i < in.after.size(); ++i)
-            for (size_t k = i + 1; k < in.after.size(); ++k)
-                if (in.after[i].section == in.after[k].section) return RouteResult::Invalid;
         if (in.kind == RouteKind::Undo && !holds(in.undoes)) return RouteResult::NoUndoTarget;
         for (const RouteEdit& e : e_) {
             if (e.seq <= in.base_seq) continue;
@@ -112,8 +141,22 @@ public:
                 for (const RouteFlight& b : in.after)
                     if (a.section == b.section) return RouteResult::Stale;
         }
-        if (e_.size() >= kMaxEntries) return RouteResult::Full;
+        if (e_.size() >= (host ? kMaxEntries : kMaxEntries - kHostReserve)) return RouteResult::Full;
+        if (!host && std::count_if(e_.begin(), e_.end(), [&](const RouteEdit& e) { return e.origin == in.origin; }) >=
+                         static_cast<std::ptrdiff_t>(kMaxPerOrigin))
+            return RouteResult::Full;
         RouteEdit stored = in;
+        stored.before.clear();
+        for (const RouteFlight& f : in.after)
+            for (size_t i = e_.size(); i > 0; --i) {
+                const RouteFlight* prev = nullptr;
+                for (const RouteFlight& g : e_[i - 1].after)
+                    if (g.section == f.section) prev = &g;
+                if (!prev) continue;
+                stored.before.push_back(*prev);
+                break;
+            }
+        if (route_edit_size(stored) > kRouteEditMax) return RouteResult::TooBig;
         stored.seq = ++seq_;
         stored.epoch = epoch_;
         e_.push_back(std::move(stored));
@@ -147,6 +190,16 @@ public:
     }
 
 private:
+    /// <summary>Every flight is a section of the model with its flight_key, and no section comes twice.</summary>
+    bool in_model(const std::vector<RouteFlight>& l) const {
+        for (size_t i = 0; i < l.size(); ++i) {
+            const RouteModelFlight* m = model_.find(l[i].section);
+            if (!m || m->flight_key != l[i].flight_key) return false;
+            for (size_t k = i + 1; k < l.size(); ++k)
+                if (l[k].section == l[i].section) return false;
+        }
+        return true;
+    }
     void bump_epoch() {
         if (++epoch_ == 0) epoch_ = 1;  // 0 is "none held yet" on the wire
     }
@@ -158,7 +211,7 @@ private:
 
     uint32_t mission_ = 0, seq_ = 0;
     uint8_t epoch_ = 0;
-    PackageFn package_;
+    RouteModel model_;
     std::vector<RouteEdit> e_;
 };
 

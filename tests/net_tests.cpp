@@ -12983,6 +12983,17 @@ void route_edit_codec_tests() {
     expect(decode(forged.data(), forged.size(), back) != Status::Ok && back.after.empty(), "a count the bytes do not hold is refused");
 }
 
+/// <summary>The host's flights for these tests: 11 and 12 are in package 0 (flights 0 and 5), the others are alone.</summary>
+RouteModel rmodel(uint32_t mission) {
+    RouteModel m;
+    m.mission_id = mission;
+    m.flights = {{11, 0, 0}, {12, 5, 0}, {13, 6, -1}, {40, 1, -1}, {31, 9, -1}};
+    for (int i = 0; i < 6; ++i) m.flights.push_back({static_cast<uint16_t>(20 + i), static_cast<uint32_t>(20 + i), -1});
+    return m;
+}
+
+// Note: never nest t.submit(redit(...), seat, leads) inside expect(...): MSVC x86 Release miscompiles a call whose argument
+// list holds a call with a by-value class argument (the callee reads shifted arguments). Take the result in a local first.
 void route_table_tests() {
     tprintf("route edits: the host's table\n");
     RouteTable t;
@@ -12990,116 +13001,135 @@ void route_table_tests() {
     leads.add(seat_of(0, 1));  // flight 0: the lowest human seat is member 1
     leads.add(seat_of(0, 3));
     leads.add(seat_of(1, 0));
-    t.set_package([](uint16_t lead, uint16_t other) { return lead == 11 && other == 12; });
     const RouteEdit a = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
-    {
-        const RouteResult res = t.submit(a, kLoadoutSenderHost, leads);
-        expect(res == RouteResult::NoMission, "no mission: nothing is taken");
-    }
+    auto sub = [&](const RouteEdit& e, int seat) { return t.submit(e, seat, leads); };
+    RouteResult res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::NoMission, "no mission: nothing is taken");
     t.reset(77);
-    {
-        const RouteResult res = t.submit(a, seat_of(0, 1), leads);
-        expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the lead's edit of its package is stored and numbered");
-    }
-    {
-        const RouteResult res = t.submit(redit(78, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        expect(res == RouteResult::WrongMission, "an edit for another mission is refused");
-    }
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::NoModel, "no model of the mission: a pilot's edit is refused");
+    res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::NoModel, "no model of the mission: the host's edit is refused too");
+    t.set_model(rmodel(76));
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::NoModel, "a model of another mission does not count");
+    t.set_model(rmodel(77));
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the lead's edit of its package is stored and numbered");
+    res = sub(redit(78, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::WrongMission, "an edit for another mission is refused");
     RouteEdit ep = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
     ep.epoch = static_cast<uint8_t>(t.epoch() + 1);
-    {
-        const RouteResult res = t.submit(ep, seat_of(0, 1), leads);
-        expect(res == RouteResult::WrongEpoch, "an edit of another table generation is refused");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 3), leads);
-        expect(res == RouteResult::NotLead, "a wingman is not the lead");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), -1, leads);
-        expect(res == RouteResult::NotLead, "a pilot without a seat is not the lead");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 1, {rflight(30, 1, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        expect(res == RouteResult::NotLead, "the lead of flight 0 may not edit flight 1 first");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(13, 6, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        expect(res == RouteResult::NotPackage,
-           "another flight that is not in the lead's package is refused");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        expect(res == RouteResult::Stale,
-           "a base older than the newest edit of a touched flight is stale");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 0, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0), leads);
-        expect(res == RouteResult::Stored && t.seq() == 2,
-           "an old base is fine when no touched flight changed since (flight 1's lead, its own flight)");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
-        expect(res == RouteResult::Stale, "the host faces the stale check too");
-    }
+    res = sub(ep, seat_of(0, 1));
+    expect(res == RouteResult::WrongEpoch, "an edit of another table generation is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 3));
+    expect(res == RouteResult::NotLead, "a wingman is not the lead");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), -1);
+    expect(res == RouteResult::NotLead, "a pilot without a seat is not the lead");
+    res = sub(redit(77, 1, {rflight(40, 1, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::NotLead, "the lead of flight 0 may not edit flight 1");
+    res = sub(redit(77, 1, {rflight(13, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a section under another flight's key is refused (the lead cannot rewrite another flight)");
+    res = sub(redit(77, 1, {rflight(11, 3, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a flight_key the model does not hold for the section is refused");
+    res = sub(redit(77, 1, {rflight(99, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Invalid, "a section the model does not hold is refused, the host's too");
+    RouteEdit bogus = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
+    bogus.before = {rflight(99, 0, {rwp(1, 1)})};
+    res = sub(bogus, seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a before flight the model does not hold is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(13, 6, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::NotPackage, "another flight that is not in the lead's package is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a section twice in one edit is refused");
+    res = sub(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Stale, "a base older than the newest edit of a touched flight is stale");
+    res = sub(redit(77, 99, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0));
+    expect(res == RouteResult::Stale, "a base newer than the table's own number is refused");
+    res = sub(redit(77, 0, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0));
+    expect(res == RouteResult::Stored && t.seq() == 2, "an old base is fine when no touched flight changed since (flight 1's lead, its own flight)");
+    res = sub(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "the host faces the stale check too");
+    RouteEdit su = redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}, RouteKind::Undo);
+    su.undoes = 1;
+    res = sub(su, kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "a host Undo with a stale base is refused");
+    res = sub(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "a host line-up with a stale base is refused");
     RouteEdit pu = redit(77, 2, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
     pu.undoes = 1;
-    {
-        const RouteResult res = t.submit(pu, seat_of(0, 1), leads);
-        expect(res == RouteResult::HostOnly, "a pilot's Undo is refused");
-    }
-    {
-        const RouteResult res = t.submit(pu, kLoadoutSenderHost, leads);
-        expect(res == RouteResult::Stored && t.seq() == 3, "the host's Undo is stored");
-    }
+    res = sub(pu, seat_of(0, 1));
+    expect(res == RouteResult::HostOnly, "a pilot's Undo is refused");
+    res = sub(pu, kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 3, "the host's Undo is stored");
     RouteEdit nu = redit(77, 3, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
     nu.undoes = 99;
-    {
-        const RouteResult res = t.submit(nu, kLoadoutSenderHost, leads);
-        expect(res == RouteResult::NoUndoTarget, "an Undo of an entry that is not there is refused");
-    }
-    {
-        const RouteResult res = t.submit(redit(77, 3, {rflight(31, 9, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost, leads);
-        expect(res == RouteResult::Stored && t.seq() == 4,
-           "the host's line-up skips the lead and package checks");
-    }
+    res = sub(nu, kLoadoutSenderHost);
+    expect(res == RouteResult::NoUndoTarget, "an Undo of an entry that is not there is refused");
+    res = sub(redit(77, 3, {rflight(31, 9, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 4, "the host's line-up skips the lead and package checks");
     RouteEdit tiny = redit(77, 4, {rflight(11, 0, {rwp(1, 1)})});
     tiny.summary = std::string(200, 'x');
+    res = sub(tiny, kLoadoutSenderHost);
+    expect(res == RouteResult::Invalid, "a malformed edit is refused");
     {
-        const RouteResult res = t.submit(tiny, kLoadoutSenderHost, leads);
-        expect(res == RouteResult::Invalid, "a malformed edit is refused");
-    }
-    RouteTable unset;
-    unset.reset(77);
-    {
-        const RouteResult res = unset.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)}), rflight(12, 5, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        const RouteResult own = unset.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
-        expect(res == RouteResult::NotPackage && own == RouteResult::Stored, "without a package oracle only the lead's own flight is allowed");
+        RouteTable u;
+        u.reset(77);
+        u.set_model(rmodel(77));
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
+        const RouteResult alone = u.submit(redit(77, 0, {rflight(13, 6, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        const RouteResult mixed = u.submit(redit(77, 1, {rflight(13, 6, {rwp(1, 1)}), rflight(11, 0, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        expect(alone == RouteResult::Stored && mixed == RouteResult::NotPackage, "a flight in no package is edited alone");
     }
     std::vector<RouteFlight> many;
-    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, 0, std::vector<RouteWaypoint>(44, rwp(1, 1))));
-    {
-        const RouteResult res = unset.submit(redit(77, 1, many), kLoadoutSenderHost, leads);
-        expect(res == RouteResult::TooBig, "an edit over the size cap is refused");
-    }
+    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, 20 + i, std::vector<RouteWaypoint>(44, rwp(1, 1))));
+    res = sub(redit(77, 4, many), kLoadoutSenderHost);
+    expect(res == RouteResult::TooBig, "an edit over the size cap is refused");
     const std::vector<RouteEdit> all = t.since(0);
     expect(all.size() == 4 && all[0].seq == 1 && all[1].seq == 2 && all[2].kind == RouteKind::Undo && all[2].undoes == 1 && all[3].kind == RouteKind::LineUp,
            "since keeps the host's order and the Undo names what it undoes");
+    expect(all[0].before.empty() && all[2].before.size() == 1 && all[2].before[0].section == 11 && all[2].before[0].wps.size() == 2,
+           "the host fills before with the table's newest state of each touched flight, none for a flight still as in the file");
     expect(t.since(2).size() == 2 && t.since(0, 3).size() == 3 && t.since(4).empty(), "since gives what is numbered after, at most max");
-    RouteTable full;
-    full.reset(1);
-    RouteResult last = RouteResult::Stored;
-    for (size_t i = 0; i <= RouteTable::kMaxEntries; ++i)
-        last = full.submit(redit(1, static_cast<uint32_t>(i), {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
-    expect(last == RouteResult::Full && full.size() == RouteTable::kMaxEntries, "the table keeps at most kMaxEntries entries");
-    // A new mission empties it; the numbers keep counting, the generation changes.
+    // A pilot cannot fill the table: a share each, and a reserve for the host.
+    {
+        RouteTable q;
+        q.reset(1);
+        q.set_model(rmodel(1));
+        size_t stored[4] = {};
+        for (uint32_t o = 0; o < 4; ++o)
+            for (int i = 0; i < 80; ++i) {
+                RouteEdit e = redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})});
+                e.origin = 0x100 + o;
+                if (q.submit(e, seat_of(0, 1), leads) == RouteResult::Stored) ++stored[o];
+            }
+        RouteEdit more = redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})});
+        more.origin = 0x200;
+        const RouteResult pilot = q.submit(more, seat_of(0, 1), leads);
+        expect(stored[0] == RouteTable::kMaxPerOrigin && stored[1] == RouteTable::kMaxPerOrigin && stored[2] == RouteTable::kMaxPerOrigin &&
+                   stored[3] == RouteTable::kMaxEntries - RouteTable::kHostReserve - 3 * RouteTable::kMaxPerOrigin &&
+                   pilot == RouteResult::Full,
+               "one pilot holds at most 64 entries and the pilots together leave the host's reserve");
+        RouteResult last = RouteResult::Stored;
+        size_t host_stored = 0;
+        for (size_t i = 0; i <= RouteTable::kHostReserve; ++i) {
+            RouteResult h = q.submit(redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
+            if (h == RouteResult::Stored) ++host_stored;
+            last = h;
+        }
+        expect(host_stored == RouteTable::kHostReserve && last == RouteResult::Full && q.size() == RouteTable::kMaxEntries,
+               "the host can still add its entries (Undo, line-up) into the reserve, up to kMaxEntries");
+    }
+    // A new mission empties it, and the model; the numbers keep counting, the generation changes.
     const uint8_t gen = t.epoch();
     t.reset(80);
     expect(t.size() == 0 && t.seq() == 4 && t.epoch() != gen, "a new mission empties the table and changes its generation");
-    {
-        const RouteResult res = t.submit(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
-        expect(res == RouteResult::Stored && t.seq() == 5, "the new mission's first edit is next in line");
-    }
+    res = sub(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::NoModel, "the new mission has no model until the host publishes it");
+    t.set_model(rmodel(80));
+    res = sub(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 5, "the new mission's first edit is next in line");
     // A pilot's copy.
     RouteTable c;
     RouteEdit r = redit(77, 0, {rflight(11, 0, {rwp(1, 1)})});
@@ -13129,7 +13159,7 @@ void route_loopback_tests() {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     core.lobby_host("ALPHA", -1);
     core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 3});
-    core.set_route_package([](uint16_t lead, uint16_t other) { return lead == 11 && other == 12; });
+    core.set_route_model(rmodel(77));
     MissionFetch f1, f2;
     f1.enable_lobby("BRAVO", 0x1234u);
     f2.enable_lobby("CHARLIE", 0x1234u);
@@ -13147,10 +13177,11 @@ void route_loopback_tests() {
     MissionFetch& lead = r1.your_seat == 0 ? f1 : f2;
     MissionFetch& wing = r1.your_seat == 0 ? f2 : f1;
     const uint32_t lead_tag = r1.your_seat == 0 ? 0x11u : 0x22u;
+    const char* lead_name = r1.your_seat == 0 ? "BRAVO" : "CHARLIE";
     uint32_t mission = 0, seq = 0;
     // The lead's edit reaches the host and, from it, the other pilot.
     RouteEdit e1 = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
-    e1.author = "BRAVO";
+    e1.author = "FAKE";
     e1.summary = "Hold 20 s";
     lead.send_route(e1);
     std::vector<RouteEdit> got2;
@@ -13160,9 +13191,10 @@ void route_loopback_tests() {
     });
     std::vector<RouteEdit> held = core.routes_after(0, &mission, &seq);
     expect(relayed && held.size() == 1 && held[0].origin == lead_tag && held[0].seq == 1 && mission == 77 && got2[0].origin == lead_tag &&
-               got2[0].after.size() == 2 && got2[0].after[1].wps[0].x == 3 && got2[0].author == "BRAVO" && got2[0].epoch == held[0].epoch,
+               got2[0].after.size() == 2 && got2[0].after[1].wps[0].x == 3 && got2[0].epoch == held[0].epoch,
            "the lead's edit is kept by the host and handed to the other pilot with its origin");
-    // A wingman's edit, an edit of another mission and a stale one are refused; the valid one behind them lands.
+    expect(held[0].author == lead_name && got2[0].author == lead_name, "the author is the lobby's callsign of the sender, not the sent text");
+    // A wingman's, another mission's and a stale edit are refused; the valid one behind them lands.
     wing.send_route(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}));
     lead.send_route(redit(99, 1, {rflight(11, 0, {rwp(1, 1)})}));
     lead.send_route(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
@@ -13170,6 +13202,27 @@ void route_loopback_tests() {
     const bool second = wait([&] { return core.routes_after(0, &mission, &seq).size() == 2; });
     held = core.routes_after(0, &mission, &seq);
     expect(second && held[1].after[0].wps[0].x == 4 && held[1].base_seq == 1, "a wingman's, another mission's and a stale edit are refused");
+    // The refused pilots hear why, once.
+    RouteResult why = RouteResult::Stored, wing_why = RouteResult::Stored;
+    uint32_t why_base = 99, wing_base = 99;
+    // route_refusal reads once, so poll it by hand (wait() would read again); each edit may ride its own round.
+    bool told = false, wing_told = false;
+    for (int i = 0; i < 1000 && !(told && wing_told); ++i) {
+        RouteResult w = RouteResult::Stored;
+        uint32_t b = 0;
+        if (!(told && why == RouteResult::Stale) && lead.route_refusal(&w, &b)) {
+            why = w;
+            why_base = b;
+            told = why == RouteResult::Stale;
+        }
+        if (!wing_told && wing.route_refusal(&wing_why, &wing_base)) wing_told = true;
+        if (!(told && wing_told)) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    expect(told && why == RouteResult::Stale && why_base == 0, "the pilot of a stale edit is told so, with the base it had");
+    expect(wing_told && wing_why == RouteResult::NotLead && wing_base == 1, "the wingman is told it does not lead");
+    RouteResult again = RouteResult::Stored;
+    uint32_t again_base = 0;
+    expect(!lead.route_refusal(&again, &again_base), "a refusal is told once");
     // Host edits: 12 more, so a pilot joining now needs two rounds (8 an answer).
     for (uint32_t i = 0; i < 12; ++i) {
         RouteEdit h = redit(77, 2 + i, {rflight(11, 0, {rwp(static_cast<float>(10 + i), 1)})});
@@ -13186,15 +13239,31 @@ void route_loopback_tests() {
     });
     bool ordered = late;
     for (size_t i = 0; i < got3.size(); ++i) ordered = ordered && got3[i].seq == i + 1;
-    expect(late && ordered && got3[13].origin == 0 && got3[13].after[0].wps[0].x == 21,
+    expect(late && ordered && got3[13].origin == 0 && got3[13].author == "ALPHA" && got3[13].after[0].wps[0].x == 21,
            "a pilot that joins later receives the whole table, in the host's order, 8 an answer");
-    // A new mission empties the table; the pilots' copies follow.
+    // A new mission empties the table; the pilots learn its generation from the roster, so the first edit can be a pilot's.
+    LobbyRosterMsg before_roster{};
+    lead.roster(&before_roster, &rtt);
     core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 3});
+    core.set_route_model(rmodel(78));
     expect(core.routes_after(0, &mission, &seq).empty() && mission == 78, "a new mission empties the host's table");
-    expect(core.route_local(redit(78, 0, {rflight(11, 0, {rwp(1, 1)})})) == RouteResult::Stored, "the host's edits are for the current mission");
+    const uint32_t next = seq;
+    const bool learned = wait([&] {
+        LobbyRosterMsg rr{};
+        return lead.roster(&rr, &rtt) && rr.route_epoch != before_roster.route_epoch;
+    });
+    lead.send_route(redit(78, next, {rflight(11, 0, {rwp(7, 1)})}));
+    const bool first = wait([&] { return core.routes_after(0, &mission, &seq).size() == 1; });
+    held = core.routes_after(0, &mission, &seq);
+    expect(learned && first && held[0].origin == lead_tag && held[0].after[0].wps[0].x == 7,
+           "after a new mission the pilot's first edit is taken (the generation came with the roster)");
+    RouteResult hr = core.route_local(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
+    expect(hr == RouteResult::WrongMission, "the host's edits are for the current mission");
+    hr = core.route_local(redit(78, 0, {rflight(12, 5, {rwp(1, 1)})}));
+    expect(hr == RouteResult::Stored, "the host's edit of the current mission is taken");
     const bool fresh = wait([&] {
-        got2 = f2.routes_after(0, &mission, &seq);
-        return mission == 78 && got2.size() == 1;
+        got2 = wing.routes_after(0, &mission, &seq);
+        return mission == 78 && got2.size() == 2;
     });
     expect(fresh, "a pilot's copy follows the new mission");
     f1.stop();
@@ -13815,9 +13884,9 @@ void seat_picker_tests() {
         uint8_t out[sizeof(LobbyRosterMsg) + 8];
         const size_t n = encode(r, out, sizeof(out));
         LobbyRosterMsg back{};
-        expect(n == 629 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+        expect(n == 635 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
                    back.flight_count == 64 && back.flights[63].index == 63 && back.flights[63].seats == 4,
-               "roster_lists_64_flights: 629 bytes (it was 677 with 16 flights), sealed 653 of 1024, decoded intact");
+               "roster_lists_64_flights: 635 bytes (629 before v22, 677 with 16 flights), sealed 659 of 1024, decoded intact");
         LobbyRosterMsg bad = r;
         bad.flights[5].index = static_cast<uint8_t>(kSeatFlights);
         expect(decode(out, encode(bad, out, sizeof(out)), back) == Status::BadType, "roster: a flight index past 63 is refused");
