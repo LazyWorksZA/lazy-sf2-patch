@@ -54,6 +54,13 @@ struct Store {
     float mass_kg = 0, cda_m2 = 0;
 };
 
+/// <summary>One station's store: quantity weapons on an optional rack, plus the pylon (once per used station).
+/// Mass and drag area add; rack and pylon are zero where the station has none.</summary>
+inline Store station_store(const Store& weapon, int quantity, const Store& rack, const Store& pylon) {
+    const float n = static_cast<float>(quantity < 0 ? 0 : quantity);
+    return {pylon.mass_kg + rack.mass_kg + n * weapon.mass_kg, pylon.cda_m2 + rack.cda_m2 + n * weapon.cda_m2};
+}
+
 /// <summary>Speeds are indicated, m/s; any value that cannot be computed is NaN (the card shows a dash).</summary>
 struct Card {
     float takeoff = kNaN, climb = kNaN, cruise = kNaN, approach = kNaN, stall = kNaN;

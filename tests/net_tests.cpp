@@ -14387,6 +14387,20 @@ void perf_card_tests() {
     expect(weak.over && weak.cruise_power >= 1.0f, "over is true at 1.0 or more of mil thrust");
     expect(perf::card(jet, {{2000.0f, 0.44f}}).cruise_power > c.cruise_power, "a load raises cruise power");
 
+    {
+        const perf::Store bomb{340.0f, 0.015f}, rack{100.0f, 0.011f}, pylon{57.0f, 0.03f};
+        const perf::Store six = perf::station_store(bomb, 6, rack, pylon);
+        expect(std::fabs(six.mass_kg - (57.0f + 100.0f + 6 * 340.0f)) < 1e-3f &&
+                   std::fabs(six.cda_m2 - (0.03f + 0.011f + 6 * 0.015f)) < 1e-6f,
+               "a station counts quantity x weapon, the rack once and the pylon once");
+        const perf::Store bare = perf::station_store(bomb, 1, {}, {});
+        expect(bare.mass_kg == 340.0f && perf::station_store(bomb, 0, {}, pylon).mass_kg == 57.0f,
+               "no rack or pylon adds nothing; quantity 0 leaves the pylon only");
+        perf::Aircraft jet2 = jet;
+        const float one = perf::drag_n(jet2, {perf::station_store(bomb, 1, {}, {})}, 200.0f, 0.0f);
+        const float many = perf::drag_n(jet2, {six}, 200.0f, 0.0f);
+        expect(many > one, "a six-bomb rack costs more than one bomb");
+    }
     perf::Aircraft no_power = jet;
     no_power.power_ok = false;
     const perf::Card np = perf::card(no_power, {});

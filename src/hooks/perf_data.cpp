@@ -215,6 +215,34 @@ float section_number(const acmi::IniSection& s, const char* key, float fallback)
     return fallback;
 }
 
+/// <summary>Logs a lookup miss once per (type, what).</summary>
+void log_miss(const std::string& type, const std::string& what, const std::string& why) {
+    if (g_weapon_logged.insert(acmi::to_lower_ascii(type + "|" + what)).second)
+        LOG("perf: %s: %s %s", type.c_str(), what.c_str(), why.c_str());
+}
+
+/// <summary>A weapon or rack from WeaponData.ini: its mass and Diameter x SubsonicDragCoeff drag area; zero (logged
+/// once) where it or its drag keys are missing.</summary>
+Store weapon_store(const std::string& type, const std::string& name) {
+    const acmi::IniSection* w = find_weapon(name);
+    if (!w) {
+        log_miss(type, "weapon " + name, "is not in WeaponData.ini; it adds no mass or drag");
+        return {};
+    }
+    const float d = section_number(*w, "diameter", -1.0f);
+    bool streamlined = false;
+    for (const auto& kv : w->items)
+        if (kv.first == "streamlined") streamlined = acmi::to_lower_ascii(kv.second) == "true";
+    const float cd = section_number(*w, "subsonicdragcoeff", streamlined ? 0.12f : 0.2f);
+    Store s;
+    s.mass_kg = section_number(*w, "mass", 0.0f);
+    if (d > 0)
+        s.cda_m2 = 3.14159265f / 4.0f * d * d * cd;
+    else
+        log_miss(type, "weapon " + name, "has no Diameter; it adds no drag");
+    return s;
+}
+
 }  // namespace
 
 std::optional<Aircraft> load_aircraft(const std::string& type) {
@@ -222,31 +250,22 @@ std::optional<Aircraft> load_aircraft(const std::string& type) {
     return type_data(type).aircraft;
 }
 
-std::vector<Store> load_stores(const std::string& type, const std::vector<std::pair<int, std::string>>& station_weapon) {
+std::vector<Store> load_stores(const std::string& type, const std::vector<StationLoad>& load) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const TypeData& td = type_data(type);
     std::vector<Store> out;
-    for (const auto& [id, weapon] : station_weapon) {
-        if (weapon.empty()) continue;
-        Store s;
-        const auto st = td.stations.find(id);
+    for (const StationLoad& sl : load) {
+        if (sl.weapon.empty()) continue;
+        Store pylon;
+        const auto st = td.stations.find(sl.station + 1);
         if (st != td.stations.end()) {
-            s.mass_kg += st->second.pylon_kg;
-            s.cda_m2 += st->second.pylon_cda;
+            pylon = {st->second.pylon_kg, st->second.pylon_cda};
+        } else {
+            log_miss(type, "station " + std::to_string(sl.station), "has no weapon station with that StationID; no pylon counted");
         }
-        if (const acmi::IniSection* w = find_weapon(weapon)) {
-            const float d = section_number(*w, "diameter", 0.0f);
-            const bool streamlined = [&] {
-                for (const auto& kv : w->items) if (kv.first == "streamlined") return acmi::to_lower_ascii(kv.second) == "true";
-                return false;
-            }();
-            const float cd = section_number(*w, "subsonicdragcoeff", streamlined ? 0.12f : 0.2f);
-            s.mass_kg += section_number(*w, "mass", 0.0f);
-            s.cda_m2 += 3.14159265f / 4.0f * d * d * cd;
-        } else if (g_weapon_logged.insert(acmi::to_lower_ascii(weapon)).second) {
-            LOG("perf: weapon %s is not in WeaponData.ini; it adds no mass or drag", weapon.c_str());
-        }
-        out.push_back(s);
+        const Store weapon = weapon_store(type, sl.weapon);
+        const Store rack = sl.rack.empty() ? Store{} : weapon_store(type, sl.rack);
+        out.push_back(station_store(weapon, sl.quantity, rack, pylon));
     }
     return out;
 }

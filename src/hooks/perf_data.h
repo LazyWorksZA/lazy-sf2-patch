@@ -14,8 +14,15 @@ namespace LazyWorks::SF2Patch::perf {
 /// type with incomplete drag or engine data comes back with power_ok false and still has its speeds.</summary>
 std::optional<Aircraft> load_aircraft(const std::string& type);
 
-/// <summary>The stores for (StationID, weapon TypeName) pairs of a loadout: mass and drag area of each weapon, plus its
-/// station's pylon. A weapon or station that is not found is left out and logged once.</summary>
-std::vector<Store> load_stores(const std::string& type, const std::vector<std::pair<int, std::string>>& station_weapon);
+/// <summary>One used station of a loadout, as the lobby's net::LoadoutStation: station is that message's 0-based
+/// station index (the data ini's StationID minus 1).</summary>
+struct StationLoad {
+    int station = 0, quantity = 0;
+    std::string weapon, rack;
+};
+
+/// <summary>One Store per used station: quantity x the weapon, plus the rack, plus the station's pylon once. A weapon,
+/// rack or station that is not found counts as nothing and is logged once per type.</summary>
+std::vector<Store> load_stores(const std::string& type, const std::vector<StationLoad>& load);
 
 }  // namespace LazyWorks::SF2Patch::perf
