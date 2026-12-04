@@ -861,7 +861,7 @@ void session_frame() {
         // as soon as it is (late join) while the host's flight runs.
         const uint32_t launch = r.launch_seq & ~net::kLaunchFlying;
         if ((r.launch_seq & net::kLaunchFlying) && launch != g_flown) {
-            if (g_ready && r.you >= 0 && g_ready_mission == r.mission_id) {
+            if (launch_follow_due(r.launch_seq, g_flown, g_ready, r.you, g_ready_mission, r.mission_id)) {
                 if (g_trying != launch) LOG("lobby: the host launched (Launch %u); joining the flight", launch);
                 g_trying = launch;
                 bool not_yet = false;
@@ -1298,6 +1298,11 @@ int list_selected(int item) {
 
 void list_select(int item, int row) {
     if (void* l = list_of(item)) reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, row);
+}
+
+bool launch_follow_due() {
+    const Roster r = read_roster(false);
+    return r.have && hooks::launch_follow_due(r.launch_seq, g_flown, g_ready, r.you, g_ready_mission, r.mission_id);
 }
 
 Who who() {

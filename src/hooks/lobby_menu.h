@@ -30,6 +30,8 @@ struct Who {
     std::vector<int> seats;
 };
 Who who();
+/// <summary>A joined pilot: the join screen would follow the host's Launch now (see launch_follow_due in lobby_logic.h).</summary>
+bool launch_follow_due();
 
 }  // namespace LazyWorks::SF2Patch::hooks::lobby_menu
 

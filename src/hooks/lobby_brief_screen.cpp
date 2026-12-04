@@ -432,14 +432,14 @@ void do_undo() {
     }
 }
 
-/// <summary>A client whose host has launched goes back to the join screen at once, whose own frame follows the Launch (it keys on
-/// the roster's launch count, which outlives the screens).</summary>
+/// <summary>A client the join screen would follow into the host's Launch goes back to it at once (its frame follows; it keys on
+/// the roster's launch count, which outlives the screens). Anyone else, a pilot already flown or not Ready, stays and reads.</summary>
 bool client_launched() {
     static uint32_t told = 0;
     if (net_session_role() != NetRole::Client) return false;
     net::LobbyRosterMsg m;
     uint32_t rtt = 0;
-    if (!world_lobby_roster(&m, &rtt) || !(m.launch_seq & net::kLaunchFlying)) return false;
+    if (!world_lobby_roster(&m, &rtt) || !M::launch_follow_due()) return false;
     if (told != m.launch_seq) {
         told = m.launch_seq;
         LOG("brief: the host launched (Launch %u); back to the join screen", m.launch_seq & ~net::kLaunchFlying);

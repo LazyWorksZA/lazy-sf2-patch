@@ -3600,6 +3600,15 @@ void lobby_splice_tests() {
 void lobby_logic_tests() {
     tprintf("lobby logic\n");
     {
+        using namespace LazyWorks::SF2Patch::hooks;
+        const uint32_t fly = kLaunchFlying;
+        expect(launch_follow_due(3 | fly, 2, true, 5, 9, 9), "a Ready pilot follows a Launch it has not flown");
+        expect(!launch_follow_due(3 | fly, 3, true, 5, 9, 9), "a Launch already flown is not followed again");
+        expect(!launch_follow_due(3, 2, true, 5, 9, 9) && !launch_follow_due(3 | fly, 2, false, 5, 9, 9) && !launch_follow_due(3 | fly, 2, true, -1, 9, 9) &&
+                   !launch_follow_due(3 | fly, 2, true, 5, 8, 9),
+               "no follow when the host is not flying, or the pilot is not Ready, has no seat, or was Ready for another mission");
+    }
+    {
         // A pilot record: the picture name at +0x10 and the callsign at +0x90, 64-character wide fields.
         std::vector<uint8_t> rec(0x300, 0);
         auto put = [&](size_t off, const wchar_t* s) {

@@ -5,8 +5,16 @@
 #include <string>
 
 #include "net/client_logic.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
+
+/// <summary>Whether a client in the lobby follows the host's Launch now: the host is flying, this Launch has not been flown yet,
+/// and this pilot is Ready with a seat for the mission the host has. One rule for the join screen and the brief screen.</summary>
+inline bool launch_follow_due(uint32_t launch_seq, uint32_t flown, bool ready, int you, uint32_t ready_mission, uint32_t mission_id) {
+    return (launch_seq & net::kLaunchFlying) && (launch_seq & ~net::kLaunchFlying) != flown && ready && you >= 0 &&
+           ready_mission == mission_id;
+}
 
 /// <summary>The UDP port the lobby hosts on, and joins when the address names none.</summary>
 inline constexpr uint16_t kLobbyPort = 7777;
