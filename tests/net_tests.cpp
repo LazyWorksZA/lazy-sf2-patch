@@ -43,6 +43,7 @@
 #include "hooks/lobby_picker.h"
 #include "hooks/route_plan.h"
 #include "hooks/route_absorb.h"
+#include "hooks/route_lineup.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -12367,6 +12368,73 @@ void route_plan_tests() {
            "route: the package is the strike, escort and SEAD; no CAP, enemy or sweep 460 s later");
 }
 
+// Route line-up: package take-offs spaced by TOT offsets, marshal holds so every TOT stays.
+void route_lineup_tests() {
+    tprintf("route lineup\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Take-off, DEPART (10 km), then the objective `len` metres out; every leg 250 m/s.
+    auto flight = [](int n, const char* name, const char* task, int start, int len, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=%s\nAlignment=Friendly\nMissionType=%s\nTargetArea=Test Depot\n"
+                      "StartTime=%d\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250\n"
+                      "Waypoint[03].Command=%s\nWaypoint[03].Position=0,%d,500\nWaypoint[03].Speed=250\n%s\n",
+                      n, name, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT", len,
+                      objective ? "Waypoint[03].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    auto parse = [](const std::string& s) { return R::parse_plan(std::wstring(s.begin(), s.end())); };
+    auto hold_of = [](const R::Flight& f) {
+        for (const R::Waypoint& w : f.wps)
+            if (w.cmd == R::Cmd::Marshal) return w.loiter;
+        return -1.0f;
+    };
+    // Routes 640, 440 and 240 s: TOTs 1640, 1645 (+5) and 1580 (-60).
+    const R::Plan before = parse(flight(0, "Anvil", "STRIKE", 1000, 160000, true) + flight(1, "Gopher", "ESCORT", 1205, 110000, true) +
+                                 flight(2, "Wasp", "SEAD", 1340, 60000, true) + flight(3, "Eagle", "CAP", 900, 60000, false));
+    const R::Plan after = R::line_up(before, {0});
+    bool tots = true;
+    for (size_t i = 0; i < 3; ++i) tots = tots && std::fabs(*R::tot(after.flights[i]) - *R::tot(before.flights[i])) < 0.5f;
+    expect(tots, "lineup: each TOT is unchanged");
+    expect(std::fabs((after.flights[1].start - after.flights[0].start) - 5.0f) < 0.5f &&
+               std::fabs((after.flights[2].start - after.flights[0].start) + 60.0f) < 0.5f,
+           "lineup: start differences equal the TOT differences");
+    expect(std::fabs(hold_of(after.flights[0])) < 0.5f && std::fabs(hold_of(after.flights[1]) - 200.0f) < 0.5f &&
+               std::fabs(hold_of(after.flights[2]) - 400.0f) < 0.5f,
+           "lineup: the longest route holds 0, the others the route difference");
+    const R::Waypoint& m = after.flights[1].wps[2];
+    expect(after.flights[1].wps.size() == 4 && m.cmd == R::Cmd::Marshal && m.command == "MARSHAL_POINT" && m.inserted && m.size == 0 &&
+               !m.objective && m.z == 60000 && m.alt == 500 && m.speed_tas == 250,
+           "lineup: a marshal is inserted after DEPART at the leg's midpoint, at the next waypoint's altitude and speed");
+    expect(after.flights[3].start == before.flights[3].start && after.flights[3].wps.size() == before.flights[3].wps.size(),
+           "lineup: a CAP is untouched");
+
+    const R::Plan none = R::line_up(before, {3});
+    expect(none.flights[0].start == before.flights[0].start && none.flights[1].wps.size() == 3, "lineup: no package with a pilot, nothing changes");
+
+    R::Plan full = before;
+    {
+        R::Waypoint extra = full.flights[1].wps[1];
+        extra.z = 20000;
+        full.flights[1].wps.insert(full.flights[1].wps.begin() + 2, 41, extra);
+    }
+    expect(full.flights[1].wps.size() == 44, "lineup: test setup has 44 waypoints");
+    const R::Plan conv = R::line_up(full, {0});
+    expect(conv.flights[1].wps.size() == 44 && conv.flights[1].wps[2].cmd == R::Cmd::Marshal && !conv.flights[1].wps[2].inserted &&
+               std::fabs(*R::tot(conv.flights[1]) - *R::tot(full.flights[1])) < 0.5f,
+           "lineup: with 44 waypoints the first after DEPART becomes the marshal, and still 44");
+
+    // Strike TOT 660 (start 20); the SEAD is 60 s ahead of it, so its start would be -40: everything shifts +40.
+    const R::Plan neg = parse(flight(0, "Anvil", "STRIKE", 20, 160000, true) + flight(1, "Gopher", "ESCORT", 225, 110000, true) +
+                              flight(2, "Wasp", "SEAD", 360, 60000, true) + flight(3, "Eagle", "CAP", 900, 60000, false));
+    const R::Plan ln = R::line_up(neg, {0});
+    expect(std::fabs(ln.flights[2].start) < 0.5f && std::fabs(ln.flights[0].start - 60.0f) < 0.5f &&
+               std::fabs(ln.flights[1].start - 65.0f) < 0.5f && std::fabs(ln.flights[3].start - 940.0f) < 0.5f,
+           "lineup: a start below 0 shifts the whole plan so the earliest is 0");
+}
+
 // Route absorb: the ways a timing change is taken up, and speed text.
 void route_absorb_tests() {
     tprintf("route absorb\n");
@@ -13749,6 +13817,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
         route_plan_tests();
         route_absorb_tests();
+        route_lineup_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -13836,6 +13905,7 @@ int main(int argc, char** argv) {
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();
+    route_lineup_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
