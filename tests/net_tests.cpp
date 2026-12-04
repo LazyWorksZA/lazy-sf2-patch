@@ -44,6 +44,7 @@
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_plan.h"
+#include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
@@ -12500,6 +12501,92 @@ void route_lineup_tests() {
 }
 
 // Route text: edited flights written back into the mission text.
+void brief_map_tests() {
+    tprintf("brief map\n");
+    namespace M = LazyWorks::SF2Patch::briefmap;
+    namespace R = LazyWorks::SF2Patch::route;
+    const M::Theatre th{1000000.0f, 1000000.0f, {512, 1024, 2048}};
+    const M::View v{2, 500000.0f, 500000.0f, 100, 50, 512, 512};
+    const float px_m = 1000000.0f / 2048.0f;
+    {
+        const M::Px p = M::to_screen(th, v, 423456.0f, 554321.0f);
+        const auto w = M::to_world(th, v, p);
+        expect(std::fabs(w.first - 423456.0f) <= px_m && std::fabs(w.second - 554321.0f) <= px_m,
+               "brief map: to_screen then to_world round-trips within a pixel");
+    }
+    {
+        const M::View whole = M::pan(th, M::View{0, 500000.0f, 500000.0f, 100, 50, 512, 512}, 0, 0);
+        const M::Px sw = M::to_screen(th, whole, 0.0f, 0.0f), ne = M::to_screen(th, whole, 1000000.0f, 1000000.0f);
+        expect(sw.x == 100 && sw.y == 50 + 512 && ne.x == 100 + 512 && ne.y == 50, "brief map: the south-west corner is the image's bottom-left");
+    }
+    auto wp = [](R::Cmd c, float x, float z, bool obj = false) {
+        R::Waypoint w;
+        w.cmd = c;
+        w.x = x;
+        w.z = z;
+        w.objective = obj;
+        return w;
+    };
+    R::Plan plan;
+    plan.flights.resize(2);
+    plan.flights[0].wps = {wp(R::Cmd::Waypoint, 400000, 500000), wp(R::Cmd::Waypoint, 600000, 500000), wp(R::Cmd::Waypoint, 900000, 500000),
+                           wp(R::Cmd::Waypoint, 900000, 900000)};
+    plan.flights[1].wps = {wp(R::Cmd::Takeoff, 450000, 450000), wp(R::Cmd::Depart, 450000, 550000)};
+    {
+        const auto segs = M::route_segments(plan, {0, 1}, th, v, 0);
+        expect(segs.size() == 3, "brief map: the leg wholly outside the rect is dropped, one segment per other leg");
+        if (segs.size() == 3) {
+            expect(segs[0].width == 2 && segs[1].width == 2 && segs[2].width == 1, "brief map: the selected flight is width 2, the others 1");
+            expect(segs[1].x2 == 100 + 512 && segs[1].y1 == segs[1].y2, "brief map: a crossing segment is clipped to the rect edge");
+            expect(segs[0].colour == M::flight_colour(0) && segs[2].colour == M::flight_colour(1), "brief map: segments take their flight's colour");
+        }
+    }
+    expect(M::flight_colour(0) == 0x003C8CDC && M::flight_colour(1) == 0x00E68A2E && M::flight_colour(2) == 0x0040A040 &&
+               M::flight_colour(3) == 0x008A4FC8 && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
+           "brief map: the flight palette");
+    {
+        R::Plan hp;
+        hp.flights.resize(1);
+        hp.flights[0].wps = {wp(R::Cmd::Marshal, 500000, 500000), wp(R::Cmd::Waypoint, 450000, 500000, true)};
+        const M::Px at = M::to_screen(th, v, 500000, 500000), tgt = M::to_screen(th, v, 450000, 500000);
+        const auto hit = M::hit_test(hp, {0}, th, v, M::Px{at.x + 5, at.y});
+        expect(hit && hit->flight == 0 && hit->wp == 0, "brief map: a marshal 5 px away is hit");
+        expect(!M::hit_test(hp, {0}, th, v, tgt), "brief map: an Objective waypoint is not hit even at 0 px");
+        expect(!M::hit_test(hp, {0}, th, v, M::Px{at.x + 12, at.y}), "brief map: nothing is hit beyond the radius");
+        expect(!M::movable(wp(R::Cmd::Takeoff, 0, 0)) && !M::movable(wp(R::Cmd::Approach, 0, 0)) && !M::movable(wp(R::Cmd::Other, 0, 0)) &&
+                   M::movable(wp(R::Cmd::Initial, 0, 0)) && M::movable(wp(R::Cmd::Marshal, 0, 0)),
+               "brief map: which commands move");
+    }
+    {
+        R::Plan fp;
+        fp.flights.resize(1);
+        fp.flights[0].wps = {wp(R::Cmd::Waypoint, 200000, 300000), wp(R::Cmd::Waypoint, 400000, 380000)};
+        const M::View f = M::fit(th, fp, {0}, 100, 50, 300, 300);
+        bool inside = true;
+        for (const auto& w : fp.flights[0].wps) {
+            const M::Px p = M::to_screen(th, f, w.x, w.z);
+            inside = inside && p.x >= 116 && p.x <= 384 && p.y >= 66 && p.y <= 334;
+        }
+        expect(f.level == 0 && inside, "brief map: fit picks the lowest level with every waypoint inside the rect");
+        fp.flights[0].wps[1].x = 950000;
+        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 2, "brief map: fit falls back to the largest level when nothing fits");
+    }
+    {
+        const M::View z0{1, 500000.0f, 500000.0f, 100, 50, 512, 512};
+        const M::Px about{300, 200};
+        const auto before = M::to_world(th, z0, about);
+        const M::View z1 = M::zoom(th, z0, 1, about);
+        const M::Px after = M::to_screen(th, z1, before.first, before.second);
+        expect(z1.level == 2 && std::abs(after.x - about.x) <= 1 && std::abs(after.y - about.y) <= 1, "brief map: zoom keeps the point under the cursor");
+        expect(M::zoom(th, z1, 1, about).level == 2 && M::zoom(th, M::View{0, 5e5f, 5e5f, 100, 50, 512, 512}, -1, about).level == 0,
+               "brief map: zoom stops at the first and last level");
+        const M::View p = M::pan(th, z1, 100, 0);
+        expect(M::to_screen(th, p, before.first, before.second).x == after.x - 100, "brief map: pan moves the window by whole pixels");
+        const M::View edge = M::pan(th, z1, -100000, 100000);
+        expect(M::to_screen(th, edge, 0, 0).x == 100 && M::to_screen(th, edge, 0, 0).y == 50 + 512, "brief map: pan stops at the image edge");
+    }
+}
+
 void route_text_tests() {
     tprintf("route text\n");
     namespace R = LazyWorks::SF2Patch::route;
@@ -14773,6 +14860,7 @@ int main(int argc, char** argv) {
         route_absorb_tests();
         route_lineup_tests();
         route_text_tests();
+        brief_map_tests();
         route_wire_tests();
         route_edit_codec_tests();
         route_table_tests();
@@ -14872,6 +14960,7 @@ int main(int argc, char** argv) {
     route_absorb_tests();
     route_lineup_tests();
     route_text_tests();
+    brief_map_tests();
     route_wire_tests();
     loadout_codec_tests();
     loadout_table_tests();
