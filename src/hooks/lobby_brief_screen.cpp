@@ -296,8 +296,8 @@ void refresh() {
         g_leg = -1;
     }
     if (g_flight >= 0 && g_leg >= static_cast<int>(g_plan.flights[static_cast<size_t>(g_flight)].wps.size())) g_leg = -1;
-    M::set_text(I::kArea, (L"Objective: " + picker::wide(areas[static_cast<size_t>(g_area)]) + L"  (" + std::to_wstring(g_area + 1) + L" of " +
-                           std::to_wstring(areas.size()) + L")").c_str());
+    M::set_text(I::kArea, picker::fit(L"Objective: " + picker::wide(areas[static_cast<size_t>(g_area)]) + L"  (" + std::to_wstring(g_area + 1) + L" of " +
+                                          std::to_wstring(areas.size()) + L")", 38).c_str());
     set_tab_heads();
     refresh_card();
     render_card();

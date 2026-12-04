@@ -39,7 +39,7 @@ constexpr int kMaxLevels = 3;      // the stock map's MaxLevel (4) less one
 constexpr int kBaseSide = 512;     // level 0's image side; each level doubles it (the stock Level1..3.MapWidth)
 constexpr int kMarkerDx = -5, kMarkerDy = -9;  // the marker glyph's top-left from its waypoint's pixel
 constexpr int kLabelDx = 8, kLabelDy = -9;
-constexpr wchar_t kMarker[] = L"○";
+constexpr wchar_t kMarker[] = {0x25CB, 0};  // U+25CB, written as a code: the source has no BOM
 constexpr uint32_t kLabelColour = 0x00ffffff;
 
 /// <summary>The current theatre's [Map] record as TerrainEngine holds it (strings copied).</summary>
@@ -51,17 +51,16 @@ struct RawTheatre {
     int levels;
 };
 
-bool copy_wide(wchar_t* dst, const wchar_t* src) {
+void copy_wide(wchar_t* dst, const wchar_t* src) {
     if (!src) {
         dst[0] = L'\0';
-        return true;
+        return;
     }
     for (int i = 0; i < 259; ++i) {
         dst[i] = src[i];
-        if (!src[i]) return true;
+        if (!src[i]) return;
     }
     dst[259] = L'\0';
-    return true;
 }
 
 // No C++ objects here (SEH): the record is game memory.
@@ -175,7 +174,7 @@ std::wstring level_path(const RawTheatre& t, int number) {
 
 /// <summary>Loads level `index`'s picture, falling back to the next lower file as the stock map does.</summary>
 void* load_level(const RawTheatre& t, int index) {
-    for (int n = index + 1; n >= 1; --n) {
+    for (int n = index + 1; n >= 0; --n) {
         wchar_t bare[260];
         _snwprintf_s(bare, _TRUNCATE, t.format, n);
         void* s = dsp::load_surface(g_dsp, level_path(t, n).c_str());
