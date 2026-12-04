@@ -41,6 +41,7 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
+#include "hooks/route_plan.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -12310,6 +12311,61 @@ void briefing_seat_tests() {
     expect(b.briefing(LobbyBook::kHostTag), "the host's own row can be in the briefing");
 }
 
+// Route model: the mission's flights parsed, legs and TOT timed, packages found.
+void route_plan_tests() {
+    tprintf("route plan\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    auto flight = [](int n, const char* name, const char* align, const char* task, int start, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\r\nName=%s\r\nAlignment=%s\r\nMissionType=%s\r\nTargetArea=Test Depot\r\n"
+                      "BaseArea=Test Field\r\nSize=2\r\nStartTime=%d\r\n"
+                      "Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,0\r\nWaypoint[01].Speed=100\r\n"
+                      "Waypoint[02].Command=WAYPOINT\r\nWaypoint[02].Position=30000,40000,3000\r\nWaypoint[02].Speed=250\r\n"
+                      "Waypoint[02].LoiterTime=120\r\nWaypoint[02].Size=500\r\nWaypoint[02].Formation=Trail\r\n"
+                      "Waypoint[03].Command=%s\r\nWaypoint[03].Position=30000,90000,100\r\nWaypoint[03].Speed=200\r\n%s\r\n",
+                      n, name, align, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT",
+                      objective ? "Waypoint[03].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    std::string narrow = flight(0, "Anvil", "Friendly", "STRIKE", 1000, true) + flight(1, "Gopher", "Friendly", "ESCORT", 1005, true) +
+                         flight(2, "Wasp", "Friendly", "SEAD", 940, true) + flight(3, "Eagle", "Friendly", "CAP", 900, false) +
+                         flight(4, "Bandit", "Enemy", "CAP", 900, true);
+    const R::Plan plan = R::parse_plan(std::wstring(narrow.begin(), narrow.end()));
+    expect(plan.flights.size() == 5 && plan.flights[0].name == "Anvil" && plan.flights[0].start == 1000 &&
+               plan.flights[0].target_area == "Test Depot" && plan.flights[0].wps.size() == 3 && plan.flights[0].size == 2 &&
+               plan.flights[0].wps[1].loiter == 120 && plan.flights[0].wps[0].cmd == R::Cmd::Takeoff &&
+               plan.flights[0].wps[2].cmd == R::Cmd::Objective && plan.flights[3].wps[2].cmd == R::Cmd::Waypoint,
+           "route: five flights, their start, target area, waypoints and a loiter");
+    const R::Waypoint& w = plan.flights[0].wps[1];
+    expect(w.size == 500 && w.extra.size() == 1 && w.extra[0].first == "formation" && w.extra[0].second == "Trail" &&
+               !w.set_speed && !w.set_alt && !w.inserted && plan.flights[0].wps[0].size == 0,
+           "route: the size, and an unknown waypoint key kept in order");
+    R::Flight leg;
+    leg.wps.resize(2);
+    leg.wps[1].x = 30000;
+    leg.wps[1].z = 40000;
+    leg.wps[1].alt = 9000;
+    leg.wps[1].speed_tas = 250;
+    expect(std::fabs(R::leg_time(leg, 1) - 200.0f) < 0.01f, "route: a 3-4-5 leg of 50000 m at 250 m/s takes 200 s, altitude ignored");
+    // Leg 1: 50000 m at 250 = 200 s; loiter 120; leg 2: 50000 m at 200 = 250 s.
+    const std::optional<float> t = R::tot(plan.flights[0]);
+    expect(t && std::fabs(*t - (1000.0f + 200.0f + 120.0f + 250.0f)) < 0.01f, "route: TOT is start, legs and loiter");
+    expect(!R::tot(plan.flights[3]).has_value(), "route: a flight with no objective has no TOT");
+    expect(std::fabs(R::tas_from_ias(220.78f, 500) - 226.17f) < 0.05f &&
+               std::fabs(R::ias_from_tas(R::tas_from_ias(220.78f, 500), 500) - 220.78f) < 0.01f,
+           "route: IAS to TAS at 500 m, and back");
+    R::Plan p2 = plan;
+    p2.flights[0].alignment = "friendly";
+    R::Flight sweep = plan.flights[0];
+    sweep.mission_type = "SWEEP";
+    sweep.start = 1460;
+    p2.flights.push_back(sweep);
+    const auto pk = R::packages(p2);
+    expect(pk.size() == 1 && pk[0] == std::vector<int>({0, 1, 2}),
+           "route: the package is the strike, escort and SEAD; no CAP, enemy or sweep 460 s later");
+}
+
 void loadout_codec_tests() {
     tprintf("aircraft loadouts: codec\n");
     uint8_t b[kAircraftLoadoutMax];
@@ -13555,6 +13611,10 @@ int main(int argc, char** argv) {
         loadout_loopback_tests();
         return finish();
     }
+    if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
+        route_plan_tests();
+        return finish();
+    }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
         lobby_loopback_tests();
         lobby_launch_tests();
@@ -13638,6 +13698,7 @@ int main(int argc, char** argv) {
     lobby_loopback_tests();
     lobby_launch_tests();
     briefing_seat_tests();
+    route_plan_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
