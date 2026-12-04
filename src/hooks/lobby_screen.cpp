@@ -1001,6 +1001,7 @@ void host_briefing(int item) {
         set_status(L"The mission's theatre could not be selected.");
         return;
     }
+    world_host_reload_routes("host Briefing");  // the planning map shows the routes the pilots have agreed
     g_host_briefing = true;
     post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
 }
@@ -1020,6 +1021,7 @@ void session_click(int item) {
                     break;
                 }
                 briefing_seat_restore("host Launch");  // the start reads the mission's own player flight
+                world_host_reload_routes("host Launch");  // the flight is built from the mission as loaded: the agreed routes go in first
                 loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
                 host_lobby_launch(g_launches | net::kLaunchFlying);

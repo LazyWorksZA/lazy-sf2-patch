@@ -5,13 +5,16 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
+#include "net/route_table.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -122,6 +125,47 @@ void loadout_loaded(uint32_t mission_id);
 void loadout_moment(const char* why, bool send = true);
 /// <summary>loadout_sync.cpp: the lobby session ended; what it held is forgotten.</summary>
 void loadout_session_end();
+/// <summary>route_sync.cpp, menu thread: the lobby's shared mission `mission_id` as received (host: as published), kept as it is.
+/// Another id drops the old one and everything built on it.</summary>
+void route_mission_held(uint32_t mission_id, const std::vector<uint8_t>& msn);
+/// <summary>route_sync.cpp, host, menu thread, at each publish of a lobby mission: gives the host's table the mission's flights
+/// (who may edit what), and once per mission lines the packages up for the flights that hold a seated human, as one host entry.
+/// </summary>
+void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn);
+/// <summary>route_sync.cpp, menu thread: the file to load for the held mission: `msn` itself when the table changes nothing, else a
+/// copy beside it (`world_NNN.route.msn`) holding the pristine text with every table entry put on, written whole (temp, rename).
+/// `msn` is never changed: the host's publish reads it again and its content id must not move.</summary>
+std::filesystem::path route_apply_to_file(const std::filesystem::path& msn, uint32_t mission_id);
+/// <summary>route_sync.cpp, menu thread: the game loaded what route_apply_to_file last returned.</summary>
+void route_load_ok();
+/// <summary>route_sync.cpp, menu thread: the table holds entries the game's loaded mission does not have yet.</summary>
+bool route_reload_due(uint32_t mission_id);
+/// <summary>route_sync.cpp: the lobby session ended.</summary>
+void route_session_end();
+/// <summary>route_sync.cpp, menu thread: the held mission's plan with the table put on, for the planning screen. Valid until the next call.</summary>
+const route::Plan& route_current_plan();
+/// <summary>route_sync.cpp, menu thread: a lead's (or the host's) change, as the flights of `after` that differ from `before`. The
+/// host stores it; a pilot sends it, and learns a refusal through route_poll_refusal. `undoes` names the entry an Undo takes back.
+/// False with `refusal` set when it was not taken.</summary>
+bool route_submit(net::RouteKind kind, std::string summary, const route::Plan& before, const route::Plan& after,
+                  std::string& refusal, uint32_t undoes = 0);
+/// <summary>route_sync.cpp, host, menu thread: takes back table entry `seq`: its flights go to the state before it (the pristine
+/// flight when it was the first for that flight).</summary>
+bool route_undo(uint32_t seq, std::string summary, std::string& refusal);
+/// <summary>route_sync.cpp, menu thread: the host refused this pilot's newest edit (once), as a sentence for the screen.</summary>
+bool route_poll_refusal(std::string* text);
+/// <summary>host.cpp, a hosted lobby: the host's own route entry; the route entries numbered after `after`; the flights pilots'
+/// edits are checked against. False outside a hosted lobby.</summary>
+bool host_route_local(const net::RouteEdit& m, net::RouteResult* result);
+bool host_routes(uint32_t after, std::vector<net::RouteEdit>* out, uint32_t* mission, uint32_t* seq);
+bool host_route_model(net::RouteModel model);
+/// <summary>world_sync.cpp, a joined lobby session: a route edit to the host; the entries it has sent; its newest refusal of ours.</summary>
+bool world_route_send(const net::RouteEdit& m);
+bool world_routes(uint32_t after, std::vector<net::RouteEdit>* out, uint32_t* mission, uint32_t* seq);
+bool world_route_refusal(net::RouteResult* result, uint32_t* base_seq);
+/// <summary>world_sync.cpp, host, menu thread: loads the host's own copy of its mission again with the route table put on, when it
+/// holds entries the game's copy lacks (the aircraft edits are kept as for a client's reload). False when nothing was due or it failed.</summary>
+bool world_host_reload_routes(const char* why);
 /// <summary>loadout_sync.cpp: SingleMission.dll's mission object (the MSN, not the +0xc0 view the screens use), or null when the DLL
 /// is not the expected build or not loaded.</summary>
 void* sm_msn_object();

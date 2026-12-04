@@ -46,6 +46,7 @@
 #include "hooks/route_absorb.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
+#include "hooks/route_wire.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -12931,6 +12932,116 @@ RouteEdit redit(uint32_t mission, uint32_t base, std::vector<RouteFlight> after,
     return e;
 }
 
+void route_wire_tests() {
+    tprintf("route wire\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace N = LazyWorks::SF2Patch::net;
+    auto section = [](int n, int start) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=Anvil\nAlignment=Friendly\nStartTime=%d\nAircraftType=Test Jet\nMissionType=Strike\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250.5\n"
+                      "Waypoint[02].Size=500\nWaypoint[02].Formation=Trail\n"
+                      "Waypoint[03].Command=WAYPOINT\nWaypoint[03].Position=0,30000,400\nWaypoint[03].Speed=250\n"
+                      "Waypoint[04].Command=OBJECTIVE_POINT\nWaypoint[04].Position=0,60000.25,500\nWaypoint[04].Speed=250\n"
+                      "Waypoint[04].Objective=TRUE\nWaypoint[04].LoiterTime=30\nSize=2\n\n",
+                      n, start);
+        return std::string(b);
+    };
+    auto wide = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+    const std::wstring text = wide(section(0, 100) + section(1, 200));
+    const R::Plan pristine = R::parse_plan(text);
+    expect(pristine.flights.size() == 2 && pristine.flights[0].wps[3].src == 4 && pristine.flights[1].wps[0].src == 1,
+           "route wire: a parsed waypoint knows its 1-based place in the file");
+
+    // The file's text: UTF-16 with a mark and 8-bit both go through.
+    {
+        const std::vector<uint8_t> u16 = R::encode_text(L"[A]\r\nk=é\r\n", true), u8 = R::encode_text(L"[A]\nk=é\n", false);
+        std::wstring a, b;
+        bool w16 = false, w8 = true;
+        expect(R::decode_text(u16, &a, &w16) && w16 && a == L"[A]\r\nk=é\r\n" && R::decode_text(u8, &b, &w8) && !w8 &&
+                   b == L"[A]\nk=é\n" && R::encode_text(b, false) == u8,
+               "route wire: UTF-16 and 8-bit text round-trip");
+        const std::vector<uint8_t> be = {0xFE, 0xFF, 0, 'a'};
+        expect(!R::decode_text(be, &a, &w16), "route wire: a big-endian file is refused");
+    }
+
+    // A flight to the wire and back on the pristine flight is the same flight.
+    N::RouteFlight w = R::to_wire(pristine.flights[0], 0);
+    R::Flight back;
+    expect(w.wps.size() == 4 && w.wps[3].src == 4 && (w.wps[3].flags & N::kRouteWpObjective) && R::from_wire(w, pristine.flights[0], &back) &&
+               R::same_route(back, pristine.flights[0]) && back.wps[1].size == 500 && back.wps[1].extra.size() == 1,
+           "route wire: the wire state rebuilds the pristine flight, size and extra keys from its source waypoint");
+
+    // An inserted marshal, a converted waypoint and an edited position.
+    R::Flight edited = pristine.flights[0];
+    R::Waypoint m;
+    m.cmd = R::Cmd::Marshal;
+    m.command = "MARSHAL_POINT";
+    m.x = 1;
+    m.z = 5000;
+    m.alt = 350;
+    m.speed_tas = 250;
+    m.loiter = 42;
+    m.inserted = true;
+    edited.wps.insert(edited.wps.begin() + 2, m);
+    edited.wps[3].cmd = R::Cmd::Marshal;  // the old Waypoint 03 is a marshal point now
+    edited.wps[1].x = 77;
+    edited.start = 12.5f;
+    w = R::to_wire(edited, 0);
+    expect(w.wps.size() == 5 && w.wps[2].src == 0 && (w.wps[2].flags & N::kRouteWpInserted) && w.wps[3].src == 3 && w.wps[4].src == 4,
+           "route wire: an inserted waypoint has source 0 and the rest keep theirs");
+    expect(R::from_wire(w, pristine.flights[0], &back) && back.wps.size() == 5 && back.wps[2].command == "MARSHAL_POINT" &&
+               back.wps[2].inserted && back.wps[3].command == "MARSHAL_POINT" && back.wps[1].command == "DEPART" && back.wps[1].x == 77 &&
+               back.wps[1].extra.size() == 1 && back.wps[4].objective && back.start == 12.5f,
+           "route wire: command texts come from the source waypoint, or from the command when it changed");
+    const std::wstring written = R::apply_flights(text, {back});
+    const R::Plan reparsed = R::parse_plan(written);
+    expect(reparsed.flights[0].wps.size() == 5 && reparsed.flights[0].wps[2].size == 1500 && reparsed.flights[0].wps[2].loiter == 42 &&
+               reparsed.flights[1].wps.size() == 4 && reparsed.flights[0].start == 12.5f,
+           "route wire: the written file holds the inserted marshal with Size 1500, the other flight is untouched");
+    N::RouteFlight bad = w;
+    bad.wps[4].src = 9;
+    expect(!R::from_wire(bad, pristine.flights[0], &back), "route wire: a source waypoint the file lacks is refused");
+
+    // The table's entries on the pristine plan, in order.
+    auto entry = [&](uint32_t seq, const N::RouteFlight& f) {
+        N::RouteEdit e;
+        e.seq = seq;
+        e.mission_id = 1;
+        e.after.push_back(f);
+        return e;
+    };
+    const N::RouteFlight first = R::to_wire(edited, 0);
+    R::Flight later = edited;
+    later.start = 99;
+    const N::RouteFlight second = R::to_wire(later, 0), restored = R::to_wire(pristine.flights[0], 0);
+    std::vector<bool> touched;
+    size_t skipped = 0;
+    std::vector<N::RouteEdit> table = {entry(1, first), entry(2, second)};
+    R::Plan p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(skipped == 0 && touched[0] && !touched[1] && p.flights[0].start == 99 && p.flights[0].wps.size() == 5 &&
+               R::same_route(p.flights[1], pristine.flights[1]),
+           "route wire: the newest entry of a flight wins, the other flight stays");
+    const R::Plan again = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(R::apply_flights(text, R::changed_flights(pristine, p)) == R::apply_flights(text, R::changed_flights(pristine, again)),
+           "route wire: applying the same table twice writes the same text");
+    // An undo of the first edit puts the file's flight back: nothing is written for it.
+    table = {entry(1, first), entry(2, restored)};
+    p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(R::changed_flights(pristine, p).empty() && R::apply_flights(text, R::changed_flights(pristine, p)) == text,
+           "route wire: a flight put back to the file's state is not rewritten");
+    N::RouteFlight other_section = first, wrong_key = first, no_src = first;
+    other_section.section = 7;
+    wrong_key.flight_key = 1;
+    no_src.wps[4].src = 200;
+    table = {entry(1, other_section), entry(2, wrong_key), entry(3, no_src)};
+    p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(skipped == 3 && R::changed_flights(pristine, p).empty(),
+           "route wire: an entry for a section, key or source waypoint this mission lacks is skipped");
+}
+
 void route_edit_codec_tests() {
     tprintf("route edits: codec\n");
     uint8_t b[kRouteEditMax + 64];
@@ -14435,6 +14546,7 @@ int main(int argc, char** argv) {
         route_absorb_tests();
         route_lineup_tests();
         route_text_tests();
+        route_wire_tests();
         route_edit_codec_tests();
         route_table_tests();
         route_loopback_tests();
@@ -14531,6 +14643,7 @@ int main(int argc, char** argv) {
     route_absorb_tests();
     route_lineup_tests();
     route_text_tests();
+    route_wire_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();

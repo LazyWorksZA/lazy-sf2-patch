@@ -27,6 +27,7 @@ struct Waypoint {
     bool set_speed = false, set_alt = false, inserted = false;  // lobby-session flags, never set by parse_plan
     float size = 0;                                             // Waypoint[NN].Size, 0 when absent
     std::vector<std::pair<std::string, std::string>> extra;     // other Waypoint[NN] keys (original spelling), in file order, without the prefix
+    uint8_t src = 0;  // 1-based position in the parsed mission file's flight (the wire's `src`); 0 for a waypoint the lobby inserted
 };
 
 struct Flight {
@@ -143,7 +144,10 @@ inline Plan parse_plan(std::wstring_view msn_text) {
             }
         }
         std::stable_sort(wps.begin(), wps.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
-        for (auto& p : wps) f.wps.push_back(std::move(p.second));
+        for (auto& p : wps) {
+            p.second.src = static_cast<uint8_t>((std::min<size_t>)(f.wps.size() + 1, 255));
+            f.wps.push_back(std::move(p.second));
+        }
         plan.flights.push_back(std::move(f));
     }
     return plan;
