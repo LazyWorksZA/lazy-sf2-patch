@@ -40,6 +40,7 @@ constexpr int kSysGetService = 0x08 / 4;      // GetService(tag, void** out)
 constexpr int kSysReleaseService = 0x0c / 4;  // ReleaseService(tag, void** p)
 constexpr int kMnuItemUnderPointer = 0x10 / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
+constexpr int kMnuIni = 0x5c / 4;       // void* Ini(which)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
 constexpr int kIfaceSelection = 2, kIfaceText = 4, kIfaceEdit = 7, kIfaceList = 14;
 // The TEXTLIST's list interface (MenuSystem; see lazy-sf2-recon: recon-notes §36.2).
@@ -1152,6 +1153,7 @@ public:
                                                 : L"Esc does not leave the session: use Leave.");
             return;
         }
+        if (g_screen == Screen::Brief) brief_screen_event(ev);
         const int item = clicked_item(ev);
         if (item <= 0) return;
         if (g_screen == Screen::Connect) {
@@ -1303,6 +1305,21 @@ void list_select(int item, int row) {
 bool launch_follow_due() {
     const Roster r = read_roster(false);
     return r.have && hooks::launch_follow_due(r.launch_seq, g_flown, g_ready, r.you, g_ready_mission, r.mission_id);
+}
+
+void* service(const wchar_t* tag) {
+    void* p = nullptr;
+    if (g_sys) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysGetService))(g_sys, nullptr, tag, &p);
+    return p;
+}
+
+void release_service(const wchar_t* tag, void* svc) {
+    if (g_sys && svc) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, tag, &svc);
+}
+
+void* menu_ini(int which) {
+    using Ini_t = void*(__fastcall*)(void*, void*, int);
+    return g_mnu ? reinterpret_cast<Ini_t>(vtable_slot(g_mnu, kMnuIni))(g_mnu, nullptr, which) : nullptr;
 }
 
 Who who() {

@@ -7,10 +7,12 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "hooks/brief_map.h"
 #include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
@@ -168,6 +170,25 @@ bool route_plan_before_newest(route::Plan* out);
 /// on the brief, a waypoint dragged on a map): `edited` is the plan right after the change, `flight` its index. The prompt
 /// shows on the brief screen; Apply sends the change through route_submit.</summary>
 void brief_open_prompt(const route::Plan& edited, int flight);
+
+/// <summary>brief_map.cpp: what the brief screen shows on its map each frame. `serial` changes whenever the screen read the plan again.</summary>
+struct BriefMapState {
+    const route::Plan* plan = nullptr;
+    const std::vector<int>* flights = nullptr;  // the plan indexes shown (the objective's flights), coloured by their place in it
+    int selected = -1;
+    uint32_t serial = 0;
+    std::optional<briefmap::Px> drag_to;  // a waypoint being dragged: where the cursor is (not used yet)
+};
+/// <summary>brief_map.cpp, menu thread: makes the map's DSP nodes in the rectangle (the brief screen's Init). Failures leave the map out.</summary>
+void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h);
+/// <summary>brief_map.cpp, menu thread: every frame of the brief screen.</summary>
+void brief_map_frame(const BriefMapState& state);
+/// <summary>brief_map.cpp: destroys every node (the screen's Exit and the lobby session's end; off the menu thread it only asks).</summary>
+void brief_map_close();
+/// <summary>brief_map.cpp, menu thread: a menu event of the brief screen (the left button for panning, the wheel).</summary>
+void brief_map_event(const int* ev);
+/// <summary>brief_map.cpp, menu thread: one zoom level in (+1) or out (-1) about the map's centre.</summary>
+void brief_map_zoom_step(int delta);
 /// <summary>host.cpp, a hosted lobby: the host's own route entry; the route entries numbered after `after`; the flights pilots'
 /// edits are checked against. False outside a hosted lobby.</summary>
 bool host_route_local(const net::RouteEdit& m, net::RouteResult* result);

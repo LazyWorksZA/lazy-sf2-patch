@@ -4331,6 +4331,7 @@ void world_session_end() {
     world_set_own_seat(-1);
     loadout_session_end();
     route_session_end();
+    brief_map_close();
     LOG("world: session ended; Single Mission is stock again");
 }
 

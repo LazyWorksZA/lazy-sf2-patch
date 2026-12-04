@@ -3541,10 +3541,10 @@ void lobby_splice_tests() {
         namespace BI = brief_item;
         namespace BL = brief_layout;
         const std::wstring b = kLobbyBriefScreen;
-        expect(section(b).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(b) == BI::kCount && BI::kCount == 47 &&
+        expect(section(b).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(b) == BI::kCount && BI::kCount == 50 &&
                    has(h, session_item::kBrief, L"DestinationMenu=" + b) && has(j, session_item::kBrief, L"DestinationMenu=" + b) &&
                    has(h, session_item::kHostBriefing, L"DestinationMenu=HangarScreen"),
-               "the brief screen has this DLL as menu code, 47 items, and a Brief button on the host and join screens");
+               "the brief screen has this DLL as menu code, 50 items, and a Brief button on the host and join screens");
         expect(has(b, BI::kSpeedEdit, L"MenuItemType=EDIT") && has(b, BI::kAltEdit, L"MenuItemType=EDIT") &&
                    has(b, BI::kSpeedEdit, L"TextBufferSize=16") && has(b, BI::kSpeedEdit, L"Width=" + std::to_wstring(BL::kEditW)) &&
                    !has(c, BI::kSpeedEdit, L"MenuItemType=EDIT") && !has(h, BI::kSpeedEdit, L"MenuItemType=EDIT") &&
@@ -3556,7 +3556,7 @@ void lobby_splice_tests() {
                    has(b, BI::kOption + 3, L"TextStringID=TXT_LAZY_BRIEF_OPT_TOT") && has(b, BI::kGrey, L"TextSetting=LazyBriefGreyText") &&
                    has(b, BI::kCardOver, L"TextSetting=LazyBriefOverText") && s.find(L"[LazyBriefGreyText]\r\n") != std::wstring::npos,
                "the brief's list, buttons, option rows and card highlight are laid out");
-        // Nothing is drawn in the map's rectangle (Task 10 fills it), and the right column clears it.
+        // Only the map's note is an item in the map's rectangle (the game draws the map over earlier items), and the right column clears it.
         bool clear = BL::kRightX >= BL::kMapX + BL::kMapW && BL::kTabY > BL::kMapY + BL::kMapH && BL::kListX + BL::kListW <= BL::kRightX &&
                      BL::kOptY + BL::kOptStep * (BL::kOptions - 1) + BL::kReasonDy + BL::kRowStep < BL::kApplyY && BL::kListY + BL::kListH <= 692;
         for (int n = 1; n <= BI::kCount; ++n) {
@@ -3564,12 +3564,12 @@ void lobby_splice_tests() {
             const size_t tp = item.find(L"TextPosition=");
             const size_t pp = item.find(L"\r\nPosition=");
             const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
-            if (at == std::wstring::npos) continue;
+            if (at == std::wstring::npos || n == BI::kMapNote) continue;
             int x = 0, y = 0;
             if (swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
             clear &= !(x < BL::kMapX + BL::kMapW && x >= BL::kMapX && y >= BL::kMapY && y < BL::kMapY + BL::kMapH);
         }
-        expect(clear, "no brief item starts in the map's 600x286 rectangle, and the columns do not overlap");
+        expect(clear, "no brief item but the map note starts in the map's 600x286 rectangle, and the columns do not overlap");
     }
     bool keys_known = true;
     for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {

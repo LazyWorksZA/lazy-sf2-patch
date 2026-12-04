@@ -89,6 +89,10 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_APPLY_INFO", L"Make the change."},
     {L"TXT_LAZY_BRIEF_CANCEL", L"Cancel"},
     {L"TXT_LAZY_BRIEF_CANCEL_INFO", L"Drop the change."},
+    {L"TXT_LAZY_BRIEF_ZOOM_IN", L"+"},
+    {L"TXT_LAZY_BRIEF_ZOOM_OUT", L"-"},
+    {L"TXT_LAZY_BRIEF_ZOOM_IN_INFO", L"Zoom the map in. The mouse wheel does too."},
+    {L"TXT_LAZY_BRIEF_ZOOM_OUT_INFO", L"Zoom the map out. Drag the map to move it."},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -164,7 +168,7 @@ inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
 
 /// <summary>Pixel positions of the brief screen (1024x768): the objective switcher and banner on top, the map's reserved
-/// rectangle (nothing is drawn in it), the card and the leg editor and the absorb prompt in the right column, and one
+/// rectangle (the map's DSP nodes are drawn in it), the card and the leg editor and the absorb prompt in the right column, and one
 /// TEXTLIST (timing, legs or change log) under the map. The list's columns serve all three tabs.</summary>
 namespace brief_layout {
 inline constexpr int kBackX = 48, kBackY = 694;
@@ -180,6 +184,9 @@ inline constexpr int kColOffset[kColumns] = {0, 74, 198, 290, 414};
 inline constexpr int kColLimit[kColumns] = {70, 0, 0, 0, 186};
 inline constexpr int kPromptTitleY = 486, kOptY = 508, kOptStep = 40, kReasonDy = 20, kOptions = 4;
 inline constexpr int kApplyX = 976, kApplyY = 694, kCancelX = 880, kCancelY = 694;
+// The map's zoom buttons sit above it, not in it: the game draws the map over every item made before it.
+inline constexpr int kZoomY = kAreaY, kZoomInX = 650, kZoomOutX = 680;
+inline constexpr int kMapNoteX = kMapX + 16, kMapNoteY = kMapY + kMapH / 2 - 10;  // shown in the map's rectangle only when it has no map
 }  // namespace brief_layout
 
 /// <summary>The brief screen's MenuItemNNN numbers. Item 16 is an EDIT: the menu code tells this screen from the connect
@@ -214,7 +221,10 @@ inline constexpr int kApply = 44;
 inline constexpr int kCancel = 45;
 inline constexpr int kReturnHost = 46;  // hidden buttons the Back button's click goes through (to the host or join screen)
 inline constexpr int kReturnJoin = 47;
-inline constexpr int kCount = 47;
+inline constexpr int kZoomIn = 48;   // + and - above the map
+inline constexpr int kZoomOut = 49;
+inline constexpr int kMapNote = 50;  // a TEXT in the map's rectangle: why there is no map
+inline constexpr int kCount = 50;
 }  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>

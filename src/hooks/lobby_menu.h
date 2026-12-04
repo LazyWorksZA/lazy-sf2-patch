@@ -33,6 +33,12 @@ Who who();
 /// <summary>A joined pilot: the join screen would follow the host's Launch now (see launch_follow_due in lobby_logic.h).</summary>
 bool launch_follow_due();
 
+/// <summary>The system's GetService(tag) (null if none); give it back with release_service. Menu thread, a lobby screen open.</summary>
+void* service(const wchar_t* tag);
+void release_service(const wchar_t* tag, void* svc);
+/// <summary>The open menu's ini (MenuSystem slot 0x5c: 1 = the screen's chain, 0 = the base ini); null if none.</summary>
+void* menu_ini(int which);
+
 }  // namespace LazyWorks::SF2Patch::hooks::lobby_menu
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -40,5 +46,7 @@ namespace LazyWorks::SF2Patch::hooks {
 void brief_screen_open();
 void brief_screen_frame();
 void brief_screen_click(int item);
+/// <summary>Every menu event of the brief screen, before the click is read (the map pans and zooms from them).</summary>
+void brief_screen_event(const int* ev);
 void brief_screen_close();
 }  // namespace LazyWorks::SF2Patch::hooks

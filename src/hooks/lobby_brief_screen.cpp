@@ -1,6 +1,6 @@
 // The lobby's brief screen (LazyLobbyBriefScreen): package timing per objective, the selected flight's legs and their
 // edit, the performance card, the absorb prompt and the change log. Its pure texts are lobby_brief.h; the menu access is
-// lobby_screen.cpp's (lobby_menu.h). The map's rectangle stays empty here. See lazy-sf2-recon: recon-notes §36, §39.
+// lobby_screen.cpp's (lobby_menu.h); the map in its rectangle is brief_map.cpp's. See lazy-sf2-recon: recon-notes §36, §39.
 //
 // Menu thread only: the menu system calls the screen's handler there, and every route and loadout read is menu-thread.
 #include <windows.h>
@@ -59,6 +59,7 @@ int g_sel = -1;  // the list's selected row as of our last look
 int g_fields_leg = -2, g_fields_flight = -2;
 ULONGLONG g_next = 0;
 bool g_dirty = true;
+uint32_t g_plan_serial = 0;  // counts the times refresh() read the plan again, for the map
 perf::Card g_card;
 struct CardKey {
     int flight = -1;
@@ -488,11 +489,17 @@ void brief_screen_open() {
     g_card_key = CardKey{};
     g_leg = -1;
     LOG("lobby: brief screen opened");
+    brief_map_open(L::kMapX, L::kMapY, L::kMapW, L::kMapH);
 }
 
 void brief_screen_close() {
     g_open = false;
     g_listed_valid = false;
+    brief_map_close();
+}
+
+void brief_screen_event(const int* ev) {
+    if (g_open) brief_map_event(ev);
 }
 
 void brief_screen_frame() {
@@ -500,9 +507,17 @@ void brief_screen_frame() {
     if (client_launched()) return;
     poll_list();
     const ULONGLONG now = GetTickCount64();
-    if (!g_dirty && now < g_next) return;
-    g_next = now + 500;
-    refresh();
+    if (g_dirty || now >= g_next) {
+        g_next = now + 500;
+        refresh();
+        ++g_plan_serial;
+    }
+    BriefMapState map;
+    map.plan = &g_plan;
+    map.flights = &g_flights;
+    map.selected = g_flight;
+    map.serial = g_plan_serial;
+    brief_map_frame(map);
 }
 
 void brief_screen_click(int item) {
@@ -519,6 +534,8 @@ void brief_screen_click(int item) {
         g_listed_valid = false;
         close_prompt();
         LOG("brief: objective %d of %d", g_area + 1, n);
+    } else if (item == I::kZoomIn || item == I::kZoomOut) {
+        brief_map_zoom_step(item == I::kZoomIn ? 1 : -1);
     } else if (item == I::kTabTiming) {
         set_tab(Tab::Timing);
     } else if (item == I::kTabLegs) {

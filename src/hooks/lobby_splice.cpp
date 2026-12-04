@@ -229,7 +229,7 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     }
 }
 
-// The brief screen: positions in brief_layout, numbers in brief_item (lobby_splice.h). The map's rectangle holds no items.
+// The brief screen: positions in brief_layout, numbers in brief_item (lobby_splice.h). Only the map's note is in the map's rectangle.
 void brief_screen(Ini& ini, const std::wstring& dll) {
     namespace L = brief_layout;
     namespace I = brief_item;
@@ -249,6 +249,9 @@ void brief_screen(Ini& ini, const std::wstring& dll) {
     names.push_back(L"LazyBriefCancelButton");
     names.push_back(L"LazyBriefToHost");
     names.push_back(L"LazyBriefToJoin");
+    names.push_back(L"LazyBriefZoomIn");
+    names.push_back(L"LazyBriefZoomOut");
+    names.push_back(L"LazyBriefMapNote");
     ini.screen(kLobbyBriefScreen, L"RosterScreen.JPG", names, dll);
     auto at = [&](int item) { return names[static_cast<size_t>(item - 1)].c_str(); };
 
@@ -288,6 +291,9 @@ void brief_screen(Ini& ini, const std::wstring& dll) {
     }
     ini.button(at(I::kApply), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_APPLY", L::kApplyX, L::kApplyY, L"TXT_LAZY_BRIEF_APPLY_INFO");
     ini.button(at(I::kCancel), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_CANCEL", L::kCancelX, L::kCancelY, L"TXT_LAZY_BRIEF_CANCEL_INFO");
+    ini.button(at(I::kZoomIn), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_ZOOM_IN", L::kZoomInX, L::kZoomY, L"TXT_LAZY_BRIEF_ZOOM_IN_INFO");
+    ini.button(at(I::kZoomOut), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_ZOOM_OUT", L::kZoomOutX, L::kZoomY, L"TXT_LAZY_BRIEF_ZOOM_OUT_INFO");
+    ini.text(at(I::kMapNote), L"MediumTextLeft", kLobbyBlankKey, L::kMapNoteX, L::kMapNoteY);
     // The Back button posts a go-to for one of these (as the Hangar's way back does), by the session's role; off screen.
     for (const auto& [item, dest] : {std::pair{I::kReturnHost, kLobbyHostScreen}, std::pair{I::kReturnJoin, kLobbyJoinScreen}}) {
         ini.t += L"[" + std::wstring(at(item)) + L"]\r\n";
