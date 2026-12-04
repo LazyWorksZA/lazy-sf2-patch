@@ -26,7 +26,7 @@ struct Waypoint {
     bool objective = false;
     bool set_speed = false, set_alt = false, inserted = false;  // lobby-session flags, never set by parse_plan
     float size = 0;                                             // Waypoint[NN].Size, 0 when absent
-    std::vector<std::pair<std::string, std::string>> extra;     // other Waypoint[NN] keys, in file order, without the prefix
+    std::vector<std::pair<std::string, std::string>> extra;     // other Waypoint[NN] keys (original spelling), in file order, without the prefix
 };
 
 struct Flight {
@@ -51,6 +51,38 @@ inline Cmd cmd_of(const std::string& upper) {
     return Cmd::Other;
 }
 
+/// <summary>The key text of every key line, per section, as written, using the ini reader's own line rules so it aligns with IniSection::items.</summary>
+inline std::vector<std::vector<std::string>> original_keys(std::wstring_view text) {
+    std::vector<std::vector<std::string>> out;
+    size_t pos = 0;
+    while (pos <= text.size()) {
+        size_t eol = text.find(L'\n', pos);
+        if (eol == std::wstring_view::npos) eol = text.size();
+        std::wstring_view line = text.substr(pos, eol - pos);
+        pos = eol + 1;
+        size_t cut = line.find(L';');
+        if (cut != std::wstring_view::npos) line = line.substr(0, cut);
+        cut = line.find(L"//");
+        if (cut != std::wstring_view::npos) line = line.substr(0, cut);
+        auto blank = [](wchar_t c) { return c == L' ' || c == L'\t' || c == L'\r' || c == L'\n'; };
+        while (!line.empty() && blank(line.front())) line.remove_prefix(1);
+        while (!line.empty() && blank(line.back())) line.remove_suffix(1);
+        if (line.empty()) continue;
+        if (line.front() == L'[') {
+            if (line.find(L']') != std::wstring_view::npos) out.emplace_back();
+            continue;
+        }
+        const size_t eq = line.find(L'=');
+        if (eq == std::wstring_view::npos || out.empty()) continue;
+        std::wstring_view k = line.substr(0, eq);
+        while (!k.empty() && blank(k.back())) k.remove_suffix(1);
+        std::string key;
+        for (wchar_t c : k) key.push_back(c < 0x80 ? static_cast<char>(c) : '?');
+        out.back().push_back(std::move(key));
+    }
+    return out;
+}
+
 /// <summary>Every [AircraftMissionNNN], both sides, in file order. Waypoints are ordered by their NN.</summary>
 inline Plan parse_plan(std::wstring_view msn_text) {
     std::wstring buf;
@@ -58,8 +90,11 @@ inline Plan parse_plan(std::wstring_view msn_text) {
     buf.push_back(0xFEFF);  // the ini reader takes UTF-16LE with a byte-order mark
     buf.append(msn_text);
     const acmi::Ini ini = acmi::parse_ini(reinterpret_cast<const uint8_t*>(buf.data()), buf.size() * sizeof(wchar_t));
+    const std::vector<std::vector<std::string>> raw_keys = original_keys(msn_text);
     Plan plan;
-    for (const acmi::IniSection& s : ini.sections) {
+    for (size_t si = 0; si < ini.sections.size(); ++si) {
+        const acmi::IniSection& s = ini.sections[si];
+        const std::vector<std::string>* raw = si < raw_keys.size() && raw_keys[si].size() == s.items.size() ? &raw_keys[si] : nullptr;
         if (s.name.rfind("aircraftmission", 0) != 0) continue;
         Flight f;
         f.section = std::atoi(s.name.c_str() + 15);
@@ -71,7 +106,8 @@ inline Plan parse_plan(std::wstring_view msn_text) {
             wps.emplace_back(n, Waypoint{});
             return wps.back().second;
         };
-        for (const auto& kv : s.items) {
+        for (size_t ii = 0; ii < s.items.size(); ++ii) {
+            const auto& kv = s.items[ii];
             const std::string& k = kv.first;
             const std::string& v = kv.second;
             if (k == "name" && !have_name) { f.name = v; have_name = true; }
@@ -103,7 +139,7 @@ inline Plan parse_plan(std::wstring_view msn_text) {
                 else if (key == "loitertime") w.loiter = static_cast<float>(std::strtod(v.c_str(), nullptr));
                 else if (key == "size") w.size = static_cast<float>(std::strtod(v.c_str(), nullptr));
                 else if (key == "objective") w.objective = acmi::to_lower_ascii(v) == "true";
-                else w.extra.emplace_back(key, v);
+                else w.extra.emplace_back(raw ? (*raw)[ii].substr(close + 2) : key, v);
             }
         }
         std::stable_sort(wps.begin(), wps.end(), [](const auto& a, const auto& b) { return a.first < b.first; });

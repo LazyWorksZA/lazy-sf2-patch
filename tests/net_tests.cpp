@@ -44,6 +44,7 @@
 #include "hooks/route_plan.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_lineup.h"
+#include "hooks/route_text.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -12340,7 +12341,7 @@ void route_plan_tests() {
                plan.flights[0].wps[2].cmd == R::Cmd::Objective && plan.flights[3].wps[2].cmd == R::Cmd::Waypoint,
            "route: five flights, their start, target area, waypoints and a loiter");
     const R::Waypoint& w = plan.flights[0].wps[1];
-    expect(w.size == 500 && w.extra.size() == 1 && w.extra[0].first == "formation" && w.extra[0].second == "Trail" &&
+    expect(w.size == 500 && w.extra.size() == 1 && w.extra[0].first == "Formation" && w.extra[0].second == "Trail" &&
                !w.set_speed && !w.set_alt && !w.inserted && plan.flights[0].wps[0].size == 0,
            "route: the size, and an unknown waypoint key kept in order");
     R::Flight leg;
@@ -12449,6 +12450,107 @@ void route_lineup_tests() {
     expect(std::fabs(ln.flights[2].start) < 0.5f && std::fabs(ln.flights[0].start - 60.0f) < 0.5f &&
                std::fabs(ln.flights[1].start - 65.0f) < 0.5f && std::fabs(ln.flights[3].start - 940.0f) < 0.5f,
            "lineup: a start below 0 shifts the whole plan so the earliest is 0");
+}
+
+// Route text: edited flights written back into the mission text.
+void route_text_tests() {
+    tprintf("route text\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    auto section = [](int n, const char* eol, int start) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=Anvil\nAlignment=Friendly\nSTARTTIME=%d\nAircraftType=Test Jet\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250.5\n"
+                      "Waypoint[02].LoiterTime=0\nWaypoint[02].Size=500\nWaypoint[02].Formation=Trail\n"
+                      "Waypoint[03].Command=OBJECTIVE_POINT\nWaypoint[03].Position=0,60000.25,500\nWaypoint[03].Speed=250\n"
+                      "Waypoint[03].Objective=TRUE\nWaypoint[03].LoiterTime=30\nSize=2\n\n",
+                      n, start);
+        std::string r;
+        for (const char* c = b; *c; ++c) {
+            if (*c == '\n') r += eol;
+            else r += *c;
+        }
+        return r;
+    };
+    auto wide = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+    auto same = [](const R::Plan& a, const R::Plan& b) {
+        if (a.flights.size() != b.flights.size()) return false;
+        for (size_t i = 0; i < a.flights.size(); ++i) {
+            const R::Flight &x = a.flights[i], &y = b.flights[i];
+            if (x.section != y.section || x.name != y.name || x.size != y.size || x.start != y.start || x.wps.size() != y.wps.size()) return false;
+            for (size_t j = 0; j < x.wps.size(); ++j) {
+                const R::Waypoint &p = x.wps[j], &q = y.wps[j];
+                if (p.command != q.command || p.cmd != q.cmd || p.x != q.x || p.z != q.z || p.alt != q.alt || p.speed_tas != q.speed_tas ||
+                    p.loiter != q.loiter || p.size != q.size || p.objective != q.objective || p.extra != q.extra)
+                    return false;
+            }
+        }
+        return true;
+    };
+    const std::wstring crlf = wide(section(0, "\r\n", 100) + section(1, "\r\n", 200));
+    const R::Plan plan = R::parse_plan(crlf);
+    expect(plan.flights[0].wps[1].extra.size() == 1 && plan.flights[0].wps[1].extra[0].first == "Formation",
+           "route text: an extra key keeps the file's spelling");
+    expect(same(R::parse_plan(R::apply_flights(crlf, plan.flights)), plan), "route text: parse, write and parse again gives the same plan");
+
+    R::Plan edit = plan;
+    edit.flights[0].start = 150.5f;
+    const std::wstring whole = R::apply_flights(crlf, {edit.flights[0]});
+    const size_t second = crlf.find(L"[AircraftMission001]");
+    const std::wstring out = whole.substr(0, whole.find(L"[AircraftMission001]"));
+    expect(whole.substr(out.size()) == crlf.substr(second) && out.find(L"STARTTIME") == std::wstring::npos &&
+               out.find(L"StartTime=150.500000\r\n") != std::wstring::npos,
+           "route text: an unchanged section is byte-identical, StartTime is rewritten in place");
+    expect(out.find(L"Waypoint[02].LoiterTime=0") == std::wstring::npos && out.find(L"Waypoint[03].LoiterTime=30.000000\r\n") != std::wstring::npos &&
+               out.find(L"Waypoint[02].Formation=Trail") != std::wstring::npos &&
+               out.find(L"Name=Anvil\r\nAlignment=Friendly\r\nStartTime=150.500000\r\nAircraftType=Test Jet\r\nWaypoint[01].Command=TAKEOFF") !=
+                   std::wstring::npos,
+           "route text: LoiterTime 0 is not written, other keys and their order stay, CRLF stays");
+
+    R::Plan ins = plan;
+    R::Waypoint m;
+    m.cmd = R::Cmd::Marshal;
+    m.command = "MARSHAL_POINT";
+    m.z = 30000;
+    m.alt = 500;
+    m.speed_tas = 250;
+    m.loiter = 200;
+    m.inserted = true;
+    ins.flights[0].wps.insert(ins.flights[0].wps.begin() + 2, m);
+    const std::wstring wm = R::apply_flights(crlf, {ins.flights[0]});
+    const R::Plan back = R::parse_plan(wm);
+    expect(back.flights[0].wps.size() == 4 && back.flights[0].wps[2].cmd == R::Cmd::Marshal && back.flights[0].wps[2].loiter == 200 &&
+               back.flights[0].wps[2].size == 1500 && back.flights[0].wps[3].cmd == R::Cmd::Objective && back.flights[0].wps[3].objective &&
+               wm.find(L"Waypoint[04].Command=OBJECTIVE_POINT") != std::wstring::npos &&
+               wm.find(L"Waypoint[03].Position=0.000000,30000.000000,500.000000") != std::wstring::npos && back.flights[1].wps.size() == 3 &&
+               back.flights[1].start == 200,
+           "route text: an inserted marshal renumbers the later waypoints and gets size 1500");
+
+    R::Flight full = plan.flights[0];
+    R::Waypoint extra = full.wps[1];
+    extra.z = 20000;
+    extra.command = "WAYPOINT";
+    extra.cmd = R::Cmd::Waypoint;
+    full.wps.insert(full.wps.begin() + 2, 41, extra);
+    expect(full.wps.size() == 44, "route text: test setup has 44 waypoints");
+    const R::Plan b44 = R::parse_plan(R::apply_flights(crlf, {full}));
+    expect(b44.flights[0].wps.size() == 44 && b44.flights[0].wps[43].objective, "route text: a 44-waypoint flight writes 44");
+
+    const std::wstring lf = wide(section(0, "\n", 100));
+    const std::wstring lf_out = R::apply_flights(lf, {plan.flights[0]});
+    expect(lf_out.find(L'\r') == std::wstring::npos && same(R::parse_plan(lf_out), R::parse_plan(lf)), "route text: a file with LF stays LF");
+
+    R::Flight ghost = plan.flights[0];
+    ghost.section = 77;
+    expect(R::apply_flights(crlf, {ghost}) == crlf, "route text: a flight whose section is not in the text is ignored");
+
+    std::string nostart = section(0, "\r\n", 100);
+    nostart.erase(nostart.find("STARTTIME"), nostart.find("AircraftType") - nostart.find("STARTTIME"));
+    R::Flight ns = R::parse_plan(wide(nostart)).flights[0];
+    ns.start = 42;
+    const std::wstring wn = R::apply_flights(wide(nostart), {ns});
+    expect(wn.find(L"Size=2\r\nStartTime=42.000000\r\n\r\n") != std::wstring::npos, "route text: a missing StartTime is added at the section's end");
 }
 
 // Route absorb: the ways a timing change is taken up, and speed text.
@@ -13834,6 +13936,7 @@ int main(int argc, char** argv) {
         route_plan_tests();
         route_absorb_tests();
         route_lineup_tests();
+        route_text_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -13922,6 +14025,7 @@ int main(int argc, char** argv) {
     route_plan_tests();
     route_absorb_tests();
     route_lineup_tests();
+    route_text_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
