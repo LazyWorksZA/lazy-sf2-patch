@@ -37,6 +37,7 @@
 #include "hooks/lobby_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
+#include "hooks/perf_card.h"
 #include "hooks/gen_filter.h"
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
@@ -897,6 +898,7 @@ void host_core_tests() {
 }  // namespace
 
 namespace bot = LazyWorks::SF2Patch::bot;
+namespace perf = LazyWorks::SF2Patch::perf;
 
 void bot_flight_tests() {
     tprintf("bot flight scripts\n");
@@ -14313,6 +14315,90 @@ void full_session_fetch_tests() {
     h.core.stop(false);
 }
 
+perf::Aircraft perf_test_jet(float sl_thrust) {
+    perf::Aircraft a;
+    a.stall = 70.0f;
+    a.cruise = 200.0f;
+    a.climb = 250.0f;
+    a.empty_kg = 8000.0f;
+    a.fuel_kg = 2000.0f;
+    perf::Component c;
+    c.cd0_a = 0.5f;
+    c.cdl_a = 1.0f;
+    c.cl0_a = 0.5f;
+    c.cla_a = 100.0f;
+    c.cd0_mach.y = {1.0f, 1.0f};
+    c.cl0_mach.y = {1.0f, 1.0f};
+    c.cla_mach.y = {1.0f, 1.0f};
+    c.cdl_alpha.x0 = 0.0f;
+    c.cdl_alpha.dx = 1.0f;
+    for (int d = 0; d <= 8; ++d) c.cdl_alpha.y.push_back(0.05f * static_cast<float>(d * d));  // 0.05 * alpha^2
+    a.parts.push_back(c);
+    a.engine.sl_thrust_dry = sl_thrust;
+    a.engine.mil_share = 0.8f;
+    a.engine.dry_mach.dx = 0.1f;
+    a.engine.dry_mach.y = {1.1f, 1.1f};
+    a.engine.mach_limit_dry = 0.98f;
+    a.power_ok = true;
+    return a;
+}
+
+void perf_card_tests() {
+    tprintf("performance card math\n");
+    {
+        perf::Table t;
+        expect(t.at(3.0f) == 1.0f, "an empty table is 1");
+        t.x0 = 1.0f;
+        t.dx = 2.0f;
+        t.y = {0.0f, 4.0f, 8.0f};
+        expect(std::fabs(t.at(2.0f) - 2.0f) < 1e-5f && std::fabs(t.at(4.0f) - 6.0f) < 1e-5f, "a table interpolates");
+        expect(t.at(-5.0f) == 0.0f && t.at(99.0f) == 8.0f, "a table clamps at both ends");
+    }
+    const perf::Aircraft jet = perf_test_jet(60000.0f);
+    const perf::Card c = perf::card(jet, {});
+    expect(std::fabs(c.takeoff - 1.2f * 70.0f) < 1e-4f && std::fabs(c.approach - 1.8f * 70.0f) < 1e-4f,
+           "take-off is 1.2 and approach 1.8 times the stall speed");
+    expect(c.stall == 70.0f && c.climb == 250.0f && c.cruise == 200.0f, "stall, climb and cruise come from FlightControl");
+
+    // 200 m/s at sea level: q = 24500 Pa; weight 10000 kg; alpha = (W/q - 0.5) / 100 rad; CDL table = 0.05 alpha^2.
+    const float q = 0.5f * 1.225f * 200.0f * 200.0f;
+    const float w = 10000.0f * 9.80665f;
+    const float alpha_deg = (w / q - 0.5f) / 100.0f * (180.0f / 3.14159265f);
+    const float cdl = 0.05f * alpha_deg * alpha_deg;
+    const float want = q * (0.5f + 1.0f * cdl);
+    const float got = perf::drag_n(jet, {}, 200.0f, 0.0f);
+    expect(std::fabs(got - want) / want < 0.005f, "drag solves alpha for L = W (within 0.5%)");
+
+    // A store: its drag area times q, plus the induced change from its mass.
+    perf::Aircraft heavier = jet;
+    heavier.fuel_kg += 500.0f;
+    const float with_store = perf::drag_n(jet, {{500.0f, 0.44f}}, 200.0f, 0.0f);
+    const float expect_store = perf::drag_n(heavier, {}, 200.0f, 0.0f) + q * 0.44f;
+    expect(std::fabs(with_store - expect_store) / expect_store < 0.001f, "a store adds q x its area and its weight's induced drag");
+    expect(with_store > got + q * 0.44f, "the store's mass raises the induced drag too");
+
+    const float mach = 200.0f / perf::isa(0.0f).sound;
+    const float thrust = 60000.0f * 0.8f * 1.1f;
+    expect(std::fabs(perf::mil_thrust_n(jet.engine, mach, 0.0f) - thrust) < 1.0f, "mil thrust = SLThrustDry x mil share x dry Mach table");
+    expect(std::fabs(c.cruise_power - got / thrust) < 0.002f && c.cruise_power > 0.3f && c.cruise_power < 0.4f,
+           "cruise power = drag over mil thrust");
+    expect(!c.over, "a strong engine is not over");
+    const perf::Card weak = perf::card(perf_test_jet(15000.0f), {});
+    expect(weak.over && weak.cruise_power >= 1.0f, "over is true at 1.0 or more of mil thrust");
+    expect(perf::card(jet, {{2000.0f, 0.44f}}).cruise_power > c.cruise_power, "a load raises cruise power");
+
+    perf::Aircraft no_power = jet;
+    no_power.power_ok = false;
+    const perf::Card np = perf::card(no_power, {});
+    expect(std::isnan(np.cruise_power) && !np.over && np.stall == 70.0f, "missing power data leaves a dash, not the speeds");
+    perf::Aircraft no_lift = jet;
+    no_lift.parts[0].cla_a = 0.0f;
+    expect(std::isnan(perf::card(no_lift, {}).cruise_power), "no lift slope gives no drag");
+    expect(perf::mil_thrust_n(jet.engine, 0.99f, 0.0f) == 0.0f && perf::mil_thrust_n(jet.engine, 0.97f, 0.0f) > 0.0f &&
+               perf::mil_thrust_n(jet.engine, 0.97f, 0.0f) < perf::mil_thrust_n(jet.engine, 0.5f, 0.0f),
+           "dry thrust fades out at the Mach limit");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -14338,6 +14424,10 @@ int main(int argc, char** argv) {
         route_edit_codec_tests();
         route_table_tests();
         route_loopback_tests();
+        return finish();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
+        perf_card_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -14432,6 +14522,7 @@ int main(int argc, char** argv) {
     loadout_loopback_tests();
     route_edit_codec_tests();
     route_table_tests();
+    perf_card_tests();
     route_loopback_tests();
     lobby_flow_splice_tests();
     mission_content_tests();
