@@ -68,9 +68,11 @@ inline bool wp_same(const route::Waypoint& a, const route::Waypoint& b) {
 
 }  // namespace detail
 
-/// <summary>Mission time as h:mm:ss (a leading minus below 0).</summary>
-inline std::wstring clock_text(float seconds) {
+/// <summary>h:mm:ss: the time of day when `origin` (the mission's start, seconds of day) is known, wrapping at 24 h; else the
+/// mission time (a leading minus below 0).</summary>
+inline std::wstring clock_text(float seconds, int origin = -1) {
     long t = std::lround(seconds);
+    if (origin >= 0) t = ((t + origin) % 86400 + 86400) % 86400;
     const bool neg = t < 0;
     if (neg) t = -t;
     return detail::wide((neg ? "-" : "") + detail::fmt("%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60));
@@ -129,7 +131,8 @@ inline bool same_plan(const route::Plan& a, const route::Plan& b) {
 /// the check against the strike of its package (the first listed flight when it is in none). Cells that differ from
 /// `before` carry the arrow and the shift. `row.flight` is the plan index.
 /// </summary>
-inline std::vector<ListRow> timing_rows(const route::Plan& plan, const std::vector<int>& flights, const route::Plan* before, int /*unit*/) {
+inline std::vector<ListRow> timing_rows(const route::Plan& plan, const std::vector<int>& flights, const route::Plan* before, int /*unit*/,
+                                    int origin = -1) {
     const std::vector<std::vector<int>> pkgs = route::packages(plan);
     auto strike_of = [&](int i, bool* member) -> int {
         for (const auto& p : pkgs)
@@ -150,14 +153,14 @@ inline std::vector<ListRow> timing_rows(const route::Plan& plan, const std::vect
         ListRow r;
         r.flight = i;
         r.cell[0] = detail::wide(f.name);
-        r.cell[1] = clock_text(f.start) + (b ? marker(f.start - b->start) : L"");
+        r.cell[1] = clock_text(f.start, origin) + (b ? marker(f.start - b->start) : L"");
         bool has = false, had = false;
         const float hold = detail::marshal_hold(f, &has);
         const float was = b ? detail::marshal_hold(*b, &had) : 0;
         r.cell[2] = has ? detail::wide(span_text(hold)) + (b && had ? marker(hold - was) : L"") : detail::wide(kDash);
         const std::optional<float> t = route::tot(f);
         const std::optional<float> tb = b ? route::tot(*b) : std::nullopt;
-        r.cell[3] = t ? clock_text(*t) + (tb ? marker(*t - *tb) : L"") : detail::wide(kDash);
+        r.cell[3] = t ? clock_text(*t, origin) + (tb ? marker(*t - *tb) : L"") : detail::wide(kDash);
         bool member = false;
         const int s = strike_of(i, &member);
         const std::optional<float> ts = s >= 0 ? route::tot(plan.flights[static_cast<size_t>(s)]) : std::nullopt;

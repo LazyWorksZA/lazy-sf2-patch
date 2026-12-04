@@ -580,6 +580,9 @@ void client_leave_seat_failed();
 bool world_host_armed();
 /// <summary>world_sync.cpp, a host session: the theatre of the mission it has armed or shares (empty: none yet).</summary>
 std::string world_host_mission_theatre();
+/// <summary>world_sync.cpp, menu thread: the shared mission's start time of day in seconds (host: the armed mission; client: the
+/// fetched one), or -1 when this PC does not know it.</summary>
+int world_mission_clock();
 /// <summary>lobby_screen.cpp: the host's Briefing... opened the Hangar (read-only: Loadout hidden, Done returns).</summary>
 bool lobby_host_briefing();
 /// <summary>menu_hooks.cpp: a screen other than the lobby or the Hangar opened: the host's briefing is over.</summary>

@@ -184,7 +184,7 @@ void render_list() {
     std::vector<Row> rows;
     int id = -1;
     if (g_tab == Tab::Timing) {
-        rows = brief::timing_rows(g_plan, g_flights, g_have_before ? &g_before : nullptr, g_unit);
+        rows = brief::timing_rows(g_plan, g_flights, g_have_before ? &g_before : nullptr, g_unit, world_mission_clock());
         id = g_flight;
     } else if (g_tab == Tab::Legs) {
         if (g_flight >= 0) rows = brief::leg_rows(g_plan.flights[static_cast<size_t>(g_flight)], g_have_before ? &g_before.flights[static_cast<size_t>(g_flight)] : nullptr, g_unit);
@@ -387,6 +387,12 @@ void do_apply() {
         note(L"Nothing to apply: change a leg first.");
         return;
     }
+    if (!editable(M::who(), g_prompt.flight)) {  // the prompt can be opened from a map too
+        LOG("brief: Apply refused: this pilot does not lead flight %d", g_prompt.flight);
+        close_prompt();
+        note(L"Only the flight's lead or the host can change its route.");
+        return;
+    }
     if (g_prompt.chosen < 0) {
         note(L"Choose what takes up the time change first.");
         return;
@@ -424,6 +430,23 @@ void do_undo() {
     } else {
         note(picker::wide(refusal));
     }
+}
+
+/// <summary>A client whose host has launched goes back to the join screen at once, whose own frame follows the Launch (it keys on
+/// the roster's launch count, which outlives the screens).</summary>
+bool client_launched() {
+    static uint32_t told = 0;
+    if (net_session_role() != NetRole::Client) return false;
+    net::LobbyRosterMsg m;
+    uint32_t rtt = 0;
+    if (!world_lobby_roster(&m, &rtt) || !(m.launch_seq & net::kLaunchFlying)) return false;
+    if (told != m.launch_seq) {
+        told = m.launch_seq;
+        LOG("brief: the host launched (Launch %u); back to the join screen", m.launch_seq & ~net::kLaunchFlying);
+    }
+    M::set_text(I::kBanner, L"The host has launched.");
+    M::post(M::kCmdGoTo, I::kReturnJoin);
+    return true;
 }
 
 void set_tab(Tab t) {
@@ -474,6 +497,7 @@ void brief_screen_close() {
 
 void brief_screen_frame() {
     if (!g_open) return;
+    if (client_launched()) return;
     poll_list();
     const ULONGLONG now = GetTickCount64();
     if (!g_dirty && now < g_next) return;

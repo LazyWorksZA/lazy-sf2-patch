@@ -14664,6 +14664,9 @@ void lobby_brief_tests() {
         expect(B::leg_rows(lf, &bf, 0)[1].cell[4] == L"changed" && B::leg_rows(lf, &bf, 0)[0].cell[4].empty(), "a leg the last edit changed is marked");
     }
 
+    expect(B::clock_text(109.0f, 39267) == L"10:56:16" && B::clock_text(100.0f, 86399) == L"0:01:39" && B::clock_text(109.0f) == L"0:01:49",
+           "the clock time is the mission's start time of day plus the seconds, wrapping at 24 h");
+    expect(B::timing_rows(after, pkg, &before, 0, 1000)[0].cell[3] == L"11:12:56 \u25B2 +1:49", "timing rows take the mission start as origin");
     // The card.
     perf::Card c;
     c.takeoff = 93.0f;

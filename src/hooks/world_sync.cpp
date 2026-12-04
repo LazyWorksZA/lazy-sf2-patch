@@ -4440,6 +4440,21 @@ std::string world_host_mission_theatre() {
     return t.empty() && g_published_id ? g_published_theatre : t;
 }
 
+int world_mission_clock() {
+    WorldSidecar s;
+    if (g_join) {
+        std::string err;
+        if (g_content_sidecar.empty() || !parse_sidecar(g_content_sidecar, &s, &err)) return -1;
+    } else {
+        AcquireSRWLockShared(&g_lock);
+        const bool armed = g_mode == Mode::Save && g_armed.on;
+        if (armed) s = g_armed.sidecar;
+        ReleaseSRWLockShared(&g_lock);
+        if (!armed) return -1;
+    }
+    return s.hour * 3600 + s.minute * 60 + s.second;
+}
+
 int world_lobby_fetched(std::string* theatre) {
     if (!g_join) return 3;
     take_fetched_mission();
