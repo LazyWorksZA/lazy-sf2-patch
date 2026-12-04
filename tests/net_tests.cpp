@@ -12418,6 +12418,8 @@ void route_lineup_tests() {
     {
         R::Waypoint extra = full.flights[1].wps[1];
         extra.z = 20000;
+        extra.cmd = R::Cmd::Waypoint;
+        extra.command = "WAYPOINT";
         full.flights[1].wps.insert(full.flights[1].wps.begin() + 2, 41, extra);
     }
     expect(full.flights[1].wps.size() == 44, "lineup: test setup has 44 waypoints");
@@ -12425,6 +12427,20 @@ void route_lineup_tests() {
     expect(conv.flights[1].wps.size() == 44 && conv.flights[1].wps[2].cmd == R::Cmd::Marshal && !conv.flights[1].wps[2].inserted &&
                std::fabs(*R::tot(conv.flights[1]) - *R::tot(full.flights[1])) < 0.5f,
            "lineup: with 44 waypoints the first after DEPART becomes the marshal, and still 44");
+
+    {
+        R::Plan ip = full;  // the point after DEPART is the IP: the marshal goes on the next plain nav point
+        ip.flights[1].wps[2].cmd = R::Cmd::Initial;
+        const R::Plan r = R::line_up(ip, {0});
+        expect(r.flights[1].wps.size() == 44 && r.flights[1].wps[2].cmd == R::Cmd::Initial && r.flights[1].wps[3].cmd == R::Cmd::Marshal &&
+                   std::fabs(*R::tot(r.flights[1]) - *R::tot(ip.flights[1])) < 0.5f,
+               "lineup: at 44 waypoints the IP after DEPART is not converted, the next plain point is");
+        for (size_t i = 2; i < 43; ++i) ip.flights[1].wps[i].cmd = R::Cmd::Initial;
+        const R::Plan n = R::line_up(ip, {0});
+        expect(n.flights[1].start == ip.flights[1].start && n.flights[1].wps[3].cmd == R::Cmd::Initial &&
+                   R::tot(n.flights[1]) == R::tot(ip.flights[1]),
+               "lineup: with no plain nav point to convert the flight is left as it is");
+    }
 
     // Strike TOT 660 (start 20); the SEAD is 60 s ahead of it, so its start would be -40: everything shifts +40.
     const R::Plan neg = parse(flight(0, "Anvil", "STRIKE", 20, 160000, true) + flight(1, "Gopher", "ESCORT", 225, 110000, true) +
