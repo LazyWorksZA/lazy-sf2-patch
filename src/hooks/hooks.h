@@ -132,6 +132,9 @@ void route_mission_held(uint32_t mission_id, const std::vector<uint8_t>& msn);
 /// (who may edit what), and once per mission lines the packages up for the flights that hold a seated human, as one host entry.
 /// </summary>
 void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn);
+/// <summary>route_sync.cpp, host, menu thread (before the Briefing and Launch reloads): lines up each package that now holds a
+/// seated human and has no table entry yet, as host LineUp entries. Packages with entries are never lined up again.</summary>
+void route_host_lineup();
 /// <summary>route_sync.cpp, menu thread: the file to load for the held mission: `msn` itself when the table changes nothing, else a
 /// copy beside it (`world_NNN.route.msn`) holding the pristine text with every table entry put on, written whole (temp, rename).
 /// `msn` is never changed: the host's publish reads it again and its content id must not move.</summary>

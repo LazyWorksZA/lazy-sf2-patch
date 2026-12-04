@@ -491,7 +491,8 @@ RouteResult HostCore::route_submit(RouteEdit in, uint32_t tag, uint64_t from) {
     in.origin = tag;
     in.seq = 0;
     in.author = book_.callsign_of(tag);  // never the sender's own text
-    const RouteResult r = routes_.submit(in, book_.seat_of(tag), seat_leads_locked());
+    const RouteResult r = (launch_seq_ & kLaunchFlying) ? RouteResult::Launched
+                                                         : routes_.submit(in, book_.seat_of(tag), seat_leads_locked());
     if (r != RouteResult::Stored) {
         RouteRefusal* at = nullptr;
         for (RouteRefusal& x : route_refusals_)
@@ -507,6 +508,7 @@ RouteResult HostCore::route_local(RouteEdit in) {
     in.origin = LobbyBook::kHostTag;
     in.seq = 0;
     in.author = book_.callsign_of(LobbyBook::kHostTag);
+    if (launch_seq_ & kLaunchFlying) return RouteResult::Launched;  // the table the host loaded at Launch is the one for the flight
     return routes_.submit(in, kLoadoutSenderHost, seat_leads_locked());
 }
 

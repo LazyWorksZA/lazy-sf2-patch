@@ -1,6 +1,7 @@
 #pragma once
 // The route table's wire flights and a mission's text, with no game calls (unit tested): decoding the file, rebuilding
 // each flight from the pristine mission, and applying the table's entries in the host's order.
+#include <algorithm>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -173,6 +174,31 @@ inline std::vector<Flight> changed_flights(const Plan& pristine, const Plan& pla
     std::vector<Flight> out;
     for (size_t i = 0; i < plan.flights.size() && i < pristine.flights.size(); ++i)
         if (!same_route(pristine.flights[i], plan.flights[i])) out.push_back(plan.flights[i]);
+    return out;
+}
+
+/// <summary>The packages a line-up may take now: each holds a flight with a seated human and none of its flights has a
+/// table entry (`touched[i]`, by plan flight index), so no lead's or earlier line-up edit is overridden. `pilots` is the
+/// seated flights inside them (what line_up wants), `flights` every flight of them (what may be changed).</summary>
+struct LineupScope {
+    std::vector<int> pilots, flights;
+    size_t packages = 0;
+};
+inline LineupScope lineup_scope(const std::vector<std::vector<int>>& pkgs, const std::vector<int>& seated, const std::vector<bool>& touched) {
+    LineupScope out;
+    for (const std::vector<int>& pkg : pkgs) {
+        bool has_pilot = false, edited = false;
+        for (const int i : pkg) {
+            if (std::find(seated.begin(), seated.end(), i) != seated.end()) has_pilot = true;
+            if (i >= 0 && static_cast<size_t>(i) < touched.size() && touched[static_cast<size_t>(i)]) edited = true;
+        }
+        if (!has_pilot || edited) continue;
+        ++out.packages;
+        for (const int i : pkg) {
+            out.flights.push_back(i);
+            if (std::find(seated.begin(), seated.end(), i) != seated.end()) out.pilots.push_back(i);
+        }
+    }
     return out;
 }
 

@@ -1021,10 +1021,11 @@ void session_click(int item) {
                     break;
                 }
                 briefing_seat_restore("host Launch");  // the start reads the mission's own player flight
-                world_host_reload_routes("host Launch");  // the flight is built from the mission as loaded: the agreed routes go in first
+                route_host_lineup();  // the last line-up, before the routes are fixed
                 loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
-                host_lobby_launch(g_launches | net::kLaunchFlying);
+                host_lobby_launch(g_launches | net::kLaunchFlying);  // from here the host's table takes no route edit
+                world_host_reload_routes("host Launch");  // the flight is built from the mission as loaded: exactly the table every follower applies
                 LOG("lobby: Launch %u: the host flies; ready pilots follow, the others may join late", g_launches);
                 set_status(L"Launching...");
                 post(kCmdLeave, 1);

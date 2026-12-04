@@ -68,7 +68,11 @@ void hold(uint32_t id, const std::vector<uint8_t>& msn) {
     g_id = id;
     g_prepared_id = g_loaded_id = 0;
     g_plan = route::Plan{};
-    if (!id || !route::decode_text(msn, &g_text, &g_utf16)) return;
+    if (!id) return;
+    if (!route::decode_text(msn, &g_text, &g_utf16)) {
+        LOG("route: the mission's text is not UTF-16LE or 8-bit; its routes cannot be shared");
+        return;
+    }
     g_plan = route::parse_plan(g_text);
     g_have = true;
 }
@@ -114,6 +118,7 @@ const char* refusal_text(net::RouteResult r) {
     case net::RouteResult::HostOnly: return "Only the host can undo.";
     case net::RouteResult::NoUndoTarget: return "There is nothing to undo.";
     case net::RouteResult::TooBig: return "The change is too big to send.";
+    case net::RouteResult::Launched: return "The flight has started: the routes are fixed.";
     case net::RouteResult::Full: return "No more route changes can be made in this session.";
     default: return "The change is not valid.";
     }
@@ -198,10 +203,11 @@ const route::Plan& route_current_plan() {
         return g_cur;
     }
     std::vector<net::RouteEdit> entries;
-    uint32_t seq = 0;
-    held_entries(&entries, &seq);
-    const uint32_t newest = entries.empty() ? 0 : entries.back().seq;
+    uint32_t mission = 0, seq = 0;
+    fetch(UINT32_MAX, &entries, &mission, &seq);  // just the numbers: the entries are copied only on a change
+    const uint32_t newest = mission == g_id ? seq : 0;
     if (g_cur_ok && g_cur_id == g_id && g_cur_newest == newest) return g_cur;
+    held_entries(&entries, &seq);
     std::vector<bool> touched;
     size_t skipped = 0;
     g_cur = route::apply_entries(g_plan, entries, &touched, &skipped);
@@ -324,50 +330,62 @@ void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn) 
     }
     if (!host_route_model(std::move(model)) || g_lined_id == mission_id) return;
     g_lined_id = mission_id;
+    route_host_lineup();
+}
 
+void route_host_lineup() {
+    if (net_session_role() != NetRole::Host || !g_have) return;
+    // The flights a human sits in, from the lobby's roster.
     net::HostCore::LobbyView view;
-    std::vector<int> with_pilots;
-    if (host_lobby_view(&view))
-        for (size_t i = 0; i < view.count; ++i) {
-            const net::LobbyRow& r = view.rows[i];
-            if (r.seat == net::kNoSeat || !(r.callsign[0] || (r.flags & net::kLobbyRowHost))) continue;
-            const int flight = r.seat / net::kSeatMembers;
-            if (std::find(with_pilots.begin(), with_pilots.end(), flight) == with_pilots.end()) with_pilots.push_back(flight);
-        }
-    const route::Plan lined = route::line_up(g_plan, with_pilots);
-    std::vector<size_t> changed;
-    for (size_t i = 0; i < lined.flights.size(); ++i)
-        if (!route::same_route(g_plan.flights[i], lined.flights[i])) changed.push_back(i);
-    if (changed.empty()) {
-        LOG("route: line-up: 0 flights changed (%zu flights hold a seated pilot)", with_pilots.size());
-        return;
+    std::vector<int> seated;
+    if (!host_lobby_view(&view)) return;
+    for (size_t i = 0; i < view.count; ++i) {
+        const net::LobbyRow& r = view.rows[i];
+        if (r.seat == net::kNoSeat || !(r.callsign[0] || (r.flags & net::kLobbyRowHost))) continue;
+        const int flight = r.seat / net::kSeatMembers;
+        if (std::find(seated.begin(), seated.end(), flight) == seated.end()) seated.push_back(flight);
     }
+    std::vector<net::RouteEdit> entries;
+    uint32_t seq = 0;
+    held_entries(&entries, &seq);
+    std::vector<bool> touched(g_plan.flights.size(), false);
+    for (const net::RouteEdit& e : entries)
+        for (const net::RouteFlight& w : e.after)
+            if (w.flight_key < touched.size()) touched[w.flight_key] = true;
+    const route::LineupScope scope = route::lineup_scope(route::packages(g_plan), seated, touched);
+    if (scope.packages == 0) return;
+    const route::Plan lined = route::line_up(g_plan, scope.pilots);
+    std::vector<size_t> changed;  // only flights of the packages taken, and only ones the model holds
+    for (const int f : scope.flights) {
+        const size_t i = static_cast<size_t>(f);
+        if (i < lined.flights.size() && i < static_cast<size_t>(net::kSeatFlights) && g_plan.flights[i].alignment == "friendly" &&
+            !route::same_route(g_plan.flights[i], lined.flights[i]))
+            changed.push_back(i);
+    }
+    if (changed.empty()) return;
+    std::sort(changed.begin(), changed.end());
     // One entry takes at most 16 flights and 6000 bytes: a bigger line-up goes in as several (their flights differ).
-    size_t entries = 0, taken = 0;
+    size_t entries_made = 0, taken = 0;
     std::string refusal;
     for (size_t at = 0; at < changed.size();) {
         net::RouteEdit trial;
-        trial.summary = "Line-up";
         route::Plan part = g_plan;
         size_t n = 0;
         for (; at + n < changed.size() && n < static_cast<size_t>(net::kRouteMaxFlights); ++n) {
             const size_t i = changed[at + n];
             trial.after.push_back(route::to_wire(lined.flights[i], static_cast<uint32_t>(i)));
-            if (n > 0 && net::route_edit_size(trial) > net::kRouteEditMax) {
-                trial.after.pop_back();
-                break;
-            }
+            if (n > 0 && net::route_edit_size(trial) > net::kRouteEditMax) break;
         }
         for (size_t k = 0; k < n; ++k) part.flights[changed[at + k]] = lined.flights[changed[at + k]];
         if (!route_submit(net::RouteKind::LineUp, "Line-up", g_plan, part, refusal)) {
             LOG("route: line-up: not stored (%s)", refusal.c_str());
             break;
         }
-        ++entries;
+        ++entries_made;
         taken += n;
         at += n;
     }
-    LOG("route: line-up: %zu flights changed in %zu entries (%zu flights hold a seated pilot)", taken, entries, with_pilots.size());
+    LOG("route: line-up: %zu flights changed in %zu entries (%zu packages with a seated pilot)", taken, entries_made, scope.packages);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

@@ -732,6 +732,7 @@ bool host_reload_routes(const Ctx& c, const char* why) {
     if (lr != 0 && load_path != path) {
         LOG("world: ERR host: MSN Load of %ls %s; loading the published file without the route edits", load_path.c_str(),
             lr == 1 ? "returned false" : "faulted");
+        route_load_ok();  // tried: the ERR is said once, not at every Briefing
         route_apply_to_file(path, 0);
         call_seed(c.rnd, seed);
         lr = call_load(c.msn, path.c_str());
@@ -818,8 +819,8 @@ void accept_save(const Ctx& c, void* page, const wchar_t* source) {
             write_text(side_path, format_sidecar(early.sidecar), false)) {
             publish_mission(early);
             LOG("world: shared at Accept (density %d, mission start %d)", early.sidecar.density, early.sidecar.mission_start);
-            if (g_publish_ok) host_reload_routes(c, "the mission was lined up");
-            loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
+            const bool reloaded = g_publish_ok && host_reload_routes(c, "the mission was lined up");
+            if (!reloaded) loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
             return;
         }
         LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
@@ -4336,6 +4337,7 @@ void world_session_end() {
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }
 
 bool world_host_reload_routes(const char* why) {
+    route_host_lineup();  // pilots may have taken seats since the mission was published
     Ctx c{};
     return net_session_role() == NetRole::Host && resolve(&c, "host route reload") && host_reload_routes(c, why);
 }

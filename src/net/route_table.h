@@ -27,6 +27,7 @@ enum class RouteResult : uint8_t {
     Invalid,       // malformed: counts, text, numbers, no `after` flight, or a (section, flight_key) the host's model does not hold
     Full,          // the table, or the sender's share of it, is full
     NoMission,     // the host has no mission yet
+    Launched,      // the lobby is flying: the routes are fixed until it is back in the menus
 };
 
 /// <summary>The seats humans fly (seat bytes, the host's included): who leads each flight.</summary>

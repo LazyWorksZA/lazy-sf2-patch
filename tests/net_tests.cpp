@@ -13032,6 +13032,21 @@ void route_wire_tests() {
     p = R::apply_entries(pristine, table, &touched, &skipped);
     expect(R::changed_flights(pristine, p).empty() && R::apply_flights(text, R::changed_flights(pristine, p)) == text,
            "route wire: a flight put back to the file's state is not rewritten");
+    // Which packages a line-up may take: a seated human, and no table entry on any of the package's flights.
+    {
+        const std::vector<std::vector<int>> pkgs = {{0, 1}, {2, 3}, {4}};
+        std::vector<bool> none(5, false), part_edited = none;
+        part_edited[3] = true;
+        R::LineupScope all = R::lineup_scope(pkgs, {1, 2, 4}, none);
+        R::LineupScope some = R::lineup_scope(pkgs, {1, 2, 4}, part_edited);
+        R::LineupScope unseated = R::lineup_scope(pkgs, {0}, part_edited);
+        expect(all.packages == 3 && all.pilots == std::vector<int>({1, 2, 4}) && all.flights.size() == 5,
+               "route line-up scope: every package with a seated flight qualifies when nothing was edited");
+        expect(some.packages == 2 && some.flights == std::vector<int>({0, 1, 4}) && some.pilots == std::vector<int>({1, 4}),
+               "route line-up scope: a package with an entry on any flight is left alone");
+        expect(unseated.packages == 1 && unseated.flights == std::vector<int>({0, 1}),
+               "route line-up scope: a package no human sits in is not taken");
+    }
     N::RouteFlight other_section = first, wrong_key = first, no_src = first;
     other_section.section = 7;
     wrong_key.flight_key = 1;
@@ -13403,6 +13418,25 @@ void route_loopback_tests() {
         return mission == cur && got2.size() == 2;
     });
     expect(fresh, "a pilot's copy follows the new mission");
+    // While the lobby flies no route edit is taken, the host's or a pilot's; back in the menus they are again.
+    core.routes_after(0, &mission, &seq);
+    const uint32_t frozen_seq = seq;
+    core.set_lobby_launch(1u | kLaunchFlying);
+    hr = core.route_local(redit(cur, frozen_seq, {rflight(12, 5, {rwp(2, 1)})}));
+    expect(hr == RouteResult::Launched, "the host's route edit is refused while the lobby is flying");
+    lead.send_route(redit(cur, frozen_seq, {rflight(11, 0, {rwp(8, 1)})}));
+    bool launch_told = false;
+    wait([&] {
+        RouteResult w{};
+        uint32_t b = 0;
+        if (lead.route_refusal(&w, &b)) launch_told = w == RouteResult::Launched;
+        return launch_told;
+    });
+    core.routes_after(0, &mission, &seq);
+    expect(launch_told && seq == frozen_seq, "a pilot's route edit is refused while flying, the pilot is told, and the table did not move");
+    core.set_lobby_launch(1u);
+    hr = core.route_local(redit(cur, frozen_seq, {rflight(12, 5, {rwp(2, 1)})}));
+    expect(hr == RouteResult::Stored, "route edits are taken again when the lobby is back in the menus");
     f1.stop();
     f2.stop();
     f3.stop();
