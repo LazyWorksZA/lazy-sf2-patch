@@ -12436,6 +12436,8 @@ void route_absorb_tests() {
     auto tight = R::options(before_pinned, edited, 0, lim(60, 250, 1.2f));
     expect(!find(tight, R::Absorb::Cruise).allowed && find(tight, R::Absorb::Cruise).reason.find("maximum") != std::string::npos,
            "absorb: cruise is refused past the maximum IAS");
+    expect(find(R::options(before_pinned, edited, 0, lim(60, 250, 1.2f), 1), R::Absorb::Cruise).reason.find("km/h") != std::string::npos,
+           "absorb: a refusal reason uses the display unit");
     auto stalls = R::options(before_pinned, longer(0, -52.0f), 0, lim(300, 400, 1.2f));
     expect(!find(stalls, R::Absorb::Cruise).allowed && find(stalls, R::Absorb::Cruise).reason.find("stall") != std::string::npos,
            "absorb: cruise is refused below the stall speed");

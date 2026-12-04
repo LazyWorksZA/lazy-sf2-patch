@@ -157,7 +157,7 @@ inline std::optional<float> parse_speed(std::string_view typed, int display_unit
 
 /// <summary>`edited` is the plan right after the lead's change, before anything absorbs it.</summary>
 inline std::vector<Option> options(const Plan& before, const Plan& edited, int flight,
-                                   const std::function<Limits(const std::string& type)>& limits) {
+                                   const std::function<Limits(const std::string& type)>& limits, int display_unit = 0) {
     std::vector<Option> out(4);
     out[0].what = Absorb::Hold;
     out[1].what = Absorb::Cruise;
@@ -194,14 +194,17 @@ inline std::vector<Option> options(const Plan& before, const Plan& edited, int f
             const float mach = w.speed_tas / detail::speed_of_sound(w.alt);
             char buf[96];
             if (ias > lm.max_ias_sl) {
-                std::snprintf(buf, sizeof(buf), "Over the maximum speed (%s)", fmt_speed(ias, 0).c_str());
-                cr.reason = buf, cr.allowed = false;
+                std::snprintf(buf, sizeof(buf), "Over the maximum speed (%s)", fmt_speed(ias, display_unit).c_str());
+                cr.reason = buf;
+                cr.allowed = false;
             } else if (ias < lm.stall_ias) {
-                std::snprintf(buf, sizeof(buf), "Below the stall speed (%s)", fmt_speed(ias, 0).c_str());
-                cr.reason = buf, cr.allowed = false;
+                std::snprintf(buf, sizeof(buf), "Below the stall speed (%s)", fmt_speed(ias, display_unit).c_str());
+                cr.reason = buf;
+                cr.allowed = false;
             } else if (mach >= lm.mach_limit) {
                 std::snprintf(buf, sizeof(buf), "Over the Mach limit (Mach %.2f)", mach);
-                cr.reason = buf, cr.allowed = false;
+                cr.reason = buf;
+                cr.allowed = false;
             }
             if (!cr.allowed) break;
         }
