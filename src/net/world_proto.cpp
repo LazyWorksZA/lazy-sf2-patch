@@ -183,6 +183,140 @@ Status decode(const uint8_t* data, size_t len, AircraftLoadout& out) {
 }
 
 namespace {
+bool printable_text(const std::string& t, size_t max) {
+    if (t.size() > max) return false;
+    for (const char c : t)
+        if (static_cast<unsigned char>(c) < 0x20 || static_cast<unsigned char>(c) > 0x7e) return false;
+    return true;
+}
+
+bool route_wp_ok(const RouteWaypoint& w) {
+    if (w.cmd > kRouteCmdMax || (w.flags & ~(kRouteWpObjective | kRouteWpSetSpeed | kRouteWpSetAlt | kRouteWpInserted))) return false;
+    if ((w.src == 0) != ((w.flags & kRouteWpInserted) != 0)) return false;
+    return std::isfinite(w.x) && std::isfinite(w.z) && std::isfinite(w.alt) && std::isfinite(w.speed) && std::isfinite(w.loiter);
+}
+
+bool route_list_ok(const std::vector<RouteFlight>& l, size_t min_count, size_t* bytes) {
+    if (l.size() < min_count || l.size() > static_cast<size_t>(kRouteMaxFlights)) return false;
+    for (const RouteFlight& f : l) {
+        if (f.wps.size() > static_cast<size_t>(kRouteMaxWaypoints) || !std::isfinite(f.start)) return false;
+        for (const RouteWaypoint& w : f.wps)
+            if (!route_wp_ok(w)) return false;
+        *bytes += sizeof(RouteFlightHead) + f.wps.size() * sizeof(RouteWaypointWire);
+    }
+    return true;
+}
+
+void route_put(uint8_t* out, size_t* at, const std::vector<RouteFlight>& l) {
+    for (const RouteFlight& f : l) {
+        const RouteFlightHead fh{f.section, f.flight_key, f.start, static_cast<uint8_t>(f.wps.size())};
+        std::memcpy(out + *at, &fh, sizeof(fh));
+        *at += sizeof(fh);
+        for (const RouteWaypoint& w : f.wps) {
+            const RouteWaypointWire ww{w.cmd, w.src, w.x, w.z, w.alt, w.speed, w.loiter, w.flags};
+            std::memcpy(out + *at, &ww, sizeof(ww));
+            *at += sizeof(ww);
+        }
+    }
+}
+
+/// <summary>Reads `count` flights from data[*at..len): Truncated when the bytes run out, BadType for a field out of range.</summary>
+Status route_get(const uint8_t* data, size_t len, size_t* at, int count, std::vector<RouteFlight>& out) {
+    for (int i = 0; i < count; ++i) {
+        if (len - *at < sizeof(RouteFlightHead)) return Status::Truncated;
+        RouteFlightHead fh;
+        std::memcpy(&fh, data + *at, sizeof(fh));
+        *at += sizeof(fh);
+        if (fh.count > kRouteMaxWaypoints || !std::isfinite(fh.start)) return Status::BadType;
+        if ((len - *at) / sizeof(RouteWaypointWire) < fh.count) return Status::Truncated;
+        RouteFlight f;
+        f.section = fh.section;
+        f.flight_key = fh.flight_key;
+        f.start = fh.start;
+        for (int k = 0; k < fh.count; ++k) {
+            RouteWaypointWire ww;
+            std::memcpy(&ww, data + *at, sizeof(ww));
+            *at += sizeof(ww);
+            const RouteWaypoint w{ww.cmd, ww.src, ww.x, ww.z, ww.alt, ww.speed, ww.loiter, ww.flags};
+            if (!route_wp_ok(w)) return Status::BadType;
+            f.wps.push_back(w);
+        }
+        out.push_back(std::move(f));
+    }
+    return Status::Ok;
+}
+}  // namespace
+
+size_t route_edit_size(const RouteEdit& m) {
+    if (static_cast<uint8_t>(m.kind) > static_cast<uint8_t>(RouteKind::LineUp) || !printable_text(m.author, kRouteMaxAuthor) ||
+        !printable_text(m.summary, kRouteMaxSummary))
+        return 0;
+    size_t need = sizeof(RouteEditHead) + m.author.size() + m.summary.size();
+    if (!route_list_ok(m.before, 0, &need) || !route_list_ok(m.after, 1, &need)) return 0;
+    return need;
+}
+
+size_t encode(const RouteEdit& m, uint8_t* out, size_t cap) {
+    const size_t need = route_edit_size(m);
+    if (!out || need == 0 || need > cap || need > kRouteEditMax) return 0;
+    RouteEditHead h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::RouteEdit)};
+    h.mission_id = m.mission_id;
+    h.seq = m.seq;
+    h.base_seq = m.base_seq;
+    h.origin = m.origin;
+    h.undoes = m.undoes;
+    h.epoch = m.epoch;
+    h.kind = static_cast<uint8_t>(m.kind);
+    h.before_count = static_cast<uint8_t>(m.before.size());
+    h.after_count = static_cast<uint8_t>(m.after.size());
+    h.author_len = static_cast<uint8_t>(m.author.size());
+    h.summary_len = static_cast<uint8_t>(m.summary.size());
+    std::memcpy(out, &h, sizeof(h));
+    size_t at = sizeof(h);
+    std::memcpy(out + at, m.author.data(), m.author.size());
+    at += m.author.size();
+    std::memcpy(out + at, m.summary.data(), m.summary.size());
+    at += m.summary.size();
+    route_put(out, &at, m.before);
+    route_put(out, &at, m.after);
+    return at;
+}
+
+Status decode(const uint8_t* data, size_t len, RouteEdit& out) {
+    out = RouteEdit{};
+    const Status st = check(data, len, WorldType::RouteEdit);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(RouteEditHead)) return Status::Truncated;
+    if (len > kRouteEditMax) return Status::Oversized;
+    RouteEditHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.kind > static_cast<uint8_t>(RouteKind::LineUp) || h.before_count > kRouteMaxFlights || h.after_count < 1 ||
+        h.after_count > kRouteMaxFlights || h.author_len > kRouteMaxAuthor || h.summary_len > kRouteMaxSummary)
+        return Status::BadType;
+    RouteEdit m;
+    m.mission_id = h.mission_id;
+    m.seq = h.seq;
+    m.base_seq = h.base_seq;
+    m.origin = h.origin;
+    m.undoes = h.undoes;
+    m.epoch = h.epoch;
+    m.kind = static_cast<RouteKind>(h.kind);
+    size_t at = sizeof(h);
+    if (len - at < static_cast<size_t>(h.author_len) + h.summary_len) return Status::Truncated;
+    m.author.assign(reinterpret_cast<const char*>(data + at), h.author_len);
+    at += h.author_len;
+    m.summary.assign(reinterpret_cast<const char*>(data + at), h.summary_len);
+    at += h.summary_len;
+    if (!printable_text(m.author, kRouteMaxAuthor) || !printable_text(m.summary, kRouteMaxSummary)) return Status::BadType;
+    if (const Status g = route_get(data, len, &at, h.before_count, m.before); g != Status::Ok) return g;
+    if (const Status g = route_get(data, len, &at, h.after_count, m.after); g != Status::Ok) return g;
+    if (at != len) return Status::Oversized;
+    out = std::move(m);
+    return Status::Ok;
+}
+
+namespace {
 // Printable ASCII only, as the lobby's text is (the menu font); a UTF-8 or Latin-1 letter outside it becomes one '?'.
 void ascii_field(const std::string& in, char* out, size_t cap) {
     size_t k = 0;

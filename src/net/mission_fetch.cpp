@@ -98,6 +98,23 @@ std::vector<AircraftLoadout> MissionFetch::loadouts_after(uint32_t after, uint32
     return lo_in_.since(after);
 }
 
+bool MissionFetch::send_route(const RouteEdit& m) {
+    {
+        std::lock_guard<std::mutex> lock(lo_mx_);
+        if (rt_out_.size() >= kMaxOutRoutes) return false;
+        rt_out_.push_back(m);
+    }
+    poke_.store(true);
+    return true;
+}
+
+std::vector<RouteEdit> MissionFetch::routes_after(uint32_t after, uint32_t* mission, uint32_t* seq) const {
+    std::lock_guard<std::mutex> lock(lo_mx_);
+    *mission = rt_in_.mission();
+    *seq = rt_in_.seq();
+    return rt_in_.since(after);
+}
+
 bool MissionFetch::roster(LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms) const {
     std::lock_guard<std::mutex> lock(roster_mx_);
     if (!have_roster_) return false;
@@ -203,6 +220,7 @@ void MissionFetch::run() {
         uint64_t status_sent = t0;
         bool inventory_sent = false;
         std::vector<AircraftLoadout> sent_edits;  // lo_out_ entries sent this round
+        size_t sent_routes = 0;                   // rt_out_ entries sent this round (the front ones)
         while (!stop_.load() && !round_done && !refused) {
             ENetEvent ev;
             const int r = enet_host_service(host, &ev, 10);
@@ -270,10 +288,14 @@ void MissionFetch::run() {
                             ls.leaving = leaving ? 1 : 0;
                             ls.content_hash = content_hash_;
                             std::vector<AircraftLoadout> out_edits;
+                            std::vector<RouteEdit> out_routes;
                             {
                                 std::lock_guard<std::mutex> lock(lo_mx_);
                                 ls.loadout_seq = lo_in_.seq();
+                                ls.route_seq = rt_in_.seq();
                                 out_edits = lo_out_;
+                                out_routes = rt_out_;
+                                for (RouteEdit& e : out_routes) e.epoch = rt_in_.epoch();
                             }
                             uint8_t lb[sizeof(LobbyStatusMsg)];
                             send(lb, encode(ls, lb, sizeof(lb)));
@@ -282,6 +304,9 @@ void MissionFetch::run() {
                             uint8_t eb[kAircraftLoadoutMax];
                             for (const AircraftLoadout& e : out_edits) send(eb, encode(e, eb, sizeof(eb)));
                             sent_edits = std::move(out_edits);
+                            uint8_t rb2[kRouteEditMax];
+                            for (const RouteEdit& e : out_routes) send(rb2, encode(e, rb2, sizeof(rb2)));
+                            sent_routes = out_routes.size();
                         }
                         MissionRequestMsg rq{};
                         rq.have_id = refetch_.exchange(false) ? 0 : have;  // 0: send it all again
@@ -309,6 +334,12 @@ void MissionFetch::run() {
                         std::lock_guard<std::mutex> lock(lo_mx_);
                         lo_in_.store_remote(am);
                     }
+                } else if (wt == static_cast<uint8_t>(WorldType::RouteEdit)) {
+                    RouteEdit rm;
+                    if (decode(d, n, rm) == Status::Ok) {
+                        std::lock_guard<std::mutex> lock(lo_mx_);
+                        rt_in_.store_remote(rm);
+                    }
                 } else if (wt == static_cast<uint8_t>(WorldType::LobbyRoster)) {
                     LobbyRosterMsg rr;
                     if (decode(d, n, rr) == Status::Ok) {
@@ -316,7 +347,10 @@ void MissionFetch::run() {
                             // A host that cleared its table (a new mission, even back to an earlier one) or started a new session counts its edits from the start again.
                             std::lock_guard<std::mutex> lock(lo_mx_);
                             if (rr.session != lo_session_) {
-                                if (lo_session_) lo_in_.clear_all();
+                                if (lo_session_) {
+                                    lo_in_.clear_all();
+                                    rt_in_.clear_all();
+                                }
                                 lo_session_ = rr.session;
                             }
                             lo_in_.adopt_epoch(static_cast<uint8_t>(rr.loadout_epoch));
@@ -401,6 +435,10 @@ void MissionFetch::run() {
             for (const AircraftLoadout& e : sent_edits)
                 lo_out_.erase(std::remove_if(lo_out_.begin(), lo_out_.end(), [&](const AircraftLoadout& o) { return o.same_stores(e); }),
                               lo_out_.end());
+        }
+        if (round_done && sent_routes) {  // the front ones went out; later ones stay
+            std::lock_guard<std::mutex> lock(lo_mx_);
+            rt_out_.erase(rt_out_.begin(), rt_out_.begin() + static_cast<std::ptrdiff_t>((std::min)(sent_routes, rt_out_.size())));
         }
         // Leave between asks: a waiting client holds no host slot (the host keeps its seat by tag while free).
         if (connected) {

@@ -151,6 +151,13 @@ public:
         return p ? p->seat : -1;
     }
     int host_seat() const { return seat_of(kHostTag); }
+    /// <summary>The seats of every pilot that has one, the host's included, into out (at most cap): the humans.</summary>
+    size_t human_seats(int* out, size_t cap) const {
+        size_t k = 0;
+        for (size_t i = 0; i < n_ && k < cap; ++i)
+            if (p_[i].seat >= 0) out[k++] = p_[i].seat;
+        return k;
+    }
     /// <summary>Whether tag has a row made from this address.</summary>
     bool owns(uint32_t tag, uint64_t from) const {
         const Pilot* p = find(tag);

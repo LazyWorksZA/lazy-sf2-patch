@@ -2012,7 +2012,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v21") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v22") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -9998,7 +9998,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 46,
+               kWorldTypeLast == 47,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -10052,7 +10052,7 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 46,
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 47,
            "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
     StateMsg s{};
     s.client_id = 3;
@@ -12898,6 +12898,311 @@ void loadout_loopback_tests() {
     core.stop(false);
 }
 
+// Route edits (v22): the codec, the host's table, and the edits' way through a real host and pilots' fetches.
+RouteWaypoint rwp(float x, uint8_t src, uint8_t flags = 0) {
+    RouteWaypoint w;
+    w.cmd = 2;
+    w.src = src;
+    w.x = x;
+    w.z = x * 2;
+    w.alt = 3000;
+    w.speed = 200;
+    w.loiter = 0;
+    w.flags = flags;
+    return w;
+}
+RouteFlight rflight(int section, int key, std::vector<RouteWaypoint> wps) {
+    RouteFlight f;
+    f.section = static_cast<uint16_t>(section);
+    f.flight_key = static_cast<uint32_t>(key);
+    f.start = 120.5f;
+    f.wps = std::move(wps);
+    return f;
+}
+RouteEdit redit(uint32_t mission, uint32_t base, std::vector<RouteFlight> after, RouteKind kind = RouteKind::Edit) {
+    RouteEdit e;
+    e.mission_id = mission;
+    e.base_seq = base;
+    e.kind = kind;
+    e.before = after;
+    e.after = std::move(after);
+    return e;
+}
+
+void route_edit_codec_tests() {
+    tprintf("route edits: codec\n");
+    uint8_t b[kRouteEditMax + 64];
+    RouteEdit e = redit(0xabcdef01u, 4, {rflight(11, 0, {rwp(1, 1), rwp(2, 0, 8 | 2), rwp(3, 2, 1 | 4)}), rflight(12, 1, {rwp(9, 1)})});
+    e.seq = 7;
+    e.origin = 0x55u;
+    e.epoch = 3;
+    e.kind = RouteKind::Undo;
+    e.undoes = 5;
+    e.author = "BRAVO";
+    e.summary = "Hold 30 s at the IP";
+    e.before = {rflight(11, 0, {rwp(1, 1)})};
+    const size_t n = encode(e, b, sizeof(b));
+    RouteEdit back;
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 47 && n > 0 && peek_world_type(b, n) == 47 &&
+               decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
+               back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
+               back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
+               back.after[0].section == 11 && back.after[0].flight_key == 0 && back.after[0].start == 120.5f &&
+               back.after[0].wps.size() == 3 && back.after[0].wps[1].src == 0 && back.after[0].wps[1].flags == 10 &&
+               back.after[0].wps[2].src == 2 && back.after[0].wps[2].x == 3 && back.after[0].wps[2].z == 6 &&
+               back.after[1].flight_key == 1 && back.after[1].wps[0].alt == 3000 && back.after[1].wps[0].speed == 200,
+           "a route edit round-trips with its flights, waypoints, source indexes, text and numbers");
+    expect(decode(b, n - 1, back) == Status::Truncated && back.after.empty(), "a cut message is refused");
+    std::vector<uint8_t> longer(b, b + n);
+    longer.push_back(0);
+    expect(decode(longer.data(), longer.size(), back) == Status::Oversized, "trailing bytes are refused");
+    // An edit over the cap is refused, not cut.
+    std::vector<RouteFlight> many;
+    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, i, std::vector<RouteWaypoint>(44, rwp(1, 1))));
+    RouteEdit big = redit(1, 0, many);
+    expect(route_edit_size(big) > kRouteEditMax && encode(big, b, sizeof(b)) == 0, "an edit over 6000 bytes does not encode");
+    // Wire bounds.
+    auto bad = [&](auto mutate, const char* what) {
+        RouteEdit m = e;
+        mutate(m);
+        RouteEdit out;
+        const size_t k = encode(m, b, sizeof(b));
+        expect(k == 0 || decode(b, k, out) != Status::Ok, what);
+    };
+    bad([](RouteEdit& m) { m.after.clear(); }, "an edit with no flight is refused");
+    bad([](RouteEdit& m) { m.after[0].wps.assign(45, rwp(1, 1)); }, "45 waypoints in a flight are refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].x = std::numeric_limits<float>::quiet_NaN(); }, "a NaN position is refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].flags = 16; }, "an unknown waypoint flag is refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].src = 0; }, "a source-less waypoint without the inserted flag is refused");
+    bad([](RouteEdit& m) { m.summary = std::string(81, 'x'); }, "a summary over 80 characters is refused");
+    bad([](RouteEdit& m) { m.author = "a\x01"; }, "an unprintable author is refused");
+    bad([](RouteEdit& m) { const RouteFlight f0 = m.after[0]; m.after.assign(17, f0); }, "17 flights in a list are refused");
+    // A forged head: counts that promise more than the bytes hold.
+    std::vector<uint8_t> forged(b, b + n);
+    forged[sizeof(Header) + 20 + 3] = 16;  // after count
+    expect(decode(forged.data(), forged.size(), back) != Status::Ok && back.after.empty(), "a count the bytes do not hold is refused");
+}
+
+void route_table_tests() {
+    tprintf("route edits: the host's table\n");
+    RouteTable t;
+    SeatLeads leads;
+    leads.add(seat_of(0, 1));  // flight 0: the lowest human seat is member 1
+    leads.add(seat_of(0, 3));
+    leads.add(seat_of(1, 0));
+    t.set_package([](uint16_t lead, uint16_t other) { return lead == 11 && other == 12; });
+    const RouteEdit a = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
+    {
+        const RouteResult res = t.submit(a, kLoadoutSenderHost, leads);
+        expect(res == RouteResult::NoMission, "no mission: nothing is taken");
+    }
+    t.reset(77);
+    {
+        const RouteResult res = t.submit(a, seat_of(0, 1), leads);
+        expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the lead's edit of its package is stored and numbered");
+    }
+    {
+        const RouteResult res = t.submit(redit(78, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        expect(res == RouteResult::WrongMission, "an edit for another mission is refused");
+    }
+    RouteEdit ep = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
+    ep.epoch = static_cast<uint8_t>(t.epoch() + 1);
+    {
+        const RouteResult res = t.submit(ep, seat_of(0, 1), leads);
+        expect(res == RouteResult::WrongEpoch, "an edit of another table generation is refused");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 3), leads);
+        expect(res == RouteResult::NotLead, "a wingman is not the lead");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), -1, leads);
+        expect(res == RouteResult::NotLead, "a pilot without a seat is not the lead");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 1, {rflight(30, 1, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        expect(res == RouteResult::NotLead, "the lead of flight 0 may not edit flight 1 first");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(13, 6, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        expect(res == RouteResult::NotPackage,
+           "another flight that is not in the lead's package is refused");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        expect(res == RouteResult::Stale,
+           "a base older than the newest edit of a touched flight is stale");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 0, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0), leads);
+        expect(res == RouteResult::Stored && t.seq() == 2,
+           "an old base is fine when no touched flight changed since (flight 1's lead, its own flight)");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
+        expect(res == RouteResult::Stale, "the host faces the stale check too");
+    }
+    RouteEdit pu = redit(77, 2, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
+    pu.undoes = 1;
+    {
+        const RouteResult res = t.submit(pu, seat_of(0, 1), leads);
+        expect(res == RouteResult::HostOnly, "a pilot's Undo is refused");
+    }
+    {
+        const RouteResult res = t.submit(pu, kLoadoutSenderHost, leads);
+        expect(res == RouteResult::Stored && t.seq() == 3, "the host's Undo is stored");
+    }
+    RouteEdit nu = redit(77, 3, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
+    nu.undoes = 99;
+    {
+        const RouteResult res = t.submit(nu, kLoadoutSenderHost, leads);
+        expect(res == RouteResult::NoUndoTarget, "an Undo of an entry that is not there is refused");
+    }
+    {
+        const RouteResult res = t.submit(redit(77, 3, {rflight(31, 9, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost, leads);
+        expect(res == RouteResult::Stored && t.seq() == 4,
+           "the host's line-up skips the lead and package checks");
+    }
+    RouteEdit tiny = redit(77, 4, {rflight(11, 0, {rwp(1, 1)})});
+    tiny.summary = std::string(200, 'x');
+    {
+        const RouteResult res = t.submit(tiny, kLoadoutSenderHost, leads);
+        expect(res == RouteResult::Invalid, "a malformed edit is refused");
+    }
+    RouteTable unset;
+    unset.reset(77);
+    {
+        const RouteResult res = unset.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)}), rflight(12, 5, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        const RouteResult own = unset.submit(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1), leads);
+        expect(res == RouteResult::NotPackage && own == RouteResult::Stored, "without a package oracle only the lead's own flight is allowed");
+    }
+    std::vector<RouteFlight> many;
+    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, 0, std::vector<RouteWaypoint>(44, rwp(1, 1))));
+    {
+        const RouteResult res = unset.submit(redit(77, 1, many), kLoadoutSenderHost, leads);
+        expect(res == RouteResult::TooBig, "an edit over the size cap is refused");
+    }
+    const std::vector<RouteEdit> all = t.since(0);
+    expect(all.size() == 4 && all[0].seq == 1 && all[1].seq == 2 && all[2].kind == RouteKind::Undo && all[2].undoes == 1 && all[3].kind == RouteKind::LineUp,
+           "since keeps the host's order and the Undo names what it undoes");
+    expect(t.since(2).size() == 2 && t.since(0, 3).size() == 3 && t.since(4).empty(), "since gives what is numbered after, at most max");
+    RouteTable full;
+    full.reset(1);
+    RouteResult last = RouteResult::Stored;
+    for (size_t i = 0; i <= RouteTable::kMaxEntries; ++i)
+        last = full.submit(redit(1, static_cast<uint32_t>(i), {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
+    expect(last == RouteResult::Full && full.size() == RouteTable::kMaxEntries, "the table keeps at most kMaxEntries entries");
+    // A new mission empties it; the numbers keep counting, the generation changes.
+    const uint8_t gen = t.epoch();
+    t.reset(80);
+    expect(t.size() == 0 && t.seq() == 4 && t.epoch() != gen, "a new mission empties the table and changes its generation");
+    {
+        const RouteResult res = t.submit(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
+        expect(res == RouteResult::Stored && t.seq() == 5, "the new mission's first edit is next in line");
+    }
+    // A pilot's copy.
+    RouteTable c;
+    RouteEdit r = redit(77, 0, {rflight(11, 0, {rwp(1, 1)})});
+    r.seq = 3;
+    r.epoch = 2;
+    expect(c.store_remote(r) && c.seq() == 3 && c.mission() == 77 && c.epoch() == 2, "a pilot keeps what the host sent");
+    expect(!c.store_remote(r), "an entry no newer than the held number is ignored");
+    RouteEdit r2 = r;
+    r2.seq = 4;
+    expect(c.store_remote(r2) && c.size() == 2 && c.since(3).size() == 1, "a newer entry is kept after it, in order");
+    RouteEdit r3 = r;
+    r3.mission_id = 78;
+    r3.seq = 5;
+    expect(c.store_remote(r3) && c.size() == 1 && c.mission() == 78, "an entry of another mission starts the copy over");
+    c.adopt_epoch(9);
+    expect(c.size() == 0 && c.mission() == 0 && c.epoch() == 9, "another generation drops the held entries");
+    c.clear_all();
+    expect(c.seq() == 0 && c.epoch() == 0, "clear_all forgets the count");
+}
+
+void route_loopback_tests() {
+    tprintf("route edits: through a host and pilots\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("ALPHA", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 3});
+    core.set_route_package([](uint16_t lead, uint16_t other) { return lead == 11 && other == 12; });
+    MissionFetch f1, f2;
+    f1.enable_lobby("BRAVO", 0x1234u);
+    f2.enable_lobby("CHARLIE", 0x1234u);
+    f1.start("127.0.0.1", core.port(), 0x11u, test_auth(), nullptr, 400);
+    f2.start("127.0.0.1", core.port(), 0x22u, test_auth(), nullptr, 400);
+    auto wait = [&](auto pred) {
+        for (int i = 0; i < 1000 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    LobbyRosterMsg r1{}, r2{};
+    uint32_t rtt = 0;
+    wait([&] { return f1.roster(&r1, &rtt) && f2.roster(&r2, &rtt) && r1.your_seat != kNoSeat && r2.your_seat != kNoSeat; });
+    expect((r1.your_seat == 0 && r2.your_seat == 1) || (r1.your_seat == 1 && r2.your_seat == 0),
+           "the pilots sit in members 0 and 1 of flight 0 (the one in member 0 is the lead)");
+    MissionFetch& lead = r1.your_seat == 0 ? f1 : f2;
+    MissionFetch& wing = r1.your_seat == 0 ? f2 : f1;
+    const uint32_t lead_tag = r1.your_seat == 0 ? 0x11u : 0x22u;
+    uint32_t mission = 0, seq = 0;
+    // The lead's edit reaches the host and, from it, the other pilot.
+    RouteEdit e1 = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
+    e1.author = "BRAVO";
+    e1.summary = "Hold 20 s";
+    lead.send_route(e1);
+    std::vector<RouteEdit> got2;
+    const bool relayed = wait([&] {
+        got2 = wing.routes_after(0, &mission, &seq);
+        return !got2.empty();
+    });
+    std::vector<RouteEdit> held = core.routes_after(0, &mission, &seq);
+    expect(relayed && held.size() == 1 && held[0].origin == lead_tag && held[0].seq == 1 && mission == 77 && got2[0].origin == lead_tag &&
+               got2[0].after.size() == 2 && got2[0].after[1].wps[0].x == 3 && got2[0].author == "BRAVO" && got2[0].epoch == held[0].epoch,
+           "the lead's edit is kept by the host and handed to the other pilot with its origin");
+    // A wingman's edit, an edit of another mission and a stale one are refused; the valid one behind them lands.
+    wing.send_route(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(99, 1, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(77, 1, {rflight(11, 0, {rwp(4, 1)})}));
+    const bool second = wait([&] { return core.routes_after(0, &mission, &seq).size() == 2; });
+    held = core.routes_after(0, &mission, &seq);
+    expect(second && held[1].after[0].wps[0].x == 4 && held[1].base_seq == 1, "a wingman's, another mission's and a stale edit are refused");
+    // Host edits: 12 more, so a pilot joining now needs two rounds (8 an answer).
+    for (uint32_t i = 0; i < 12; ++i) {
+        RouteEdit h = redit(77, 2 + i, {rflight(11, 0, {rwp(static_cast<float>(10 + i), 1)})});
+        h.summary = "host edit";
+        if (core.route_local(h) != RouteResult::Stored) break;
+    }
+    MissionFetch f3;
+    f3.enable_lobby("DELTA", 0x1234u);
+    f3.start("127.0.0.1", core.port(), 0x33u, test_auth(), nullptr, 400);
+    std::vector<RouteEdit> got3;
+    const bool late = wait([&] {
+        got3 = f3.routes_after(0, &mission, &seq);
+        return got3.size() == 14;
+    });
+    bool ordered = late;
+    for (size_t i = 0; i < got3.size(); ++i) ordered = ordered && got3[i].seq == i + 1;
+    expect(late && ordered && got3[13].origin == 0 && got3[13].after[0].wps[0].x == 21,
+           "a pilot that joins later receives the whole table, in the host's order, 8 an answer");
+    // A new mission empties the table; the pilots' copies follow.
+    core.set_mission(std::vector<uint8_t>(10, 2), 78, 10, SeatPlan{4, 3});
+    expect(core.routes_after(0, &mission, &seq).empty() && mission == 78, "a new mission empties the host's table");
+    expect(core.route_local(redit(78, 0, {rflight(11, 0, {rwp(1, 1)})})) == RouteResult::Stored, "the host's edits are for the current mission");
+    const bool fresh = wait([&] {
+        got2 = f2.routes_after(0, &mission, &seq);
+        return mission == 78 && got2.size() == 1;
+    });
+    expect(fresh, "a pilot's copy follows the new mission");
+    f1.stop();
+    f2.stop();
+    f3.stop();
+    core.stop(false);
+}
+
 void mission_content_tests() {
     tprintf("mission content list (what a shared mission uses)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
@@ -13094,7 +13399,7 @@ void gen_filter_tests() {
     expect(hk::host_check_pilot(mis, gpool, client, true).empty(), "ground-only host check: the client's extra ground types do not count");
     expect(hk::host_check_pilot(mis, gpool, {{'G', "SA-2", 3}}, true) == "missing: F-4E", "ground-only host check: a missing aircraft is still reported");
     // What a v20 parse (no ground-only line) makes of a ground-only sidecar: a full filter with no aircraft. This is why
-    // the protocol is v21: such a client would hide every aircraft.
+    // the protocol is v21 (now v22): such a client would hide every aircraft.
     const std::string old_text = gl.substr(gl.find("shared=G"));
     const hk::SharedTypes old_view = hk::parse_shared(old_text);
     expect(!old_view.ground_only && old_view.aircraft.empty() && !old_view.empty(), "v20 parse: a ground-only set reads as a full filter without aircraft");
@@ -13516,7 +13821,7 @@ void seat_picker_tests() {
         LobbyRosterMsg bad = r;
         bad.flights[5].index = static_cast<uint8_t>(kSeatFlights);
         expect(decode(out, encode(bad, out, sizeof(out)), back) == Status::BadType, "roster: a flight index past 63 is refused");
-        expect(kVersion == 21, "the ground-only shared set is protocol v21");
+        expect(kVersion >= 21, "the ground-only shared set is protocol v21 or later");
     }
     // The model: three bases, flights in file order, a flight of 8, a lost seat, pilots in every state.
     auto flight = [](int index, const char* name, const char* type, const char* task, const char* base, int members, int start = 0) {
@@ -13937,6 +14242,9 @@ int main(int argc, char** argv) {
         route_absorb_tests();
         route_lineup_tests();
         route_text_tests();
+        route_edit_codec_tests();
+        route_table_tests();
+        route_loopback_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -13972,7 +14280,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 21 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 22 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -14029,6 +14337,9 @@ int main(int argc, char** argv) {
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
+    route_edit_codec_tests();
+    route_table_tests();
+    route_loopback_tests();
     lobby_flow_splice_tests();
     mission_content_tests();
     gen_filter_tests();

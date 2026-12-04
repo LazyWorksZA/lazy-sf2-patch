@@ -26,6 +26,7 @@
 #include "net/auth.h"
 #include "net/lobby_book.h"
 #include "net/loadout_table.h"
+#include "net/route_table.h"
 #include "net/protocol.h"
 #include "net/world_proto.h"
 
@@ -204,6 +205,15 @@ public:
     /// <summary>Any thread: the aircraft edits numbered after `after`, oldest first, with the host's mission and the newest
     /// number. Includes the host's own, whose origin is 0.</summary>
     std::vector<AircraftLoadout> loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
+    /// <summary>Menu thread, the host's own route entry (an Edit, Undo or LineUp; the lead and package checks are skipped):
+    /// numbered (in.mission_id must be the host's mission, in.base_seq the newest number it knew) and handed to every pilot
+    /// on its next status. The origin is set here.</summary>
+    RouteResult route_local(RouteEdit in);
+    /// <summary>Any thread: the route entries numbered after `after`, oldest first, with the host's mission and the newest
+    /// number. Includes the host's own, whose origin is 0.</summary>
+    std::vector<RouteEdit> routes_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
+    /// <summary>The package check for pilots' route edits (RouteTable::set_package).</summary>
+    void set_route_package(RouteTable::PackageFn f);
     /// <summary>For a log line: the lobby book's view of tag (row, seat, last heard of), into out.</summary>
     void lobby_describe(uint32_t tag, char* out, size_t cap) const;
     uint32_t mission_id() const;
@@ -323,6 +333,10 @@ private:
     /// the pilot sits in that flight.</summary>
     LoadoutResult loadout_submit(AircraftLoadout in, uint32_t tag, uint64_t from);
     LoadoutTable loadouts_;  // under mission_mx_
+    /// <summary>Network thread: a pilot's route edit, kept if the sending address owns the pilot's row and it leads the flight.</summary>
+    RouteResult route_submit(RouteEdit in, uint32_t tag, uint64_t from);
+    SeatLeads seat_leads_locked() const;
+    RouteTable routes_;  // under mission_mx_
     /// <summary>Network thread: a chunk of a pilot's inventory, kept if the sending address owns the pilot's row.
     /// </summary>
     void lobby_inventory_chunk(const LobbyInventoryMsg& m, uint64_t from);

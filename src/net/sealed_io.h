@@ -8,8 +8,9 @@
 
 namespace LazyWorks::SF2Patch::net {
 
-/// <summary>The largest datagram payload ENet is set to accept (maximumPacketSize in the three ENet users).</summary>
-inline constexpr size_t kEnetMaxPacket = 1024;
+/// <summary>The largest packet ENet is set to accept (maximumPacketSize in the three ENet users): a RouteEdit (6000 bytes
+/// sealed) is the one message over a datagram; ENet fragments it on a reliable channel.</summary>
+inline constexpr size_t kEnetMaxPacket = 8192;
 
 /// <summary>A packet for the payload: sealed when the link is active, in clear otherwise. Null on failure.</summary>
 inline ENetPacket* make_packet(SecureLink* link, uint8_t channel, const uint8_t* d, size_t n, enet_uint32 flags) {

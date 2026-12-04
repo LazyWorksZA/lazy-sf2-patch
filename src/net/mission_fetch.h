@@ -16,6 +16,7 @@
 
 #include "net/auth.h"
 #include "net/loadout_table.h"
+#include "net/route_table.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::net {
@@ -81,6 +82,13 @@ public:
     /// <summary>Any thread: the edits the host has sent this pilot that are numbered after `after` (oldest first), with
     /// the mission they belong to and the newest number held. Another host session clears them.</summary>
     std::vector<AircraftLoadout> loadouts_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
+    /// <summary>Any thread: a route edit for the host (mission_id, base_seq and the flights; the host numbers it). Goes out
+    /// on the next round, which it starts, in the order sent. False (not queued) when kMaxOutRoutes already wait.</summary>
+    bool send_route(const RouteEdit& m);
+    static constexpr size_t kMaxOutRoutes = 16;
+    /// <summary>Any thread: the route entries the host has sent this pilot that are numbered after `after` (oldest first),
+    /// with the mission they belong to and the newest number held. Another host session clears them.</summary>
+    std::vector<RouteEdit> routes_after(uint32_t after, uint32_t* mission, uint32_t* seq) const;
     /// <summary>Tells the host this pilot leaves (one more round), waiting at most wait_ms; the fetch then stops.</summary>
     void leave(int wait_ms);
     /// <summary>The host's name did not resolve (or not in time): the fetch has stopped. Any thread.</summary>
@@ -111,6 +119,8 @@ private:
     LoadoutTable lo_in_;                    // under lo_mx_: what the host has sent
     std::vector<AircraftLoadout> lo_out_;   // under lo_mx_: edits waiting to go to the host
     uint32_t lo_session_ = 0;               // under lo_mx_: the host session lo_in_ is from
+    RouteTable rt_in_;                      // under lo_mx_: the route entries the host has sent
+    std::vector<RouteEdit> rt_out_;         // under lo_mx_: route edits waiting to go to the host
     std::mutex inv_mx_;
     std::vector<InventoryEntry> inventory_;  // under inv_mx_
     std::atomic<int> want_{-1};
