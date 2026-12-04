@@ -144,12 +144,13 @@ inline float tas_from_ias(float ias, float alt) { return ias / std::sqrt(sigma(a
 inline float ias_from_tas(float tas, float alt) { return tas * std::sqrt(sigma(alt)); }
 
 /// <summary>
-/// Each friendly STRIKE flight with an objective, followed by the friendly flights with its TargetArea whose TOT is within
-/// 70 s of its own (a flight joins one package; other strikes seed their own). Flight indexes into plan.flights.
+/// Each friendly STRIKE flight with an objective, followed by the friendly non-CAP flights with its (non-empty) TargetArea
+/// whose TOT is within 70 s of its own (a flight joins one package; other strikes seed their own). Flight indexes into plan.flights.
 /// </summary>
 inline std::vector<std::vector<int>> packages(const Plan& plan) {
     constexpr float kWindow = 70.0f;
     auto is_strike = [](const Flight& f) { return acmi::to_lower_ascii(f.mission_type) == "strike"; };
+    auto is_cap = [](const Flight& f) { return acmi::to_lower_ascii(f.mission_type) == "cap"; };
     const int n = static_cast<int>(plan.flights.size());
     std::vector<std::vector<int>> out;
     std::vector<bool> taken(static_cast<size_t>(n), false);
@@ -162,7 +163,9 @@ inline std::vector<std::vector<int>> packages(const Plan& plan) {
         std::vector<int> pkg{i};
         for (int j = 0; j < n; ++j) {
             const Flight& f = plan.flights[static_cast<size_t>(j)];
-            if (taken[static_cast<size_t>(j)] || f.alignment != "friendly" || is_strike(f) || f.target_area != s.target_area) continue;
+            if (taken[static_cast<size_t>(j)] || f.alignment != "friendly" || is_strike(f) || is_cap(f) ||
+                s.target_area.empty() || f.target_area != s.target_area)
+                continue;
             const std::optional<float> t = tot(f);
             if (!t || std::fabs(*t - *t0) > kWindow) continue;
             taken[static_cast<size_t>(j)] = true;

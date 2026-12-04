@@ -42,6 +42,7 @@
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/route_plan.h"
+#include "hooks/route_absorb.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -12366,6 +12367,138 @@ void route_plan_tests() {
            "route: the package is the strike, escort and SEAD; no CAP, enemy or sweep 460 s later");
 }
 
+// Route absorb: the ways a timing change is taken up, and speed text.
+void route_absorb_tests() {
+    tprintf("route absorb\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Four waypoints on a line: take-off, marshal (50 km), a leg, the objective; every leg 250 m/s, 50 km.
+    auto flight = [](int n, const char* name, const char* align, const char* task, int start, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\r\nName=%s\r\nAlignment=%s\r\nMissionType=%s\r\nTargetArea=Test Depot\r\n"
+                      "AircraftType=Test Jet\r\nStartTime=%d\r\n"
+                      "Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,0\r\nWaypoint[01].Speed=100\r\n"
+                      "Waypoint[02].Command=MARSHAL_POINT\r\nWaypoint[02].Position=0,50000,500\r\nWaypoint[02].Speed=250\r\n"
+                      "Waypoint[03].Command=WAYPOINT\r\nWaypoint[03].Position=0,100000,500\r\nWaypoint[03].Speed=250\r\n"
+                      "Waypoint[04].Command=%s\r\nWaypoint[04].Position=0,150000,500\r\nWaypoint[04].Speed=250\r\n%s\r\n",
+                      n, name, align, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT",
+                      objective ? "Waypoint[04].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    const std::string text = flight(0, "Anvil", "Friendly", "STRIKE", 1000, true) + flight(1, "Gopher", "Friendly", "ESCORT", 1005, true) +
+                             flight(2, "Wasp", "Friendly", "SEAD", 940, true) + flight(3, "Eagle", "Friendly", "CAP", 900, false);
+    const R::Plan before = R::parse_plan(std::wstring(text.begin(), text.end()));
+    auto lim = [](float stall, float max_sl, float mach) {
+        return [=](const std::string&) { return R::Limits{stall, max_sl, mach}; };
+    };
+    auto longer = [&](int f, float secs) {  // the flight's marshal moved sideways so its route takes secs longer
+        R::Plan p = before;
+        const float half = 2.0f * 50000.0f / 250.0f + secs;  // two 250 m/s legs through the marshal
+        const float side = std::sqrt(std::pow(half * 250.0f / 2.0f, 2.0f) - 50000.0f * 50000.0f);
+        p.flights[static_cast<size_t>(f)].wps[1].x = side;
+        return p;
+    };
+    auto find = [](const std::vector<R::Option>& o, R::Absorb a) -> const R::Option& {
+        for (const R::Option& x : o)
+            if (x.what == a) return x;
+        return o.front();
+    };
+
+    R::Plan edited = longer(0, 52.0f);
+    for (size_t i = 2; i < 4; ++i) edited.flights[0].wps[i].set_speed = false;
+    edited.flights[0].wps[3].set_speed = true;  // the last leg is pinned
+    R::Plan before_pinned = before;
+    before_pinned.flights[0].wps[3].set_speed = true;
+    auto opts = R::options(before_pinned, edited, 0, lim(60, 400, 1.2f));
+    const R::Option& hold = find(opts, R::Absorb::Hold);
+    const R::Option& cruise = find(opts, R::Absorb::Cruise);
+    const R::Option& takeoff = find(opts, R::Absorb::Takeoff);
+    const R::Option& totopt = find(opts, R::Absorb::Tot);
+    expect(opts.size() == 4 && std::fabs(hold.delta_s - 52.0f) < 0.05f, "absorb: a 52 s longer route gives four options of delta 52");
+    expect(!hold.allowed && hold.reason == "Hold can't go below 0:00", "absorb: hold is refused with no loiter to give back");
+    expect(cruise.allowed && takeoff.allowed && totopt.allowed && takeoff.new_mission_start_shift == 0,
+           "absorb: cruise, take-off and TOT are allowed, and the mission start does not move");
+    const R::Plan cr = R::apply(before_pinned, edited, 0, R::Absorb::Cruise);
+    const std::optional<float> t_old = R::tot(before_pinned.flights[0]);
+    const std::optional<float> t_cr = R::tot(cr.flights[0]);
+    expect(t_old && t_cr && std::fabs(*t_cr - *t_old) < 0.5f, "absorb: cruise brings the TOT back to its old value");
+    expect(cr.flights[0].wps[3].speed_tas == 250 && cr.flights[0].wps[1].speed_tas == 250 && cr.flights[0].wps[2].speed_tas > 250 &&
+               cr.flights[0].start == 1000,
+           "absorb: cruise changes only the free legs after the edited waypoint");
+    const R::Plan to = R::apply(before_pinned, edited, 0, R::Absorb::Takeoff);
+    expect(std::fabs(to.flights[0].start - 948.0f) < 0.05f && to.flights[1].start == 1005, "absorb: take-off moves the start by -52");
+    expect(totopt.moved_flights == std::vector<int>({1, 2}), "absorb: TOT lists the escort and SEAD");
+    const R::Plan tp = R::apply(before_pinned, edited, 0, R::Absorb::Tot);
+    expect(std::fabs(tp.flights[1].start - 1057.0f) < 0.05f && std::fabs(tp.flights[2].start - 992.0f) < 0.05f && tp.flights[3].start == 900 &&
+               tp.flights[0].start == 1000 && tp.flights[0].wps[1].x == edited.flights[0].wps[1].x,
+           "absorb: TOT moves the escort and SEAD by +52, not the CAP, and the strike keeps its edit");
+
+    auto tight = R::options(before_pinned, edited, 0, lim(60, 250, 1.2f));
+    expect(!find(tight, R::Absorb::Cruise).allowed && find(tight, R::Absorb::Cruise).reason.find("maximum") != std::string::npos,
+           "absorb: cruise is refused past the maximum IAS");
+    auto stalls = R::options(before_pinned, longer(0, -52.0f), 0, lim(300, 400, 1.2f));
+    expect(!find(stalls, R::Absorb::Cruise).allowed && find(stalls, R::Absorb::Cruise).reason.find("stall") != std::string::npos,
+           "absorb: cruise is refused below the stall speed");
+    auto mach = R::options(before_pinned, edited, 0, lim(60, 400, 0.8f));
+    expect(!find(mach, R::Absorb::Cruise).allowed && find(mach, R::Absorb::Cruise).reason.find("Mach") != std::string::npos,
+           "absorb: cruise is refused past the Mach limit");
+    R::Plan pinned_all = before;
+    for (auto& w : pinned_all.flights[0].wps) w.set_speed = true;
+    R::Plan pinned_edit = longer(0, 52.0f);
+    pinned_edit.flights[0].wps = pinned_all.flights[0].wps;
+    pinned_edit.flights[0].wps[1].x = edited.flights[0].wps[1].x;
+    expect(!find(R::options(pinned_all, pinned_edit, 0, lim(60, 400, 1.2f)), R::Absorb::Cruise).allowed,
+           "absorb: cruise is refused when every leg is pinned");
+
+    // A marshal loiter can give time back.
+    R::Plan held = before;
+    held.flights[0].wps[1].loiter = 120;
+    const auto hopts = R::options(held, longer(0, 52.0f), 0, lim(60, 400, 1.2f));
+    R::Plan hedit = longer(0, 52.0f);
+    hedit.flights[0].wps[1].loiter = 120;
+    const R::Plan hp = R::apply(held, hedit, 0, R::Absorb::Hold);
+    expect(find(hopts, R::Absorb::Hold).allowed && std::fabs(hp.flights[0].wps[1].loiter - 68.0f) < 0.05f &&
+               std::fabs(*R::tot(hp.flights[0]) - *R::tot(held.flights[0])) < 0.05f,
+           "absorb: hold takes the delta out of the marshal loiter and restores the TOT");
+    R::Plan nomarshal = before;
+    nomarshal.flights[0].wps[1].cmd = R::Cmd::Waypoint;
+    R::Plan nm_edit = nomarshal;
+    nm_edit.flights[0].wps[1].x = 20000;
+    expect(find(R::options(nomarshal, nm_edit, 0, lim(60, 400, 1.2f)), R::Absorb::Hold).reason == "No marshal point",
+           "absorb: hold needs a marshal point");
+
+    // Take-off earlier than the earliest start moves the mission start; the CAP (start 900) is the earliest.
+    const R::Plan big = longer(0, 150.0f);
+    const auto fopts = R::options(before, big, 0, lim(60, 400, 1.2f));
+    expect(std::fabs(find(fopts, R::Absorb::Takeoff).new_mission_start_shift + 50.0f) < 0.1f, "absorb: take-off 50 s before the mission start");
+    const R::Plan fp = R::apply(before, big, 0, R::Absorb::Takeoff);
+    expect(std::fabs(fp.flights[3].start - 950.0f) < 0.1f && std::fabs(fp.flights[1].start - 1055.0f) < 0.1f &&
+               std::fabs(fp.flights[0].start - 900.0f) < 0.1f && std::fabs(R::mission_start(fp, {}) - 900.0f) < 0.1f,
+           "absorb: the other flights shift to keep their times to the new mission start");
+    expect(R::mission_start(before, {}) == 900.0f && R::mission_start(before, {0, 1}) == 1000.0f, "absorb: mission start is the earliest start of the flights with pilots");
+
+    // The CAP has no TOT.
+    const auto copts = R::options(before, longer(3, 40.0f), 3, lim(60, 400, 1.2f));
+    expect(!find(copts, R::Absorb::Tot).allowed && find(copts, R::Absorb::Tot).reason == "No target point" &&
+               std::fabs(find(copts, R::Absorb::Hold).delta_s - 40.0f) < 0.05f,
+           "absorb: the CAP measures its change at the last waypoint and has no TOT option");
+
+    expect(R::fmt_speed(220.78f, 0) == "429 kt" && R::fmt_speed(220.78f, 1) == "795 km/h", "absorb: speed text in knots and km/h");
+    expect(R::fmt_alt(3700.0f, 1) == "3700 m" && R::fmt_alt(3660.0f, 0) == "12000 ft", "absorb: altitude text, rounded to 100");
+    const auto a = R::parse_speed("850", 1), b = R::parse_speed(" 459 kt ", 0), c = R::parse_speed("850km/h", 1);
+    expect(a && b && c && std::fabs(*a - *b) < 0.2f && std::fabs(*a - *c) < 0.001f, "absorb: typed speeds parse to the same IAS");
+    expect(!R::parse_speed("fast", 0) && !R::parse_speed("0", 0) && !R::parse_speed("", 1) && !R::parse_speed("-5", 1) && !R::parse_speed("450 km/h", 0),
+           "absorb: junk, zero, negative and a foreign unit are refused");
+
+    // route_plan fixes: a CAP with an objective stays out, and empty target areas never match.
+    R::Plan pk = before;
+    pk.flights[3].wps[3].objective = true;
+    expect(R::packages(pk).size() == 1 && R::packages(pk)[0] == std::vector<int>({0, 1, 2}), "route: a CAP with an objective stays out of the package");
+    R::Plan empty = before;
+    for (auto& f : empty.flights) f.target_area.clear();
+    expect(R::packages(empty).size() == 1 && R::packages(empty)[0] == std::vector<int>({0}), "route: empty target areas do not match");
+}
+
 void loadout_codec_tests() {
     tprintf("aircraft loadouts: codec\n");
     uint8_t b[kAircraftLoadoutMax];
@@ -13613,6 +13746,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
         route_plan_tests();
+        route_absorb_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -13699,6 +13833,7 @@ int main(int argc, char** argv) {
     lobby_launch_tests();
     briefing_seat_tests();
     route_plan_tests();
+    route_absorb_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
