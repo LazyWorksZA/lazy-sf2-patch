@@ -12567,9 +12567,11 @@ void brief_map_tests() {
             const M::Px p = M::to_screen(th, f, w.x, w.z);
             inside = inside && p.x >= 116 && p.x <= 384 && p.y >= 66 && p.y <= 334;
         }
-        expect(f.level == 0 && inside, "brief map: fit picks the lowest level with every waypoint inside the rect");
+        expect(f.level == 1 && inside, "brief map: fit picks the most zoomed-in level at which every waypoint is inside the rect (a mid level here)");
+        fp.flights[0].wps = {wp(R::Cmd::Waypoint, 400000, 400000), wp(R::Cmd::Waypoint, 450000, 450000)};
+        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 2, "brief map: small routes fit the largest level");
         fp.flights[0].wps[1].x = 950000;
-        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 2, "brief map: fit falls back to the largest level when nothing fits");
+        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 0, "brief map: fit falls back to the smallest level when nothing fits");
     }
     {
         const M::View z0{1, 500000.0f, 500000.0f, 100, 50, 512, 512};

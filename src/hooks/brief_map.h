@@ -191,7 +191,7 @@ inline View zoom(const Theatre& t, View v, int delta, Px about) {
     return detail::with_top_left(t, v, p.x - (about.x - v.rect_x), p.y - (about.y - v.rect_y));
 }
 
-/// <summary>The smallest level at which every waypoint of the flights is inside the rect with a 16 px margin (the largest if none), centred on the routes.</summary>
+/// <summary>The most zoomed-in level (largest image) at which every waypoint of the flights is inside the rect with a 16 px margin, centred on the routes; the smallest level if none fits.</summary>
 inline View fit(const Theatre& t, const route::Plan& plan, const std::vector<int>& flights, int rect_x, int rect_y, int rect_w, int rect_h) {
     constexpr double kMargin = 16;
     View v;
@@ -215,24 +215,20 @@ inline View fit(const Theatre& t, const route::Plan& plan, const std::vector<int
     }
     const float cx = static_cast<float>((lo_x + hi_x) / 2.0), cy = static_cast<float>((lo_y + hi_y) / 2.0);
     const int levels = static_cast<int>(t.level_px.size());
-    for (int level = 0; level < levels; ++level) {
+    auto centred = [&](int level) {
         View c = v;
         c.level = level;
         c.cx_m = cx;
         c.cy_m = cy;
         const detail::Pt tl = detail::top_left(t, c);
-        c = detail::with_top_left(t, c, tl.x, tl.y);
-        if (!any) return c;
+        return detail::with_top_left(t, c, tl.x, tl.y);
+    };
+    for (int level = levels - 1; level >= 1; --level) {
+        const View c = centred(level);
         const detail::Pt a = detail::to_screen_f(t, c, lo_x, hi_y), b = detail::to_screen_f(t, c, hi_x, lo_y);
         if (a.x >= rect_x + kMargin && b.x <= rect_x + rect_w - kMargin && a.y >= rect_y + kMargin && b.y <= rect_y + rect_h - kMargin) return c;
     }
-    if (levels == 0) return v;
-    View c = v;
-    c.level = levels - 1;
-    c.cx_m = cx;
-    c.cy_m = cy;
-    const detail::Pt tl = detail::top_left(t, c);
-    return detail::with_top_left(t, c, tl.x, tl.y);
+    return levels == 0 ? v : centred(0);
 }
 
 }  // namespace LazyWorks::SF2Patch::briefmap
