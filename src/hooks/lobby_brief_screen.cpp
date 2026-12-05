@@ -247,6 +247,7 @@ void update_tools(const M::Who& who) {
 }
 
 int g_ready_shown = -1;   // -1 unknown, 0 not ready (or the host), 1 ready: what the Ready texts show
+uint32_t g_ready_since = 0;  // the newest change number seen when Ready went on: only a newer change replaces the ready hint
 int g_loadout_on = -1;    // the Loadout button's enabled state as last set
 
 /// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host keeps its label (its button goes
@@ -255,6 +256,7 @@ void update_ready_and_loadout(const M::Who& who) {
     const bool ready = !who.host && who.ready;
     if (g_ready_shown != (ready ? 1 : 0)) {
         g_ready_shown = ready ? 1 : 0;
+        g_ready_since = g_edits.empty() ? 0 : g_edits.back().seq;
         txt(I::kReadyLabel, ready ? std::wstring() : L"Ready");
         txt(I::kReadyOn, brief::ready_label(who.host, ready));
     }
@@ -403,7 +405,7 @@ void render(const M::Who& who, bool have) {
     for (int i = 0; i < L::kReasonLines; ++i) txt(I::kReason + i, static_cast<size_t>(i) < reason.size() ? reason[static_cast<size_t>(i)] : L"");
 
     // the hint strip: the newest note or change, else how to read the screen
-    std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : !who.host && who.ready ? brief::ready_hint(true) : brief::banner_text(g_edits);
+    std::wstring hint = brief::strip_hint(g_note, GetTickCount64() < g_note_until, !who.host && who.ready, g_ready_since, g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
     txt(I::kHint, picker::fit(hint, L::kHintChars));
     brief_deco_set(boxes);

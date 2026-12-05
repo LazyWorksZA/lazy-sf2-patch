@@ -15909,6 +15909,20 @@ void brief_v2_state_tests() {
         expect(B::ready_hint(true) == L"You are ready. Click Ready to cancel.", "v2_ready_hint: ready");
         expect(B::ready_hint(false).empty(), "v2_ready_hint: not ready has none");
     }
+    {  // v2_ready_hint_priority
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::strip_hint(L"", false, true, 0, log) == L"You are ready. Click Ready to cancel.", "v2_ready_hint_priority: ready, no edits: the ready hint");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.seq = 3;
+        e.author = "VIPER";
+        e.summary = "OYSTER moved Waypoint 4";
+        log.push_back(e);
+        expect(B::strip_hint(L"", false, true, 3, log) == L"You are ready. Click Ready to cancel.", "v2_ready_hint_priority: an edit from before Ready does not hide it");
+        expect(B::strip_hint(L"", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: a newer edit shows its banner");
+        expect(B::strip_hint(L"Not ready.", true, true, 2, log) == L"Not ready.", "v2_ready_hint_priority: a live note wins");
+        expect(B::strip_hint(L"old", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: an expired note is ignored");
+        expect(B::strip_hint(L"", false, false, 0, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: not ready: the banner");
+    }
     {  // v2_loadout_state
         const B::ToolState seated = B::loadout_state(2);
         expect(seated.enabled && seated.hint.empty(), "v2_loadout_state: a seated pilot may edit");

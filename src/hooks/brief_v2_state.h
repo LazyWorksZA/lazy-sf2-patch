@@ -133,6 +133,15 @@ inline std::wstring ready_label(bool host, bool ready) { return host ? std::wstr
 /// <summary>The hint strip's line while this pilot is ready (none otherwise).</summary>
 inline std::wstring ready_hint(bool ready) { return ready ? L"You are ready. Click Ready to cancel." : L""; }
 
+/// <summary>The hint strip's line: a live note, else the change banner when an edit newer than `ready_since` (the newest edit number seen when
+/// Ready went on) arrived, else the ready hint while ready, else the older banner; empty when there is nothing (the screen's default shows).</summary>
+inline std::wstring strip_hint(const std::wstring& note, bool note_live, bool ready, uint32_t ready_since, const std::vector<net::RouteEdit>& edits) {
+    if (note_live && !note.empty()) return note;
+    const bool newer = !edits.empty() && edits.back().seq > ready_since;
+    if (ready && !newer) return ready_hint(true);
+    return banner_text(edits);
+}
+
 /// <summary>Loadout...: only a pilot with a seat has a flight of their own to edit (the stock Loadout screen edits the seat's flight).</summary>
 inline ToolState loadout_state(int own_seat) {
     if (own_seat < 0) return {false, L"Take a seat to edit your loadout."};
