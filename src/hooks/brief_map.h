@@ -121,6 +121,11 @@ inline std::pair<float, float> to_world(const Theatre& t, const View& v, Px p) {
     return {static_cast<float>(ix / sx), static_cast<float>((detail::side(t, v) - iy) / sy)};
 }
 
+/// <summary>Where a new waypoint goes: the view's centre in world metres.</summary>
+inline std::pair<float, float> new_wp_position(const Theatre& t, const View& v) {
+    return to_world(t, v, {v.rect_x + v.rect_w / 2, v.rect_y + v.rect_h / 2});
+}
+
 /// <summary>Waypoint, Marshal and Initial, never an Objective-flagged waypoint.</summary>
 inline bool movable(const route::Waypoint& w) {
     if (w.objective) return false;

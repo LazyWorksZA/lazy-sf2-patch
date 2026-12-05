@@ -15567,6 +15567,73 @@ void brief_v2_state_tests() {
         const std::optional<R::Limits> open = B::check_input(ps, {}).limits(0);
         expect(open && open->stall_ias == 0 && open->max_ias_sl > 1e8f && open->mach_limit > 1e8f, "v2_check_input: missing limits refuse nothing");
     }
+    {  // v2_tool_new_wp_at_map_centre
+        namespace BM = LazyWorks::SF2Patch::briefmap;
+        BM::Theatre th;
+        th.width_m = 100000;
+        th.height_m = 80000;
+        th.level_px = {500, 1000, 2000};
+        BM::View v;
+        v.level = 1;
+        v.cx_m = 40000;
+        v.cy_m = 30000;
+        v.rect_x = 10;
+        v.rect_y = 20;
+        v.rect_w = 600;
+        v.rect_h = 400;
+        const auto c = BM::new_wp_position(th, v);
+        expect(std::fabs(c.first - 40000) < 50 && std::fabs(c.second - 30000) < 50, "v2_tool_new_wp_at_map_centre: the view's centre in metres");
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        B::State s = B::select_flight({}, p, 0);
+        s = B::select_wp(s, p, 3, 7);
+        const std::optional<size_t> at = R::add_after(p.flights[0], static_cast<size_t>(s.wp), c.first, c.second);
+        expect(at && *at == 4 && p.flights[0].wps.size() == 8 && p.flights[0].wps[4].x == c.first && p.flights[0].wps[4].z == c.second,
+               "v2_tool_new_wp_at_map_centre: add_after puts it at the centre");
+        s = B::select_wp(s, p, static_cast<int>(*at), 7);
+        expect(s.wp == 4, "v2_tool_new_wp_at_map_centre: the new point is selected");
+    }
+    {  // v2_tool_summary_texts
+        const R::Flight f = board_flight();
+        expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");
+        expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
+        expect(B::tool_summary(B::Tool::Move, f, 3) == "OYSTER moved Waypoint 4", "v2_tool_summary_texts: moved");
+        expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
+    }
+    {  // v2_drag_cancel_restores
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        const R::Plan start = p;
+        B::State s = B::select_flight({}, p, 0);
+        B::DragState d;
+        expect(!d.start(p, s, 0, 0), "v2_drag_cancel_restores: a take-off point cannot be dragged");
+        expect(d.start(p, s, 0, 3) && d.active(), "v2_drag_cancel_restores: a waypoint can");
+        const R::Plan mid = d.move(1234.0f, 5678.0f);
+        expect(mid.flights[0].wps[3].x == 1234.0f && mid.flights[0].wps[3].z == 5678.0f && mid.flights[0].wps[2].x == start.flights[0].wps[2].x,
+               "v2_drag_cancel_restores: move shows the point at the cursor");
+        const R::Plan back = d.cancel();
+        expect(!d.active() && back.flights[0].wps[3].x == start.flights[0].wps[3].x && back.flights[0].wps[3].z == start.flights[0].wps[3].z &&
+                   LazyWorks::SF2Patch::brief::same_plan(back, start),
+               "v2_drag_cancel_restores: cancel gives the start plan");
+        // drop: submits the moved plan while the plan is unchanged
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart");
+        d.move(900.0f, 800.0f);
+        const std::optional<R::Plan> dropped = d.drop(p, s.plan_gen);
+        expect(dropped && dropped->flights[0].wps[3].x == 900.0f && !d.active(), "v2_drag_cancel_restores: drop gives the moved plan");
+        // stale: plan_gen changed
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 2");
+        d.move(900.0f, 800.0f);
+        expect(!d.drop(p, s.plan_gen + 1) && !d.active(), "v2_drag_cancel_restores: a changed plan_gen cancels");
+        // stale: the index is gone
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 3");
+        R::Plan shorter = p;
+        shorter.flights[0].wps.resize(3);
+        expect(!d.drop(shorter, s.plan_gen) && !d.active(), "v2_drag_cancel_restores: an index out of range cancels");
+        expect(!d.valid(shorter, s.plan_gen), "v2_drag_cancel_restores: inactive is not valid");
+        expect(d.start(p, s, 0, 3) && d.valid(p, s.plan_gen) && !d.valid(shorter, s.plan_gen) && !d.valid(p, s.plan_gen + 1),
+               "v2_drag_cancel_restores: valid only on the same generation with the index in range");
+        d.cancel();
+    }
 }
 
 void lobby_brief_tests() {

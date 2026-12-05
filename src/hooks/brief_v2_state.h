@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "hooks/brief_deco.h"
+#include "hooks/brief_map.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_check.h"
 #include "hooks/route_edit.h"
@@ -18,7 +19,7 @@
 
 namespace LazyWorks::SF2Patch::brief {
 
-enum class Tool : uint8_t { NewWp, Trash, Edit, Prev, Next, ZoomIn, ZoomOut };
+enum class Tool : uint8_t { NewWp, Trash, Edit, Prev, Next, ZoomIn, ZoomOut, Move };  // Move is no button: only the change log's word for a drag
 
 /// <summary>hint = the reason when disabled, empty when enabled.</summary>
 struct ToolState {
@@ -108,6 +109,62 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
     default: return {true, L""};
     }
 }
+
+/// <summary>The change log text of a toolbar or drag change: "OYSTER added Waypoint 5" (the point's index + 1, as leg_rows names it).</summary>
+inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp) {
+    const char* verb = t == Tool::NewWp ? "added" : t == Tool::Trash ? "deleted" : "moved";
+    return f.name + " " + verb + " Waypoint " + std::to_string(wp + 1);
+}
+
+/// <summary>A waypoint drag on the map, over the plan it started on. The screen shows `move`'s plan while dragging; Esc calls `cancel`, a
+/// release calls `drop`, which refuses (cancels) when the plan changed under the drag or the point is gone, so no stale index is used.</summary>
+class DragState {
+public:
+    /// <summary>Begins on a movable waypoint; false (nothing started) for any other.</summary>
+    bool start(const route::Plan& plan, const State& s, int flight, size_t wp) {
+        active_ = false;
+        if (flight < 0 || static_cast<size_t>(flight) >= plan.flights.size()) return false;
+        const route::Flight& f = plan.flights[static_cast<size_t>(flight)];
+        if (wp >= f.wps.size() || !briefmap::movable(f.wps[wp])) return false;
+        start_ = plan;
+        flight_ = flight;
+        wp_ = wp;
+        gen_ = s.plan_gen;
+        active_ = true;
+        return true;
+    }
+    bool active() const { return active_; }
+    /// <summary>Still the drag's plan and point: same generation, index in range.</summary>
+    bool valid(const route::Plan& current, uint64_t plan_gen) const {
+        return active_ && plan_gen == gen_ && flight_ >= 0 && static_cast<size_t>(flight_) < current.flights.size() &&
+               wp_ < current.flights[static_cast<size_t>(flight_)].wps.size();
+    }
+    /// <summary>The start plan with the point at (x, z) metres; the start plan when no drag is active.</summary>
+    route::Plan move(float x, float z) {
+        last_x_ = x;
+        last_z_ = z;
+        return active_ ? briefmap::moved(start_, flight_, wp_, x, z) : start_;
+    }
+    /// <summary>Ends the drag and returns the plan to show again (the start plan).</summary>
+    route::Plan cancel() {
+        active_ = false;
+        return start_;
+    }
+    /// <summary>Ends the drag. The moved plan to submit, or nullopt (cancelled) when it is stale. The point is where the last `move` put it.</summary>
+    std::optional<route::Plan> drop(const route::Plan& current, uint64_t plan_gen) {
+        const bool ok = valid(current, plan_gen);
+        active_ = false;
+        if (!ok) return std::nullopt;
+        return briefmap::moved(start_, flight_, wp_, last_x_, last_z_);
+    }
+private:
+    route::Plan start_;
+    int flight_ = -1;
+    size_t wp_ = 0;
+    uint64_t gen_ = 0;
+    bool active_ = false;
+    float last_x_ = 0, last_z_ = 0;
+};
 
 /// <summary>One row of the legs list: a waypoint with its speed, altitude (display unit, no suffix) and arrival.</summary>
 struct LegRowV2 {
