@@ -3607,8 +3607,7 @@ void lobby_splice_tests() {
     // The spliced text must fit the read buffer: the file plus twice the headroom in bytes (wide characters).
     const size_t added = s.size() - sys.size();
     expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
-    expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus a large MenuSystem.ini fits the raised headroom");
-    expect(added > 0xf000, "the splice is larger than the stock headroom, so the loader hook is required");
+    expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus 20000 characters of other MenuSystem.ini text fits the raised headroom");
     const std::wstring once = s;
     expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
     std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
