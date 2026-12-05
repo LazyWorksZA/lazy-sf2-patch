@@ -77,6 +77,28 @@ struct Ini {
         line(L"TextFilename", L"NetworkConnectScreen.str");
         t += L"\r\n";
     }
+    /// <summary>A POPUP_MENU screen over another (recon §42.1): `x,y,w,h` is its box; every item position in it is relative to the box.</summary>
+    void popup(const wchar_t* name, const std::vector<std::wstring>& items, const std::wstring& dll, int x, int y, int w, int h) {
+        t += L"[" + std::wstring(name) + L"]\r\n";
+        line(L"MenuType", L"POPUP_MENU");
+        line(L"HasBackground", L"TRUE");
+        line(L"BackgroundImage", L"menuback1.tga");
+        int n = 0;
+        wchar_t key[16];
+        for (const std::wstring& item : items) {
+            swprintf_s(key, L"MenuItem%03d", ++n);
+            line(key, item);
+        }
+        line(L"Position", pos(x, y));
+        line(L"Width", std::to_wstring(w));
+        line(L"Height", std::to_wstring(h));
+        line(L"MenuCodeDLL", dll);
+        line(L"MouseAnimation", L"MouseAnimation");
+        line(L"TextFilename", L"NetworkConnectScreen.str");
+        t += L"\r\n";
+    }
+    /// <summary>Hides the item just written (the menu code shows it when its screen needs it).</summary>
+    void hide_last() { t.insert(t.size() - 2, L"Active=FALSE\r\n"); }
     void button(const wchar_t* name, const wchar_t* dest, const wchar_t* style, const wchar_t* id, int x, int y,
                 const wchar_t* info) {
         t += L"[" + std::wstring(name) + L"]\r\n";
@@ -254,7 +276,8 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
 // then too.
 constexpr wchar_t kBlank44[] = L"TXT_LAZY_BRIEF_B44", kBlank66[] = L"TXT_LAZY_BRIEF_B66";
 constexpr wchar_t kTxt[] = L"LazyBriefText", kMuted[] = L"LazyBriefMuted", kAmber[] = L"LazyBriefAmber", kWarn[] = L"LazyBriefWarn",
-                  kSelected[] = L"LazyBriefSelected", kReadyOnStyle[] = L"LazyBriefReadyOn", kHintStyle[] = L"LazyBriefHint";
+                  kSelected[] = L"LazyBriefSelected", kReadyOnStyle[] = L"LazyBriefReadyOn", kHintStyle[] = L"LazyBriefHint",
+                  kPopupTitle[] = L"LazyBriefDialogTitle", kMutedRight[] = L"LazyBriefMutedRight";
 
 /// <summary>Item names of the screen in order; add() returns the item's number.</summary>
 struct Names {
@@ -420,6 +443,99 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
     return ok;
 }
 
+/// <summary>The edit popup (board 21): the leg's three fields with their units and the two toggles, the flight's two fields (hidden until
+/// the menu code needs them), the preview lines, the red note, the error line, Reset route and the stock CLOSE and ACCEPT icons.</summary>
+bool popup_screen(Ini& ini, const std::wstring& dll) {
+    namespace L = brief_layout::v2;
+    namespace P = brief_item::popup;
+    Names n{L"LazyBriefPopup"};
+    bool ok = true;
+    auto num = [&](const std::wstring& name, int want) {
+        if (n.add(name) != want) ok = false;
+    };
+    auto numbered = [&](const wchar_t* base, int idx) { return std::wstring(base) + std::to_wstring(idx); };
+    num(L"Title", P::kTitle);
+    num(L"Sub", P::kSub);
+    struct Field {
+        int label, edit, unit;
+        const wchar_t* name;
+        const wchar_t* label_id;
+        const wchar_t* unit_id;
+        int chars;
+        bool leg;
+    };
+    static const Field kFields[5] = {
+        {P::kSpeedLabel, P::kSpeed, P::kSpeedUnit, L"Speed", L"TXT_LAZY_BRIEF_P_SPEED", L"TXT_LAZY_BRIEF_P_KT", 7, true},
+        {P::kAltLabel, P::kAlt, P::kAltUnit, L"Alt", L"TXT_LAZY_BRIEF_P_ALT", L"TXT_LAZY_BRIEF_P_FT", 7, true},
+        {P::kHoldLabel, P::kHold, P::kHoldUnit, L"Hold", L"TXT_LAZY_BRIEF_P_HOLD", L"TXT_LAZY_BRIEF_P_MSS", 7, true},
+        {P::kTakeoffLabel, P::kTakeoff, P::kTakeoffUnit, L"Takeoff", L"TXT_LAZY_BRIEF_P_TAKEOFF", L"TXT_LAZY_BRIEF_P_CLOCK", 9, false},
+        {P::kTotLabel, P::kTot, P::kTotUnit, L"Tot", L"TXT_LAZY_BRIEF_P_TOT", L"TXT_LAZY_BRIEF_P_CLOCK", 9, false},
+    };
+    // Items are numbered in kGroups order: the leg's three rows, the toggles, the flight's two rows, then the rest.
+    for (int f = 0; f < 3; ++f) {
+        num(std::wstring(kFields[f].name) + L"Label", kFields[f].label);
+        num(std::wstring(kFields[f].name), kFields[f].edit);
+        num(std::wstring(kFields[f].name) + L"Unit", kFields[f].unit);
+    }
+    num(L"UseCruise", P::kUseCruise);
+    num(L"UseCruiseTick", P::kUseCruiseTick);
+    num(L"ApplyAlt", P::kApplyAlt);
+    num(L"ApplyAltTick", P::kApplyAltTick);
+    for (int f = 3; f < 5; ++f) {
+        num(std::wstring(kFields[f].name) + L"Label", kFields[f].label);
+        num(std::wstring(kFields[f].name), kFields[f].edit);
+        num(std::wstring(kFields[f].name) + L"Unit", kFields[f].unit);
+    }
+    for (int i = 0; i < L::kModalEffects; ++i) num(numbered(L"Effect", i), P::kEffect + i);
+    for (int i = 0; i < L::kModalEffects; ++i) num(numbered(L"EffectValue", i), P::kEffectValue + i);
+    for (int i = 0; i < L::kModalNoteLines; ++i) num(numbered(L"Note", i), P::kNote + i);
+    num(L"Error", P::kError);
+    num(L"Reset", P::kReset);
+    num(L"Close", P::kClose);
+    num(L"Accept", P::kAccept);
+    // The stock CLOSE and ACCEPT button inis (24 px and 32 px icons), included once.
+    ini.t += L"#include \"menu_close_button.ini\"\r\n#include \"menu_accept_button.ini\"\r\n\r\n";
+    ini.popup(kLobbyBriefPopup, n.v, dll, L::kModal.x, L::kModal.y, L::kModal.w, L::kModal.h);
+
+    const int ox = L::kModal.x, oy = L::kModal.y;  // items are relative to the box
+    ini.text(n.at(P::kTitle), kPopupTitle, kLobbyBlankKey, L::kModalTitleX - ox, L::kModalTitleY - oy);
+    ini.text(n.at(P::kSub), kMutedRight, kLobbyBlankKey, L::kModalSubX - ox, L::kModalTitleY + 10 - oy);
+    for (int f = 0; f < 5; ++f) {
+        const Field& fd = kFields[f];
+        const int row = f < 3 ? f : f - 3;
+        const int y = L::kModalFieldY + L::kModalFieldStep * row - oy;
+        ini.text(n.at(fd.label), kTxt, fd.label_id, L::kModalLabelX - ox, y + 8);
+        if (!fd.leg) ini.hide_last();
+        ini.edit(n.at(fd.edit), L::kModalInputX - ox, y + 5, fd.chars, L"TXT_LAZY_BRIEF_P_FIELD_INFO", L::kModalInputW);
+        if (!fd.leg) ini.hide_last();
+        ini.text(n.at(fd.unit), kMuted, fd.unit_id, L::kModalUnitX - ox, y + 8);
+        if (!fd.leg) ini.hide_last();
+    }
+    // The toggles: the button's own label, and a tick text ("[x]" or "[ ]") the menu code fills before it.
+    const int cruise_y = L::kModalFieldY - oy + 8;  // on the Speed row, after its unit
+    ini.button(n.at(P::kUseCruise), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_CRUISE", L::kModalUnitX + L::kModalTickDx + 24 - ox, cruise_y,
+               L"TXT_LAZY_BRIEF_P_CRUISE_INFO");
+    ini.text(n.at(P::kUseCruiseTick), kTxt, kLobbyBlankKey, L::kModalUnitX + L::kModalTickDx - ox, cruise_y);
+    ini.button(n.at(P::kApplyAlt), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_APPLY", L::kModalLabelX + L::kModalTickDx - ox, L::kModalApplyY - oy,
+               L"TXT_LAZY_BRIEF_P_APPLY_INFO");
+    ini.text(n.at(P::kApplyAltTick), kTxt, kLobbyBlankKey, L::kModalLabelX - ox, L::kModalApplyY - oy);
+    for (int i = 0; i < L::kModalEffects; ++i) {
+        const int y = L::kModalEffectY + L::kModalEffectStep * i - oy;
+        ini.text(n.at(P::kEffect + i), kTxt, kLobbyBlankKey, L::kModalLabelX - ox, y);
+        ini.text(n.at(P::kEffectValue + i), kTxt, kLobbyBlankKey, L::kModalInputX - ox, y);
+    }
+    for (int i = 0; i < L::kModalNoteLines; ++i)
+        ini.text(n.at(P::kNote + i), kWarn, kLobbyBlankKey, L::kModalLabelX - ox, L::kModalNoteY + L::kModalNoteStep * i - oy);
+    ini.text(n.at(P::kError), kWarn, kLobbyBlankKey, L::kModalErrorX - ox, L::kModalLineY - oy);
+    ini.button(n.at(P::kReset), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_RESET", L::kModalResetX - ox, L::kModalLineY - oy,
+               L"TXT_LAZY_BRIEF_P_RESET_INFO");
+    ini.icon(n.at(P::kClose), L"Close", L::kModalCloseX - ox + (L::kModalButton - 24) / 2, L::kModalButtonY - oy + (L::kModalButton - 24) / 2,
+             L"TXT_LAZY_BRIEF_P_CLOSE_INFO");
+    ini.icon(n.at(P::kAccept), L"Accept", L::kModalAcceptX - ox + (L::kModalButton - 32) / 2, L::kModalButtonY - oy + (L::kModalButton - 32) / 2,
+             L"TXT_LAZY_BRIEF_P_ACCEPT_INFO");
+    return ok;
+}
+
 }  // namespace
 
 bool splice_main_screen_button(std::wstring& text) {
@@ -545,7 +661,7 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
     const std::wstring low = lower(text);
-    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
+    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup}) {
         if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
     }
     // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
@@ -590,6 +706,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
     session_screen(ini, true, menu_code_dll);
     session_screen(ini, false, menu_code_dll);
     if (!brief_screen(ini, menu_code_dll)) return false;
+    if (!popup_screen(ini, menu_code_dll)) return false;
 
     // The stock screen title style lives in TitleTextSetting.ini, which MenuSystem.ini does not include.
     ini.t += L"[LazyLobbyTitleText]\r\n"
@@ -618,7 +735,8 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
     const Style styles[] = {{L"LazyRowOwnText", L"110,230,110"},   {L"LazyRowOtherText", L"130,180,255"}, {L"LazyRowOpenText", L"235,215,90"},
                             {L"LazyBriefGreyText", L"150,150,150"}, {L"LazyBriefText", L"230,232,235"},   {L"LazyBriefMuted", L"184,192,201"},
                             {L"LazyBriefAmber", L"232,176,74"},    {L"LazyBriefWarn", L"240,168,160"},   {L"LazyBriefSelected", L"48,8,220"},
-                            {L"LazyBriefReadyOn", L"48,8,220", 20, true, true, true},
+                            {L"LazyBriefReadyOn", L"48,8,220", 20, true, true, true}, {L"LazyBriefDialogTitle", L"230,232,235", 24, true},
+                            {L"LazyBriefMutedRight", L"184,192,201", 16, false, true},
                             {L"LazyBriefHint", L"255,255,255", 16, false, false, true, true}};
     for (const Style& st : styles) {
         ini.t += L"[" + std::wstring(st.name) + L"]\r\n"

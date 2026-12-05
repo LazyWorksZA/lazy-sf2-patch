@@ -16,8 +16,8 @@ inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
-/// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing. Named here; their
-/// screens are spliced when the code that drives them exists.</summary>
+/// <summary>The briefing's edit box (board 21, spliced) and its list of changes (named here, spliced when the code that drives it
+/// exists): stock-style popups over the briefing.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
 
@@ -102,6 +102,24 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_B44", L"                                            "},
     {L"TXT_LAZY_BRIEF_B16", L"                "},
     {L"TXT_LAZY_BRIEF_B66", L"                                                                  "},
+    {L"TXT_LAZY_BRIEF_P_SPEED", L"Speed (IAS)"},
+    {L"TXT_LAZY_BRIEF_P_ALT", L"Altitude"},
+    {L"TXT_LAZY_BRIEF_P_HOLD", L"Hold"},
+    {L"TXT_LAZY_BRIEF_P_TAKEOFF", L"Take-off"},
+    {L"TXT_LAZY_BRIEF_P_TOT", L"TOT"},
+    {L"TXT_LAZY_BRIEF_P_KT", L"kt"},
+    {L"TXT_LAZY_BRIEF_P_FT", L"ft"},
+    {L"TXT_LAZY_BRIEF_P_MSS", L"m:ss"},
+    {L"TXT_LAZY_BRIEF_P_CLOCK", L"h:mm:ss, or - for none"},
+    {L"TXT_LAZY_BRIEF_P_CRUISE", L"Use cruise"},
+    {L"TXT_LAZY_BRIEF_P_CRUISE_INFO", L"Fly this leg at the aircraft's cruise speed."},
+    {L"TXT_LAZY_BRIEF_P_APPLY", L"Apply altitude to the following nav points"},
+    {L"TXT_LAZY_BRIEF_P_APPLY_INFO", L"Give the nav points after this one the same altitude."},
+    {L"TXT_LAZY_BRIEF_P_RESET", L"Reset route"},
+    {L"TXT_LAZY_BRIEF_P_RESET_INFO", L"Put the route back to the host's original plan."},
+    {L"TXT_LAZY_BRIEF_P_FIELD_INFO", L"Type a value. ACCEPT applies it."},
+    {L"TXT_LAZY_BRIEF_P_CLOSE_INFO", L"Close without changing anything."},
+    {L"TXT_LAZY_BRIEF_P_ACCEPT_INFO", L"Apply the change."},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -258,6 +276,7 @@ inline constexpr int kModalFieldY = 212, kModalFieldStep = 42, kModalFields = 3;
 inline constexpr int kModalLabelX = 292, kModalInputX = 462, kModalInputW = 130, kModalInputH = 32, kModalUnitX = 602;
 inline constexpr int kModalEffectY = 348, kModalEffectStep = 24, kModalEffects = 3, kModalNoteY = 424, kModalNoteLines = 3, kModalNoteStep = 18;
 inline constexpr int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626, kModalAcceptX = 684;
+inline constexpr int kModalApplyY = 330, kModalTickDx = 24, kModalErrorX = 402, kModalResetX = 292, kModalLineY = kModalButtonY + 16;  // the toggle line under the fields; the error and Reset on the button row
 }  // namespace v2
 }  // namespace brief_layout
 
@@ -299,6 +318,26 @@ inline constexpr Range kGroups[] = {
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };
 }  // namespace v2
+
+/// <summary>The edit popup's MenuItemNNN numbers (board 21). A popup is a screen of its own: its numbers start at 1 and are looked up on
+/// it alone while it is open. The leg fields, the flight fields and the preview lines are all there; the menu code shows the set it needs.</summary>
+namespace popup {
+namespace L = brief_layout::v2;
+inline constexpr int kTitle = 1, kSub = 2;
+inline constexpr int kSpeedLabel = 3, kSpeed = 4, kSpeedUnit = 5;  // the leg's fields: a label, the EDIT, its unit (EDIT numbers identify the screen)
+inline constexpr int kAltLabel = 6, kAlt = 7, kAltUnit = 8;
+inline constexpr int kHoldLabel = 9, kHold = 10, kHoldUnit = 11;
+inline constexpr int kUseCruise = 12, kUseCruiseTick = 13, kApplyAlt = 14, kApplyAltTick = 15;  // toggles: a button and its tick text
+inline constexpr int kTakeoffLabel = 16, kTakeoff = 17, kTakeoffUnit = 18;  // the flight's fields
+inline constexpr int kTotLabel = 19, kTot = 20, kTotUnit = 21;
+inline constexpr int kEffect = 22, kEffectValue = kEffect + L::kModalEffects, kNote = kEffectValue + L::kModalEffects;  // the preview: three lines, three values; the red note
+inline constexpr int kError = kNote + L::kModalNoteLines, kReset = kError + 1, kClose = kReset + 1, kAccept = kClose + 1;
+inline constexpr int kCount = kAccept;
+inline constexpr v2::Range kGroups[] = {
+    {kTitle, 2}, {kSpeedLabel, 9}, {kUseCruise, 4}, {kTakeoffLabel, 6}, {kEffect, L::kModalEffects}, {kEffectValue, L::kModalEffects},
+    {kNote, L::kModalNoteLines}, {kError, 1}, {kReset, 1}, {kClose, 1}, {kAccept, 1},
+};
+}  // namespace popup
 }  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>

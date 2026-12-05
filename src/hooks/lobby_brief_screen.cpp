@@ -30,6 +30,8 @@ namespace L = brief_layout::v2;
 namespace D = deco;
 
 bool g_open = false;
+bool g_popup_up = false;    // the edit popup is over this screen: no refresh until it closes
+bool g_popup_open = false;  // the popup's own screen is live (its code runs beside this one)
 brief::State g_st;
 int g_flight_top = 0;  // the first flight row shown (the table holds four)
 route::Plan g_plan;
@@ -561,6 +563,7 @@ void map_events() {
 
 void brief_screen_open() {
     g_open = true;
+    g_popup_up = false;
     g_dirty = true;
     g_next = 0;
     g_card_key = CardKey{};
@@ -572,6 +575,41 @@ void brief_screen_open() {
     brief_deco_open();
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
     LOG("lobby: brief screen opened");
+}
+
+void brief_screen_activate(bool on_top) {
+    if (!g_open) return;
+    g_popup_up = !on_top;
+    if (on_top) {
+        // Back from the popup: the menu system restored the items' enabled flags, so the toolbar is set again, and the plan is read afresh.
+        for (ToolSlot& s : g_tools) s.on = -1;
+        g_dirty = true;
+        g_next = 0;
+    }
+    LOG("brief: the edit popup %s", on_top ? "closed" : "opened");
+}
+
+void brief_popup_open() {
+    g_popup_open = true;
+    LOG("brief: popup screen opened");
+}
+
+void brief_popup_frame() {}
+
+void brief_popup_event(const int* ev) {
+    if (!g_popup_open) return;
+    if (ev[0] == 1 && ev[2] == 1 && (ev[3] & 0xf) != 0) M::close_popup();  // Esc: as CLOSE
+}
+
+void brief_popup_click(int item) {
+    if (!g_popup_open) return;
+    // ACCEPT applies the fields in Task 9c; until then both buttons just close.
+    if (item == brief_item::popup::kClose || item == brief_item::popup::kAccept) M::close_popup();
+}
+
+void brief_popup_close() {
+    if (g_popup_open) LOG("brief: popup screen closed");
+    g_popup_open = false;
 }
 
 void brief_screen_close() {
@@ -601,7 +639,7 @@ void brief_screen_event(const int* ev) {
 }
 
 void brief_screen_frame() {
-    if (!g_open) return;
+    if (!g_open || g_popup_up) return;
     if (client_launched()) return;
     const ULONGLONG now = GetTickCount64();
     static M::Who who;

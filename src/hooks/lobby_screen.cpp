@@ -40,6 +40,9 @@ constexpr int kSysGetService = 0x08 / 4;      // GetService(tag, void** out)
 constexpr int kSysReleaseService = 0x0c / 4;  // ReleaseService(tag, void** p)
 constexpr int kMnuItemUnderPointer = 0x10 / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
+constexpr int kMnuSetPending = 0x30 / 4;   // SetPendingDestination(name): the screen the next (2, -1) command opens (recon §42.1)
+constexpr int kCmdOpenOver = 2;            // open a screen over the current one (the lower one is kept, frozen)
+constexpr int kCmdPop = 1;                 // close the top screen
 constexpr int kMnuIni = 0x5c / 4;       // void* Ini(which)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
 constexpr int kIfaceSelection = 2, kIfaceText = 4, kIfaceEdit = 7, kIfaceList = 14;
@@ -85,6 +88,7 @@ using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, voi
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
+using SetPending_t = void(__fastcall*)(void* mnu, void* edx, const wchar_t* name);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
 using SetEnabledFn = void(__fastcall*)(void* iface, void* edx, int enabled);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
@@ -111,6 +115,7 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
+bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
@@ -1137,7 +1142,9 @@ public:
         }
     }
     // 0 when a popup or another screen opens over this one (MenuSystem +0xbde0), 1 when it is on top again (+0xbe70).
-    virtual void activate(int /*on_top*/) {}
+    virtual void activate(int on_top) {
+        if (g_screen == Screen::Brief) brief_screen_activate(on_top != 0);
+    }
     virtual void refresh() {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
@@ -1160,6 +1167,24 @@ public:
     }
 };
 LobbyHandler g_handler;
+
+/// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
+class PopupHandler {
+public:
+    virtual void frame() {
+        if (g_mnu) brief_popup_frame();
+    }
+    virtual void activate(int /*on_top*/) {}
+    virtual void refresh() {}
+    virtual void handle_event(const int* ev) {
+        if (!g_mnu || !ev) return;
+        brief_popup_event(ev);
+        if (is_esc(ev)) return;  // the popup's code decides what Esc does
+        const int item = clicked_item(ev);
+        if (item > 0) brief_popup_click(item);
+    }
+};
+PopupHandler g_popup_handler;
 
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
@@ -1283,6 +1308,25 @@ bool set_enabled(int item, bool enabled) {
     }
     reinterpret_cast<SetEnabledFn>(vtable_slot(hs, kHotspotSetEnabled))(hs, nullptr, enabled ? 1 : 0);
     return true;
+}
+
+bool open_popup(const wchar_t* name) {
+    static int state = 0;  // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
+    if (!g_mnu || !name || !*name) return false;
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        state = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") ? 1 : -1;
+        LOG(state > 0 ? "lobby: popups open through MenuSystem slot 0x30 and the (2, -1) command, close with (1, 0)"
+                      : "lobby: MenuSystem is not the analysed build; the briefing's popup does not open");
+    }
+    if (state < 0) return false;
+    reinterpret_cast<SetPending_t>(vtable_slot(g_mnu, kMnuSetPending))(g_mnu, nullptr, name);
+    hooks::post(kCmdOpenOver, -1);
+    return true;
+}
+
+void close_popup() {
+    if (g_mnu && g_popup_live) hooks::post(kCmdPop, 0);
 }
 
 int pointer_item() {
@@ -1560,6 +1604,20 @@ using namespace LazyWorks::SF2Patch::hooks;
 extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** handler) {
     if (handler) *handler = nullptr;
     if (!sys || !handler) return;
+    if (g_screen == Screen::Brief && g_mnu && g_sys == sys && !g_popup_live) {
+        // A second screen of ours over the live brief (its popup): the brief's state and service stay as they are. See lazy-sf2-recon: recon-notes §42.1.
+        void* again = nullptr;
+        reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &again);
+        if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
+        g_popup_live = true;
+        if (again == g_mnu && item_iface(brief_item::popup::kSpeed, kIfaceEdit)) {
+            brief_popup_open();
+            *handler = &g_popup_handler;
+        } else {
+            LOG("lobby: a second screen opened over the brief that is not its popup; it stays inert");
+        }
+        return;
+    }
     g_sys = sys;
     g_mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &g_mnu);
@@ -1586,6 +1644,11 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 
 /// <summary>Menu-code exit: the menu system calls it when the lobby screen closes, before it frees the DLL reference.</summary>
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
+    if (g_popup_live) {  // the popup closed: the brief under it lives on
+        g_popup_live = false;
+        brief_popup_close();
+        return;
+    }
     if (g_screen == Screen::Brief) brief_screen_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;

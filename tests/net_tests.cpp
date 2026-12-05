@@ -3552,10 +3552,10 @@ void lobby_splice_tests() {
                    s.find(L"LazyBriefAb") == std::wstring::npos && s.find(L"LazyBriefCh") == std::wstring::npos &&
                    s.find(L"LazyLobbyRouteScreen") == std::wstring::npos && s.find(L"LazyLobbyAbsorbScreen") == std::wstring::npos &&
                    s.find(L"LazyLobbyChangesScreen") == std::wstring::npos && std::wstring(kLobbyBriefPopup) != scr &&
-                   std::wstring(kLobbyBriefChanges) != scr && s.find(L"[" + std::wstring(kLobbyBriefPopup) + L"]") == std::wstring::npos &&
+                   std::wstring(kLobbyBriefChanges) != scr && std::wstring(kLobbyBriefPopup) != std::wstring(kLobbyBriefChanges) &&
                    s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]") == std::wstring::npos &&
                    section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
-               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, popup and changes names reserved but not spliced");
+               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes name reserved but not spliced");
         const size_t v2_added = s.size() - sys.size();
         expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
                "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
@@ -3644,6 +3644,51 @@ void lobby_splice_tests() {
                    BL::kModalCloseX + BL::kModalButton <= BL::kModalAcceptX &&
                    BL::kModalNoteY + BL::kModalNoteLines * BL::kModalNoteStep <= BL::kModalButtonY,
                "board 21's edit box and its buttons lie inside the content area");
+
+        {   // The edit popup: a POPUP_MENU screen of its own (recon §42.1), items relative to its Position.
+            namespace PI = brief_item::popup;
+            const std::wstring pop = kLobbyBriefPopup;
+            size_t pcount = 0;
+            for (size_t p = s.find(L"[" + pop + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + pop + L"]\r\n", p + 1)) ++pcount;
+            const std::wstring ps = section(pop);
+            auto at = [&](int n) { return item_name(pop, n); };
+            const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kModal.x) + L"," + std::to_wstring(BL::kModal.y);
+            bool ok = pcount == 1 && ps.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && ps.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
+                      ps.find(want_pos + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Width=" + std::to_wstring(BL::kModal.w) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Height=" + std::to_wstring(BL::kModal.h) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && ps.find(L"MouseAnimation=MouseAnimation\r\n") != std::wstring::npos &&
+                      items(pop) == PI::kCount && ps.find(L"RememberMenu") == std::wstring::npos;
+            // Its identifying EDIT, the other two fields, and the five buttons at their numbers.
+            for (int e : {PI::kSpeed, PI::kAlt, PI::kHold, PI::kTakeoff, PI::kTot}) ok &= has(pop, e, L"MenuItemType=EDIT");
+            ok &= has(pop, PI::kClose, L"MenuItemType=HOTSPOT") && has(pop, PI::kAccept, L"MenuItemType=HOTSPOT") &&
+                  has(pop, PI::kClose, L"NormalAnimation=CloseAnimation") && has(pop, PI::kAccept, L"NormalAnimation=AcceptAnimation") &&
+                  has(pop, PI::kReset, L"MenuItemType=TEXTBUTTON") && has(pop, PI::kUseCruise, L"MenuItemType=TEXTBUTTON") &&
+                  has(pop, PI::kApplyAlt, L"MenuItemType=TEXTBUTTON") && has(pop, PI::kTitle, L"MenuItemType=TEXT") &&
+                  has(pop, PI::kError, L"MenuItemType=TEXT");
+            // Positions are relative to the popup: the Speed input is the board's input minus the box's corner.
+            ok &= has(pop, PI::kSpeed, L"Position=" + std::to_wstring(BL::kModalInputX - BL::kModal.x) + L"," +
+                                            std::to_wstring(BL::kModalFieldY - BL::kModal.y + 5)) &&
+                  has(pop, PI::kAccept, L"Position=" + std::to_wstring(BL::kModalAcceptX - BL::kModal.x + (BL::kModalButton - 32) / 2) + L"," +
+                                             std::to_wstring(BL::kModalButtonY - BL::kModal.y + (BL::kModalButton - 32) / 2));
+            for (const wchar_t* inc : {L"#include \"menu_close_button.ini\"", L"#include \"menu_accept_button.ini\""}) {
+                size_t incs = 0;
+                for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
+                ok &= incs == 1;
+            }
+            // Every item number is used once (names all different, the groups tile 1..kCount) and no item name is shared with the brief.
+            std::set<std::wstring> pnames;
+            for (int n = 1; n <= items(pop); ++n) pnames.insert(at(n));
+            bool ptiled = true;
+            int pnext = 1;
+            for (const BI::Range& g : PI::kGroups) {
+                ptiled &= g.first == pnext && g.count > 0;
+                pnext = g.first + g.count;
+            }
+            ok &= ptiled && pnext == PI::kCount + 1 && static_cast<int>(pnames.size()) == PI::kCount;
+            for (const std::wstring& nm : pnames) ok &= names.count(nm) == 0;
+            expect(ok, "v2_splice_popup: the popup screen appears once, POPUP_MENU with the box's geometry, items at their numbers (relative positions, stock CLOSE/ACCEPT icons), numbers unique");
+        }
 
         // The items: the stock frame's buttons at the stock y, nothing in the map, nothing beyond the screen.
         expect(has(scr, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kBack, L"TextPosition=48,694") &&

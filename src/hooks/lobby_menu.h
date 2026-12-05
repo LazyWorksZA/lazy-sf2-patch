@@ -18,6 +18,11 @@ void set_edit(int item, const wchar_t* text);
 /// <summary>Enables or disables a HOTSPOT (icon button) item: disabled shows its disabled art and ignores clicks. False if the item or the
 /// interface is not the analysed one (then the button simply stays as it is).</summary>
 bool set_enabled(int item, bool enabled);
+/// <summary>Opens the screen `name` over the open one: MenuSystem slot 0x30 (SetPendingDestination) and the (2, -1) command; the lower
+/// screen is frozen until it closes (recon §42.1). The popup exists a frame later. False if MenuSystem is not the analysed build.</summary>
+bool open_popup(const wchar_t* name);
+/// <summary>Closes the popup (the (1, 0) command). The lower screen reads what the popup left in its Activate(1). No-op if none is open.</summary>
+void close_popup();
 /// <summary>The item under the pointer (0: none), as the stock click test reads it; for the menu event hook.</summary>
 int pointer_item();
 /// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
@@ -58,4 +63,12 @@ void brief_screen_click(int item);
 /// <summary>Every menu event of the brief screen, before the click is read (the map pans and zooms from them).</summary>
 void brief_screen_event(const int* ev);
 void brief_screen_close();
+/// <summary>The brief's handler was told a popup opened over it (on_top false) or closed (true): it stops refreshing and re-reads on return.</summary>
+void brief_screen_activate(bool on_top);
+/// <summary>The edit popup (a second live screen on this DLL, lobby_brief_screen.cpp): its open, per-frame, event, click and close calls.</summary>
+void brief_popup_open();
+void brief_popup_frame();
+void brief_popup_event(const int* ev);
+void brief_popup_click(int item);
+void brief_popup_close();
 }  // namespace LazyWorks::SF2Patch::hooks
