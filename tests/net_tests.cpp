@@ -3751,7 +3751,7 @@ void lobby_splice_tests() {
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
                    has(scr, BI::kScrollBar, L"MenuItemType=TEXTLIST") && has(scr, BI::kScrollBar, L"ScrollBarSetting=ScrollBarSetting") &&
-                   has(scr, BI::kScrollBar, L"Spacing=8") && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
+                   has(scr, BI::kScrollBar, L"Spacing=5") && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,

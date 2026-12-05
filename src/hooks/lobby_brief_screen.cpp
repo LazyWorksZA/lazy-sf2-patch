@@ -289,11 +289,6 @@ void fill_bar(int rows) {
     if (!M::list_fill(I::kScrollBar, list, true, -1, I::kLegRows)) return;
     if (g_bar_rows < 0) LOG("brief: legs scroll bar filled (%d rows)", rows);
     g_bar_rows = rows;
-    if (static bool probed = false; !probed && rows > I::kLegRows) {
-        probed = true;
-        M::list_set_top(I::kScrollBar, rows);
-        LOG("brief: scroll bar max top %d (legs list %d)", M::list_top(I::kScrollBar), rows - I::kLegRows);
-    }
     M::list_set_top(I::kScrollBar, g_st.scroll);
     g_bar_top = g_st.scroll;
 }
