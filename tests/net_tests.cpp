@@ -12982,8 +12982,14 @@ void route_edit_tests() {
 
     R::Flight e = mk();
     expect(R::remove_at(e, 4) && e.wps.size() == 6 && e.wps[4].cmd == R::Cmd::Objective && e.wps[4].speed_tas == 140.0f &&
-               e.wps[4].alt == 500.0f && e.wps[4].set_speed && e.wps[4].set_alt && !R::remove_at(e, 5),
-           "edit: deleting a point joins with the earlier leg, the next point takes its speed and altitude");
+               e.wps[4].alt == 600.0f && e.wps[4].set_speed && !e.wps[4].set_alt && !R::remove_at(e, 5),
+           "edit: deleting the point before the objective gives it the speed but keeps its own altitude");
+    R::Flight e2 = mk();
+    e2.wps.insert(e2.wps.begin() + 4, e2.wps[3]);
+    e2.wps[4].speed_tas = 150.0f;
+    e2.wps[4].alt = 450.0f;
+    expect(R::remove_at(e2, 3) && e2.wps[3].speed_tas == 130.0f && e2.wps[3].alt == 400.0f && e2.wps[3].set_speed && e2.wps[3].set_alt,
+           "edit: deleting a point joins with the earlier leg, a next waypoint takes its speed and altitude");
 
     R::Flight m = mk();
     expect(R::remove_at(m, 2) && m.wps.size() == 6 && m.wps[2].cmd == R::Cmd::Marshal && m.wps[2].command == "MARSHAL_POINT" &&

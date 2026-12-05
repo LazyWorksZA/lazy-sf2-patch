@@ -3,14 +3,17 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <optional>
 
 #include "hooks/route_lineup.h"
 #include "hooks/route_plan.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::route {
 
 inline constexpr size_t kMaxWaypoints = 44;
+static_assert(kMaxWaypoints == static_cast<size_t>(net::kRouteMaxWaypoints));
 
 /// <summary>A plain waypoint or the marshal can be deleted; never the objective, the take-off, the departure or the landing points.</summary>
 inline bool deletable(const Flight& f, size_t wp) {
@@ -35,8 +38,8 @@ inline std::optional<size_t> add_after(Flight& f, size_t wp, float x, float z) {
     return wp + 1;
 }
 
-/// <summary>Deletes a deletable point. The leg into the next point takes the deleted point's speed and altitude (the earlier
-/// leg's). Deleting the marshal makes the next plain waypoint before the objective the marshal, with the old hold; with none left the hold is dropped.</summary>
+/// <summary>Deletes a deletable point. The next point takes the deleted point's speed (the earlier leg's), and its altitude
+/// too unless it is a fixed point (objective, initial, approach, landing). Deleting the marshal makes the next plain waypoint before the objective the marshal, with the old hold; with none left the hold is dropped.</summary>
 inline bool remove_at(Flight& f, size_t wp) {
     if (!deletable(f, wp)) return false;
     const Waypoint gone = f.wps[wp];
@@ -47,20 +50,14 @@ inline bool remove_at(Flight& f, size_t wp) {
             next.speed_tas = gone.speed_tas;
             next.set_speed = true;
         }
-        if (next.alt != gone.alt) {
+        if ((next.cmd == Cmd::Waypoint || next.cmd == Cmd::Marshal) && next.alt != gone.alt) {
             next.alt = gone.alt;
             next.set_alt = true;
         }
     }
     if (gone.cmd == Cmd::Marshal) {
-        const size_t tgt = detail::target_index(f);
-        for (size_t i = wp; i < tgt; ++i)
-            if (f.wps[i].cmd == Cmd::Waypoint && !f.wps[i].objective) {
-                f.wps[i].cmd = Cmd::Marshal;
-                f.wps[i].command = "MARSHAL_POINT";
-                f.wps[i].loiter = gone.loiter;
-                break;
-            }
+        const int m = detail::ensure_marshal(f);
+        if (m >= 0) f.wps[static_cast<size_t>(m)].loiter = gone.loiter;
     }
     return true;
 }
