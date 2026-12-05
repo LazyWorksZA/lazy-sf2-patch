@@ -106,7 +106,6 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
-int g_brief_kind = 0;  // which brief screen (hooks::BriefScreen) is open when g_screen is Brief
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
@@ -1004,23 +1003,16 @@ void take_seat_row(int row) {
     g_next_roster = 0;
 }
 
-/// <summary>Host screen, Briefing...: the mission already armed or shared into the stock Hangar, read-only. Nothing is
-/// armed, published or loaded here: only the theatre is selected and the Hangar opened.</summary>
+/// <summary>Host screen, Briefing...: opens the brief screen for the mission already armed or shared. Nothing is armed, published
+/// or loaded here.</summary>
 void host_briefing(int item) {
-    const std::string theatre = world_host_mission_theatre();
-    if (theatre.empty()) {
+    if (world_host_mission_theatre().empty()) {
         set_status(L"Set up the mission first.");
         return;
     }
-    LOG("lobby: host Briefing: opening the Hangar (theatre %s)", theatre.c_str());
-    if (!select_single_mission() || !select_terrain(theatre)) {
-        LOG("lobby: host Briefing: could not select Single Mission or theatre %s", theatre.c_str());
-        set_status(L"The mission's theatre could not be selected.");
-        return;
-    }
-    world_host_reload_routes("host Briefing");  // the planning map shows the routes the pilots have agreed
-    g_host_briefing = true;
-    post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+    LOG("lobby: host Briefing: opening the brief screen");
+    world_host_reload_routes("host Briefing");  // the brief shows the routes the pilots have agreed
+    post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
 }
 
 void session_click(int item) {
@@ -1071,16 +1063,12 @@ void session_click(int item) {
                 LOG("lobby: Set up mission: opening Single Mission");
                 post(kCmdGoTo, item);  // its DestinationMenu: SingleMissionScreen
             } else if (load_host_mission()) {
-                LOG("lobby: Briefing: opening the Hangar");
-                post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+                LOG("lobby: Briefing: opening the brief screen");
+                post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
             }
             break;
         case session_item::kHostBriefing:
             if (host) host_briefing(item);
-            break;
-        case session_item::kBrief:
-            LOG("lobby: Brief: opening the brief screen");
-            post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
             break;
         case session_item::kTabFlights:
         case session_item::kTabPilots: {
@@ -1171,23 +1159,8 @@ LobbyHandler g_handler;
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
 Screen identify_screen() {
-    // Each brief screen has one item the others cannot have as that kind (the route editor's EDIT, a list elsewhere).
-    if (item_iface(brief_item::rt::kSpeedEdit, kIfaceEdit)) {
-        g_brief_kind = static_cast<int>(BriefScreen::Route);
-        return Screen::Brief;
-    }
-    if (list_of(brief_item::ov::kProbe)) {
-        g_brief_kind = static_cast<int>(BriefScreen::Overview);
-        return Screen::Brief;
-    }
-    if (list_of(brief_item::ab::kProbe)) {
-        g_brief_kind = static_cast<int>(BriefScreen::Absorb);
-        return Screen::Brief;
-    }
-    if (list_of(brief_item::ch::kList)) {
-        g_brief_kind = static_cast<int>(BriefScreen::Changes);
-        return Screen::Brief;
-    }
+    // The brief screen has the one TEXTLIST the host and join screens do not have at its probe number.
+    if (list_of(brief_item::v2::kProbe)) return Screen::Brief;
     if (item_iface(lobby_item::kAddress, kIfaceEdit)) return Screen::Connect;
     return net_session_role() == NetRole::Host ? Screen::Host : Screen::Join;
 }
@@ -1249,7 +1222,7 @@ void log_overridden_screen_files() {
     std::wstring game = (n && n < MAX_PATH) ? exe : L"";
     game = game.substr(0, game.find_last_of(L'\\') + 1);
     const std::wstring data = config::game_data_dir();
-    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyRouteScreen, kLobbyAbsorbScreen, kLobbyChangesScreen}) {
+    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
         for (const std::wstring& dir : {game, game + L"Menu\\", data.empty() ? data : data + L"\\Menu\\"}) {
             if (dir.empty()) continue;
             const std::wstring file = dir + screen + L".ini";
@@ -1578,7 +1551,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     if (g_screen == Screen::Connect) {
         init_connect_screen();
     } else if (g_screen == Screen::Brief) {
-        brief_screen_open(static_cast<BriefScreen>(g_brief_kind));
+        brief_screen_open();
     } else {
         init_session_screen();
     }

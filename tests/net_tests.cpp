@@ -3459,8 +3459,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kBrief,
-           "contiguous item counts: connect 16, join 53, host 54");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
+           "contiguous item counts: connect 16, join 52, host 53");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -3540,61 +3540,111 @@ void lobby_splice_tests() {
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
 
-    {   // The brief screens: the item numbers the menu code addresses, the probe items, and the boxes each screen reserves.
-        namespace BI = brief_item;
-        namespace BL = brief_layout;
-        const std::wstring ov = kLobbyBriefScreen, rt = kLobbyRouteScreen, ab = kLobbyAbsorbScreen, ch = kLobbyChangesScreen;
-        expect(section(ov).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(ov) == BI::ov::kCount && items(rt) == BI::rt::kCount &&
-                   items(ab) == BI::ab::kCount && items(ch) == BI::ch::kCount &&
-                   has(h, session_item::kBrief, L"DestinationMenu=" + ov) && has(j, session_item::kBrief, L"DestinationMenu=" + ov) &&
-                   has(h, session_item::kHostBriefing, L"DestinationMenu=HangarScreen"),
-               "the four brief screens have this DLL as menu code and their item counts, and the session screens open the overview");
-        expect(has(rt, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && has(rt, BI::rt::kAltEdit, L"MenuItemType=EDIT") &&
-                   has(rt, BI::rt::kSpeedEdit, L"TextBufferSize=16") && has(rt, BI::rt::kSpeedEdit, L"Width=" + std::to_wstring(BL::rt::kEditW)) &&
-                   !has(c, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && !has(h, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") &&
-                   !has(ov, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && !has(ab, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") &&
-                   !has(ch, BI::rt::kSpeedEdit, L"MenuItemType=EDIT"),
-               "the route editor's speed and altitude fields are EDITs, and only that screen has an EDIT at the probe number");
-        expect(has(ov, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && has(ab, BI::ab::kProbe, L"MenuItemType=TEXTLIST") &&
-                   has(ch, BI::ch::kList, L"MenuItemType=TEXTLIST") && has(ch, BI::ch::kList, L"GenerateEventMessage=FALSE") &&
-                   has(ch, BI::ch::kList, L"Position=" + std::to_wstring(BL::ch::kListX) + L"," + std::to_wstring(BL::ch::kListY)) &&
-                   !has(rt, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && !has(ov, BI::ab::kProbe, L"MenuItemType=TEXTLIST") &&
-                   !has(ab, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && !has(ov, BI::ch::kList, L"MenuItemType=TEXTLIST") &&
-                   !has(ab, BI::ch::kList, L"MenuItemType=TEXTLIST") && !has(rt, BI::ch::kList, L"MenuItemType=TEXTLIST"),
-               "each of the other brief screens has a TEXTLIST at its own probe number that no other brief screen has");
-        expect(has(ov, BI::ov::kBack, L"MenuItemType=TEXTBUTTON") && has(ab, BI::ab::kApply, L"MenuItemType=TEXTBUTTON") &&
-                   has(rt, BI::rt::kBack, L"MenuItemType=TEXTBUTTON") && has(ch, BI::ch::kBack, L"MenuItemType=TEXTBUTTON") &&
-                   has(ov, BI::ov::kToRoute, L"DestinationMenu=" + rt) && has(rt, BI::rt::kToAbsorb, L"DestinationMenu=" + ab) &&
-                   has(ab, BI::ab::kToRoute, L"DestinationMenu=" + rt) && has(rt, BI::rt::kToOverview, L"DestinationMenu=" + ov) &&
-                   has(ov, BI::ov::kToChanges, L"DestinationMenu=" + ch) && has(ch, BI::ch::kToOverview, L"DestinationMenu=" + ov) &&
-                   has(ch, BI::ch::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) && has(ov, BI::ov::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
-                   s.find(L"[LazyBriefGreyText]\r\n") != std::wstring::npos && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos,
-               "the brief screens' buttons, the hidden go-to buttons and the brief text styles are laid out");
-        // The boards' rectangles: the map's is empty of items (the game draws the map over earlier items), and nothing leaves 1024x768.
-        auto inside = [&](const std::wstring& screen, int count, int note, int mx, int my, int mw, int mh) {
-            bool ok = true;
-            for (int n = 1; n <= count; ++n) {
-                const std::wstring item = section(item_name(screen, n));
-                const size_t tp = item.find(L"TextPosition=");
-                const size_t pp = item.find(L"\r\nPosition=");
-                const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
-                if (at == std::wstring::npos || n == note) continue;
-                int x = 0, y = 0;
-                if (swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;  // the hidden buttons sit at -200
-                ok &= x < 1024 && y < 768;
-                ok &= !(x >= mx && x < mx + mw && y >= my && y < my + mh);
-            }
-            return ok;
-        };
-        expect(inside(ov, BI::ov::kCount, BI::ov::kMapNote, BL::ov::kMapX, BL::ov::kMapY, BL::ov::kMapW, BL::ov::kMapH) &&
-                   inside(rt, BI::rt::kCount, BI::rt::kMapNote, BL::rt::kMapX, BL::rt::kMapY, BL::rt::kMapW, BL::rt::kMapH),
-               "no brief item but the map note starts inside a map's rectangle, and none starts outside 1024x768");
-        expect(BL::ov::kMapW == 520 && BL::ov::kMapH == 300 && BL::rt::kMapW == 600 && BL::rt::kMapH == 286 &&
-                   BL::ov::kRows * BL::ov::kRowStep <= BL::ov::kTblH && BL::rt::kRows * BL::rt::kRowStep <= BL::rt::kTblH &&
-                   BL::ch::kRows * BL::ch::kRowStep <= BL::ch::kTblH && BL::ab::kOptY + BL::ab::kOptStep * BL::ab::kOpts <= BL::ab::kSetY + BL::ab::kSetH &&
-                   BL::ov::kTblY + BL::ov::kTblH <= BL::kBottomY - 22 && BL::rt::kTblY + BL::rt::kTblH <= BL::kBottomY - 22 &&
-                   BL::ch::kListPanelY + BL::ch::kListPanelH <= BL::kBottomY - 22,
-               "the boards' map sizes, and every table and panel fits above the bottom row");
+    {   // v2: one brief screen (boards 20 and 21).
+        namespace BI = brief_item::v2;
+        namespace BL = brief_layout::v2;
+        const std::wstring scr = kLobbyBriefScreen;
+        size_t count = 0;
+        for (size_t p = s.find(L"[" + scr + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + scr + L"]\r\n", p + 1)) ++count;
+        expect(count == 1 && s.find(L"LazyBriefOv") == std::wstring::npos && s.find(L"LazyBriefRt") == std::wstring::npos &&
+                   s.find(L"LazyBriefAb") == std::wstring::npos && s.find(L"LazyBriefCh") == std::wstring::npos &&
+                   s.find(L"LazyLobbyRouteScreen") == std::wstring::npos && s.find(L"LazyLobbyAbsorbScreen") == std::wstring::npos &&
+                   s.find(L"LazyLobbyChangesScreen") == std::wstring::npos && std::wstring(kLobbyBriefPopup) != scr &&
+                   std::wstring(kLobbyBriefChanges) != scr && s.find(L"[" + std::wstring(kLobbyBriefPopup) + L"]") == std::wstring::npos &&
+                   s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]") == std::wstring::npos &&
+                   section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kSplicedCount,
+               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, popup and changes names reserved but not spliced");
+        const size_t v2_added = s.size() - sys.size();
+        expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
+               "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
+
+        // Every item number is used once: the groups tile 1..kCount, and the spliced names are all different.
+        bool tiled = true;
+        int next = 1;
+        for (const BI::Range& g : BI::kGroups) {
+            tiled &= g.first == next && g.count > 0;
+            next = g.first + g.count;
+        }
+        std::set<std::wstring> names;
+        for (int n = 1; n <= items(scr); ++n) names.insert(item_name(scr, n));
+        expect(tiled && next == BI::kCount + 1 && static_cast<int>(names.size()) == BI::kSplicedCount && BI::kSplicedCount + 7 == BI::kCount &&
+                   BI::kNewWp == BI::kSplicedCount + 1 && BI::kZoomOut == BI::kCount,
+               "v2_items_unique: no item number twice, the seven toolbar numbers reserved after the spliced items");
+
+        // The layout: every region inside 1024x768, content between the top bar and the grey bar, no two regions meet.
+        bool fits = true, apart = true;
+        const size_t n_regions = sizeof(BL::kRegions) / sizeof(BL::kRegions[0]);
+        for (size_t a = 0; a < n_regions; ++a) {
+            const BL::Rect& r = BL::kRegions[a].r;
+            fits &= r.x >= 0 && r.y >= BL::kTopBarH && r.w > 0 && r.h > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kBarY;
+            for (size_t b2 = a + 1; b2 < n_regions; ++b2) apart &= !BL::overlaps(r, BL::kRegions[b2].r);
+            apart &= !BL::overlaps(BL::kTopBar, r);
+        }
+        for (const BL::Rect& r : {BL::kBar, BL::kHintStrip}) {
+            fits &= r.x >= 0 && r.w > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kScreenH && r.y >= BL::kBarY;
+            for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, BL::kRegions[a].r);
+        }
+        apart &= !BL::overlaps(BL::kBar, BL::kHintStrip) && !BL::overlaps(BL::kTopBar, BL::kBar);
+        // The legs panel's parts sit inside it and apart; the toolbar's seven buttons inside the toolbar and apart.
+        const size_t n_parts = sizeof(BL::kLegParts) / sizeof(BL::kLegParts[0]);
+        for (size_t a = 0; a < n_parts; ++a) {
+            fits &= BL::inside(BL::kLegParts[a].r, BL::kLegs);
+            for (size_t b2 = a + 1; b2 < n_parts; ++b2) apart &= !BL::overlaps(BL::kLegParts[a].r, BL::kLegParts[b2].r);
+        }
+        for (int t = 0; t < 7; ++t) {
+            const BL::Rect tool{BL::kToolX[t], BL::kToolY, BL::kToolSize, BL::kToolSize};
+            fits &= BL::inside(tool, BL::kToolbar);
+            if (t) apart &= BL::kToolX[t] >= BL::kToolX[t - 1] + BL::kToolSize;
+        }
+        fits &= BL::kLegY + BL::kLegStep * BL::kLegRows <= BL::kLegRowsBox.y + BL::kLegRowsBox.h &&
+                BL::kFlightY + BL::kFlightStep * BL::kFlightRows <= BL::kPerfY && BL::kPerfY + 20 <= BL::kFlights.y + BL::kFlights.h &&
+                BL::kTabX + BL::kTabStep * (BL::kTabs - 1) + BL::kTabW <= BL::kScreenW - BL::kTabX;
+        expect(fits && apart && BL::kMap.x + BL::kMap.w < BL::kLegs.x && BL::kMap.w == 660 && BL::kMap.h == 470 &&
+                   BL::kHintStrip.y == BL::kBar.y + BL::kBar.h && BL::kHintStrip.y + BL::kHintStrip.h == BL::kScreenH,
+               "v2_layout_no_overlap: regions inside the screen between the bars, none touching, the map clear of the right column");
+        const BL::Rect modal = BL::kModal;
+        expect(modal.x >= 0 && modal.x + modal.w <= BL::kScreenW && modal.y >= BL::kTopBarH && modal.y + modal.h <= BL::kBarY && modal.w == 480 &&
+                   modal.x == 272 && modal.y == 150 &&
+                   BL::inside({BL::kModalCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
+                   BL::inside({BL::kModalAcceptX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
+                   BL::kModalCloseX + BL::kModalButton <= BL::kModalAcceptX &&
+                   BL::kModalNoteY + BL::kModalNoteLines * BL::kModalNoteStep <= BL::kModalButtonY,
+               "board 21's edit box and its buttons lie inside the content area");
+
+        // The items: the stock frame's buttons at the stock y, nothing in the map, nothing beyond the screen.
+        expect(has(scr, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kBack, L"TextPosition=48,694") &&
+                   has(scr, BI::kReady, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kReady, L"TextPosition=976,694") &&
+                   has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
+                   has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
+                   has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
+                   has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
+                   has(scr, BI::kUp, L"TextStringID=TXT_LAZY_BRIEF_UP") && has(scr, BI::kDown, L"TextStringID=TXT_LAZY_BRIEF_DOWN") &&
+                   !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
+                   !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
+                   s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
+               "the brief screen's frame buttons at the stock y, Loadout to the stock screen, one TEXTLIST probe, the styles");
+        bool placed = true;
+        for (int n = 1; n <= BI::kSplicedCount; ++n) {
+            const std::wstring item = section(item_name(scr, n));
+            const size_t tp = item.find(L"TextPosition=");
+            const size_t pp = item.find(L"\r\nPosition=");
+            const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
+            int x = 0, y = 0;
+            if (at == std::wstring::npos || n == BI::kMapNote || swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
+            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= BL::kMap.x && x < BL::kMap.x + BL::kMap.w && y >= BL::kMap.y && y < BL::kMap.y + BL::kMap.h);
+        }
+        expect(placed, "no brief item but the map note starts inside the map's rectangle or outside 1024x768");
+
+        // v2_lobby_briefing_button: "Briefing..." opens the brief screen for the host and the pilots; the Brief button is gone.
+        bool brief_only = true;
+        for (const std::wstring& screen : {h, j})
+            for (int n = 1; n <= items(screen); ++n) brief_only &= !has(screen, n, L"TextStringID=TXT_LAZY_LOBBY_BRIEF");
+        expect(has(j, session_item::kMissionButton, L"DestinationMenu=" + scr) && has(j, session_item::kMissionButton, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + scr) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kMissionButton, L"DestinationMenu=SingleMissionScreen") && brief_only &&
+                   session_item::kHostBriefing == session_item::kCount + 1 &&
+                   section(item_name(h, session_item::kHostBriefing)).find(L"Hangar") == std::wstring::npos,
+               "v2_lobby_briefing_button: host and join Briefing... open the brief screen, no Brief button, no Hangar");
     }
     bool keys_known = true;
     for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {
@@ -3623,7 +3673,7 @@ void lobby_splice_tests() {
     // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
     bool ascii = true;
     for (const LobbyText& lt : kLobbyTexts)
-        for (const wchar_t* q = lt.text; *q; ++q) ascii &= (*q >= 0x20 && *q < 0x7f) || *q == L'\u25B2' || *q == L'\u25BC';
+        for (const wchar_t* q = lt.text; *q; ++q) ascii &= (*q >= 0x20 && *q < 0x7f) || *q == L'\u25B2' || *q == L'\u25BC' || *q == L'\u2713' || *q == L'\u2026' || *q == L'\u2013';
     for (wchar_t ch : once) ascii &= ch < 0x7f;
     expect(ascii, "our menu strings and the spliced lobby screens are plain ASCII");
 }
@@ -15390,10 +15440,16 @@ void lobby_brief_tests() {
             if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_DOWN") down = t.text;
         }
         expect(up == L"\u25B2" && down == L"\u25BC", "the scroll arrows are the one-character triangles");
-        namespace BL = LazyWorks::SF2Patch::hooks::brief_layout;
-        expect(BL::rt::kHintY + BL::rt::kHintStep + 16 <= BL::kBottomY - 22 && BL::rt::kSetY + 24 <= BL::rt::kHintY + 20 &&
-                   BL::rt::kStripY > BL::rt::kTblY + BL::rt::kTblH,
-               "the route editor's hint lines end above the bottom row's boxes and under the legs table");
+        expect(B::kUp == up && B::kDown == down && std::wstring(B::kReadyOn).find(L"Ready") != std::wstring::npos, "the glyphs are chosen in one place (brief::kUp, kDown, kReadyOn)");
+    }
+    {   // v2_fit_text_cuts: a long name is cut to its box with the ellipsis; a short one is left alone.
+        const std::wstring cut = B::fit_text(L"VMA-121 Green Knights 1", 120, 8);
+        const std::wstring ell = B::kEllipsis;
+        expect(cut.size() <= 15 && cut.size() > ell.size() && cut.compare(cut.size() - ell.size(), ell.size(), ell) == 0 && cut.compare(0, 6, L"VMA-12") == 0,
+               "v2_fit_text_cuts: cut to the box, ends with the ellipsis");
+        expect(B::fit_text(L"OYSTER", 120, 8) == L"OYSTER" && B::fit_text(L"", 120, 8).empty() && B::fit_text(L"ABCDEFGHIJKLMNO", 120, 8) == L"ABCDEFGHIJKLMNO" &&
+                   B::fit_text(L"ABCDEFGHIJKLMNOP", 120, 8).size() == 15 && B::fit_text(L"abc", 0, 8).empty() && B::fit_text(L"abc", 120, 0) == L"abc",
+               "a short text is unchanged, the box edge is exact, a zero box is empty");
     }
     // Who may edit, and what the fields take.
     expect(B::can_edit(true, -1, {}, 3) && !B::can_edit(false, -1, {}, 3), "the host edits any flight");
@@ -15470,6 +15526,11 @@ int main(int argc, char** argv) {
         route_edit_codec_tests();
         route_table_tests();
         route_loopback_tests();
+        return finish();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
+        lobby_splice_tests();
+        lobby_brief_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone

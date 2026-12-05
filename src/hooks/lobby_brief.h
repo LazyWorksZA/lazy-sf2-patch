@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "hooks/brief_glyphs.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/perf_card.h"
 #include "hooks/route_absorb.h"
@@ -23,8 +24,16 @@ using ListRow = hooks::picker::ListRow;
 
 inline constexpr const char* kDash = "\xE2\x80\x94";   // em dash, UTF-8
 inline constexpr const wchar_t* kDashW = L"\u2014";
-inline constexpr const wchar_t* kUp = L"\u25B2";       // later
-inline constexpr const wchar_t* kDown = L"\u25BC";     // earlier
+
+/// <summary>`s` cut to a box of `box_px` pixels at an average `char_px` pixels a character, the cut shown with the ellipsis.</summary>
+inline std::wstring fit_text(const std::wstring& s, int box_px, int char_px) {
+    if (char_px <= 0) return s;
+    const size_t room = box_px > 0 ? static_cast<size_t>(box_px / char_px) : 0;
+    if (s.size() <= room) return s;
+    const std::wstring ell = kEllipsis;
+    if (room <= ell.size()) return s.substr(0, room);
+    return s.substr(0, room - ell.size()) + ell;
+}
 
 namespace detail {
 

@@ -167,11 +167,6 @@ bool route_poll_refusal(std::string* text);
 bool route_entries(std::vector<net::RouteEdit>* out);
 /// <summary>route_sync.cpp, menu thread: the plan as it was before the table's newest entry (false when the table is empty).</summary>
 bool route_plan_before_newest(route::Plan* out);
-/// <summary>lobby_brief_screen.cpp, menu thread: the lobby brief's absorb prompt for a route edit made anywhere (a leg typed on the
-/// route editor, a waypoint dragged on its map): `edited` is the plan right after the change, `flight` its index, `what` the words
-/// after the callsign in the prompt's header ("marshal point moved"), `dragged` whether it was a drag (the prompt's cancel then reads
-/// "Undo the drag"). Opens the absorb screen; Apply sends the change through route_submit.</summary>
-void brief_open_prompt(const route::Plan& edited, int flight, const std::string& what = "route changed", bool dragged = false);
 /// <summary>route_sync.cpp, menu thread: the held mission's plan exactly as the file has it, before any table entry.</summary>
 const route::Plan& route_pristine_plan();
 /// <summary>route_sync.cpp, menu thread: the mission as the host's line-up left it (the file plus the line-up entries only).</summary>

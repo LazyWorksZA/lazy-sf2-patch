@@ -178,7 +178,6 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
         names.push_back(n(L"RowButton" + k));
         for (const wchar_t* c : {L"Own", L"Other", L"Open"}) names.push_back(n(L"RowStatus" + k + c));
     }
-    names.push_back(n(L"BriefButton"));
     if (host) names.push_back(n(L"BriefingButton"));
     ini.screen(host ? kLobbyHostScreen : kLobbyJoinScreen, L"RosterScreen.JPG", names, dll);
     auto at = [&](int item) { return names[item - 1].c_str(); };
@@ -189,13 +188,11 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     ini.button(at(session_item::kAction), L"", L"LargerTextRight",
                host ? L"TXT_LAZY_LOBBY_LAUNCH" : L"TXT_LAZY_LOBBY_READY", 976, 694,
                host ? L"TXT_LAZY_LOBBY_LAUNCH_INFO" : L"TXT_LAZY_LOBBY_READY_INFO");
-    ini.button(at(session_item::kMissionButton), host ? L"SingleMissionScreen" : L"HangarScreen", L"LargerTextCenter",
+    ini.button(at(session_item::kMissionButton), host ? L"SingleMissionScreen" : kLobbyBriefScreen, L"LargerTextCenter",
                host ? L"TXT_LAZY_LOBBY_SETUP" : L"TXT_LAZY_LOBBY_BRIEFING", 298, 575,
                host ? L"TXT_LAZY_LOBBY_SETUP_INFO" : L"TXT_LAZY_LOBBY_BRIEFING_INFO");
-    ini.button(at(session_item::kBrief), kLobbyBriefScreen, L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEF", host ? 578 : 438, 575,
-               L"TXT_LAZY_LOBBY_BRIEF_INFO");
     if (host) {
-        ini.button(at(session_item::kHostBriefing), L"HangarScreen", L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEFING", 438, 575,
+        ini.button(at(session_item::kHostBriefing), kLobbyBriefScreen, L"LargerTextCenter", L"TXT_LAZY_LOBBY_BRIEFING", 438, 575,
                    L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO");
     }
     ini.text(at(4), L"LazyLobbyTitleText", L"TXT_MENU_MULTIPLAYER_TITLE", -1, -1);
@@ -229,17 +226,16 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
     }
 }
 
-// The brief's four screens (board 12 overview, 16 route editor, 17 absorb prompt, 18 changes). Positions: brief_layout, numbers:
-// brief_item (lobby_splice.h). Items the menu code fills are TEXT; a click area is a TEXTBUTTON of spaces, as the seat rows are. The
-// flat shapes (backdrop, panels, highlights) are not items: brief_deco.cpp draws them.
-constexpr wchar_t kBlank20[] = L"TXT_LAZY_BRIEF_B20", kBlank30[] = L"TXT_LAZY_BRIEF_B30", kBlank40[] = L"TXT_LAZY_LOBBY_ROW_BLANK",
-                  kBlank80[] = L"TXT_LAZY_BRIEF_B80", kBlank190[] = L"TXT_LAZY_BRIEF_B190";
-constexpr wchar_t kTxt[] = L"LazyBriefText", kMuted[] = L"LazyBriefMuted", kAmber[] = L"LazyBriefAmber", kGood[] = L"LazyBriefGood",
-                  kWarn[] = L"LazyBriefWarn", kValue[] = L"LazyBriefValue", kMutedRight[] = L"LazyBriefMutedRight",
-                  kTitleStyle[] = L"LazyBriefTitle", kHeadStyle[] = L"LazyBriefHead", kGrey[] = L"LazyBriefGreyText",
-                  kOverRight[] = L"LazyBriefOverRight";
+// The briefing: one screen (board 20). Positions: brief_layout::v2, numbers: brief_item::v2 (lobby_splice.h). Items the menu code fills
+// are TEXT; a click area is a TEXTBUTTON of spaces, as the seat rows are. The flat shapes (backdrop, panels, highlights, the route
+// swatches) are not items: brief_deco.cpp draws them. The seven toolbar HOTSPOT items (numbers kNewWp..kZoomOut) are added with the
+// code that drives them; the edit box (kLobbyBriefPopup) and the changes list (kLobbyBriefChanges) are screens of their own, spliced
+// then too.
+constexpr wchar_t kBlank44[] = L"TXT_LAZY_BRIEF_B44", kBlank66[] = L"TXT_LAZY_BRIEF_B66";
+constexpr wchar_t kTxt[] = L"LazyBriefText", kMuted[] = L"LazyBriefMuted", kAmber[] = L"LazyBriefAmber", kWarn[] = L"LazyBriefWarn",
+                  kSelected[] = L"LazyBriefSelected", kReadyOnStyle[] = L"LazyBriefReadyOn", kHintStyle[] = L"LazyBriefHint";
 
-/// <summary>Item names of one screen in order; add() gives the item's number.</summary>
+/// <summary>Item names of the screen in order; add() returns the item's number.</summary>
 struct Names {
     std::wstring prefix;
     std::vector<std::wstring> v;
@@ -263,292 +259,114 @@ void hidden_go(Ini& ini, const wchar_t* name, const wchar_t* dest) {
     ini.t += L"\r\n";
 }
 
+/// <summary>A TEXTLIST off screen: the one item of its kind on the screen, so the menu code can tell which screen it is on.</summary>
 void probe_list(Ini& ini, const wchar_t* name) {
     const int off[1] = {0}, lim[1] = {0};
     ini.list(name, -600, -600, 10, 22, off, lim, 1, L"TXT_LAZY_BRIEF_ROW_INFO");
 }
 
-bool overview_screen(Ini& ini, const std::wstring& dll) {
-    namespace L = brief_layout::ov;
-    namespace I = brief_item::ov;
-    Names n{L"LazyBriefOv"};
+bool brief_screen(Ini& ini, const std::wstring& dll) {
+    namespace L = brief_layout::v2;
+    namespace I = brief_item::v2;
+    Names n{L"LazyBriefV2"};
     bool ok = true;
-    auto num = [&](const wchar_t* base, int idx, int want) {
-        if (n.add(idx < 0 ? std::wstring(base) : std::wstring(base) + std::to_wstring(idx)) != want) ok = false;
+    // Adds a name and checks it lands on the number the menu code uses.
+    auto num = [&](const std::wstring& name, int want) {
+        if (n.add(name) != want) ok = false;
     };
-    num(L"Back", -1, I::kBack);
-    num(L"Ready", -1, I::kReady);
-    num(L"ReadyLabel", -1, I::kReadyLabel);
-    num(L"Changes", -1, I::kChanges);
-    num(L"ChangesLabel", -1, I::kChangesLabel);
-    num(L"Title", -1, I::kTitle);
-    num(L"Mission", -1, I::kMission);
-    for (int t = 0; t < I::kTabs; ++t) num(L"Tab", t, I::kTab + t);
-    for (int t = 0; t < I::kTabs; ++t) num(L"TabText", t, I::kTabText + t);
-    for (int t = 0; t < I::kTabs; ++t) num(L"TabSel", t, I::kTabSel + t);
-    for (int i = 0; i < 2; ++i) num(L"NoteHead", i, I::kNoteHead + i);
-    for (int r = 0; r < I::kRows; ++r) num(L"FlightBtn", r, I::kFlightBtn + r);
-    for (int r = 0; r < I::kRows; ++r) num(L"FlightName", r, I::kFlightName + r);
-    for (int r = 0; r < I::kRows; ++r) num(L"FlightDetail", r, I::kFlightDetail + r);
-    for (int i = 0; i < 2; ++i) num(L"Legend", i, I::kLegend + i);
-    for (int c = 0; c < 7; ++c) num(L"Head", c, I::kHead + c);
-    for (int r = 0; r < I::kRows; ++r)
-        for (const wchar_t* c : {L"RowBtn", L"EditBtn", L"Name", L"Takeoff", L"Cruise", L"Hold", L"Tot", L"CheckGood", L"CheckMuted", L"CheckWarn", L"EditLabel", L"EditMuted"})
-            n.add(std::wstring(c) + std::to_wstring(r));
-    num(L"Up", -1, I::kUp);
-    num(L"Down", -1, I::kDown);
-    for (int i = 0; i < 2; ++i) num(L"Note", i, I::kNote + i);
-    num(L"MapNote", -1, I::kMapNote);
-    num(L"Probe", -1, I::kProbe);
-    num(L"ToHost", -1, I::kToHost);
-    num(L"ToJoin", -1, I::kToJoin);
-    num(L"ToRoute", -1, I::kToRoute);
-    num(L"ToChanges", -1, I::kToChanges);
-    if (static_cast<int>(n.v.size()) != I::kCount) ok = false;
+    auto numbered = [&](const wchar_t* base, int idx) { return std::wstring(base) + std::to_wstring(idx); };
+    num(L"Back", I::kBack);
+    num(L"Ready", I::kReady);
+    num(L"ReadyOn", I::kReadyOn);
+    num(L"Title", I::kTitle);
+    num(L"Mission", I::kMission);
+    for (int t = 0; t < I::kTabs; ++t) num(numbered(L"Tab", t), I::kTab + t);
+    for (int t = 0; t < I::kTabs; ++t) num(numbered(L"TabText", t), I::kTabText + t);
+    for (int t = 0; t < I::kTabs; ++t) num(numbered(L"TabSel", t), I::kTabSel + t);
+    static const wchar_t* const kFlightCells[I::kFlightItems] = {L"Btn", L"Name", L"NameSel", L"Takeoff", L"TakeoffAmber", L"Tot", L"TotAmber", L"TotWarn"};
+    for (int r = 0; r < I::kFlightRows; ++r)
+        for (int c = 0; c < I::kFlightItems; ++c) num(L"Flight" + std::to_wstring(r) + kFlightCells[c], I::flight_item(r, c));
+    for (int c = 0; c < 3; ++c) num(numbered(L"FlightHead", c), I::kFlightHead + c);
+    num(L"Perf", I::kPerf);
+    for (int c = 0; c < 4; ++c) num(numbered(L"LegHead", c), I::kLegHead + c);
+    static const wchar_t* const kLegCells[I::kLegItems] = {L"Btn",  L"Name",    L"Speed",    L"Alt",     L"Arrive",      L"NameSel",
+                                                           L"SpeedSel", L"AltSel", L"ArriveSel", L"SpeedAmber", L"AltAmber", L"ArriveWarn"};
+    for (int r = 0; r < I::kLegRows; ++r)
+        for (int c = 0; c < I::kLegItems; ++c) num(L"Leg" + std::to_wstring(r) + kLegCells[c], I::leg_item(r, c));
+    num(L"Up", I::kUp);
+    num(L"Down", I::kDown);
+    num(L"Range", I::kRange);
+    for (int i = 0; i < L::kReasonLines; ++i) num(numbered(L"Reason", i), I::kReason + i);
+    num(L"Loadout", I::kLoadout);
+    num(L"Changes", I::kChanges);
+    num(L"Hint", I::kHint);
+    num(L"MapNote", I::kMapNote);
+    num(L"Probe", I::kProbe);
+    num(L"ToHost", I::kToHost);
+    num(L"ToJoin", I::kToJoin);
+    if (static_cast<int>(n.v.size()) != I::kSplicedCount) ok = false;
     ini.screen(kLobbyBriefScreen, L"RosterScreen.JPG", n.v, dll);
-    const int by = brief_layout::kBottomY;
-    ini.button(n.at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", brief_layout::kBackX, by, L"TXT_LAZY_BRIEF_BACK_INFO");
-    ini.button(n.at(I::kReady), L"", L"LargerTextRight", kBlank20, brief_layout::kRightX, by, L"TXT_LAZY_BRIEF_READY_INFO");
-    ini.text(n.at(I::kReadyLabel), L"LargerTextRight", kLobbyBlankKey, brief_layout::kRightX, by);
-    ini.button(n.at(I::kChanges), L"", L"LargerTextCenter", kBlank40, L::kChangesX, by, L"TXT_LAZY_BRIEF_CHANGES_INFO");
-    ini.text(n.at(I::kChangesLabel), L"LargerTextCenter", kLobbyBlankKey, L::kChangesX, by);
-    ini.text(n.at(I::kTitle), kTitleStyle, kLobbyBlankKey, L::kTitleX, L::kTitleY);
-    ini.text(n.at(I::kMission), kMutedRight, kLobbyBlankKey, L::kMissionX, L::kMissionY);
+
+    // The stock frame: the top bar's mission line (the title is the style's own place), the grey bar's two buttons, the hint strip.
+    ini.button(n.at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", L::kBackX, L::kBarTextY, L"TXT_LAZY_BRIEF_BACK_INFO");
+    ini.button(n.at(I::kReady), L"", L"LargerTextRight", L"TXT_LAZY_LOBBY_READY", L::kRightX, L::kBarTextY, L"TXT_LAZY_BRIEF_READY_INFO");
+    ini.text(n.at(I::kReadyOn), kReadyOnStyle, kLobbyBlankKey, L::kRightX, L::kBarTextY);
+    ini.text(n.at(I::kTitle), L"LazyLobbyTitleText", L"TXT_LAZY_BRIEF_TITLE", -1, -1);
+    ini.text(n.at(I::kMission), kMuted, kLobbyBlankKey, L::kMissionX, L::kMissionY);
+    ini.text(n.at(I::kHint), kHintStyle, L"TXT_LAZY_BRIEF_HINT", L::kHintTextX, L::kHintTextY);
+
     for (int t = 0; t < I::kTabs; ++t) {
-        const int x = L::kTabX + L::kTabStep * t;
-        ini.button(n.at(I::kTab + t), L"", L"MediumTextLeft", kBlank40, x + 4, L::kTabY + L::kTabLabelDy, L"TXT_LAZY_BRIEF_ROW_INFO");
-        ini.text(n.at(I::kTabText + t), kMuted, kLobbyBlankKey, x + L::kTabLabelDx, L::kTabY + L::kTabLabelDy);
-        ini.text(n.at(I::kTabSel + t), kAmber, kLobbyBlankKey, x + L::kTabLabelDx, L::kTabY + L::kTabLabelDy);
+        const int x = L::kTabX + L::kTabStep * t, y = L::kTabY + L::kTabTextDy;
+        ini.button(n.at(I::kTab + t), L"", L"MediumTextLeft", kBlank44, x, y, L"TXT_LAZY_BRIEF_TAB_INFO");
+        ini.text(n.at(I::kTabText + t), kMuted, kLobbyBlankKey, x + L::kTabTextDx, y);
+        ini.text(n.at(I::kTabSel + t), kSelected, kLobbyBlankKey, x + L::kTabTextDx, y);
     }
-    for (int i = 0; i < 2; ++i) ini.text(n.at(I::kNoteHead + i), kMuted, kLobbyBlankKey, L::kColX, L::kNoteY + L::kNoteStep * i);
-    for (int r = 0; r < I::kRows; ++r) {
+
+    // The flight table: headings, one row per flight (a click area, then the cells in their colours), the performance line.
+    static const wchar_t* const kFlightHeads[3] = {L"TXT_LAZY_BRIEF_H_FLIGHT", L"TXT_LAZY_BRIEF_H_TAKEOFF", L"TXT_LAZY_BRIEF_H_TOT"};
+    const int fhx[3] = {L::kFlightNameX, L::kFlightTakeoffX, L::kFlightTotX};
+    for (int c = 0; c < 3; ++c) ini.text(n.at(I::kFlightHead + c), kMuted, kFlightHeads[c], fhx[c], L::kFlightHeadY);
+    for (int r = 0; r < I::kFlightRows; ++r) {
         const int y = L::kFlightY + L::kFlightStep * r + L::kFlightTextDy;
-        ini.button(n.at(I::kFlightBtn + r), L"", L"MediumTextLeft", kBlank80, L::kFlightNameX - 4, y, L"TXT_LAZY_BRIEF_ROW_INFO");
-        ini.text(n.at(I::kFlightName + r), kTxt, kLobbyBlankKey, L::kFlightNameX, y);
-        ini.text(n.at(I::kFlightDetail + r), kMuted, kLobbyBlankKey, L::kFlightDetailX, y);
+        ini.button(n.at(I::flight_item(r, I::kFlBtn)), L"", L"MediumTextLeft", kBlank66, L::kFlightClickX, y, L"TXT_LAZY_BRIEF_FLIGHT_INFO");
+        const struct {
+            int what, x;
+            const wchar_t* style;
+        } cells[] = {{I::kFlName, L::kFlightNameX, kTxt},        {I::kFlNameSel, L::kFlightNameX, kSelected},    {I::kFlTakeoff, L::kFlightTakeoffX, kTxt},
+                     {I::kFlTakeoffAmber, L::kFlightTakeoffX, kAmber}, {I::kFlTot, L::kFlightTotX, kTxt},       {I::kFlTotAmber, L::kFlightTotX, kAmber},
+                     {I::kFlTotWarn, L::kFlightTotX, kWarn}};
+        for (const auto& c : cells) ini.text(n.at(I::flight_item(r, c.what)), c.style, kLobbyBlankKey, c.x, y);
     }
-    ini.text(n.at(I::kLegend), kMuted, L"TXT_LAZY_BRIEF_LEGEND1", L::kColX, L::kLegendY);
-    ini.text(n.at(I::kLegend + 1), kMuted, L"TXT_LAZY_BRIEF_LEGEND2", L::kColX, L::kLegendY + L::kNoteStep);
-    static const wchar_t* const kHeads[7] = {L"TXT_LAZY_BRIEF_H_FLIGHT", L"TXT_LAZY_BRIEF_H_TAKEOFF", L"TXT_LAZY_BRIEF_H_CRUISE", L"TXT_LAZY_BRIEF_H_HOLD",
-                                             L"TXT_LAZY_BRIEF_H_TOT", L"TXT_LAZY_BRIEF_H_CHECK", nullptr};
-    const int hx[7] = {L::kColName, L::kColTakeoff, L::kColCruise, L::kColHold, L::kColTot, L::kColCheck, L::kColEdit};
-    for (int c = 0; c < 7; ++c) ini.text(n.at(I::kHead + c), kMuted, kHeads[c] ? kHeads[c] : kLobbyBlankKey, hx[c], L::kHeadY);
-    for (int r = 0; r < I::kRows; ++r) {
-        const int y = L::kRowY + L::kRowStep * r + L::kRowDy;
-        ini.button(n.at(I::row_item(r, I::kRowBtn)), L"", L"MediumTextLeft", kBlank190, L::kColName - 4, y, L"TXT_LAZY_BRIEF_ROW_INFO");
-        ini.button(n.at(I::row_item(r, I::kEditBtn)), L"", L"MediumTextLeft", kBlank20, L::kColEdit, y, L"TXT_LAZY_BRIEF_EDIT_INFO");
-        const std::pair<int, std::pair<int, const wchar_t*>> cells[] = {
-            {I::kName, {L::kColName, kTxt}},          {I::kTakeoff, {L::kColTakeoff, kTxt}},     {I::kCruise, {L::kColCruise, kTxt}},
-            {I::kHold, {L::kColHold, kTxt}},          {I::kTot, {L::kColTot, kTxt}},             {I::kCheckGood, {L::kColCheck, kGood}},
-            {I::kCheckMuted, {L::kColCheck, kMuted}}, {I::kCheckWarn, {L::kColCheck, kWarn}},    {I::kEditLabel, {L::kColEdit, kAmber}},
-            {I::kEditMuted, {L::kColEdit, kMuted}}};
-        for (const auto& c : cells) ini.text(n.at(I::row_item(r, c.first)), c.second.second, kLobbyBlankKey, c.second.first, y);
+    ini.text(n.at(I::kPerf), kMuted, kLobbyBlankKey, L::kLegNameX, L::kPerfY);
+
+    // The legs list: headings, seven rows, the scroll buttons with "n-m of N", the reason box.
+    static const wchar_t* const kLegHeads[4] = {L"TXT_LAZY_BRIEF_H_WAYPOINT", L"TXT_LAZY_BRIEF_H_SPEED", L"TXT_LAZY_BRIEF_H_ALT", L"TXT_LAZY_BRIEF_H_ARRIVE"};
+    const int lhx[4] = {L::kLegNameX, L::kLegSpeedX, L::kLegAltX, L::kLegArriveX};
+    for (int c = 0; c < 4; ++c) ini.text(n.at(I::kLegHead + c), kMuted, kLegHeads[c], lhx[c], L::kLegHeadY);
+    for (int r = 0; r < I::kLegRows; ++r) {
+        const int y = L::kLegY + L::kLegStep * r + L::kLegTextDy;
+        ini.button(n.at(I::leg_item(r, I::kLgBtn)), L"", L"MediumTextLeft", kBlank66, L::kLegClickX, y, L"TXT_LAZY_BRIEF_LEG_INFO");
+        const struct {
+            int what, x;
+            const wchar_t* style;
+        } cells[] = {{I::kLgName, L::kLegNameX, kTxt},          {I::kLgSpeed, L::kLegSpeedX, kTxt},           {I::kLgAlt, L::kLegAltX, kTxt},
+                     {I::kLgArrive, L::kLegArriveX, kTxt},      {I::kLgNameSel, L::kLegNameX, kSelected},     {I::kLgSpeedSel, L::kLegSpeedX, kSelected},
+                     {I::kLgAltSel, L::kLegAltX, kSelected},    {I::kLgArriveSel, L::kLegArriveX, kSelected}, {I::kLgSpeedAmber, L::kLegSpeedX, kAmber},
+                     {I::kLgAltAmber, L::kLegAltX, kAmber},     {I::kLgArriveWarn, L::kLegArriveX, kWarn}};
+        for (const auto& c : cells) ini.text(n.at(I::leg_item(r, c.what)), c.style, kLobbyBlankKey, c.x, y);
     }
-    ini.button(n.at(I::kUp), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_UP", L::kScrollUpX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
-    ini.button(n.at(I::kDown), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_DOWN", L::kScrollDownX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
-    for (int i = 0; i < 2; ++i) ini.text(n.at(I::kNote + i), kMuted, kLobbyBlankKey, L::kTblX, L::kNoteLineY + L::kNoteLineStep * i);
-    ini.text(n.at(I::kMapNote), kMuted, kLobbyBlankKey, L::kMapX + 16, L::kMapY + L::kMapH / 2 - 10);
+    ini.button(n.at(I::kUp), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_UP", L::kUpX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    ini.button(n.at(I::kDown), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_DOWN", L::kDownX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    ini.text(n.at(I::kRange), kMuted, kLobbyBlankKey, L::kRangeX, L::kScrollY);
+    for (int i = 0; i < L::kReasonLines; ++i) ini.text(n.at(I::kReason + i), kWarn, kLobbyBlankKey, L::kReasonX, L::kReasonY + L::kReasonStep * i);
+
+    // Loadout... goes to the stock Loadout screen (the menu code posts the command, Back returns here); Changes... opens the changes list.
+    ini.button(n.at(I::kLoadout), L"LoadoutScreen", L"LargerTextCenter", L"TXT_LAZY_BRIEF_LOADOUT", L::kLoadoutBox.x + L::kLoadoutBox.w / 2,
+               L::kLoadoutBox.y + L::kLoadoutBox.h / 2, L"TXT_LAZY_BRIEF_LOADOUT_INFO");
+    ini.button(n.at(I::kChanges), L"", L"LargerTextCenter", L"TXT_LAZY_BRIEF_CHANGES", L::kChangesBox.x + L::kChangesBox.w / 2,
+               L::kChangesBox.y + L::kChangesBox.h / 2, L"TXT_LAZY_BRIEF_CHANGES_INFO");
+    ini.text(n.at(I::kMapNote), kMuted, kLobbyBlankKey, L::kMap.x + 16, L::kMap.y + L::kMap.h / 2 - 10);
     probe_list(ini, n.at(I::kProbe));
-    hidden_go(ini, n.at(I::kToHost), kLobbyHostScreen);
-    hidden_go(ini, n.at(I::kToJoin), kLobbyJoinScreen);
-    hidden_go(ini, n.at(I::kToRoute), kLobbyRouteScreen);
-    hidden_go(ini, n.at(I::kToChanges), kLobbyChangesScreen);
-    return ok;
-}
-
-bool route_screen(Ini& ini, const std::wstring& dll) {
-    namespace L = brief_layout::rt;
-    namespace I = brief_item::rt;
-    Names n{L"LazyBriefRt"};
-    bool ok = true;
-    auto num = [&](const wchar_t* base, int idx, int want) {
-        if (n.add(idx < 0 ? std::wstring(base) : std::wstring(base) + std::to_wstring(idx)) != want) ok = false;
-    };
-    num(L"Back", -1, I::kBack);
-    num(L"Reset", -1, I::kReset);
-    num(L"Title", -1, I::kTitle);
-    num(L"Sub", -1, I::kSub);
-    num(L"Banner", -1, I::kBanner);
-    num(L"CardTitle", -1, I::kCardTitle);
-    num(L"CardUnit", -1, I::kCardUnit);
-    for (int i = 0; i < 5; ++i) num(L"CardLabel", i, I::kCardLabel + i);
-    for (int i = 0; i < 5; ++i) num(L"CardValue", i, I::kCardValue + i);
-    num(L"PowerLabel", -1, I::kPowerLabel);
-    num(L"Power", -1, I::kPower);
-    num(L"PowerOver", -1, I::kPowerOver);
-    for (int i = 0; i < 3; ++i) num(L"CardNote", i, I::kCardNote + i);
-    for (int c = 0; c < 6; ++c) num(L"Head", c, I::kHead + c);
-    for (int r = 0; r < I::kRows; ++r)
-        for (const wchar_t* c : {L"LegBtn", L"SpeedBtn", L"AltBtn", L"Leg", L"Dist", L"Speed", L"Alt", L"Time", L"Profile"}) n.add(std::wstring(c) + std::to_wstring(r));
-    num(L"Up", -1, I::kUp);
-    num(L"Down", -1, I::kDown);
-    num(L"StripLabel", -1, I::kStripLabel);
-    num(L"SpeedLabel", -1, I::kSpeedLabel);
-    num(L"SpeedEdit", -1, I::kSpeedEdit);
-    num(L"AltLabel", -1, I::kAltLabel);
-    num(L"AltEdit", -1, I::kAltEdit);
-    num(L"Set", -1, I::kSet);
-    for (int i = 0; i < 2; ++i) num(L"Hint", i, I::kHint + i);
-    num(L"MapNote", -1, I::kMapNote);
-    num(L"ToOverview", -1, I::kToOverview);
-    num(L"ToAbsorb", -1, I::kToAbsorb);
-    if (static_cast<int>(n.v.size()) != I::kCount) ok = false;
-    ini.screen(kLobbyRouteScreen, L"RosterScreen.JPG", n.v, dll);
-    const int by = brief_layout::kBottomY;
-    ini.button(n.at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", brief_layout::kBackX, by, L"TXT_LAZY_BRIEF_BACK_INFO");
-    ini.button(n.at(I::kReset), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_RESET", L::kResetX, by, L"TXT_LAZY_BRIEF_RESET_INFO");
-    ini.text(n.at(I::kTitle), kTitleStyle, kLobbyBlankKey, L::kTitleX, L::kTitleY);
-    ini.text(n.at(I::kSub), kMutedRight, kLobbyBlankKey, L::kSubX, L::kSubY);
-    ini.text(n.at(I::kBanner), kAmber, kLobbyBlankKey, L::kBannerTextX, L::kBannerTextY);
-    const int cx = L::kCardX + L::kCardPad, cr = L::kCardX + L::kCardW - L::kCardPad;
-    ini.text(n.at(I::kCardTitle), kHeadStyle, kLobbyBlankKey, cx, L::kCardTitleY + 10);
-    ini.text(n.at(I::kCardUnit), kMuted, kLobbyBlankKey, cx, L::kCardUnitY);
-    for (int i = 0; i < 5; ++i) {
-        ini.text(n.at(I::kCardLabel + i), kTxt, kLobbyBlankKey, cx, L::kCardRowY + L::kCardRowStep * i);
-        ini.text(n.at(I::kCardValue + i), kValue, kLobbyBlankKey, cr, L::kCardRowY + L::kCardRowStep * i);
-    }
-    ini.text(n.at(I::kPowerLabel), kTxt, kLobbyBlankKey, cx, L::kPowerY);
-    ini.text(n.at(I::kPower), kValue, kLobbyBlankKey, cr, L::kPowerY);
-    ini.text(n.at(I::kPowerOver), kOverRight, kLobbyBlankKey, cr, L::kPowerY);
-    for (int i = 0; i < 3; ++i) ini.text(n.at(I::kCardNote + i), kMuted, kLobbyBlankKey, cx, L::kCardNoteY + L::kCardNoteStep * i);
-    static const wchar_t* const kHeads[6] = {L"TXT_LAZY_BRIEF_H_LEG", L"TXT_LAZY_BRIEF_H_DIST", L"TXT_LAZY_BRIEF_H_SPEED", L"TXT_LAZY_BRIEF_H_ALT",
-                                             L"TXT_LAZY_BRIEF_H_TIME", L"TXT_LAZY_BRIEF_H_PROFILE"};
-    const int hx[6] = {L::kColLeg, L::kColDist, L::kColSpeed, L::kColAlt, L::kColTime, L::kColProfile};
-    for (int c = 0; c < 6; ++c) ini.text(n.at(I::kHead + c), kMuted, kHeads[c], hx[c], L::kHeadY);
-    for (int r = 0; r < I::kRows; ++r) {
-        const int y = L::kRowY + L::kRowStep * r + L::kRowDy;
-        ini.button(n.at(I::row_item(r, I::kLegBtn)), L"", L"MediumTextLeft", kBlank40, L::kColLeg - 4, y, L"TXT_LAZY_BRIEF_ROW_INFO");
-        ini.button(n.at(I::row_item(r, I::kSpeedBtn)), L"", L"MediumTextLeft", kBlank30, L::kColSpeed - 4, y, L"TXT_LAZY_BRIEF_FIELD_INFO");
-        ini.button(n.at(I::row_item(r, I::kAltBtn)), L"", L"MediumTextLeft", kBlank30, L::kColAlt - 4, y, L"TXT_LAZY_BRIEF_FIELD_INFO");
-        const std::pair<int, int> cells[] = {{I::kLeg, L::kColLeg}, {I::kDist, L::kColDist}, {I::kSpeed, L::kColSpeed},
-                                             {I::kAlt, L::kColAlt}, {I::kTime, L::kColTime}, {I::kProfile, L::kColProfile}};
-        for (const auto& c : cells) ini.text(n.at(I::row_item(r, c.first)), kTxt, kLobbyBlankKey, c.second, y);
-    }
-    ini.button(n.at(I::kUp), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_UP", L::kScrollUpX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
-    ini.button(n.at(I::kDown), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_DOWN", L::kScrollDownX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
-    ini.text(n.at(I::kStripLabel), kMuted, kLobbyBlankKey, L::kStripLabelX, L::kStripY);
-    ini.text(n.at(I::kSpeedLabel), kTxt, L"TXT_LAZY_BRIEF_SPEED", L::kSpeedLabelX, L::kStripY);
-    ini.edit(n.at(I::kSpeedEdit), L::kSpeedEditX, L::kStripY - 3, 15, L"TXT_LAZY_BRIEF_FIELD_INFO", L::kEditW);
-    ini.text(n.at(I::kAltLabel), kTxt, L"TXT_LAZY_BRIEF_ALT", L::kAltLabelX, L::kStripY);
-    ini.edit(n.at(I::kAltEdit), L::kAltEditX, L::kStripY - 3, 15, L"TXT_LAZY_BRIEF_FIELD_INFO", L::kEditW);
-    ini.button(n.at(I::kSet), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_SET", L::kSetX, L::kSetY, L"TXT_LAZY_BRIEF_SET_INFO");
-    ini.text(n.at(I::kHint), kMuted, L"TXT_LAZY_BRIEF_RT_HINT1", L::kStripLabelX, L::kHintY);
-    ini.text(n.at(I::kHint + 1), kMuted, L"TXT_LAZY_BRIEF_RT_HINT2", L::kStripLabelX, L::kHintY + L::kHintStep);
-    ini.text(n.at(I::kMapNote), kMuted, kLobbyBlankKey, L::kMapX + 16, L::kMapY + L::kMapH / 2 - 10);
-    hidden_go(ini, n.at(I::kToOverview), kLobbyBriefScreen);
-    hidden_go(ini, n.at(I::kToAbsorb), kLobbyAbsorbScreen);
-    return ok;
-}
-
-bool absorb_screen(Ini& ini, const std::wstring& dll) {
-    namespace L = brief_layout::ab;
-    namespace I = brief_item::ab;
-    Names n{L"LazyBriefAb"};
-    bool ok = true;
-    auto num = [&](const wchar_t* base, int idx, int want) {
-        if (n.add(idx < 0 ? std::wstring(base) : std::wstring(base) + std::to_wstring(idx)) != want) ok = false;
-    };
-    num(L"Cancel", -1, I::kCancel);
-    num(L"Apply", -1, I::kApply);
-    num(L"Title", -1, I::kTitle);
-    num(L"Sub", -1, I::kSub);
-    for (int i = 0; i < 2; ++i) num(L"Sentence", i, I::kSentence + i);
-    num(L"Legend", -1, I::kLegend);
-    num(L"CancelLabel", -1, I::kCancelLabel);
-    for (int o = 0; o < I::kOpts; ++o)
-        for (const wchar_t* c : {L"Btn", L"Title", L"TitleGrey", L"Line1", L"Line1Grey", L"Line1Warn", L"Line2", L"Line2Grey", L"Line2Warn"})
-            n.add(std::wstring(c) + std::to_wstring(o));
-    for (int i = 0; i < 3; ++i) num(L"Note", i, I::kNote + i);
-    num(L"Probe", -1, I::kProbe);
-    num(L"ToRoute", -1, I::kToRoute);
-    if (static_cast<int>(n.v.size()) != I::kCount) ok = false;
-    ini.screen(kLobbyAbsorbScreen, L"RosterScreen.JPG", n.v, dll);
-    const int by = brief_layout::kBottomY;
-    ini.button(n.at(I::kCancel), L"", L"LargerTextLeft", kBlank20, brief_layout::kBackX, by, L"TXT_LAZY_BRIEF_UNDO_DRAG_INFO");
-    ini.text(n.at(I::kCancelLabel), L"LargerTextLeft", kLobbyBlankKey, brief_layout::kBackX, by);
-    ini.button(n.at(I::kApply), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_APPLY", brief_layout::kRightX, by, L"TXT_LAZY_BRIEF_APPLY_INFO");
-    ini.text(n.at(I::kTitle), kTitleStyle, kLobbyBlankKey, L::kTitleX, L::kTitleY);
-    ini.text(n.at(I::kSub), kMutedRight, kLobbyBlankKey, L::kSubX, L::kSubY);
-    for (int i = 0; i < 2; ++i) ini.text(n.at(I::kSentence + i), kTxt, kLobbyBlankKey, L::kSentTextX, L::kSentTextY + L::kSentStep * i);
-    ini.text(n.at(I::kLegend), kHeadStyle, kLobbyBlankKey, L::kLegendX, L::kLegendY);
-    for (int o = 0; o < I::kOpts; ++o) {
-        const int top = L::kOptY + L::kOptStep * o;
-        const int tx = L::kOptX + L::kTitleDx, ty = top + L::kTitleDy, lx = L::kOptX + L::kLineDx, ly = top + L::kLineDy;
-        ini.button(n.at(I::opt_item(o, I::kBtn)), L"", L"MediumTextLeft", kBlank190, tx - 4, ty, L"TXT_LAZY_BRIEF_OPT_INFO");
-        ini.text(n.at(I::opt_item(o, I::kTitleText)), kTxt, kLobbyBlankKey, tx, ty);
-        ini.text(n.at(I::opt_item(o, I::kTitleGrey)), kGrey, kLobbyBlankKey, tx, ty);
-        const wchar_t* const styles[3] = {kMuted, kGrey, kWarn};
-        for (int line = 0; line < 2; ++line)
-            for (int v = 0; v < 3; ++v)
-                ini.text(n.at(I::opt_item(o, (line ? I::kLine2 : I::kLine1) + v)), styles[v], kLobbyBlankKey, lx, ly + L::kLineStep * line);
-    }
-    static const wchar_t* const kNotes[3] = {L"TXT_LAZY_BRIEF_AB_NOTE1", L"TXT_LAZY_BRIEF_AB_NOTE2", L"TXT_LAZY_BRIEF_AB_NOTE3"};
-    for (int i = 0; i < 3; ++i) ini.text(n.at(I::kNote + i), kMuted, kNotes[i], L::kNoteX, L::kNoteY + L::kNoteStep * i);
-    probe_list(ini, n.at(I::kProbe));
-    hidden_go(ini, n.at(I::kToRoute), kLobbyRouteScreen);
-    return ok;
-}
-
-bool changes_screen(Ini& ini, const std::wstring& dll) {
-    namespace L = brief_layout::ch;
-    namespace I = brief_item::ch;
-    Names n{L"LazyBriefCh"};
-    bool ok = true;
-    auto num = [&](const wchar_t* base, int idx, int want) {
-        if (n.add(idx < 0 ? std::wstring(base) : std::wstring(base) + std::to_wstring(idx)) != want) ok = false;
-    };
-    num(L"Back", -1, I::kBack);
-    num(L"Ready", -1, I::kReady);
-    num(L"ReadyLabel", -1, I::kReadyLabel);
-    num(L"Title", -1, I::kTitle);
-    num(L"Mission", -1, I::kMission);
-    for (int i = 0; i < 2; ++i) num(L"Banner", i, I::kBanner + i);
-    num(L"BannerUndo", -1, I::kBannerUndo);
-    num(L"BannerUndoLabel", -1, I::kBannerUndoLabel);
-    num(L"BannerAdjust", -1, I::kBannerAdjust);
-    num(L"BannerAdjustLabel", -1, I::kBannerAdjustLabel);
-    for (int c = 0; c < 5; ++c) num(L"Head", c, I::kHead + c);
-    for (int r = 0; r < I::kRows; ++r)
-        for (const wchar_t* c : {L"Name", L"Takeoff", L"Hold", L"Tot", L"CheckGood", L"CheckMuted", L"CheckWarn"}) n.add(std::wstring(c) + std::to_wstring(r));
-    num(L"ListHead", -1, I::kListHead);
-    num(L"List", -1, I::kList);
-    num(L"Undo", -1, I::kUndo);
-    num(L"UndoLabel", -1, I::kUndoLabel);
-    for (int i = 0; i < 2; ++i) num(L"Note", i, I::kNote + i);
-    num(L"ToOverview", -1, I::kToOverview);
-    num(L"ToHost", -1, I::kToHost);
-    num(L"ToJoin", -1, I::kToJoin);
-    if (static_cast<int>(n.v.size()) != I::kCount) ok = false;
-    ini.screen(kLobbyChangesScreen, L"RosterScreen.JPG", n.v, dll);
-    const int by = brief_layout::kBottomY;
-    ini.button(n.at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", brief_layout::kBackX, by, L"TXT_LAZY_BRIEF_BACK_INFO");
-    ini.button(n.at(I::kReady), L"", L"LargerTextRight", kBlank20, brief_layout::kRightX, by, L"TXT_LAZY_BRIEF_READY_INFO");
-    ini.text(n.at(I::kReadyLabel), L"LargerTextRight", kLobbyBlankKey, brief_layout::kRightX, by);
-    ini.text(n.at(I::kTitle), kTitleStyle, kLobbyBlankKey, L::kTitleX, L::kTitleY);
-    ini.text(n.at(I::kMission), kMutedRight, kLobbyBlankKey, L::kMissionX, L::kMissionY);
-    for (int i = 0; i < 2; ++i) ini.text(n.at(I::kBanner + i), kAmber, kLobbyBlankKey, L::kBannerTextX, L::kBannerTextY + L::kBannerStep * i);
-    ini.button(n.at(I::kBannerUndo), L"", L"MediumTextLeft", kBlank20, L::kUndoX - 4, L::kUndoY, L"TXT_LAZY_BRIEF_UNDO_INFO");
-    ini.text(n.at(I::kBannerUndoLabel), kAmber, kLobbyBlankKey, L::kUndoX, L::kUndoY);
-    ini.button(n.at(I::kBannerAdjust), L"", L"MediumTextLeft", kBlank20, L::kAdjustX - 4, L::kUndoY, L"TXT_LAZY_BRIEF_ADJUST_INFO");
-    ini.text(n.at(I::kBannerAdjustLabel), kTxt, kLobbyBlankKey, L::kAdjustX, L::kUndoY);
-    static const wchar_t* const kHeads[5] = {L"TXT_LAZY_BRIEF_H_FLIGHT", L"TXT_LAZY_BRIEF_H_TAKEOFF", L"TXT_LAZY_BRIEF_H_HOLD2", L"TXT_LAZY_BRIEF_H_TOT",
-                                             L"TXT_LAZY_BRIEF_H_CHECK"};
-    const int hx[5] = {L::kColName, L::kColTakeoff, L::kColHold, L::kColTot, L::kColCheck};
-    for (int c = 0; c < 5; ++c) ini.text(n.at(I::kHead + c), kMuted, kHeads[c], hx[c], L::kHeadY);
-    for (int r = 0; r < I::kRows; ++r) {
-        const int y = L::kRowY + L::kRowStep * r + L::kRowDy;
-        const std::pair<int, std::pair<int, const wchar_t*>> cells[] = {
-            {I::kName, {L::kColName, kTxt}},        {I::kTakeoff, {L::kColTakeoff, kTxt}},   {I::kHold, {L::kColHold, kTxt}},
-            {I::kTot, {L::kColTot, kTxt}},          {I::kCheckGood, {L::kColCheck, kGood}},  {I::kCheckMuted, {L::kColCheck, kMuted}},
-            {I::kCheckWarn, {L::kColCheck, kWarn}}};
-        for (const auto& c : cells) ini.text(n.at(I::row_item(r, c.first)), c.second.second, kLobbyBlankKey, c.second.first, y);
-    }
-    ini.text(n.at(I::kListHead), kMuted, L"TXT_LAZY_BRIEF_CH_HEAD", L::kListHeadX, L::kListHeadY);
-    ini.list(n.at(I::kList), L::kListX, L::kListY, L::kListW, L::kListH, L::kColOffset, L::kColLimit, L::kColumns, L"TXT_LAZY_BRIEF_CHANGES_INFO");
-    ini.button(n.at(I::kUndo), L"", L"MediumTextLeft", kBlank20, L::kUndoBtnX - 4, L::kUndoBtnY, L"TXT_LAZY_BRIEF_UNDO_INFO");
-    ini.text(n.at(I::kUndoLabel), kAmber, kLobbyBlankKey, L::kUndoBtnX, L::kUndoBtnY);
-    for (int i = 0; i < 2; ++i) ini.text(n.at(I::kNote + i), kMuted, kLobbyBlankKey, L::kNoteX, L::kNoteY + L::kNoteStep * i);
-    hidden_go(ini, n.at(I::kToOverview), kLobbyBriefScreen);
     hidden_go(ini, n.at(I::kToHost), kLobbyHostScreen);
     hidden_go(ini, n.at(I::kToJoin), kLobbyJoinScreen);
     return ok;
@@ -679,7 +497,7 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
     const std::wstring low = lower(text);
-    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyRouteScreen, kLobbyAbsorbScreen, kLobbyChangesScreen}) {
+    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
         if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
     }
     // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
@@ -723,9 +541,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
 
     session_screen(ini, true, menu_code_dll);
     session_screen(ini, false, menu_code_dll);
-    if (!overview_screen(ini, menu_code_dll) || !route_screen(ini, menu_code_dll) || !absorb_screen(ini, menu_code_dll) ||
-        !changes_screen(ini, menu_code_dll))
-        return false;
+    if (!brief_screen(ini, menu_code_dll)) return false;
 
     // The stock screen title style lives in TitleTextSetting.ini, which MenuSystem.ini does not include.
     ini.t += L"[LazyLobbyTitleText]\r\n"
@@ -743,20 +559,19 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
              L"BackgroundColor=0,0,0\r\n"
              L"Position=999,25\r\n";
     // The seat rows' colours (MediumTextLeft otherwise): your seat green, another pilot's blue, a free one yellow, all light enough
-    // for the dark panel. The brief's styles follow the boards' palette: text, muted, amber, good, warning, greyed, and the
-    // right-aligned and large ones.
+    // for the dark panel. The briefing's styles follow board 20's palette: text, muted, amber (set by hand), warning, greyed, the
+    // game's own selected blue, the Ready button once pressed, and the hint strip's centred white.
     struct Style {
         const wchar_t* name;
         const wchar_t* colour;
         int size = 16;
-        bool bold = false, right = false, centre = false;
+        bool bold = false, right = false, centre = false, mid = false;  // centre: vertically; mid: horizontally
     };
-    const Style styles[] = {{L"LazyRowOwnText", L"110,230,110"},          {L"LazyRowOtherText", L"130,180,255"},       {L"LazyRowOpenText", L"235,215,90"},
-                            {L"LazyBriefGreyText", L"150,150,150"},        {L"LazyBriefOverText", L"255,120,80"},       {L"LazyBriefText", L"230,232,235"},
-                            {L"LazyBriefMuted", L"184,192,201"},           {L"LazyBriefAmber", L"243,201,110"},         {L"LazyBriefGood", L"154,208,138"},
-                            {L"LazyBriefWarn", L"240,168,160"},            {L"LazyBriefValue", L"230,232,235", 16, false, true},
-                            {L"LazyBriefMutedRight", L"184,192,201", 16, false, true}, {L"LazyBriefOverRight", L"255,120,80", 16, false, true},
-                            {L"LazyBriefTitle", L"230,232,235", 30, true, false, true}, {L"LazyBriefHead", L"230,232,235", 24, true, false, true}};
+    const Style styles[] = {{L"LazyRowOwnText", L"110,230,110"},   {L"LazyRowOtherText", L"130,180,255"}, {L"LazyRowOpenText", L"235,215,90"},
+                            {L"LazyBriefGreyText", L"150,150,150"}, {L"LazyBriefText", L"230,232,235"},   {L"LazyBriefMuted", L"184,192,201"},
+                            {L"LazyBriefAmber", L"243,201,110"},    {L"LazyBriefWarn", L"240,168,160"},   {L"LazyBriefSelected", L"48,8,220"},
+                            {L"LazyBriefReadyOn", L"48,8,220", 20, true, true, true},
+                            {L"LazyBriefHint", L"255,255,255", 16, false, false, true, true}};
     for (const Style& st : styles) {
         ini.t += L"[" + std::wstring(st.name) + L"]\r\n"
                  L"TextFontName=Arial\r\n"
@@ -766,7 +581,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
                  L"TextUnderline=FALSE\r\n"
                  L"TextStrikeOut=FALSE\r\n"
                  L"TextShadow=FALSE\r\n"
-                 L"HorizontalAlignment=" + (st.right ? L"RIGHT" : L"LEFT") + L"\r\n"
+                 L"HorizontalAlignment=" + (st.right ? L"RIGHT" : st.mid ? L"CENTER" : L"LEFT") + L"\r\n"
                  L"VerticalAlignment=" + (st.centre ? L"CENTER" : L"TOP") + L"\r\n"
                  L"ForegroundColor=" + std::wstring(st.colour) + L"\r\n"
                  L"TransparentBackground=TRUE\r\n\r\n";

@@ -1,0 +1,13 @@
+#pragma once
+// The brief screen's non-ASCII glyphs, chosen in one place. The game draws menu text in its own font: if a live check shows it lacks
+// a glyph, set kFontHasGlyphs to false and every user falls back to plain characters.
+namespace LazyWorks::SF2Patch::brief {
+
+inline constexpr bool kFontHasGlyphs = true;
+inline constexpr const wchar_t* kUp = kFontHasGlyphs ? L"\u25B2" : L"^";            // scroll up; also "later" in time shifts
+inline constexpr const wchar_t* kDown = kFontHasGlyphs ? L"\u25BC" : L"v";          // scroll down; "earlier"
+inline constexpr const wchar_t* kEllipsis = kFontHasGlyphs ? L"\u2026" : L"...";    // where fit_text cuts
+inline constexpr const wchar_t* kReadyOn = kFontHasGlyphs ? L"Ready \u2713" : L"[Ready]";  // the Ready button once pressed
+inline constexpr const wchar_t* kRangeDash = kFontHasGlyphs ? L"\u2013" : L"-";     // "1-7 of 9"
+
+}  // namespace LazyWorks::SF2Patch::brief

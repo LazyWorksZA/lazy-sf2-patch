@@ -47,8 +47,7 @@ void* menu_ini(int which);
 
 namespace LazyWorks::SF2Patch::hooks {
 /// <summary>lobby_brief_screen.cpp: the brief screen's menu code, driven by lobby_screen.cpp's handler (frame, click, open, close).</summary>
-enum class BriefScreen { Overview, Route, Absorb, Changes };
-void brief_screen_open(BriefScreen which);
+void brief_screen_open();
 void brief_screen_frame();
 void brief_screen_click(int item);
 /// <summary>Every menu event of the brief screen, before the click is read (the map pans and zooms from them).</summary>
