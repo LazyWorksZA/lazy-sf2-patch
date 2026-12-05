@@ -15069,6 +15069,107 @@ perf::Aircraft perf_test_jet(float sl_thrust) {
     return a;
 }
 
+void perf_climb_tests() {
+    tprintf("climb rate\n");
+    namespace P = LazyWorks::SF2Patch::perf;
+    const P::Aircraft jet = perf_test_jet(60000.0f);
+    const float low = P::climb_rate(jet, {}, 200.0f, 0.0f);
+    const float high = P::climb_rate(jet, {}, 200.0f, 8000.0f);
+    expect(std::isfinite(low) && low > 0.0f, "perf_climb_rate_sign: positive at low altitude and moderate TAS");
+    expect(!std::isfinite(high) || high < low, "perf_climb_rate_sign: lower at higher altitude");
+    P::Aircraft no_power = jet;
+    no_power.power_ok = false;
+    expect(std::isnan(P::climb_rate(no_power, {}, 200.0f, 0.0f)), "perf_climb_rate_sign: NaN without power data");
+    const float a = 200.0f / P::isa(0.0f).sound;
+    const float want = (P::mil_thrust_n(jet.engine, a, 0.0f) - P::drag_n(jet, {}, 200.0f, 0.0f)) * 200.0f /
+                       (P::total_mass(jet, {}) * P::kGravity);
+    expect(std::fabs(low - want) < 1e-3f, "perf_climb_rate_sign: (thrust - drag) x TAS / weight");
+}
+
+void route_check_ceiling_climb_tests() {
+    tprintf("route check ceiling and climb\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // Take-off, depart, then a leg: from alt0 to alt1 over `secs` seconds at 100 m/s.
+    auto mk = [](float alt0, float alt1, float secs, R::Cmd c1 = R::Cmd::Depart) {
+        R::Flight f;
+        f.alignment = "friendly";
+        f.target_area = "Tiran";
+        f.start = 1000.0f;
+        for (int i = 0; i < 3; ++i) {
+            R::Waypoint w;
+            w.cmd = i == 0 ? R::Cmd::Takeoff : (i == 1 ? c1 : R::Cmd::Waypoint);
+            w.z = i == 2 ? 100.0f * secs : 0.0f;
+            w.alt = i == 2 ? alt1 : alt0;
+            w.speed_tas = 100.0f;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    auto run = [&](const R::Flight& f, const R::CheckInput& ci, R::Plan* keep = nullptr) {
+        R::Plan p;
+        p.flights.push_back(f);
+        if (keep) *keep = p;
+        return R::check_plan(p, {0}, ci);
+    };
+    auto has = [](const std::vector<R::Issue>& v, R::Problem what) {
+        for (const R::Issue& i : v)
+            if (i.what == what) return true;
+        return false;
+    };
+    {
+        R::CheckInput in;
+        in.ceiling = [](int) { return 12000.0f; };
+        const auto over = run(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint), in);
+        expect(has(over, R::Problem::OverCeiling) && std::fabs(over.back().value - 12500.0f) < 0.1f, "check_ceiling_over: 12500 m over a 12000 m ceiling");
+        R::Plan p;
+        p.flights.push_back(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint));
+        expect(R::issue_text(p, over.back(), 0, -1) == L"Above the ceiling (39400 ft)", "check_ceiling_over: the sentence");
+        expect(!has(run(mk(5000.0f, 11900.0f, 600.0f, R::Cmd::Waypoint), in), R::Problem::OverCeiling), "check_ceiling_over: 11900 m is fine");
+        in.ceiling = [nan](int) { return nan; };
+        expect(!has(run(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint), in), R::Problem::OverCeiling), "check_ceiling_over: unknown ceiling is not red");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 20.0f; };
+        const R::Flight steep = mk(0.0f, 3000.0f, 60.0f, R::Cmd::Waypoint);
+        const auto v = run(steep, in);
+        expect(has(v, R::Problem::TooSteep) && std::fabs(v.back().value - 50.0f) < 0.01f, "check_climb_too_steep: needs 50 m/s, has 20");
+        in.climb = [](int, float, float) { return 60.0f; };
+        expect(!has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: 60 m/s is enough");
+        in.climb = [nan](int, float, float) { return nan; };
+        expect(!has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: unknown is not red");
+        in.climb = [](int, float, float) { return 0.0f; };
+        expect(has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: no climb at all is red");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 0.5f; };
+        expect(!has(run(mk(3000.0f, 0.0f, 10.0f, R::Cmd::Waypoint), in), R::Problem::TooSteep), "check_descent_never_steep");
+        R::Flight f = mk(0.0f, 3000.0f, 60.0f, R::Cmd::Waypoint);
+        f.wps[1].alt = 3000.0f;  // the take-off to depart leg climbs 3000 m in 0 s of horizontal travel
+        f.wps[1].z = 6000.0f;
+        f.wps[2].alt = 3000.0f;
+        f.wps[2].z = 6000.0f;
+        f.wps[1].cmd = R::Cmd::Depart;
+        expect(!has(run(f, in), R::Problem::TooSteep), "check_climb_skips_takeoff_leg: take-off to depart is the game's own climb");
+        f.wps[1].cmd = R::Cmd::Waypoint;
+        expect(has(run(f, in), R::Problem::TooSteep), "check_climb_skips_takeoff_leg: the same leg to a plain waypoint is checked");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 21.336f; };  // 4200 ft/min
+        R::Plan p;
+        // 6800 ft/min = 34.544 m/s: 2072.64 m in 60 s
+        p.flights.push_back(mk(0.0f, 2072.64f, 60.0f, R::Cmd::Waypoint));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(!v.empty() && R::issue_text(p, v.back(), 0, -1) == L"Climb too steep: needs 6800 ft/min, best 4200 ft/min",
+               "check_climb_text: unit 0 in ft/min rounded to 100");
+        expect(!v.empty() && R::issue_text(p, v.back(), 1, -1) == L"Climb too steep: needs 2070 m/min, best 1280 m/min",
+               "check_climb_text: other units in m/min rounded to 10");
+    }
+}
+
 void perf_card_tests() {
     tprintf("performance card math\n");
     {
@@ -15340,6 +15441,7 @@ int main(int argc, char** argv) {
         route_plan_tests();
         route_absorb_tests();
         route_check_tests();
+        route_check_ceiling_climb_tests();
         route_edit_tests();
         route_lineup_tests();
         route_text_tests();
@@ -15352,6 +15454,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
         perf_card_tests();
+        perf_climb_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
@@ -15442,6 +15545,7 @@ int main(int argc, char** argv) {
     route_plan_tests();
     route_absorb_tests();
     route_check_tests();
+    route_check_ceiling_climb_tests();
     route_edit_tests();
     route_lineup_tests();
     route_text_tests();
@@ -15453,6 +15557,7 @@ int main(int argc, char** argv) {
     route_edit_codec_tests();
     route_table_tests();
     perf_card_tests();
+    perf_climb_tests();
     route_loopback_tests();
     lobby_flow_splice_tests();
     mission_content_tests();

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <limits>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,15 +15,18 @@
 
 namespace LazyWorks::SF2Patch::route {
 
-enum class Problem : uint8_t { Late, Early, BelowStall, OverMax, OverMach, OverPower, NegativeHold, OutsidePackage };
+enum class Problem : uint8_t { Late, Early, BelowStall, OverMax, OverMach, OverPower, NegativeHold, OutsidePackage, OverCeiling, TooSteep };
 
 /// <summary>wp = destination waypoint of the leg, -1 for a flight-row issue. value = seconds late/early, IAS m/s, Mach, power share,
-/// hold seconds, or the TOT offset from the strike in seconds.</summary>
-struct Issue { int flight; int wp; Problem what; float value; };
+/// hold seconds, the TOT offset from the strike in seconds, the altitude in metres (OverCeiling) or the needed climb rate in m/s (TooSteep).
+/// limit = the ceiling in metres (OverCeiling) or the best climb rate in m/s (TooSteep); NaN otherwise.</summary>
+struct Issue { int flight; int wp; Problem what; float value; float limit = std::numeric_limits<float>::quiet_NaN(); };
 
 struct CheckInput {
     std::function<std::optional<Limits>(int flight)> limits;       // nullopt: no speed checks for that flight
     std::function<float(int flight, float tas, float alt)> power;  // drag / mil thrust; NaN = unknown
+    std::function<float(int flight)> ceiling;                      // metres; NaN = unknown, no check
+    std::function<float(int flight, float tas, float alt)> climb;  // best climb rate at mil power, m/s; NaN = unknown, no check
     std::vector<std::vector<int>> packages;                        // from the agreed plan; [k][0] = the strike
 };
 
@@ -51,7 +55,21 @@ inline std::vector<Issue> check_plan(const Plan& plan, const std::vector<int>& f
             const Waypoint& w = f.wps[i];
             const int wi = static_cast<int>(i);
             if (w.loiter < 0) out.push_back({fi, wi, Problem::NegativeHold, w.loiter});
-            if (i == 0 || !(w.speed_tas > 0)) continue;
+            if (i == 0) continue;
+            if (in.ceiling) {
+                const float c = in.ceiling(fi);
+                if (std::isfinite(c) && w.alt > c) out.push_back({fi, wi, Problem::OverCeiling, w.alt, c});
+            }
+            if (!(w.speed_tas > 0)) continue;
+            const Waypoint& prev = f.wps[i - 1];
+            if (in.climb && w.alt > prev.alt && !(prev.cmd == Cmd::Takeoff && w.cmd == Cmd::Depart)) {
+                const float secs = leg_time(f, i);
+                if (secs > 0) {
+                    const float need = (w.alt - prev.alt) / secs;
+                    const float have = in.climb(fi, w.speed_tas, 0.5f * (prev.alt + w.alt));
+                    if (std::isfinite(have) && (have <= 0 || need > have)) out.push_back({fi, wi, Problem::TooSteep, need, have});
+                }
+            }
             if (lm) {
                 const float ias = ias_from_tas(w.speed_tas, w.alt);
                 const float mach = w.speed_tas / detail::speed_of_sound(w.alt);
@@ -113,6 +131,20 @@ inline std::wstring issue_text(const Plan& plan, const Issue& i, int unit, int c
         char b[64];
         std::snprintf(b, sizeof(b), "Needs %d%% mil power with this loadout", static_cast<int>(std::lround(i.value * 100.0f)));
         return brief::detail::wide(b);
+    }
+    case Problem::OverCeiling: {
+        char b[96];
+        std::snprintf(b, sizeof(b), "Above the ceiling (%s)", fmt_alt(i.limit, unit).c_str());
+        return brief::detail::wide(b);
+    }
+    case Problem::TooSteep: {
+        auto rate = [unit](float mps) {
+            char b[32];
+            if (unit == 0) std::snprintf(b, sizeof(b), "%ld ft/min", std::lround(mps * 196.85f / 100.0f) * 100);
+            else std::snprintf(b, sizeof(b), "%ld m/min", std::lround(mps * 6.0f) * 10);
+            return std::string(b);
+        };
+        return brief::detail::wide("Climb too steep: needs " + rate(i.value) + ", best " + rate(i.limit));
     }
     case Problem::NegativeHold: return L"Hold below 0:00";
     case Problem::OutsidePackage: {

@@ -102,6 +102,7 @@ void read_speeds(const acmi::Ini& d, Aircraft* a) {
     a->climb = number_or(d, "FlightControl", "ClimbSpeed", kNaN);
     a->max_sl = number_or(d, "FlightControl", "MaxSpeedSL", kNaN);
     a->mach_limit = number_or(d, "FlightControl", "MachLimit", kNaN);
+    a->ceiling_m = number_or(d, "MissionData", "Ceiling", kNaN);
 }
 
 /// <summary>Reads the drag, mass and engine data. Returns why it is incomplete, or an empty string.</summary>
@@ -183,6 +184,7 @@ TypeData load_type(const std::string& type) {
     Aircraft a;
     read_speeds(data, &a);
     if (!data.find("FlightControl")) LOG("perf: %s: %s has no [FlightControl]", type.c_str(), data_name.c_str());
+    if (!std::isfinite(a.ceiling_m)) LOG("perf: %s: %s has no [MissionData] Ceiling; no ceiling check", type.c_str(), data_name.c_str());
     const std::string why = read_power(data, &a, &td.stations);
     a.power_ok = why.empty();
     if (!a.power_ok) LOG("perf: %s: no cruise power line: %s", type.c_str(), why.c_str());

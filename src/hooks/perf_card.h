@@ -44,6 +44,7 @@ struct Engine {
 struct Aircraft {
     float stall = kNaN, cruise = kNaN, climb = kNaN, max_sl = kNaN, mach_limit = kNaN;  // m/s, [FlightControl]
     float empty_kg = kNaN, fuel_kg = kNaN;
+    float ceiling_m = kNaN;  // [MissionData] Ceiling, metres
     std::vector<Component> parts;
     Engine engine;
     bool power_ok = false;  // the drag and thrust data are complete
@@ -119,6 +120,16 @@ inline float mil_thrust_n(const Engine& e, float mach, float alt) {
     float fade = 1.0f;
     if (e.mach_limit_dry > 0) fade = std::clamp((e.mach_limit_dry - mach) / 0.02f, 0.0f, 1.0f);
     return e.sl_thrust_dry * e.mil_share * e.dry_mach.at(mach) * e.altitude.at(alt) * fade;
+}
+
+/// <summary>Steady climb rate at mil power, m/s: (mil thrust - drag) x TAS / weight. NaN unless power_ok; may be negative.</summary>
+inline float climb_rate(const Aircraft& a, const std::vector<Store>& load, float tas, float alt) {
+    if (!a.power_ok) return kNaN;
+    const float thrust = mil_thrust_n(a.engine, tas / isa(alt).sound, alt);
+    const float drag = drag_n(a, load, tas, alt);
+    const float weight = total_mass(a, load) * kGravity;
+    if (!std::isfinite(thrust) || !std::isfinite(drag) || !(weight > 0)) return kNaN;
+    return (thrust - drag) * tas / weight;
 }
 
 /// <summary>The card at sea level, 1 g, ISA, with the weight of the empty aircraft, full internal fuel and the load.
