@@ -186,6 +186,7 @@ struct BriefMapState {
     int selected = -1;                           // the selected flight (its route highlighted, the others dimmed)
     int selected_wp = -1;                        // the selected waypoint of it (the route editor)
     bool overview = false;                       // only the marshal points and targets are marked
+    const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
     uint32_t serial = 0;
 };
 /// <summary>What the map saw the pilot do: a click on a waypoint or on a route, or a drag dropped.</summary>

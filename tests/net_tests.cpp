@@ -12797,8 +12797,8 @@ void brief_map_tests() {
             expect(segs[0].colour == M::flight_colour(0) && segs[2].colour == M::flight_colour(1), "brief map: segments take their flight's colour");
         }
     }
-    expect(M::flight_colour(0) == 0x004F9DFF && M::flight_colour(1) == 0x00FFB347 && M::flight_colour(2) == 0x009AD08A &&
-               M::flight_colour(3) == 0x00D7B8FF && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
+    expect(M::flight_colour(0) == 0x003FD0D0 && M::flight_colour(1) == 0x00DC80D8 && M::flight_colour(2) == 0x009AD08A &&
+               M::flight_colour(3) == 0x00FFB347 && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
            "brief map: the flight palette");
     {
         R::Plan hp;
@@ -12858,6 +12858,61 @@ void brief_map_tests() {
         D::bar(full, 0, 0, 102, 10, 3.0f, 7);
         D::bar(full, 0, 0, 102, 10, 0.0f, 7);
         expect(full[1].w == 100 && full.size() == 3, "deco: a bar clamps its fraction and an empty one has no fill");
+    }
+    {   // map v2: palette, dashes, leg colours, icons
+        auto blueish = [](uint32_t c) { const uint32_t r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff; return b > r && b > g; };
+        bool blue = false;
+        for (size_t i = 0; i < 12; ++i) blue = blue || blueish(M::flight_colour(i));
+        expect(!blue && M::flight_colour(0) != M::flight_colour(1), "map_v2_palette_no_blue: no route colour leans blue");
+        const M::Segment s100{10, 20, 110, 20, 1, 0x123456};
+        const auto d = M::dashed(s100);
+        bool starts = !d.empty() && d[0].x1 == 10 && d[0].x2 == 18, within = true, spaced = true;
+        double total = 0;
+        for (size_t i = 0; i < d.size(); ++i) {
+            within = within && d[i].x1 >= 10 && d[i].x2 <= 110 && d[i].y1 == 20 && d[i].width == 1 && d[i].colour == 0x123456;
+            if (i > 0) spaced = spaced && d[i].x1 - d[i - 1].x1 == 14;
+            total += d[i].x2 - d[i].x1;
+        }
+        expect(starts && within && spaced && std::fabs(total - 100.0 * 8 / 14) <= 8, "map_v2_dashed_covers_segment: every 14 px, from the start, none past the end");
+        expect(M::dashed(M::Segment{5, 5, 5, 5, 1, 1}).empty(), "map_v2_dashed_covers_segment: a point has no dashes");
+        R::Plan vp;
+        vp.flights.resize(2);
+        for (auto& f : vp.flights)
+            for (int i = 0; i < 7; ++i) f.wps.push_back(wp(R::Cmd::Waypoint, 300000.0f + 50000.0f * static_cast<float>(i), 500000.0f));
+        vp.flights[1].wps = {wp(R::Cmd::Waypoint, 400000, 400000), wp(R::Cmd::Waypoint, 600000, 400000)};
+        const M::View wv{2, 500000.0f, 500000.0f, 100, 50, 512, 512};
+        const std::vector<R::Issue> none;
+        const auto plain = M::route_segments_v2(vp, {0, 1}, th, wv, 0, -1, none);
+        bool sel_solid = true, other_dashed = true, any_other = false;
+        for (const M::Segment& s : plain) {
+            if (s.y1 == M::to_screen(th, wv, 0, 500000).y && s.y2 == s.y1) sel_solid = sel_solid && s.width == 2 && s.colour == M::flight_colour(0);
+            else { any_other = true; other_dashed = other_dashed && s.width == 1 && std::abs(s.x2 - s.x1) <= 8; }
+        }
+        size_t sel_legs = 0;
+        for (const M::Segment& s : plain) sel_legs += s.width == 2 ? 1 : 0;
+        expect(sel_solid && other_dashed && any_other && sel_legs <= 6 && sel_legs >= 1, "map_v2_selected_solid_others_dashed: width 2 undashed; others only dash pieces");
+        const auto g = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 3, none);
+        const M::Px into3 = M::to_screen(th, wv, 450000, 500000);
+        size_t green = 0;
+        for (const M::Segment& s : g)
+            if (s.colour == 0x005EE07A) { ++green; expect(s.x2 == into3.x && s.width == 2, "map_v2_selected_leg_green: the leg into the selected waypoint"); }
+        expect(green == 1, "map_v2_selected_leg_green: exactly one green leg");
+        const std::vector<R::Issue> iss{R::Issue{0, 5, R::Problem::Late, 20.0f}, R::Issue{0, -1, R::Problem::Late, 1.0f}};
+        const auto r = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 5, iss);
+        const M::Px into5 = M::to_screen(th, wv, 550000, 500000);
+        size_t red = 0, green5 = 0, red_other = 0;
+        for (const M::Segment& s : r) {
+            if (s.colour == 0x00E05A4F) { ++red; red_other += s.x2 == into5.x ? 0 : 1; }
+            if (s.colour == 0x005EE07A) ++green5;
+        }
+        expect(red == 1 && red_other == 0 && green5 == 0, "map_v2_red_leg: an issue on waypoint 5 reddens the leg into 5, and red wins over green; a flight-row issue draws nothing");
+        auto cmd = [&](R::Cmd c, bool obj = false) { return wp(c, 0, 0, obj); };
+        expect(M::icon_for(cmd(R::Cmd::Initial), false) == M::Icon::Ip && M::icon_for(cmd(R::Cmd::Objective), false) == M::Icon::Target &&
+                   M::icon_for(cmd(R::Cmd::Waypoint, true), false) == M::Icon::Target && M::icon_for(cmd(R::Cmd::Waypoint), true) == M::Icon::Highlight &&
+                   M::icon_for(cmd(R::Cmd::Initial), true) == M::Icon::Highlight && M::icon_for(cmd(R::Cmd::Waypoint), false) == M::Icon::Plain &&
+                   M::icon_for(cmd(R::Cmd::Takeoff), false) == M::Icon::Plain && M::icon_for(cmd(R::Cmd::Depart), false) == M::Icon::Plain &&
+                   M::icon_for(cmd(R::Cmd::Marshal), false) == M::Icon::Plain && M::icon_for(cmd(R::Cmd::LandTouchdown), false) == M::Icon::Plain,
+               "map_v2_icon_for: IP, target, highlight, everything else plain");
     }
     {
         R::Plan fp;

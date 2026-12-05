@@ -377,14 +377,15 @@ bool client_launched() {
     return true;
 }
 
-/// <summary>The map's flights, for the open screen. The map still draws as the v1 overview did (Task 7 rewrites it).</summary>
+/// <summary>The map's flights, selection and plan issues, for the open screen.</summary>
 void map_state(BriefMapState* s) {
     s->plan = &g_plan;
     s->flights = &g_flights;
     s->editable = &g_movable;
     s->selected = std::find(g_flights.begin(), g_flights.end(), g_st.flight) != g_flights.end() ? g_st.flight : -1;
     s->selected_wp = g_st.wp;
-    s->overview = true;
+    s->overview = false;
+    s->issues = &g_issues;
     s->serial = g_plan_serial;
 }
 

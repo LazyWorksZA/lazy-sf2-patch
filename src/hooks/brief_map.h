@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "route_check.h"
 #include "route_plan.h"
 
 namespace LazyWorks::SF2Patch::briefmap {
@@ -125,12 +126,14 @@ inline bool movable(const route::Waypoint& w) {
     return w.cmd == route::Cmd::Waypoint || w.cmd == route::Cmd::Marshal || w.cmd == route::Cmd::Initial;
 }
 
-/// <summary>Boards 12 and 18 palette (0x00RRGGBB): blue, orange, green, violet, then grey.</summary>
+/// <summary>Route colours (0x00RRGGBB), never blue (blue not above both red and green): cyan, orchid (the violet, kept off blue), green, orange, then grey. Blue is the selection, green the selected leg, red a problem.</summary>
 inline uint32_t flight_colour(size_t index_in_package) {
-    static constexpr uint32_t kColours[] = {0x004F9DFF, 0x00FFB347, 0x009AD08A, 0x00D7B8FF};
+    static constexpr uint32_t kColours[] = {0x003FD0D0, 0x00DC80D8, 0x009AD08A, 0x00FFB347};
     static constexpr uint32_t kOther = 0x00909090;
     return index_in_package < std::size(kColours) ? kColours[index_in_package] : kOther;
 }
+
+inline constexpr uint32_t kLegGreen = 0x005EE07A, kLegRed = 0x00E05A4F;
 
 /// <summary>A colour pulled two thirds of the way to the map's grey, for the flights that are not selected.</summary>
 inline uint32_t dimmed(uint32_t rgb) {
@@ -162,6 +165,69 @@ inline std::vector<Segment> route_segments(const route::Plan& plan, const std::v
         }
     }
     return out;
+}
+
+/// <summary>A segment cut into dash pieces `dash_px` long every `dash_px + gap_px`, the first at the start; a point gives none.</summary>
+inline std::vector<Segment> dashed(const Segment& s, int dash_px = 8, int gap_px = 6) {
+    std::vector<Segment> out;
+    const double dx = s.x2 - s.x1, dy = s.y2 - s.y1, len = std::hypot(dx, dy);
+    if (len <= 0 || dash_px <= 0) return out;
+    const int period = dash_px + (std::max)(gap_px, 0);
+    for (double t = 0; t < len; t += period) {
+        const double e = (std::min)(t + dash_px, len);
+        Segment p = s;
+        p.x1 = static_cast<int>(std::lround(s.x1 + dx * t / len));
+        p.y1 = static_cast<int>(std::lround(s.y1 + dy * t / len));
+        p.x2 = static_cast<int>(std::lround(s.x1 + dx * e / len));
+        p.y2 = static_cast<int>(std::lround(s.y1 + dy * e / len));
+        out.push_back(p);
+    }
+    return out;
+}
+
+/// <summary>The v2 map: every listed flight, coloured by its place in the list, the other flights dashed (width 1) and the selected one
+/// solid (width 2) and last, so it lies on top. A leg with an issue (its destination waypoint) is red, on any flight; otherwise the leg
+/// into `selected_wp` of the selected flight is green. Flight-row issues (wp < 0) draw nothing.</summary>
+inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, int selected_flight,
+                                              int selected_wp, const std::vector<route::Issue>& issues) {
+    std::vector<Segment> out;
+    const double x0 = v.rect_x, y0 = v.rect_y, x1 = v.rect_x + v.rect_w, y1 = v.rect_y + v.rect_h;
+    auto red = [&](int fi, size_t wp) {
+        for (const route::Issue& i : issues)
+            if (i.flight == fi && i.wp >= 0 && static_cast<size_t>(i.wp) == wp) return true;
+        return false;
+    };
+    for (int pass = 0; pass < 2; ++pass) {  // the other flights first, then the selected one
+        for (size_t k = 0; k < flights.size(); ++k) {
+            const int fi = flights[k];
+            if (fi < 0 || static_cast<size_t>(fi) >= plan.flights.size() || (fi == selected_flight) != (pass == 1)) continue;
+            const route::Flight& f = plan.flights[static_cast<size_t>(fi)];
+            for (size_t i = 1; i < f.wps.size(); ++i) {
+                detail::Pt a = detail::to_screen_f(t, v, f.wps[i - 1].x, f.wps[i - 1].z);
+                detail::Pt b = detail::to_screen_f(t, v, f.wps[i].x, f.wps[i].z);
+                if (!detail::clip(a, b, x0, y0, x1, y1)) continue;
+                uint32_t colour = flight_colour(k);
+                if (red(fi, i)) colour = kLegRed;
+                else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp)) colour = kLegGreen;
+                const Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour};
+                if (s.x1 == s.x2 && s.y1 == s.y2) continue;
+                if (pass == 1) out.push_back(s);
+                else for (const Segment& d : dashed(s)) out.push_back(d);
+            }
+        }
+    }
+    return out;
+}
+
+/// <summary>Which stock icon a waypoint of the selected flight gets (recon §41): the highlight for the selected one, the IP and target
+/// icons, else the plain waypoint icon.</summary>
+enum class Icon : uint8_t { Plain, Ip, Target, Highlight };
+inline Icon icon_for(const route::Waypoint& w, bool selected) {
+    if (selected) return Icon::Highlight;
+    if (w.objective || w.cmd == route::Cmd::Objective) return Icon::Target;
+    if (w.cmd == route::Cmd::Initial) return Icon::Ip;
+    return Icon::Plain;
 }
 
 /// <summary>The nearest movable waypoint of the listed flights within radius_px of the cursor.</summary>

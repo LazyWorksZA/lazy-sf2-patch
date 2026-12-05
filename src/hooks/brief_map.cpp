@@ -154,6 +154,7 @@ Key g_key;
 uint32_t g_data = 0;
 uint32_t g_serial = 0;
 route::Plan g_plan;
+std::vector<route::Issue> g_issues;
 std::vector<int> g_flights;
 int g_selected = -1;
 bool g_pool_full_told = false;
@@ -400,7 +401,7 @@ void apply() {
                                        static_cast<int>(std::lround(b.y)), 1, dsp::line_colour(kDimMark)});
         }
     }
-    for (const B::Segment& s : B::route_segments(*plan, g_flights, g_theatre, g_view, g_selected, true))
+    for (const B::Segment& s : B::route_segments_v2(*plan, g_flights, g_theatre, g_view, g_selected, g_selected_wp, g_issues))
         dsp::line_add(g_line, {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
     if (dragging) {  // the dragged point's two legs in amber
         const route::Flight& f = plan->flights[static_cast<size_t>(g_drag.flight)];
@@ -449,13 +450,14 @@ void apply() {
         const int fi = g_flights[k];
         if (fi < 0 || static_cast<size_t>(fi) >= plan->flights.size()) continue;
         const route::Flight& f = plan->flights[static_cast<size_t>(fi)];
-        const uint32_t colour = fi == g_selected || g_selected < 0 ? B::flight_colour(k) : B::dimmed(B::flight_colour(k));
+        const uint32_t colour = B::flight_colour(k);
         for (size_t i = 0; i < f.wps.size(); ++i) {
             const route::Waypoint& w = f.wps[i];
             const B::Px p = B::to_screen(g_theatre, g_view, w.x, w.z);
             if (!in_rect(p)) continue;
             const bool is_drag = dragging && fi == g_drag.flight && i == g_drag.wp;
-            const int kind = w.objective ? 2 : w.cmd == route::Cmd::Initial ? 1 : w.cmd == route::Cmd::Waypoint ? 0 : -1;
+            const B::Icon icon = B::icon_for(w, false);
+            const int kind = icon == B::Icon::Target ? 2 : icon == B::Icon::Ip ? 1 : 0;
             if (g_overview) {
                 if (w.cmd == route::Cmd::Marshal) put_marker(kMarker, colour, L"hold " + brief::detail::wide(brief::span_text(w.loiter)), colour, p, -1);
                 else if (w.objective) {
@@ -464,11 +466,8 @@ void apply() {
                 }
                 continue;
             }
-            if (fi != g_selected && g_selected >= 0) {
-                if (kind >= 0 || w.cmd == route::Cmd::Marshal) put_marker(kMarker, colour, std::wstring(), kLabelColour, p, kind);
-                continue;
-            }
-            std::wstring text = fi == g_selected || g_selected < 0 ? label_of(f, i) : std::wstring();
+            if (fi != g_selected) continue;  // the other flights are dashed lines only: no icons, no labels
+            std::wstring text = label_of(f, i);
             uint32_t text_colour = kLabelColour;
             if (is_drag) {
                 const float delta = route::detail::delta_of(g_plan.flights[static_cast<size_t>(fi)], f);
@@ -525,6 +524,7 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_serial = 0;
     g_data = 0;
     g_plan = route::Plan{};
+    g_issues.clear();
     g_flights.clear();
     g_selected = -1;
     g_selected_wp = -1;
@@ -691,6 +691,16 @@ void brief_map_frame(const BriefMapState& s) {
             }
         }
     }
+    {
+        static const std::vector<route::Issue> kNone;
+        const std::vector<route::Issue>& now = s.issues ? *s.issues : kNone;
+        bool same = now.size() == g_issues.size();
+        for (size_t i = 0; same && i < now.size(); ++i) same = now[i].flight == g_issues[i].flight && now[i].wp == g_issues[i].wp;
+        if (!same) {
+            g_issues = now;
+            ++g_data;
+        }
+    }
     if (*s.flights != g_flights) {
         g_flights = *s.flights;
         ++g_data;
@@ -753,12 +763,12 @@ void brief_map_event(const int* ev) {
             g_press.on = true;
             g_press.at = p;
             if (!g_overview) {
-                const std::vector<int> all = g_flights;
-                if (const auto drag = B::hit_test(g_plan, g_editable, g_theatre, g_view, p, kPickDrag); drag && in_list_of(g_flights, drag->flight)) {
+                const std::vector<int> only_selected = g_selected >= 0 ? std::vector<int>{g_selected} : std::vector<int>{};
+                if (const auto drag = B::hit_test(g_plan, g_editable, g_theatre, g_view, p, kPickDrag); drag && drag->flight == g_selected && in_list_of(g_flights, drag->flight)) {
                     g_press.kind = Press::Kind::Drag;
                     g_press.flight = drag->flight;
                     g_press.wp = drag->wp;
-                } else if (const auto wp = B::pick_waypoint(g_plan, all, g_theatre, g_view, p, kPickWp)) {
+                } else if (const auto wp = B::pick_waypoint(g_plan, only_selected, g_theatre, g_view, p, kPickWp)) {
                     g_press.kind = Press::Kind::Waypoint;
                     g_press.flight = wp->flight;
                     g_press.wp = wp->wp;
