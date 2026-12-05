@@ -1677,6 +1677,9 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         } else {
             LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
             post(kCmdPop, 0);  // no handler to close it: pop it so the brief comes back
+            g_popup_kind = PopupKind::None;
+            g_popup_request.clear();
+            brief_popup_refused();
         }
         return;
     }

@@ -81,4 +81,6 @@ void brief_changes_open();
 void brief_changes_frame();
 void brief_changes_click(int item);
 void brief_changes_close();
+/// <summary>A popup was refused as unidentified: forget that the brief opened one, so the next close is read right.</summary>
+void brief_popup_refused();
 }  // namespace LazyWorks::SF2Patch::hooks

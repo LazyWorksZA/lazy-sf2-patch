@@ -1033,6 +1033,14 @@ void brief_changes_close() {
     g_changes.active = false;
 }
 
+void brief_popup_refused() {
+    LOG("brief: a popup was refused; the popup and changes state is cleared");
+    g_modal.active = false;
+    g_modal.done = false;
+    g_changes.active = false;
+    g_popup_open = false;
+}
+
 void brief_screen_open() {
     g_open = true;
     g_popup_up = false;
