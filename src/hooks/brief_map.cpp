@@ -47,6 +47,13 @@ constexpr int kIconKinds = 3, kIconPool = 16, kHighlights = 2;
 constexpr const wchar_t* kIconFile[kIconKinds] = {L"WaypointIcon.tga", L"WaypointIPIcon.tga", L"WaypointTargetIcon.tga"};
 constexpr wchar_t kHighlightFile[] = L"HighlightIcon.tga";
 constexpr int kIconSize[kIconKinds] = {16, 16, 22}, kHighlightSize = 30;
+// The stock Planning Map's unit icons (24-bit BMPs, no alpha: they draw as squares, as on the stock map) and the target area TGA.
+constexpr int kUnitKinds = 5, kUnitPoolAir = 64, kUnitPoolNaval = 16;
+constexpr int kUnitAirSize = 32, kTargetAreaSize = 64, kPickUnit = kUnitAirSize / 2;
+constexpr wchar_t kUnitFile[kUnitKinds][32] = {L"TargetAreaIcon.tga", L"FriendlyNavalUnitIcon.bmp", L"EnemyNavalUnitIcon.bmp",
+                                               L"FriendlyAircraftIcon.bmp", L"EnemyAircraftIcon.bmp"};
+constexpr int kUnitPool[kUnitKinds] = {1, kUnitPoolNaval, kUnitPoolNaval, kUnitPoolAir, kUnitPoolAir};
+constexpr int kUnitSize[kUnitKinds] = {kTargetAreaSize, kUnitAirSize, kUnitAirSize, kUnitAirSize, kUnitAirSize};
 constexpr int kDragSlop = 3, kPickWp = 10, kPickDrag = 9, kPickRoute = 6;
 
 /// <summary>The current theatre's [Map] record as TerrainEngine holds it (strings copied).</summary>
@@ -141,6 +148,10 @@ void* g_line_top = nullptr;  // the selected flight, created after g_line so it 
 TextNode g_text[kPool];
 IconNode g_icon[kIconKinds][kIconPool], g_highlight[kHighlights];
 bool g_icons_ok = false;
+IconNode g_unit[kUnitKinds][kUnitPoolAir];
+bool g_units_ok = false;
+std::vector<units::Icon> g_units;
+bool g_units_full_told = false;
 std::vector<int> g_editable;
 int g_selected_wp = -1;
 bool g_overview = false;
@@ -251,6 +262,12 @@ int destroy_nodes() {
                 dsp::destroy_surface(g_dsp, &i.node);
                 ++n;
             }
+        for (auto& kind : g_unit)
+            for (IconNode& i : kind)
+                if (i.node) {
+                    dsp::destroy_surface(g_dsp, &i.node);
+                    ++n;
+                }
         if (g_line) {
             dsp::destroy_line(g_dsp, &g_line);
             ++n;
@@ -269,7 +286,10 @@ int destroy_nodes() {
     for (auto& kind : g_icon)
         for (IconNode& i : kind) i = IconNode{};
     for (IconNode& i : g_highlight) i = IconNode{};
+    for (auto& kind : g_unit)
+        for (IconNode& i : kind) i = IconNode{};
     g_icons_ok = false;
+    g_units_ok = false;
     g_line = nullptr;
     g_line_top = nullptr;
     for (void*& s : g_surface) s = nullptr;
@@ -369,6 +389,31 @@ void set_icon(IconNode& n, bool visible, int cx, int cy, int size) {
     }
 }
 
+/// <summary>Puts the unit icons where the stock map would: the same transform the waypoints use, centred, a fixed size at every zoom,
+/// hidden outside the map rectangle.</summary>
+void place_units() {
+    if (!g_units_ok) return;
+    int used[kUnitKinds] = {};
+    bool full = false;
+    for (const units::Icon& ic : g_units) {
+        const int kind = ic.kind == units::Kind::TargetArea ? 0 : ic.kind == units::Kind::FriendNaval ? 1 : ic.kind == units::Kind::EnemyNaval ? 2
+                         : ic.kind == units::Kind::FriendAir ? 3 : 4;
+        const B::Px p = B::to_screen(g_theatre, g_view, static_cast<float>(ic.x), static_cast<float>(ic.y));
+        if (!in_rect(p)) continue;
+        if (used[kind] >= kUnitPool[kind]) {
+            full = true;
+            continue;
+        }
+        set_icon(g_unit[kind][used[kind]++], true, p.x, p.y, kUnitSize[kind]);
+    }
+    for (int kind = 0; kind < kUnitKinds; ++kind)
+        for (int i = used[kind]; i < kUnitPool[kind]; ++i) set_icon(g_unit[kind][i], false, 0, 0, 0);
+    if (full && !g_units_full_told) {
+        g_units_full_told = true;
+        LOG("map icons: %d icons, pool full", static_cast<int>(g_units.size()));
+    }
+}
+
 /// <summary>Puts every node where the view and the plan say.</summary>
 void apply() {
     const B::detail::Pt tl = B::detail::top_left(g_theatre, g_view);
@@ -395,6 +440,8 @@ void apply() {
         drawn = B::moved(g_plan, g_drag.flight, g_drag.wp, dx, dz);
         plan = &drawn;
     }
+
+    place_units();
 
     dsp::line_clear(g_line);
     dsp::line_clear(g_line_top);
@@ -527,6 +574,8 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_ok = false;
     g_panning = g_moved = false;
     g_pool_full_told = false;
+    g_units_full_told = false;
+    g_units.clear();
     g_notches = 0;
     g_key = Key{};
     g_serial = 0;
@@ -610,6 +659,29 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
             for (IconNode& n : kind) n = IconNode{};
         for (IconNode& n : g_highlight) n = IconNode{};
         LOG("brief map: the stock waypoint icons could not be loaded; glyph markers are used");
+    }
+    // The stock unit icons: the target area first, then naval, then aircraft, so later kinds draw above earlier ones; all before the
+    // line nodes so the routes draw over them. A failed load leaves the unit icons out and the map working.
+    g_units_ok = true;
+    for (int kind = 0; kind < kUnitKinds && g_units_ok; ++kind)
+        for (int i = 0; i < kUnitPool[kind]; ++i) {
+            IconNode& n = g_unit[kind][i];
+            n.node = dsp::load_surface(g_dsp, kUnitFile[kind]);
+            if (!n.node) {
+                g_units_ok = false;
+                LOG("map icons: %ls could not be loaded; the unit icons are off", kUnitFile[kind]);
+                break;
+            }
+            dsp::surface_size(n.node, kUnitSize[kind], kUnitSize[kind]);
+            dsp::surface_clip(n.node, g_rect);
+            dsp::surface_visible(n.node, false);
+        }
+    if (!g_units_ok) {
+        for (auto& kind : g_unit)
+            for (IconNode& n : kind) {
+                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
+                n = IconNode{};
+            }
     }
     g_line = dsp::create_line(g_dsp);
     if (!g_line) {
@@ -716,6 +788,20 @@ void brief_map_frame(const BriefMapState& s) {
             ++g_data;
         }
     }
+    if (s.units) {
+        const std::vector<units::Icon>& now = *s.units;
+        bool same = now.size() == g_units.size();
+        for (size_t i = 0; same && i < now.size(); ++i)
+            same = now[i].kind == g_units[i].kind && now[i].x == g_units[i].x && now[i].y == g_units[i].y && now[i].flight == g_units[i].flight;
+        if (!same) {
+            g_units = now;
+            ++g_data;
+            LOG("map icons: %d icons", static_cast<int>(g_units.size()));
+        }
+    } else if (!g_units.empty()) {
+        g_units.clear();
+        ++g_data;
+    }
     if (*s.flights != g_flights) {
         g_flights = *s.flights;
         ++g_data;
@@ -791,6 +877,13 @@ void brief_map_event(const int* ev) {
             }
             if (g_press.kind == Press::Kind::None) {
                 const int fi = B::pick_route(g_plan, g_flights, g_theatre, g_view, p, kPickRoute);
+                if (fi >= 0) {
+                    g_press.kind = Press::Kind::Route;
+                    g_press.flight = fi;
+                }
+            }
+            if (g_press.kind == Press::Kind::None) {
+                const int fi = B::pick_unit(g_units, g_flights, g_theatre, g_view, p, kPickUnit);
                 if (fi >= 0) {
                     g_press.kind = Press::Kind::Route;
                     g_press.flight = fi;

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "map_units.h"
 #include "route_check.h"
 #include "route_plan.h"
 
@@ -295,6 +296,18 @@ inline int pick_route(const route::Plan& plan, const std::vector<int>& flights, 
         }
     }
     return best;
+}
+
+/// <summary>The brief flight index of the topmost (last in order) friendly-air icon within half_px (a square) of p whose flight is in
+/// `listed`; -1 for none.</summary>
+inline int pick_unit(const std::vector<units::Icon>& icons, const std::vector<int>& listed, const Theatre& t, const View& v, Px p, int half_px) {
+    for (size_t i = icons.size(); i-- > 0;) {
+        const units::Icon& ic = icons[i];
+        if (ic.kind != units::Kind::FriendAir || std::find(listed.begin(), listed.end(), ic.flight) == listed.end()) continue;
+        const detail::Pt s = detail::to_screen_f(t, v, ic.x, ic.y);
+        if (std::fabs(s.x - p.x) <= half_px && std::fabs(s.y - p.y) <= half_px) return ic.flight;
+    }
+    return -1;
 }
 
 /// <summary>The plan with one waypoint of one flight put at (x, z) metres; the altitude and everything else stay.</summary>

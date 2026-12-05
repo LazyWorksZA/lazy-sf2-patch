@@ -188,6 +188,7 @@ struct BriefMapState {
     int selected_wp = -1;                        // the selected waypoint of it (the route editor)
     bool overview = false;                       // only the marshal points and targets are marked
     const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
+    const std::vector<units::Icon>* units = nullptr;    // the stock map's unit icons (map_units.h); null draws none
     uint32_t serial = 0;
 };
 /// <summary>What the map saw the pilot do: a click on a waypoint or on a route, a drag dropped, or a wheel notch with the cursor outside the map

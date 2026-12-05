@@ -12943,6 +12943,17 @@ void brief_map_tests() {
                    M::movable(wp(R::Cmd::Initial, 0, 0)) && M::movable(wp(R::Cmd::Marshal, 0, 0)),
                "brief map: which commands move");
     }
+    {   // units_pick: the friendly-air icon under the cursor
+        namespace U = LazyWorks::SF2Patch::units;
+        const M::Px at = M::to_screen(th, v, 500000, 500000);
+        std::vector<U::Icon> ic = {{U::Kind::FriendAir, 500000, 500000, 2}, {U::Kind::FriendAir, 500000, 500000, 5}};
+        expect(M::pick_unit(ic, {2, 5}, th, v, at, 16) == 5, "units_pick: the topmost (last) icon wins");
+        expect(M::pick_unit(ic, {2}, th, v, at, 16) == 2, "units_pick: only listed flights");
+        std::vector<U::Icon> en = {{U::Kind::EnemyAir, 500000, 500000, 3}};
+        expect(M::pick_unit(en, {3}, th, v, at, 16) == -1, "units_pick: enemy icons are not picked");
+        expect(M::pick_unit(ic, {2, 5}, th, v, M::Px{at.x + 17, at.y}, 16) == -1, "units_pick: 17 px away misses");
+        expect(M::pick_unit(ic, {2, 5}, th, v, M::Px{at.x + 15, at.y - 15}, 16) == 5, "units_pick: 15 px away hits");
+    }
     {   // picking, moving, dimming, and the flat shapes
         R::Plan pp;
         pp.flights.resize(2);
