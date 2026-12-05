@@ -15500,6 +15500,10 @@ void brief_v2_state_tests() {
             const B::ToolState fr = B::tool_state(t, s, p, true, true, why);
             expect(!fr.enabled && fr.hint == L"Launched: the plan is frozen", "v2_toolbar_rules: frozen");
         }
+        s.wp = 6;
+        const B::ToolState last = B::tool_state(B::Tool::NewWp, s, p, true, false, why);
+        expect(!last.enabled && last.hint == L"Select a waypoint before the last one", "v2_toolbar_rules: no new waypoint after the last point");
+        s.wp = 3;
         for (const B::Tool t : {B::Tool::Prev, B::Tool::Next, B::Tool::ZoomIn, B::Tool::ZoomOut})
             expect(B::tool_state(t, s, p, false, true, why).enabled, "v2_toolbar_rules: view tools always enabled");
         expect(B::tool_state(B::Tool::NewWp, s, p, true, false, why).enabled && B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled,

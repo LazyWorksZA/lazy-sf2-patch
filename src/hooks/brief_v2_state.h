@@ -88,6 +88,16 @@ inline State on_plan_changed(State s, const route::Plan& p) {
     return s;
 }
 
+/// <summary>The point NEW_WP inserts after: the selected waypoint (the first when none is selected). None when no flight is selected or
+/// nothing follows that point (a waypoint cannot go after the last one).</summary>
+inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s) {
+    if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return std::nullopt;
+    const size_t n = p.flights[static_cast<size_t>(s.flight)].wps.size();
+    const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
+    if (at + 1 >= n) return std::nullopt;
+    return at;
+}
+
 /// <summary>Whether a toolbar button works now. Frozen (launched) wins over the lead's reason, which wins over the per-tool reasons.</summary>
 inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool can_edit, bool frozen, const std::wstring& lead_hint) {
     if (t == Tool::Prev || t == Tool::Next || t == Tool::ZoomIn || t == Tool::ZoomOut) return {true, L""};
@@ -98,6 +108,7 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
     switch (t) {
     case Tool::NewWp:
         if (f.wps.size() >= route::kMaxWaypoints) return {false, L"No more waypoints (" + std::to_wstring(route::kMaxWaypoints) + L")"};
+        if (!new_wp_anchor(p, s)) return {false, L"Select a waypoint before the last one"};
         return {true, L""};
     case Tool::Trash:
         if (s.wp < 0) return {false, L"Select a waypoint"};
@@ -108,16 +119,6 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
         return {true, L""};
     default: return {true, L""};
     }
-}
-
-/// <summary>The point NEW_WP inserts after: the selected waypoint (the first when none is selected). None when no flight is selected or
-/// nothing follows that point (a waypoint cannot go after the last one).</summary>
-inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s) {
-    if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return std::nullopt;
-    const size_t n = p.flights[static_cast<size_t>(s.flight)].wps.size();
-    const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
-    if (at + 1 >= n) return std::nullopt;
-    return at;
 }
 
 /// <summary>The change log text of a toolbar or drag change: "OYSTER added Waypoint 5" (the point's index + 1, as leg_rows names it).</summary>

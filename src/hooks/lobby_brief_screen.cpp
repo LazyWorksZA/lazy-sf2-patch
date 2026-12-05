@@ -48,7 +48,8 @@ perf::Card g_card;
 struct ToolSlot {
     int item;
     brief::Tool tool;
-    int on;
+    int on;            // the last enabled state the game was given (-1: none yet)
+    bool enabled = false;  // the rule's verdict, kept even when the game call is refused
     std::wstring hint;
 };
 ToolSlot g_tools[7] = {{I::kNewWp, brief::Tool::NewWp, -1, {}}, {I::kTrash, brief::Tool::Trash, -1, {}}, {I::kEdit, brief::Tool::Edit, -1, {}},
@@ -236,6 +237,7 @@ void update_tools(const M::Who& who) {
     for (ToolSlot& s : g_tools) {
         const brief::ToolState ts = brief::tool_state(s.tool, g_st, g_plan, can, frozen, L"Only the flight's lead can change its route");
         s.hint = ts.hint;
+        s.enabled = ts.enabled;
         const int on = ts.enabled ? 1 : 0;
         if (on != s.on && M::set_enabled(s.item, ts.enabled)) s.on = on;
     }
@@ -452,7 +454,7 @@ void tool_trash() {
 /// <summary>A toolbar click. A disabled tool says why on the hint strip; EDIT does nothing yet (Task 9 opens the edit box from it).</summary>
 void tool_click(int i) {
     const ToolSlot& s = g_tools[i];
-    if (s.on == 0) {
+    if (!s.enabled) {
         if (!s.hint.empty()) note(s.hint);
         return;
     }
@@ -534,7 +536,7 @@ void brief_screen_event(const int* ev) {
     // A disabled button may swallow its click: its reason is told from the release over it.
     if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
         const int item = M::pointer_item();
-        if (item >= I::kNewWp && item <= I::kZoomOut && g_tools[item - I::kNewWp].on == 0) tool_click(item - I::kNewWp);
+        if (item >= I::kNewWp && item <= I::kZoomOut && !g_tools[item - I::kNewWp].enabled) tool_click(item - I::kNewWp);
     }
 }
 

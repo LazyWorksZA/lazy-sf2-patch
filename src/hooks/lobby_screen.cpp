@@ -53,7 +53,7 @@ constexpr int kListGetTop = 0x30 / 4;       // GetTopRow(): the scroll position
 constexpr int kListSetTop = 0x34 / 4;       // SetTopRow(n)
 constexpr int kCellLeft = 10;               // SetCell flags the stock name columns use: left-aligned at the column
 constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
-// The HOTSPOT item's interface (GetItem type 3); see lazy-sf2-recon: recon-notes §42.2, §42.3.
+// The HOTSPOT item's interface (GetItem type 3); see lazy-sf2-recon: recon-notes sections 42.2 and 42.3.
 constexpr int kIfaceHotspot = 3;
 constexpr DWORD kHotspotVtableRva = 0x2fac4;  // MenuSystem.dll
 constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
