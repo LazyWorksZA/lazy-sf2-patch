@@ -1416,7 +1416,7 @@ bool hangar_back(void* mnu, const char* how) {
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
     if (g_in_hangar > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0 && hangar_back(mnu, "fly command"))
         return;
-    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0) {
+    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && net_session_role() != NetRole::None) {
         static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
         if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
         logged = true;

@@ -3614,7 +3614,10 @@ void lobby_splice_tests() {
         // The items: the stock frame's buttons at the stock y, nothing in the map, nothing beyond the screen.
         expect(has(scr, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kBack, L"TextPosition=48,694") &&
                    has(scr, BI::kReady, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kReady, L"TextPosition=976,694") &&
-                   has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
+                   has(scr, BI::kReady, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(scr, BI::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+                   has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kReadyOn, L"TextStringID=" + std::wstring(kLobbyBlankKey)) &&
+                   s.find(L"ForegroundColor=232,176,74") != std::wstring::npos && s.find(L"ForegroundColor=243,201,110") == std::wstring::npos &&
+                   has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
                    has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&

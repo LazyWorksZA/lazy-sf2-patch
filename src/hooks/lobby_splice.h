@@ -93,6 +93,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_CHANGES", L"Changes..."},
     {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
     {L"TXT_LAZY_BRIEF_B44", L"                                            "},
+    {L"TXT_LAZY_BRIEF_B16", L"                "},
     {L"TXT_LAZY_BRIEF_B66", L"                                                                  "},
 };
 
@@ -255,9 +256,9 @@ inline constexpr int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626,
 namespace brief_item {
 namespace v2 {
 namespace L = brief_layout::v2;
-inline constexpr int kBack = 1, kReady = 2, kReadyOn = 3, kTitle = 4, kMission = 5;
+inline constexpr int kBack = 1, kReady = 2, kReadyLabel = 3, kReadyOn = 4, kTitle = 5, kMission = 6;
 inline constexpr int kTabs = L::kTabs, kFlightRows = L::kFlightRows, kLegRows = L::kLegRows;
-inline constexpr int kTab = 6, kTabText = kTab + kTabs, kTabSel = kTabText + kTabs;                    // click area, text, selected (blue) text
+inline constexpr int kTab = 7, kTabText = kTab + kTabs, kTabSel = kTabText + kTabs;                    // click area, text, selected (blue) text
 /// <summary>A flight row: the click area, the callsign (normal and selected), take-off and TOT (normal, amber when set by hand; the TOT red when it is wrong).</summary>
 enum FlightItem { kFlBtn = 0, kFlName, kFlNameSel, kFlTakeoff, kFlTakeoffAmber, kFlTot, kFlTotAmber, kFlTotWarn };
 inline constexpr int kFlight = kTabSel + kTabs, kFlightItems = 8;
@@ -283,7 +284,7 @@ struct Range {
 };
 /// <summary>Every group of numbers, in order: they tile 1..kCount without a gap or an overlap (a unit test holds it).</summary>
 inline constexpr Range kGroups[] = {
-    {kBack, 5},       {kTab, kTabs * 3},   {kFlight, kFlightItems * kFlightRows}, {kFlightHead, 3}, {kPerf, 1},       {kLegHead, 4},
+    {kBack, 6},       {kTab, kTabs * 3},   {kFlight, kFlightItems * kFlightRows}, {kFlightHead, 3}, {kPerf, 1},       {kLegHead, 4},
     {kLeg, kLegItems * kLegRows}, {kUp, 3}, {kReason, L::kReasonLines},            {kLoadout, 1},    {kChanges, 1},   {kHint, 1},
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };

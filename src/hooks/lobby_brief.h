@@ -347,7 +347,7 @@ inline std::vector<LegRow> leg_table(const route::Flight& f, const route::Flight
         r.time = detail::wide(span_text(route::leg_time(f, i)));
         if (same) {
             const float d = route::leg_time(f, i) - route::leg_time(*before, i);
-            if (std::fabs(d) >= 0.5f) r.time += d > 0 ? L" \u25B2" : L" \u25BC";
+            if (std::fabs(d) >= 0.5f) r.time += std::wstring(L" ") + (d > 0 ? kUp : kDown);
             r.changed = !detail::wp_same(f.wps[i], before->wps[i]) || !detail::wp_same(f.wps[i - 1], before->wps[i - 1]);
         }
         r.profile = i == 1 ? L"Climb" : w.alt >= 3000.0f ? L"Hi" : w.alt < 1000.0f ? L"Lo" : L"Mid";

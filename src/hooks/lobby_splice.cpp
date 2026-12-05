@@ -277,6 +277,7 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
     auto numbered = [&](const wchar_t* base, int idx) { return std::wstring(base) + std::to_wstring(idx); };
     num(L"Back", I::kBack);
     num(L"Ready", I::kReady);
+    num(L"ReadyLabel", I::kReadyLabel);
     num(L"ReadyOn", I::kReadyOn);
     num(L"Title", I::kTitle);
     num(L"Mission", I::kMission);
@@ -309,7 +310,9 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
 
     // The stock frame: the top bar's mission line (the title is the style's own place), the grey bar's two buttons, the hint strip.
     ini.button(n.at(I::kBack), L"", L"LargerTextLeft", L"TXT_LAZY_BRIEF_BACK", L::kBackX, L::kBarTextY, L"TXT_LAZY_BRIEF_BACK_INFO");
-    ini.button(n.at(I::kReady), L"", L"LargerTextRight", L"TXT_LAZY_LOBBY_READY", L::kRightX, L::kBarTextY, L"TXT_LAZY_BRIEF_READY_INFO");
+    // Ready: a blank click area, then the label in the normal colour and the blue "Ready (tick)" over it: the menu code fills one at a time.
+    ini.button(n.at(I::kReady), L"", L"LargerTextRight", L"TXT_LAZY_BRIEF_B16", L::kRightX, L::kBarTextY, L"TXT_LAZY_BRIEF_READY_INFO");
+    ini.text(n.at(I::kReadyLabel), L"LargerTextRight", L"TXT_LAZY_LOBBY_READY", L::kRightX, L::kBarTextY);
     ini.text(n.at(I::kReadyOn), kReadyOnStyle, kLobbyBlankKey, L::kRightX, L::kBarTextY);
     ini.text(n.at(I::kTitle), L"LazyLobbyTitleText", L"TXT_LAZY_BRIEF_TITLE", -1, -1);
     ini.text(n.at(I::kMission), kMuted, kLobbyBlankKey, L::kMissionX, L::kMissionY);
@@ -569,7 +572,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
     };
     const Style styles[] = {{L"LazyRowOwnText", L"110,230,110"},   {L"LazyRowOtherText", L"130,180,255"}, {L"LazyRowOpenText", L"235,215,90"},
                             {L"LazyBriefGreyText", L"150,150,150"}, {L"LazyBriefText", L"230,232,235"},   {L"LazyBriefMuted", L"184,192,201"},
-                            {L"LazyBriefAmber", L"243,201,110"},    {L"LazyBriefWarn", L"240,168,160"},   {L"LazyBriefSelected", L"48,8,220"},
+                            {L"LazyBriefAmber", L"232,176,74"},    {L"LazyBriefWarn", L"240,168,160"},   {L"LazyBriefSelected", L"48,8,220"},
                             {L"LazyBriefReadyOn", L"48,8,220", 20, true, true, true},
                             {L"LazyBriefHint", L"255,255,255", 16, false, false, true, true}};
     for (const Style& st : styles) {

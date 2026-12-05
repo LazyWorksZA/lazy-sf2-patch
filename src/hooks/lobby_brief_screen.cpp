@@ -22,6 +22,7 @@ void go_back() { M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? I::k
 
 void brief_screen_open() {
     g_open = true;
+    lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     LOG("lobby: brief screen opened");
 }
 
