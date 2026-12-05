@@ -154,14 +154,6 @@ bool read_unit_scene(int viewer_flight, units::Scene* out) {
 
     read_bases(m, &out->bases);
 
-    static bool logged_mask = false;
-    uint32_t mask = 0;
-    if (read_side_mask(&mask)) out->side_mask = mask;
-    if (!logged_mask) {
-        logged_mask = true;
-        LOG("map icons: side mask 0x%x (neutral bit not read: a pair of different sides counts as opposing)", out->side_mask);
-    }
-
     if (viewer_flight >= 0 && static_cast<size_t>(viewer_flight) < out->flights.size()) {
         out->viewer = viewer_flight;
         // The target area sits in the same table the stock slot +0x188 reads: the base entry with the flight's target area id.
@@ -171,6 +163,24 @@ bool read_unit_scene(int viewer_flight, units::Scene* out) {
             out->have_target_pos = true;
             out->target_x = out->bases[static_cast<size_t>(v.target_area)].x;
             out->target_y = out->bases[static_cast<size_t>(v.target_area)].y;
+        }
+    }
+    {  // the side mask is used only when it can tell two sides apart and holds the viewer's side; logged on change
+        static uint32_t last_raw = 0xdeadbeef;
+        static int last_why = -1;
+        uint32_t raw = 0;
+        const bool have = read_side_mask(&raw);
+        int why = 0;  // 0 used, 1 unreadable, 2 fewer than two bits, 3 viewer side not in it
+        if (!have) why = 1;
+        else if ((raw & (raw - 1)) == 0) why = 2;
+        else if (out->viewer >= 0 && (out->flights[static_cast<size_t>(out->viewer)].side & raw) == 0) why = 3;
+        out->side_mask = why == 0 ? raw : 0;
+        if (raw != last_raw || why != last_why) {
+            last_raw = raw;
+            last_why = why;
+            static const char* kWhy[] = {"used", "unreadable", "fewer than two bits", "does not hold the viewer's side"};
+            LOG("map icons: side mask 0x%x %s%s (neutral bit not read: a pair of different sides counts as opposing)", raw, kWhy[why],
+                why == 0 ? "" : "; sides compare by equality");
         }
     }
     static int last[4] = {-2, -2, -2, -2};  // logged once per change, not per call

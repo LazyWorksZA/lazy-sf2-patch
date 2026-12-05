@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <optional>
 #include <set>
@@ -206,6 +207,13 @@ void refresh_units(const M::Who& who) {
     for (const route::Flight& f : g_plan.flights) {
         mix(static_cast<uint64_t>(f.section));
         for (const char c : f.name) mix(static_cast<unsigned char>(c));
+        if (!f.wps.empty()) {
+            uint32_t bits[2];
+            std::memcpy(&bits[0], &f.wps.front().x, 4);
+            std::memcpy(&bits[1], &f.wps.front().z, 4);
+            mix(bits[0]);
+            mix(bits[1]);
+        }
     }
     if (g_units_read && viewer == g_units_viewer && sig == g_units_sig) return;
     const ULONGLONG now = GetTickCount64();
@@ -225,6 +233,16 @@ void refresh_units(const M::Who& who) {
         if (!g_units_fail_told) {
             g_units_fail_told = true;
             LOG("map icons: the mission's unit lists could not be read; no unit icons (retrying)");
+        }
+        return;
+    }
+    if (scene.flights.size() != g_plan.flights.size()) {  // the MSN's list and the brief's plan must line up, or the viewer could be an enemy
+        g_units.clear();
+        g_units_read = false;
+        g_units_retry_at = now + 1000;
+        if (!g_units_fail_told) {
+            g_units_fail_told = true;
+            LOG("map icons: mission has %d flights, the brief %d; no icons", static_cast<int>(scene.flights.size()), static_cast<int>(g_plan.flights.size()));
         }
         return;
     }
