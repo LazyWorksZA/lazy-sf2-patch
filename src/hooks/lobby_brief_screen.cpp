@@ -1000,7 +1000,7 @@ void brief_screen_activate(bool on_top) {
         g_dirty = true;
         g_next = 0;
     }
-    LOG("brief: the edit popup %s", on_top ? "closed" : "opened");
+    LOG("brief: the brief is %s", on_top ? "uncovered" : "covered");
 }
 
 void brief_popup_open() {

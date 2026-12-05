@@ -1655,7 +1655,9 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         // The kind is what the brief asked for; the probe items only confirm it (they are logged, not trusted: live 2026-12-05 the changes
         // probe did not resolve at Init, so the popup was taken for a stray screen).
         const PopupKind asked = g_popup_request.take();
-        if (again == g_mnu && asked != PopupKind::None) {
+        LOG("lobby: popup init: MNU service again=%p brief's=%p, asked kind %d", again, g_mnu, static_cast<int>(asked));
+        // Identified by the request (same sys as the live brief), not by the service pointer: live 2026-12-05 `again != g_mnu` rejected every popup.
+        if (asked != PopupKind::None) {
             const bool confirmed = asked == PopupKind::Edit ? item_iface(brief_item::popup::kSpeed, kIfaceEdit) != nullptr
                                                            : list_of(brief_item::changes::kProbe) != nullptr;
             LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
