@@ -151,6 +151,7 @@ bool g_icons_ok = false;
 IconNode g_unit[kUnitKinds][kUnitPoolAir];
 bool g_units_ok = false;
 std::vector<units::Icon> g_units;
+std::vector<units::Icon> g_units_shown;  // the icons actually drawn (in the rect, not dropped by a full pool): the clickable ones
 bool g_units_full_told = false;
 std::vector<int> g_editable;
 int g_selected_wp = -1;
@@ -251,6 +252,12 @@ int destroy_nodes() {
                 dsp::destroy_text(g_dsp, &t.node);
                 ++n;
             }
+        for (auto& kind : g_unit)
+            for (IconNode& i : kind)
+                if (i.node) {
+                    dsp::destroy_surface(g_dsp, &i.node);
+                    ++n;
+                }
         for (auto& kind : g_icon)
             for (IconNode& i : kind)
                 if (i.node) {
@@ -262,12 +269,6 @@ int destroy_nodes() {
                 dsp::destroy_surface(g_dsp, &i.node);
                 ++n;
             }
-        for (auto& kind : g_unit)
-            for (IconNode& i : kind)
-                if (i.node) {
-                    dsp::destroy_surface(g_dsp, &i.node);
-                    ++n;
-                }
         if (g_line) {
             dsp::destroy_line(g_dsp, &g_line);
             ++n;
@@ -290,6 +291,7 @@ int destroy_nodes() {
         for (IconNode& i : kind) i = IconNode{};
     g_icons_ok = false;
     g_units_ok = false;
+    g_units_shown.clear();
     g_line = nullptr;
     g_line_top = nullptr;
     for (void*& s : g_surface) s = nullptr;
@@ -395,6 +397,7 @@ void place_units() {
     if (!g_units_ok) return;
     int used[kUnitKinds] = {};
     bool full = false;
+    g_units_shown.clear();
     for (const units::Icon& ic : g_units) {
         const int kind = ic.kind == units::Kind::TargetArea ? 0 : ic.kind == units::Kind::FriendNaval ? 1 : ic.kind == units::Kind::EnemyNaval ? 2
                          : ic.kind == units::Kind::FriendAir ? 3 : 4;
@@ -405,6 +408,7 @@ void place_units() {
             continue;
         }
         set_icon(g_unit[kind][used[kind]++], true, p.x, p.y, kUnitSize[kind]);
+        g_units_shown.push_back(ic);
     }
     for (int kind = 0; kind < kUnitKinds; ++kind)
         for (int i = used[kind]; i < kUnitPool[kind]; ++i) set_icon(g_unit[kind][i], false, 0, 0, 0);
@@ -576,6 +580,7 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_pool_full_told = false;
     g_units_full_told = false;
     g_units.clear();
+    g_units_shown.clear();
     g_notches = 0;
     g_key = Key{};
     g_serial = 0;
@@ -626,6 +631,29 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
         fail("no map picture could be loaded", L"The map picture could not be loaded.");
         return;
     }
+    // The stock unit icons: the target area first, then naval, then aircraft, so later kinds draw above earlier ones; all before the
+    // waypoint icons and the line nodes so the routes and markers draw over them. A failed load leaves the unit icons out and the map working.
+    g_units_ok = true;
+    for (int kind = 0; kind < kUnitKinds && g_units_ok; ++kind)
+        for (int i = 0; i < kUnitPool[kind]; ++i) {
+            IconNode& n = g_unit[kind][i];
+            n.node = dsp::load_surface(g_dsp, kUnitFile[kind]);
+            if (!n.node) {
+                g_units_ok = false;
+                LOG("map icons: %ls could not be loaded; the unit icons are off", kUnitFile[kind]);
+                break;
+            }
+            dsp::surface_size(n.node, kUnitSize[kind], kUnitSize[kind]);
+            dsp::surface_clip(n.node, g_rect);
+            dsp::surface_visible(n.node, false);
+        }
+    if (!g_units_ok) {
+        for (auto& kind : g_unit)
+            for (IconNode& n : kind) {
+                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
+                n = IconNode{};
+            }
+    }
     g_icons_ok = true;
     for (int kind = 0; kind < kIconKinds && g_icons_ok; ++kind)
         for (IconNode& n : g_icon[kind]) {
@@ -659,29 +687,6 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
             for (IconNode& n : kind) n = IconNode{};
         for (IconNode& n : g_highlight) n = IconNode{};
         LOG("brief map: the stock waypoint icons could not be loaded; glyph markers are used");
-    }
-    // The stock unit icons: the target area first, then naval, then aircraft, so later kinds draw above earlier ones; all before the
-    // line nodes so the routes draw over them. A failed load leaves the unit icons out and the map working.
-    g_units_ok = true;
-    for (int kind = 0; kind < kUnitKinds && g_units_ok; ++kind)
-        for (int i = 0; i < kUnitPool[kind]; ++i) {
-            IconNode& n = g_unit[kind][i];
-            n.node = dsp::load_surface(g_dsp, kUnitFile[kind]);
-            if (!n.node) {
-                g_units_ok = false;
-                LOG("map icons: %ls could not be loaded; the unit icons are off", kUnitFile[kind]);
-                break;
-            }
-            dsp::surface_size(n.node, kUnitSize[kind], kUnitSize[kind]);
-            dsp::surface_clip(n.node, g_rect);
-            dsp::surface_visible(n.node, false);
-        }
-    if (!g_units_ok) {
-        for (auto& kind : g_unit)
-            for (IconNode& n : kind) {
-                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
-                n = IconNode{};
-            }
     }
     g_line = dsp::create_line(g_dsp);
     if (!g_line) {
@@ -883,7 +888,7 @@ void brief_map_event(const int* ev) {
                 }
             }
             if (g_press.kind == Press::Kind::None) {
-                const int fi = B::pick_unit(g_units, g_flights, g_theatre, g_view, p, kPickUnit);
+                const int fi = B::pick_unit(g_units_shown, g_flights, g_theatre, g_view, p, kPickUnit);
                 if (fi >= 0) {
                     g_press.kind = Press::Kind::Route;
                     g_press.flight = fi;

@@ -53,6 +53,8 @@ bool g_units_read = false;
 int g_units_viewer = -2;
 uint64_t g_units_sig = 0;
 bool g_units_axis_told = false;
+bool g_units_fail_told = false;
+ULONGLONG g_units_retry_at = 0;  // after a failed read: the next try
 perf::Card g_card;
 // The toolbar, in board order: its item and tool, the last enabled state set (-1: not set yet) and the reason shown when it is disabled.
 struct ToolSlot {
@@ -206,16 +208,29 @@ void refresh_units(const M::Who& who) {
         for (const char c : f.name) mix(static_cast<unsigned char>(c));
     }
     if (g_units_read && viewer == g_units_viewer && sig == g_units_sig) return;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_units_read && now < g_units_retry_at) return;
+    if (viewer < 0) {
+        g_units.clear();
+        g_units_read = true;
+        g_units_viewer = viewer;
+        g_units_sig = sig;
+        return;
+    }
+    units::Scene scene;
+    if (!read_unit_scene(viewer, &scene)) {  // tried again at most once a second
+        g_units.clear();
+        g_units_read = false;
+        g_units_retry_at = now + 1000;
+        if (!g_units_fail_told) {
+            g_units_fail_told = true;
+            LOG("map icons: the mission's unit lists could not be read; no unit icons (retrying)");
+        }
+        return;
+    }
     g_units_read = true;
     g_units_viewer = viewer;
     g_units_sig = sig;
-    g_units.clear();
-    if (viewer < 0) return;
-    units::Scene scene;
-    if (!read_unit_scene(viewer, &scene)) {
-        LOG("map icons: the mission's unit lists could not be read; no unit icons");
-        return;
-    }
     g_units = units::unit_icons(scene);
     if (!g_units_axis_told && scene.viewer >= 0 && static_cast<size_t>(scene.viewer) < scene.flights.size() && static_cast<size_t>(viewer) < g_plan.flights.size() &&
         !g_plan.flights[static_cast<size_t>(viewer)].wps.empty()) {
@@ -1148,6 +1163,8 @@ void brief_screen_open() {
     g_units.clear();
     g_units_read = false;
     g_units_axis_told = false;
+    g_units_fail_told = false;
+    g_units_retry_at = 0;
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
     LOG("lobby: brief screen opened");
 }
