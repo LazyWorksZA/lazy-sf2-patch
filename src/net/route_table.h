@@ -213,11 +213,13 @@ private:
         for (size_t i = 0; i < now.wps.size(); ++i)
             if (route_cmd_fixed(now.wps[i].cmd)) is.push_back(i);
         if (was.size() != is.size()) return false;
+        if (!was.empty() && is[0] != was[0]) return false;
         for (size_t k = 0; k < is.size(); ++k) {
+            if (k >= 1 && was[k] - was[k - 1] == 1 && is[k] - is[k - 1] != 1) return false;
             const RouteWaypoint& a = (*base)[was[k]];
             const RouteWaypoint& b = now.wps[is[k]];
             if (a.cmd != b.cmd || a.x != b.x || a.z != b.z || a.alt != b.alt || a.loiter != b.loiter) return false;
-            const bool prev_fixed = was[k] == 0 || is[k] == 0 || (route_cmd_fixed((*base)[was[k] - 1].cmd) && route_cmd_fixed(now.wps[is[k] - 1].cmd));
+            const bool prev_fixed = was[k] == 0 || route_cmd_fixed((*base)[was[k] - 1].cmd);
             if (prev_fixed && a.speed != b.speed) return false;
             if (a.cmd == kRouteCmdDepart && was[k] + 1 < base->size() && is[k] + 1 < now.wps.size() && (*base)[was[k] + 1].speed != now.wps[is[k] + 1].speed)
                 return false;

@@ -14077,6 +14077,29 @@ void route_table_tests() {
         expect(r == RouteResult::Stored, "the host may move a Depart point");
     }
     {
+        // Fixed points keep their neighbours: nothing new between Takeoff and Depart or inside the landing sequence.
+        RouteWaypoint to = rwp(1, 2), dep = rwp(2, 2), nav = rwp(3, 3), ap = rwp(4, 2), lu = rwp(5, 2);
+        to.cmd = 0;
+        dep.cmd = 1;
+        ap.cmd = 6;
+        lu.cmd = 7;
+        const std::vector<RouteWaypoint> start = {to, dep, nav, ap, lu};
+        auto try_insert = [&](size_t at) {
+            RouteTable u;
+            u.reset(77);
+            u.set_model(rmodel(77));
+            SeatLeads l6;
+            l6.add(seat_of(6, 0));
+            if (u.submit(redit(77, 0, {rflight(13, 6, start)}), kLoadoutSenderHost, l6) != RouteResult::Stored) return RouteResult::Invalid;
+            RouteEdit e = redit(77, 1, {rflight(13, 6, start)});
+            e.after[0].wps.insert(e.after[0].wps.begin() + static_cast<std::ptrdiff_t>(at), rwp(9, 4));
+            return u.submit(e, seat_of(6, 0), l6);
+        };
+        expect(try_insert(1) == RouteResult::FixedPoint, "a pilot's Waypoint between Takeoff and Depart is refused");
+        expect(try_insert(4) == RouteResult::FixedPoint, "a pilot's Waypoint between Approach and Line-up is refused");
+        expect(try_insert(2) == RouteResult::Stored, "a pilot's Waypoint between Depart and the next normal point is taken");
+    }
+    {
         // No table entry: the baseline is the host's own copy of the file's flight; the pilot's `before` counts for nothing.
         RouteTable w;
         w.reset(77);
