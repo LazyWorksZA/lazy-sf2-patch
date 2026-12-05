@@ -117,6 +117,8 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
+enum class PopupKind { Edit, Changes };
+PopupKind g_popup_kind = PopupKind::Edit;  // which of the brief's popups is live
 bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
@@ -1189,19 +1191,23 @@ void close_popup_screen() {
 class PopupHandler {
 public:
     virtual void frame() {
-        if (g_mnu) brief_popup_frame();
+        if (!g_mnu) return;
+        if (g_popup_kind == PopupKind::Changes) brief_changes_frame();
+        else brief_popup_frame();
     }
     virtual void activate(int /*on_top*/) {}
     virtual void refresh() {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
-        brief_popup_event(ev);
+        if (g_popup_kind == PopupKind::Edit) brief_popup_event(ev);
         if (is_esc(ev)) {  // Esc is the same as CLOSE
             close_popup_screen();
             return;
         }
         const int item = clicked_item(ev);
-        if (item > 0) brief_popup_click(item);
+        if (item <= 0) return;
+        if (g_popup_kind == PopupKind::Changes) brief_changes_click(item);
+        else brief_popup_click(item);
     }
 };
 PopupHandler g_popup_handler;
@@ -1645,7 +1651,12 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
         g_popup_live = true;
         if (again == g_mnu && item_iface(brief_item::popup::kSpeed, kIfaceEdit)) {
+            g_popup_kind = PopupKind::Edit;
             brief_popup_open();
+            *handler = &g_popup_handler;
+        } else if (again == g_mnu && list_of(brief_item::changes::kProbe)) {
+            g_popup_kind = PopupKind::Changes;
+            brief_changes_open();
             *handler = &g_popup_handler;
         } else {
             LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
@@ -1681,7 +1692,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
     if (g_popup_live) {  // the popup closed: the brief under it lives on
         g_popup_live = false;
-        brief_popup_close();
+        if (g_popup_kind == PopupKind::Changes) brief_changes_close();
+        else brief_popup_close();
         return;
     }
     if (g_screen == Screen::Brief) brief_screen_close();

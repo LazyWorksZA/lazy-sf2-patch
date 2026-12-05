@@ -3554,9 +3554,9 @@ void lobby_splice_tests() {
                    s.find(L"LazyLobbyRouteScreen") == std::wstring::npos && s.find(L"LazyLobbyAbsorbScreen") == std::wstring::npos &&
                    s.find(L"LazyLobbyChangesScreen") == std::wstring::npos && std::wstring(kLobbyBriefPopup) != scr &&
                    std::wstring(kLobbyBriefChanges) != scr && std::wstring(kLobbyBriefPopup) != std::wstring(kLobbyBriefChanges) &&
-                   s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]") == std::wstring::npos &&
+                   s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]\r\n") != std::wstring::npos &&
                    section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
-               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes name reserved but not spliced");
+               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes list spliced as its own screen");
         const size_t v2_added = s.size() - sys.size();
         expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
                "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
@@ -3689,6 +3689,54 @@ void lobby_splice_tests() {
             ok &= ptiled && pnext == PI::kCount + 1 && static_cast<int>(pnames.size()) == PI::kCount;
             for (const std::wstring& nm : pnames) ok &= names.count(nm) == 0;
             expect(ok, "v2_splice_popup: the popup screen appears once, POPUP_MENU with the box's geometry, items at their numbers (relative positions, stock CLOSE/ACCEPT icons), numbers unique");
+        }
+
+        {   // The changes list: the second popup (v2_splice_changes).
+            namespace CI = brief_item::changes;
+            namespace PI = brief_item::popup;
+            const std::wstring chg = kLobbyBriefChanges;
+            size_t ccount = 0;
+            for (size_t p = s.find(L"[" + chg + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + chg + L"]\r\n", p + 1)) ++ccount;
+            const std::wstring cs = section(chg);
+            const BL::Rect cm = BL::kChangesModal;
+            bool ok = ccount == 1 && cs.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && cs.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
+                      cs.find(L"Position=" + std::to_wstring(cm.x) + L"," + std::to_wstring(cm.y) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"Width=" + std::to_wstring(cm.w) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"Height=" + std::to_wstring(cm.h) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(chg) == CI::kCount && cs.find(L"RememberMenu") == std::wstring::npos;
+            // The unique item that tells the two popups apart: a TEXTLIST here, and not one in the edit popup (whose EDIT is not an EDIT here).
+            ok &= has(chg, CI::kProbe, L"MenuItemType=TEXTLIST") && !has(kLobbyBriefPopup, CI::kProbe, L"MenuItemType=TEXTLIST") &&
+                  !has(chg, PI::kSpeed, L"MenuItemType=EDIT") && has(chg, CI::kClose, L"MenuItemType=HOTSPOT") &&
+                  has(chg, CI::kClose, L"NormalAnimation=CloseAnimation") && has(chg, CI::kTitle, L"MenuItemType=TEXT") &&
+                  has(chg, CI::kUp, L"MenuItemType=TEXTBUTTON") && has(chg, CI::kDown, L"MenuItemType=TEXTBUTTON");
+            for (int r = 0; r < CI::kRows; ++r) {
+                ok &= has(chg, CI::row_item(r, CI::kText), L"MenuItemType=TEXT") && has(chg, CI::row_item(r, CI::kMuted), L"MenuItemType=TEXT") &&
+                      has(chg, CI::row_item(r, CI::kUndo), L"MenuItemType=TEXTBUTTON") && section(item_name(chg, CI::row_item(r, CI::kUndo))).ends_with(L"Active=FALSE") &&
+                      section(item_name(chg, CI::row_item(r, CI::kText)))
+                          .ends_with(L"TextPosition=" + std::to_wstring(BL::kChangesTextX - cm.x) + L"," +
+                                     std::to_wstring(BL::kChangesRowY + BL::kChangesRowStep * r + BL::kChangesRowDy - cm.y));
+            }
+            // Every number once, no item name shared with the brief or the edit popup, the CLOSE icons' sections still included once.
+            std::set<std::wstring> cnames;
+            for (int n = 1; n <= items(chg); ++n) cnames.insert(item_name(chg, n));
+            bool ctiled = true;
+            int cnext = 1;
+            for (const BI::Range& g : CI::kGroups) {
+                ctiled &= g.first == cnext && g.count > 0;
+                cnext = g.first + g.count;
+            }
+            ok &= ctiled && cnext == CI::kCount + 1 && static_cast<int>(cnames.size()) == CI::kCount;
+            for (int n = 1; n <= items(kLobbyBriefPopup); ++n) ok &= cnames.count(item_name(kLobbyBriefPopup, n)) == 0;
+            for (const std::wstring& nm : cnames) ok &= names.count(nm) == 0;
+            size_t incs = 0;
+            for (size_t q = s.find(L"#include \"menu_close_button.ini\""); q != std::wstring::npos; q = s.find(L"#include \"menu_close_button.ini\"", q + 1)) ++incs;
+            ok &= incs == 1;
+            // The box lies in the content area; the rows, the scroll line and the buttons stack without meeting.
+            ok &= cm.x >= 0 && cm.x + cm.w <= BL::kScreenW && cm.y >= BL::kTopBarH && cm.y + cm.h <= BL::kBarY &&
+                  BL::kChangesRowY + BL::kChangesRows * BL::kChangesRowStep <= BL::kChangesScrollY && BL::kChangesScrollY + 24 <= BL::kModalButtonY &&
+                  BL::inside({BL::kChangesCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, cm) &&
+                  BL::kChangesUndoX + 48 <= cm.x + cm.w && BL::kChangesRows == CI::kRows && BL::kChangesRowChars > 40;
+            expect(ok, "v2_splice_changes: the changes popup appears once, POPUP_MENU with its box, a TEXTLIST probe the edit popup lacks, rows of two texts and a hidden Undo, numbers unique and tiled, no shared names");
         }
 
         // The items: the stock frame's buttons at the stock y, nothing in the map, nothing beyond the screen.
@@ -15922,6 +15970,38 @@ void brief_v2_state_tests() {
         expect(B::strip_hint(L"Not ready.", true, true, 2, log) == L"Not ready.", "v2_ready_hint_priority: a live note wins");
         expect(B::strip_hint(L"old", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: an expired note is ignored");
         expect(B::strip_hint(L"", false, false, 0, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: not ready: the banner");
+    }
+    {  // v2_changes_newest_hint
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::changes_newest_hint(log).empty(), "v2_changes_newest_hint: no edits, no hint");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.seq = 5;
+        e.author = "Cyberwiz";
+        e.summary = "OYSTER Waypoint 4 speed 294 -> 180";
+        log.push_back(e);
+        const std::wstring arrow = B::kFontHasGlyphs ? L"\u2192" : L"->";
+        expect(B::changes_newest_hint(log) == L"Cyberwiz: OYSTER Waypoint 4 speed 294 " + arrow + L" 180", "v2_changes_newest_hint: author, summary, arrow glyph");
+        if (B::kFontHasGlyphs) expect(B::changes_newest_hint(log) == L"Cyberwiz: OYSTER Waypoint 4 speed 294 \u2192 180", "v2_changes_newest_hint: the arrow");
+        log.back().author.clear();
+        log.back().summary = "OYSTER moved Waypoint 4";
+        expect(B::changes_newest_hint(log) == L"Host: OYSTER moved Waypoint 4", "v2_changes_newest_hint: a blank author is the host");
+        expect(B::strip_hint(L"", false, false, 0, log) == B::changes_newest_hint(log), "v2_changes_newest_hint: the strip shows it (one path)");
+    }
+    {  // v2_changes_rows
+        using E = LazyWorks::SF2Patch::net::RouteEdit;
+        std::vector<E> log(4);
+        log[0].seq = 1; log[0].kind = LazyWorks::SF2Patch::net::RouteKind::LineUp; log[0].author = "host"; log[0].summary = "Line-up";
+        log[1].seq = 2; log[1].author = "ASP 1"; log[1].summary = "ASP leg 2: 450 kt";
+        log[2].seq = 3; log[2].author = "VIPER"; log[2].summary = "OYSTER moved Waypoint 4";
+        log[3].seq = 4; log[3].kind = LazyWorks::SF2Patch::net::RouteKind::Undo; log[3].undoes = 2; log[3].author = "host"; log[3].summary = "Undo of #2";
+        const auto h = B::changes_rows(log, true);
+        expect(h.size() == 4 && h[0].seq == 4 && h[1].seq == 3 && h[2].seq == 2 && h[3].seq == 1, "v2_changes_rows: newest first, as log_rows");
+        expect(h[0].row.cell[2] == L"Undo" && h[1].row.cell[1] == L"VIPER" && h[1].text == L"#3 VIPER: OYSTER moved Waypoint 4", "v2_changes_rows: the text is number, author, summary");
+        expect(!h[0].undo && h[1].undo && !h[2].undo && !h[3].undo, "v2_changes_rows: host Undo only on an Edit not yet undone");
+        expect(h[2].undone && !h[1].undone && !h[0].undone, "v2_changes_rows: an undone edit is marked");
+        const auto p = B::changes_rows(log, false);
+        expect(p.size() == 4 && !p[0].undo && !p[1].undo && !p[2].undo && !p[3].undo, "v2_changes_rows: a pilot has no Undo");
+        expect(B::changes_rows({}, true).empty(), "v2_changes_rows: none without edits");
     }
     {  // v2_loadout_state
         const B::ToolState seated = B::loadout_state(2);

@@ -16,8 +16,7 @@ inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
-/// <summary>The briefing's edit box (board 21, spliced) and its list of changes (named here, spliced when the code that drives it
-/// exists): stock-style popups over the briefing.</summary>
+/// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
 
@@ -120,6 +119,9 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_P_FIELD_INFO", L"Type a value. ACCEPT applies it."},
     {L"TXT_LAZY_BRIEF_P_CLOSE_INFO", L"Close without changing anything."},
     {L"TXT_LAZY_BRIEF_P_ACCEPT_INFO", L"Apply the change."},
+    {L"TXT_LAZY_BRIEF_C_TITLE", L"Changes"},
+    {L"TXT_LAZY_BRIEF_C_UNDO", L"Undo"},
+    {L"TXT_LAZY_BRIEF_C_UNDO_INFO", L"Take this change back. Only the host can."},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -280,6 +282,16 @@ inline constexpr int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626,
 inline constexpr int kModalLabelDy = 8, kModalInputDy = 5, kModalSubDy = 10, kModalCruiseDx = 24, kModalCloseIcon = 24, kModalAcceptIcon = 32;  // text and icon offsets inside a row or button
 inline constexpr int kModalTitleChars = 28, kModalErrorChars = 27, kFlightTimesX = kFlightTakeoffX - 4;  // fitted text widths; where a flight row's time cells start
 inline constexpr int kModalApplyY = 330, kModalTickDx = 24, kModalErrorX = 402, kModalResetX = 292, kModalLineY = kModalButtonY + 16;  // the toggle line under the fields; the error and Reset on the button row
+
+/// <summary>The changes list (the key-remap style popup like the edit box, but wider): a title, eight rows of the log (newest first) with an
+/// Undo for the host, a scroll line, the error line and the stock CLOSE.</summary>
+inline constexpr Rect kChangesModal{232, 150, 560, 400};
+inline constexpr int kChangesTitleX = 252, kChangesTitleY = 166, kChangesSubX = 772;  // the title at the left; the count at the right edge
+inline constexpr int kChangesRows = 8, kChangesRowY = 208, kChangesRowStep = 28, kChangesRowDy = 4;
+inline constexpr int kChangesTextX = 252, kChangesUndoX = 728;
+inline constexpr int kChangesRowChars = (kChangesUndoX - kChangesTextX - 8) / kCharPx;  // a row's text before its Undo
+inline constexpr int kChangesScrollY = 444, kChangesUpX = 252, kChangesDownX = 760, kChangesRangeX = 440;
+inline constexpr int kChangesCloseX = 724, kChangesErrorX = 252, kChangesErrorChars = (kChangesCloseX - kChangesErrorX - 8) / kCharPx;
 }  // namespace v2
 }  // namespace brief_layout
 
@@ -341,6 +353,22 @@ inline constexpr v2::Range kGroups[] = {
     {kNote, L::kModalNoteLines}, {kError, 1}, {kReset, 1}, {kClose, 1}, {kAccept, 1},
 };
 }  // namespace popup
+
+/// <summary>The changes popup's MenuItemNNN numbers: a screen of its own like the edit popup (numbers from 1). Its TEXTLIST probe tells it
+/// apart from the edit popup (which has an EDIT at popup::kSpeed instead).</summary>
+namespace changes {
+namespace L = brief_layout::v2;
+inline constexpr int kTitle = 1, kSub = 2;
+inline constexpr int kRows = L::kChangesRows;
+/// <summary>A row: its text, the same text in the muted colour (an undone change), and the Undo button (hidden unless the host may use it).</summary>
+enum RowItem { kText = 0, kMuted, kUndo };
+inline constexpr int kRow = 3, kRowItems = 3;
+inline constexpr int row_item(int r, int what) { return kRow + kRowItems * r + what; }
+inline constexpr int kUp = kRow + kRowItems * kRows, kDown = kUp + 1, kRange = kDown + 1;
+inline constexpr int kEmpty = kRange + 1, kError = kEmpty + 1, kProbe = kError + 1, kClose = kProbe + 1;
+inline constexpr int kCount = kClose;
+inline constexpr v2::Range kGroups[] = {{kTitle, 2}, {kRow, kRowItems * kRows}, {kUp, 3}, {kEmpty, 1}, {kError, 1}, {kProbe, 1}, {kClose, 1}};
+}  // namespace changes
 }  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>

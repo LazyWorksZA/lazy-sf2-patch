@@ -855,7 +855,119 @@ void modal_click(int item) {
     }
 }
 
+// ---- the changes popup ----
+
+namespace C = brief_item::changes;
+
+/// <summary>What the open changes popup shows: the log as last read, the first row shown, what each Undo button was last set to and the
+/// error line (a refused Undo). The brief opens it, the popup's frames run it.</summary>
+struct Changes {
+    bool active = false;  // opened by the brief, until the popup closes
+    int top = 0;
+    std::vector<net::RouteEdit> edits;
+    std::vector<brief::ChangeRow> rows;
+    bool undo_on[C::kRows] = {};  // Undo buttons start hidden (Active=FALSE in the splice)
+    std::wstring error;
+    bool dirty = true;
+    ULONGLONG next = 0;
+} g_changes;
+
+/// <summary>Opens the changes list over the brief: every pilot may read it, only the host gets Undo buttons.</summary>
+void open_changes() {
+    if (g_modal.active || g_changes.active) return;
+    g_changes = Changes{};
+    g_changes.active = true;
+    if (!M::open_popup(kLobbyBriefChanges)) {
+        g_changes.active = false;
+        note(L"The changes list is not available");
+        return;
+    }
+    LOG("brief: changes popup opened");
+}
+
+/// <summary>Reads the log again and draws the rows from `top`: text in the normal or the muted colour (an undone change), Undo shown on the
+/// rows the host may undo, the scroll pair and the count. The game is only called for an Undo button whose state changed.</summary>
+void changes_draw() {
+    Changes& c = g_changes;
+    route_entries(&c.edits);
+    const M::Who who = M::who();
+    c.rows = brief::changes_rows(c.edits, who.host && !plan_frozen());
+    const int n = static_cast<int>(c.rows.size());
+    c.top = std::clamp(c.top, 0, brief::detail::max_scroll(n, C::kRows));
+    for (int r = 0; r < C::kRows; ++r) {
+        const int k = c.top + r;
+        const bool have = k < n;
+        const brief::ChangeRow* row = have ? &c.rows[static_cast<size_t>(k)] : nullptr;
+        const std::wstring text = have ? picker::fit(row->text, L::kChangesRowChars) : std::wstring();
+        txt(C::row_item(r, C::kText), have && !row->undone ? text : L"");
+        txt(C::row_item(r, C::kMuted), have && row->undone ? text : L"");
+        const bool want = have && row->undo;
+        if (want != c.undo_on[r] && M::set_active(C::row_item(r, C::kUndo), want)) c.undo_on[r] = want;
+    }
+    const bool scrolls = n > C::kRows;
+    txt(C::kUp, scrolls ? brief::kUp : L"");
+    txt(C::kDown, scrolls ? brief::kDown : L"");
+    txt(C::kRange, scrolls ? brief::range_text(c.top, C::kRows, n) : L"");
+    txt(C::kSub, n > 0 ? L"newest first \u00B7 " + std::to_wstring(n) + (n == 1 ? L" change" : L" changes") : L"");
+    txt(C::kEmpty, n == 0 ? L"No changes yet." : L"");
+    txt(C::kError, picker::fit(c.error, L::kChangesErrorChars));
+}
+
+void changes_frame() {
+    Changes& c = g_changes;
+    if (!c.active || client_launch_due()) {  // not ours, or the host launched: back to the briefing, which follows
+        M::close_popup();
+        return;
+    }
+    const ULONGLONG now = GetTickCount64();
+    if (!c.dirty && now < c.next) return;
+    c.dirty = false;
+    c.next = now + 500;
+    changes_draw();
+}
+
+/// <summary>The host's Undo of the change on row r (the log's number): a refusal goes to the error line, the list is read again either way.</summary>
+void changes_undo(int r) {
+    Changes& c = g_changes;
+    const size_t k = static_cast<size_t>(c.top + r);
+    if (k >= c.rows.size() || !c.rows[k].undo) return;
+    const uint32_t seq = c.rows[k].seq;
+    std::string refusal;
+    if (route_undo(seq, "Undo of #" + std::to_string(seq), refusal)) {
+        LOG("brief: changes popup: undo of #%u", seq);
+        c.error.clear();
+    } else {
+        LOG("brief: changes popup: undo of #%u refused: %s", seq, refusal.c_str());
+        c.error = picker::wide(refusal);
+    }
+    c.dirty = true;
+}
+
+void changes_click(int item) {
+    Changes& c = g_changes;
+    if (item == C::kClose) {
+        M::close_popup();
+    } else if (item == C::kUp || item == C::kDown) {
+        c.top += item == C::kDown ? 1 : -1;
+        c.dirty = true;
+    } else {
+        for (int r = 0; r < C::kRows; ++r)
+            if (item == C::row_item(r, C::kUndo)) changes_undo(r);
+    }
+}
+
 }  // namespace
+
+void brief_changes_open() { LOG("brief: changes popup screen opened"); }
+
+void brief_changes_frame() { changes_frame(); }
+
+void brief_changes_click(int item) { changes_click(item); }
+
+void brief_changes_close() {
+    LOG("brief: changes popup screen closed");
+    g_changes.active = false;
+}
 
 void brief_screen_open() {
     g_open = true;
@@ -986,6 +1098,8 @@ void brief_screen_click(int item) {
         }
     } else if (item == I::kLoadout) {
         loadout_click();
+    } else if (item == I::kChanges) {
+        open_changes();
     } else if (item >= I::kTab && item < I::kTab + I::kTabs) {
         select_group(item - I::kTab);
     } else if (item >= I::kNewWp && item <= I::kZoomOut) {

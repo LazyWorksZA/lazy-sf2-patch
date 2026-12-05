@@ -133,13 +133,49 @@ inline std::wstring ready_label(bool host, bool ready) { return host ? std::wstr
 /// <summary>The hint strip's line while this pilot is ready (none otherwise).</summary>
 inline std::wstring ready_hint(bool ready) { return ready ? L"You are ready. Click Ready to cancel." : L""; }
 
+/// <summary>The newest change as the hint strip says it: "Cyberwiz: OYSTER Waypoint 4 speed 294 \u2192 180" (a blank author is the host; the
+/// summary's ASCII "->" becomes the arrow glyph); empty without edits.</summary>
+inline std::wstring changes_newest_hint(const std::vector<net::RouteEdit>& edits) {
+    if (edits.empty()) return L"";
+    const net::RouteEdit& e = edits.back();
+    std::wstring s = detail::wide(e.summary);
+    for (size_t at = s.find(L"->"); at != std::wstring::npos; at = s.find(L"->", at + std::wstring(kArrow).size())) s.replace(at, 2, kArrow);
+    return (e.author.empty() ? std::wstring(L"Host") : detail::wide(e.author)) + L": " + s;
+}
+
 /// <summary>The hint strip's line: a live note, else the change banner when an edit newer than `ready_since` (the newest edit number seen when
 /// Ready went on) arrived, else the ready hint while ready, else the older banner; empty when there is nothing (the screen's default shows).</summary>
 inline std::wstring strip_hint(const std::wstring& note, bool note_live, bool ready, uint32_t ready_since, const std::vector<net::RouteEdit>& edits) {
     if (note_live && !note.empty()) return note;
     const bool newer = !edits.empty() && edits.back().seq > ready_since;
     if (ready && !newer) return ready_hint(true);
-    return banner_text(edits);
+    return changes_newest_hint(edits);
+}
+
+/// <summary>One row of the Changes list: the log row (log_rows), its text, whether a later Undo took it back, and whether the host may
+/// undo it now (an Edit not yet undone).</summary>
+struct ChangeRow {
+    ListRow row;
+    uint32_t seq = 0;
+    std::wstring text;
+    bool undone = false, undo = false;
+};
+
+/// <summary>The Changes list, newest first: "#3 VIPER: OYSTER moved Waypoint 4". Only the host may undo (`host`).</summary>
+inline std::vector<ChangeRow> changes_rows(const std::vector<net::RouteEdit>& edits, bool host) {
+    std::vector<ChangeRow> out;
+    for (ListRow& r : log_rows(edits)) {
+        const net::RouteEdit& e = edits[static_cast<size_t>(r.flight)];
+        ChangeRow c;
+        for (size_t k = static_cast<size_t>(r.flight) + 1; k < edits.size(); ++k)
+            if (edits[k].kind == net::RouteKind::Undo && edits[k].undoes == e.seq) c.undone = true;
+        c.seq = e.seq;
+        c.text = r.cell[0] + L" " + r.cell[1] + L": " + r.cell[3];
+        c.undo = host && e.kind == net::RouteKind::Edit && !c.undone;
+        c.row = std::move(r);
+        out.push_back(std::move(c));
+    }
+    return out;
 }
 
 /// <summary>Loadout...: only a pilot with a seat has a flight of their own to edit (the stock Loadout screen edits the seat's flight).</summary>

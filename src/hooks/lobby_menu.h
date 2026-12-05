@@ -74,4 +74,9 @@ void brief_popup_frame();
 void brief_popup_event(const int* ev);
 void brief_popup_click(int item);
 void brief_popup_close();
+/// <summary>The changes list (the brief's second popup, same plumbing): its open, per-frame, click and close calls.</summary>
+void brief_changes_open();
+void brief_changes_frame();
+void brief_changes_click(int item);
+void brief_changes_close();
 }  // namespace LazyWorks::SF2Patch::hooks

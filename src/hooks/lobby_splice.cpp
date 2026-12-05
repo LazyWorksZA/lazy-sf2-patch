@@ -545,6 +545,55 @@ bool popup_screen(Ini& ini, const std::wstring& dll) {
     return ok;
 }
 
+/// <summary>The changes list: a title and count, eight rows (the text, the same text muted for an undone change, a hidden Undo button), the
+/// scroll pair with its range, an empty-list line, the error line, the TEXTLIST probe that identifies this popup and the stock CLOSE.</summary>
+bool changes_screen(Ini& ini, const std::wstring& dll) {
+    namespace L = brief_layout::v2;
+    namespace C = brief_item::changes;
+    Names n{L"LazyChg"};
+    bool ok = true;
+    auto num = [&](const std::wstring& name, int want) {
+        if (n.add(name) != want) ok = false;
+    };
+    num(L"Title", C::kTitle);
+    num(L"Sub", C::kSub);
+    for (int r = 0; r < C::kRows; ++r) {
+        const std::wstring row = L"Row" + std::to_wstring(r);
+        num(row + L"Text", C::row_item(r, C::kText));
+        num(row + L"Muted", C::row_item(r, C::kMuted));
+        num(row + L"Undo", C::row_item(r, C::kUndo));
+    }
+    num(L"Up", C::kUp);
+    num(L"Down", C::kDown);
+    num(L"Range", C::kRange);
+    num(L"Empty", C::kEmpty);
+    num(L"Error", C::kError);
+    num(L"Probe", C::kProbe);
+    num(L"Close", C::kClose);
+    ini.popup(kLobbyBriefChanges, n.v, dll, L::kChangesModal.x, L::kChangesModal.y, L::kChangesModal.w, L::kChangesModal.h);
+
+    const int ox = L::kChangesModal.x, oy = L::kChangesModal.y;  // items are relative to the box
+    ini.text(n.at(C::kTitle), kPopupTitle, L"TXT_LAZY_BRIEF_C_TITLE", L::kChangesTitleX - ox, L::kChangesTitleY - oy);
+    ini.text(n.at(C::kSub), kMutedRight, kLobbyBlankKey, L::kChangesSubX - ox, L::kChangesTitleY + L::kModalSubDy - oy);
+    for (int r = 0; r < C::kRows; ++r) {
+        const int y = L::kChangesRowY + L::kChangesRowStep * r + L::kChangesRowDy - oy;
+        ini.text(n.at(C::row_item(r, C::kText)), kTxt, kLobbyBlankKey, L::kChangesTextX - ox, y);
+        ini.text(n.at(C::row_item(r, C::kMuted)), kMuted, kLobbyBlankKey, L::kChangesTextX - ox, y);
+        ini.button(n.at(C::row_item(r, C::kUndo)), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_C_UNDO", L::kChangesUndoX - ox, y, L"TXT_LAZY_BRIEF_C_UNDO_INFO");
+        ini.hide_last();
+    }
+    const int sy = L::kChangesScrollY - oy;
+    ini.button(n.at(C::kUp), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_UP", L::kChangesUpX - ox, sy, L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    ini.button(n.at(C::kDown), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_DOWN", L::kChangesDownX - ox, sy, L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    ini.text(n.at(C::kRange), kMuted, kLobbyBlankKey, L::kChangesRangeX - ox, sy);
+    ini.text(n.at(C::kEmpty), kMuted, kLobbyBlankKey, L::kChangesTextX - ox, L::kChangesRowY + L::kChangesRowDy - oy);
+    ini.text(n.at(C::kError), kWarn, kLobbyBlankKey, L::kChangesErrorX - ox, L::kModalLineY - oy);
+    probe_list(ini, n.at(C::kProbe));
+    ini.icon(n.at(C::kClose), L"Close", L::kChangesCloseX - ox + (L::kModalButton - L::kModalCloseIcon) / 2,
+             L::kModalButtonY - oy + (L::kModalButton - L::kModalCloseIcon) / 2, L"TXT_LAZY_BRIEF_P_CLOSE_INFO");
+    return ok;
+}
+
 }  // namespace
 
 bool splice_main_screen_button(std::wstring& text) {
@@ -670,7 +719,7 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
     const std::wstring low = lower(text);
-    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup}) {
+    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges}) {
         if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
     }
     // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
@@ -716,6 +765,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
     session_screen(ini, false, menu_code_dll);
     if (!brief_screen(ini, menu_code_dll)) return false;
     if (!popup_screen(ini, menu_code_dll)) return false;
+    if (!changes_screen(ini, menu_code_dll)) return false;
 
     // The stock screen title style lives in TitleTextSetting.ini, which MenuSystem.ini does not include.
     ini.t += L"[LazyLobbyTitleText]\r\n"
