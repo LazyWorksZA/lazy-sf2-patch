@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "hooks/brief_glyphs.h"
+#include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_menu.h"
@@ -453,7 +454,9 @@ void tool_trash() {
     if (submit_edit(brief::Tool::Trash, after, static_cast<size_t>(g_st.wp))) LOG("brief: waypoint %d deleted from flight %d", g_st.wp + 1, g_st.flight);
 }
 
-/// <summary>A toolbar click. A disabled tool says why on the hint strip; EDIT does nothing yet (Task 9 opens the edit box from it).</summary>
+void open_modal(bool flight_mode);
+
+/// <summary>A toolbar click. A disabled tool says why on the hint strip; EDIT opens the leg's edit popup.</summary>
 void tool_click(int i) {
     const ToolSlot& s = g_tools[i];
     if (!s.enabled) {
@@ -463,6 +466,7 @@ void tool_click(int i) {
     switch (s.tool) {
     case brief::Tool::NewWp: if (valid_flight(g_st.flight)) tool_new_wp(); break;
     case brief::Tool::Trash: if (valid_flight(g_st.flight)) tool_trash(); break;
+    case brief::Tool::Edit: open_modal(g_st.wp < 0); break;
     case brief::Tool::Prev: g_st = brief::step_wp(g_st, g_plan, -1, L::kLegRows); break;
     case brief::Tool::Next: g_st = brief::step_wp(g_st, g_plan, 1, L::kLegRows); break;
     case brief::Tool::ZoomIn: brief_map_zoom_step(1); break;
@@ -473,7 +477,7 @@ void tool_click(int i) {
 
 /// <summary>A client the join screen would follow into the host's Launch goes back toward it at once (the roster's launch count
 /// outlives the screens). Anyone else, a pilot already flown or not Ready, stays and reads.</summary>
-bool client_launched() {
+bool client_launch_due() {
     static uint32_t told = 0;
     if (net_session_role() != NetRole::Client) return false;
     net::LobbyRosterMsg m;
@@ -483,6 +487,12 @@ bool client_launched() {
         told = m.launch_seq;
         LOG("brief: the host launched (Launch %u); back to the join screen", m.launch_seq & ~net::kLaunchFlying);
     }
+    return true;
+}
+
+/// <summary>The same, and goes back at once. Only the brief screen calls it: the go-to item numbers resolve on the top screen.</summary>
+bool client_launched() {
+    if (!client_launch_due()) return false;
     go_back();
     return true;
 }
@@ -559,6 +569,258 @@ void map_events() {
     }
 }
 
+
+// ---- the edit popup (board 21) ----
+
+namespace P = brief_item::popup;
+
+/// <summary>What the open popup edits: the flight (and point) as they were when it opened, the fields as they were filled and as last
+/// read, and the preview shown. One struct for both screens: the brief opens it, the popup's frames run it.</summary>
+struct Modal {
+    bool active = false;  // opened by the brief, until the popup closes
+    bool filled = false;  // the popup's first frame has filled the fields
+    bool flight_mode = false;
+    int flight = -1;
+    size_t wp = 0;
+    route::Plan plan;  // the plan the edit is made on (the popup closes if the shared plan moves from it)
+    int unit = 0, origin = 0;
+    float cruise_ias = std::numeric_limits<float>::quiet_NaN();
+    bool use_cruise = false, cascade = false;
+    std::wstring filled_text[5];  // speed, alt, hold, take-off, TOT as filled
+    std::wstring seen[5];         // as last read
+    bool seen_use_cruise = false, seen_cascade = false;
+    bool recompute = true;
+    brief::Preview pv;
+    std::string callsign;
+    route::CheckInput chk;
+} g_modal;
+
+constexpr int kFieldEdit[5] = {P::kSpeed, P::kAlt, P::kHold, P::kTakeoff, P::kTot};
+
+/// <summary>The checks for one flight's preview: its own aircraft data and loadout, the package times of the agreed plan.</summary>
+route::CheckInput modal_check_input(int fi) {
+    std::vector<brief::FlightPerf> perfs(g_plan.flights.size());
+    if (valid_flight(fi)) perfs[static_cast<size_t>(fi)] = flight_perf(fi);
+    return brief::check_input(std::move(perfs), route::packages(route_agreed_plan()));
+}
+
+/// <summary>Whether this pilot may edit the selected flight now; else why not (for the hint strip).</summary>
+bool may_edit(std::wstring* why) {
+    if (plan_frozen()) {
+        *why = L"Launched: the plan is frozen";
+        return false;
+    }
+    const M::Who who = M::who();
+    if (!brief::can_edit(who.host, who.you, who.seats, g_st.flight)) {
+        *why = L"Only the flight's lead can change its route";
+        return false;
+    }
+    return true;
+}
+
+bool same_flight_times(const route::Flight& a, const route::Flight& b) {
+    return a.start == b.start && a.set_tot == b.set_tot && (a.tot_target == b.tot_target || (std::isnan(a.tot_target) && std::isnan(b.tot_target)));
+}
+
+/// <summary>Opens the leg popup for the selected point, or the flight popup. A pilot who may not edit gets the reason on the hint strip.</summary>
+void open_modal(bool flight_mode) {
+    if (g_modal.active || !valid_flight(g_st.flight)) return;
+    std::wstring why;
+    if (!may_edit(&why)) {
+        note(why);
+        return;
+    }
+    if (!flight_mode && (g_st.wp < 0 || static_cast<size_t>(g_st.wp) >= flight_at(g_st.flight).wps.size())) {
+        note(L"Select a waypoint");
+        return;
+    }
+    g_modal = Modal{};
+    g_modal.flight_mode = flight_mode;
+    g_modal.flight = g_st.flight;
+    g_modal.wp = flight_mode ? 0 : static_cast<size_t>(g_st.wp);
+    g_modal.plan = g_plan;
+    g_modal.unit = g_unit;
+    g_modal.origin = world_mission_clock();
+    g_modal.callsign = flight_at(g_st.flight).name;
+    if (const std::optional<perf::Aircraft> a = perf::load_aircraft(flight_at(g_st.flight).type); a && std::isfinite(a->cruise) && a->cruise > 0)
+        g_modal.cruise_ias = a->cruise;
+    g_modal.chk = modal_check_input(g_st.flight);
+    g_modal.active = true;
+    txt(I::kHint, flight_mode ? L"Take-off and TOT: type a clock time such as 14:02:30. A TOT of - asks for none."
+                              : L"Speed is for the leg after this point; Altitude and Hold are the point's. Empty fields stay as they are.");
+    if (!M::open_popup(kLobbyBriefPopup)) {
+        g_modal.active = false;
+        note(L"The edit box is not available");
+        return;
+    }
+    if (flight_mode) LOG("brief: edit popup opened for the times of flight %d", g_modal.flight);
+    else LOG("brief: edit popup opened for flight %d, waypoint %zu", g_modal.flight, g_modal.wp + 1);
+}
+
+std::wstring leg_distance_text(const route::Flight& f, size_t wp, int unit) {
+    if (wp + 1 >= f.wps.size()) return L"";
+    const double m = std::hypot(static_cast<double>(f.wps[wp + 1].x) - f.wps[wp].x, static_cast<double>(f.wps[wp + 1].z) - f.wps[wp].z);
+    wchar_t b[32];
+    swprintf_s(b, unit == 0 ? L"%.1f nm" : L"%.1f km", unit == 0 ? m / 1852.0 : m / 1000.0);
+    return b;
+}
+
+/// <summary>Titles, units, pre-filled values and the shown group of fields; the popup's first frame (its items exist then).</summary>
+void modal_fill() {
+    Modal& m = g_modal;
+    const route::Flight& f = m.plan.flights[static_cast<size_t>(m.flight)];
+    const bool leg = !m.flight_mode;
+    const bool has_leg = leg && m.wp + 1 < f.wps.size();
+    for (int i = P::kSpeedLabel; i <= P::kUseCruiseTick; ++i) M::set_active(i, leg);
+    for (const int i : {P::kApplyAlt, P::kApplyAltTick}) M::set_active(i, leg && route::is_nav(f.wps[m.wp]));
+    for (int i = P::kTakeoffLabel; i <= P::kTotUnit; ++i) M::set_active(i, !leg);
+    M::set_active(P::kReset, !leg);
+    if (leg) {
+        const std::wstring title = brief::detail::point_label(f, m.wp) + (has_leg ? L" · leg to " + brief::detail::point_label(f, m.wp + 1) : L"");
+        txt(P::kTitle, picker::fit(title, 28));
+        txt(P::kSub, leg_distance_text(f, m.wp, m.unit));
+        txt(P::kSpeedUnit, m.unit == 0 ? L"kt" : L"km/h");
+        txt(P::kAltUnit, m.unit == 0 ? L"ft" : L"m");
+        const route::Waypoint& next = has_leg ? f.wps[m.wp + 1] : f.wps[m.wp];
+        m.filled_text[0] = has_leg && next.speed_tas > 0 ? brief::speed_number(route::ias_from_tas(next.speed_tas, next.alt), m.unit) : L"";
+        m.filled_text[1] = brief::alt_number(f.wps[m.wp].alt, m.unit);
+        m.filled_text[2] = f.wps[m.wp].loiter > 0 ? brief::hold_text(f.wps[m.wp].loiter) : L"";
+    } else {
+        txt(P::kTitle, picker::fit(brief::detail::wide(f.name) + L" · take-off and time on target", 28));
+        txt(P::kSub, L"");
+        m.filled_text[3] = brief::clock_text(f.start, m.origin);
+        const std::optional<float> tot = route::tot(f);
+        m.filled_text[4] = !std::isnan(f.tot_target) ? brief::clock_text(f.tot_target, m.origin) : tot ? brief::clock_text(*tot, m.origin) : L"";
+    }
+    for (int k = 0; k < 5; ++k) {
+        M::set_edit(kFieldEdit[k], m.filled_text[k].c_str());
+        m.seen[k] = m.filled_text[k];
+    }
+    m.filled = true;
+    m.recompute = true;
+}
+
+void modal_show() {
+    Modal& m = g_modal;
+    const brief::Preview& pv = m.pv;
+    for (int i = 0; i < L::kModalEffects; ++i) {
+        const bool more = i == L::kModalEffects - 1 && pv.lines.size() > static_cast<size_t>(L::kModalEffects);
+        std::wstring line = static_cast<size_t>(i) < pv.lines.size() ? pv.lines[static_cast<size_t>(i)] : L"";
+        if (more) line = L"+" + std::to_wstring(pv.lines.size() - static_cast<size_t>(L::kModalEffects) + 1) + L" more changes";
+        txt(P::kEffect + i, picker::fit(line, (L::kModal.w - 2 * (L::kModalLabelX - L::kModal.x)) / L::kCharPx));
+        txt(P::kEffectValue + i, L"");
+    }
+    const std::vector<std::wstring> note_lines =
+        brief::wrap_text(pv.red_note, L::kModal.w - 2 * (L::kModalLabelX - L::kModal.x), L::kCharPx, L::kModalNoteLines);
+    for (int i = 0; i < L::kModalNoteLines; ++i) txt(P::kNote + i, static_cast<size_t>(i) < note_lines.size() ? note_lines[static_cast<size_t>(i)] : L"");
+    txt(P::kError, picker::fit(pv.error, 27));
+    txt(P::kUseCruiseTick, m.use_cruise ? L"[x]" : L"[ ]");
+    txt(P::kApplyAltTick, m.cascade ? L"[x]" : L"[ ]");
+}
+
+void modal_preview() {
+    Modal& m = g_modal;
+    if (m.flight_mode) {
+        brief::FlightFields in;
+        in.takeoff = brief::unless_unchanged(m.seen[3], m.filled_text[3]);
+        in.tot = brief::unless_unchanged(m.seen[4], m.filled_text[4]);
+        m.pv = brief::preview_flight(m.plan, m.flight, in, m.origin, m.chk);
+    } else {
+        brief::LegFields in;
+        in.speed = brief::unless_unchanged(m.seen[0], m.filled_text[0]);
+        in.alt = brief::unless_unchanged(m.seen[1], m.filled_text[1]);
+        in.hold = brief::unless_unchanged(m.seen[2], m.filled_text[2]);
+        in.use_cruise = m.use_cruise;
+        in.cascade_alt = m.cascade;
+        in.cruise_ias = m.cruise_ias;
+        m.pv = brief::preview_leg(m.plan, m.flight, m.wp, in, m.unit, m.origin, m.chk);
+    }
+    modal_show();
+}
+
+/// <summary>Submits the popup's result; a refusal goes to the hint strip. True when it was taken (or there was nothing to change).</summary>
+bool modal_submit(const route::Plan& after, const std::string& summary) {
+    if (brief::same_plan(after, g_modal.plan) && same_flight_times(after.flights[static_cast<size_t>(g_modal.flight)], g_modal.plan.flights[static_cast<size_t>(g_modal.flight)])) {
+        note(L"Nothing changed");
+        return true;
+    }
+    std::string refusal;
+    if (!route_submit(net::RouteKind::Edit, summary, g_modal.plan, after, refusal)) {
+        LOG("brief: edit popup change refused: %s", refusal.c_str());
+        note(picker::wide(refusal));
+        return false;
+    }
+    LOG("brief: edit popup: %s", summary.c_str());
+    return true;
+}
+
+void modal_accept() {
+    if (!g_modal.pv.valid) return;  // the error line says why; the popup stays
+    modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(g_modal.callsign) : brief::edit_summary_leg(g_modal.callsign, g_modal.wp));
+    M::close_popup();
+}
+
+void modal_reset() {
+    route::Plan after = g_modal.plan;
+    after.flights[static_cast<size_t>(g_modal.flight)] = brief::reset_flight(route_agreed_plan(), g_modal.flight);
+    modal_submit(after, brief::edit_summary_reset(g_modal.callsign));
+    M::close_popup();
+}
+
+/// <summary>The shared plan moved from the one the popup edits: it closes, and the hint strip says who changed what.</summary>
+bool modal_plan_moved() {
+    const route::Plan& now = route_current_plan();
+    if (brief::same_plan(now, g_modal.plan) && now.flights.size() == g_modal.plan.flights.size() &&
+        same_flight_times(now.flights[static_cast<size_t>(g_modal.flight)], g_modal.plan.flights[static_cast<size_t>(g_modal.flight)]))
+        return false;
+    std::vector<net::RouteEdit> edits;
+    route_entries(&edits);
+    LOG("brief: the plan changed under the edit popup; it closes");
+    note(brief::drag_cancel_hint(g_modal.callsign, edits));
+    return true;
+}
+
+void modal_frame() {
+    Modal& m = g_modal;
+    if (!m.active) {  // the popup is not ours (or the brief lost track of it)
+        M::close_popup();
+        return;
+    }
+    if (client_launch_due() || modal_plan_moved()) {
+        M::close_popup();
+        return;
+    }
+    if (!m.filled) modal_fill();
+    for (int k = m.flight_mode ? 3 : 0; k < (m.flight_mode ? 5 : 3); ++k) {
+        const std::wstring now = M::edit_text(kFieldEdit[k]);
+        if (now != m.seen[k]) {
+            m.seen[k] = now;
+            m.recompute = true;
+        }
+    }
+    if (m.recompute) {
+        m.recompute = false;
+        modal_preview();
+    }
+}
+
+void modal_click(int item) {
+    Modal& m = g_modal;
+    if (item == P::kClose) {
+        M::close_popup();
+    } else if (item == P::kAccept) {
+        modal_accept();
+    } else if (item == P::kReset && m.flight_mode) {
+        modal_reset();
+    } else if (item == P::kUseCruise && !m.flight_mode) {
+        m.use_cruise = !m.use_cruise;
+        m.recompute = true;
+    } else if (item == P::kApplyAlt && !m.flight_mode) {
+        m.cascade = !m.cascade;
+        m.recompute = true;
+    }
+}
+
 }  // namespace
 
 void brief_screen_open() {
@@ -594,19 +856,20 @@ void brief_popup_open() {
     LOG("brief: popup screen opened");
 }
 
-void brief_popup_frame() {}
+void brief_popup_frame() {
+    if (g_popup_open) modal_frame();
+}
 
-void brief_popup_event(const int* /*ev*/) {}  // Esc closes in the handler; the fields' events come in 9c
+void brief_popup_event(const int* /*ev*/) {}  // Esc closes in the handler
 
 void brief_popup_click(int item) {
-    if (!g_popup_open) return;
-    // ACCEPT applies the fields in Task 9c; until then both buttons just close.
-    if (item == brief_item::popup::kClose || item == brief_item::popup::kAccept) M::close_popup();
+    if (g_popup_open) modal_click(item);
 }
 
 void brief_popup_close() {
     if (g_popup_open) LOG("brief: popup screen closed");
     g_popup_open = false;
+    g_modal.active = false;
 }
 
 void brief_screen_close() {
@@ -682,12 +945,20 @@ void brief_screen_click(int item) {
         for (int r = 0; r < I::kFlightRows; ++r)
             if (item == I::flight_item(r, I::kFlBtn)) {
                 const size_t k = static_cast<size_t>(g_flight_top + r);
-                if (k < g_flights.size()) select_flight(g_flights[k]);
+                if (k < g_flights.size()) {
+                    select_flight(g_flights[k]);
+                    int cx = 0, cy = 0;  // the take-off and TOT cells open the flight's times
+                    if (brief_map_cursor(&cx, &cy) && cx >= L::kFlightTakeoffX - 4) open_modal(true);
+                }
             }
         for (int r = 0; r < I::kLegRows; ++r)
             if (item == I::leg_item(r, I::kLgBtn) && valid_flight(g_st.flight)) {
                 const int k = g_st.scroll + r;
-                if (k < static_cast<int>(flight_at(g_st.flight).wps.size())) select_leg(k);
+                if (k < static_cast<int>(flight_at(g_st.flight).wps.size())) {
+                    const bool again = k == g_st.wp;  // a second click on the selected row: the double-click
+                    select_leg(k);
+                    if (again) open_modal(false);
+                }
             }
     }
     g_dirty = true;

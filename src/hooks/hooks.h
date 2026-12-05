@@ -212,6 +212,8 @@ bool brief_map_drag(int* flight, int* wp, briefmap::Px* at);
 void brief_map_drag_cancel();
 /// <summary>brief_map.cpp, menu thread: the world position (metres) under a screen point of the map; false without a map.</summary>
 bool brief_map_world(briefmap::Px at, float* x, float* z);
+/// <summary>brief_map.cpp, menu thread: the pointer in screen pixels (false before the screen's input service is known).</summary>
+bool brief_map_cursor(int* x, int* y);
 /// <summary>brief_map.cpp, menu thread: the current theatre's name (empty when TER cannot say).</summary>
 std::wstring brief_theatre_name();
 

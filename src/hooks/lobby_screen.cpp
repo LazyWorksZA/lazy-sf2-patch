@@ -58,6 +58,7 @@ constexpr int kCellLeft = 10;               // SetCell flags the stock name colu
 constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
 // The HOTSPOT item's interface (GetItem type 3); see lazy-sf2-recon: recon-notes sections 42.2 and 42.3.
 constexpr int kIfaceHotspot = 3;
+constexpr int kItemSetActive = 0x0c / 4;  // the item object's SetActive(bool) (GetItem type 0)
 constexpr DWORD kHotspotVtableRva = 0x2fac4;  // MenuSystem.dll
 constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
@@ -1168,11 +1169,11 @@ public:
 };
 LobbyHandler g_handler;
 
-/// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
 void close_popup_screen() {
     if (g_mnu && g_popup_live) post(kCmdPop, 0);
 }
 
+/// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
 class PopupHandler {
 public:
     virtual void frame() {
@@ -1314,6 +1315,19 @@ bool set_enabled(int item, bool enabled) {
         if (!ok) return false;
     }
     reinterpret_cast<SetEnabledFn>(vtable_slot(hs, kHotspotSetEnabled))(hs, nullptr, enabled ? 1 : 0);
+    return true;
+}
+
+bool set_active(int item, bool active) {
+    static int state = 0;  // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        state = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") ? 1 : -1;
+        LOG(state > 0 ? "lobby: popup items are shown and hidden through the item's SetActive (slot 3)" : "lobby: MenuSystem is not the analysed build; popup items cannot be hidden");
+    }
+    void* it = state < 0 ? nullptr : item_iface(item, 0);
+    if (!it) return false;
+    reinterpret_cast<SetEnabledFn>(vtable_slot(it, kItemSetActive))(it, nullptr, active ? 1 : 0);
     return true;
 }
 

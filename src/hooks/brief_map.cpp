@@ -866,6 +866,14 @@ void brief_map_drag_cancel() {
     LOG("brief map: drag cancelled");
 }
 
+bool brief_map_cursor(int* x, int* y) {
+    B::Px p;
+    if (!cursor(&p)) return false;
+    *x = p.x;
+    *y = p.y;
+    return true;
+}
+
 bool brief_map_world(briefmap::Px at, float* x, float* z) {
     if (!g_open || !g_ok) return false;
     const auto w = B::to_world(g_theatre, g_view, at);

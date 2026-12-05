@@ -1,6 +1,7 @@
 #pragma once
 // The brief's edit modal: what the typed fields would do to the plan, with no game calls (unit tested).
 // The modal screen is lobby_brief_screen.cpp. See board 21 for the fields and the preview lines.
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -251,5 +252,28 @@ inline Preview preview_flight(const route::Plan& plan, int flight, const FlightF
     pv.red_note = detail::new_problem(plan, pv.after, flight, 0, clock_origin, chk);
     return pv;
 }
+
+/// <summary>A speed as the number the Speed field is filled with (the display unit's kt or km/h, no suffix).</summary>
+inline std::wstring speed_number(float ias, int unit) { return std::to_wstring(std::lround(ias * (unit == 0 ? 1.94268f : 3.6f))); }
+
+/// <summary>An altitude as the number the Altitude field is filled with (feet or metres, no suffix).</summary>
+inline std::wstring alt_number(float metres, int unit) { return std::to_wstring(std::lround(unit == 0 ? metres * 3.28084f : metres)); }
+
+/// <summary>A hold as m:ss (the minutes run past 59).</summary>
+inline std::wstring hold_text(float seconds) {
+    const long t = (std::max)(0L, std::lround(seconds));
+    return std::to_wstring(t / 60) + L":" + (t % 60 < 10 ? L"0" : L"") + std::to_wstring(t % 60);
+}
+
+/// <summary>What a field says for the preview: empty when it still holds what it was filled with (so a rounded fill never changes the value).</summary>
+inline std::wstring unless_unchanged(const std::wstring& typed, const std::wstring& filled) {
+    const std::wstring t = detail::trim(typed);
+    return t == detail::trim(filled) ? std::wstring() : t;
+}
+
+/// <summary>The change log text of an edit of point `wp` (its number is the index + 1, as the legs list shows it).</summary>
+inline std::string edit_summary_leg(const std::string& callsign, size_t wp) { return callsign + " edited Waypoint " + std::to_string(wp + 1); }
+inline std::string edit_summary_flight(const std::string& callsign) { return callsign + " changed its times"; }
+inline std::string edit_summary_reset(const std::string& callsign) { return callsign + " reset its route"; }
 
 }  // namespace LazyWorks::SF2Patch::brief

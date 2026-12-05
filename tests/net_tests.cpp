@@ -15625,6 +15625,16 @@ void brief_modal_tests() {
         const B::Preview late = B::preview_flight(p, 0, ff, 0, lim);
         expect(late.valid && late.red_note.find(L" late for TOT ") != std::wstring::npos, "modal: a later take-off turns the flight late");
     }
+    {  // the popup's pre-fill texts, the unchanged-field rule and the change summaries
+        expect(B::speed_number(150.0f, 0) == L"291" && B::speed_number(150.0f, 1) == L"540", "modal: a speed is filled as a number in the display unit");
+        expect(B::alt_number(1000.0f, 0) == L"3281" && B::alt_number(1000.0f, 1) == L"1000", "modal: an altitude is filled as a number in the display unit");
+        expect(B::hold_text(100.0f) == L"1:40" && B::hold_text(0.0f) == L"0:00" && B::hold_text(3725.0f) == L"62:05", "modal: a hold is filled as m:ss");
+        expect(B::unless_unchanged(L"292", L"292").empty() && B::unless_unchanged(L"300", L"292") == L"300" && B::unless_unchanged(L" 292 ", L"292").empty(),
+               "modal: a field left as filled counts as empty");
+        expect(B::edit_summary_leg("OYSTER", 3) == "OYSTER edited Waypoint 4" && B::edit_summary_flight("OYSTER") == "OYSTER changed its times" &&
+                   B::edit_summary_reset("OYSTER") == "OYSTER reset its route",
+               "modal: the change summaries name the flight");
+    }
 }
 
 // The lobby brief's rows and texts.
