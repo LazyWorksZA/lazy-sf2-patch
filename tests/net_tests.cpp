@@ -13034,6 +13034,47 @@ void route_edit_tests() {
     expect(v.tot_target == 700.0f && v.set_tot, "edit: set_tot_target sets the target");
     R::set_tot_target(v, std::numeric_limits<float>::quiet_NaN());
     expect(std::isnan(v.tot_target) && !v.set_tot, "edit: set_tot_target(NaN) clears it");
+
+    // Altitude cascade: take-off, depart, marshal, two waypoints, IP, target, two waypoints, approach, landing.
+    {
+        R::Flight c;
+        c.section = 5;
+        const struct { R::Cmd cmd; const char* t; float alt; bool obj; } k[] = {
+            {R::Cmd::Takeoff, "TAKEOFF", 0, false},       {R::Cmd::Depart, "DEPART", 1000, false},      {R::Cmd::Marshal, "MARSHAL_POINT", 3048, false},
+            {R::Cmd::Waypoint, "WAYPOINT", 3048, false},  {R::Cmd::Waypoint, "WAYPOINT", 3048, false},  {R::Cmd::Initial, "INITIAL_POINT", 500, false},
+            {R::Cmd::Objective, "OBJECTIVE_POINT", 500, true}, {R::Cmd::Waypoint, "WAYPOINT", 3048, false}, {R::Cmd::Waypoint, "WAYPOINT", 3048, false},
+            {R::Cmd::Approach, "APPROACH", 1524, false},  {R::Cmd::LandTouchdown, "LAND_TOUCHDOWN", 762, false}};
+        for (size_t i = 0; i < 11; ++i) {
+            R::Waypoint pt;
+            pt.cmd = k[i].cmd;
+            pt.command = k[i].t;
+            pt.objective = k[i].obj;
+            pt.z = 10000.0f * static_cast<float>(i);
+            pt.alt = k[i].alt;
+            pt.speed_tas = 200;
+            c.wps.push_back(pt);
+        }
+        R::Flight a = c;
+        const size_t n = R::set_alt_cascade(a, 2, 6000);
+        expect(n == 3 && a.wps[2].alt == 6000 && a.wps[3].alt == 6000 && a.wps[4].alt == 6000 && a.wps[2].set_alt && a.wps[3].set_alt &&
+                   a.wps[4].set_alt && a.wps[5].alt == 500 && a.wps[6].alt == 500 && !a.wps[5].set_alt && a.wps[3].speed_tas == 200,
+               "edit: the altitude cascade stops at the IP");
+        R::Flight b = c;
+        expect(R::set_alt_cascade(b, 7, 2000) == 2 && b.wps[7].alt == 2000 && b.wps[8].alt == 2000 && b.wps[9].alt == 1524 && b.wps[10].alt == 762,
+               "edit: the egress cascade stops at the approach");
+        R::Flight mid = c;
+        expect(R::set_alt_cascade(mid, 3, 4000) == 2 && mid.wps[2].alt == 3048 && !mid.wps[2].set_alt && mid.wps[3].alt == 4000 && mid.wps[4].alt == 4000,
+               "edit: a cascade from the middle leaves the earlier points");
+        R::Flight x = c;
+        expect(R::set_alt_cascade(x, 5, 800) == 1 && x.wps[5].alt == 800 && x.wps[5].set_alt && x.wps[6].alt == 500 && x.wps[4].alt == 3048,
+               "edit: a cascade on a fixed point sets only that point");
+        expect(R::is_nav(c.wps[2]) && R::is_nav(c.wps[3]) && !R::is_nav(c.wps[5]) && !R::is_nav(c.wps[1]) && R::set_alt_cascade(x, 99, 1) == 0,
+               "edit: is_nav and an out-of-range point");
+        const std::wstring written = R::apply_flights(L"[AircraftMission005]\r\nName=Anvil\r\n\r\n", {a});
+        const R::Flight reparsed = R::parse_plan(written).flights[0];
+        expect(reparsed.wps.size() == 11 && reparsed.wps[2].alt == 6000 && reparsed.wps[4].alt == 6000 && reparsed.wps[5].alt == 500 && reparsed.wps[10].alt == 762,
+               "edit: cascaded altitudes go through the writer and parse back");
+    }
 }
 
 // Route absorb: the ways a timing change is taken up, and speed text.

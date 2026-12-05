@@ -62,6 +62,24 @@ inline bool remove_at(Flight& f, size_t wp) {
     return true;
 }
 
+/// <summary>A free navigation point: a plain waypoint or the marshal.</summary>
+inline bool is_nav(const Waypoint& w) { return w.cmd == Cmd::Waypoint || w.cmd == Cmd::Marshal; }
+
+/// <summary>Sets the altitude at wp and at every following nav point up to the first point that is not one (IP, target,
+/// approach, landing, depart). A wp that is not a nav point sets only itself. Speeds stay. Returns the points set.</summary>
+inline size_t set_alt_cascade(Flight& f, size_t wp, float alt_m) {
+    if (wp >= f.wps.size()) return 0;
+    size_t n = 0;
+    for (size_t i = wp; i < f.wps.size(); ++i) {
+        if (i > wp && !is_nav(f.wps[i])) break;
+        f.wps[i].alt = alt_m;
+        f.wps[i].set_alt = true;
+        ++n;
+        if (!is_nav(f.wps[wp])) break;
+    }
+    return n;
+}
+
 /// <summary>Sets the hold at a point; negative values count as 0.</summary>
 inline void set_hold(Flight& f, size_t wp, float seconds) {
     if (wp < f.wps.size()) f.wps[wp].loiter = (std::max)(0.0f, seconds);
