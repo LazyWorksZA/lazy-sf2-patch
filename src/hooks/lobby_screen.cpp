@@ -120,6 +120,7 @@ enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
 PopupRequest g_popup_request;              // the popup open_popup asked for, until its InitMenuCode takes it
 PopupKind g_popup_kind = PopupKind::None;  // which of the brief's popups is live
+bool g_popup_closing = false;  // a pop is posted for the live popup and its ExitMenuCode has not run: a second pop would end the brief under it (live 2026-12-05)
 bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
@@ -1184,8 +1185,11 @@ public:
 };
 LobbyHandler g_handler;
 
+/// <summary>Posts the live popup's pop once; further calls do nothing until its ExitMenuCode ran.</summary>
 void close_popup_screen() {
-    if (g_mnu && g_popup_live) post(kCmdPop, 0);
+    if (!g_mnu || !g_popup_live || g_popup_closing) return;
+    g_popup_closing = true;
+    post(kCmdPop, 0);
 }
 
 /// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
@@ -1367,9 +1371,7 @@ bool open_popup(const wchar_t* name) {
     return true;
 }
 
-void close_popup() {
-    if (g_mnu && g_popup_live) hooks::post(kCmdPop, 0);
-}
+void close_popup() { close_popup_screen(); }
 
 int pointer_item() {
     return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
@@ -1652,6 +1654,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &again);
         if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
         g_popup_live = true;
+        g_popup_closing = false;
         // The kind is what the brief asked for; the probe items only confirm it (they are logged, not trusted: live 2026-12-05 the changes
         // probe did not resolve at Init, so the popup was taken for a stray screen).
         const PopupKind asked = g_popup_request.take();
@@ -1674,6 +1677,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     }
     g_popup_request.clear();  // a fresh screen: no popup request or popup state survives from an earlier one
     g_popup_live = false;
+    g_popup_closing = false;
     g_popup_kind = PopupKind::None;
     g_sys = sys;
     g_mnu = nullptr;
@@ -1703,6 +1707,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
     if (g_popup_live) {  // the popup closed: the brief under it lives on
         g_popup_live = false;
+        g_popup_closing = false;
         if (g_popup_kind == PopupKind::Changes) brief_changes_close();
         else if (g_popup_kind == PopupKind::Edit) brief_popup_close();
         else {  // a popup we did not recognise was closed at once: nothing stays marked as open

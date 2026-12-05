@@ -34,7 +34,7 @@ bool g_open = false;
 bool g_popup_up = false;    // the edit popup is over this screen: no refresh until it closes
 bool g_popup_open = false;  // the popup's own screen is live (its code runs beside this one)
 ULONGLONG g_loadout_at = 0;   // when the Loadout was last opened from the brief (0 = never)
-ULONGLONG g_leave_ok_at = 0;  // Back, Ready (host) and Esc are ignored until this tick: a click carried over from the Loadout's Cancel
+ULONGLONG g_leave_ok_at = 0;  // Back and Ready (host) are ignored until this tick: a click carried over from the Loadout's Cancel
 brief::State g_st;
 int g_flight_top = 0;  // the first flight row shown (the table holds four)
 route::Plan g_plan;
@@ -607,6 +607,7 @@ namespace P = brief_item::popup;
 /// read, and the preview shown. One struct for both screens: the brief opens it, the popup's frames run it.</summary>
 struct Modal {
     bool active = false;  // opened by the brief, until the popup closes
+    bool done = false;    // accepted, reset or closed on a remote change: the pop is posted, nothing more is read or submitted
     bool filled = false;  // the popup's first frame has filled the fields
     bool flight_mode = false;
     int flight = -1;
@@ -792,6 +793,7 @@ void modal_accept() {
     }
     if (!g_modal.pv.valid) return;  // the error line says why; the popup stays
     modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(g_modal.callsign) : brief::edit_summary_leg(g_modal.callsign, g_modal.wp));
+    g_modal.done = true;  // our own edit moves the plan: the frame before the pop must not take that for a remote change
     M::close_popup();
 }
 
@@ -803,6 +805,7 @@ void modal_reset() {
     route::Plan after = g_modal.plan;
     after.flights[static_cast<size_t>(g_modal.flight)] = brief::reset_flight(route_agreed_plan(), g_modal.flight);
     modal_submit(after, brief::edit_summary_reset(g_modal.callsign));
+    g_modal.done = true;
     M::close_popup();
 }
 
@@ -820,6 +823,7 @@ bool modal_plan_moved() {
     route_entries(&edits);
     LOG("brief: the plan changed under the edit popup; it closes");
     note(brief::drag_cancel_hint(g_modal.callsign, edits));
+    g_modal.done = true;
     return true;
 }
 
@@ -829,6 +833,7 @@ void modal_frame() {
         M::close_popup();
         return;
     }
+    if (m.done) return;  // submitted: the pop is on its way
     if (client_launch_due() || modal_plan_moved()) {
         M::close_popup();
         return;
@@ -849,6 +854,7 @@ void modal_frame() {
 
 void modal_click(int item) {
     Modal& m = g_modal;
+    if (m.done) return;
     if (item == P::kClose) {
         M::close_popup();
     } else if (item == P::kAccept) {
@@ -998,7 +1004,7 @@ void brief_screen_open() {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;
         g_loadout_at = 0;
-        LOG("brief: back from the Loadout; Back, Ready and Esc are ignored for 1 s");
+        LOG("brief: back from the Loadout; Back and Ready are ignored for 1 s");
     }
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
