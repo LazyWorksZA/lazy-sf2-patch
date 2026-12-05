@@ -16,6 +16,9 @@ using Segment = briefmap::Segment;
 inline constexpr uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563, kAmber = 0xe8b04a, kAmberFill = 0x3a2f18,
                           kBarBack = 0x14181d, kGood = 0x9ad08a, kWarn = 0xe8b04a, kTab = 0x2a3038;
 
+/// <summary>Row text colours: the game's selected colour (48,8,220), a red for rows with an issue and the default grey.</summary>
+inline constexpr uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
+
 /// <summary>A box: filled, outlined, or both (the outline is drawn over the fill).</summary>
 struct Box {
     int x = 0, y = 0, w = 0, h = 0;

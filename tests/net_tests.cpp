@@ -48,6 +48,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/brief_v2_state.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
@@ -15314,6 +15315,136 @@ void perf_card_tests() {
 }
 
 // The lobby brief's rows and texts.
+void brief_v2_state_tests() {
+    tprintf("brief v2 state\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    namespace D = LazyWorks::SF2Patch::deco;
+    // Board 20's OYSTER: Take-off, Depart, Marshal (hold 1:40), Waypoint 4, IP, Tiran (target), Waypoint 7.
+    auto board_flight = []() {
+        R::Flight f;
+        f.name = "OYSTER";
+        f.type = "A-4B";
+        f.alignment = "friendly";
+        f.mission_type = "Strike";
+        f.target_area = "Tiran";
+        f.start = 13 * 3600 + 29 * 60 + 30;
+        const R::Cmd cmds[] = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Marshal, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective, R::Cmd::Waypoint};
+        float x = 0;
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.objective = c == R::Cmd::Objective;
+            w.x = x;
+            x += 10000;
+            w.alt = c == R::Cmd::Takeoff ? 0.0f : 3000.0f;
+            w.speed_tas = 150;
+            f.wps.push_back(w);
+        }
+        f.wps[2].loiter = 100;
+        return f;
+    };
+    auto plan_of = [&](size_t points) {
+        R::Plan p;
+        R::Flight f = board_flight();
+        while (f.wps.size() < points) f.wps.push_back(f.wps.back());
+        f.wps.resize(points);
+        p.flights.push_back(f);
+        return p;
+    };
+    {  // v2_state_select_flight_resets_leg
+        const R::Plan p = plan_of(7);
+        B::State s;
+        s.wp = 5;
+        s.scroll = 3;
+        s.group = 2;
+        s = B::select_flight(s, p, 0);
+        expect(s.flight == 0 && s.wp == 0 && s.scroll == 0 && s.group == 2, "v2_state_select_flight_resets_leg");
+        s = B::select_flight(s, p, 9);
+        expect(s.flight == -1 && s.wp == -1, "v2_state_select_flight_resets_leg: out of range selects none");
+    }
+    {  // v2_state_select_wp_scrolls
+        const R::Plan p = plan_of(12);
+        B::State s = B::select_flight({}, p, 0);
+        s = B::select_wp(s, p, 9, 7);
+        expect(s.wp == 9 && s.scroll == 3, "v2_state_select_wp_scrolls: wp 9 of 12, 7 rows -> scroll 3");
+        s = B::select_wp(s, p, 4, 7);
+        expect(s.wp == 4 && s.scroll == 3, "v2_state_select_wp_scrolls: a visible row does not scroll");
+        s = B::select_wp(s, p, 1, 7);
+        expect(s.wp == 1 && s.scroll == 1, "v2_state_select_wp_scrolls: up scrolls to the row");
+    }
+    {  // v2_state_step_clamps
+        const R::Plan p = plan_of(12);
+        B::State s = B::select_flight({}, p, 0);
+        s = B::step_wp(s, p, -1, 7);
+        expect(s.wp == 0 && s.scroll == 0, "v2_state_step_clamps: at the top");
+        s = B::step_wp(s, p, 100, 7);
+        expect(s.wp == 11 && s.scroll == 5, "v2_state_step_clamps: at the end");
+        s = B::step_wp(s, p, 1, 7);
+        expect(s.wp == 11 && s.scroll == 5, "v2_state_step_clamps: stays at the end");
+    }
+    {  // v2_state_plan_changed_cancels
+        const R::Plan big = plan_of(12), shrunk = plan_of(7);
+        B::State s = B::select_flight({}, big, 0);
+        s = B::select_wp(s, big, 10, 7);
+        const uint64_t g = s.plan_gen;
+        s = B::on_plan_changed(s, shrunk);
+        expect(s.wp == 6 && s.flight == 0 && s.plan_gen != g && s.scroll <= 6, "v2_state_plan_changed_cancels: wp clamped, plan_gen bumped");
+        s = B::on_plan_changed(s, R::Plan{});
+        expect(s.flight == -1 && s.wp == -1, "v2_state_plan_changed_cancels: no flights");
+    }
+    {  // v2_toolbar_rules
+        const R::Plan p = plan_of(7);
+        B::State s = B::select_flight({}, p, 0);
+        const wchar_t* why = L"Only the lead edits";
+        for (int wp = 0; wp < 7; ++wp) {
+            s.wp = wp;
+            const bool plain = wp == 2 || wp == 3 || wp == 6;  // marshal and the two plain waypoints
+            expect(B::tool_state(B::Tool::Trash, s, p, true, false, why).enabled == plain, "v2_toolbar_rules: trash only on plain points and the marshal");
+        }
+        s.wp = 3;
+        for (const B::Tool t : {B::Tool::NewWp, B::Tool::Trash, B::Tool::Edit}) {
+            const B::ToolState ts = B::tool_state(t, s, p, false, false, why);
+            expect(!ts.enabled && ts.hint == why, "v2_toolbar_rules: not the lead -> disabled with the lead hint");
+            const B::ToolState fr = B::tool_state(t, s, p, true, true, why);
+            expect(!fr.enabled && fr.hint == L"Launched: the plan is frozen", "v2_toolbar_rules: frozen");
+        }
+        for (const B::Tool t : {B::Tool::Prev, B::Tool::Next, B::Tool::ZoomIn, B::Tool::ZoomOut})
+            expect(B::tool_state(t, s, p, false, true, why).enabled, "v2_toolbar_rules: view tools always enabled");
+        expect(B::tool_state(B::Tool::NewWp, s, p, true, false, why).enabled && B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled,
+               "v2_toolbar_rules: editing enabled for the lead");
+    }
+    {  // v2_toolbar_cap
+        const R::Plan p = plan_of(44);
+        B::State s = B::select_flight({}, p, 0);
+        const B::ToolState ts = B::tool_state(B::Tool::NewWp, s, p, true, false, L"");
+        expect(!ts.enabled && ts.hint == L"No more waypoints (44)", "v2_toolbar_cap");
+    }
+    {  // v2_rows_named_by_start
+        const R::Flight f = board_flight();
+        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1);
+        const wchar_t* names[] = {L"Take-off", L"Depart", L"Marshal \u00B7 hold 1:40", L"Waypoint 4", L"IP", L"Tiran (target)", L"Waypoint 7"};
+        bool ok = rows.size() == 7;
+        for (size_t i = 0; ok && i < 7; ++i) ok = rows[i].name == names[i];
+        expect(ok, "v2_rows_named_by_start");
+        expect(rows[0].arrive == L"13:29:30" && rows[0].alt == L"0", "v2_rows_named_by_start: first row arrives at the take-off time");
+    }
+    {  // v2_rows_colours
+        R::Flight f = board_flight();
+        f.wps[4].set_speed = true;  // amber
+        f.wps[6].set_alt = true;    // amber and selected: selected wins
+        std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
+        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
+        expect(rows[3].colour == D::kTextRed && !rows[3].selected, "v2_rows_colours: issue row is red");
+        expect(rows[6].colour == D::kTextSelected && rows[6].selected, "v2_rows_colours: selected is the selected blue");
+        expect(rows[4].colour == D::kAmber, "v2_rows_colours: set by hand is amber");
+        expect(rows[1].colour == D::kTextDefault, "v2_rows_colours: the other flight's issue and flight-row issues do not colour it");
+        rows = B::leg_rows(f, issues, 0, 0, 0, 3);
+        expect(rows[3].colour == D::kTextRed && rows[3].selected, "v2_rows_colours: red beats selected");
+        expect(D::kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D::kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
+    }
+}
+
 void lobby_brief_tests() {
     tprintf("lobby brief\n");
     namespace R = LazyWorks::SF2Patch::route;
@@ -15534,6 +15665,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
         lobby_brief_tests();
+        brief_v2_state_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
@@ -15625,6 +15757,7 @@ int main(int argc, char** argv) {
     lobby_loopback_tests();
     lobby_launch_tests();
     lobby_brief_tests();
+    brief_v2_state_tests();
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();

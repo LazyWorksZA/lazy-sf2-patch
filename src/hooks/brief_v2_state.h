@@ -1,0 +1,156 @@
+#pragma once
+// The one-screen brief's selection state, toolbar rules and leg rows with no game calls (unit tested). The screen is lobby_brief_screen.cpp.
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "hooks/brief_deco.h"
+#include "hooks/lobby_brief.h"
+#include "hooks/route_check.h"
+#include "hooks/route_edit.h"
+#include "hooks/route_plan.h"
+
+namespace LazyWorks::SF2Patch::brief {
+
+enum class Tool : uint8_t { NewWp, Trash, Edit, Prev, Next, ZoomIn, ZoomOut };
+
+/// <summary>hint = the reason when disabled, empty when enabled.</summary>
+struct ToolState {
+    bool enabled = false;
+    std::wstring hint;
+};
+
+struct State {
+    int group = 0, flight = -1, wp = -1, scroll = 0;
+    uint64_t plan_gen = 0;
+};
+
+namespace detail {
+
+inline int point_count(const route::Plan& p, int flight) {
+    return flight >= 0 && static_cast<size_t>(flight) < p.flights.size() ? static_cast<int>(p.flights[static_cast<size_t>(flight)].wps.size()) : 0;
+}
+
+inline int max_scroll(int points, int visible_rows) { return (std::max)(0, points - (std::max)(1, visible_rows)); }
+
+}  // namespace detail
+
+/// <summary>Selects a flight (-1 or out of range: none), its first leg and the top of the list.</summary>
+inline State select_flight(State s, const route::Plan& p, int flight) {
+    const bool ok = flight >= 0 && static_cast<size_t>(flight) < p.flights.size();
+    s.flight = ok ? flight : -1;
+    s.wp = ok && detail::point_count(p, flight) > 0 ? 0 : -1;
+    s.scroll = 0;
+    return s;
+}
+
+/// <summary>Selects a point (clamped) and scrolls the least that brings its row into view.</summary>
+inline State select_wp(State s, const route::Plan& p, int wp, int visible_rows) {
+    const int n = detail::point_count(p, s.flight);
+    if (n == 0) {
+        s.wp = -1;
+        s.scroll = 0;
+        return s;
+    }
+    const int rows = (std::max)(1, visible_rows);
+    s.wp = std::clamp(wp, 0, n - 1);
+    if (s.wp < s.scroll) s.scroll = s.wp;
+    else if (s.wp >= s.scroll + rows) s.scroll = s.wp - rows + 1;
+    s.scroll = std::clamp(s.scroll, 0, detail::max_scroll(n, rows));
+    return s;
+}
+
+inline State step_wp(State s, const route::Plan& p, int delta, int visible_rows) {
+    return select_wp(s, p, (s.wp < 0 ? 0 : s.wp) + delta, visible_rows);
+}
+
+/// <summary>After the plan changed (a local edit or the network): keeps the selection where it still exists, else clamps it, and bumps plan_gen
+/// so the screen re-runs its checks.</summary>
+inline State on_plan_changed(State s, const route::Plan& p) {
+    ++s.plan_gen;
+    if (s.flight >= static_cast<int>(p.flights.size())) s.flight = static_cast<int>(p.flights.size()) - 1;
+    if (s.flight < 0) {
+        s.flight = -1;
+        s.wp = -1;
+        s.scroll = 0;
+        return s;
+    }
+    const int n = detail::point_count(p, s.flight);
+    s.wp = n == 0 ? -1 : std::clamp(s.wp, 0, n - 1);
+    s.scroll = std::clamp(s.scroll, 0, (std::max)(0, n - 1));
+    return s;
+}
+
+/// <summary>Whether a toolbar button works now. Frozen (launched) wins over the lead's reason, which wins over the per-tool reasons.</summary>
+inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool can_edit, bool frozen, const std::wstring& lead_hint) {
+    if (t == Tool::Prev || t == Tool::Next || t == Tool::ZoomIn || t == Tool::ZoomOut) return {true, L""};
+    if (frozen) return {false, L"Launched: the plan is frozen"};
+    if (!can_edit) return {false, lead_hint};
+    if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return {false, L"Select a flight"};
+    const route::Flight& f = p.flights[static_cast<size_t>(s.flight)];
+    switch (t) {
+    case Tool::NewWp:
+        if (f.wps.size() >= route::kMaxWaypoints) return {false, L"No more waypoints (" + std::to_wstring(route::kMaxWaypoints) + L")"};
+        return {true, L""};
+    case Tool::Trash:
+        if (s.wp < 0) return {false, L"Select a waypoint"};
+        if (!route::deletable(f, static_cast<size_t>(s.wp))) return {false, L"This point cannot be deleted"};
+        return {true, L""};
+    case Tool::Edit:
+        if (s.wp < 0 || static_cast<size_t>(s.wp) >= f.wps.size()) return {false, L"Select a waypoint"};
+        return {true, L""};
+    default: return {true, L""};
+    }
+}
+
+/// <summary>One row of the legs list: a waypoint with its speed, altitude (display unit, no suffix) and arrival.</summary>
+struct LegRowV2 {
+    std::wstring name, speed, alt, arrive;
+    uint32_t colour = 0;
+    bool selected = false;
+};
+
+namespace detail {
+
+inline std::wstring grouped(long v) {
+    std::wstring s = std::to_wstring(v < 0 ? -v : v);
+    for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) s.insert(static_cast<size_t>(i), L",");
+    return v < 0 ? L"-" + s : s;
+}
+
+/// <summary>"Take-off", "Marshal · hold 1:40", "Waypoint 4" (index + 1), "IP", "Tiran (target)".</summary>
+inline std::wstring leg_name(const route::Flight& f, size_t i) {
+    const route::Waypoint& w = f.wps[i];
+    if (w.objective) return f.target_area.empty() ? L"Target" : wide(f.target_area) + L" (target)";
+    if (w.cmd == route::Cmd::Waypoint) return L"Waypoint " + std::to_wstring(i + 1);
+    std::wstring n = wide(cmd_name(w));
+    if (w.cmd == route::Cmd::Marshal && w.loiter > 0) n += L" \u00B7 hold " + wide(span_text(w.loiter));
+    return n;
+}
+
+}  // namespace detail
+
+/// <summary>The rows for every waypoint of a flight, named by the waypoint. Colour, one per row: red (an issue on the point), else selected,
+/// else amber (speed or altitude set by hand), else the default.</summary>
+inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<route::Issue>& issues, int flight, int unit, int clock_origin,
+                                      int selected_wp) {
+    std::vector<LegRowV2> rows;
+    for (size_t i = 0; i < f.wps.size(); ++i) {
+        const route::Waypoint& w = f.wps[i];
+        LegRowV2 r;
+        r.name = detail::leg_name(f, i);
+        r.speed = w.speed_tas > 0 ? detail::grouped(std::lround(route::ias_from_tas(w.speed_tas, w.alt) * (unit == 0 ? 1.94268f : 3.6f))) : std::wstring(kDashW);
+        r.alt = detail::grouped(std::lround((unit == 0 ? w.alt * 3.28084f : w.alt) / 100.0f) * 100);
+        r.arrive = clock_text(route::arrival(f, i), clock_origin);
+        r.selected = static_cast<int>(i) == selected_wp;
+        bool issue = false;
+        for (const route::Issue& is : issues) issue = issue || (is.flight == flight && is.wp == static_cast<int>(i));
+        r.colour = issue ? deco::kTextRed : r.selected ? deco::kTextSelected : (w.set_speed || w.set_alt) ? deco::kAmber : deco::kTextDefault;
+        rows.push_back(std::move(r));
+    }
+    return rows;
+}
+
+}  // namespace LazyWorks::SF2Patch::brief
