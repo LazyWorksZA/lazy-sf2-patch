@@ -13984,7 +13984,9 @@ void route_table_tests() {
     expect(res == RouteResult::NoModel, "a model of another mission does not count");
     t.set_model(rmodel(77));
     res = sub(a, seat_of(0, 1));
-    expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the lead's edit of its package is stored and numbered");
+    expect(res == RouteResult::NotPackage, "a pilot's edit of his own flight plus another flight of his package is refused");
+    res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the host's edit of two flights is stored and numbered");
     res = sub(redit(78, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
     expect(res == RouteResult::WrongMission, "an edit for another mission is refused");
     RouteEdit ep = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
@@ -14149,7 +14151,7 @@ void route_loopback_tests() {
     const char* lead_name = r1.your_seat == 0 ? "BRAVO" : "CHARLIE";
     uint32_t mission = 0, seq = 0;
     // The lead's edit reaches the host and, from it, the other pilot.
-    RouteEdit e1 = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
+    RouteEdit e1 = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(3, 2)})});
     e1.author = "FAKE";
     e1.summary = "Hold 20 s";
     lead.send_route(e1);
@@ -14160,7 +14162,7 @@ void route_loopback_tests() {
     });
     std::vector<RouteEdit> held = core.routes_after(0, &mission, &seq);
     expect(relayed && held.size() == 1 && held[0].origin == lead_tag && held[0].seq == 1 && mission == 77 && got2[0].origin == lead_tag &&
-               got2[0].after.size() == 2 && got2[0].after[1].wps[0].x == 3 && got2[0].epoch == held[0].epoch,
+               got2[0].after.size() == 1 && got2[0].after[0].wps[1].x == 3 && got2[0].epoch == held[0].epoch,
            "the lead's edit is kept by the host and handed to the other pilot with its origin");
     expect(held[0].author == lead_name && got2[0].author == lead_name, "the author is the lobby's callsign of the sender, not the sent text");
     // A wingman's, another mission's and a stale edit are refused; the valid one behind them lands.

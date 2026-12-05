@@ -109,7 +109,7 @@ public:
     /// <summary>The host takes an edit for its mission from a pilot (sender_seat, a seat byte; -1 none) or from itself
     /// (kLoadoutSenderHost), whose entries skip the lead and package checks but not the others. Every section of the edit
     /// must be one the model holds with the same flight_key. A pilot leads when it holds the lowest human seat of the
-    /// model's flight of `after[0]`, and every other `after` section must be in `after[0]`'s package. A taken edit gets
+    /// model's flight of `after[0]`, and his edit holds that one flight only (else NotPackage). A taken edit gets
     /// the next number, the table's epoch and `before` filled by the host: the newest state this table holds for each
     /// touched section (a section with no entry yet is left out, meaning "as in the mission file"), whatever the sender
     /// sent. A pilot holds at most kMaxPerOrigin entries (by `in.origin`) and leaves kHostReserve for the host. An
@@ -130,10 +130,7 @@ public:
             const RouteModelFlight* first = model_.find(in.after[0].section);
             const int lead = leads.lead_of(first->flight_key);
             if (sender_seat < 0 || lead != sender_seat) return RouteResult::NotLead;
-            for (const RouteFlight& f : in.after) {
-                const RouteModelFlight* m = model_.find(f.section);
-                if (m != first && (first->package < 0 || m->package != first->package)) return RouteResult::NotPackage;
-            }
+            if (in.after.size() != 1) return RouteResult::NotPackage;  // a pilot edits his own flight alone
         }
         if (in.kind == RouteKind::Undo && !holds(in.undoes)) return RouteResult::NoUndoTarget;
         for (const RouteEdit& e : e_) {
