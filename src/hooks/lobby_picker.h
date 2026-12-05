@@ -78,7 +78,7 @@ inline std::vector<Pilot> pilots_of(const net::LobbyRow* rows, size_t n, const s
 inline std::wstring pilot_status(const Pilot& p, bool full) {
     if (p.lacks) return L"Can't fly";
     if (p.seat < 0) return L"No seat";
-    if (p.briefing) return full && p.host ? L"Host, in briefing" : L"In briefing";
+    if (p.briefing && (p.host || !p.ready)) return full && p.host ? L"Host, in briefing" : L"In briefing";
     if (p.host) return L"Host";
     return p.ready ? L"Ready" : L"Not ready";
 }

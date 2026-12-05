@@ -118,11 +118,10 @@ public:
         return r;
     }
 
-    /// <summary>Whether the pilot has a briefing screen open; opening one also clears Ready. False for a tag with no row.</summary>
+    /// <summary>Whether the pilot has a briefing screen open; Ready is kept (a seat move clears it). False for a tag with no row.</summary>
     void set_briefing(uint32_t tag, bool briefing) {
         if (Pilot* p = find(tag)) {
             p->briefing = briefing;
-            if (briefing) p->ready = false;
         }
     }
     bool briefing(uint32_t tag) const {

@@ -235,7 +235,7 @@ bool world_host_reload_routes(const char* why);
 /// is not the expected build or not loaded.</summary>
 void* sm_msn_object();
 /// <summary>briefing_seat.cpp, menu thread: a screen is about to open. In a lobby session a briefing screen (Hangar, Loadout,
-/// Planning Map) points the mission's player flight at this pilot's seat, and opening it clears Ready; any other screen puts the
+/// Planning Map) points the mission's player flight at this pilot's seat (Ready is kept); any other screen puts the
 /// mission's own player flight back.</summary>
 void briefing_seat_screen(const wchar_t* name);
 /// <summary>briefing_seat.cpp, menu thread: puts the mission's own player flight back if the briefing moved it. Before a start,
@@ -243,7 +243,7 @@ void briefing_seat_screen(const wchar_t* name);
 void briefing_seat_restore(const char* why);
 /// <summary>briefing_seat.cpp: hooks the Loadout screen's event handler (module watch callback).</summary>
 void briefing_seat_on_modules_loaded();
-/// <summary>lobby_screen.cpp, menu thread: a briefing screen opens (Ready is cleared and the roster says "In briefing"), and the
+/// <summary>lobby_screen.cpp, menu thread: a briefing screen opens (Ready is kept; the roster says "In briefing" for a pilot not Ready), and the
 /// lobby is back (the roster says it no more).</summary>
 void lobby_briefing_opened();
 void lobby_briefing_closed();
@@ -663,7 +663,7 @@ void world_set_own_seat(int seat);
 uint32_t world_lobby_hash();
 bool world_lobby_roster(net::LobbyRosterMsg* out, uint32_t* rtt_ms, uint64_t* age_ms = nullptr);
 void world_lobby_ready(bool ready, uint32_t mission_id);
-/// <summary>world_sync.cpp, a joined lobby session: a briefing screen is open (not Ready; the host's roster says so).</summary>
+/// <summary>world_sync.cpp, a joined lobby session: a briefing screen is open (Ready is kept; the host's roster says so).</summary>
 void world_lobby_briefing(bool briefing);
 void world_lobby_want_seat(int seat);
 bool world_lobby_wish_answer(int* seat, uint8_t* result);

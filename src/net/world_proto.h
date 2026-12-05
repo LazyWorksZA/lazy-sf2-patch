@@ -174,7 +174,7 @@ inline constexpr uint8_t kLobbyContent = 2;     // the client's game content dif
 inline constexpr uint8_t kLobbyFull = 3;        // no room for another pilot
 inline constexpr uint8_t kLobbySeatDead = 4;    // the wished seat's aircraft is destroyed or was never built
 inline constexpr uint8_t kLobbyRowHost = 1, kLobbyRowReady = 2, kLobbyRowYou = 4, kLobbyRowDead = 8;  // dead: a free seat no one can take
-inline constexpr uint8_t kLobbyRowBriefing = 16;  // v19: the pilot has a briefing screen open (Ready is off then)
+inline constexpr uint8_t kLobbyRowBriefing = 16;  // v19: the pilot has a briefing screen open (Ready is kept)
 inline constexpr uint8_t kStatusReady = 1, kStatusBriefing = 2;  // v19: the bits of LobbyStatusMsg::ready
 inline constexpr uint8_t kLobbyNoWish = 0xff;   // want_seat: keep the seat
 inline constexpr uint32_t kLaunchFlying = 0x80000000u;  // launch_seq: the host is flying that Launch (late joiners may)

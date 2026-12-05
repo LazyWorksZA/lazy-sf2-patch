@@ -56,10 +56,6 @@ void MissionFetch::set_ready(bool ready, uint32_t mission_id) {
 }
 
 void MissionFetch::set_briefing(bool briefing) {
-    if (briefing) {  // opening a briefing clears Ready
-        ready_mission_.store(0);
-        ready_.store(false);
-    }
     briefing_.store(briefing);
     poke_.store(true);
 }

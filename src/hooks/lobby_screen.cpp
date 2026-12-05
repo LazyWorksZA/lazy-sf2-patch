@@ -1385,12 +1385,6 @@ bool g_in_briefing = false;  // menu thread: a briefing screen is open (the rost
 void lobby_briefing_opened() {
     const NetRole role = net_session_role();
     if (role == NetRole::None) return;
-    if (g_ready) {
-        g_ready = false;
-        g_ready_mission = 0;
-        g_next_roster = 0;
-        LOG("lobby: a briefing screen opened: Ready is off");
-    }
     if (g_in_briefing) return;
     g_in_briefing = true;
     if (role == NetRole::Host)

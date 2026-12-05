@@ -12384,10 +12384,10 @@ void briefing_seat_tests() {
     bool found = false;
     for (size_t i = 0; i < n; ++i)
         if (std::strcmp(rows[i].callsign, "BRAVO") == 0)
-            found = (rows[i].flags & kLobbyRowBriefing) && !(rows[i].flags & kLobbyRowReady);
-    expect(found && !b.ready(0xA), "opening the briefing clears Ready and the row says In briefing");
+            found = (rows[i].flags & kLobbyRowBriefing) && (rows[i].flags & kLobbyRowReady);
+    expect(found && b.ready(0xA), "book_briefing_keeps_ready: opening the briefing keeps Ready, the row carries both flags");
     b.set_briefing(0xA, false);
-    expect(!b.briefing(0xA), "closing it clears the flag");
+    expect(!b.briefing(0xA) && b.ready(0xA), "closing it clears the flag and keeps Ready");
     b.set_briefing(LobbyBook::kHostTag, true);
     expect(b.briefing(LobbyBook::kHostTag), "the host's own row can be in the briefing");
 }
@@ -14716,6 +14716,14 @@ void seat_picker_tests() {
         hb.seat = 0;
         Pilot nr;
         nr.seat = 0;
+        Pilot rb;
+        rb.briefing = rb.ready = true;
+        rb.seat = 0;
+        Pilot nb;
+        nb.briefing = true;
+        nb.seat = 0;
+        expect(pilot_status(rb, false) == L"Ready" && pilot_status(nb, false) == L"In briefing",
+               "pilot status: a Ready pilot in the briefing reads Ready, one not Ready reads In briefing");
         expect(pilot_status(hb, true) == L"Host, in briefing" && pilot_status(hb, false) == L"In briefing" && pilot_status(nr, true) == L"Not ready",
                "pilot status: the host in the briefing reads Host, in briefing on the Pilots tab; Not ready");
         expect(pilots_of(rows, 7, {"HOST"})[0].lacks == false, "pilots_of: the host is never marked Can't fly");
