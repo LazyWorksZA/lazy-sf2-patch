@@ -14,6 +14,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
+#include "hooks/map_units.h"
 #include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
@@ -235,6 +236,10 @@ bool world_host_reload_routes(const char* why);
 /// <summary>loadout_sync.cpp: SingleMission.dll's mission object (the MSN, not the +0xc0 view the screens use), or null when the DLL
 /// is not the expected build or not loaded.</summary>
 void* sm_msn_object();
+/// <summary>msn_units.cpp, menu thread: the stock Planning Map's unit data from the loaded mission (flights, second list, base
+/// table, side mask) for the viewer's flight. False and an empty scene when the DLL is not the expected build, the MSN is null or
+/// the flight list can't be walked; a base table or naval list that can't be read stays empty and it still returns true.</summary>
+bool read_unit_scene(int viewer_flight, units::Scene* out);
 /// <summary>briefing_seat.cpp, menu thread: a screen is about to open. In a lobby session a briefing screen (Hangar, Loadout,
 /// Planning Map) points the mission's player flight at this pilot's seat (Ready is kept); any other screen puts the
 /// mission's own player flight back.</summary>

@@ -69,6 +69,7 @@ add_library(lazysf2 SHARED
     src/hooks/loadout_sync.cpp
     src/hooks/route_sync.cpp
     src/hooks/briefing_seat.cpp
+    src/hooks/msn_units.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
     src/hooks/tacview_recorder.cpp
