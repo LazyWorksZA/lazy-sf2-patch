@@ -12125,6 +12125,18 @@ void lobby_loopback_tests() {
     f1.set_ready(true, 77);
     const bool ready = wait([&] { return row_ready(core, "BRAVO"); });
     expect(ready, "Ready reaches the host");
+    f1.set_briefing(true);
+    auto row_flags = [&](const char* name, uint8_t want) {
+        const HostCore::LobbyView v = core.lobby_view();
+        for (size_t i = 0; i < v.count; ++i)
+            if (std::strcmp(v.rows[i].callsign, name) == 0) return (v.rows[i].flags & want) == want;
+        return false;
+    };
+    expect(wait([&] { return row_flags("BRAVO", kLobbyRowReady | kLobbyRowBriefing); }),
+           "host_briefing_keeps_ready: a Ready client that opens a briefing keeps Ready on the host's row");
+    f1.set_briefing(false);
+    expect(wait([&] { return row_flags("BRAVO", kLobbyRowReady) && !row_flags("BRAVO", kLobbyRowBriefing); }),
+           "closing the briefing keeps Ready and clears the flag on the host's row");
     // A late joiner, after the mission was set: its first round offers it a seat.
     MissionFetch f3;
     f3.enable_lobby("DELTA", 0x1234u);
