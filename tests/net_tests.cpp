@@ -15460,15 +15460,37 @@ void brief_v2_state_tests() {
         expect(B::window_top(1, 2, 6, 4) == 1, "v2_window_top: a visible row does not move it");
         expect(B::window_top(9, -1, 3, 4) == 0 && B::window_top(0, 0, 0, 4) == 0, "v2_window_top: short lists stay at the top");
     }
-    {  // v2_perf_line_tot_wrong
-        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B \u00B7 Strike \u00B7 cruise 294 kt \u00B7 power 40% mil", "v2_perf_line");
-        R::Flight f = board_flight();
-        expect(!B::tot_wrong(f), "v2_tot_wrong: not set by hand");
-        f.set_tot = true;
-        f.tot_target = *R::tot(f);
-        expect(!B::tot_wrong(f), "v2_tot_wrong: on target");
-        f.tot_target += 30.0f;
-        expect(B::tot_wrong(f), "v2_tot_wrong: off by 30 s");
+    {  // v2_perf_line
+        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B · Strike · cruise 294 kt · power 40% mil", "v2_perf_line");
+    }
+    {  // v2_wrap_text
+        auto w = B::wrap_text(L"Reaches Tiran 0:52 late for TOT 14:02:30", 160, 8, 3);  // 20 chars a line
+        expect(w.size() == 3 && w[0] == L"Reaches Tiran 0:52" && w[1] == L"late for TOT" && w[2] == L"14:02:30", "v2_wrap_text: breaks at spaces");
+        w = B::wrap_text(L"one two three four five six seven eight nine ten", 80, 8, 2);  // 10 chars a line
+        expect(w.size() == 2 && w[1].size() <= 10 && w[1].find(B::kEllipsis) != std::wstring::npos, "v2_wrap_text: the last line is cut with the ellipsis");
+        expect(B::wrap_text(L"", 80, 8, 3).empty(), "v2_wrap_text: empty text");
+        w = B::wrap_text(L"Supercalifragilistic", 80, 8, 3);
+        expect(w.size() >= 1 && w[0].size() <= 10, "v2_wrap_text: a long word is cut");
+    }
+    {  // v2_check_input
+        perf::Aircraft a;
+        a.stall = 50; a.max_sl = 300; a.mach_limit = 0.9f; a.ceiling_m = 12000;
+        std::vector<B::FlightPerf> ps(2);
+        ps[0].aircraft = a;
+        const R::CheckInput in = B::check_input(ps, {{0, 1}});
+        const std::optional<R::Limits> lm = in.limits(0);
+        expect(lm && lm->stall_ias == 50 && lm->max_ias_sl == 300 && lm->mach_limit == 0.9f, "v2_check_input: limits from the type");
+        expect(!in.limits(1) && !in.limits(5), "v2_check_input: unknown type or flight has no limits");
+        expect(in.ceiling(0) == 12000 && std::isnan(in.ceiling(1)), "v2_check_input: ceiling");
+        a.ceiling_m = 0;
+        ps[0].aircraft = a;
+        expect(std::isnan(B::check_input(ps, {}).ceiling(0)), "v2_check_input: a zero ceiling is unknown");
+        expect(std::isnan(in.power(0, 200, 3000)) && std::isnan(in.climb(0, 200, 3000)), "v2_check_input: no power data is NaN");
+        expect(in.packages.size() == 1 && in.packages[0][0] == 0, "v2_check_input: packages kept");
+        a.stall = perf::kNaN; a.max_sl = perf::kNaN; a.mach_limit = perf::kNaN;
+        ps[0].aircraft = a;
+        const std::optional<R::Limits> open = B::check_input(ps, {}).limits(0);
+        expect(open && open->stall_ias == 0 && open->max_ias_sl > 1e8f && open->mach_limit > 1e8f, "v2_check_input: missing limits refuse nothing");
     }
 }
 

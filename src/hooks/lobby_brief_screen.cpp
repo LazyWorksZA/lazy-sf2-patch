@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -16,6 +17,7 @@
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/perf_data.h"
+#include "hooks/route_check.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -93,6 +95,72 @@ void refresh_card() {
     }
 }
 
+// ---- the plan checks ----
+
+struct CheckKey {
+    uint64_t plan_gen = ~0ull;
+    std::vector<int> flights;
+    std::vector<std::pair<bool, std::vector<net::LoadoutStation>>> loadouts;
+    bool operator==(const CheckKey& o) const { return plan_gen == o.plan_gen && flights == o.flights && loadouts == o.loadouts; }
+} g_check_key;
+std::vector<route::Issue> g_issues;
+
+/// <summary>A flight's aircraft data and loadout stores; a type whose data is missing or incomplete is said once.</summary>
+brief::FlightPerf flight_perf(int fi) {
+    static std::set<std::string> said;
+    brief::FlightPerf p;
+    const std::string& type = flight_at(fi).type;
+    std::vector<net::LoadoutStation> stations;
+    p.loadout_known = loadout_flight_stations(fi, &stations);
+    p.aircraft = perf::load_aircraft(type);
+    if ((!p.aircraft || !p.aircraft->power_ok) && said.insert(type).second)
+        LOG("brief: %s data is %s; the speed, power and climb checks it cannot support are skipped", type.c_str(), p.aircraft ? "incomplete" : "unreadable");
+    if (p.aircraft) {
+        std::vector<perf::StationLoad> load;
+        for (const net::LoadoutStation& s : stations) load.push_back({s.station, s.quantity, s.weapon, s.rack});
+        p.load = perf::load_stores(type, load);
+    }
+    return p;
+}
+
+/// <summary>Runs the checks of the shown group again when the plan, the group or a shown flight's loadout changed; never per frame.</summary>
+void refresh_checks() {
+    CheckKey k;
+    k.plan_gen = g_st.plan_gen;
+    k.flights = g_flights;
+    for (const int fi : g_flights) {
+        std::vector<net::LoadoutStation> st;
+        const bool known = loadout_flight_stations(fi, &st);
+        k.loadouts.emplace_back(known, std::move(st));
+    }
+    if (k == g_check_key) return;
+    g_check_key = k;
+    std::vector<brief::FlightPerf> perfs(g_plan.flights.size());
+    for (const int fi : g_flights)
+        if (valid_flight(fi)) perfs[static_cast<size_t>(fi)] = flight_perf(fi);
+    const route::Plan agreed = route_agreed_plan();
+    g_issues = route::check_plan(g_plan, g_flights, brief::check_input(std::move(perfs), route::packages(agreed)));
+}
+
+bool has_issue(int flight, std::initializer_list<route::Problem> kinds) {
+    for (const route::Issue& i : g_issues)
+        if (i.flight == flight)
+            for (const route::Problem p : kinds)
+                if (i.what == p) return true;
+    return false;
+}
+
+/// <summary>The issue the reason box tells: the selected leg's, else the selected flight's first.</summary>
+const route::Issue* shown_issue() {
+    const route::Issue* first = nullptr;
+    for (const route::Issue& i : g_issues) {
+        if (i.flight != g_st.flight) continue;
+        if (i.wp == g_st.wp && g_st.wp >= 0) return &i;
+        if (!first) first = &i;
+    }
+    return first;
+}
+
 // ---- reading the plan ----
 
 /// <summary>Reads the plan, the log and the groups again and keeps the selection valid. False when there is nothing to show.</summary>
@@ -122,6 +190,7 @@ bool refresh_data() {
         if (g_st.wp >= 0) g_st = brief::select_wp(g_st, g_plan, g_st.wp, L::kLegRows);  // the scroll never passes max_scroll
     }
     if (std::find(g_flights.begin(), g_flights.end(), g_st.flight) == g_flights.end()) g_st = brief::select_flight(g_st, g_plan, g_flights.front());
+    refresh_checks();
     return true;
 }
 
@@ -211,7 +280,7 @@ void render(const M::Who& who, bool have) {
         boxes.push_back(D::filled(L::kFlightClickX, y + L::kSwatchDy, L::kSwatchW, L::kSwatchH, briefmap::flight_colour(static_cast<size_t>(k))));
         const std::wstring name = picker::fit(brief::detail::wide(f.name), L::kFlightNameChars);
         const brief::TimingRow& tr = trows[static_cast<size_t>(k)];
-        const bool wrong = brief::tot_wrong(f);
+        const bool wrong = has_issue(fi, {route::Problem::Late, route::Problem::Early});
         txt(I::flight_item(r, I::kFlName), sel ? L"" : name);
         txt(I::flight_item(r, I::kFlNameSel), sel ? name : L"");
         txt(I::flight_item(r, I::kFlTakeoff), tr.takeoff);
@@ -236,7 +305,7 @@ void render(const M::Who& who, bool have) {
     int shown = 0;
     if (valid_flight(g_st.flight)) {
         const route::Flight& f = flight_at(g_st.flight);
-        const std::vector<brief::LegRowV2> rows = brief::leg_rows(f, {}, g_st.flight, g_unit, origin, g_st.wp);
+        const std::vector<brief::LegRowV2> rows = brief::leg_rows(f, g_issues, g_st.flight, g_unit, origin, g_st.wp);
         const int n = static_cast<int>(rows.size());
         g_st.scroll = std::clamp(g_st.scroll, 0, brief::detail::max_scroll(n, I::kLegRows));
         shown = n;
@@ -262,7 +331,11 @@ void render(const M::Who& who, bool have) {
     txt(I::kUp, scrolls ? brief::kUp : L"");
     txt(I::kDown, scrolls ? brief::kDown : L"");
     txt(I::kRange, scrolls ? brief::range_text(g_st.scroll, I::kLegRows, shown) : L"");
-    clear_cells(I::kReason, L::kReasonLines);  // the plan checks fill it (Task 6b2)
+    const route::Issue* told = shown_issue();
+    const std::vector<std::wstring> reason =
+        told ? brief::wrap_text(route::issue_text(g_plan, *told, g_unit, origin), L::kReasonBox.w - 2 * (L::kReasonX - L::kReasonBox.x), L::kCharPx, L::kReasonLines)
+              : std::vector<std::wstring>();
+    for (int i = 0; i < L::kReasonLines; ++i) txt(I::kReason + i, static_cast<size_t>(i) < reason.size() ? reason[static_cast<size_t>(i)] : L"");
 
     // the hint strip: the newest note or change, else how to read the screen
     std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : brief::banner_text(g_edits);

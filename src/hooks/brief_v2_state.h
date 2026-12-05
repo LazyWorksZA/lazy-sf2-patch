@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
+#include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -182,10 +185,67 @@ inline std::wstring perf_line(const std::wstring& type, const std::wstring& task
     return type + L" \u00B7 " + task + L" \u00B7 cruise " + cruise + L" \u00B7 power " + power;
 }
 
-/// <summary>A TOT the lead asked for that the flight does not hold (the table shows it red).</summary>
-inline bool tot_wrong(const route::Flight& f) {
-    const std::optional<float> t = route::tot(f);
-    return f.set_tot && t && std::isfinite(f.tot_target) && std::fabs(*t - f.tot_target) > route::kTotTolerance;
+/// <summary>`text` broken at spaces into at most `lines` lines of `box_px` pixels at `char_px` a character; a word longer than a line is cut,
+/// and what does not fit in the last line is cut with the ellipsis.</summary>
+inline std::vector<std::wstring> wrap_text(const std::wstring& text, int box_px, int char_px, int lines) {
+    std::vector<std::wstring> out;
+    const size_t width = char_px > 0 && box_px > 0 ? static_cast<size_t>(box_px / char_px) : 0;
+    if (width == 0 || lines <= 0) return out;
+    size_t pos = text.find_first_not_of(L' ');
+    while (pos != std::wstring::npos && static_cast<int>(out.size()) < lines) {
+        std::wstring rest = text.substr(pos);
+        if (static_cast<int>(out.size()) == lines - 1 || rest.size() <= width) {
+            out.push_back(fit_text(rest, box_px, char_px));
+            break;
+        }
+        size_t cut = rest.rfind(L' ', width);
+        if (cut == std::wstring::npos || cut == 0) cut = width;
+        out.push_back(rest.substr(0, cut));
+        const size_t next = rest.find_first_not_of(L' ', cut);
+        pos = next == std::wstring::npos ? next : pos + next;
+    }
+    return out;
 }
+
+/// <summary>What the checks need to know about one flight: its aircraft data (none: unknown) and its loadout's stores.</summary>
+struct FlightPerf {
+    std::optional<perf::Aircraft> aircraft;
+    std::vector<perf::Store> load;
+    bool loadout_known = false;  // false: the power would be for a clean aircraft, so it is not judged
+};
+
+/// <summary>The CheckInput of a plan from the flights' performance data (indexed by plan flight). Unknown data judges nothing: no
+/// limits for an unknown type, a limit the data lacks refuses nothing, power and climb are NaN without complete data.</summary>
+inline route::CheckInput check_input(std::vector<FlightPerf> perfs, std::vector<std::vector<int>> packages) {
+    route::CheckInput in;
+    auto shared = std::make_shared<const std::vector<FlightPerf>>(std::move(perfs));
+    auto at = [shared](int f) -> const FlightPerf* { return f >= 0 && static_cast<size_t>(f) < shared->size() ? &(*shared)[static_cast<size_t>(f)] : nullptr; };
+    constexpr float kNan = std::numeric_limits<float>::quiet_NaN();
+    in.limits = [at](int f) -> std::optional<route::Limits> {
+        const FlightPerf* p = at(f);
+        if (!p || !p->aircraft) return std::nullopt;
+        auto or_else = [](float v, float def) { return std::isfinite(v) ? v : def; };
+        const perf::Aircraft& a = *p->aircraft;
+        return route::Limits{or_else(a.stall, 0.0f), or_else(a.max_sl, 1e9f), or_else(a.mach_limit, 1e9f)};
+    };
+    in.ceiling = [at](int f) {
+        const FlightPerf* p = at(f);
+        return p && p->aircraft && std::isfinite(p->aircraft->ceiling_m) && p->aircraft->ceiling_m > 0 ? p->aircraft->ceiling_m : kNan;
+    };
+    in.power = [at](int f, float tas, float alt) {
+        const FlightPerf* p = at(f);
+        if (!p || !p->aircraft || !p->aircraft->power_ok || !p->loadout_known) return kNan;
+        const perf::Aircraft& a = *p->aircraft;
+        const float drag = perf::drag_n(a, p->load, tas, alt), thrust = perf::mil_thrust_n(a.engine, tas / perf::isa(alt).sound, alt);
+        return std::isfinite(drag) && std::isfinite(thrust) && thrust > 0 ? drag / thrust : kNan;
+    };
+    in.climb = [at](int f, float tas, float alt) {
+        const FlightPerf* p = at(f);
+        return p && p->aircraft && p->loadout_known ? perf::climb_rate(*p->aircraft, p->load, tas, alt) : kNan;
+    };
+    in.packages = std::move(packages);
+    return in;
+}
+
 
 }  // namespace LazyWorks::SF2Patch::brief
