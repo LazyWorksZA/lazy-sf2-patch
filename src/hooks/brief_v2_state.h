@@ -225,7 +225,10 @@ inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<
         const route::Waypoint& w = f.wps[i];
         LegRowV2 r;
         r.name = detail::leg_name(f, i);
-        r.speed = w.speed_tas > 0 ? detail::grouped(std::lround(route::ias_from_tas(w.speed_tas, w.alt) * (unit == 0 ? 1.94268f : 3.6f))) : std::wstring(kDashW);
+        // The Speed cell is the leg leaving this point (stored on the next waypoint); the last point has none.
+        const route::Waypoint* out = i + 1 < f.wps.size() ? &f.wps[i + 1] : nullptr;
+        r.speed = out && out->speed_tas > 0 ? detail::grouped(std::lround(route::ias_from_tas(out->speed_tas, out->alt) * (unit == 0 ? 1.94268f : 3.6f)))
+                                            : std::wstring(kDashW);
         r.alt = detail::grouped(std::lround((unit == 0 ? w.alt * 3.28084f : w.alt) / 100.0f) * 100);
         r.arrive = clock_text(route::arrival(f, i), clock_origin);
         r.selected = static_cast<int>(i) == selected_wp;
@@ -235,7 +238,7 @@ inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<
         // A selected row is blue all through; else amber marks only a Speed or Alt set by hand and red only the Arrive of a leg with an issue.
         auto cell = [&](uint32_t special) { return r.selected ? deco::kTextSelected : special; };
         r.colour = cell(deco::kTextDefault);
-        r.speed_colour = cell(w.set_speed ? deco::kAmber : deco::kTextDefault);
+        r.speed_colour = cell(out && out->set_speed ? deco::kAmber : deco::kTextDefault);
         r.alt_colour = cell(w.set_alt ? deco::kAmber : deco::kTextDefault);
         r.arrive_colour = cell(issue ? deco::kTextRed : deco::kTextDefault);
         rows.push_back(std::move(r));

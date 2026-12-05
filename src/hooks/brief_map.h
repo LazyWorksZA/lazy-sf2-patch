@@ -193,7 +193,7 @@ inline std::vector<Segment> dashed(const Segment& s, int dash_px = 8, int gap_px
 
 /// <summary>The v2 map: every listed flight, coloured by its place in the list, the other flights dashed (width 1) and the selected one
 /// solid (width 2) and last, so it lies on top. A leg with an issue (its destination waypoint) is red, on any flight; otherwise the leg
-/// into `selected_wp` of the selected flight is green. Flight-row issues (wp < 0) draw nothing.</summary>
+/// leaving `selected_wp` of the selected flight (the one drawn into the next point) is green. Flight-row issues (wp < 0) draw nothing.</summary>
 inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, int selected_flight,
                                               int selected_wp, const std::vector<route::Issue>& issues) {
     std::vector<Segment> out;
@@ -214,7 +214,7 @@ inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std
                 if (!detail::clip(a, b, x0, y0, x1, y1)) continue;
                 uint32_t colour = flight_colour(k);
                 if (red(fi, i)) colour = kLegRed;
-                else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp)) colour = kLegGreen;
+                else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp) + 1) colour = kLegGreen;
                 const Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
                                 static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1};
                 if (s.x1 == s.x2 && s.y1 == s.y2) continue;

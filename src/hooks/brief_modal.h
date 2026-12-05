@@ -16,9 +16,10 @@
 
 namespace LazyWorks::SF2Patch::brief {
 
-/// <summary>The leg modal's fields as typed. An empty field leaves that value as it is. `cruise_ias` (m/s, indicated) is the
-/// type's cruise speed, filled by the caller; `use_cruise` with a NaN one is refused. The leg then flies at that speed at its
-/// altitude and is no longer marked as set by hand.</summary>
+/// <summary>The leg modal's fields as typed, for the row of point `wp` (board 21: "Waypoint 4 · leg to IP"). Speed and Use cruise
+/// are for the leg LEAVING the point (stored on the next waypoint); Altitude and Hold are the point's own. An empty field leaves that
+/// value as it is. `cruise_ias` (m/s, indicated) is the type's cruise speed, filled by the caller; `use_cruise` with a NaN one is
+/// refused. The leg then flies at that speed at the next point's altitude and is no longer marked as set by hand.</summary>
 struct LegFields {
     std::wstring speed, alt, hold;
     bool use_cruise = false;
@@ -84,12 +85,24 @@ inline std::wstring point_label(const route::Flight& f, size_t i) {
 
 inline bool same_issue(const route::Issue& a, const route::Issue& b) { return a.flight == b.flight && a.wp == b.wp && a.what == b.what; }
 
-/// <summary>The first problem the flight has in `after` that it did not have in `before`, as its sentence.</summary>
+/// <summary>Whether the same problem got worse: later or earlier by more, faster, a higher hold deficit; a stall margin or hold
+/// below 0 worsen downward.</summary>
+inline bool worse(const route::Issue& now, const route::Issue& was) {
+    const float eps = 0.001f * (std::max)(1.0f, std::fabs(was.value));
+    switch (now.what) {
+    case route::Problem::BelowStall:
+    case route::Problem::NegativeHold: return now.value < was.value - eps;
+    case route::Problem::OutsidePackage: return std::fabs(now.value) > std::fabs(was.value) + eps;
+    default: return now.value > was.value + eps;
+    }
+}
+
+/// <summary>The first problem the flight has in `after` that it did not have in `before` (or has more of), as its sentence.</summary>
 inline std::wstring new_problem(const route::Plan& before, const route::Plan& after, int flight, int unit, int clock_origin, const route::CheckInput& chk) {
     const std::vector<route::Issue> was = route::check_plan(before, {flight}, chk);
     for (const route::Issue& i : route::check_plan(after, {flight}, chk)) {
         bool old = false;
-        for (const route::Issue& w : was) old = old || same_issue(w, i);
+        for (const route::Issue& w : was) old = old || (same_issue(w, i) && !worse(i, w));
         if (!old) return route::issue_text(after, i, unit, clock_origin);
     }
     return L"";
@@ -145,12 +158,14 @@ inline route::Flight reset_flight(const route::Plan& agreed, int flight) {
     return agreed.flights[static_cast<size_t>(flight)];
 }
 
-/// <summary>What the leg modal's fields do to the leg that ends at waypoint `wp`.</summary>
+/// <summary>What the leg modal's fields do to point `wp` and the leg leaving it.</summary>
 inline Preview preview_leg(const route::Plan& plan, int flight, size_t wp, const LegFields& in, int unit, int clock_origin, const route::CheckInput& chk) {
-    if (flight < 0 || static_cast<size_t>(flight) >= plan.flights.size() || wp == 0 || wp >= plan.flights[static_cast<size_t>(flight)].wps.size())
+    if (flight < 0 || static_cast<size_t>(flight) >= plan.flights.size() || wp >= plan.flights[static_cast<size_t>(flight)].wps.size())
         return detail::bad(plan, L"No such leg");
+    const bool has_leg = wp + 1 < plan.flights[static_cast<size_t>(flight)].wps.size();
     const std::wstring speed = detail::trim(in.speed), alt = detail::trim(in.alt), hold = detail::trim(in.hold);
     std::optional<float> ias, metres, secs;
+    if ((in.use_cruise || !speed.empty()) && !has_leg) return detail::bad(plan, L"No leg after the last point");
     if (in.use_cruise) {
         if (!std::isfinite(in.cruise_ias) || !(in.cruise_ias > 0)) return detail::bad(plan, L"Cruise speed unknown for this aircraft");
     } else if (!speed.empty()) {
@@ -167,11 +182,12 @@ inline Preview preview_leg(const route::Plan& plan, int flight, size_t wp, const
     }
 
     const route::Flight& was = plan.flights[static_cast<size_t>(flight)];
-    route::Flight f = edit_leg(was, wp, ias, metres);
+    route::Flight f = edit_leg(was, wp, std::nullopt, metres);
     if (metres && in.cascade_alt && route::is_nav(f.wps[wp])) route::set_alt_cascade(f, wp, *metres);
+    if (ias) f = edit_leg(f, wp + 1, ias, std::nullopt);
     if (in.use_cruise) {
-        f.wps[wp].speed_tas = route::tas_from_ias(in.cruise_ias, f.wps[wp].alt);
-        f.wps[wp].set_speed = false;
+        f.wps[wp + 1].speed_tas = route::tas_from_ias(in.cruise_ias, f.wps[wp + 1].alt);
+        f.wps[wp + 1].set_speed = false;
     }
     if (secs) route::set_hold(f, wp, *secs);
 
@@ -187,9 +203,9 @@ inline Preview preview_leg(const route::Plan& plan, int flight, size_t wp, const
         if (std::fabs(a - b) >= 0.5f)
             pv.lines.push_back(L"Arrive " + detail::point_label(f, i) + L": " + detail::change(clock_text(a, clock_origin), clock_text(b, clock_origin)));
     }
-    if (chk.power) {
-        const route::Waypoint& a = was.wps[wp];
-        const route::Waypoint& b = f.wps[wp];
+    if (chk.power && has_leg) {
+        const route::Waypoint& a = was.wps[wp + 1];
+        const route::Waypoint& b = f.wps[wp + 1];
         const float pa = a.speed_tas > 0 ? chk.power(flight, a.speed_tas, a.alt) : std::numeric_limits<float>::quiet_NaN();
         const float pb = b.speed_tas > 0 ? chk.power(flight, b.speed_tas, b.alt) : std::numeric_limits<float>::quiet_NaN();
         if (std::isfinite(pa) && std::isfinite(pb) && std::fabs(pa - pb) >= 0.005f)

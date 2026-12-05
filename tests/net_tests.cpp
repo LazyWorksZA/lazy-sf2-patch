@@ -12925,10 +12925,10 @@ void brief_map_tests() {
         for (const M::Segment& s : plain) sel_legs += s.width == 2 ? 1 : 0;
         expect(sel_solid && other_dashed && any_other && sel_legs <= 6 && sel_legs >= 1, "map_v2_selected_solid_others_dashed: width 2 undashed; others only dash pieces");
         const auto g = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 3, none);
-        const M::Px into3 = M::to_screen(th, wv, 450000, 500000);
+        const M::Px into3 = M::to_screen(th, wv, 500000, 500000);
         size_t green = 0;
         for (const M::Segment& s : g)
-            if (s.colour == 0x005EE07A) { ++green; expect(s.x2 == into3.x && s.width == 2, "map_v2_selected_leg_green: the leg into the selected waypoint"); }
+            if (s.colour == 0x005EE07A) { ++green; expect(s.x2 == into3.x && s.width == 2, "map_v2_selected_leg_green: the leg leaving the selected waypoint"); }
         expect(green == 1, "map_v2_selected_leg_green: exactly one green leg");
         const std::vector<R::Issue> iss{R::Issue{0, 5, R::Problem::Late, 20.0f}, R::Issue{0, -1, R::Problem::Late, 1.0f}};
         const auto r = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 5, iss);
@@ -12938,7 +12938,7 @@ void brief_map_tests() {
             if (s.colour == 0x00E05A4F) { ++red; red_other += s.x2 == into5.x ? 0 : 1; }
             if (s.colour == 0x005EE07A) ++green5;
         }
-        expect(red == 1 && red_other == 0 && green5 == 0, "map_v2_red_leg: an issue on waypoint 5 reddens the leg into 5, and red wins over green; a flight-row issue draws nothing");
+        expect(red == 1 && red_other == 0 && green5 == 1, "map_v2_red_leg: an issue on waypoint 5 reddens the leg into 5 (green is the leg leaving it); red wins over green; a flight-row issue draws nothing");
         auto cmd = [&](R::Cmd c, bool obj = false) { return wp(c, 0, 0, obj); };
         expect(M::icon_for(cmd(R::Cmd::Initial), false) == M::Icon::Ip && M::icon_for(cmd(R::Cmd::Objective), false) == M::Icon::Target &&
                    M::icon_for(cmd(R::Cmd::Waypoint, true), false) == M::Icon::Target && M::icon_for(cmd(R::Cmd::Waypoint), true) == M::Icon::Highlight &&
@@ -15439,10 +15439,10 @@ void brief_modal_tests() {
         const B::Preview pv = B::preview_leg(plan, 0, 3, speed200, 0, 0, none);
         bool others_same = pv.valid && pv.after.flights[0].wps.size() == 7;
         for (size_t i = 0; others_same && i < 7; ++i)
-            if (i != 3) others_same = B::detail::wp_same(pv.after.flights[0].wps[i], plan.flights[0].wps[i]);
-        const R::Waypoint& w = pv.after.flights[0].wps[3];
+            if (i != 4) others_same = B::detail::wp_same(pv.after.flights[0].wps[i], plan.flights[0].wps[i]);
+        const R::Waypoint& w = pv.after.flights[0].wps[4];
         expect(others_same && w.set_speed && !w.set_alt && std::fabs(w.speed_tas - R::tas_from_ias(300.0f / 1.94268f, 3000.0f)) < 0.01f,
-               "modal: a speed edit changes only that leg, marked as set");
+               "modal: a speed edit changes only the leg leaving the point, marked as set");
         expect(pv.after.flights[0].start == plan.flights[0].start && std::isnan(pv.after.flights[0].tot_target), "modal: the flight's start and TOT stay");
     }
     {
@@ -15474,9 +15474,9 @@ void brief_modal_tests() {
         c.use_cruise = true;
         c.cruise_ias = 120.0f;
         R::Plan p = plan;
-        p.flights[0].wps[3].set_speed = true;
+        p.flights[0].wps[4].set_speed = true;
         const B::Preview pv = B::preview_leg(p, 0, 3, c, 0, 0, none);
-        const R::Waypoint& w = pv.after.flights[0].wps[3];
+        const R::Waypoint& w = pv.after.flights[0].wps[4];
         expect(pv.valid && !w.set_speed && std::fabs(w.speed_tas - R::tas_from_ias(120.0f, 3000.0f)) < 0.01f, "modal: use cruise sets the type's cruise and clears set_speed");
         c.cruise_ias = std::numeric_limits<float>::quiet_NaN();
         const B::Preview nan = B::preview_leg(p, 0, 3, c, 0, 0, none);
@@ -15493,7 +15493,13 @@ void brief_modal_tests() {
         f = {};
         f.hold = L"-5";
         expect(B::preview_leg(plan, 0, 3, f, 0, 0, none).error.rfind(L"Hold", 0) == 0, "modal: a negative hold names the field");
-        expect(!B::preview_leg(plan, 0, 0, speed200, 0, 0, none).valid && !B::preview_leg(plan, 5, 3, speed200, 0, 0, none).valid, "modal: no such leg or flight");
+        expect(!B::preview_leg(plan, 0, 7, speed200, 0, 0, none).valid && !B::preview_leg(plan, 5, 3, speed200, 0, 0, none).valid, "modal: no such leg or flight");
+        const B::Preview last = B::preview_leg(plan, 0, 6, speed200, 0, 0, none);
+        expect(!last.valid && last.error == L"No leg after the last point" && B::same_plan(last.after, plan), "modal: no speed edit after the last point");
+        f = {};
+        f.alt = L"10000";
+        expect(B::preview_leg(plan, 0, 6, f, 0, 0, none).valid && B::preview_leg(plan, 0, 0, speed200, 0, 0, none).after.flights[0].wps[1].set_speed,
+               "modal: the last point takes an altitude; the take-off row's speed is the leg to Depart");
     }
     {
         B::LegFields h;
@@ -15710,10 +15716,17 @@ void brief_v2_state_tests() {
         for (size_t i = 0; ok && i < 7; ++i) ok = rows[i].name == names[i];
         expect(ok, "v2_rows_named_by_start");
         expect(rows[0].arrive == L"13:29:30" && rows[0].alt == L"0", "v2_rows_named_by_start: first row arrives at the take-off time");
+        R::Flight g = board_flight();
+        g.wps[1].speed_tas = 100;
+        g.wps[1].set_speed = true;
+        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1);
+        expect(sr[0].speed == B::detail::grouped(std::lround(R::ias_from_tas(100.0f, 3000.0f) * 1.94268f)) && sr[0].speed_colour == D::kAmber &&
+                   sr[1].speed_colour == D::kTextDefault && sr[6].speed == B::kDashW,
+               "v2_rows_speed_is_the_leg_leaving: speed and amber from the next point; the last row has a dash");
     }
     {  // v2_rows_colours: per cell, as board 20 shows
         R::Flight f = board_flight();
-        f.wps[4].set_speed = true;
+        f.wps[5].set_speed = true;  // the leg leaving the IP
         f.wps[6].set_alt = true;
         const std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
         std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
