@@ -12429,9 +12429,10 @@ void route_lineup_tests() {
                       "StartTime=%d\n"
                       "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
                       "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250\n"
-                      "Waypoint[03].Command=%s\nWaypoint[03].Position=0,%d,500\nWaypoint[03].Speed=250\n%s\n",
-                      n, name, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT", len,
-                      objective ? "Waypoint[03].Objective=TRUE" : "");
+                      "Waypoint[03].Command=WAYPOINT\nWaypoint[03].Position=0,%d,500\nWaypoint[03].Speed=250\n"
+                      "Waypoint[04].Command=%s\nWaypoint[04].Position=0,%d,500\nWaypoint[04].Speed=250\n%s\n",
+                      n, name, task, start, len / 2, objective ? "OBJECTIVE_POINT" : "WAYPOINT", len,
+                      objective ? "Waypoint[04].Objective=TRUE" : "");
         return std::string(b);
     };
     auto parse = [](const std::string& s) { return R::parse_plan(std::wstring(s.begin(), s.end())); };
@@ -12454,14 +12455,14 @@ void route_lineup_tests() {
                std::fabs(hold_of(after.flights[2]) - 400.0f) < 0.5f,
            "lineup: the longest route holds 0, the others the route difference");
     const R::Waypoint& m = after.flights[1].wps[2];
-    expect(after.flights[1].wps.size() == 4 && m.cmd == R::Cmd::Marshal && m.command == "MARSHAL_POINT" && m.inserted && m.size == 0 &&
-               !m.objective && m.z == 60000 && m.alt == 500 && m.speed_tas == 250,
-           "lineup: a marshal is inserted after DEPART at the leg's midpoint, at the next waypoint's altitude and speed");
+    expect(after.flights[1].wps.size() == 4 && m.cmd == R::Cmd::Marshal && m.command == "MARSHAL_POINT" && !m.inserted && m.size == 0 &&
+               !m.objective && m.z == 55000 && m.alt == 500 && m.speed_tas == 250,
+           "lineup: the first plain nav point after DEPART becomes the marshal, in place (never an inserted point)");
     expect(after.flights[3].start == before.flights[3].start && after.flights[3].wps.size() == before.flights[3].wps.size(),
            "lineup: a CAP is untouched");
 
     const R::Plan none = R::line_up(before, {3});
-    expect(none.flights[0].start == before.flights[0].start && none.flights[1].wps.size() == 3, "lineup: no package with a pilot, nothing changes");
+    expect(none.flights[0].start == before.flights[0].start && none.flights[1].wps.size() == 4, "lineup: no package with a pilot, nothing changes");
 
     R::Plan full = before;
     {
@@ -12469,7 +12470,7 @@ void route_lineup_tests() {
         extra.z = 20000;
         extra.cmd = R::Cmd::Waypoint;
         extra.command = "WAYPOINT";
-        full.flights[1].wps.insert(full.flights[1].wps.begin() + 2, 41, extra);
+        full.flights[1].wps.insert(full.flights[1].wps.begin() + 2, 40, extra);
     }
     expect(full.flights[1].wps.size() == 44, "lineup: test setup has 44 waypoints");
     const R::Plan conv = R::line_up(full, {0});
@@ -12478,12 +12479,20 @@ void route_lineup_tests() {
            "lineup: with 44 waypoints the first after DEPART becomes the marshal, and still 44");
 
     {
+        R::Plan bare = before;  // no plain nav point between DEPART and the target: no marshal is made, nothing is inserted
+        bare.flights[1].wps.erase(bare.flights[1].wps.begin() + 2);
+        const R::Plan r = R::line_up(bare, {0});
+        expect(r.flights[1].wps.size() == 3 && r.flights[1].start == bare.flights[1].start &&
+                   R::tot(r.flights[1]) == R::tot(bare.flights[1]),
+               "lineup: with no nav point after DEPART the flight is left as it is, with no inserted marshal");
+    }
+    {
         R::Plan ip = full;  // the point after DEPART is the IP: the marshal goes on the next plain nav point
         ip.flights[1].wps[2].cmd = R::Cmd::Initial;
         const R::Plan r = R::line_up(ip, {0});
         expect(r.flights[1].wps.size() == 44 && r.flights[1].wps[2].cmd == R::Cmd::Initial && r.flights[1].wps[3].cmd == R::Cmd::Marshal &&
                    std::fabs(*R::tot(r.flights[1]) - *R::tot(ip.flights[1])) < 0.5f,
-               "lineup: at 44 waypoints the IP after DEPART is not converted, the next plain point is");
+               "lineup: the IP after DEPART is not converted, the next plain point is");
         for (size_t i = 2; i < 43; ++i) ip.flights[1].wps[i].cmd = R::Cmd::Initial;
         const R::Plan n = R::line_up(ip, {0});
         expect(n.flights[1].start == ip.flights[1].start && n.flights[1].wps[3].cmd == R::Cmd::Initial &&
