@@ -15685,6 +15685,16 @@ void brief_v2_state_tests() {
         expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 4");
         expect(!d.drop(p, s.plan_gen) && !d.active() && LazyWorks::SF2Patch::brief::same_plan(p, start), "v2_drag_cancel_restores: drop without a move is nothing to submit");
     }
+    {  // v2_drag_network_cancel_hint
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed. Check and try again.", "v2_drag_network_cancel_hint: no log");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.author = "VIPER";
+        log.push_back(e);
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed (by VIPER). Check and try again.", "v2_drag_network_cancel_hint: author");
+        log.back().author.clear();
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed (by host). Check and try again.", "v2_drag_network_cancel_hint: host");
+    }
 }
 
 void lobby_brief_tests() {

@@ -497,9 +497,59 @@ void map_state(BriefMapState* s) {
     s->serial = g_plan_serial;
 }
 
+brief::DragState g_dragst;
+int g_drag_flight = -1;  // the flight of the drag in progress, for the cancel hint
+
+std::string drag_callsign() { return valid_flight(g_drag_flight) ? flight_at(g_drag_flight).name : std::string("The route"); }
+
+/// <summary>A drop: submits the moved plan as a "moved Waypoint n" edit; nothing for a plain click or a stale drag. A refusal goes to the hint strip.</summary>
+void drag_drop(const BriefMapEvent& e) {
+    if (!g_dragst.active()) return;
+    float x = 0, z = 0;
+    if (brief_map_world(e.at, &x, &z)) g_dragst.move(x, z);
+    const bool stale = !g_dragst.valid(g_plan, g_st.plan_gen);
+    const std::optional<route::Plan> after = g_dragst.drop(g_plan, g_st.plan_gen);
+    if (!after) {
+        if (stale) note(brief::drag_cancel_hint(drag_callsign(), g_edits));
+        return;
+    }
+    std::string refusal;
+    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(brief::Tool::Move, flight_at(e.flight), static_cast<size_t>(e.wp)), g_plan, *after, refusal)) {
+        LOG("brief: waypoint drag refused: %s", refusal.c_str());
+        note(picker::wide(refusal));
+    }
+    g_dirty = true;
+}
+
+/// <summary>Follows the map's drag with the pure DragState and cancels it, with a hint, when the plan or the point changed under it.</summary>
+void drag_sync() {
+    int fl = -1, wp = -1;
+    briefmap::Px at;
+    if (brief_map_drag(&fl, &wp, &at)) {
+        if (!g_dragst.active() && valid_flight(fl) && wp >= 0 && g_dragst.start(g_plan, g_st, fl, static_cast<size_t>(wp))) g_drag_flight = fl;
+        if (g_dragst.active() && !g_dragst.valid(g_plan, g_st.plan_gen)) {
+            g_dragst.cancel();
+            brief_map_drag_cancel();
+            LOG("brief: the plan changed under a waypoint drag; it is cancelled");
+            note(brief::drag_cancel_hint(drag_callsign(), g_edits));
+        } else if (g_dragst.active()) {
+            float x = 0, z = 0;
+            if (brief_map_world(at, &x, &z)) g_dragst.move(x, z);
+        }
+    } else if (g_dragst.active()) {  // the map ended it itself (the plan changed there, or the point went)
+        g_dragst.cancel();
+        LOG("brief: the waypoint drag was cancelled by the map");
+        note(brief::drag_cancel_hint(drag_callsign(), g_edits));
+    }
+}
+
 void map_events() {
     BriefMapEvent e;
     while (brief_map_poll(&e)) {
+        if (e.kind == BriefMapEvent::Kind::DragEnd) {
+            drag_drop(e);
+            continue;
+        }
         if (!valid_flight(e.flight) || std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) continue;
         if (e.flight != g_st.flight) select_flight(e.flight);
         if (e.kind == BriefMapEvent::Kind::PickWaypoint && e.wp >= 0) select_leg(e.wp);
@@ -516,6 +566,7 @@ void brief_screen_open() {
     g_card_key = CardKey{};
     g_flight_top = 0;
     g_pending = Pending{};
+    g_dragst.cancel();
     for (ToolSlot& s : g_tools) s.on = -1;
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
@@ -532,6 +583,15 @@ void brief_screen_close() {
 
 void brief_screen_event(const int* ev) {
     if (!g_open) return;
+    int df = -1, dw = -1;
+    briefmap::Px da;
+    if (ev[0] == 1 && ev[2] == 1 && (ev[3] & 0xf) != 0 && (g_dragst.active() || brief_map_drag(&df, &dw, &da))) {
+        g_dragst.cancel();
+        brief_map_drag_cancel();
+        LOG("brief: waypoint drag cancelled with Esc");
+        g_dirty = true;
+        return;
+    }
     brief_map_event(ev);
     // A disabled button may swallow its click: its reason is told from the release over it.
     if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
@@ -558,6 +618,7 @@ void brief_screen_frame() {
         map_state(&map);
         brief_map_frame(map);
         map_events();
+        drag_sync();
     }
 }
 

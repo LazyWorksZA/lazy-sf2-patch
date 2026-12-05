@@ -127,6 +127,14 @@ inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp) {
     return f.name + " " + verb + " Waypoint " + std::to_string(wp + 1);
 }
 
+/// <summary>The hint after a drag was cancelled by a change that arrived meanwhile: "OYSTER changed (by VIPER). Check and try again." The newest
+/// change log entry names who (a blank author is the host); without one, "OYSTER changed. Check and try again."</summary>
+inline std::wstring drag_cancel_hint(const std::string& callsign, const std::vector<net::RouteEdit>& log) {
+    std::wstring who;
+    if (!log.empty()) who = L" (by " + detail::wide(log.back().author.empty() ? std::string("host") : log.back().author) + L")";
+    return detail::wide(callsign) + L" changed" + who + L". Check and try again.";
+}
+
 /// <summary>A waypoint drag on the map, over the plan it started on. The screen shows `move`'s plan while dragging; Esc calls `cancel`, a
 /// release calls `drop`, which refuses (cancels) when the plan changed under the drag or the point is gone, so no stale index is used.</summary>
 class DragState {
