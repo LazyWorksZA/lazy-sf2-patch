@@ -13800,6 +13800,17 @@ void route_wire_tests() {
         expect(!R::same_route(x, y), "same_route: a TOT target makes a difference");
         R::set_tot_target(x, 100.f);
         expect(R::same_route(x, y), "same_route: the same TOT target is the same route");
+        R::Plan base = pristine, edit_to = pristine, now = pristine;
+        edit_to.flights[0].start += 10.f;
+        expect(!R::base_moved(base, edit_to, now), "base_moved: an edit on the plan this PC holds is current");
+        now.flights[0].start += 5.f;
+        expect(R::base_moved(base, edit_to, now), "base_moved: a newer plan of the edited flight makes the edit stale");
+        now = pristine;
+        now.flights[1].start += 5.f;
+        expect(!R::base_moved(base, edit_to, now), "base_moved: a newer plan of a flight the edit leaves alone does not");
+        R::Plan shorter = pristine;
+        shorter.flights.clear();
+        expect(R::base_moved(shorter, edit_to, now), "base_moved: a before plan without the flight is stale");
     }
 
     // The table's entries on the pristine plan, in order.

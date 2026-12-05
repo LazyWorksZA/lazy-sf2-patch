@@ -151,6 +151,16 @@ inline bool same_route(const Flight& a, const Flight& b) {
     return true;
 }
 
+/// <summary>True when a flight that `after` changes from `before` is no longer as `before` has it in `current`: the edit was
+/// made on a plan that has since moved.</summary>
+inline bool base_moved(const Plan& before, const Plan& after, const Plan& current) {
+    for (size_t i = 0; i < after.flights.size(); ++i) {
+        if (i < before.flights.size() && same_route(before.flights[i], after.flights[i])) continue;
+        if (i >= before.flights.size() || i >= current.flights.size() || !same_route(before.flights[i], current.flights[i])) return true;
+    }
+    return false;
+}
+
 /// <summary>The pristine plan with every entry's `after` flights put on, in the order given (the host's). `touched[i]`
 /// is set for each flight an entry changed; `skipped` counts the flights of the entries that this mission does not
 /// hold (no such section, another flight under that key, a source waypoint that is not there).</summary>

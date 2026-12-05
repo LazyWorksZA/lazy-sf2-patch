@@ -239,6 +239,10 @@ bool route_submit(net::RouteKind kind, std::string summary, const route::Plan& b
     uint32_t mission = 0, seq = 0;
     fetch(UINT32_MAX, &none, &mission, &seq);
     e.base_seq = mission == g_id ? seq : 0;
+    if (route::base_moved(before, after, route_current_plan())) {
+        refusal = refusal_text(net::RouteResult::Stale);  // the caller's plan is older than what this PC holds
+        return false;
+    }
     for (size_t i = 0; i < after.flights.size() && i < g_plan.flights.size(); ++i) {
         if (i < before.flights.size() && route::same_route(before.flights[i], after.flights[i])) continue;
         if (after.flights[i].wps.size() > static_cast<size_t>(net::kRouteMaxWaypoints)) {
