@@ -41,6 +41,13 @@ constexpr DWORD kMnuVtableRva = 0x30274;
 constexpr int kSysGetService = 0x08 / 4;      // GetService(tag, void** out)
 constexpr int kSysReleaseService = 0x0c / 4;  // ReleaseService(tag, void** p)
 constexpr int kMnuItemUnderPointer = 0x10 / 4;
+// The current screen object and its hover fields. See lazy-sf2-recon: recon-notes (MNU screen hover).
+constexpr size_t kMnuScreenPtr = 0x15a4;     // MNU: pointer to the current screen (may be null)
+constexpr size_t kScrHoverIndex = 0x24;      // screen: item-array index under the pointer, -1 none
+constexpr size_t kScrNumbered = 0x68;        // screen: count of numbered items
+constexpr size_t kScrNumberMap = 0x70;       // screen: int[]: item number k-1 -> item-array index
+constexpr size_t kScrItemCount = 0x470;      // screen: item-array count
+constexpr int kScrNumberMapMax = (0x46c - 0x70) / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
 constexpr int kMnuSetPending = 0x30 / 4;   // SetPendingDestination(name): the screen the next (2, -1) command opens (recon §42.1)
 constexpr int kCmdOpenOver = 2;            // open a screen over the current one (the lower one is kept, frozen)
@@ -1377,8 +1384,21 @@ int pointer_item() {
     return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
 }
 
+int hovered_item() {
+    if (!g_mnu) return 0;
+    const auto screen = *reinterpret_cast<const uint8_t* const*>(reinterpret_cast<const uint8_t*>(g_mnu) + kMnuScreenPtr);
+    if (!screen) return 0;
+    const int idx = *reinterpret_cast<const int*>(screen + kScrHoverIndex);
+    if (idx < 0 || idx >= *reinterpret_cast<const int*>(screen + kScrItemCount)) return 0;
+    const int n = std::min(*reinterpret_cast<const int*>(screen + kScrNumbered), kScrNumberMapMax);
+    const int* map = reinterpret_cast<const int*>(screen + kScrNumberMap);
+    for (int k = 1; k <= n; ++k)
+        if (map[k - 1] == idx) return k;
+    return 0;
+}
+
 int hovered_item_where(bool (*has_info)(int item), int count) {
-    const int item = pointer_item();
+    const int item = hovered_item();
     return item >= 1 && item <= count && has_info(item) ? item : 0;
 }
 

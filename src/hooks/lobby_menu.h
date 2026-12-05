@@ -28,7 +28,9 @@ bool open_popup(const wchar_t* name);
 void close_popup();
 /// <summary>The item under the pointer (0: none), as the stock click test reads it; for the menu event hook.</summary>
 int pointer_item();
-/// <summary>The item under the pointer (pointer_item) if it is in 1..count and `has_info` accepts it (it has an info text), else 0.</summary>
+/// <summary>The item number the pointer is over right now (0: none), from the screen's hover index: no press needed, unlike pointer_item.</summary>
+int hovered_item();
+/// <summary>The hovered item (hovered_item) if it is in 1..count and `has_info` accepts it (it has an info text), else 0.</summary>
 int hovered_item_where(bool (*has_info)(int item), int count);
 /// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
 void post(int cmd, int arg);
