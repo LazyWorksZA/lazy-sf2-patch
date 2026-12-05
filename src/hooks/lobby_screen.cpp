@@ -1169,6 +1169,10 @@ public:
 LobbyHandler g_handler;
 
 /// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
+void close_popup_screen() {
+    if (g_mnu && g_popup_live) post(kCmdPop, 0);
+}
+
 class PopupHandler {
 public:
     virtual void frame() {
@@ -1179,7 +1183,10 @@ public:
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
         brief_popup_event(ev);
-        if (is_esc(ev)) return;  // the popup's code decides what Esc does
+        if (is_esc(ev)) {  // Esc is the same as CLOSE
+            close_popup_screen();
+            return;
+        }
         const int item = clicked_item(ev);
         if (item > 0) brief_popup_click(item);
     }
@@ -1614,7 +1621,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
             brief_popup_open();
             *handler = &g_popup_handler;
         } else {
-            LOG("lobby: a second screen opened over the brief that is not its popup; it stays inert");
+            LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
+            post(kCmdPop, 0);  // no handler to close it: pop it so the brief comes back
         }
         return;
     }

@@ -499,21 +499,21 @@ bool popup_screen(Ini& ini, const std::wstring& dll) {
 
     const int ox = L::kModal.x, oy = L::kModal.y;  // items are relative to the box
     ini.text(n.at(P::kTitle), kPopupTitle, kLobbyBlankKey, L::kModalTitleX - ox, L::kModalTitleY - oy);
-    ini.text(n.at(P::kSub), kMutedRight, kLobbyBlankKey, L::kModalSubX - ox, L::kModalTitleY + 10 - oy);
+    ini.text(n.at(P::kSub), kMutedRight, kLobbyBlankKey, L::kModalSubX - ox, L::kModalTitleY + L::kModalSubDy - oy);
     for (int f = 0; f < 5; ++f) {
         const Field& fd = kFields[f];
         const int row = f < 3 ? f : f - 3;
         const int y = L::kModalFieldY + L::kModalFieldStep * row - oy;
-        ini.text(n.at(fd.label), kTxt, fd.label_id, L::kModalLabelX - ox, y + 8);
+        ini.text(n.at(fd.label), kTxt, fd.label_id, L::kModalLabelX - ox, y + L::kModalLabelDy);
         if (!fd.leg) ini.hide_last();
-        ini.edit(n.at(fd.edit), L::kModalInputX - ox, y + 5, fd.chars, L"TXT_LAZY_BRIEF_P_FIELD_INFO", L::kModalInputW);
+        ini.edit(n.at(fd.edit), L::kModalInputX - ox, y + L::kModalInputDy, fd.chars, L"TXT_LAZY_BRIEF_P_FIELD_INFO", L::kModalInputW);
         if (!fd.leg) ini.hide_last();
-        ini.text(n.at(fd.unit), kMuted, fd.unit_id, L::kModalUnitX - ox, y + 8);
+        ini.text(n.at(fd.unit), kMuted, fd.unit_id, L::kModalUnitX - ox, y + L::kModalLabelDy);
         if (!fd.leg) ini.hide_last();
     }
     // The toggles: the button's own label, and a tick text ("[x]" or "[ ]") the menu code fills before it.
-    const int cruise_y = L::kModalFieldY - oy + 8;  // on the Speed row, after its unit
-    ini.button(n.at(P::kUseCruise), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_CRUISE", L::kModalUnitX + L::kModalTickDx + 24 - ox, cruise_y,
+    const int cruise_y = L::kModalFieldY - oy + L::kModalLabelDy;  // on the Speed row, after its unit
+    ini.button(n.at(P::kUseCruise), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_CRUISE", L::kModalUnitX + L::kModalTickDx + L::kModalCruiseDx - ox, cruise_y,
                L"TXT_LAZY_BRIEF_P_CRUISE_INFO");
     ini.text(n.at(P::kUseCruiseTick), kTxt, kLobbyBlankKey, L::kModalUnitX + L::kModalTickDx - ox, cruise_y);
     ini.button(n.at(P::kApplyAlt), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_APPLY", L::kModalLabelX + L::kModalTickDx - ox, L::kModalApplyY - oy,
@@ -529,9 +529,9 @@ bool popup_screen(Ini& ini, const std::wstring& dll) {
     ini.text(n.at(P::kError), kWarn, kLobbyBlankKey, L::kModalErrorX - ox, L::kModalLineY - oy);
     ini.button(n.at(P::kReset), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_P_RESET", L::kModalResetX - ox, L::kModalLineY - oy,
                L"TXT_LAZY_BRIEF_P_RESET_INFO");
-    ini.icon(n.at(P::kClose), L"Close", L::kModalCloseX - ox + (L::kModalButton - 24) / 2, L::kModalButtonY - oy + (L::kModalButton - 24) / 2,
+    ini.icon(n.at(P::kClose), L"Close", L::kModalCloseX - ox + (L::kModalButton - L::kModalCloseIcon) / 2, L::kModalButtonY - oy + (L::kModalButton - L::kModalCloseIcon) / 2,
              L"TXT_LAZY_BRIEF_P_CLOSE_INFO");
-    ini.icon(n.at(P::kAccept), L"Accept", L::kModalAcceptX - ox + (L::kModalButton - 32) / 2, L::kModalButtonY - oy + (L::kModalButton - 32) / 2,
+    ini.icon(n.at(P::kAccept), L"Accept", L::kModalAcceptX - ox + (L::kModalButton - L::kModalAcceptIcon) / 2, L::kModalButtonY - oy + (L::kModalButton - L::kModalAcceptIcon) / 2,
              L"TXT_LAZY_BRIEF_P_ACCEPT_INFO");
     return ok;
 }

@@ -596,10 +596,7 @@ void brief_popup_open() {
 
 void brief_popup_frame() {}
 
-void brief_popup_event(const int* ev) {
-    if (!g_popup_open) return;
-    if (ev[0] == 1 && ev[2] == 1 && (ev[3] & 0xf) != 0) M::close_popup();  // Esc: as CLOSE
-}
+void brief_popup_event(const int* /*ev*/) {}  // Esc closes in the handler; the fields' events come in 9c
 
 void brief_popup_click(int item) {
     if (!g_popup_open) return;
