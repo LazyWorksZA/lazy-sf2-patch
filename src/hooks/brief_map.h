@@ -36,6 +36,7 @@ struct Px {
 struct Segment {
     int x1, y1, x2, y2, width;
     uint32_t colour;  // 0x00RRGGBB
+    bool top = false;  // the selected flight: drawn on its own line node, in front
 };
 
 struct Hit {
@@ -128,7 +129,7 @@ inline bool movable(const route::Waypoint& w) {
 
 /// <summary>Route colours (0x00RRGGBB), never blue (blue not above both red and green): cyan, orchid (the violet, kept off blue), green, orange, then grey. Blue is the selection, green the selected leg, red a problem.</summary>
 inline uint32_t flight_colour(size_t index_in_package) {
-    static constexpr uint32_t kColours[] = {0x003FD0D0, 0x00DC80D8, 0x009AD08A, 0x00FFB347};
+    static constexpr uint32_t kColours[] = {0x003FD0D0, 0x00DC80D8, 0x007BC86C, 0x00FFB347};
     static constexpr uint32_t kOther = 0x00909090;
     return index_in_package < std::size(kColours) ? kColours[index_in_package] : kOther;
 }
@@ -210,7 +211,7 @@ inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std
                 if (red(fi, i)) colour = kLegRed;
                 else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp)) colour = kLegGreen;
                 const Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour};
+                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1};
                 if (s.x1 == s.x2 && s.y1 == s.y2) continue;
                 if (pass == 1) out.push_back(s);
                 else for (const Segment& d : dashed(s)) out.push_back(d);
@@ -220,7 +221,7 @@ inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std
     return out;
 }
 
-/// <summary>Which stock icon a waypoint of the selected flight gets (recon §41): the highlight for the selected one, the IP and target
+/// <summary>Which stock icon a waypoint of the selected flight gets (recon 41): the highlight for the selected one, the IP and target
 /// icons, else the plain waypoint icon.</summary>
 enum class Icon : uint8_t { Plain, Ip, Target, Highlight };
 inline Icon icon_for(const route::Waypoint& w, bool selected) {

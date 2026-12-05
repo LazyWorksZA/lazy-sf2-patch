@@ -137,6 +137,7 @@ void* g_dsp = nullptr;
 void* g_inp = nullptr;
 void* g_surface[kMaxLevels] = {};
 void* g_line = nullptr;
+void* g_line_top = nullptr;  // the selected flight, created after g_line so it draws in front
 TextNode g_text[kPool];
 IconNode g_icon[kIconKinds][kIconPool], g_highlight[kHighlights];
 bool g_icons_ok = false;
@@ -254,6 +255,10 @@ int destroy_nodes() {
             dsp::destroy_line(g_dsp, &g_line);
             ++n;
         }
+        if (g_line_top) {
+            dsp::destroy_line(g_dsp, &g_line_top);
+            ++n;
+        }
         for (void*& s : g_surface)
             if (s) {
                 dsp::destroy_surface(g_dsp, &s);
@@ -266,6 +271,7 @@ int destroy_nodes() {
     for (IconNode& i : g_highlight) i = IconNode{};
     g_icons_ok = false;
     g_line = nullptr;
+    g_line_top = nullptr;
     for (void*& s : g_surface) s = nullptr;
     return n;
 }
@@ -391,6 +397,7 @@ void apply() {
     }
 
     dsp::line_clear(g_line);
+    dsp::line_clear(g_line_top);
     if (dragging) {
         const route::Flight& old = g_plan.flights[static_cast<size_t>(g_drag.flight)];
         for (size_t i = 1; i < old.wps.size(); ++i) {
@@ -402,18 +409,19 @@ void apply() {
         }
     }
     for (const B::Segment& s : B::route_segments_v2(*plan, g_flights, g_theatre, g_view, g_selected, g_selected_wp, g_issues))
-        dsp::line_add(g_line, {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
+        dsp::line_add(s.top ? g_line_top : g_line, {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
     if (dragging) {  // the dragged point's two legs in amber
         const route::Flight& f = plan->flights[static_cast<size_t>(g_drag.flight)];
         for (size_t i = (std::max<size_t>)(1, g_drag.wp); i <= g_drag.wp + 1 && i < f.wps.size(); ++i) {
             B::detail::Pt a = B::detail::to_screen_f(g_theatre, g_view, f.wps[i - 1].x, f.wps[i - 1].z);
             B::detail::Pt b = B::detail::to_screen_f(g_theatre, g_view, f.wps[i].x, f.wps[i].z);
             if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
-                dsp::line_add(g_line, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                       static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(kAmber)});
+                dsp::line_add(g_line_top, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                           static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(kAmber)});
         }
     }
     dsp::line_visible(g_line, true);
+    dsp::line_visible(g_line_top, true);
 
     // The selected flight first, so a full pool drops the others' markers, not its own.
     std::vector<size_t> order;
@@ -610,6 +618,13 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     }
     dsp::line_clip(g_line, g_rect);
     dsp::line_visible(g_line, false);
+    g_line_top = dsp::create_line(g_dsp);
+    if (!g_line_top) {
+        fail("the selected-flight line node could not be created", L"The map could not be drawn.");
+        return;
+    }
+    dsp::line_clip(g_line_top, g_rect);
+    dsp::line_visible(g_line_top, false);
 
     dsp::TextStyle style{};
     void* ini = M::menu_ini(1);

@@ -12797,7 +12797,7 @@ void brief_map_tests() {
             expect(segs[0].colour == M::flight_colour(0) && segs[2].colour == M::flight_colour(1), "brief map: segments take their flight's colour");
         }
     }
-    expect(M::flight_colour(0) == 0x003FD0D0 && M::flight_colour(1) == 0x00DC80D8 && M::flight_colour(2) == 0x009AD08A &&
+    expect(M::flight_colour(0) == 0x003FD0D0 && M::flight_colour(1) == 0x00DC80D8 && M::flight_colour(2) == 0x007BC86C &&
                M::flight_colour(3) == 0x00FFB347 && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
            "brief map: the flight palette");
     {
