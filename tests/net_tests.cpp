@@ -15833,6 +15833,13 @@ void brief_v2_state_tests() {
         s.flight = -1;
         expect(!B::new_wp_position(p, s), "v2_toolbar_position: none without a flight");
     }
+    {  // v2_wheel_scroll
+        expect(B::wheel_scroll(0, -1, 11, 7) == 0, "v2_wheel_scroll: clamps at the top");
+        expect(B::wheel_scroll(0, 1, 11, 7) == 1, "v2_wheel_scroll: one row down");
+        expect(B::wheel_scroll(3, -1, 11, 7) == 2, "v2_wheel_scroll: one row up");
+        expect(B::wheel_scroll(4, 1, 11, 7) == 4, "v2_wheel_scroll: clamps at max_scroll");
+        expect(B::wheel_scroll(0, 1, 7, 7) == 0 && B::wheel_scroll(0, 1, 3, 7) == 0, "v2_wheel_scroll: nothing when everything fits");
+    }
     {  // v2_toolbar_cap
         const R::Plan p = plan_of(44);
         B::State s = B::select_flight({}, p, 0);

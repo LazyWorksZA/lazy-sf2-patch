@@ -189,9 +189,10 @@ struct BriefMapState {
     const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
     uint32_t serial = 0;
 };
-/// <summary>What the map saw the pilot do: a click on a waypoint or on a route, or a drag dropped.</summary>
+/// <summary>What the map saw the pilot do: a click on a waypoint or on a route, a drag dropped, or a wheel notch with the cursor outside the map
+/// (Scroll: `wp` is -1 for wheel up, +1 for down; `at` is the cursor).</summary>
 struct BriefMapEvent {
-    enum class Kind { PickFlight, PickWaypoint, DragEnd } kind = Kind::PickFlight;
+    enum class Kind { PickFlight, PickWaypoint, DragEnd, Scroll } kind = Kind::PickFlight;
     int flight = -1;
     int wp = -1;
     briefmap::Px at{};

@@ -835,7 +835,15 @@ void brief_map_event(const int* ev) {
         const int delta = now - g_wheel;
         g_wheel = now;
         B::Px p;
-        if (delta == 0 || !cursor(&p) || !in_rect(p)) return;
+        if (delta == 0 || !cursor(&p)) return;
+        if (!in_rect(p)) {
+            BriefMapEvent e;
+            e.kind = BriefMapEvent::Kind::Scroll;
+            e.wp = delta > 0 ? -1 : 1;
+            e.at = p;
+            g_events.push_back(e);
+            return;
+        }
         if (++g_notches < 2) return;
         g_notches = 0;
         zoom_at(delta < 0 ? -1 : 1, p);

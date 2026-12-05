@@ -108,6 +108,11 @@ inline std::optional<std::pair<float, float>> new_wp_position(const route::Plan&
     return std::pair<float, float>{(w[*at].x + w[*at + 1].x) / 2, (w[*at].z + w[*at + 1].z) / 2};
 }
 
+/// <summary>The list's top row after one wheel notch (`dir` -1 = up = earlier rows, +1 = down), clamped; unchanged when everything fits.</summary>
+inline int wheel_scroll(int scroll, int dir, int points, int rows) {
+    return std::clamp(scroll + (dir < 0 ? -1 : dir > 0 ? 1 : 0), 0, detail::max_scroll(points, rows));
+}
+
 /// <summary>Whether a toolbar button works now. Frozen (launched) wins over the lead's reason, which wins over the per-tool reasons.</summary>
 inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool can_edit, bool frozen, const std::wstring& lead_hint) {
     if (t == Tool::Prev || t == Tool::Next || t == Tool::ZoomIn || t == Tool::ZoomOut) return {true, L""};

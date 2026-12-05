@@ -254,6 +254,8 @@ void update_tools(const M::Who& who) {
 int g_ready_shown = -1;   // -1 unknown, 0 not ready (or the host), 1 ready: what the Ready texts show
 uint32_t g_ready_since = 0;  // the newest change number seen when Ready went on: only a newer change replaces the ready hint
 int g_loadout_on = -1;    // the Loadout button's enabled state as last set
+bool g_wheel_logged = false;  // "wheel scrolls the legs list" is logged once per brief session
+int g_hover = 0;            // the item with a game tooltip under the pointer as last seen: a change redraws the hint at once
 bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
 
 /// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host reads "Done" (its button goes
@@ -593,6 +595,20 @@ void map_events() {
     while (brief_map_poll(&e)) {
         if (e.kind == BriefMapEvent::Kind::DragEnd) {
             drag_drop(e);
+            continue;
+        }
+        if (e.kind == BriefMapEvent::Kind::Scroll) {
+            const L::Rect& b = L::kLegRowsBox;
+            if (!valid_flight(g_st.flight) || e.at.x < b.x || e.at.x >= b.x + b.w || e.at.y < b.y || e.at.y >= b.y + b.h) continue;
+            const int n = static_cast<int>(flight_at(g_st.flight).wps.size());
+            const int top = brief::wheel_scroll(g_st.scroll, e.wp, n, I::kLegRows);
+            if (top == g_st.scroll) continue;
+            g_st.scroll = top;
+            g_dirty = true;
+            if (!g_wheel_logged) {
+                g_wheel_logged = true;
+                LOG("brief: wheel scrolls the legs list");
+            }
             continue;
         }
         if (!valid_flight(e.flight) || std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) continue;
@@ -1005,6 +1021,8 @@ void brief_screen_open() {
     g_loadout_on = -1;
     g_leave_ok_at = 0;
     g_tip_logged = false;
+    g_wheel_logged = false;
+    g_hover = 0;
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;
@@ -1086,6 +1104,11 @@ void brief_screen_frame() {
     const ULONGLONG now = GetTickCount64();
     static M::Who who;
     static bool have = false;
+    const int hover = M::hovered_item_where(I::has_info_text, I::kCount);
+    if (hover != g_hover) {
+        g_hover = hover;
+        g_dirty = true;
+    }
     if (g_dirty || now >= g_next) {
         g_next = now + 500;
         who = M::who();
