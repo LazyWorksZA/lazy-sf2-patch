@@ -50,6 +50,7 @@
 #include "hooks/route_check.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
+#include "hooks/popup_request.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
@@ -15970,6 +15971,18 @@ void brief_v2_state_tests() {
         expect(B::strip_hint(L"Not ready.", true, true, 2, log) == L"Not ready.", "v2_ready_hint_priority: a live note wins");
         expect(B::strip_hint(L"old", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: an expired note is ignored");
         expect(B::strip_hint(L"", false, false, 0, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: not ready: the banner");
+    }
+    {  // v2_popup_request: the popup kind is what was asked for, taken once
+        using namespace LazyWorks::SF2Patch::hooks;
+        PopupRequest pr;
+        expect(pr.take() == PopupKind::None, "v2_popup_request: nothing asked, nothing taken");
+        expect(pr.request(kLobbyBriefChanges) == PopupKind::Changes && pr.pending() == PopupKind::Changes, "v2_popup_request: the changes list");
+        expect(pr.take() == PopupKind::Changes && pr.take() == PopupKind::None, "v2_popup_request: taken once");
+        expect(pr.request(kLobbyBriefPopup) == PopupKind::Edit && pr.take() == PopupKind::Edit, "v2_popup_request: the edit popup");
+        expect(pr.request(L"Other") == PopupKind::None && pr.request(nullptr) == PopupKind::None, "v2_popup_request: an unknown name is none");
+        pr.request(kLobbyBriefChanges);
+        pr.clear();
+        expect(pr.take() == PopupKind::None, "v2_popup_request: a cleared request is gone");
     }
     {  // v2_changes_newest_hint
         std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;

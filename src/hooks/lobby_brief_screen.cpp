@@ -972,6 +972,9 @@ void brief_changes_close() {
 void brief_screen_open() {
     g_open = true;
     g_popup_up = false;
+    g_popup_open = false;
+    g_modal = Modal{};     // no popup state survives from an earlier briefing
+    g_changes = Changes{};
     g_dirty = true;
     g_next = 0;
     g_card_key = CardKey{};

@@ -21,6 +21,7 @@
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
+#include "hooks/popup_request.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -117,8 +118,8 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
-enum class PopupKind { Edit, Changes };
-PopupKind g_popup_kind = PopupKind::Edit;  // which of the brief's popups is live
+PopupRequest g_popup_request;              // the popup open_popup asked for, until its InitMenuCode takes it
+PopupKind g_popup_kind = PopupKind::None;  // which of the brief's popups is live
 bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
@@ -1360,6 +1361,7 @@ bool open_popup(const wchar_t* name) {
                       : "lobby: MenuSystem is not the analysed build; the briefing's popup does not open");
     }
     if (state < 0) return false;
+    g_popup_request.request(name);
     reinterpret_cast<SetPending_t>(vtable_slot(g_mnu, kMnuSetPending))(g_mnu, nullptr, name);
     hooks::post(kCmdOpenOver, -1);
     return true;
@@ -1650,13 +1652,17 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &again);
         if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
         g_popup_live = true;
-        if (again == g_mnu && item_iface(brief_item::popup::kSpeed, kIfaceEdit)) {
-            g_popup_kind = PopupKind::Edit;
-            brief_popup_open();
-            *handler = &g_popup_handler;
-        } else if (again == g_mnu && list_of(brief_item::changes::kProbe)) {
-            g_popup_kind = PopupKind::Changes;
-            brief_changes_open();
+        // The kind is what the brief asked for; the probe items only confirm it (they are logged, not trusted: live 2026-12-05 the changes
+        // probe did not resolve at Init, so the popup was taken for a stray screen).
+        const PopupKind asked = g_popup_request.take();
+        if (again == g_mnu && asked != PopupKind::None) {
+            const bool confirmed = asked == PopupKind::Edit ? item_iface(brief_item::popup::kSpeed, kIfaceEdit) != nullptr
+                                                           : list_of(brief_item::changes::kProbe) != nullptr;
+            LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
+                confirmed ? "resolves" : "does not resolve");
+            g_popup_kind = asked;
+            if (asked == PopupKind::Edit) brief_popup_open();
+            else brief_changes_open();
             *handler = &g_popup_handler;
         } else {
             LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
@@ -1664,6 +1670,9 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         }
         return;
     }
+    g_popup_request.clear();  // a fresh screen: no popup request or popup state survives from an earlier one
+    g_popup_live = false;
+    g_popup_kind = PopupKind::None;
     g_sys = sys;
     g_mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &g_mnu);
@@ -1693,7 +1702,12 @@ extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
     if (g_popup_live) {  // the popup closed: the brief under it lives on
         g_popup_live = false;
         if (g_popup_kind == PopupKind::Changes) brief_changes_close();
-        else brief_popup_close();
+        else if (g_popup_kind == PopupKind::Edit) brief_popup_close();
+        else {  // a popup we did not recognise was closed at once: nothing stays marked as open
+            brief_popup_close();
+            brief_changes_close();
+        }
+        g_popup_kind = PopupKind::None;
         return;
     }
     if (g_screen == Screen::Brief) brief_screen_close();
