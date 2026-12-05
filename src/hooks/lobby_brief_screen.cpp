@@ -254,6 +254,7 @@ void update_tools(const M::Who& who) {
 int g_ready_shown = -1;   // -1 unknown, 0 not ready (or the host), 1 ready: what the Ready texts show
 uint32_t g_ready_since = 0;  // the newest change number seen when Ready went on: only a newer change replaces the ready hint
 int g_loadout_on = -1;    // the Loadout button's enabled state as last set
+bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
 
 /// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host keeps its label (its button goes
 /// back to the lobby). Loadout... is enabled for a pilot with a seat; the game is only called when a value changes.</summary>
@@ -412,7 +413,13 @@ void render(const M::Who& who, bool have) {
     // the hint strip: the newest note or change, else how to read the screen
     std::wstring hint = brief::strip_hint(g_note, GetTickCount64() < g_note_until, !who.host && who.ready, g_ready_since, g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
-    txt(I::kHint, picker::fit(hint, L::kHintChars));
+    // The game draws an item's info text on the bottom line over this strip: blank ours while the pointer is on such an item.
+    const int tip = M::hovered_item_where(I::has_info_text, I::kCount);
+    if (tip != 0 && !g_tip_logged) {
+        g_tip_logged = true;
+        LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
+    }
+    txt(I::kHint, tip != 0 ? std::wstring() : picker::fit(hint, L::kHintChars));
     brief_deco_set(boxes);
 }
 
@@ -1000,6 +1007,7 @@ void brief_screen_open() {
     g_ready_shown = -1;
     g_loadout_on = -1;
     g_leave_ok_at = 0;
+    g_tip_logged = false;
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;

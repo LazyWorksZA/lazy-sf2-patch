@@ -332,6 +332,15 @@ inline constexpr Range kGroups[] = {
     {kLeg, kLegItems * kLegRows}, {kUp, 3}, {kReason, L::kReasonLines},            {kLoadout, 1},    {kChanges, 1},   {kHint, 1},
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };
+
+/// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is over it).</summary>
+inline constexpr bool has_info_text(int item) {
+    if (item == kBack || item == kReady || item == kUp || item == kDown || item == kLoadout || item == kChanges) return true;
+    if (item >= kTab && item < kTab + kTabs) return true;
+    if (item >= kFlight && item < kFlightHead) return (item - kFlight) % kFlightItems == kFlBtn;
+    if (item >= kLeg && item < kUp) return (item - kLeg) % kLegItems == kLgBtn;
+    return item >= kNewWp && item <= kZoomOut;
+}
 }  // namespace v2
 
 /// <summary>The edit popup's MenuItemNNN numbers (board 21). A popup is a screen of its own: its numbers start at 1 and are looked up on

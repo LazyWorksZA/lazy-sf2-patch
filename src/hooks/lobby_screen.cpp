@@ -1377,6 +1377,16 @@ int pointer_item() {
     return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
 }
 
+int hovered_item_where(bool (*has_info)(int item), int count) {
+    constexpr size_t kScreenHovered = 0x28;  // the item the frame update found under the pointer
+    if (!g_mnu) return 0;
+    const void* hovered = *reinterpret_cast<void* const*>(static_cast<const char*>(g_mnu) + kScreenHovered);
+    if (!hovered) return 0;
+    for (int i = 1; i <= count; ++i)
+        if (has_info(i) && item_iface(i, 0) == hovered) return i;
+    return 0;
+}
+
 void post(int cmd, int arg) {
     if (g_mnu) hooks::post(cmd, arg);
 }
