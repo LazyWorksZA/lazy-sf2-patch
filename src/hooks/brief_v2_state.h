@@ -130,6 +130,9 @@ public:
         flight_ = flight;
         wp_ = wp;
         gen_ = s.plan_gen;
+        last_x_ = f.wps[wp].x;
+        last_z_ = f.wps[wp].z;
+        moved_ = false;
         active_ = true;
         return true;
     }
@@ -143,16 +146,17 @@ public:
     route::Plan move(float x, float z) {
         last_x_ = x;
         last_z_ = z;
+        moved_ = true;
         return active_ ? briefmap::moved(start_, flight_, wp_, x, z) : start_;
     }
-    /// <summary>Ends the drag and returns the plan to show again (the start plan).</summary>
+    /// <summary>Ends the drag and returns the plan to show again (the start plan; an empty plan when no drag was ever started, so check `active()` first).</summary>
     route::Plan cancel() {
         active_ = false;
         return start_;
     }
-    /// <summary>Ends the drag. The moved plan to submit, or nullopt (cancelled) when it is stale. The point is where the last `move` put it.</summary>
+    /// <summary>Ends the drag. The moved plan to submit, or nullopt (cancelled) when it is stale or the point never moved (a plain click). The point is where the last `move` put it.</summary>
     std::optional<route::Plan> drop(const route::Plan& current, uint64_t plan_gen) {
-        const bool ok = valid(current, plan_gen);
+        const bool ok = valid(current, plan_gen) && moved_;
         active_ = false;
         if (!ok) return std::nullopt;
         return briefmap::moved(start_, flight_, wp_, last_x_, last_z_);
@@ -162,7 +166,7 @@ private:
     int flight_ = -1;
     size_t wp_ = 0;
     uint64_t gen_ = 0;
-    bool active_ = false;
+    bool active_ = false, moved_ = false;
     float last_x_ = 0, last_z_ = 0;
 };
 

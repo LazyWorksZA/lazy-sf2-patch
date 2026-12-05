@@ -15633,6 +15633,9 @@ void brief_v2_state_tests() {
         expect(d.start(p, s, 0, 3) && d.valid(p, s.plan_gen) && !d.valid(shorter, s.plan_gen) && !d.valid(p, s.plan_gen + 1),
                "v2_drag_cancel_restores: valid only on the same generation with the index in range");
         d.cancel();
+        // a click without any move submits nothing
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 4");
+        expect(!d.drop(p, s.plan_gen) && !d.active() && LazyWorks::SF2Patch::brief::same_plan(p, start), "v2_drag_cancel_restores: drop without a move is nothing to submit");
     }
 }
 
