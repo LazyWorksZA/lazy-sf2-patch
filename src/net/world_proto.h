@@ -357,6 +357,7 @@ struct RouteFlightHead {
     uint16_t section;     // the NNN of [AircraftMissionNNN]
     uint32_t flight_key;  // the flight index the seats and loadouts use
     float start;
+    float tot_target;     // v23: the TOT the lead asked for, seconds of day; NaN for none
     uint8_t count;        // 0..kRouteMaxWaypoints
 };
 struct RouteWaypointWire {
@@ -365,7 +366,7 @@ struct RouteWaypointWire {
     uint8_t flags;
 };
 #pragma pack(pop)
-static_assert(sizeof(RouteEditHead) == 30 && sizeof(RouteFlightHead) == 11 && sizeof(RouteWaypointWire) == 23);
+static_assert(sizeof(RouteEditHead) == 30 && sizeof(RouteFlightHead) == 15 && sizeof(RouteWaypointWire) == 23);
 struct RouteWaypoint {
     uint8_t cmd = 0;  // route::Cmd
     uint8_t src = 0;
@@ -376,6 +377,7 @@ struct RouteFlight {
     uint16_t section = 0;
     uint32_t flight_key = 0;
     float start = 0;
+    float tot_target = std::numeric_limits<float>::quiet_NaN();
     std::vector<RouteWaypoint> wps;
 };
 struct RouteEdit {

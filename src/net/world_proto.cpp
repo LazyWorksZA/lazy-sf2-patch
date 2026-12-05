@@ -199,7 +199,7 @@ bool route_wp_ok(const RouteWaypoint& w) {
 bool route_list_ok(const std::vector<RouteFlight>& l, size_t min_count, size_t* bytes) {
     if (l.size() < min_count || l.size() > static_cast<size_t>(kRouteMaxFlights)) return false;
     for (const RouteFlight& f : l) {
-        if (f.wps.size() > static_cast<size_t>(kRouteMaxWaypoints) || !std::isfinite(f.start)) return false;
+        if (f.wps.size() > static_cast<size_t>(kRouteMaxWaypoints) || !std::isfinite(f.start) || std::isinf(f.tot_target)) return false;
         for (const RouteWaypoint& w : f.wps)
             if (!route_wp_ok(w)) return false;
         *bytes += sizeof(RouteFlightHead) + f.wps.size() * sizeof(RouteWaypointWire);
@@ -209,7 +209,7 @@ bool route_list_ok(const std::vector<RouteFlight>& l, size_t min_count, size_t* 
 
 void route_put(uint8_t* out, size_t* at, const std::vector<RouteFlight>& l) {
     for (const RouteFlight& f : l) {
-        const RouteFlightHead fh{f.section, f.flight_key, f.start, static_cast<uint8_t>(f.wps.size())};
+        const RouteFlightHead fh{f.section, f.flight_key, f.start, f.tot_target, static_cast<uint8_t>(f.wps.size())};
         std::memcpy(out + *at, &fh, sizeof(fh));
         *at += sizeof(fh);
         for (const RouteWaypoint& w : f.wps) {
@@ -227,12 +227,13 @@ Status route_get(const uint8_t* data, size_t len, size_t* at, int count, std::ve
         RouteFlightHead fh;
         std::memcpy(&fh, data + *at, sizeof(fh));
         *at += sizeof(fh);
-        if (fh.count > kRouteMaxWaypoints || !std::isfinite(fh.start)) return Status::BadType;
+        if (fh.count > kRouteMaxWaypoints || !std::isfinite(fh.start) || std::isinf(fh.tot_target)) return Status::BadType;
         if ((len - *at) / sizeof(RouteWaypointWire) < fh.count) return Status::Truncated;
         RouteFlight f;
         f.section = fh.section;
         f.flight_key = fh.flight_key;
         f.start = fh.start;
+        f.tot_target = fh.tot_target;
         for (int k = 0; k < fh.count; ++k) {
             RouteWaypointWire ww;
             std::memcpy(&ww, data + *at, sizeof(ww));

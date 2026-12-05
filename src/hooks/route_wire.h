@@ -66,6 +66,7 @@ inline net::RouteFlight to_wire(const Flight& f, uint32_t flight_key) {
     w.section = static_cast<uint16_t>(f.section);
     w.flight_key = flight_key;
     w.start = f.start;
+    w.tot_target = f.tot_target;
     uint8_t kept = 0;
     for (const Waypoint& p : f.wps) {
         net::RouteWaypoint o;
@@ -96,6 +97,8 @@ inline net::RouteFlight to_wire(const Flight& f, uint32_t flight_key) {
 inline bool from_wire(const net::RouteFlight& w, const Flight& base, Flight* out) {
     Flight f = base;
     f.start = w.start;
+    f.tot_target = w.tot_target;
+    f.set_tot = !std::isnan(w.tot_target);
     f.wps.clear();
     for (const net::RouteWaypoint& p : w.wps) {
         Waypoint o;
@@ -132,9 +135,12 @@ inline bool from_wire(const net::RouteFlight& w, const Flight& base, Flight* out
     return true;
 }
 
+/// <summary>Whether two TOT targets are equal, NaN (none) counting as equal to NaN.</summary>
+inline bool same_tot(float a, float b) { return std::isnan(a) ? std::isnan(b) : a == b; }
+
 /// <summary>Whether two states of a flight write the same lines.</summary>
 inline bool same_route(const Flight& a, const Flight& b) {
-    if (a.start != b.start || a.wps.size() != b.wps.size()) return false;
+    if (a.start != b.start || !same_tot(a.tot_target, b.tot_target) || a.wps.size() != b.wps.size()) return false;
     for (size_t i = 0; i < a.wps.size(); ++i) {
         const Waypoint &x = a.wps[i], &y = b.wps[i];
         if (x.command != y.command || x.x != y.x || x.z != y.z || x.alt != y.alt || x.speed_tas != y.speed_tas ||

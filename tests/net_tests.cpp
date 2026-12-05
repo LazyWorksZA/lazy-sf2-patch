@@ -2020,7 +2020,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v22") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v23") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -13485,6 +13485,33 @@ void route_wire_tests() {
     bad.wps[4].src = 9;
     expect(!R::from_wire(bad, pristine.flights[0], &back), "route wire: a source waypoint the file lacks is refused");
 
+    {
+        // route_wire_tot_target_round_trip
+        R::Flight t = pristine.flights[0];
+        R::Flight u;
+        R::set_tot_target(t, 50400.5f);
+        N::RouteEdit te = redit(1, 0, {R::to_wire(t, 0)});
+        uint8_t raw[N::kRouteEditMax];
+        N::RouteEdit got;
+        size_t tn = N::encode(te, raw, sizeof(raw));
+        expect(tn > 0 && N::decode(raw, tn, got) == N::Status::Ok && R::from_wire(got.after[0], pristine.flights[0], &u) &&
+                   u.tot_target == 50400.5f && u.set_tot,
+               "route wire: a TOT target survives encode, decode and from_wire");
+        R::set_tot_target(t, std::numeric_limits<float>::quiet_NaN());
+        te = redit(1, 0, {R::to_wire(t, 0)});
+        tn = N::encode(te, raw, sizeof(raw));
+        expect(tn > 0 && N::decode(raw, tn, got) == N::Status::Ok && R::from_wire(got.after[0], pristine.flights[0], &u) &&
+                   std::isnan(u.tot_target) && !u.set_tot,
+               "route wire: no TOT target survives as NaN with set_tot off");
+        // same_route_sees_tot_target
+        R::Flight x = pristine.flights[0], y = pristine.flights[0];
+        expect(R::same_route(x, y), "same_route: equal flights, both without a TOT target");
+        R::set_tot_target(y, 100.f);
+        expect(!R::same_route(x, y), "same_route: a TOT target makes a difference");
+        R::set_tot_target(x, 100.f);
+        expect(R::same_route(x, y), "same_route: the same TOT target is the same route");
+    }
+
     // The table's entries on the pristine plan, in order.
     auto entry = [&](uint32_t seq, const N::RouteFlight& f) {
         N::RouteEdit e;
@@ -13597,6 +13624,25 @@ void route_edit_codec_tests() {
     bad([](RouteEdit& m) { m.after[0].wps[0].flags = 16; }, "an unknown waypoint flag is refused");
     bad([](RouteEdit& m) { m.after[0].wps[0].src = 0; }, "a source-less waypoint without the inserted flag is refused");
     bad([](RouteEdit& m) { m.summary = std::string(81, 'x'); }, "a summary over 80 characters is refused");
+    bad([](RouteEdit& m) { m.after[0].tot_target = std::numeric_limits<float>::infinity(); }, "an infinite TOT target is refused");
+    {
+        // The decoder refuses +inf in the bytes too (the encoder never writes it), and takes NaN as "none".
+        RouteEdit one = e;
+        one.before.clear();
+        one.author.clear();
+        one.summary.clear();
+        one.after.resize(1);
+        one.after[0].tot_target = 50400.5f;
+        uint8_t raw[kRouteEditMax];
+        const size_t rn = encode(one, raw, sizeof(raw));
+        RouteEdit got;
+        expect(rn > 0 && decode(raw, rn, got) == Status::Ok && got.after[0].tot_target == 50400.5f, "a TOT target decodes");
+        const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(raw + sizeof(RouteEditHead) + 10, &inf, 4);
+        expect(decode(raw, rn, got) != Status::Ok, "route_decode_rejects_inf_tot_target: +inf in the bytes is not Ok");
+        std::memcpy(raw + sizeof(RouteEditHead) + 10, &nan, 4);
+        expect(decode(raw, rn, got) == Status::Ok && std::isnan(got.after[0].tot_target), "a NaN TOT target means none and decodes");
+    }
     bad([](RouteEdit& m) { m.author = "a\x01"; }, "an unprintable author is refused");
     bad([](RouteEdit& m) { const RouteFlight f0 = m.after[0]; m.after.assign(17, f0); }, "17 flights in a list are refused");
     // A forged head: counts that promise more than the bytes hold.
@@ -15301,7 +15347,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 22 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 23 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
