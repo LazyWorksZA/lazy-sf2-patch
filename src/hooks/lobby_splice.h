@@ -258,6 +258,8 @@ inline constexpr Rect kLegs{688, 292, 320, 326};
 inline constexpr int kLegRows = 7, kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
 inline constexpr int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926, kLegNameChars = (kLegSpeedX - kLegNameX - 6) / kCharPx;
 inline constexpr int kLegClickX = 696, kScrollY = 526, kRangeX = 815;
+// The bar list steps like our legs rows (28 px), so exactly kLegRows rows fit: a list step is 22 px at Spacing 2.
+inline constexpr int kBarSpacing = kLegStep - (session_layout::kRowStep - 2);
 inline constexpr int kScrollBarW = 16;  // the game's scroll bar at the right edge of the rows box; its real width comes from the game's style
 inline constexpr Rect kLegRowsBox{688, 324, 320, 196};
 inline constexpr Rect kScrollRow{688, 522, 320, 30};

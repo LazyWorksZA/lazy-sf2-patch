@@ -138,7 +138,7 @@ struct Ini {
     // A TEXTLIST whose selection stays (the menu code polls it: no event messages). Columns are anchors, left-aligned by
     // the menu code; a limit squeezes a column's text to that many pixels.
     void list(const wchar_t* name, int x, int y, int w, int h, const int* offsets, const int* limits, int columns,
-              const wchar_t* info) {
+              const wchar_t* info, int spacing = 2) {
         t += L"[" + std::wstring(name) + L"]\r\n";
         line(L"MenuItemType", L"TEXTLIST");
         line(L"TextSetting", L"MediumTextLeft");
@@ -146,7 +146,7 @@ struct Ini {
         line(L"Position", pos(x, y));
         line(L"Width", std::to_wstring(w));
         line(L"Height", std::to_wstring(h));
-        line(L"Spacing", L"2");
+        line(L"Spacing", std::to_wstring(spacing));
         wchar_t key[32];
         for (int c = 0; c < columns; ++c) {
             swprintf_s(key, L"ColumnOffset[%02d]", c + 1);
@@ -435,7 +435,7 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
     {
         const int off[1] = {0}, lim[1] = {0};
         ini.list(n.at(I::kScrollBar), L::kLegRowsBox.x + L::kLegRowsBox.w - L::kScrollBarW, L::kLegRowsBox.y, L::kScrollBarW, L::kLegRowsBox.h, off, lim, 1,
-                 L"TXT_LAZY_BRIEF_SCROLL_INFO");
+                 L"TXT_LAZY_BRIEF_SCROLL_INFO", L::kBarSpacing);
     }
     ini.text(n.at(I::kSpare), kMuted, kLobbyBlankKey, -600, -600);
     ini.text(n.at(I::kRange), kMuted, kLobbyBlankKey, L::kRangeX, L::kScrollY);
