@@ -14,11 +14,14 @@
 #include "acmi/ini.h"
 #include "config.h"
 #include "hooks/hook_util.h"
+#include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
+#include "hooks/lobby_menu.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
+#include "hooks/popup_request.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -39,6 +42,10 @@ constexpr int kSysGetService = 0x08 / 4;      // GetService(tag, void** out)
 constexpr int kSysReleaseService = 0x0c / 4;  // ReleaseService(tag, void** p)
 constexpr int kMnuItemUnderPointer = 0x10 / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
+constexpr int kMnuSetPending = 0x30 / 4;   // SetPendingDestination(name): the screen the next (2, -1) command opens (recon §42.1)
+constexpr int kCmdOpenOver = 2;            // open a screen over the current one (the lower one is kept, frozen)
+constexpr int kCmdPop = 1;                 // close the top screen
+constexpr int kMnuIni = 0x5c / 4;       // void* Ini(which)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
 constexpr int kIfaceSelection = 2, kIfaceText = 4, kIfaceEdit = 7, kIfaceList = 14;
 // The TEXTLIST's list interface (MenuSystem; see lazy-sf2-recon: recon-notes §36.2).
@@ -51,6 +58,11 @@ constexpr int kListGetTop = 0x30 / 4;       // GetTopRow(): the scroll position
 constexpr int kListSetTop = 0x34 / 4;       // SetTopRow(n)
 constexpr int kCellLeft = 10;               // SetCell flags the stock name columns use: left-aligned at the column
 constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
+// The HOTSPOT item's interface (GetItem type 3); see lazy-sf2-recon: recon-notes sections 42.2 and 42.3.
+constexpr int kIfaceHotspot = 3;
+constexpr int kItemSetActive = 0x0c / 4;  // the item object's SetActive(bool) (GetItem type 0)
+constexpr DWORD kHotspotVtableRva = 0x2fac4;  // MenuSystem.dll
+constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
@@ -79,7 +91,9 @@ using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, voi
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
+using SetPending_t = void(__fastcall*)(void* mnu, void* edx, const wchar_t* name);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
+using SetEnabledFn = void(__fastcall*)(void* iface, void* edx, int enabled);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
 using ListSetCell_t = int(__fastcall*)(void* list, void* edx, int row, int col, const wchar_t* text, int flags, int selectable);
 using ListGet_t = int(__fastcall*)(void* list, void* edx);
@@ -88,6 +102,8 @@ using ListSet_t = void(__fastcall*)(void* list, void* edx, int v);
 // Menu thread only: the menu system calls InitMenuCode, the handler and ExitMenuCode on its own thread.
 void* g_sys = nullptr;
 void* g_mnu = nullptr;
+const void* g_hover_ptr = nullptr;  // the hovered item object hovered_item_where last resolved, and the item number it gave
+int g_hover_item = 0;
 std::wstring g_saved_address;  // what Options.ini holds (as last read or written)
 std::wstring g_join_address;   // the address Join was clicked with
 bool g_ready = false;          // join screen: this pilot's Ready (sent with every status)
@@ -102,8 +118,12 @@ uint32_t g_closed = 0;         // host: the Launch whose late joins were closed 
 uint32_t g_session = 0;        // client: the host session the roster comes from (a new one resets the Launch state)
 bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
-enum class Screen { Connect, Host, Join };
+enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
+PopupRequest g_popup_request;              // the popup open_popup asked for, until its InitMenuCode takes it
+PopupKind g_popup_kind = PopupKind::None;  // which of the brief's popups is live
+bool g_popup_closing = false;  // a pop is posted for the live popup and its ExitMenuCode has not run: a second pop would end the brief under it (live 2026-12-05)
+bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
@@ -608,6 +628,20 @@ void* list_iface() {
     return l;
 }
 
+/// <summary>The TEXTLIST item `item`, if it is the list interface the menu system has (else nullptr, logged once).</summary>
+void* list_of(int item) {
+    void* l = item_iface(item, kIfaceList);
+    if (!l) return nullptr;
+    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+    if (!mnu_dll || *static_cast<void**>(l) != at_rva(mnu_dll, kListVtableRva)) {
+        static bool logged = false;
+        if (!logged) LOG("lobby: the brief's list is not as expected (interface %p); it stays empty", l);
+        logged = true;
+        return nullptr;
+    }
+    return l;
+}
+
 /// <summary>The flight (index in g_model.flights) the pane shows: the picked one while it exists, else the pilot's own.</summary>
 int current_flight() {
     int fi = g_picked ? P::find_flight(g_model, g_picked_index) : -1;
@@ -772,7 +806,18 @@ void show_host_warning(uint32_t mission_id) {
     set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : widen_ansi(text.c_str()).c_str());
 }
 
+int g_join_ready_shown = -1;  // join screen: what its Ready texts show (-1 unknown): the label, or the blue tick over it, as the briefing's
+
+void show_join_ready() {
+    const int now = g_ready ? 1 : 0;
+    if (g_join_ready_shown == now) return;
+    g_join_ready_shown = now;
+    set_text(session_item::kReadyLabel, g_ready ? L"" : brief::ready_label(false, false).c_str());
+    set_text(session_item::kReadyOn, brief::ready_label(false, g_ready).c_str());
+}
+
 void session_frame() {
+    if (g_screen == Screen::Join) show_join_ready();
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
     if (g_screen == Screen::Host) {
@@ -846,7 +891,7 @@ void session_frame() {
         // as soon as it is (late join) while the host's flight runs.
         const uint32_t launch = r.launch_seq & ~net::kLaunchFlying;
         if ((r.launch_seq & net::kLaunchFlying) && launch != g_flown) {
-            if (g_ready && r.you >= 0 && g_ready_mission == r.mission_id) {
+            if (launch_follow_due(r.launch_seq, g_flown, g_ready, r.you, g_ready_mission, r.mission_id)) {
                 if (g_trying != launch) LOG("lobby: the host launched (Launch %u); joining the flight", launch);
                 g_trying = launch;
                 bool not_yet = false;
@@ -987,22 +1032,16 @@ void take_seat_row(int row) {
     g_next_roster = 0;
 }
 
-/// <summary>Host screen, Briefing...: the mission already armed or shared into the stock Hangar, read-only. Nothing is
-/// armed, published or loaded here: only the theatre is selected and the Hangar opened.</summary>
+/// <summary>Host screen, Briefing...: opens the brief screen for the mission already armed or shared. Nothing is armed, published
+/// or loaded here.</summary>
 void host_briefing(int item) {
-    const std::string theatre = world_host_mission_theatre();
-    if (theatre.empty()) {
+    if (world_host_mission_theatre().empty()) {
         set_status(L"Set up the mission first.");
         return;
     }
-    LOG("lobby: host Briefing: opening the Hangar (theatre %s)", theatre.c_str());
-    if (!select_single_mission() || !select_terrain(theatre)) {
-        LOG("lobby: host Briefing: could not select Single Mission or theatre %s", theatre.c_str());
-        set_status(L"The mission's theatre could not be selected.");
-        return;
-    }
-    g_host_briefing = true;
-    post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+    LOG("lobby: host Briefing: opening the brief screen");
+    world_host_reload_routes("host Briefing");  // the brief shows the routes the pilots have agreed
+    post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
 }
 
 void session_click(int item) {
@@ -1020,9 +1059,11 @@ void session_click(int item) {
                     break;
                 }
                 briefing_seat_restore("host Launch");  // the start reads the mission's own player flight
+                route_host_lineup();  // the last line-up, before the routes are fixed
                 loadout_moment("host Launch");  // the flight is built from the aircraft's records: the latest edits go in first
                 ++g_launches;
-                host_lobby_launch(g_launches | net::kLaunchFlying);
+                host_lobby_launch(g_launches | net::kLaunchFlying);  // from here the host's table takes no route edit
+                world_host_reload_routes("host Launch");  // the flight is built from the mission as loaded: exactly the table every follower applies
                 LOG("lobby: Launch %u: the host flies; ready pilots follow, the others may join late", g_launches);
                 set_status(L"Launching...");
                 post(kCmdLeave, 1);
@@ -1051,8 +1092,8 @@ void session_click(int item) {
                 LOG("lobby: Set up mission: opening Single Mission");
                 post(kCmdGoTo, item);  // its DestinationMenu: SingleMissionScreen
             } else if (load_host_mission()) {
-                LOG("lobby: Briefing: opening the Hangar");
-                post(kCmdGoTo, item);  // its DestinationMenu: HangarScreen
+                LOG("lobby: Briefing: opening the brief screen");
+                post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
             }
             break;
         case session_item::kHostBriefing:
@@ -1103,7 +1144,7 @@ void poll_list() {
     render_picker();
 }
 
-/// <summary>The handler object the menu system calls (thiscall slots: 0 frame(), 1 activate(int), 2 refresh(),
+/// <summary>The handler object the menu system calls (thiscall slots: 0 frame(), 1 activate(int), 2 refresh(int item) (command 5 from an item with GenerateEventMessage: the item number, so thiscall `ret 4`),
 /// 3 handle_event(event*); MenuSystem calls no other slot). The signatures must match: thiscall pops the arguments.</summary>
 class LobbyHandler {
 public:
@@ -1111,6 +1152,8 @@ public:
         if (g_mnu) {
             if (g_screen == Screen::Connect) {
                 connect_frame();
+            } else if (g_screen == Screen::Brief) {
+                brief_screen_frame();
             } else {
                 poll_list();
                 session_frame();
@@ -1118,20 +1161,25 @@ public:
         }
     }
     // 0 when a popup or another screen opens over this one (MenuSystem +0xbde0), 1 when it is on top again (+0xbe70).
-    virtual void activate(int /*on_top*/) {}
-    virtual void refresh() {}
+    virtual void activate(int on_top) {
+        if (g_screen == Screen::Brief) brief_screen_activate(on_top != 0);
+    }
+    virtual void refresh(int /*item*/) {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
-        if (g_screen != Screen::Connect && is_esc(ev)) {
+        if ((g_screen == Screen::Host || g_screen == Screen::Join) && is_esc(ev)) {
             // The game has no yes/no box we can use here: Esc does not end a session (the Close / Leave button does).
             set_status(g_screen == Screen::Host ? L"Esc does not close the session: use Close session."
                                                 : L"Esc does not leave the session: use Leave.");
             return;
         }
+        if (g_screen == Screen::Brief) brief_screen_event(ev);
         const int item = clicked_item(ev);
         if (item <= 0) return;
         if (g_screen == Screen::Connect) {
             connect_click(item);
+        } else if (g_screen == Screen::Brief) {
+            brief_screen_click(item);
         } else {
             session_click(item);
         }
@@ -1139,9 +1187,43 @@ public:
 };
 LobbyHandler g_handler;
 
+/// <summary>Posts the live popup's pop once; further calls do nothing until its ExitMenuCode ran.</summary>
+void close_popup_screen() {
+    if (!g_mnu || !g_popup_live || g_popup_closing) return;
+    g_popup_closing = true;
+    post(kCmdPop, 0);
+}
+
+/// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
+class PopupHandler {
+public:
+    virtual void frame() {
+        if (!g_mnu) return;
+        if (g_popup_kind == PopupKind::Changes) brief_changes_frame();
+        else brief_popup_frame();
+    }
+    virtual void activate(int /*on_top*/) {}
+    virtual void refresh(int /*item*/) {}
+    virtual void handle_event(const int* ev) {
+        if (!g_mnu || !ev) return;
+        if (g_popup_kind == PopupKind::Edit) brief_popup_event(ev);
+        if (is_esc(ev)) {  // Esc is the same as CLOSE
+            close_popup_screen();
+            return;
+        }
+        const int item = clicked_item(ev);
+        if (item <= 0) return;
+        if (g_popup_kind == PopupKind::Changes) brief_changes_click(item);
+        else brief_popup_click(item);
+    }
+};
+PopupHandler g_popup_handler;
+
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
 Screen identify_screen() {
+    // The brief screen has the one TEXTLIST the host and join screens do not have at its probe number.
+    if (list_of(brief_item::v2::kProbe)) return Screen::Brief;
     if (item_iface(lobby_item::kAddress, kIfaceEdit)) return Screen::Connect;
     return net_session_role() == NetRole::Host ? Screen::Host : Screen::Join;
 }
@@ -1167,6 +1249,7 @@ void init_connect_screen() {
 }
 
 void init_session_screen() {
+    g_join_ready_shown = -1;
     const bool host = g_screen == Screen::Host;
     const NetRole role = net_session_role();
     g_next_roster = 0;
@@ -1203,7 +1286,7 @@ void log_overridden_screen_files() {
     std::wstring game = (n && n < MAX_PATH) ? exe : L"";
     game = game.substr(0, game.find_last_of(L'\\') + 1);
     const std::wstring data = config::game_data_dir();
-    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen}) {
+    for (const wchar_t* screen : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
         for (const std::wstring& dir : {game, game + L"Menu\\", data.empty() ? data : data + L"\\Menu\\"}) {
             if (dir.empty()) continue;
             const std::wstring file = dir + screen + L".ini";
@@ -1229,6 +1312,177 @@ void pin_this_module() {
 
 bool lobby_select_theatre(const std::string& theatre) { return select_terrain(theatre); }
 
+namespace lobby_menu {
+
+void set_text(int item, const wchar_t* text) { hooks::set_text(item, text); }
+
+std::wstring edit_text(int item) {
+    wchar_t buf[64] = {};
+    if (void* e = item_iface(item, kIfaceEdit)) reinterpret_cast<GetText_t>(vtable_slot(e, kEditGet))(e, nullptr, buf, _countof(buf));
+    buf[_countof(buf) - 1] = L'\0';
+    return buf;
+}
+
+void set_edit(int item, const wchar_t* text) {
+    if (void* e = item_iface(item, kIfaceEdit)) reinterpret_cast<SetText_t>(vtable_slot(e, kEditSet))(e, nullptr, text ? text : L"");
+}
+
+bool set_enabled(int item, bool enabled) {
+    static int state = 0;  // 0 = unchecked, 1 = the interface is the analysed one, -1 = refused
+    void* hs = state < 0 ? nullptr : item_iface(item, kIfaceHotspot);
+    if (!hs) return false;
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        const bool ok = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") &&
+                        *static_cast<void**>(hs) == at_rva(mnu_dll, kHotspotVtableRva);
+        state = ok ? 1 : -1;
+        LOG(ok ? "lobby: toolbar buttons are enabled and disabled through the HOTSPOT interface (slot 4)"
+               : "lobby: the toolbar's HOTSPOT interface is not as analysed; the buttons stay enabled");
+        if (!ok) return false;
+    }
+    reinterpret_cast<SetEnabledFn>(vtable_slot(hs, kHotspotSetEnabled))(hs, nullptr, enabled ? 1 : 0);
+    return true;
+}
+
+bool set_active(int item, bool active) {
+    static int state = 0;  // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        state = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") ? 1 : -1;
+        LOG(state > 0 ? "lobby: popup items are shown and hidden through the item's SetActive (slot 3)" : "lobby: MenuSystem is not the analysed build; popup items cannot be hidden");
+    }
+    void* it = state < 0 ? nullptr : item_iface(item, 0);
+    if (!it) return false;
+    reinterpret_cast<SetEnabledFn>(vtable_slot(it, kItemSetActive))(it, nullptr, active ? 1 : 0);
+    return true;
+}
+
+bool open_popup(const wchar_t* name) {
+    static int state = 0;  // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
+    if (!g_mnu || !name || !*name) return false;
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        state = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") ? 1 : -1;
+        LOG(state > 0 ? "lobby: popups open through MenuSystem slot 0x30 and the (2, -1) command, close with (1, 0)"
+                      : "lobby: MenuSystem is not the analysed build; the briefing's popup does not open");
+    }
+    if (state < 0) return false;
+    g_popup_request.request(name);
+    reinterpret_cast<SetPending_t>(vtable_slot(g_mnu, kMnuSetPending))(g_mnu, nullptr, name);
+    hooks::post(kCmdOpenOver, -1);
+    return true;
+}
+
+void close_popup() { close_popup_screen(); }
+
+int pointer_item() {
+    return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
+}
+
+int hovered_item_where(bool (*has_info)(int item), int count) {
+    constexpr size_t kScreenHovered = 0x28;  // the item the frame update found under the pointer
+    if (!g_mnu) return 0;
+    const void* hovered = *reinterpret_cast<void* const*>(static_cast<const char*>(g_mnu) + kScreenHovered);
+    if (!hovered) return 0;
+    // The item loop calls the game: it runs only when the hovered pointer changes (hovered_item_reset clears the cache).
+    if (hovered == g_hover_ptr) return g_hover_item;
+    g_hover_ptr = hovered;
+    g_hover_item = 0;
+    for (int i = 1; i <= count; ++i)
+        if (has_info(i) && item_iface(i, 0) == hovered) {
+            g_hover_item = i;
+            break;
+        }
+    return g_hover_item;
+}
+
+void hovered_item_reset() {
+    g_hover_ptr = nullptr;
+    g_hover_item = 0;
+}
+
+void post(int cmd, int arg) {
+    if (g_mnu) hooks::post(cmd, arg);
+}
+
+bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top, int selected, int visible_rows) {
+    void* l = list_of(item);
+    if (!l) return false;
+    const int top = keep_top ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetTop))(l, nullptr) : 0;
+    reinterpret_cast<ListGet_t>(vtable_slot(l, kListClear))(l, nullptr);
+    for (size_t i = 0; i < rows.size(); ++i)
+        for (int c = 0; c < picker::kColumns; ++c)
+            if (!rows[i].cell[c].empty())
+                reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c, rows[i].cell[c].c_str(),
+                                                                              kCellLeft, rows[i].selectable() ? 1 : 0);
+    const int last = std::max(0, static_cast<int>(rows.size()) - visible_rows);
+    reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
+    reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, selected);
+    return true;
+}
+
+int list_selected(int item) {
+    void* l = list_of(item);
+    return l ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetSelected))(l, nullptr) : -1;
+}
+
+void list_select(int item, int row) {
+    if (void* l = list_of(item)) reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetSelected))(l, nullptr, row);
+}
+
+bool launch_follow_due() {
+    const Roster r = read_roster(false);
+    return r.have && hooks::launch_follow_due(r.launch_seq, g_flown, g_ready, r.you, g_ready_mission, r.mission_id);
+}
+
+void* service(const wchar_t* tag) {
+    void* p = nullptr;
+    if (g_sys) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysGetService))(g_sys, nullptr, tag, &p);
+    return p;
+}
+
+void release_service(const wchar_t* tag, void* svc) {
+    if (g_sys && svc) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, tag, &svc);
+}
+
+void* menu_ini(int which) {
+    using Ini_t = void*(__fastcall*)(void*, void*, int);
+    return g_mnu ? reinterpret_cast<Ini_t>(vtable_slot(g_mnu, kMnuIni))(g_mnu, nullptr, which) : nullptr;
+}
+
+Who who() {
+    Who w;
+    w.host = net_session_role() == NetRole::Host;
+    w.ready = g_ready;
+    const Roster r = read_roster(w.host);
+    if (!r.have) return w;
+    w.you = r.you;
+    for (size_t i = 0; i < r.count; ++i)
+        if (r.rows[i].callsign[0] && r.rows[i].seat != net::kNoSeat) {
+            w.seats.push_back(r.rows[i].seat);
+            w.names.push_back(widen(r.rows[i].callsign));
+        }
+    return w;
+}
+
+bool toggle_ready(std::wstring* message) {
+    if (g_ready) {
+        g_ready = false;
+        g_ready_mission = 0;
+        world_lobby_ready(false, 0);
+        LOG("lobby: Ready off (brief screen)");
+        *message = L"Not ready.";
+        g_next_roster = 0;
+        return true;
+    }
+    const wchar_t* why = try_ready();
+    *message = why ? why : L"Ready: the host can launch the mission.";
+    g_next_roster = 0;
+    return why == nullptr;
+}
+
+}  // namespace lobby_menu
+
 bool lobby_host_briefing() { return g_host_briefing.load(); }
 
 void lobby_host_briefing_end() {
@@ -1242,12 +1496,6 @@ bool g_in_briefing = false;  // menu thread: a briefing screen is open (the rost
 void lobby_briefing_opened() {
     const NetRole role = net_session_role();
     if (role == NetRole::None) return;
-    if (g_ready) {
-        g_ready = false;
-        g_ready_mission = 0;
-        g_next_roster = 0;
-        LOG("lobby: a briefing screen opened: Ready is off");
-    }
     if (g_in_briefing) return;
     g_in_briefing = true;
     if (role == NetRole::Host)
@@ -1306,7 +1554,7 @@ bool hangar_back(void* mnu, const char* how) {
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
     if (g_in_hangar > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0 && hangar_back(mnu, "fly command"))
         return;
-    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0) {
+    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && net_session_role() != NetRole::None) {
         static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
         if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
         logged = true;
@@ -1424,6 +1672,37 @@ using namespace LazyWorks::SF2Patch::hooks;
 extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** handler) {
     if (handler) *handler = nullptr;
     if (!sys || !handler) return;
+    if (g_screen == Screen::Brief && g_mnu && g_sys == sys && !g_popup_live) {
+        // A second screen of ours over the live brief (its popup): the brief's state and service stay as they are. See lazy-sf2-recon: recon-notes §42.1.
+        void* again = nullptr;
+        reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &again);
+        if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
+        g_popup_live = true;
+        g_popup_closing = false;
+        // The kind is what the brief asked for; the probe items only confirm it (they are logged, not trusted: live 2026-12-05 the changes
+        // probe did not resolve at Init, so the popup was taken for a stray screen).
+        const PopupKind asked = g_popup_request.take();
+        LOG("lobby: popup init: MNU service again=%p brief's=%p, asked kind %d", again, g_mnu, static_cast<int>(asked));
+        // Identified by the request (same sys as the live brief), not by the service pointer: live 2026-12-05 `again != g_mnu` rejected every popup.
+        if (asked != PopupKind::None) {
+            const bool confirmed = asked == PopupKind::Edit ? item_iface(brief_item::popup::kSpeed, kIfaceEdit) != nullptr
+                                                           : list_of(brief_item::changes::kProbe) != nullptr;
+            LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
+                confirmed ? "resolves" : "does not resolve");
+            g_popup_kind = asked;
+            if (asked == PopupKind::Edit) brief_popup_open();
+            else brief_changes_open();
+            *handler = &g_popup_handler;
+        } else {
+            LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
+            post(kCmdPop, 0);  // no handler to close it: pop it so the brief comes back
+        }
+        return;
+    }
+    g_popup_request.clear();  // a fresh screen: no popup request or popup state survives from an earlier one
+    g_popup_live = false;
+    g_popup_closing = false;
+    g_popup_kind = PopupKind::None;
     g_sys = sys;
     g_mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &g_mnu);
@@ -1440,6 +1719,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {
         init_connect_screen();
+    } else if (g_screen == Screen::Brief) {
+        brief_screen_open();
     } else {
         init_session_screen();
     }
@@ -1448,6 +1729,19 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 
 /// <summary>Menu-code exit: the menu system calls it when the lobby screen closes, before it frees the DLL reference.</summary>
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
+    if (g_popup_live) {  // the popup closed: the brief under it lives on
+        g_popup_live = false;
+        g_popup_closing = false;
+        if (g_popup_kind == PopupKind::Changes) brief_changes_close();
+        else if (g_popup_kind == PopupKind::Edit) brief_popup_close();
+        else {  // a popup we did not recognise was closed at once: nothing stays marked as open
+            brief_popup_close();
+            brief_changes_close();
+        }
+        g_popup_kind = PopupKind::None;
+        return;
+    }
+    if (g_screen == Screen::Brief) brief_screen_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;
     g_sys = nullptr;

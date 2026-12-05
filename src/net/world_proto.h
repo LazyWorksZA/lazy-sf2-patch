@@ -44,8 +44,9 @@ enum class WorldType : uint8_t {
     WorldKeyTable = 45,   // host to clients, reliable, in parts: the slot layout the WorldStates keys index (v11)
     AircraftLoadout = 46, // the stores of one aircraft of the mission, reliable, on the lobby's fetch connections: a pilot's
                           // edit to the host, the host's table to every pilot, answering its status (v18)
+    RouteEdit = 47,       // a flight lead's route edit (whole flight states), same paths as AircraftLoadout (v22)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 46;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 47;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -173,7 +174,7 @@ inline constexpr uint8_t kLobbyContent = 2;     // the client's game content dif
 inline constexpr uint8_t kLobbyFull = 3;        // no room for another pilot
 inline constexpr uint8_t kLobbySeatDead = 4;    // the wished seat's aircraft is destroyed or was never built
 inline constexpr uint8_t kLobbyRowHost = 1, kLobbyRowReady = 2, kLobbyRowYou = 4, kLobbyRowDead = 8;  // dead: a free seat no one can take
-inline constexpr uint8_t kLobbyRowBriefing = 16;  // v19: the pilot has a briefing screen open (Ready is off then)
+inline constexpr uint8_t kLobbyRowBriefing = 16;  // v19: the pilot has a briefing screen open (Ready is kept)
 inline constexpr uint8_t kStatusReady = 1, kStatusBriefing = 2;  // v19: the bits of LobbyStatusMsg::ready
 inline constexpr uint8_t kLobbyNoWish = 0xff;   // want_seat: keep the seat
 inline constexpr uint32_t kLaunchFlying = 0x80000000u;  // launch_seq: the host is flying that Launch (late joiners may)
@@ -187,6 +188,7 @@ struct LobbyStatusMsg {
     uint32_t content_hash;  // hooks/content_hash: what the host compares with its own
     uint32_t ready_mission; // the mission id Ready was pressed for: Ready counts only while it is the host's mission
     uint32_t loadout_seq;   // v18: the newest AircraftLoadout (host's seq) this pilot holds; the host answers with newer ones
+    uint32_t route_seq;     // v22: the newest RouteEdit (host's seq) this pilot holds; the host answers with newer ones
 };
 struct LobbyRow {
     char callsign[16];  // empty: a free seat (the AI flies it)
@@ -224,6 +226,9 @@ struct LobbyRosterMsg {
     uint16_t loadout_epoch;   // v18: the generation of the host's loadout table (low byte)
     uint8_t flight_count;     // v15: the flights with seats, in seat order
     LobbyFlight flights[kLobbyFlights];
+    uint8_t route_epoch;      // v22: the generation of the host's route table
+    uint8_t route_refusal;    // v22: why the host refused this pilot's newest route edit (a RouteResult, 0: none); sent once
+    uint32_t route_refused_base;  // v22: the base_seq of that edit
 };
 /// <summary>"CALLSIGN 1-n" for a seat of these flights (the mission's); "#n" when its flight is not among them, "-" for
 /// kNoSeat.</summary>
@@ -255,8 +260,8 @@ struct MissionChunkHead {
     uint16_t len;  // payload bytes that follow (1..kMissionChunkData; only the last chunk may be shorter)
 };
 #pragma pack(pop)
-static_assert(sizeof(LobbyStatusMsg) == 39 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 3);
-static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 3);
+static_assert(sizeof(LobbyStatusMsg) == 43 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 3);
+static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 3 + 6);
 static_assert(sizeof(LobbyRosterMsg) + 24 <= 1000, "a sealed roster must fit one ENet packet (kEnetMaxPacket 1024)");
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
@@ -319,6 +324,77 @@ size_t encode(const AircraftLoadout& m, uint8_t* out, size_t cap);
 /// <summary>Checks the header, every index, count, quantity and name length against the limits above, that the stations
 /// ascend, that names are printable ASCII, and the exact length. Ok fills out; anything else leaves it empty.</summary>
 Status decode(const uint8_t* data, size_t len, AircraftLoadout& out);
+
+/// <summary>
+/// A flight lead's route edit (v22): whole flight states, before and after, so any PC can apply or undo it. Every PC
+/// rebuilds the waypoint text from its own copy of the mission file, so a waypoint carries only its numbers and `src`,
+/// its 1-based index in its flight in that file (0: inserted by the lobby). Wire: RouteEditHead, author and summary (no
+/// terminator), then the `before` flights and the `after` flights, each RouteFlightHead and its RouteWaypointWire entries.
+/// </summary>
+inline constexpr size_t kRouteEditMax = 6000;  // bytes; refused, not cut, above this
+inline constexpr int kRouteMaxFlights = 16;    // flights in one list
+inline constexpr int kRouteMaxWaypoints = 44;  // waypoints in one flight
+inline constexpr size_t kRouteMaxAuthor = 15, kRouteMaxSummary = 80;
+inline constexpr uint8_t kRouteCmdMax = 9;     // the last route::Cmd
+inline constexpr uint8_t kRouteWpObjective = 1, kRouteWpSetSpeed = 2, kRouteWpSetAlt = 4, kRouteWpInserted = 8;
+enum class RouteKind : uint8_t { Edit, Undo, LineUp };
+#pragma pack(push, 1)
+struct RouteEditHead {
+    Header h;
+    uint32_t mission_id;  // the host's mission the edit belongs to
+    uint32_t seq;         // the host's number (0 in a pilot's message to the host)
+    uint32_t base_seq;    // the newest number the author held when it made the edit
+    uint32_t origin;      // the world tag of the pilot who made it (0: the host)
+    uint32_t undoes;      // an Undo: the number it takes back, else 0
+    uint8_t epoch;        // the host's table generation (0 in a pilot's message when it holds none)
+    uint8_t kind;         // RouteKind
+    uint8_t before_count; // 0..kRouteMaxFlights
+    uint8_t after_count;  // 1..kRouteMaxFlights
+    uint8_t author_len;   // 0..kRouteMaxAuthor
+    uint8_t summary_len;  // 0..kRouteMaxSummary
+};
+struct RouteFlightHead {
+    uint16_t section;     // the NNN of [AircraftMissionNNN]
+    uint32_t flight_key;  // the flight index the seats and loadouts use
+    float start;
+    float tot_target;     // v23: the TOT the lead asked for, seconds of day; NaN for none
+    uint8_t count;        // 0..kRouteMaxWaypoints
+};
+struct RouteWaypointWire {
+    uint8_t cmd, src;
+    float x, z, alt, speed, loiter;
+    uint8_t flags;
+};
+#pragma pack(pop)
+static_assert(sizeof(RouteEditHead) == 30 && sizeof(RouteFlightHead) == 15 && sizeof(RouteWaypointWire) == 23);
+struct RouteWaypoint {
+    uint8_t cmd = 0;  // route::Cmd
+    uint8_t src = 0;
+    float x = 0, z = 0, alt = 0, speed = 0, loiter = 0;
+    uint8_t flags = 0;  // kRouteWp*
+};
+struct RouteFlight {
+    uint16_t section = 0;
+    uint32_t flight_key = 0;
+    float start = 0;
+    float tot_target = std::numeric_limits<float>::quiet_NaN();
+    std::vector<RouteWaypoint> wps;
+};
+struct RouteEdit {
+    uint32_t mission_id = 0, seq = 0, base_seq = 0, origin = 0, undoes = 0;
+    uint8_t epoch = 0;
+    RouteKind kind = RouteKind::Edit;
+    std::string author, summary;
+    std::vector<RouteFlight> before, after;
+};
+/// <summary>The bytes m would take, or 0 when it is not valid (see decode). The cap is not applied.</summary>
+size_t route_edit_size(const RouteEdit& m);
+/// <summary>The bytes of m, or 0 when it is not valid or does not fit cap or kRouteEditMax.</summary>
+size_t encode(const RouteEdit& m, uint8_t* out, size_t cap);
+/// <summary>Checks the header, the kind, every count, string, flag and number against the limits above (finite floats, a
+/// waypoint without a source carries the inserted flag, printable ASCII text) and the exact length. Ok fills out;
+/// anything else leaves it empty.</summary>
+Status decode(const uint8_t* data, size_t len, RouteEdit& out);
 
 size_t encode(const MissionRequestMsg& m, uint8_t* out, size_t cap);
 size_t encode(const MissionOfferMsg& m, uint8_t* out, size_t cap);

@@ -3,6 +3,7 @@
 // See lazy-sf2-recon: recon-notes §28.
 #include <string>
 
+#include "hooks/brief_glyphs.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -12,6 +13,17 @@ inline constexpr wchar_t kLobbyScreen[] = L"NetworkConnectScreen";
 /// <summary>The lobby's screens while hosting and while joined (same menu code, see lobby_screen.cpp).</summary>
 inline constexpr wchar_t kLobbyHostScreen[] = L"LazyLobbyHostScreen";
 inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
+/// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
+/// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
+inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
+/// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
+inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
+inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
+
+/// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
+/// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
+inline constexpr int kLobbyIniHeadroom = 0x1e000;
+inline constexpr int kLobbySpliceBudget = 100000;
 
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
@@ -39,8 +51,8 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_READY", L"Ready"},
     {L"TXT_LAZY_LOBBY_READY_INFO", L"Tell the host you are ready to fly."},
     {L"TXT_LAZY_LOBBY_BRIEFING", L"Briefing..."},
-    {L"TXT_LAZY_LOBBY_BRIEFING_INFO", L"Read the host's mission in the Hangar."},
-    {L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO", L"Read this mission's briefing in the Hangar. Nothing changes."},
+    {L"TXT_LAZY_LOBBY_BRIEFING_INFO", L"Open the briefing: the routes, the timing and your loadout."},
+    {L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO", L"Open the briefing: the routes, the timing and the flights' loadouts."},
     {L"TXT_LAZY_LOBBY_MISSION", L"Mission"},
     {L"TXT_LAZY_LOBBY_HOST_MISSION", L"Host's mission"},
     {L"TXT_LAZY_LOBBY_PILOTS", L"Pilots"},
@@ -55,6 +67,61 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
     {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
+    {L"TXT_LAZY_BRIEF_TITLE", L"BRIEFING"},
+    {L"TXT_LAZY_BRIEF_BACK", L"Back"},
+    {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
+    {L"TXT_LAZY_BRIEF_ROW_INFO", L"Click to choose."},
+    {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly. Click again to cancel."},
+    {L"TXT_LAZY_BRIEF_READY_ON", brief::kReadyOn},
+    {L"TXT_LAZY_BRIEF_HINT", L"Click a leg to select it. EDIT changes its speed, altitude or hold."},
+    {L"TXT_LAZY_BRIEF_TAB_INFO", L"Show this objective's flights on the map."},
+    {L"TXT_LAZY_BRIEF_FLIGHT_INFO", L"Select this flight: its route and legs follow."},
+    {L"TXT_LAZY_BRIEF_LEG_INFO", L"Select this leg. EDIT changes its speed, altitude or hold."},
+    {L"TXT_LAZY_BRIEF_SCROLL_INFO", L"Show the previous or next legs."},
+    {L"TXT_LAZY_BRIEF_UP", brief::kUp},
+    {L"TXT_LAZY_BRIEF_DOWN", brief::kDown},
+    {L"TXT_LAZY_BRIEF_H_FLIGHT", L"Flight"},
+    {L"TXT_LAZY_BRIEF_H_TAKEOFF", L"Take-off"},
+    {L"TXT_LAZY_BRIEF_H_TOT", L"TOT"},
+    {L"TXT_LAZY_BRIEF_H_WAYPOINT", L"Waypoint"},
+    {L"TXT_LAZY_BRIEF_H_SPEED", L"Speed"},
+    {L"TXT_LAZY_BRIEF_H_ALT", L"Alt"},
+    {L"TXT_LAZY_BRIEF_H_ARRIVE", L"Arrive"},
+    {L"TXT_LAZY_BRIEF_LOADOUT", L"Loadout..."},
+    {L"TXT_LAZY_BRIEF_LOADOUT_INFO", L"Edit your flight's loadout on the Loadout screen."},
+    {L"TXT_LAZY_BRIEF_CHANGES", L"Changes..."},
+    {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
+    {L"TXT_LAZY_BRIEF_T_NEWWP_INFO", L"Add a waypoint halfway between the selected waypoint and the next one."},
+    {L"TXT_LAZY_BRIEF_T_TRASH_INFO", L"Delete the selected waypoint."},
+    {L"TXT_LAZY_BRIEF_T_EDIT_INFO", L"Change the selected waypoint's speed, altitude or hold."},
+    {L"TXT_LAZY_BRIEF_T_PREV_INFO", L"Select the previous waypoint."},
+    {L"TXT_LAZY_BRIEF_T_NEXT_INFO", L"Select the next waypoint."},
+    {L"TXT_LAZY_BRIEF_T_ZOOMIN_INFO", L"Zoom the map in."},
+    {L"TXT_LAZY_BRIEF_T_ZOOMOUT_INFO", L"Zoom the map out."},
+    {L"TXT_LAZY_BRIEF_B44", L"                                            "},
+    {L"TXT_LAZY_BRIEF_B16", L"                "},
+    {L"TXT_LAZY_BRIEF_B66", L"                                                                  "},
+    {L"TXT_LAZY_BRIEF_P_SPEED", L"Speed (IAS)"},
+    {L"TXT_LAZY_BRIEF_P_ALT", L"Altitude"},
+    {L"TXT_LAZY_BRIEF_P_HOLD", L"Hold"},
+    {L"TXT_LAZY_BRIEF_P_TAKEOFF", L"Take-off"},
+    {L"TXT_LAZY_BRIEF_P_TOT", L"TOT"},
+    {L"TXT_LAZY_BRIEF_P_KT", L"kt"},
+    {L"TXT_LAZY_BRIEF_P_FT", L"ft"},
+    {L"TXT_LAZY_BRIEF_P_MSS", L"m:ss"},
+    {L"TXT_LAZY_BRIEF_P_CLOCK", L"h:mm:ss, or - for none"},
+    {L"TXT_LAZY_BRIEF_P_CRUISE", L"Use cruise"},
+    {L"TXT_LAZY_BRIEF_P_CRUISE_INFO", L"Fly this leg at the aircraft's cruise speed."},
+    {L"TXT_LAZY_BRIEF_P_APPLY", L"Apply altitude to the following nav points"},
+    {L"TXT_LAZY_BRIEF_P_APPLY_INFO", L"Give the nav points after this one the same altitude."},
+    {L"TXT_LAZY_BRIEF_P_RESET", L"Reset route"},
+    {L"TXT_LAZY_BRIEF_P_RESET_INFO", L"Put the route back to the host's original plan."},
+    {L"TXT_LAZY_BRIEF_P_FIELD_INFO", L"Type a value. ACCEPT applies it."},
+    {L"TXT_LAZY_BRIEF_P_CLOSE_INFO", L"Close without changing anything."},
+    {L"TXT_LAZY_BRIEF_P_ACCEPT_INFO", L"Apply the change."},
+    {L"TXT_LAZY_BRIEF_C_TITLE", L"Changes"},
+    {L"TXT_LAZY_BRIEF_C_UNDO", L"Undo"},
+    {L"TXT_LAZY_BRIEF_C_UNDO_INFO", L"Take this change back. Only the host can."},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -123,10 +190,195 @@ inline constexpr int row_of_button(int item) {
                : -1;
 }
 inline constexpr int kCount = kRowFirst + kRowItems * kSeatRows - 1;
-inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the Hangar, read-only)
+inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the join screen's is kMissionButton)
+inline constexpr int kReadyLabel = kCount + 1, kReadyOn = kCount + 2;  // the join screen only: the Ready label and the blue tick over kAction
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
+
+/// <summary>Pixel positions of the briefing (board 20) and its edit box (board 21), in the boards' own 1024x768 coordinates; the one
+/// place to change them. Text items: Medium styles are top-left anchored, Larger ones vertically centred. The flat shapes (panels,
+/// highlights, route swatches) are not items: brief_deco.cpp draws them from these numbers.</summary>
+namespace brief_layout {
+namespace v2 {
+inline constexpr int kScreenW = 1024, kScreenH = 768;
+
+struct Rect {
+    int x, y, w, h;
+};
+constexpr bool overlaps(const Rect& a, const Rect& b) {
+    return a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+}
+constexpr bool inside(const Rect& r, const Rect& outer) {
+    return r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h;
+}
+struct Region {
+    const char* name;
+    Rect r;
+};
+
+/// <summary>Text widths the layout is measured with: the average pixels of a Medium (Arial 16) character, and of a space (the click
+/// areas of TEXTBUTTONs are rows of spaces, see the TXT_LAZY_BRIEF_Bnn strings).</summary>
+inline constexpr int kCharPx = 8, kSpacePx = 4;
+
+// The stock frame: the black top bar (mission line left, BRIEFING right), the grey button bar and the black hint strip.
+inline constexpr int kTopBarH = 50, kBarY = 672, kBarH = 46, kHintY = 718, kHintH = 50;
+inline constexpr int kBarTextY = 694, kBackX = 48, kRightX = 976;  // the button text's centre line (the stock y); Back's left, Ready's right
+inline constexpr int kMissionX = 24, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
+inline constexpr Rect kTopBar{0, 0, kScreenW, kTopBarH};
+inline constexpr Rect kBar{0, kBarY, kScreenW, kBarH};
+inline constexpr Rect kHintStrip{0, kHintY, kScreenW, kHintH};
+
+// The objective tabs, a row of buttons under the top bar (each: a click area, its text and the selected text over it).
+inline constexpr int kTabs = 5, kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;
+inline constexpr int kTabChars = (kTabW - 2 * kTabTextDx) / kCharPx;
+
+// Left column: the toolbar (seven 40 px icon buttons: three, a gap, two, a gap, two) and the map.
+inline constexpr int kToolY = 100, kToolSize = 40, kToolIcon = 32;  // the stock icons are 32 px, centred in their 40 px cell
+inline constexpr int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
+inline constexpr Rect kToolbar{16, 100, 660, 40};
+inline constexpr Rect kMap{16, 146, 660, 470};
+
+// Right column: the flight table, the legs list, then Loadout... and Changes....
+inline constexpr int kColX = 688, kColW = 320, kPadX = 10;
+inline constexpr Rect kFlights{688, 100, 320, 184};
+inline constexpr int kFlightRows = 4, kFlightHeadY = 108, kFlightRuleY = 128, kFlightY = 130, kFlightStep = 32, kFlightTextDy = 8;
+inline constexpr int kFlightNameX = 716, kFlightTakeoffX = 858, kFlightTotX = 928, kFlightNameChars = (kFlightTakeoffX - kFlightNameX - 6) / kCharPx;
+inline constexpr int kFlightClickX = 696, kPerfY = 262, kPerfChars = (kColW - 2 * kPadX) / kCharPx;
+
+inline constexpr Rect kLegs{688, 292, 320, 326};
+inline constexpr int kLegRows = 7, kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
+inline constexpr int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926, kLegNameChars = (kLegSpeedX - kLegNameX - 6) / kCharPx;
+inline constexpr int kLegClickX = 696, kScrollY = 526, kUpX = 698, kDownX = 980, kRangeX = 815;
+inline constexpr Rect kLegRowsBox{688, 324, 320, 196};
+inline constexpr Rect kScrollRow{688, 522, 320, 30};
+inline constexpr Rect kReasonBox{694, 556, 308, 58};
+inline constexpr int kReasonLines = 3, kReasonX = 700, kReasonY = 560, kReasonStep = 18, kReasonChars = (308 - 12) / kCharPx;
+
+inline constexpr int kRowInset = 4, kRowGap = 2;                     // a highlighted row: inset from the panel's edges, shorter than its step
+inline constexpr int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 14;    // the flight colour line of a flight row
+inline constexpr int kHintChars = 100;                               // the hint strip's text
+inline constexpr Rect kLoadoutBox{688, 626, 154, 38};
+inline constexpr Rect kChangesBox{854, 626, 154, 38};
+
+/// <summary>Every top-level region of the content area: none meets another, all lie between the top bar and the grey bar.</summary>
+inline constexpr Region kRegions[] = {
+    {"tabs", {16, 60, 992, 32}}, {"toolbar", kToolbar}, {"map", kMap},           {"flights", kFlights},
+    {"legs", kLegs},             {"loadout", kLoadoutBox}, {"changes", kChangesBox},
+};
+/// <summary>The legs panel's parts: inside kLegs, and none meets another.</summary>
+inline constexpr Region kLegParts[] = {
+    {"head", {688, 296, 320, 28}}, {"rows", kLegRowsBox}, {"scroll", kScrollRow}, {"reason", kReasonBox},
+};
+
+/// <summary>Board 21: the edit box over the briefing (the key-remap style popup, centred above the middle). Its CLOSE and ACCEPT are
+/// the stock icon buttons; the fields are three rows of a label, an input and a unit.</summary>
+inline constexpr Rect kModal{272, 150, 480, 400};
+inline constexpr int kModalTitleX = 292, kModalTitleY = 166, kModalSubX = 732;  // the title at the left; the leg's distance at the right edge
+inline constexpr int kModalFieldY = 212, kModalFieldStep = 42, kModalFields = 3;
+inline constexpr int kModalLabelX = 292, kModalInputX = 462, kModalInputW = 130, kModalInputH = 32, kModalUnitX = 602;
+inline constexpr int kModalEffectY = 348, kModalEffectStep = 24, kModalEffects = 3, kModalNoteY = 424, kModalNoteLines = 3, kModalNoteStep = 18;
+inline constexpr int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626, kModalAcceptX = 684;
+inline constexpr int kModalLabelDy = 8, kModalInputDy = 5, kModalSubDy = 10, kModalCruiseDx = 24, kModalCloseIcon = 24, kModalAcceptIcon = 32;  // text and icon offsets inside a row or button
+inline constexpr int kModalTitleChars = 28, kModalErrorChars = 27, kFlightTimesX = kFlightTakeoffX - 4;  // fitted text widths; where a flight row's time cells start
+inline constexpr int kModalApplyY = 330, kModalTickDx = 24, kModalErrorX = 402, kModalResetX = 292, kModalLineY = kModalButtonY + 16;  // the toggle line under the fields; the error and Reset on the button row
+
+/// <summary>The changes list (the key-remap style popup like the edit box, but wider): a title, eight rows of the log (newest first) with an
+/// Undo for the host, a scroll line, the error line and the stock CLOSE.</summary>
+inline constexpr Rect kChangesModal{232, 150, 560, 400};
+inline constexpr int kChangesTitleX = 252, kChangesTitleY = 166, kChangesSubX = 772;  // the title at the left; the count at the right edge
+inline constexpr int kChangesRows = 8, kChangesRowY = 208, kChangesRowStep = 28, kChangesRowDy = 4;
+inline constexpr int kChangesTextX = 252, kChangesUndoX = 728;
+inline constexpr int kChangesRowChars = (kChangesUndoX - kChangesTextX - 8) / kCharPx;  // a row's text before its Undo
+inline constexpr int kChangesScrollY = 444, kChangesUpX = 252, kChangesDownX = 760, kChangesRangeX = 440;
+inline constexpr int kChangesCloseX = 724, kChangesErrorX = 252, kChangesErrorChars = (kChangesCloseX - kChangesErrorX - 8) / kCharPx;
+}  // namespace v2
+}  // namespace brief_layout
+
+/// <summary>The briefing's MenuItemNNN numbers: the groups below follow each other, one number per item. The seven toolbar numbers
+/// come last and are reserved: the splice adds those HOTSPOT items with the code that drives them.</summary>
+namespace brief_item {
+namespace v2 {
+namespace L = brief_layout::v2;
+inline constexpr int kBack = 1, kReady = 2, kReadyLabel = 3, kReadyOn = 4, kTitle = 5, kMission = 6;
+inline constexpr int kTabs = L::kTabs, kFlightRows = L::kFlightRows, kLegRows = L::kLegRows;
+inline constexpr int kTab = 7, kTabText = kTab + kTabs, kTabSel = kTabText + kTabs;                    // click area, text, selected (blue) text
+/// <summary>A flight row: the click area, the callsign (normal and selected), take-off and TOT (normal, amber when set by hand; the TOT red when it is wrong).</summary>
+enum FlightItem { kFlBtn = 0, kFlName, kFlNameSel, kFlTakeoff, kFlTakeoffAmber, kFlTot, kFlTotAmber, kFlTotWarn };
+inline constexpr int kFlight = kTabSel + kTabs, kFlightItems = 8;
+inline constexpr int flight_item(int r, int what) { return kFlight + kFlightItems * r + what; }
+inline constexpr int kFlightHead = kFlight + kFlightItems * kFlightRows;                              // Flight, Take-off, TOT
+inline constexpr int kPerf = kFlightHead + 3;
+inline constexpr int kLegHead = kPerf + 1;                                                            // Waypoint, Speed, Alt, Arrive
+/// <summary>A leg row: the click area; the four cells; the same four in the selected (blue) text; speed and altitude in amber (set by hand); the arrival in red (late or early).</summary>
+enum LegItem { kLgBtn = 0, kLgName, kLgSpeed, kLgAlt, kLgArrive, kLgNameSel, kLgSpeedSel, kLgAltSel, kLgArriveSel, kLgSpeedAmber, kLgAltAmber, kLgArriveWarn };
+inline constexpr int kLeg = kLegHead + 4, kLegItems = 12;
+inline constexpr int leg_item(int r, int what) { return kLeg + kLegItems * r + what; }
+inline constexpr int kUp = kLeg + kLegItems * kLegRows, kDown = kUp + 1, kRange = kDown + 1;
+inline constexpr int kReason = kRange + 1;                                                            // three lines
+inline constexpr int kLoadout = kReason + L::kReasonLines, kChanges = kLoadout + 1, kHint = kChanges + 1;
+inline constexpr int kMapNote = kHint + 1, kProbe = kMapNote + 1, kToHost = kProbe + 1, kToJoin = kToHost + 1;
+inline constexpr int kSplicedCount = kToJoin;
+inline constexpr int kNewWp = kSplicedCount + 1, kTrash = kNewWp + 1, kEdit = kTrash + 1, kPrev = kEdit + 1, kNext = kPrev + 1, kZoomIn = kNext + 1,
+                     kZoomOut = kZoomIn + 1;
+inline constexpr int kCount = kZoomOut;
+
+struct Range {
+    int first, count;
+};
+/// <summary>Every group of numbers, in order: they tile 1..kCount without a gap or an overlap (a unit test holds it).</summary>
+inline constexpr Range kGroups[] = {
+    {kBack, 6},       {kTab, kTabs * 3},   {kFlight, kFlightItems * kFlightRows}, {kFlightHead, 3}, {kPerf, 1},       {kLegHead, 4},
+    {kLeg, kLegItems * kLegRows}, {kUp, 3}, {kReason, L::kReasonLines},            {kLoadout, 1},    {kChanges, 1},   {kHint, 1},
+    {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
+};
+
+/// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is over it).</summary>
+inline constexpr bool has_info_text(int item) {
+    if (item == kBack || item == kReady || item == kUp || item == kDown || item == kLoadout || item == kChanges) return true;
+    if (item >= kTab && item < kTab + kTabs) return true;
+    if (item >= kFlight && item < kFlightHead) return (item - kFlight) % kFlightItems == kFlBtn;
+    if (item >= kLeg && item < kUp) return (item - kLeg) % kLegItems == kLgBtn;
+    return item >= kNewWp && item <= kZoomOut;
+}
+}  // namespace v2
+
+/// <summary>The edit popup's MenuItemNNN numbers (board 21). A popup is a screen of its own: its numbers start at 1 and are looked up on
+/// it alone while it is open. The leg fields, the flight fields and the preview lines are all there; the menu code shows the set it needs.</summary>
+namespace popup {
+namespace L = brief_layout::v2;
+inline constexpr int kTitle = 1, kSub = 2;
+inline constexpr int kSpeedLabel = 3, kSpeed = 4, kSpeedUnit = 5;  // the leg's fields: a label, the EDIT, its unit (EDIT numbers identify the screen)
+inline constexpr int kAltLabel = 6, kAlt = 7, kAltUnit = 8;
+inline constexpr int kHoldLabel = 9, kHold = 10, kHoldUnit = 11;
+inline constexpr int kUseCruise = 12, kUseCruiseTick = 13, kApplyAlt = 14, kApplyAltTick = 15;  // toggles: a button and its tick text
+inline constexpr int kTakeoffLabel = 16, kTakeoff = 17, kTakeoffUnit = 18;  // the flight's fields
+inline constexpr int kTotLabel = 19, kTot = 20, kTotUnit = 21;
+inline constexpr int kEffect = 22, kEffectValue = kEffect + L::kModalEffects, kNote = kEffectValue + L::kModalEffects;  // the preview: three lines, three values; the red note
+inline constexpr int kError = kNote + L::kModalNoteLines, kReset = kError + 1, kClose = kReset + 1, kAccept = kClose + 1;
+inline constexpr int kCount = kAccept;
+inline constexpr v2::Range kGroups[] = {
+    {kTitle, 2}, {kSpeedLabel, 9}, {kUseCruise, 4}, {kTakeoffLabel, 6}, {kEffect, L::kModalEffects}, {kEffectValue, L::kModalEffects},
+    {kNote, L::kModalNoteLines}, {kError, 1}, {kReset, 1}, {kClose, 1}, {kAccept, 1},
+};
+}  // namespace popup
+
+/// <summary>The changes popup's MenuItemNNN numbers: a screen of its own like the edit popup (numbers from 1). Its TEXTLIST probe tells it
+/// apart from the edit popup (which has an EDIT at popup::kSpeed instead).</summary>
+namespace changes {
+namespace L = brief_layout::v2;
+inline constexpr int kTitle = 1, kSub = 2;
+inline constexpr int kRows = L::kChangesRows;
+/// <summary>A row: its text, the same text in the muted colour (an undone change), and the Undo button (hidden unless the host may use it).</summary>
+enum RowItem { kText = 0, kMuted, kUndo };
+inline constexpr int kRow = 3, kRowItems = 3;
+inline constexpr int row_item(int r, int what) { return kRow + kRowItems * r + what; }
+inline constexpr int kUp = kRow + kRowItems * kRows, kDown = kUp + 1, kRange = kDown + 1;
+inline constexpr int kEmpty = kRange + 1, kError = kEmpty + 1, kProbe = kError + 1, kClose = kProbe + 1;
+inline constexpr int kCount = kClose;
+inline constexpr v2::Range kGroups[] = {{kTitle, 2}, {kRow, kRowItems * kRows}, {kUp, 3}, {kEmpty, 1}, {kError, 1}, {kProbe, 1}, {kClose, 1}};
+}  // namespace changes
+}  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>
 inline constexpr int kLobbyAddressChars = 63;

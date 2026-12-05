@@ -435,6 +435,14 @@ void loadout_moment(const char* why, bool send) {
     apply_table(reg, flights, false);
 }
 
+bool loadout_flight_stations(int flight, std::vector<net::LoadoutStation>* out) {
+    const auto it = g_base.find(key_of(flight, 0));
+    void* reg = it == g_base.end() ? nullptr : registry();
+    if (!reg) return false;
+    *out = to_message(reg, flight, 0, it->second).stations;
+    return true;
+}
+
 void loadout_session_end() {
     briefing_seat_restore("the session ended");
     g_loaded_id = 0;

@@ -809,7 +809,7 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
-    if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0) {
+    if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0 || wcsncmp(key, L"TXT_LAZY_BRIEF_", 15) == 0) {
         for (const LobbyText& t : kLobbyTexts) {
             if (wcscmp(key, t.key) == 0) return t.text;
         }

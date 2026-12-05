@@ -56,12 +56,18 @@ add_library(lazysf2 SHARED
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
     src/hooks/lobby_screen.cpp
+    src/hooks/lobby_brief_screen.cpp
+    src/hooks/brief_map.cpp
+    src/hooks/brief_deco.cpp
+    src/hooks/dsp_api.cpp
     src/hooks/net_session.cpp
     src/hooks/content_hash.cpp
     src/hooks/mission_content.cpp
+    src/hooks/perf_data.cpp
     src/hooks/gen_filter.cpp
     src/hooks/lobby_flow.cpp
     src/hooks/loadout_sync.cpp
+    src/hooks/route_sync.cpp
     src/hooks/briefing_seat.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp

@@ -42,9 +42,21 @@ std::wstring session_dir() {
     return dir;
 }
 
-// Deletes the session's world files (world_NNN.*) in dir; nothing else.
+// Deletes the session's world files (world_NNN.*) in dir, and the route copies' folder under it; nothing else.
 void clear_world_files(const std::wstring& dir) {
     if (dir.empty()) return;
+    const std::wstring routes = dir + L"\\route";
+    if (plain_dir(routes)) {
+        WIN32_FIND_DATAW rd;
+        HANDLE rh = FindFirstFileW((routes + L"\\world_*").c_str(), &rd);
+        if (rh != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(rd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW((routes + L"\\" + rd.cFileName).c_str());
+            } while (FindNextFileW(rh, &rd));
+            FindClose(rh);
+        }
+        RemoveDirectoryW(routes.c_str());  // fails (kept) if something else is in it
+    }
     WIN32_FIND_DATAW fd;
     HANDLE h = FindFirstFileW((dir + L"\\world_*").c_str(), &fd);
     if (h == INVALID_HANDLE_VALUE) return;

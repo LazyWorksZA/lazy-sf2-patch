@@ -390,4 +390,8 @@ inline std::string host_warning_text(const std::vector<std::pair<std::string, st
 /// </summary>
 uint32_t content_hash_in(char kind, const std::wstring& dir, const std::string& name);
 
+/// <summary>mission_content.cpp: reads a game file by its path under the game folder (the player's folder first, then
+/// the game folder, then the cats), as the content list does.</summary>
+bool read_aircraft_file(const std::wstring& rel, std::vector<uint8_t>* out);
+
 }  // namespace LazyWorks::SF2Patch::hooks

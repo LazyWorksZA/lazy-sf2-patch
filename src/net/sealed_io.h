@@ -8,8 +8,11 @@
 
 namespace LazyWorks::SF2Patch::net {
 
-/// <summary>The largest datagram payload ENet is set to accept (maximumPacketSize in the three ENet users).</summary>
+/// <summary>The largest datagram payload ENet is set to accept (maximumPacketSize of the game client's host).</summary>
 inline constexpr size_t kEnetMaxPacket = 1024;
+/// <summary>The same for the hosts that carry the lobby's fetch connections (HostCore and MissionFetch): a RouteEdit (6000
+/// bytes, sealed 6024) is the one message over a datagram; ENet fragments it on a reliable channel.</summary>
+inline constexpr size_t kEnetMaxLobbyPacket = 8192;
 
 /// <summary>A packet for the payload: sealed when the link is active, in clear otherwise. Null on failure.</summary>
 inline ENetPacket* make_packet(SecureLink* link, uint8_t channel, const uint8_t* d, size_t n, enet_uint32 flags) {

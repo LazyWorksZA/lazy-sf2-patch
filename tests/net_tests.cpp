@@ -37,10 +37,24 @@
 #include "hooks/lobby_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
+#include "hooks/perf_card.h"
 #include "hooks/gen_filter.h"
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
+#include "hooks/lobby_brief.h"
+#include "hooks/route_plan.h"
+#include "hooks/brief_deco.h"
+#include "hooks/brief_map.h"
+#include "hooks/route_absorb.h"
+#include "hooks/route_check.h"
+#include "hooks/brief_modal.h"
+#include "hooks/brief_v2_state.h"
+#include "hooks/popup_request.h"
+#include "hooks/route_edit.h"
+#include "hooks/route_lineup.h"
+#include "hooks/route_text.h"
+#include "hooks/route_wire.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -893,6 +907,7 @@ void host_core_tests() {
 }  // namespace
 
 namespace bot = LazyWorks::SF2Patch::bot;
+namespace perf = LazyWorks::SF2Patch::perf;
 
 void bot_flight_tests() {
     tprintf("bot flight scripts\n");
@@ -2008,7 +2023,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v21") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v23") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -3447,8 +3462,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
-           "contiguous item counts: connect 16, join 52, host 53");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kReadyOn,
+           "contiguous item counts: connect 16, join 53 (with its Ready label and tick), host 53");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -3523,11 +3538,246 @@ void lobby_splice_tests() {
                has(c, lobby_item::kPassword, L"EditFieldSetting=EditFieldSetting"),
            "connect: the Session password field (31 characters) at the menu code's number");
     expect(has(h, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_LAUNCH") &&
-               has(j, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+               has(j, session_item::kAction, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(j, session_item::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+               has(j, session_item::kReadyOn, L"TextSetting=LazyBriefReadyOn") &&
                has(h, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_CLOSE") &&
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
 
+    {   // v2: one brief screen (boards 20 and 21).
+        namespace BI = brief_item::v2;
+        namespace BL = brief_layout::v2;
+        const std::wstring scr = kLobbyBriefScreen;
+        size_t count = 0;
+        for (size_t p = s.find(L"[" + scr + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + scr + L"]\r\n", p + 1)) ++count;
+        expect(count == 1 && s.find(L"LazyBriefOv") == std::wstring::npos && s.find(L"LazyBriefRt") == std::wstring::npos &&
+                   s.find(L"LazyBriefAb") == std::wstring::npos && s.find(L"LazyBriefCh") == std::wstring::npos &&
+                   s.find(L"LazyLobbyRouteScreen") == std::wstring::npos && s.find(L"LazyLobbyAbsorbScreen") == std::wstring::npos &&
+                   s.find(L"LazyLobbyChangesScreen") == std::wstring::npos && std::wstring(kLobbyBriefPopup) != scr &&
+                   std::wstring(kLobbyBriefChanges) != scr && std::wstring(kLobbyBriefPopup) != std::wstring(kLobbyBriefChanges) &&
+                   s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]\r\n") != std::wstring::npos &&
+                   section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
+               "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes list spliced as its own screen");
+        const size_t v2_added = s.size() - sys.size();
+        expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
+               "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
+
+        // Every item number is used once: the groups tile 1..kCount, and the spliced names are all different.
+        bool tiled = true;
+        int next = 1;
+        for (const BI::Range& g : BI::kGroups) {
+            tiled &= g.first == next && g.count > 0;
+            next = g.first + g.count;
+        }
+        std::set<std::wstring> names;
+        for (int n = 1; n <= items(scr); ++n) names.insert(item_name(scr, n));
+        expect(tiled && next == BI::kCount + 1 && static_cast<int>(names.size()) == BI::kCount && BI::kSplicedCount + 7 == BI::kCount &&
+                   BI::kNewWp == BI::kSplicedCount + 1 && BI::kZoomOut == BI::kCount,
+               "v2_items_unique: no item number twice, the seven toolbar numbers reserved after the spliced items");
+
+        // The toolbar: seven stock icon buttons (HOTSPOT) at the reserved numbers, the stock button inis included once each.
+        {
+            static const struct {
+                int item;
+                const wchar_t* name;
+                const wchar_t* file;
+                const wchar_t* anim;
+                const wchar_t* disabled;
+            } kTools[7] = {{BI::kNewWp, L"NewWp", L"menu_new_wp_button.ini", L"NewWpAnimation", L"NewWpDisabledAnimation"},
+                           {BI::kTrash, L"Trash", L"menu_delete_button.ini", L"DeleteAnimation", L"DeleteDisabledAnimation"},
+                           {BI::kEdit, L"Edit", L"menu_edit_button.ini", L"EditAnimation", L"EditDisabledAnimation"},
+                           {BI::kPrev, L"Prev", L"menu_prev_button.ini", L"PrevAnimation", L"PrevDisabledAnimation"},
+                           {BI::kNext, L"Next", L"menu_next_button.ini", L"NextAnimation", L"NextDisabledAnimation"},
+                           {BI::kZoomIn, L"ZoomIn", L"menu_zoom_in_button.ini", L"ZoomInAnimation", L"ZoomInDisabledAnimation"},
+                           {BI::kZoomOut, L"ZoomOut", L"menu_zoom_out_button.ini", L"ZoomOutAnimation", L"ZoomOutDisabledAnimation"}};
+            bool ok = true;
+            for (int t = 0; t < 7; ++t) {
+                const auto& k = kTools[t];
+                const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kToolX[t] + (BL::kToolSize - 32) / 2) + L"," +
+                                              std::to_wstring(BL::kToolY + (BL::kToolSize - 32) / 2);
+                const std::wstring inc = L"#include \"" + std::wstring(k.file) + L"\"";
+                size_t incs = 0;
+                for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
+                ok &= item_name(scr, k.item) == L"LazyBriefV2" + std::wstring(k.name) && has(scr, k.item, L"MenuItemType=HOTSPOT") &&
+                      has(scr, k.item, L"UseHotSpotImage=FALSE") && has(scr, k.item, L"GenerateEventMessage=TRUE") &&
+                      has(scr, k.item, L"NormalAnimation=" + std::wstring(k.anim)) &&
+                      has(scr, k.item, L"DisabledAnimation=" + std::wstring(k.disabled)) && has(scr, k.item, want_pos) &&
+                      has(scr, k.item, L"DestinationMenu=") && incs == 1;
+            }
+            expect(ok, "v2_splice_toolbar: seven HOTSPOT items at the reserved numbers, positioned from the layout, each stock button ini included once");
+        }
+
+        // The layout: every region inside 1024x768, content between the top bar and the grey bar, no two regions meet.
+        bool fits = true, apart = true;
+        const size_t n_regions = sizeof(BL::kRegions) / sizeof(BL::kRegions[0]);
+        for (size_t a = 0; a < n_regions; ++a) {
+            const BL::Rect& r = BL::kRegions[a].r;
+            fits &= r.x >= 0 && r.y >= BL::kTopBarH && r.w > 0 && r.h > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kBarY;
+            for (size_t b2 = a + 1; b2 < n_regions; ++b2) apart &= !BL::overlaps(r, BL::kRegions[b2].r);
+            apart &= !BL::overlaps(BL::kTopBar, r);
+        }
+        for (const BL::Rect& r : {BL::kBar, BL::kHintStrip}) {
+            fits &= r.x >= 0 && r.w > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kScreenH && r.y >= BL::kBarY;
+            for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, BL::kRegions[a].r);
+        }
+        apart &= !BL::overlaps(BL::kBar, BL::kHintStrip) && !BL::overlaps(BL::kTopBar, BL::kBar);
+        // The legs panel's parts sit inside it and apart; the toolbar's seven buttons inside the toolbar and apart.
+        const size_t n_parts = sizeof(BL::kLegParts) / sizeof(BL::kLegParts[0]);
+        for (size_t a = 0; a < n_parts; ++a) {
+            fits &= BL::inside(BL::kLegParts[a].r, BL::kLegs);
+            for (size_t b2 = a + 1; b2 < n_parts; ++b2) apart &= !BL::overlaps(BL::kLegParts[a].r, BL::kLegParts[b2].r);
+        }
+        for (int t = 0; t < 7; ++t) {
+            const BL::Rect tool{BL::kToolX[t], BL::kToolY, BL::kToolSize, BL::kToolSize};
+            fits &= BL::inside(tool, BL::kToolbar);
+            if (t) apart &= BL::kToolX[t] >= BL::kToolX[t - 1] + BL::kToolSize;
+        }
+        fits &= BL::kLegY + BL::kLegStep * BL::kLegRows <= BL::kLegRowsBox.y + BL::kLegRowsBox.h &&
+                BL::kFlightY + BL::kFlightStep * BL::kFlightRows <= BL::kPerfY && BL::kPerfY + 20 <= BL::kFlights.y + BL::kFlights.h &&
+                BL::kTabX + BL::kTabStep * (BL::kTabs - 1) + BL::kTabW <= BL::kScreenW - BL::kTabX;
+        expect(fits && apart && BL::kMap.x + BL::kMap.w < BL::kLegs.x && BL::kMap.w == 660 && BL::kMap.h == 470 &&
+                   BL::kHintStrip.y == BL::kBar.y + BL::kBar.h && BL::kHintStrip.y + BL::kHintStrip.h == BL::kScreenH,
+               "v2_layout_no_overlap: regions inside the screen between the bars, none touching, the map clear of the right column");
+        const BL::Rect modal = BL::kModal;
+        expect(modal.x >= 0 && modal.x + modal.w <= BL::kScreenW && modal.y >= BL::kTopBarH && modal.y + modal.h <= BL::kBarY && modal.w == 480 &&
+                   modal.x == 272 && modal.y == 150 &&
+                   BL::inside({BL::kModalCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
+                   BL::inside({BL::kModalAcceptX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
+                   BL::kModalCloseX + BL::kModalButton <= BL::kModalAcceptX &&
+                   BL::kModalNoteY + BL::kModalNoteLines * BL::kModalNoteStep <= BL::kModalButtonY,
+               "board 21's edit box and its buttons lie inside the content area");
+
+        {   // The edit popup: a POPUP_MENU screen of its own (recon §42.1), items relative to its Position.
+            namespace PI = brief_item::popup;
+            const std::wstring pop = kLobbyBriefPopup;
+            size_t pcount = 0;
+            for (size_t p = s.find(L"[" + pop + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + pop + L"]\r\n", p + 1)) ++pcount;
+            const std::wstring ps = section(pop);
+            auto at = [&](int n) { return item_name(pop, n); };
+            const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kModal.x) + L"," + std::to_wstring(BL::kModal.y);
+            bool ok = pcount == 1 && ps.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && ps.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
+                      ps.find(want_pos + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Width=" + std::to_wstring(BL::kModal.w) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Height=" + std::to_wstring(BL::kModal.h) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && ps.find(L"MouseAnimation=MouseAnimation\r\n") != std::wstring::npos &&
+                      items(pop) == PI::kCount && ps.find(L"RememberMenu") == std::wstring::npos;
+            // Its identifying EDIT, the other two fields, and the five buttons at their numbers.
+            for (int e : {PI::kSpeed, PI::kAlt, PI::kHold, PI::kTakeoff, PI::kTot}) ok &= has(pop, e, L"MenuItemType=EDIT");
+            ok &= has(pop, PI::kClose, L"MenuItemType=HOTSPOT") && has(pop, PI::kAccept, L"MenuItemType=HOTSPOT") &&
+                  has(pop, PI::kClose, L"NormalAnimation=CloseAnimation") && has(pop, PI::kAccept, L"NormalAnimation=AcceptAnimation") &&
+                  has(pop, PI::kReset, L"MenuItemType=TEXTBUTTON") && has(pop, PI::kUseCruise, L"MenuItemType=TEXTBUTTON") &&
+                  has(pop, PI::kApplyAlt, L"MenuItemType=TEXTBUTTON") && has(pop, PI::kTitle, L"MenuItemType=TEXT") &&
+                  has(pop, PI::kError, L"MenuItemType=TEXT");
+            // Positions are relative to the popup: the Speed input is the board's input minus the box's corner.
+            ok &= has(pop, PI::kSpeed, L"Position=" + std::to_wstring(BL::kModalInputX - BL::kModal.x) + L"," +
+                                            std::to_wstring(BL::kModalFieldY - BL::kModal.y + 5)) &&
+                  has(pop, PI::kAccept, L"Position=" + std::to_wstring(BL::kModalAcceptX - BL::kModal.x + (BL::kModalButton - 32) / 2) + L"," +
+                                             std::to_wstring(BL::kModalButtonY - BL::kModal.y + (BL::kModalButton - 32) / 2));
+            for (const wchar_t* inc : {L"#include \"menu_close_button.ini\"", L"#include \"menu_accept_button.ini\""}) {
+                size_t incs = 0;
+                for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
+                ok &= incs == 1;
+            }
+            // Every item number is used once (names all different, the groups tile 1..kCount) and no item name is shared with the brief.
+            std::set<std::wstring> pnames;
+            for (int n = 1; n <= items(pop); ++n) pnames.insert(at(n));
+            bool ptiled = true;
+            int pnext = 1;
+            for (const BI::Range& g : PI::kGroups) {
+                ptiled &= g.first == pnext && g.count > 0;
+                pnext = g.first + g.count;
+            }
+            ok &= ptiled && pnext == PI::kCount + 1 && static_cast<int>(pnames.size()) == PI::kCount;
+            for (const std::wstring& nm : pnames) ok &= names.count(nm) == 0;
+            expect(ok, "v2_splice_popup: the popup screen appears once, POPUP_MENU with the box's geometry, items at their numbers (relative positions, stock CLOSE/ACCEPT icons), numbers unique");
+        }
+
+        {   // The changes list: the second popup (v2_splice_changes).
+            namespace CI = brief_item::changes;
+            namespace PI = brief_item::popup;
+            const std::wstring chg = kLobbyBriefChanges;
+            size_t ccount = 0;
+            for (size_t p = s.find(L"[" + chg + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + chg + L"]\r\n", p + 1)) ++ccount;
+            const std::wstring cs = section(chg);
+            const BL::Rect cm = BL::kChangesModal;
+            bool ok = ccount == 1 && cs.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && cs.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
+                      cs.find(L"Position=" + std::to_wstring(cm.x) + L"," + std::to_wstring(cm.y) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"Width=" + std::to_wstring(cm.w) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"Height=" + std::to_wstring(cm.h) + L"\r\n") != std::wstring::npos &&
+                      cs.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(chg) == CI::kCount && cs.find(L"RememberMenu") == std::wstring::npos;
+            // The unique item that tells the two popups apart: a TEXTLIST here, and not one in the edit popup (whose EDIT is not an EDIT here).
+            ok &= has(chg, CI::kProbe, L"MenuItemType=TEXTLIST") && !has(kLobbyBriefPopup, CI::kProbe, L"MenuItemType=TEXTLIST") &&
+                  !has(chg, PI::kSpeed, L"MenuItemType=EDIT") && has(chg, CI::kClose, L"MenuItemType=HOTSPOT") &&
+                  has(chg, CI::kClose, L"NormalAnimation=CloseAnimation") && has(chg, CI::kTitle, L"MenuItemType=TEXT") &&
+                  has(chg, CI::kUp, L"MenuItemType=TEXTBUTTON") && has(chg, CI::kDown, L"MenuItemType=TEXTBUTTON");
+            for (int r = 0; r < CI::kRows; ++r) {
+                ok &= has(chg, CI::row_item(r, CI::kText), L"MenuItemType=TEXT") && has(chg, CI::row_item(r, CI::kMuted), L"MenuItemType=TEXT") &&
+                      has(chg, CI::row_item(r, CI::kUndo), L"MenuItemType=TEXTBUTTON") && section(item_name(chg, CI::row_item(r, CI::kUndo))).ends_with(L"Active=FALSE") &&
+                      section(item_name(chg, CI::row_item(r, CI::kText)))
+                          .ends_with(L"TextPosition=" + std::to_wstring(BL::kChangesTextX - cm.x) + L"," +
+                                     std::to_wstring(BL::kChangesRowY + BL::kChangesRowStep * r + BL::kChangesRowDy - cm.y));
+            }
+            // Every number once, no item name shared with the brief or the edit popup, the CLOSE icons' sections still included once.
+            std::set<std::wstring> cnames;
+            for (int n = 1; n <= items(chg); ++n) cnames.insert(item_name(chg, n));
+            bool ctiled = true;
+            int cnext = 1;
+            for (const BI::Range& g : CI::kGroups) {
+                ctiled &= g.first == cnext && g.count > 0;
+                cnext = g.first + g.count;
+            }
+            ok &= ctiled && cnext == CI::kCount + 1 && static_cast<int>(cnames.size()) == CI::kCount;
+            for (int n = 1; n <= items(kLobbyBriefPopup); ++n) ok &= cnames.count(item_name(kLobbyBriefPopup, n)) == 0;
+            for (const std::wstring& nm : cnames) ok &= names.count(nm) == 0;
+            size_t incs = 0;
+            for (size_t q = s.find(L"#include \"menu_close_button.ini\""); q != std::wstring::npos; q = s.find(L"#include \"menu_close_button.ini\"", q + 1)) ++incs;
+            ok &= incs == 1;
+            // The box lies in the content area; the rows, the scroll line and the buttons stack without meeting.
+            ok &= cm.x >= 0 && cm.x + cm.w <= BL::kScreenW && cm.y >= BL::kTopBarH && cm.y + cm.h <= BL::kBarY &&
+                  BL::kChangesRowY + BL::kChangesRows * BL::kChangesRowStep <= BL::kChangesScrollY && BL::kChangesScrollY + 24 <= BL::kModalButtonY &&
+                  BL::inside({BL::kChangesCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, cm) &&
+                  BL::kChangesUndoX + 48 <= cm.x + cm.w && BL::kChangesRows == CI::kRows && BL::kChangesRowChars > 40;
+            expect(ok, "v2_splice_changes: the changes popup appears once, POPUP_MENU with its box, a TEXTLIST probe the edit popup lacks, rows of two texts and a hidden Undo, numbers unique and tiled, no shared names");
+        }
+
+        // The items: the stock frame's buttons at the stock y, nothing in the map, nothing beyond the screen.
+        expect(has(scr, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kBack, L"TextPosition=48,694") &&
+                   has(scr, BI::kReady, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kReady, L"TextPosition=976,694") &&
+                   has(scr, BI::kReady, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(scr, BI::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+                   has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kReadyOn, L"TextStringID=" + std::wstring(kLobbyBlankKey)) &&
+                   s.find(L"ForegroundColor=232,176,74") != std::wstring::npos && s.find(L"ForegroundColor=243,201,110") == std::wstring::npos &&
+                   has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
+                   has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
+                   has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
+                   has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
+                   has(scr, BI::kUp, L"TextStringID=TXT_LAZY_BRIEF_UP") && has(scr, BI::kDown, L"TextStringID=TXT_LAZY_BRIEF_DOWN") &&
+                   !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
+                   !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
+                   s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
+               "the brief screen's frame buttons at the stock y, Loadout to the stock screen, one TEXTLIST probe, the styles");
+        bool placed = true;
+        for (int n = 1; n <= BI::kSplicedCount; ++n) {
+            const std::wstring item = section(item_name(scr, n));
+            const size_t tp = item.find(L"TextPosition=");
+            const size_t pp = item.find(L"\r\nPosition=");
+            const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
+            int x = 0, y = 0;
+            if (at == std::wstring::npos || n == BI::kMapNote || swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
+            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= BL::kMap.x && x < BL::kMap.x + BL::kMap.w && y >= BL::kMap.y && y < BL::kMap.y + BL::kMap.h);
+        }
+        expect(placed, "no brief item but the map note starts inside the map's rectangle or outside 1024x768");
+
+        // v2_lobby_briefing_button: "Briefing..." opens the brief screen for the host and the pilots; the Brief button is gone.
+        bool brief_only = true;
+        for (const std::wstring& screen : {h, j})
+            for (int n = 1; n <= items(screen); ++n) brief_only &= !has(screen, n, L"TextStringID=TXT_LAZY_LOBBY_BRIEF");
+        expect(has(j, session_item::kMissionButton, L"DestinationMenu=" + scr) && has(j, session_item::kMissionButton, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + scr) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kMissionButton, L"DestinationMenu=SingleMissionScreen") && brief_only &&
+                   session_item::kHostBriefing == session_item::kCount + 1 &&
+                   section(item_name(h, session_item::kHostBriefing)).find(L"Hangar") == std::wstring::npos,
+               "v2_lobby_briefing_button: host and join Briefing... open the brief screen, no Brief button, no Hangar");
+    }
     bool keys_known = true;
     for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {
         const std::wstring key = s.substr(p, s.find_first_of(L"\r\n", p) - p);
@@ -3538,6 +3788,10 @@ void lobby_splice_tests() {
     for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
     expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
 
+    // The spliced text must fit the read buffer: the file plus twice the headroom in bytes (wide characters).
+    const size_t added = s.size() - sys.size();
+    expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
+    expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus 20000 characters of other MenuSystem.ini text fits the raised headroom");
     const std::wstring once = s;
     expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
     std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
@@ -3548,15 +3802,25 @@ void lobby_splice_tests() {
     expect(!splice_lobby_screen(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
            "overlong path refused");
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
+    // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
     bool ascii = true;
     for (const LobbyText& lt : kLobbyTexts)
-        for (const wchar_t* q = lt.text; *q; ++q) ascii &= *q >= 0x20 && *q < 0x7f;
+        for (const wchar_t* q = lt.text; *q; ++q) ascii &= (*q >= 0x20 && *q < 0x7f) || *q == L'\u25B2' || *q == L'\u25BC' || *q == L'\u2713' || *q == L'\u2026' || *q == L'\u2013';
     for (wchar_t ch : once) ascii &= ch < 0x7f;
     expect(ascii, "our menu strings and the spliced lobby screens are plain ASCII");
 }
 
 void lobby_logic_tests() {
     tprintf("lobby logic\n");
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        const uint32_t fly = kLaunchFlying;
+        expect(launch_follow_due(3 | fly, 2, true, 5, 9, 9), "a Ready pilot follows a Launch it has not flown");
+        expect(!launch_follow_due(3 | fly, 3, true, 5, 9, 9), "a Launch already flown is not followed again");
+        expect(!launch_follow_due(3, 2, true, 5, 9, 9) && !launch_follow_due(3 | fly, 2, false, 5, 9, 9) && !launch_follow_due(3 | fly, 2, true, -1, 9, 9) &&
+                   !launch_follow_due(3 | fly, 2, true, 5, 8, 9),
+               "no follow when the host is not flying, or the pilot is not Ready, has no seat, or was Ready for another mission");
+    }
     {
         // A pilot record: the picture name at +0x10 and the callsign at +0x90, 64-character wide fields.
         std::vector<uint8_t> rec(0x300, 0);
@@ -9994,7 +10258,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 46,
+               kWorldTypeLast == 47,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -10048,7 +10312,7 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 46,
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 47,
            "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
     StateMsg s{};
     s.client_id = 3;
@@ -12043,6 +12307,18 @@ void lobby_loopback_tests() {
     f1.set_ready(true, 77);
     const bool ready = wait([&] { return row_ready(core, "BRAVO"); });
     expect(ready, "Ready reaches the host");
+    f1.set_briefing(true);
+    auto row_flags = [&](const char* name, uint8_t want) {
+        const HostCore::LobbyView v = core.lobby_view();
+        for (size_t i = 0; i < v.count; ++i)
+            if (std::strcmp(v.rows[i].callsign, name) == 0) return (v.rows[i].flags & want) == want;
+        return false;
+    };
+    expect(wait([&] { return row_flags("BRAVO", kLobbyRowReady | kLobbyRowBriefing); }),
+           "host_briefing_keeps_ready: a Ready client that opens a briefing keeps Ready on the host's row");
+    f1.set_briefing(false);
+    expect(wait([&] { return row_flags("BRAVO", kLobbyRowReady) && !row_flags("BRAVO", kLobbyRowBriefing); }),
+           "closing the briefing keeps Ready and clears the flag on the host's row");
     // A late joiner, after the mission was set: its first round offers it a seat.
     MissionFetch f3;
     f3.enable_lobby("DELTA", 0x1234u);
@@ -12302,12 +12578,886 @@ void briefing_seat_tests() {
     bool found = false;
     for (size_t i = 0; i < n; ++i)
         if (std::strcmp(rows[i].callsign, "BRAVO") == 0)
-            found = (rows[i].flags & kLobbyRowBriefing) && !(rows[i].flags & kLobbyRowReady);
-    expect(found && !b.ready(0xA), "opening the briefing clears Ready and the row says In briefing");
+            found = (rows[i].flags & kLobbyRowBriefing) && (rows[i].flags & kLobbyRowReady);
+    expect(found && b.ready(0xA), "book_briefing_keeps_ready: opening the briefing keeps Ready, the row carries both flags");
     b.set_briefing(0xA, false);
-    expect(!b.briefing(0xA), "closing it clears the flag");
+    expect(!b.briefing(0xA) && b.ready(0xA), "closing it clears the flag and keeps Ready");
     b.set_briefing(LobbyBook::kHostTag, true);
     expect(b.briefing(LobbyBook::kHostTag), "the host's own row can be in the briefing");
+}
+
+// Route model: the mission's flights parsed, legs and TOT timed, packages found.
+void route_plan_tests() {
+    tprintf("route plan\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    auto flight = [](int n, const char* name, const char* align, const char* task, int start, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\r\nName=%s\r\nAlignment=%s\r\nMissionType=%s\r\nTargetArea=Test Depot\r\n"
+                      "BaseArea=Test Field\r\nSize=2\r\nStartTime=%d\r\n"
+                      "Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,0\r\nWaypoint[01].Speed=100\r\n"
+                      "Waypoint[02].Command=WAYPOINT\r\nWaypoint[02].Position=30000,40000,3000\r\nWaypoint[02].Speed=250\r\n"
+                      "Waypoint[02].LoiterTime=120\r\nWaypoint[02].Size=500\r\nWaypoint[02].Formation=Trail\r\n"
+                      "Waypoint[03].Command=%s\r\nWaypoint[03].Position=30000,90000,100\r\nWaypoint[03].Speed=200\r\n%s\r\n",
+                      n, name, align, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT",
+                      objective ? "Waypoint[03].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    std::string narrow = flight(0, "Anvil", "Friendly", "STRIKE", 1000, true) + flight(1, "Gopher", "Friendly", "ESCORT", 1005, true) +
+                         flight(2, "Wasp", "Friendly", "SEAD", 940, true) + flight(3, "Eagle", "Friendly", "CAP", 900, false) +
+                         flight(4, "Bandit", "Enemy", "CAP", 900, true);
+    const R::Plan plan = R::parse_plan(std::wstring(narrow.begin(), narrow.end()));
+    expect(plan.flights.size() == 5 && plan.flights[0].name == "Anvil" && plan.flights[0].start == 1000 &&
+               plan.flights[0].target_area == "Test Depot" && plan.flights[0].wps.size() == 3 && plan.flights[0].size == 2 &&
+               plan.flights[0].wps[1].loiter == 120 && plan.flights[0].wps[0].cmd == R::Cmd::Takeoff &&
+               plan.flights[0].wps[2].cmd == R::Cmd::Objective && plan.flights[3].wps[2].cmd == R::Cmd::Waypoint,
+           "route: five flights, their start, target area, waypoints and a loiter");
+    const R::Waypoint& w = plan.flights[0].wps[1];
+    expect(w.size == 500 && w.extra.size() == 1 && w.extra[0].first == "Formation" && w.extra[0].second == "Trail" &&
+               !w.set_speed && !w.set_alt && !w.inserted && plan.flights[0].wps[0].size == 0,
+           "route: the size, and an unknown waypoint key kept in order");
+    R::Flight leg;
+    leg.wps.resize(2);
+    leg.wps[1].x = 30000;
+    leg.wps[1].z = 40000;
+    leg.wps[1].alt = 9000;
+    leg.wps[1].speed_tas = 250;
+    expect(std::fabs(R::leg_time(leg, 1) - 200.0f) < 0.01f, "route: a 3-4-5 leg of 50000 m at 250 m/s takes 200 s, altitude ignored");
+    // Leg 1: 50000 m at 250 = 200 s; loiter 120; leg 2: 50000 m at 200 = 250 s.
+    const std::optional<float> t = R::tot(plan.flights[0]);
+    expect(t && std::fabs(*t - (1000.0f + 200.0f + 120.0f + 250.0f)) < 0.01f, "route: TOT is start, legs and loiter");
+    expect(!R::tot(plan.flights[3]).has_value(), "route: a flight with no objective has no TOT");
+    expect(std::fabs(R::tas_from_ias(220.78f, 500) - 226.17f) < 0.05f &&
+               std::fabs(R::ias_from_tas(R::tas_from_ias(220.78f, 500), 500) - 220.78f) < 0.01f,
+           "route: IAS to TAS at 500 m, and back");
+    R::Plan p2 = plan;
+    p2.flights[0].alignment = "friendly";
+    R::Flight sweep = plan.flights[0];
+    sweep.mission_type = "SWEEP";
+    sweep.start = 1460;
+    p2.flights.push_back(sweep);
+    const auto pk = R::packages(p2);
+    expect(pk.size() == 1 && pk[0] == std::vector<int>({0, 1, 2}),
+           "route: the package is the strike, escort and SEAD; no CAP, enemy or sweep 460 s later");
+}
+
+// Route line-up: package take-offs spaced by TOT offsets, marshal holds so every TOT stays.
+void route_check_tests() {
+    tprintf("route check\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // A flight of three waypoints on a line: take-off, a leg, the objective; 50 km a leg.
+    auto mk = [](float start, float speed, float alt) {
+        R::Flight f;
+        f.alignment = "friendly";
+        f.mission_type = "STRIKE";
+        f.target_area = "Tiran";
+        f.start = start;
+        for (int i = 0; i < 3; ++i) {
+            R::Waypoint w;
+            w.cmd = i == 0 ? R::Cmd::Takeoff : R::Cmd::Waypoint;
+            w.z = 50000.0f * static_cast<float>(i);
+            w.alt = alt;
+            w.speed_tas = i == 0 ? 100.0f : speed;
+            w.objective = i == 2;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    // Made-up aircraft: stall 60 m/s IAS, max 250 m/s IAS, Mach 0.9.
+    R::CheckInput in;
+    in.limits = [](int) { return std::optional<R::Limits>(R::Limits{60.0f, 250.0f, 0.9f}); };
+    auto run = [&](const R::Flight& f, const R::CheckInput& ci) {
+        R::Plan p;
+        p.flights.push_back(f);
+        return R::check_plan(p, {0}, ci);
+    };
+    auto has = [](const std::vector<R::Issue>& v, R::Problem what, int wp) {
+        for (const R::Issue& i : v)
+            if (i.what == what && i.wp == wp) return true;
+        return false;
+    };
+
+    R::Flight base = mk(1000.0f, 200.0f, 0.0f);  // 250 s a leg; objective at 1500 s
+    base.tot_target = R::tot(base).value();
+    expect(run(base, in).empty(), "check: an on-time flight within its limits has no issues");
+
+    R::Flight late = base;
+    late.tot_target = *R::tot(base) - 52.0f;
+    {
+        const auto v = run(late, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::Late && v[0].wp == 2 && std::fabs(v[0].value - 52.0f) < 0.01f,
+               "check: a TOT target 52 s before the arrival is Late on the TOT waypoint");
+        R::Plan p;
+        p.flights.push_back(late);
+        const int origin = 14 * 3600 + 150 - static_cast<int>(std::lround(late.tot_target));
+        expect(!v.empty() && R::issue_text(p, v[0], 0, origin) == L"Reaches Tiran 0:52 late for TOT 14:02:30",
+               "check: the late sentence names the area, the lateness and the TOT clock");
+    }
+
+    R::Flight early = base;
+    early.tot_target = *R::tot(base) + 4.0f;
+    expect(run(early, in).empty(), "check: 4 s early is within the tolerance");
+    early.tot_target = *R::tot(base) + 6.0f;
+    {
+        const auto v = run(early, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::Early && std::fabs(v[0].value - 6.0f) < 0.01f, "check: 6 s early is Early");
+        R::Plan p;
+        p.flights.push_back(early);
+        expect(R::issue_text(p, v[0], 0, 0).find(L" early for TOT ") != std::wstring::npos, "check: the early sentence says early");
+    }
+
+    R::Flight none = mk(1000.0f, 200.0f, 0.0f);
+    none.tot_target = nan;
+    none.start = 5000.0f;
+    expect(run(none, in).empty(), "check: no TOT target, no Late or Early");
+
+    expect(has(run(mk(1000.0f, 50.0f, 0.0f), in), R::Problem::BelowStall, 1), "check: IAS 50 is below the stall speed");
+    {
+        R::Plan p;
+        p.flights.push_back(mk(1000.0f, 50.0f, 0.0f));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(!v.empty() && R::issue_text(p, v[0], 0, -1) == L"Below the stall speed (97 kt)", "check: the stall sentence shows the speed in the display unit");
+    }
+    expect(has(run(mk(1000.0f, 260.0f, 0.0f), in), R::Problem::OverMax, 2), "check: IAS 260 is over the maximum");
+    {
+        const float tas = 0.95f * R::detail::speed_of_sound(11000.0f);
+        R::Plan p;
+        p.flights.push_back(mk(1000.0f, tas, 11000.0f));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(has(v, R::Problem::OverMach, 1) && std::fabs(v[0].value - 0.95f) < 0.001f, "check: Mach 0.95 is over the limit");
+        expect(R::issue_text(p, v[0], 1, -1) == L"Over the Mach limit (Mach 0.95)", "check: the Mach sentence");
+    }
+    {
+        R::CheckInput none_lim = in;
+        none_lim.limits = [](int) { return std::optional<R::Limits>(); };
+        expect(run(mk(1000.0f, 260.0f, 0.0f), none_lim).empty(), "check: no limits, no speed checks");
+    }
+
+    {
+        R::CheckInput pw = in;
+        pw.power = [](int, float, float) { return 1.2f; };
+        const auto v = run(base, pw);
+        expect(has(v, R::Problem::OverPower, 1) && std::fabs(v[0].value - 1.2f) < 1e-5f, "check: a power share over 1 is OverPower");
+        R::Plan p;
+        p.flights.push_back(base);
+        expect(R::issue_text(p, v[0], 0, -1) == L"Needs 120% mil power with this loadout", "check: the power sentence");
+        pw.power = [](int, float, float) { return std::numeric_limits<float>::quiet_NaN(); };
+        expect(run(base, pw).empty(), "check: an unknown power is not an issue");
+    }
+
+    {
+        R::Flight h = base;
+        h.wps[1].loiter = -10.0f;
+        h.tot_target = nan;
+        const auto v = run(h, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::NegativeHold && v[0].wp == 1, "check: a negative hold is flagged");
+        R::Plan p;
+        p.flights.push_back(h);
+        expect(R::issue_text(p, v[0], 0, -1) == L"Hold below 0:00", "check: the hold sentence");
+    }
+
+    {
+        R::Plan p;
+        p.flights.push_back(base);
+        R::Flight wing = base;
+        wing.target_area = "Tiran";
+        wing.tot_target = *R::tot(base) + 90.0f;
+        wing.start = 1090.0f;  // the derived TOT follows the target
+        p.flights.push_back(wing);
+        R::CheckInput pk = in;
+        pk.packages = {{0, 1}};
+        auto only_pkg = [&](const R::Plan& pl) {
+            std::vector<R::Issue> r;
+            for (const R::Issue& i : R::check_plan(pl, {0, 1}, pk))
+                if (i.what == R::Problem::OutsidePackage) r.push_back(i);
+            return r;
+        };
+        const auto v = only_pkg(p);
+        expect(v.size() == 1 && v[0].flight == 1 && v[0].wp == -1 && std::fabs(v[0].value - 90.0f) < 0.01f, "check: 90 s from the strike is outside the package");
+        expect(R::issue_text(p, v[0], 0, -1) == L"TOT " + B::clock_text(wing.tot_target) + L" outside the package (+1:30)",
+               "check: the package sentence gives the TOT and the signed span");
+        p.flights[1].tot_target = *R::tot(base) + 60.0f;
+        p.flights[1].start = 1060.0f;
+        expect(only_pkg(p).empty(), "check: 60 s from the strike is inside the package");
+    }
+}
+
+void route_lineup_tests() {
+    tprintf("route lineup\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Take-off, DEPART (10 km), then the objective `len` metres out; every leg 250 m/s.
+    auto flight = [](int n, const char* name, const char* task, int start, int len, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=%s\nAlignment=Friendly\nMissionType=%s\nTargetArea=Test Depot\n"
+                      "StartTime=%d\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250\n"
+                      "Waypoint[03].Command=WAYPOINT\nWaypoint[03].Position=0,%d,500\nWaypoint[03].Speed=250\n"
+                      "Waypoint[04].Command=%s\nWaypoint[04].Position=0,%d,500\nWaypoint[04].Speed=250\n%s\n",
+                      n, name, task, start, len / 2, objective ? "OBJECTIVE_POINT" : "WAYPOINT", len,
+                      objective ? "Waypoint[04].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    auto parse = [](const std::string& s) { return R::parse_plan(std::wstring(s.begin(), s.end())); };
+    auto hold_of = [](const R::Flight& f) {
+        for (const R::Waypoint& w : f.wps)
+            if (w.cmd == R::Cmd::Marshal) return w.loiter;
+        return -1.0f;
+    };
+    // Routes 640, 440 and 240 s: TOTs 1640, 1645 (+5) and 1580 (-60).
+    const R::Plan before = parse(flight(0, "Anvil", "STRIKE", 1000, 160000, true) + flight(1, "Gopher", "ESCORT", 1205, 110000, true) +
+                                 flight(2, "Wasp", "SEAD", 1340, 60000, true) + flight(3, "Eagle", "CAP", 900, 60000, false));
+    const R::Plan after = R::line_up(before, {0});
+    bool tots = true;
+    for (size_t i = 0; i < 3; ++i) tots = tots && std::fabs(*R::tot(after.flights[i]) - *R::tot(before.flights[i])) < 0.5f;
+    expect(tots, "lineup: each TOT is unchanged");
+    expect(std::fabs((after.flights[1].start - after.flights[0].start) - 5.0f) < 0.5f &&
+               std::fabs((after.flights[2].start - after.flights[0].start) + 60.0f) < 0.5f,
+           "lineup: start differences equal the TOT differences");
+    expect(std::fabs(hold_of(after.flights[0])) < 0.5f && std::fabs(hold_of(after.flights[1]) - 200.0f) < 0.5f &&
+               std::fabs(hold_of(after.flights[2]) - 400.0f) < 0.5f,
+           "lineup: the longest route holds 0, the others the route difference");
+    const R::Waypoint& m = after.flights[1].wps[2];
+    expect(after.flights[1].wps.size() == 4 && m.cmd == R::Cmd::Marshal && m.command == "MARSHAL_POINT" && !m.inserted && m.size == 0 &&
+               !m.objective && m.z == 55000 && m.alt == 500 && m.speed_tas == 250,
+           "lineup: the first plain nav point after DEPART becomes the marshal, in place (never an inserted point)");
+    expect(after.flights[3].start == before.flights[3].start && after.flights[3].wps.size() == before.flights[3].wps.size(),
+           "lineup: a CAP is untouched");
+
+    const R::Plan none = R::line_up(before, {3});
+    expect(none.flights[0].start == before.flights[0].start && none.flights[1].wps.size() == 4, "lineup: no package with a pilot, nothing changes");
+
+    R::Plan full = before;
+    {
+        R::Waypoint extra = full.flights[1].wps[1];
+        extra.z = 20000;
+        extra.cmd = R::Cmd::Waypoint;
+        extra.command = "WAYPOINT";
+        full.flights[1].wps.insert(full.flights[1].wps.begin() + 2, 40, extra);
+    }
+    expect(full.flights[1].wps.size() == 44, "lineup: test setup has 44 waypoints");
+    const R::Plan conv = R::line_up(full, {0});
+    expect(conv.flights[1].wps.size() == 44 && conv.flights[1].wps[2].cmd == R::Cmd::Marshal && !conv.flights[1].wps[2].inserted &&
+               std::fabs(*R::tot(conv.flights[1]) - *R::tot(full.flights[1])) < 0.5f,
+           "lineup: with 44 waypoints the first after DEPART becomes the marshal, and still 44");
+
+    {
+        R::Plan bare = before;  // no plain nav point between DEPART and the target: no marshal is made, nothing is inserted
+        bare.flights[1].wps.erase(bare.flights[1].wps.begin() + 2);
+        const R::Plan r = R::line_up(bare, {0});
+        expect(r.flights[1].wps.size() == 3 && r.flights[1].start == bare.flights[1].start &&
+                   R::tot(r.flights[1]) == R::tot(bare.flights[1]),
+               "lineup: with no nav point after DEPART the flight is left as it is, with no inserted marshal");
+    }
+    {
+        R::Plan ip = full;  // the point after DEPART is the IP: the marshal goes on the next plain nav point
+        ip.flights[1].wps[2].cmd = R::Cmd::Initial;
+        const R::Plan r = R::line_up(ip, {0});
+        expect(r.flights[1].wps.size() == 44 && r.flights[1].wps[2].cmd == R::Cmd::Initial && r.flights[1].wps[3].cmd == R::Cmd::Marshal &&
+                   std::fabs(*R::tot(r.flights[1]) - *R::tot(ip.flights[1])) < 0.5f,
+               "lineup: the IP after DEPART is not converted, the next plain point is");
+        for (size_t i = 2; i < 43; ++i) ip.flights[1].wps[i].cmd = R::Cmd::Initial;
+        const R::Plan n = R::line_up(ip, {0});
+        expect(n.flights[1].start == ip.flights[1].start && n.flights[1].wps[3].cmd == R::Cmd::Initial &&
+                   R::tot(n.flights[1]) == R::tot(ip.flights[1]),
+               "lineup: with no plain nav point to convert the flight is left as it is");
+    }
+
+    // Strike TOT 660 (start 20); the SEAD is 60 s ahead of it, so its start would be -40: everything shifts +40.
+    const R::Plan neg = parse(flight(0, "Anvil", "STRIKE", 20, 160000, true) + flight(1, "Gopher", "ESCORT", 225, 110000, true) +
+                              flight(2, "Wasp", "SEAD", 360, 60000, true) + flight(3, "Eagle", "CAP", 900, 60000, false));
+    const R::Plan ln = R::line_up(neg, {0});
+    expect(std::fabs(ln.flights[2].start) < 0.5f && std::fabs(ln.flights[0].start - 60.0f) < 0.5f &&
+               std::fabs(ln.flights[1].start - 65.0f) < 0.5f && std::fabs(ln.flights[3].start - 940.0f) < 0.5f,
+           "lineup: a start below 0 shifts the whole plan so the earliest is 0");
+
+    // A flight the game itself starts before the mission clock (start -81) and that is outside the package window (TOT
+    // 111 s ahead of the strike): the line-up leaves the strike's take-off and TOT alone and writes nothing to the sweep.
+    const R::Plan native = parse(flight(0, "Anvil", "STRIKE", 30, 160000, true) + flight(1, "Wasp", "SEAD", -81, 160000, true));
+    const R::Plan keep = R::line_up(native, {0});
+    expect(R::packages(native).size() == 1 && R::packages(native)[0] == std::vector<int>({0}), "lineup: the early SEAD is outside the package");
+    expect(std::fabs(keep.flights[0].start - 30.0f) < 0.5f && std::fabs(*R::tot(keep.flights[0]) - 670.0f) < 0.5f &&
+               keep.flights[1].start == native.flights[1].start,
+           "lineup: a start the game already had below 0 does not move the plan");
+}
+
+// Route text: edited flights written back into the mission text.
+void brief_map_tests() {
+    tprintf("brief map\n");
+    namespace M = LazyWorks::SF2Patch::briefmap;
+    namespace R = LazyWorks::SF2Patch::route;
+    const M::Theatre th{1000000.0f, 1000000.0f, {512, 1024, 2048}};
+    const M::View v{2, 500000.0f, 500000.0f, 100, 50, 512, 512};
+    const float px_m = 1000000.0f / 2048.0f;
+    {
+        const M::Px p = M::to_screen(th, v, 423456.0f, 554321.0f);
+        const auto w = M::to_world(th, v, p);
+        expect(std::fabs(w.first - 423456.0f) <= px_m && std::fabs(w.second - 554321.0f) <= px_m,
+               "brief map: to_screen then to_world round-trips within a pixel");
+    }
+    {
+        const M::View whole = M::pan(th, M::View{0, 500000.0f, 500000.0f, 100, 50, 512, 512}, 0, 0);
+        const M::Px sw = M::to_screen(th, whole, 0.0f, 0.0f), ne = M::to_screen(th, whole, 1000000.0f, 1000000.0f);
+        expect(sw.x == 100 && sw.y == 50 + 512 && ne.x == 100 + 512 && ne.y == 50, "brief map: the south-west corner is the image's bottom-left");
+    }
+    auto wp = [](R::Cmd c, float x, float z, bool obj = false) {
+        R::Waypoint w;
+        w.cmd = c;
+        w.x = x;
+        w.z = z;
+        w.objective = obj;
+        return w;
+    };
+    R::Plan plan;
+    plan.flights.resize(2);
+    plan.flights[0].wps = {wp(R::Cmd::Waypoint, 400000, 500000), wp(R::Cmd::Waypoint, 600000, 500000), wp(R::Cmd::Waypoint, 900000, 500000),
+                           wp(R::Cmd::Waypoint, 900000, 900000)};
+    plan.flights[1].wps = {wp(R::Cmd::Takeoff, 450000, 450000), wp(R::Cmd::Depart, 450000, 550000)};
+    {
+        const auto segs = M::route_segments(plan, {0, 1}, th, v, 0);
+        expect(segs.size() == 3, "brief map: the leg wholly outside the rect is dropped, one segment per other leg");
+        if (segs.size() == 3) {
+            expect(segs[0].width == 2 && segs[1].width == 2 && segs[2].width == 1, "brief map: the selected flight is width 2, the others 1");
+            expect(segs[1].x2 == 100 + 512 && segs[1].y1 == segs[1].y2, "brief map: a crossing segment is clipped to the rect edge");
+            expect(segs[0].colour == M::flight_colour(0) && segs[2].colour == M::flight_colour(1), "brief map: segments take their flight's colour");
+        }
+    }
+    expect(M::flight_colour(0) == 0x003FD0D0 && M::flight_colour(1) == 0x00DC80D8 && M::flight_colour(2) == 0x007BC86C &&
+               M::flight_colour(3) == 0x00FFB347 && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
+           "brief map: the flight palette");
+    {
+        R::Plan hp;
+        hp.flights.resize(1);
+        hp.flights[0].wps = {wp(R::Cmd::Marshal, 500000, 500000), wp(R::Cmd::Waypoint, 450000, 500000, true)};
+        const M::Px at = M::to_screen(th, v, 500000, 500000), tgt = M::to_screen(th, v, 450000, 500000);
+        const auto hit = M::hit_test(hp, {0}, th, v, M::Px{at.x + 5, at.y});
+        expect(hit && hit->flight == 0 && hit->wp == 0, "brief map: a marshal 5 px away is hit");
+        expect(!M::hit_test(hp, {0}, th, v, tgt), "brief map: an Objective waypoint is not hit even at 0 px");
+        expect(!M::hit_test(hp, {0}, th, v, M::Px{at.x + 12, at.y}), "brief map: nothing is hit beyond the radius");
+        expect(!M::movable(wp(R::Cmd::Takeoff, 0, 0)) && !M::movable(wp(R::Cmd::Approach, 0, 0)) && !M::movable(wp(R::Cmd::Other, 0, 0)) &&
+                   M::movable(wp(R::Cmd::Initial, 0, 0)) && M::movable(wp(R::Cmd::Marshal, 0, 0)),
+               "brief map: which commands move");
+    }
+    {   // picking, moving, dimming, and the flat shapes
+        R::Plan pp;
+        pp.flights.resize(2);
+        pp.flights[0].wps = {wp(R::Cmd::Takeoff, 450000, 500000), wp(R::Cmd::Marshal, 500000, 500000), wp(R::Cmd::Waypoint, 550000, 500000, true)};
+        pp.flights[1].wps = {wp(R::Cmd::Waypoint, 500000, 450000), wp(R::Cmd::Waypoint, 500000, 550000)};
+        const M::Px mid = M::to_screen(th, v, 500000, 500000);
+        const auto any = M::pick_waypoint(pp, {0, 1}, th, v, M::Px{mid.x + 3, mid.y});
+        expect(any && any->flight == 0 && any->wp == 1, "brief map: pick_waypoint takes a waypoint of any kind within the radius");
+        const M::Px obj = M::to_screen(th, v, 550000, 500000);
+        expect(M::pick_waypoint(pp, {0}, th, v, obj) && !M::hit_test(pp, {0}, th, v, obj), "brief map: an objective can be picked but not dragged");
+        expect(!M::pick_waypoint(pp, {1}, th, v, mid), "brief map: only the listed flights are picked");
+        const M::Px on_leg = M::to_screen(th, v, 525000, 500000);
+        expect(M::pick_route(pp, {0, 1}, th, v, M::Px{on_leg.x, on_leg.y + 3}) == 0 && M::pick_route(pp, {0, 1}, th, v, M::Px{on_leg.x, on_leg.y + 20}) == -1,
+               "brief map: a click near a leg picks its flight; far from every leg picks none");
+        expect(M::pick_route(pp, {1}, th, v, M::Px{on_leg.x, on_leg.y}) == 1 || M::pick_route(pp, {1}, th, v, M::Px{on_leg.x, on_leg.y}) == -1,
+               "brief map: pick_route only looks at the listed flights");
+        expect(std::fabs(M::segment_distance({5, 5}, {0, 0}, {10, 0}) - 5.0) < 1e-9 && std::fabs(M::segment_distance({-3, 4}, {0, 0}, {10, 0}) - 5.0) < 1e-9 &&
+                   M::segment_distance({1, 1}, {2, 2}, {2, 2}) > 1.4,
+               "brief map: distance to a segment, to its ends, and to a point-segment");
+        const R::Plan mv = M::moved(pp, 0, 1, 510000, 520000);
+        expect(mv.flights[0].wps[1].x == 510000 && mv.flights[0].wps[1].z == 520000 && pp.flights[0].wps[1].x == 500000 && mv.flights[1].wps[0].x == 500000 &&
+                   M::moved(pp, 5, 0, 1, 1).flights.size() == 2 && M::moved(pp, 0, 9, 1, 1).flights[0].wps[1].x == 500000,
+               "brief map: moved changes one waypoint of a copy and ignores bad indexes");
+        const auto dim = M::route_segments(pp, {0, 1}, th, v, 0, true);
+        const auto lit = M::route_segments(pp, {0, 1}, th, v, 0, false);
+        expect(!dim.empty() && !lit.empty() && dim[0].colour == lit[0].colour && dim.back().colour != lit.back().colour && M::dimmed(0x00ffffff) != 0x00ffffff,
+               "brief map: with a selected flight the others are drawn dimmed");
+        namespace D = LazyWorks::SF2Patch::deco;
+        std::vector<M::Segment> rows;
+        D::fill_rows(rows, 10, 20, 30, 5, 0x123456);
+        expect(rows.size() == 3 && rows[0].width == 2 && rows[2].width == 1 && rows[0].y1 == 21 && rows[2].y1 == 24 && rows[0].x1 == 10 && rows[0].x2 == 40,
+               "deco: a box is rows of two pixels, the last one pixel for an odd height");
+        std::vector<M::Segment> none;
+        D::fill_rows(none, 0, 0, 0, 5, 1);
+        D::fill_rows(none, 0, 0, 5, 0, 1);
+        expect(none.empty(), "deco: an empty box has no rows");
+        const auto sg = D::segments({D::framed(0, 0, 10, 4, 1, 2), D::outlined(0, 0, 4, 4, 3)});
+        expect(sg.size() == 2 + 4 + 4 && sg[2].colour == 2 && sg.back().colour == 3, "deco: boxes in order, the outline over the fill");
+        std::vector<D::Box> bar;
+        D::bar(bar, 0, 0, 102, 10, 0.5f, 7);
+        expect(bar.size() == 2 && bar[1].w == 50 && bar[1].fill == 7, "deco: a bar fills the fraction of its inner width");
+        std::vector<D::Box> full;
+        D::bar(full, 0, 0, 102, 10, 3.0f, 7);
+        D::bar(full, 0, 0, 102, 10, 0.0f, 7);
+        expect(full[1].w == 100 && full.size() == 3, "deco: a bar clamps its fraction and an empty one has no fill");
+    }
+    {   // map v2: palette, dashes, leg colours, icons
+        auto blueish = [](uint32_t c) { const uint32_t r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff; return b > r && b > g; };
+        bool blue = false;
+        for (size_t i = 0; i < 12; ++i) blue = blue || blueish(M::flight_colour(i));
+        expect(!blue && M::flight_colour(0) != M::flight_colour(1), "map_v2_palette_no_blue: no route colour leans blue");
+        const M::Segment s100{10, 20, 110, 20, 1, 0x123456};
+        const auto d = M::dashed(s100);
+        bool starts = !d.empty() && d[0].x1 == 10 && d[0].x2 == 18, within = true, spaced = true;
+        double total = 0;
+        for (size_t i = 0; i < d.size(); ++i) {
+            within = within && d[i].x1 >= 10 && d[i].x2 <= 110 && d[i].y1 == 20 && d[i].width == 1 && d[i].colour == 0x123456;
+            if (i > 0) spaced = spaced && d[i].x1 - d[i - 1].x1 == 14;
+            total += d[i].x2 - d[i].x1;
+        }
+        expect(starts && within && spaced && std::fabs(total - 100.0 * 8 / 14) <= 8, "map_v2_dashed_covers_segment: every 14 px, from the start, none past the end");
+        expect(M::dashed(M::Segment{5, 5, 5, 5, 1, 1}).empty(), "map_v2_dashed_covers_segment: a point has no dashes");
+        R::Plan vp;
+        vp.flights.resize(2);
+        for (auto& f : vp.flights)
+            for (int i = 0; i < 7; ++i) f.wps.push_back(wp(R::Cmd::Waypoint, 300000.0f + 50000.0f * static_cast<float>(i), 500000.0f));
+        vp.flights[1].wps = {wp(R::Cmd::Waypoint, 400000, 400000), wp(R::Cmd::Waypoint, 600000, 400000)};
+        const M::View wv{2, 500000.0f, 500000.0f, 100, 50, 512, 512};
+        const std::vector<R::Issue> none;
+        const auto plain = M::route_segments_v2(vp, {0, 1}, th, wv, 0, -1, none);
+        bool sel_solid = true, other_dashed = true, any_other = false;
+        for (const M::Segment& s : plain) {
+            if (s.y1 == M::to_screen(th, wv, 0, 500000).y && s.y2 == s.y1) sel_solid = sel_solid && s.width == 2 && s.colour == M::flight_colour(0);
+            else { any_other = true; other_dashed = other_dashed && s.width == 1 && std::abs(s.x2 - s.x1) <= 8; }
+        }
+        size_t sel_legs = 0;
+        for (const M::Segment& s : plain) sel_legs += s.width == 2 ? 1 : 0;
+        expect(sel_solid && other_dashed && any_other && sel_legs <= 6 && sel_legs >= 1, "map_v2_selected_solid_others_dashed: width 2 undashed; others only dash pieces");
+        const auto g = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 3, none);
+        const M::Px into3 = M::to_screen(th, wv, 500000, 500000);
+        size_t green = 0;
+        for (const M::Segment& s : g)
+            if (s.colour == 0x005EE07A) { ++green; expect(s.x2 == into3.x && s.width == 2, "map_v2_selected_leg_green: the leg leaving the selected waypoint"); }
+        expect(green == 1, "map_v2_selected_leg_green: exactly one green leg");
+        const std::vector<R::Issue> iss{R::Issue{0, 5, R::Problem::Late, 20.0f}, R::Issue{0, -1, R::Problem::Late, 1.0f}};
+        const auto r = M::route_segments_v2(vp, {0, 1}, th, wv, 0, 5, iss);
+        const M::Px into5 = M::to_screen(th, wv, 550000, 500000);
+        size_t red = 0, green5 = 0, red_other = 0;
+        for (const M::Segment& s : r) {
+            if (s.colour == 0x00E05A4F) { ++red; red_other += s.x2 == into5.x ? 0 : 1; }
+            if (s.colour == 0x005EE07A) ++green5;
+        }
+        expect(red == 1 && red_other == 0 && green5 == 1, "map_v2_red_leg: an issue on waypoint 5 reddens the leg into 5 (green is the leg leaving it); red wins over green; a flight-row issue draws nothing");
+        auto cmd = [&](R::Cmd c, bool obj = false) { return wp(c, 0, 0, obj); };
+        expect(M::icon_for(cmd(R::Cmd::Initial), false) == M::Icon::Ip && M::icon_for(cmd(R::Cmd::Objective), false) == M::Icon::Target &&
+                   M::icon_for(cmd(R::Cmd::Waypoint, true), false) == M::Icon::Target && M::icon_for(cmd(R::Cmd::Waypoint), true) == M::Icon::Highlight &&
+                   M::icon_for(cmd(R::Cmd::Initial), true) == M::Icon::Highlight && M::icon_for(cmd(R::Cmd::Waypoint), false) == M::Icon::Plain &&
+                   M::icon_for(cmd(R::Cmd::Takeoff), false) == M::Icon::Plain && M::icon_for(cmd(R::Cmd::Depart), false) == M::Icon::Plain &&
+                   M::icon_for(cmd(R::Cmd::Marshal), false) == M::Icon::Plain && M::icon_for(cmd(R::Cmd::LandTouchdown), false) == M::Icon::Plain,
+               "map_v2_icon_for: IP, target, highlight, everything else plain");
+    }
+    {
+        R::Plan fp;
+        fp.flights.resize(1);
+        fp.flights[0].wps = {wp(R::Cmd::Waypoint, 200000, 300000), wp(R::Cmd::Waypoint, 400000, 380000)};
+        const M::View f = M::fit(th, fp, {0}, 100, 50, 300, 300);
+        bool inside = true;
+        for (const auto& w : fp.flights[0].wps) {
+            const M::Px p = M::to_screen(th, f, w.x, w.z);
+            inside = inside && p.x >= 116 && p.x <= 384 && p.y >= 66 && p.y <= 334;
+        }
+        expect(f.level == 1 && inside, "brief map: fit picks the most zoomed-in level at which every waypoint is inside the rect (a mid level here)");
+        fp.flights[0].wps = {wp(R::Cmd::Waypoint, 400000, 400000), wp(R::Cmd::Waypoint, 450000, 450000)};
+        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 2, "brief map: small routes fit the largest level");
+        fp.flights[0].wps[1].x = 950000;
+        expect(M::fit(th, fp, {0}, 100, 50, 300, 300).level == 0, "brief map: fit falls back to the smallest level when nothing fits");
+    }
+    {
+        const M::View z0{1, 500000.0f, 500000.0f, 100, 50, 512, 512};
+        const M::Px about{300, 200};
+        const auto before = M::to_world(th, z0, about);
+        const M::View z1 = M::zoom(th, z0, 1, about);
+        const M::Px after = M::to_screen(th, z1, before.first, before.second);
+        expect(z1.level == 2 && std::abs(after.x - about.x) <= 1 && std::abs(after.y - about.y) <= 1, "brief map: zoom keeps the point under the cursor");
+        expect(M::zoom(th, z1, 1, about).level == 2 && M::zoom(th, M::View{0, 5e5f, 5e5f, 100, 50, 512, 512}, -1, about).level == 0,
+               "brief map: zoom stops at the first and last level");
+        const M::View p = M::pan(th, z1, 100, 0);
+        expect(M::to_screen(th, p, before.first, before.second).x == after.x - 100, "brief map: pan moves the window by whole pixels");
+        const M::View edge = M::pan(th, z1, -100000, 100000);
+        expect(M::to_screen(th, edge, 0, 0).x == 100 && M::to_screen(th, edge, 0, 0).y == 50 + 512, "brief map: pan stops at the image edge");
+    }
+}
+
+void route_text_tests() {
+    tprintf("route text\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    auto section = [](int n, const char* eol, int start) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=Anvil\nAlignment=Friendly\nSTARTTIME=%d\nAircraftType=Test Jet\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250.5\n"
+                      "Waypoint[02].LoiterTime=0\nWaypoint[02].Size=500\nWaypoint[02].Formation=Trail\n"
+                      "Waypoint[03].Command=OBJECTIVE_POINT\nWaypoint[03].Position=0,60000.25,500\nWaypoint[03].Speed=250\n"
+                      "Waypoint[03].Objective=TRUE\nWaypoint[03].LoiterTime=30\nSize=2\n\n",
+                      n, start);
+        std::string r;
+        for (const char* c = b; *c; ++c) {
+            if (*c == '\n') r += eol;
+            else r += *c;
+        }
+        return r;
+    };
+    auto wide = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+    auto same = [](const R::Plan& a, const R::Plan& b) {
+        if (a.flights.size() != b.flights.size()) return false;
+        for (size_t i = 0; i < a.flights.size(); ++i) {
+            const R::Flight &x = a.flights[i], &y = b.flights[i];
+            if (x.section != y.section || x.name != y.name || x.size != y.size || x.start != y.start || x.wps.size() != y.wps.size()) return false;
+            for (size_t j = 0; j < x.wps.size(); ++j) {
+                const R::Waypoint &p = x.wps[j], &q = y.wps[j];
+                if (p.command != q.command || p.cmd != q.cmd || p.x != q.x || p.z != q.z || p.alt != q.alt || p.speed_tas != q.speed_tas ||
+                    p.loiter != q.loiter || p.size != q.size || p.objective != q.objective || p.extra != q.extra)
+                    return false;
+            }
+        }
+        return true;
+    };
+    const std::wstring crlf = wide(section(0, "\r\n", 100) + section(1, "\r\n", 200));
+    const R::Plan plan = R::parse_plan(crlf);
+    expect(plan.flights[0].wps[1].extra.size() == 1 && plan.flights[0].wps[1].extra[0].first == "Formation",
+           "route text: an extra key keeps the file's spelling");
+    expect(same(R::parse_plan(R::apply_flights(crlf, plan.flights)), plan), "route text: parse, write and parse again gives the same plan");
+
+    R::Plan edit = plan;
+    edit.flights[0].start = 150.5f;
+    const std::wstring whole = R::apply_flights(crlf, {edit.flights[0]});
+    const size_t second = crlf.find(L"[AircraftMission001]");
+    const std::wstring out = whole.substr(0, whole.find(L"[AircraftMission001]"));
+    expect(whole.substr(out.size()) == crlf.substr(second) && out.find(L"STARTTIME") == std::wstring::npos &&
+               out.find(L"StartTime=150.500000\r\n") != std::wstring::npos,
+           "route text: an unchanged section is byte-identical, StartTime is rewritten in place");
+    expect(out.find(L"Waypoint[02].LoiterTime=0") == std::wstring::npos && out.find(L"Waypoint[03].LoiterTime=30.000000\r\n") != std::wstring::npos &&
+               out.find(L"Waypoint[02].Formation=Trail") != std::wstring::npos &&
+               out.find(L"Name=Anvil\r\nAlignment=Friendly\r\nStartTime=150.500000\r\nAircraftType=Test Jet\r\nWaypoint[01].Command=TAKEOFF") !=
+                   std::wstring::npos,
+           "route text: LoiterTime 0 is not written, other keys and their order stay, CRLF stays");
+
+    R::Plan ins = plan;
+    R::Waypoint m;
+    m.cmd = R::Cmd::Marshal;
+    m.command = "MARSHAL_POINT";
+    m.z = 30000;
+    m.alt = 500;
+    m.speed_tas = 250;
+    m.loiter = 200;
+    m.inserted = true;
+    ins.flights[0].wps.insert(ins.flights[0].wps.begin() + 2, m);
+    const std::wstring wm = R::apply_flights(crlf, {ins.flights[0]});
+    const R::Plan back = R::parse_plan(wm);
+    expect(back.flights[0].wps.size() == 4 && back.flights[0].wps[2].cmd == R::Cmd::Marshal && back.flights[0].wps[2].loiter == 200 &&
+               back.flights[0].wps[2].size == 1500 && back.flights[0].wps[3].cmd == R::Cmd::Objective && back.flights[0].wps[3].objective &&
+               wm.find(L"Waypoint[04].Command=OBJECTIVE_POINT") != std::wstring::npos &&
+               wm.find(L"Waypoint[03].Position=0.000000,30000.000000,500.000000") != std::wstring::npos && back.flights[1].wps.size() == 3 &&
+               back.flights[1].start == 200,
+           "route text: an inserted marshal renumbers the later waypoints and gets size 1500");
+
+    R::Flight full = plan.flights[0];
+    R::Waypoint extra = full.wps[1];
+    extra.z = 20000;
+    extra.command = "WAYPOINT";
+    extra.cmd = R::Cmd::Waypoint;
+    full.wps.insert(full.wps.begin() + 2, 41, extra);
+    expect(full.wps.size() == 44, "route text: test setup has 44 waypoints");
+    const R::Plan b44 = R::parse_plan(R::apply_flights(crlf, {full}));
+    expect(b44.flights[0].wps.size() == 44 && b44.flights[0].wps[43].objective, "route text: a 44-waypoint flight writes 44");
+
+    const std::wstring lf = wide(section(0, "\n", 100));
+    const std::wstring lf_out = R::apply_flights(lf, {plan.flights[0]});
+    expect(lf_out.find(L'\r') == std::wstring::npos && same(R::parse_plan(lf_out), R::parse_plan(lf)), "route text: a file with LF stays LF");
+
+    R::Flight ghost = plan.flights[0];
+    ghost.section = 77;
+    expect(R::apply_flights(crlf, {ghost}) == crlf, "route text: a flight whose section is not in the text is ignored");
+
+    std::string nostart = section(0, "\r\n", 100);
+    nostart.erase(nostart.find("STARTTIME"), nostart.find("AircraftType") - nostart.find("STARTTIME"));
+    R::Flight ns = R::parse_plan(wide(nostart)).flights[0];
+    ns.start = 42;
+    const std::wstring wn = R::apply_flights(wide(nostart), {ns});
+    expect(wn.find(L"Size=2\r\nStartTime=42.000000\r\n\r\n") != std::wstring::npos, "route text: a missing StartTime is added at the section's end");
+}
+
+// Route edit: add, delete and value edits of steerpoints.
+void route_edit_tests() {
+    tprintf("route edit\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Seven points: take-off, depart, marshal, waypoint, waypoint, objective, touch-down; each with its own speed and altitude.
+    auto mk = []() {
+        R::Flight f;
+        f.section = 5;
+        f.name = "Anvil";
+        f.start = 100;
+        const struct { R::Cmd c; const char* t; bool obj; } k[] = {
+            {R::Cmd::Takeoff, "TAKEOFF", false},       {R::Cmd::Depart, "DEPART", false},   {R::Cmd::Marshal, "MARSHAL_POINT", false},
+            {R::Cmd::Waypoint, "WAYPOINT", false},     {R::Cmd::Waypoint, "WAYPOINT", false}, {R::Cmd::Objective, "OBJECTIVE_POINT", true},
+            {R::Cmd::LandTouchdown, "LAND_TOUCHDOWN", false}};
+        for (int i = 0; i < 7; ++i) {
+            R::Waypoint w;
+            w.cmd = k[i].c;
+            w.command = k[i].t;
+            w.objective = k[i].obj;
+            w.x = 0;
+            w.z = 10000.0f * static_cast<float>(i);
+            w.alt = 100.0f * static_cast<float>(i + 1);
+            w.speed_tas = 100.0f + 10.0f * static_cast<float>(i);
+            f.wps.push_back(w);
+        }
+        f.wps[2].loiter = 90;
+        return f;
+    };
+
+    R::Flight f = mk();
+    const auto at = R::add_after(f, 3, 1234.0f, -56.0f);
+    expect(at && *at == 4 && f.wps.size() == 8 && f.wps[4].cmd == R::Cmd::Waypoint && f.wps[4].command == "WAYPOINT" && f.wps[4].inserted &&
+               f.wps[4].x == 1234.0f && f.wps[4].z == -56.0f && f.wps[4].alt == 500.0f && f.wps[4].speed_tas == 140.0f && f.wps[4].loiter == 0 &&
+               f.wps[5].cmd == R::Cmd::Waypoint && f.wps[5].alt == 500.0f,
+           "edit: adding after a point splits the leg, the new point takes the split leg's speed and altitude");
+
+    R::Flight full = mk();
+    while (full.wps.size() < R::kMaxWaypoints) full.wps.insert(full.wps.begin() + 3, full.wps[3]);
+    const R::Flight full_before = full;
+    expect(!R::add_after(full, 3, 0, 0) && full.wps.size() == full_before.wps.size() && full.wps[3].z == full_before.wps[3].z,
+           "edit: adding at the cap is refused and changes nothing");
+
+    R::Flight g = mk();
+    expect(!R::add_after(g, 6, 0, 0) && !R::add_after(g, 99, 0, 0) && g.wps.size() == 7 && R::add_after(g, 5, 0, 0).has_value(),
+           "edit: nothing is added after the last point; the last-but-one point can take one");
+
+    const R::Flight d = mk();
+    expect(!R::deletable(d, 0) && !R::deletable(d, 1) && !R::deletable(d, 5) && !R::deletable(d, 6) && R::deletable(d, 2) && R::deletable(d, 3) &&
+               !R::deletable(d, 7),
+           "edit: only waypoints and the marshal can be deleted");
+    R::Flight ini = mk();
+    ini.wps[3].cmd = R::Cmd::Initial;
+    ini.wps[4].cmd = R::Cmd::Approach;
+    expect(!R::deletable(ini, 3) && !R::deletable(ini, 4), "edit: initial and approach points cannot be deleted");
+
+    R::Flight e = mk();
+    expect(R::remove_at(e, 4) && e.wps.size() == 6 && e.wps[4].cmd == R::Cmd::Objective && e.wps[4].speed_tas == 140.0f &&
+               e.wps[4].alt == 600.0f && e.wps[4].set_speed && !e.wps[4].set_alt && !R::remove_at(e, 5),
+           "edit: deleting the point before the objective gives it the speed but keeps its own altitude");
+    R::Flight e2 = mk();
+    e2.wps.insert(e2.wps.begin() + 4, e2.wps[3]);
+    e2.wps[4].speed_tas = 150.0f;
+    e2.wps[4].alt = 450.0f;
+    expect(R::remove_at(e2, 3) && e2.wps[3].speed_tas == 130.0f && e2.wps[3].alt == 400.0f && e2.wps[3].set_speed && e2.wps[3].set_alt,
+           "edit: deleting a point joins with the earlier leg, a next waypoint takes its speed and altitude");
+
+    R::Flight m = mk();
+    expect(R::remove_at(m, 2) && m.wps.size() == 6 && m.wps[2].cmd == R::Cmd::Marshal && m.wps[2].command == "MARSHAL_POINT" &&
+               m.wps[2].loiter == 90 && m.wps[3].cmd == R::Cmd::Waypoint && m.wps[3].loiter == 0,
+           "edit: deleting the marshal makes the next waypoint the marshal, with the old hold");
+
+    R::Flight one = mk();
+    R::remove_at(one, 3);
+    R::remove_at(one, 3);  // the two plain waypoints are gone
+    expect(R::remove_at(one, 2) && one.wps.size() == 4, "edit: the marshal is deleted");
+    bool any = false;
+    for (const R::Waypoint& w : one.wps) any = any || w.cmd == R::Cmd::Marshal || w.loiter > 0;
+    expect(!any, "edit: deleting the last nav point before the target leaves no marshal and no hold");
+
+    // The writer carries an inserted and a removed point.
+    const std::wstring text =
+        L"[AircraftMission005]\r\nName=Anvil\r\nStartTime=100\r\n"
+        L"Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,100\r\nWaypoint[01].Speed=100\r\n"
+        L"Waypoint[02].Command=DEPART\r\nWaypoint[02].Position=0,10000,200\r\nWaypoint[02].Speed=110\r\n"
+        L"Waypoint[03].Command=WAYPOINT\r\nWaypoint[03].Position=0,20000,300\r\nWaypoint[03].Speed=120\r\n"
+        L"Waypoint[04].Command=WAYPOINT\r\nWaypoint[04].Position=0,30000,400\r\nWaypoint[04].Speed=130\r\n"
+        L"Waypoint[05].Command=OBJECTIVE_POINT\r\nWaypoint[05].Position=0,40000,500\r\nWaypoint[05].Speed=140\r\n"
+        L"Waypoint[05].Objective=TRUE\r\n\r\n";
+    R::Flight w = R::parse_plan(text).flights[0];
+    expect(R::add_after(w, 1, 77.0f, 15000.0f).has_value() && R::remove_at(w, 4), "edit: round trip setup");
+    const R::Flight back = R::parse_plan(R::apply_flights(text, {w})).flights[0];
+    bool same = back.wps.size() == w.wps.size() && w.wps.size() == 5;
+    for (size_t i = 0; same && i < w.wps.size(); ++i)
+        same = back.wps[i].cmd == w.wps[i].cmd && back.wps[i].x == w.wps[i].x && back.wps[i].z == w.wps[i].z && back.wps[i].alt == w.wps[i].alt &&
+               back.wps[i].speed_tas == w.wps[i].speed_tas && back.wps[i].objective == w.wps[i].objective;
+    expect(same && back.wps[2].x == 77.0f && back.wps[3].speed_tas == 120.0f, "edit: an added and a deleted point go through the writer and parse back the same");
+
+    R::Flight v = mk();
+    v.tot_target = 500;
+    v.set_tot = true;
+    R::set_takeoff(v, 321.0f);
+    expect(v.start == 321.0f && v.tot_target == 500.0f && v.wps[3].loiter == 0, "edit: set_takeoff changes only the start");
+    R::set_hold(v, 3, 45.0f);
+    R::set_hold(v, 99, 45.0f);
+    expect(v.wps[3].loiter == 45.0f && !v.wps[3].set_speed && !v.wps[3].inserted, "edit: set_hold sets the hold and no flag");
+    R::set_tot_target(v, 700.0f);
+    expect(v.tot_target == 700.0f && v.set_tot, "edit: set_tot_target sets the target");
+    R::set_tot_target(v, std::numeric_limits<float>::quiet_NaN());
+    expect(std::isnan(v.tot_target) && !v.set_tot, "edit: set_tot_target(NaN) clears it");
+
+    // Altitude cascade: take-off, depart, marshal, two waypoints, IP, target, two waypoints, approach, landing.
+    {
+        R::Flight c;
+        c.section = 5;
+        const struct { R::Cmd cmd; const char* t; float alt; bool obj; } k[] = {
+            {R::Cmd::Takeoff, "TAKEOFF", 0, false},       {R::Cmd::Depart, "DEPART", 1000, false},      {R::Cmd::Marshal, "MARSHAL_POINT", 3048, false},
+            {R::Cmd::Waypoint, "WAYPOINT", 3048, false},  {R::Cmd::Waypoint, "WAYPOINT", 3048, false},  {R::Cmd::Initial, "INITIAL_POINT", 500, false},
+            {R::Cmd::Objective, "OBJECTIVE_POINT", 500, true}, {R::Cmd::Waypoint, "WAYPOINT", 3048, false}, {R::Cmd::Waypoint, "WAYPOINT", 3048, false},
+            {R::Cmd::Approach, "APPROACH", 1524, false},  {R::Cmd::LandTouchdown, "LAND_TOUCHDOWN", 762, false}};
+        for (size_t i = 0; i < 11; ++i) {
+            R::Waypoint pt;
+            pt.cmd = k[i].cmd;
+            pt.command = k[i].t;
+            pt.objective = k[i].obj;
+            pt.z = 10000.0f * static_cast<float>(i);
+            pt.alt = k[i].alt;
+            pt.speed_tas = 200;
+            c.wps.push_back(pt);
+        }
+        R::Flight a = c;
+        const size_t n = R::set_alt_cascade(a, 2, 6000);
+        expect(n == 3 && a.wps[2].alt == 6000 && a.wps[3].alt == 6000 && a.wps[4].alt == 6000 && a.wps[2].set_alt && a.wps[3].set_alt &&
+                   a.wps[4].set_alt && a.wps[5].alt == 500 && a.wps[6].alt == 500 && !a.wps[5].set_alt && a.wps[3].speed_tas == 200,
+               "edit: the altitude cascade stops at the IP");
+        R::Flight b = c;
+        expect(R::set_alt_cascade(b, 7, 2000) == 2 && b.wps[7].alt == 2000 && b.wps[8].alt == 2000 && b.wps[9].alt == 1524 && b.wps[10].alt == 762,
+               "edit: the egress cascade stops at the approach");
+        R::Flight mid = c;
+        expect(R::set_alt_cascade(mid, 3, 4000) == 2 && mid.wps[2].alt == 3048 && !mid.wps[2].set_alt && mid.wps[3].alt == 4000 && mid.wps[4].alt == 4000,
+               "edit: a cascade from the middle leaves the earlier points");
+        R::Flight x = c;
+        expect(R::set_alt_cascade(x, 5, 800) == 1 && x.wps[5].alt == 800 && x.wps[5].set_alt && x.wps[6].alt == 500 && x.wps[4].alt == 3048,
+               "edit: a cascade on a fixed point sets only that point");
+        expect(R::is_nav(c.wps[2]) && R::is_nav(c.wps[3]) && !R::is_nav(c.wps[5]) && !R::is_nav(c.wps[1]) && R::set_alt_cascade(x, 99, 1) == 0,
+               "edit: is_nav and an out-of-range point");
+        const std::wstring written = R::apply_flights(L"[AircraftMission005]\r\nName=Anvil\r\n\r\n", {a});
+        const R::Flight reparsed = R::parse_plan(written).flights[0];
+        expect(reparsed.wps.size() == 11 && reparsed.wps[2].alt == 6000 && reparsed.wps[4].alt == 6000 && reparsed.wps[5].alt == 500 && reparsed.wps[10].alt == 762,
+               "edit: cascaded altitudes go through the writer and parse back");
+    }
+}
+
+// Route absorb: the ways a timing change is taken up, and speed text.
+void route_absorb_tests() {
+    tprintf("route absorb\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Four waypoints on a line: take-off, marshal (50 km), a leg, the objective; every leg 250 m/s, 50 km.
+    auto flight = [](int n, const char* name, const char* align, const char* task, int start, bool objective) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\r\nName=%s\r\nAlignment=%s\r\nMissionType=%s\r\nTargetArea=Test Depot\r\n"
+                      "AircraftType=Test Jet\r\nStartTime=%d\r\n"
+                      "Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,0\r\nWaypoint[01].Speed=100\r\n"
+                      "Waypoint[02].Command=MARSHAL_POINT\r\nWaypoint[02].Position=0,50000,500\r\nWaypoint[02].Speed=250\r\n"
+                      "Waypoint[03].Command=WAYPOINT\r\nWaypoint[03].Position=0,100000,500\r\nWaypoint[03].Speed=250\r\n"
+                      "Waypoint[04].Command=%s\r\nWaypoint[04].Position=0,150000,500\r\nWaypoint[04].Speed=250\r\n%s\r\n",
+                      n, name, align, task, start, objective ? "OBJECTIVE_POINT" : "WAYPOINT",
+                      objective ? "Waypoint[04].Objective=TRUE" : "");
+        return std::string(b);
+    };
+    const std::string text = flight(0, "Anvil", "Friendly", "STRIKE", 1000, true) + flight(1, "Gopher", "Friendly", "ESCORT", 1005, true) +
+                             flight(2, "Wasp", "Friendly", "SEAD", 940, true) + flight(3, "Eagle", "Friendly", "CAP", 900, false);
+    const R::Plan before = R::parse_plan(std::wstring(text.begin(), text.end()));
+    auto lim = [](float stall, float max_sl, float mach) {
+        return [=](const std::string&) { return R::Limits{stall, max_sl, mach}; };
+    };
+    auto longer = [&](int f, float secs) {  // the flight's marshal moved sideways so its route takes secs longer
+        R::Plan p = before;
+        const float half = 2.0f * 50000.0f / 250.0f + secs;  // two 250 m/s legs through the marshal
+        const float side = std::sqrt(std::pow(half * 250.0f / 2.0f, 2.0f) - 50000.0f * 50000.0f);
+        p.flights[static_cast<size_t>(f)].wps[1].x = side;
+        return p;
+    };
+    auto find = [](const std::vector<R::Option>& o, R::Absorb a) -> const R::Option& {
+        for (const R::Option& x : o)
+            if (x.what == a) return x;
+        return o.front();
+    };
+
+    R::Plan edited = longer(0, 52.0f);
+    for (size_t i = 2; i < 4; ++i) edited.flights[0].wps[i].set_speed = false;
+    edited.flights[0].wps[3].set_speed = true;  // the last leg is pinned
+    R::Plan before_pinned = before;
+    before_pinned.flights[0].wps[3].set_speed = true;
+    auto opts = R::options(before_pinned, edited, 0, lim(60, 400, 1.2f));
+    const R::Option& hold = find(opts, R::Absorb::Hold);
+    const R::Option& cruise = find(opts, R::Absorb::Cruise);
+    const R::Option& takeoff = find(opts, R::Absorb::Takeoff);
+    const R::Option& totopt = find(opts, R::Absorb::Tot);
+    expect(opts.size() == 4 && std::fabs(hold.delta_s - 52.0f) < 0.05f, "absorb: a 52 s longer route gives four options of delta 52");
+    expect(!hold.allowed && hold.reason == "Hold can't go below 0:00", "absorb: hold is refused with no loiter to give back");
+    expect(cruise.allowed && takeoff.allowed && totopt.allowed && takeoff.new_mission_start_shift == 0,
+           "absorb: cruise, take-off and TOT are allowed, and the mission start does not move");
+    const R::Plan cr = R::apply(before_pinned, edited, 0, R::Absorb::Cruise);
+    const std::optional<float> t_old = R::tot(before_pinned.flights[0]);
+    const std::optional<float> t_cr = R::tot(cr.flights[0]);
+    expect(t_old && t_cr && std::fabs(*t_cr - *t_old) < 0.5f, "absorb: cruise brings the TOT back to its old value");
+    expect(cr.flights[0].wps[3].speed_tas == 250 && cr.flights[0].wps[1].speed_tas == 250 && cr.flights[0].wps[2].speed_tas > 250 &&
+               cr.flights[0].start == 1000,
+           "absorb: cruise changes only the free legs after the edited waypoint");
+    const R::Plan to = R::apply(before_pinned, edited, 0, R::Absorb::Takeoff);
+    expect(std::fabs(to.flights[0].start - 948.0f) < 0.05f && to.flights[1].start == 1005, "absorb: take-off moves the start by -52");
+    expect(totopt.moved_flights == std::vector<int>({1, 2}), "absorb: TOT lists the escort and SEAD");
+    const R::Plan tp = R::apply(before_pinned, edited, 0, R::Absorb::Tot);
+    expect(std::fabs(tp.flights[1].start - 1057.0f) < 0.05f && std::fabs(tp.flights[2].start - 992.0f) < 0.05f && tp.flights[3].start == 900 &&
+               tp.flights[0].start == 1000 && tp.flights[0].wps[1].x == edited.flights[0].wps[1].x,
+           "absorb: TOT moves the escort and SEAD by +52, not the CAP, and the strike keeps its edit");
+
+    auto tight = R::options(before_pinned, edited, 0, lim(60, 250, 1.2f));
+    expect(!find(tight, R::Absorb::Cruise).allowed && find(tight, R::Absorb::Cruise).reason.find("maximum") != std::string::npos,
+           "absorb: cruise is refused past the maximum IAS");
+    expect(find(R::options(before_pinned, edited, 0, lim(60, 250, 1.2f), 1), R::Absorb::Cruise).reason.find("km/h") != std::string::npos,
+           "absorb: a refusal reason uses the display unit");
+    auto stalls = R::options(before_pinned, longer(0, -52.0f), 0, lim(300, 400, 1.2f));
+    expect(!find(stalls, R::Absorb::Cruise).allowed && find(stalls, R::Absorb::Cruise).reason.find("stall") != std::string::npos,
+           "absorb: cruise is refused below the stall speed");
+    auto mach = R::options(before_pinned, edited, 0, lim(60, 400, 0.8f));
+    expect(!find(mach, R::Absorb::Cruise).allowed && find(mach, R::Absorb::Cruise).reason.find("Mach") != std::string::npos,
+           "absorb: cruise is refused past the Mach limit");
+    R::Plan pinned_all = before;
+    for (auto& w : pinned_all.flights[0].wps) w.set_speed = true;
+    R::Plan pinned_edit = longer(0, 52.0f);
+    pinned_edit.flights[0].wps = pinned_all.flights[0].wps;
+    pinned_edit.flights[0].wps[1].x = edited.flights[0].wps[1].x;
+    expect(!find(R::options(pinned_all, pinned_edit, 0, lim(60, 400, 1.2f)), R::Absorb::Cruise).allowed,
+           "absorb: cruise is refused when every leg is pinned");
+
+    // A marshal loiter can give time back.
+    R::Plan held = before;
+    held.flights[0].wps[1].loiter = 120;
+    const auto hopts = R::options(held, longer(0, 52.0f), 0, lim(60, 400, 1.2f));
+    R::Plan hedit = longer(0, 52.0f);
+    hedit.flights[0].wps[1].loiter = 120;
+    const R::Plan hp = R::apply(held, hedit, 0, R::Absorb::Hold);
+    expect(find(hopts, R::Absorb::Hold).allowed && std::fabs(hp.flights[0].wps[1].loiter - 68.0f) < 0.05f &&
+               std::fabs(*R::tot(hp.flights[0]) - *R::tot(held.flights[0])) < 0.05f,
+           "absorb: hold takes the delta out of the marshal loiter and restores the TOT");
+    R::Plan nomarshal = before;
+    nomarshal.flights[0].wps[1].cmd = R::Cmd::Waypoint;
+    R::Plan nm_edit = nomarshal;
+    nm_edit.flights[0].wps[1].x = 20000;
+    expect(find(R::options(nomarshal, nm_edit, 0, lim(60, 400, 1.2f)), R::Absorb::Hold).reason == "No marshal point",
+           "absorb: hold needs a marshal point");
+
+    // Take-off earlier than the earliest start moves the mission start; the CAP (start 900) is the earliest.
+    const R::Plan big = longer(0, 150.0f);
+    const auto fopts = R::options(before, big, 0, lim(60, 400, 1.2f));
+    expect(std::fabs(find(fopts, R::Absorb::Takeoff).new_mission_start_shift + 50.0f) < 0.1f, "absorb: take-off 50 s before the mission start");
+    const R::Plan fp = R::apply(before, big, 0, R::Absorb::Takeoff);
+    expect(std::fabs(fp.flights[3].start - 950.0f) < 0.1f && std::fabs(fp.flights[1].start - 1055.0f) < 0.1f &&
+               std::fabs(fp.flights[0].start - 900.0f) < 0.1f && std::fabs(R::mission_start(fp, {}) - 900.0f) < 0.1f,
+           "absorb: the other flights shift to keep their times to the new mission start");
+    expect(R::mission_start(before, {}) == 900.0f && R::mission_start(before, {0, 1}) == 1000.0f, "absorb: mission start is the earliest start of the flights with pilots");
+
+    // The CAP has no TOT.
+    const auto copts = R::options(before, longer(3, 40.0f), 3, lim(60, 400, 1.2f));
+    expect(!find(copts, R::Absorb::Tot).allowed && find(copts, R::Absorb::Tot).reason == "No target point" &&
+               std::fabs(find(copts, R::Absorb::Hold).delta_s - 40.0f) < 0.05f,
+           "absorb: the CAP measures its change at the last waypoint and has no TOT option");
+
+    expect(R::fmt_speed(220.78f, 0) == "429 kt" && R::fmt_speed(220.78f, 1) == "795 km/h", "absorb: speed text in knots and km/h");
+    expect(R::fmt_alt(3700.0f, 1) == "3700 m" && R::fmt_alt(3660.0f, 0) == "12000 ft", "absorb: altitude text, rounded to 100");
+    const auto a = R::parse_speed("850", 1), b = R::parse_speed(" 459 kt ", 0), c = R::parse_speed("850km/h", 1);
+    expect(a && b && c && std::fabs(*a - *b) < 0.2f && std::fabs(*a - *c) < 0.001f, "absorb: typed speeds parse to the same IAS");
+    expect(!R::parse_speed("fast", 0) && !R::parse_speed("0", 0) && !R::parse_speed("", 1) && !R::parse_speed("-5", 1) && !R::parse_speed("450 km/h", 0),
+           "absorb: junk, zero, negative and a foreign unit are refused");
+
+    // route_plan fixes: a CAP with an objective stays out, and empty target areas never match.
+    R::Plan pk = before;
+    pk.flights[3].wps[3].objective = true;
+    expect(R::packages(pk).size() == 1 && R::packages(pk)[0] == std::vector<int>({0, 1, 2}), "route: a CAP with an objective stays out of the package");
+    R::Plan empty = before;
+    for (auto& f : empty.flights) f.target_area.clear();
+    expect(R::packages(empty).size() == 1 && R::packages(empty)[0] == std::vector<int>({0}), "route: empty target areas do not match");
 }
 
 void loadout_codec_tests() {
@@ -12521,6 +13671,662 @@ void loadout_loopback_tests() {
     core.stop(false);
 }
 
+// Route edits (v22): the codec, the host's table, and the edits' way through a real host and pilots' fetches.
+RouteWaypoint rwp(float x, uint8_t src, uint8_t flags = 0) {
+    RouteWaypoint w;
+    w.cmd = 2;
+    w.src = src;
+    w.x = x;
+    w.z = x * 2;
+    w.alt = 3000;
+    w.speed = 200;
+    w.loiter = 0;
+    w.flags = flags;
+    return w;
+}
+RouteFlight rflight(int section, int key, std::vector<RouteWaypoint> wps) {
+    RouteFlight f;
+    f.section = static_cast<uint16_t>(section);
+    f.flight_key = static_cast<uint32_t>(key);
+    f.start = 120.5f;
+    f.wps = std::move(wps);
+    return f;
+}
+RouteEdit redit(uint32_t mission, uint32_t base, std::vector<RouteFlight> after, RouteKind kind = RouteKind::Edit) {
+    RouteEdit e;
+    e.mission_id = mission;
+    e.base_seq = base;
+    e.kind = kind;
+    e.before = after;
+    e.after = std::move(after);
+    return e;
+}
+
+void route_wire_tests() {
+    tprintf("route wire\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace N = LazyWorks::SF2Patch::net;
+    auto section = [](int n, int start) {
+        char b[1400];
+        std::snprintf(b, sizeof(b),
+                      "[AircraftMission%03d]\nName=Anvil\nAlignment=Friendly\nStartTime=%d\nAircraftType=Test Jet\nMissionType=Strike\n"
+                      "Waypoint[01].Command=TAKEOFF\nWaypoint[01].Position=0,0,0\nWaypoint[01].Speed=100\n"
+                      "Waypoint[02].Command=DEPART\nWaypoint[02].Position=0,10000,300\nWaypoint[02].Speed=250.5\n"
+                      "Waypoint[02].Size=500\nWaypoint[02].Formation=Trail\n"
+                      "Waypoint[03].Command=WAYPOINT\nWaypoint[03].Position=0,30000,400\nWaypoint[03].Speed=250\n"
+                      "Waypoint[04].Command=OBJECTIVE_POINT\nWaypoint[04].Position=0,60000.25,500\nWaypoint[04].Speed=250\n"
+                      "Waypoint[04].Objective=TRUE\nWaypoint[04].LoiterTime=30\nSize=2\n\n",
+                      n, start);
+        return std::string(b);
+    };
+    auto wide = [](const std::string& s) { return std::wstring(s.begin(), s.end()); };
+    const std::wstring text = wide(section(0, 100) + section(1, 200));
+    const R::Plan pristine = R::parse_plan(text);
+    expect(pristine.flights.size() == 2 && pristine.flights[0].wps[3].src == 4 && pristine.flights[1].wps[0].src == 1,
+           "route wire: a parsed waypoint knows its 1-based place in the file");
+
+    // The file's text: UTF-16 with a mark and 8-bit both go through.
+    {
+        const std::vector<uint8_t> u16 = R::encode_text(L"[A]\r\nk=é\r\n", true), u8 = R::encode_text(L"[A]\nk=é\n", false);
+        std::wstring a, b;
+        bool w16 = false, w8 = true;
+        expect(R::decode_text(u16, &a, &w16) && w16 && a == L"[A]\r\nk=é\r\n" && R::decode_text(u8, &b, &w8) && !w8 &&
+                   b == L"[A]\nk=é\n" && R::encode_text(b, false) == u8,
+               "route wire: UTF-16 and 8-bit text round-trip");
+        const std::vector<uint8_t> be = {0xFE, 0xFF, 0, 'a'};
+        expect(!R::decode_text(be, &a, &w16), "route wire: a big-endian file is refused");
+    }
+
+    // A flight to the wire and back on the pristine flight is the same flight.
+    N::RouteFlight w = R::to_wire(pristine.flights[0], 0);
+    R::Flight back;
+    expect(w.wps.size() == 4 && w.wps[3].src == 4 && (w.wps[3].flags & N::kRouteWpObjective) && R::from_wire(w, pristine.flights[0], &back) &&
+               R::same_route(back, pristine.flights[0]) && back.wps[1].size == 500 && back.wps[1].extra.size() == 1,
+           "route wire: the wire state rebuilds the pristine flight, size and extra keys from its source waypoint");
+
+    // An inserted marshal, a converted waypoint and an edited position.
+    R::Flight edited = pristine.flights[0];
+    R::Waypoint m;
+    m.cmd = R::Cmd::Marshal;
+    m.command = "MARSHAL_POINT";
+    m.x = 1;
+    m.z = 5000;
+    m.alt = 350;
+    m.speed_tas = 250;
+    m.loiter = 42;
+    m.inserted = true;
+    edited.wps.insert(edited.wps.begin() + 2, m);
+    edited.wps[3].cmd = R::Cmd::Marshal;  // the old Waypoint 03 is a marshal point now
+    edited.wps[1].x = 77;
+    edited.start = 12.5f;
+    w = R::to_wire(edited, 0);
+    expect(w.wps.size() == 5 && w.wps[2].src == 0 && (w.wps[2].flags & N::kRouteWpInserted) && w.wps[3].src == 3 && w.wps[4].src == 4,
+           "route wire: an inserted waypoint has source 0 and the rest keep theirs");
+    expect(R::from_wire(w, pristine.flights[0], &back) && back.wps.size() == 5 && back.wps[2].command == "MARSHAL_POINT" &&
+               back.wps[2].inserted && back.wps[3].command == "MARSHAL_POINT" && back.wps[1].command == "DEPART" && back.wps[1].x == 77 &&
+               back.wps[1].extra.size() == 1 && back.wps[4].objective && back.start == 12.5f,
+           "route wire: command texts come from the source waypoint, or from the command when it changed");
+    const std::wstring written = R::apply_flights(text, {back});
+    const R::Plan reparsed = R::parse_plan(written);
+    expect(reparsed.flights[0].wps.size() == 5 && reparsed.flights[0].wps[2].size == 1500 && reparsed.flights[0].wps[2].loiter == 42 &&
+               reparsed.flights[1].wps.size() == 4 && reparsed.flights[0].start == 12.5f,
+           "route wire: the written file holds the inserted marshal with Size 1500, the other flight is untouched");
+    N::RouteFlight bad = w;
+    bad.wps[4].src = 9;
+    expect(!R::from_wire(bad, pristine.flights[0], &back), "route wire: a source waypoint the file lacks is refused");
+
+    {
+        // route_wire_tot_target_round_trip
+        R::Flight t = pristine.flights[0];
+        R::Flight u;
+        R::set_tot_target(t, 50400.5f);
+        N::RouteEdit te = redit(1, 0, {R::to_wire(t, 0)});
+        uint8_t raw[N::kRouteEditMax];
+        N::RouteEdit got;
+        size_t tn = N::encode(te, raw, sizeof(raw));
+        expect(tn > 0 && N::decode(raw, tn, got) == N::Status::Ok && R::from_wire(got.after[0], pristine.flights[0], &u) &&
+                   u.tot_target == 50400.5f && u.set_tot,
+               "route wire: a TOT target survives encode, decode and from_wire");
+        R::set_tot_target(t, std::numeric_limits<float>::quiet_NaN());
+        te = redit(1, 0, {R::to_wire(t, 0)});
+        tn = N::encode(te, raw, sizeof(raw));
+        expect(tn > 0 && N::decode(raw, tn, got) == N::Status::Ok && R::from_wire(got.after[0], pristine.flights[0], &u) &&
+                   std::isnan(u.tot_target) && !u.set_tot,
+               "route wire: no TOT target survives as NaN with set_tot off");
+        // same_route_sees_tot_target
+        R::Flight x = pristine.flights[0], y = pristine.flights[0];
+        expect(R::same_route(x, y), "same_route: equal flights, both without a TOT target");
+        R::set_tot_target(y, 100.f);
+        expect(!R::same_route(x, y), "same_route: a TOT target makes a difference");
+        R::set_tot_target(x, 100.f);
+        expect(R::same_route(x, y), "same_route: the same TOT target is the same route");
+        R::Plan base = pristine, edit_to = pristine, now = pristine;
+        edit_to.flights[0].start += 10.f;
+        expect(!R::base_moved(base, edit_to, now), "base_moved: an edit on the plan this PC holds is current");
+        now.flights[0].start += 5.f;
+        expect(R::base_moved(base, edit_to, now), "base_moved: a newer plan of the edited flight makes the edit stale");
+        now = pristine;
+        now.flights[1].start += 5.f;
+        expect(!R::base_moved(base, edit_to, now), "base_moved: a newer plan of a flight the edit leaves alone does not");
+        R::Plan shorter = pristine;
+        shorter.flights.clear();
+        expect(R::base_moved(shorter, edit_to, now), "base_moved: a before plan without the flight is stale");
+    }
+
+    // The table's entries on the pristine plan, in order.
+    auto entry = [&](uint32_t seq, const N::RouteFlight& f) {
+        N::RouteEdit e;
+        e.seq = seq;
+        e.mission_id = 1;
+        e.after.push_back(f);
+        return e;
+    };
+    const N::RouteFlight first = R::to_wire(edited, 0);
+    R::Flight later = edited;
+    later.start = 99;
+    const N::RouteFlight second = R::to_wire(later, 0), restored = R::to_wire(pristine.flights[0], 0);
+    std::vector<bool> touched;
+    size_t skipped = 0;
+    std::vector<N::RouteEdit> table = {entry(1, first), entry(2, second)};
+    R::Plan p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(skipped == 0 && touched[0] && !touched[1] && p.flights[0].start == 99 && p.flights[0].wps.size() == 5 &&
+               R::same_route(p.flights[1], pristine.flights[1]),
+           "route wire: the newest entry of a flight wins, the other flight stays");
+    const R::Plan again = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(R::apply_flights(text, R::changed_flights(pristine, p)) == R::apply_flights(text, R::changed_flights(pristine, again)),
+           "route wire: applying the same table twice writes the same text");
+    // An undo of the first edit puts the file's flight back: nothing is written for it.
+    table = {entry(1, first), entry(2, restored)};
+    p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(R::changed_flights(pristine, p).empty() && R::apply_flights(text, R::changed_flights(pristine, p)) == text,
+           "route wire: a flight put back to the file's state is not rewritten");
+    {   // Reset goes back to the agreed route: the line-up entries only, not a pilot's edit and not an undone line-up.
+        N::RouteEdit lineup = entry(1, first);
+        lineup.kind = N::RouteKind::LineUp;
+        N::RouteEdit pilot = entry(2, second);
+        const R::Plan agreed = R::agreed_plan(pristine, {lineup, pilot});
+        expect(agreed.flights[0].start == 12.5f && agreed.flights[0].wps.size() == 5 && R::same_route(agreed.flights[1], pristine.flights[1]),
+               "route wire: the agreed plan holds the line-up and drops the pilot's later edit");
+        N::RouteEdit undo = entry(3, restored);
+        undo.kind = N::RouteKind::Undo;
+        undo.undoes = 1;
+        const R::Plan undone = R::agreed_plan(pristine, {lineup, pilot, undo});
+        expect(R::same_route(undone.flights[0], pristine.flights[0]) && R::same_route(R::agreed_plan(pristine, {}).flights[0], pristine.flights[0]),
+               "route wire: an undone line-up is not agreed; no entries is the file");
+    }
+    // Which packages a line-up may take: a seated human, and no table entry on any of the package's flights.
+    {
+        const std::vector<std::vector<int>> pkgs = {{0, 1}, {2, 3}, {4}};
+        std::vector<bool> none(5, false), part_edited = none;
+        part_edited[3] = true;
+        R::LineupScope all = R::lineup_scope(pkgs, {1, 2, 4}, none);
+        R::LineupScope some = R::lineup_scope(pkgs, {1, 2, 4}, part_edited);
+        R::LineupScope unseated = R::lineup_scope(pkgs, {0}, part_edited);
+        expect(all.packages == 3 && all.pilots == std::vector<int>({1, 2, 4}) && all.flights.size() == 5,
+               "route line-up scope: every package with a seated flight qualifies when nothing was edited");
+        expect(some.packages == 2 && some.flights == std::vector<int>({0, 1, 4}) && some.pilots == std::vector<int>({1, 4}),
+               "route line-up scope: a package with an entry on any flight is left alone");
+        expect(unseated.packages == 1 && unseated.flights == std::vector<int>({0, 1}),
+               "route line-up scope: a package no human sits in is not taken");
+    }
+    N::RouteFlight other_section = first, wrong_key = first, no_src = first;
+    other_section.section = 7;
+    wrong_key.flight_key = 1;
+    no_src.wps[4].src = 200;
+    table = {entry(1, other_section), entry(2, wrong_key), entry(3, no_src)};
+    p = R::apply_entries(pristine, table, &touched, &skipped);
+    expect(skipped == 3 && R::changed_flights(pristine, p).empty(),
+           "route wire: an entry for a section, key or source waypoint this mission lacks is skipped");
+}
+
+void route_edit_codec_tests() {
+    tprintf("route edits: codec\n");
+    uint8_t b[kRouteEditMax + 64];
+    RouteEdit e = redit(0xabcdef01u, 4, {rflight(11, 0, {rwp(1, 1), rwp(2, 0, 8 | 2), rwp(3, 2, 1 | 4)}), rflight(12, 1, {rwp(9, 1)})});
+    e.seq = 7;
+    e.origin = 0x55u;
+    e.epoch = 3;
+    e.kind = RouteKind::Undo;
+    e.undoes = 5;
+    e.author = "BRAVO";
+    e.summary = "Hold 30 s at the IP";
+    e.before = {rflight(11, 0, {rwp(1, 1)})};
+    const size_t n = encode(e, b, sizeof(b));
+    RouteEdit back;
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 47 && n > 0 && peek_world_type(b, n) == 47 &&
+               decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
+               back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
+               back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
+               back.after[0].section == 11 && back.after[0].flight_key == 0 && back.after[0].start == 120.5f &&
+               back.after[0].wps.size() == 3 && back.after[0].wps[1].src == 0 && back.after[0].wps[1].flags == 10 &&
+               back.after[0].wps[2].src == 2 && back.after[0].wps[2].x == 3 && back.after[0].wps[2].z == 6 &&
+               back.after[1].flight_key == 1 && back.after[1].wps[0].alt == 3000 && back.after[1].wps[0].speed == 200,
+           "a route edit round-trips with its flights, waypoints, source indexes, text and numbers");
+    expect(decode(b, n - 1, back) == Status::Truncated && back.after.empty(), "a cut message is refused");
+    std::vector<uint8_t> longer(b, b + n);
+    longer.push_back(0);
+    expect(decode(longer.data(), longer.size(), back) == Status::Oversized, "trailing bytes are refused");
+    // An edit over the cap is refused, not cut.
+    std::vector<RouteFlight> many;
+    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, i, std::vector<RouteWaypoint>(44, rwp(1, 1))));
+    RouteEdit big = redit(1, 0, many);
+    expect(route_edit_size(big) > kRouteEditMax && encode(big, b, sizeof(b)) == 0, "an edit over 6000 bytes does not encode");
+    // Wire bounds.
+    auto bad = [&](auto mutate, const char* what) {
+        RouteEdit m = e;
+        mutate(m);
+        RouteEdit out;
+        const size_t k = encode(m, b, sizeof(b));
+        expect(k == 0 || decode(b, k, out) != Status::Ok, what);
+    };
+    bad([](RouteEdit& m) { m.after.clear(); }, "an edit with no flight is refused");
+    bad([](RouteEdit& m) { m.after[0].wps.assign(45, rwp(1, 1)); }, "45 waypoints in a flight are refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].x = std::numeric_limits<float>::quiet_NaN(); }, "a NaN position is refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].flags = 16; }, "an unknown waypoint flag is refused");
+    bad([](RouteEdit& m) { m.after[0].wps[0].src = 0; }, "a source-less waypoint without the inserted flag is refused");
+    bad([](RouteEdit& m) { m.summary = std::string(81, 'x'); }, "a summary over 80 characters is refused");
+    bad([](RouteEdit& m) { m.after[0].tot_target = std::numeric_limits<float>::infinity(); }, "an infinite TOT target is refused");
+    {
+        // The decoder refuses +inf in the bytes too (the encoder never writes it), and takes NaN as "none".
+        RouteEdit one = e;
+        one.before.clear();
+        one.author.clear();
+        one.summary.clear();
+        one.after.resize(1);
+        one.after[0].tot_target = 50400.5f;
+        uint8_t raw[kRouteEditMax];
+        const size_t rn = encode(one, raw, sizeof(raw));
+        RouteEdit got;
+        expect(rn > 0 && decode(raw, rn, got) == Status::Ok && got.after[0].tot_target == 50400.5f, "a TOT target decodes");
+        const float inf = std::numeric_limits<float>::infinity(), nan = std::numeric_limits<float>::quiet_NaN();
+        std::memcpy(raw + sizeof(RouteEditHead) + 10, &inf, 4);
+        expect(decode(raw, rn, got) != Status::Ok, "route_decode_rejects_inf_tot_target: +inf in the bytes is not Ok");
+        std::memcpy(raw + sizeof(RouteEditHead) + 10, &nan, 4);
+        expect(decode(raw, rn, got) == Status::Ok && std::isnan(got.after[0].tot_target), "a NaN TOT target means none and decodes");
+    }
+    bad([](RouteEdit& m) { m.author = "a\x01"; }, "an unprintable author is refused");
+    bad([](RouteEdit& m) { const RouteFlight f0 = m.after[0]; m.after.assign(17, f0); }, "17 flights in a list are refused");
+    // A forged head: counts that promise more than the bytes hold.
+    std::vector<uint8_t> forged(b, b + n);
+    forged[sizeof(Header) + 20 + 3] = 16;  // after count
+    expect(decode(forged.data(), forged.size(), back) != Status::Ok && back.after.empty(), "a count the bytes do not hold is refused");
+}
+
+/// <summary>The host's flights for these tests: 11 and 12 are in package 0 (flights 0 and 5), the others are alone.</summary>
+RouteModel rmodel(uint32_t mission) {
+    RouteModel m;
+    m.mission_id = mission;
+    m.flights = {{11, 0, 0}, {12, 5, 0}, {13, 6, -1}, {40, 1, -1}, {31, 9, -1}};
+    for (int i = 0; i < 6; ++i) m.flights.push_back({static_cast<uint16_t>(20 + i), static_cast<uint32_t>(20 + i), -1});
+    return m;
+}
+
+// Note: never nest t.submit(redit(...), seat, leads) inside expect(...): MSVC x86 Release miscompiles a call whose argument
+// list holds a call with a by-value class argument (the callee reads shifted arguments). Take the result in a local first.
+void route_table_tests() {
+    tprintf("route edits: the host's table\n");
+    RouteTable t;
+    SeatLeads leads;
+    leads.add(seat_of(0, 1));  // flight 0: the lowest human seat is member 1
+    leads.add(seat_of(0, 3));
+    leads.add(seat_of(1, 0));
+    const RouteEdit a = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(2, 2)}), rflight(12, 5, {rwp(3, 1)})});
+    auto sub = [&](const RouteEdit& e, int seat) { return t.submit(e, seat, leads); };
+    RouteResult res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::NoMission, "no mission: nothing is taken");
+    t.reset(77);
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::NoModel, "no model of the mission: a pilot's edit is refused");
+    res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::NoModel, "no model of the mission: the host's edit is refused too");
+    t.set_model(rmodel(76));
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::NoModel, "a model of another mission does not count");
+    t.set_model(rmodel(77));
+    res = sub(a, seat_of(0, 1));
+    expect(res == RouteResult::NotPackage, "a pilot's edit of his own flight plus another flight of his package is refused");
+    res = sub(a, kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 1 && t.size() == 1, "the host's edit of two flights is stored and numbered");
+    res = sub(redit(78, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::WrongMission, "an edit for another mission is refused");
+    RouteEdit ep = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
+    ep.epoch = static_cast<uint8_t>(t.epoch() + 1);
+    res = sub(ep, seat_of(0, 1));
+    expect(res == RouteResult::WrongEpoch, "an edit of another table generation is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 3));
+    expect(res == RouteResult::NotLead, "a wingman is not the lead");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}), -1);
+    expect(res == RouteResult::NotLead, "a pilot without a seat is not the lead");
+    res = sub(redit(77, 1, {rflight(40, 1, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::NotLead, "the lead of flight 0 may not edit flight 1");
+    res = sub(redit(77, 1, {rflight(13, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a section under another flight's key is refused (the lead cannot rewrite another flight)");
+    res = sub(redit(77, 1, {rflight(11, 3, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a flight_key the model does not hold for the section is refused");
+    res = sub(redit(77, 1, {rflight(99, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Invalid, "a section the model does not hold is refused, the host's too");
+    RouteEdit bogus = redit(77, 1, {rflight(11, 0, {rwp(1, 1)})});
+    bogus.before = {rflight(99, 0, {rwp(1, 1)})};
+    res = sub(bogus, seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a before flight the model does not hold is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(13, 6, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::NotPackage, "another flight that is not in the lead's package is refused");
+    res = sub(redit(77, 1, {rflight(11, 0, {rwp(1, 1)}), rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Invalid, "a section twice in one edit is refused");
+    res = sub(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}), seat_of(0, 1));
+    expect(res == RouteResult::Stale, "a base older than the newest edit of a touched flight is stale");
+    res = sub(redit(77, 99, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0));
+    expect(res == RouteResult::Stale, "a base newer than the table's own number is refused");
+    res = sub(redit(77, 0, {rflight(40, 1, {rwp(1, 1)})}), seat_of(1, 0));
+    expect(res == RouteResult::Stored && t.seq() == 2, "an old base is fine when no touched flight changed since (flight 1's lead, its own flight)");
+    res = sub(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "the host faces the stale check too");
+    RouteEdit su = redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}, RouteKind::Undo);
+    su.undoes = 1;
+    res = sub(su, kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "a host Undo with a stale base is refused");
+    res = sub(redit(77, 0, {rflight(12, 5, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost);
+    expect(res == RouteResult::Stale, "a host line-up with a stale base is refused");
+    RouteEdit pu = redit(77, 2, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
+    pu.undoes = 1;
+    res = sub(pu, seat_of(0, 1));
+    expect(res == RouteResult::HostOnly, "a pilot's Undo is refused");
+    res = sub(pu, kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 3, "the host's Undo is stored");
+    RouteEdit nu = redit(77, 3, {rflight(11, 0, {rwp(1, 1)})}, RouteKind::Undo);
+    nu.undoes = 99;
+    res = sub(nu, kLoadoutSenderHost);
+    expect(res == RouteResult::NoUndoTarget, "an Undo of an entry that is not there is refused");
+    res = sub(redit(77, 3, {rflight(31, 9, {rwp(1, 1)})}, RouteKind::LineUp), kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 4, "the host's line-up skips the lead and package checks");
+    RouteEdit tiny = redit(77, 4, {rflight(11, 0, {rwp(1, 1)})});
+    tiny.summary = std::string(200, 'x');
+    res = sub(tiny, kLoadoutSenderHost);
+    expect(res == RouteResult::Invalid, "a malformed edit is refused");
+    {
+        RouteTable u;
+        u.reset(77);
+        u.set_model(rmodel(77));
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
+        const RouteResult alone = u.submit(redit(77, 0, {rflight(13, 6, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        const RouteResult mixed = u.submit(redit(77, 1, {rflight(13, 6, {rwp(1, 1)}), rflight(11, 0, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        expect(alone == RouteResult::Stored && mixed == RouteResult::NotPackage, "a flight in no package is edited alone");
+    }
+    std::vector<RouteFlight> many;
+    for (int i = 0; i < 6; ++i) many.push_back(rflight(20 + i, 20 + i, std::vector<RouteWaypoint>(44, rwp(1, 1))));
+    res = sub(redit(77, 4, many), kLoadoutSenderHost);
+    expect(res == RouteResult::TooBig, "an edit over the size cap is refused");
+    const std::vector<RouteEdit> all = t.since(0);
+    expect(all.size() == 4 && all[0].seq == 1 && all[1].seq == 2 && all[2].kind == RouteKind::Undo && all[2].undoes == 1 && all[3].kind == RouteKind::LineUp,
+           "since keeps the host's order and the Undo names what it undoes");
+    expect(all[0].before.empty() && all[2].before.size() == 1 && all[2].before[0].section == 11 && all[2].before[0].wps.size() == 2,
+           "the host fills before with the table's newest state of each touched flight, none for a flight still as in the file");
+    expect(t.since(2).size() == 2 && t.since(0, 3).size() == 3 && t.since(4).empty(), "since gives what is numbered after, at most max");
+    // A pilot cannot fill the table: a share each, and a reserve for the host.
+    {
+        RouteTable q;
+        q.reset(1);
+        q.set_model(rmodel(1));
+        size_t stored[4] = {};
+        for (uint32_t o = 0; o < 4; ++o)
+            for (int i = 0; i < 80; ++i) {
+                RouteEdit e = redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})});
+                e.origin = 0x100 + o;
+                if (q.submit(e, seat_of(0, 1), leads) == RouteResult::Stored) ++stored[o];
+            }
+        RouteEdit more = redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})});
+        more.origin = 0x200;
+        const RouteResult pilot = q.submit(more, seat_of(0, 1), leads);
+        expect(stored[0] == RouteTable::kMaxPerOrigin && stored[1] == RouteTable::kMaxPerOrigin && stored[2] == RouteTable::kMaxPerOrigin &&
+                   stored[3] == RouteTable::kMaxEntries - RouteTable::kHostReserve - 3 * RouteTable::kMaxPerOrigin &&
+                   pilot == RouteResult::Full,
+               "one pilot holds at most 64 entries and the pilots together leave the host's reserve");
+        RouteResult last = RouteResult::Stored;
+        size_t host_stored = 0;
+        for (size_t i = 0; i <= RouteTable::kHostReserve; ++i) {
+            RouteResult h = q.submit(redit(1, q.seq(), {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost, leads);
+            if (h == RouteResult::Stored) ++host_stored;
+            last = h;
+        }
+        expect(host_stored == RouteTable::kHostReserve && last == RouteResult::Full && q.size() == RouteTable::kMaxEntries,
+               "the host can still add its entries (Undo, line-up) into the reserve, up to kMaxEntries");
+    }
+    // A new mission empties it, and the model; the numbers keep counting, the generation changes.
+    const uint8_t gen = t.epoch();
+    t.reset(80);
+    expect(t.size() == 0 && t.seq() == 4 && t.epoch() != gen, "a new mission empties the table and changes its generation");
+    res = sub(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::NoModel, "the new mission has no model until the host publishes it");
+    t.set_model(rmodel(80));
+    res = sub(redit(80, 4, {rflight(11, 0, {rwp(1, 1)})}), kLoadoutSenderHost);
+    expect(res == RouteResult::Stored && t.seq() == 5, "the new mission's first edit is next in line");
+    // A pilot's copy.
+    RouteTable c;
+    RouteEdit r = redit(77, 0, {rflight(11, 0, {rwp(1, 1)})});
+    r.seq = 3;
+    r.epoch = 2;
+    expect(c.store_remote(r) && c.seq() == 3 && c.mission() == 77 && c.epoch() == 2, "a pilot keeps what the host sent");
+    expect(!c.store_remote(r), "an entry no newer than the held number is ignored");
+    RouteEdit r2 = r;
+    r2.seq = 4;
+    expect(c.store_remote(r2) && c.size() == 2 && c.since(3).size() == 1, "a newer entry is kept after it, in order");
+    RouteEdit r3 = r;
+    r3.mission_id = 78;
+    r3.seq = 5;
+    expect(c.store_remote(r3) && c.size() == 1 && c.mission() == 78, "an entry of another mission starts the copy over");
+    c.adopt_epoch(9);
+    expect(c.size() == 0 && c.mission() == 0 && c.epoch() == 9, "another generation drops the held entries");
+    c.clear_all();
+    expect(c.seq() == 0 && c.epoch() == 0, "clear_all forgets the count");
+}
+
+void route_loopback_tests() {
+    tprintf("route edits: through a host and pilots\n");
+    HostCore core;
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char*) {}, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    core.lobby_host("ALPHA", -1);
+    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 3});
+    core.set_route_model(rmodel(77));
+    MissionFetch f1, f2;
+    f1.enable_lobby("BRAVO", 0x1234u);
+    f2.enable_lobby("CHARLIE", 0x1234u);
+    f1.start("127.0.0.1", core.port(), 0x11u, test_auth(), nullptr, 400);
+    f2.start("127.0.0.1", core.port(), 0x22u, test_auth(), nullptr, 400);
+    auto wait = [&](auto pred) {
+        for (int i = 0; i < 1000 && !pred(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        return pred();
+    };
+    LobbyRosterMsg r1{}, r2{};
+    uint32_t rtt = 0;
+    wait([&] { return f1.roster(&r1, &rtt) && f2.roster(&r2, &rtt) && r1.your_seat != kNoSeat && r2.your_seat != kNoSeat; });
+    expect((r1.your_seat == 0 && r2.your_seat == 1) || (r1.your_seat == 1 && r2.your_seat == 0),
+           "the pilots sit in members 0 and 1 of flight 0 (the one in member 0 is the lead)");
+    MissionFetch& lead = r1.your_seat == 0 ? f1 : f2;
+    MissionFetch& wing = r1.your_seat == 0 ? f2 : f1;
+    const uint32_t lead_tag = r1.your_seat == 0 ? 0x11u : 0x22u;
+    const char* lead_name = r1.your_seat == 0 ? "BRAVO" : "CHARLIE";
+    uint32_t mission = 0, seq = 0;
+    // The lead's edit reaches the host and, from it, the other pilot.
+    RouteEdit e1 = redit(77, 0, {rflight(11, 0, {rwp(1, 1), rwp(3, 2)})});
+    e1.author = "FAKE";
+    e1.summary = "Hold 20 s";
+    lead.send_route(e1);
+    std::vector<RouteEdit> got2;
+    const bool relayed = wait([&] {
+        got2 = wing.routes_after(0, &mission, &seq);
+        return !got2.empty();
+    });
+    std::vector<RouteEdit> held = core.routes_after(0, &mission, &seq);
+    expect(relayed && held.size() == 1 && held[0].origin == lead_tag && held[0].seq == 1 && mission == 77 && got2[0].origin == lead_tag &&
+               got2[0].after.size() == 1 && got2[0].after[0].wps[1].x == 3 && got2[0].epoch == held[0].epoch,
+           "the lead's edit is kept by the host and handed to the other pilot with its origin");
+    expect(held[0].author == lead_name && got2[0].author == lead_name, "the author is the lobby's callsign of the sender, not the sent text");
+    // A wingman's, another mission's and a stale edit are refused; the valid one behind them lands.
+    wing.send_route(redit(77, 1, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(99, 1, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
+    lead.send_route(redit(77, 1, {rflight(11, 0, {rwp(4, 1)})}));
+    const bool second = wait([&] { return core.routes_after(0, &mission, &seq).size() == 2; });
+    held = core.routes_after(0, &mission, &seq);
+    expect(second && held[1].after[0].wps[0].x == 4 && held[1].base_seq == 1, "a wingman's, another mission's and a stale edit are refused");
+    // The refused pilots hear why, once.
+    RouteResult why = RouteResult::Stored, wing_why = RouteResult::Stored;
+    uint32_t why_base = 99, wing_base = 99;
+    // route_refusal reads once, so poll it by hand (wait() would read again); each edit may ride its own round.
+    bool told = false, wing_told = false;
+    for (int i = 0; i < 1000 && !(told && wing_told); ++i) {
+        RouteResult w = RouteResult::Stored;
+        uint32_t b = 0;
+        if (!(told && why == RouteResult::Stale) && lead.route_refusal(&w, &b)) {
+            why = w;
+            why_base = b;
+            told = why == RouteResult::Stale;
+        }
+        if (!wing_told && wing.route_refusal(&wing_why, &wing_base)) wing_told = true;
+        if (!(told && wing_told)) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    expect(told && why == RouteResult::Stale && why_base == 0, "the pilot of a stale edit is told so, with the base it had");
+    expect(wing_told && wing_why == RouteResult::NotLead && wing_base == 1, "the wingman is told it does not lead");
+    RouteResult again = RouteResult::Stored;
+    uint32_t again_base = 0;
+    expect(!lead.route_refusal(&again, &again_base), "a refusal is told once");
+    // Host edits: 12 more, so a pilot joining now needs two rounds (8 an answer).
+    for (uint32_t i = 0; i < 12; ++i) {
+        RouteEdit h = redit(77, 2 + i, {rflight(11, 0, {rwp(static_cast<float>(10 + i), 1)})});
+        h.summary = "host edit";
+        if (core.route_local(h) != RouteResult::Stored) break;
+    }
+    MissionFetch f3;
+    f3.enable_lobby("DELTA", 0x1234u);
+    f3.start("127.0.0.1", core.port(), 0x33u, test_auth(), nullptr, 400);
+    std::vector<RouteEdit> got3;
+    const bool late = wait([&] {
+        got3 = f3.routes_after(0, &mission, &seq);
+        return got3.size() == 14;
+    });
+    bool ordered = late;
+    for (size_t i = 0; i < got3.size(); ++i) ordered = ordered && got3[i].seq == i + 1;
+    expect(late && ordered && got3[13].origin == 0 && got3[13].author == "ALPHA" && got3[13].after[0].wps[0].x == 21,
+           "a pilot that joins later receives the whole table, in the host's order, 8 an answer");
+    // A new mission empties the table. A pilot's edit stamps the generation it holds (from the roster): sent before the new
+    // roster arrives it is refused WrongEpoch and the pilot is told; once the roster has come, its next edit is taken.
+    // The window is a round wide, so try a few missions until the first edit loses the race against the roster.
+    LobbyRosterMsg held_roster{};
+    lead.roster(&held_roster, &rtt);
+    bool stale_epoch = false;
+    uint32_t cur = 77;
+    uint32_t next = 0;
+    for (uint32_t k = 0; k < 6 && !stale_epoch; ++k) {
+        cur = 78 + k;
+        core.set_mission(std::vector<uint8_t>(10, static_cast<uint8_t>(2 + k)), cur, 10, SeatPlan{4, 3});
+        core.set_route_model(rmodel(cur));
+        core.routes_after(0, &mission, &seq);
+        next = seq;
+        lead.send_route(redit(cur, next, {rflight(11, 0, {rwp(5, 1)})}));
+        for (int i = 0; i < 300 && !stale_epoch; ++i) {
+            RouteResult w = RouteResult::Stored;
+            uint32_t b = 0;
+            if (lead.route_refusal(&w, &b)) stale_epoch = w == RouteResult::WrongEpoch;
+            if (!stale_epoch && core.routes_after(0, &mission, &seq).size() == 1) break;  // lost the race: stored
+            if (!stale_epoch) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        wait([&] {  // the roster with the new generation has come
+            LobbyRosterMsg rr{};
+            return lead.roster(&rr, &rtt) && rr.mission_id == cur;
+        });
+    }
+    expect(stale_epoch && core.routes_after(0, &mission, &seq).empty() && mission == cur,
+           "a pilot's edit made before the new roster arrived carries the old generation: refused WrongEpoch, and the pilot is told");
+    const uint32_t old_epoch = held_roster.route_epoch;
+    const bool learned = wait([&] {
+        LobbyRosterMsg rr{};
+        return lead.roster(&rr, &rtt) && rr.route_epoch != old_epoch;
+    });
+    core.routes_after(0, &mission, &seq);
+    lead.send_route(redit(cur, seq, {rflight(11, 0, {rwp(7, 1)})}));
+    const bool first = wait([&] { return core.routes_after(0, &mission, &seq).size() == 1; });
+    held = core.routes_after(0, &mission, &seq);
+    expect(learned && first && held[0].origin == lead_tag && held[0].after[0].wps[0].x == 7,
+           "once the roster has brought the generation, the pilot's next edit is taken");
+    RouteResult hr = core.route_local(redit(77, 0, {rflight(11, 0, {rwp(1, 1)})}));
+    expect(hr == RouteResult::WrongMission, "the host's edits are for the current mission");
+    hr = core.route_local(redit(cur, seq, {rflight(12, 5, {rwp(1, 1)})}));
+    expect(hr == RouteResult::Stored, "the host's edit of the current mission is taken");
+    const bool fresh = wait([&] {
+        got2 = wing.routes_after(0, &mission, &seq);
+        return mission == cur && got2.size() == 2;
+    });
+    expect(fresh, "a pilot's copy follows the new mission");
+    // While the lobby flies no route edit is taken, the host's or a pilot's; back in the menus they are again.
+    core.routes_after(0, &mission, &seq);
+    const uint32_t frozen_seq = seq;
+    core.set_lobby_launch(1u | kLaunchFlying);
+    hr = core.route_local(redit(cur, frozen_seq, {rflight(12, 5, {rwp(2, 1)})}));
+    expect(hr == RouteResult::Launched, "the host's route edit is refused while the lobby is flying");
+    lead.send_route(redit(cur, frozen_seq, {rflight(11, 0, {rwp(8, 1)})}));
+    bool launch_told = false;
+    wait([&] {
+        RouteResult w{};
+        uint32_t b = 0;
+        if (lead.route_refusal(&w, &b)) launch_told = w == RouteResult::Launched;
+        return launch_told;
+    });
+    core.routes_after(0, &mission, &seq);
+    expect(launch_told && seq == frozen_seq, "a pilot's route edit is refused while flying, the pilot is told, and the table did not move");
+    core.set_lobby_launch(1u);
+    hr = core.route_local(redit(cur, frozen_seq, {rflight(12, 5, {rwp(2, 1)})}));
+    expect(hr == RouteResult::Stored, "route edits are taken again when the lobby is back in the menus");
+    // Entries over one datagram cross the link: a pilot's own flight at the waypoint limit (with its before), and the host's
+    // line-up of nine flights near the size cap, which the pilot must receive whole.
+    core.routes_after(0, &mission, &seq);
+    std::vector<RouteWaypoint> big;
+    for (int i = 0; i < 44; ++i) big.push_back(rwp(static_cast<float>(100 + i), 1));
+    RouteEdit pe = redit(cur, seq, {rflight(11, 0, big)});
+    pe.summary = std::string(79, 'p');
+    const size_t pe_bytes = route_edit_size(pe);
+    lead.send_route(pe);
+    const uint32_t pe_base = seq;
+    std::vector<RouteEdit> pgot;
+    const bool pilot_big = wait([&] {
+        pgot = wing.routes_after(pe_base, &mission, &seq);
+        return !pgot.empty();
+    });
+    expect(pe_bytes > 1400 && pilot_big && pgot[0].after.size() == 1 && pgot[0].after[0].wps.size() == 44 && pgot[0].after[0].wps[43].x == 143,
+           "a pilot's edit of over one datagram is taken by the host and reaches the other pilot whole");
+    core.routes_after(0, &mission, &seq);
+    const int secs[9] = {13, 40, 31, 20, 21, 22, 23, 24, 25};
+    const int keys[9] = {6, 1, 9, 20, 21, 22, 23, 24, 25};
+    size_t per = 44;
+    RouteEdit le;
+    for (; per > 1; --per) {
+        std::vector<RouteFlight> fl;
+        for (int i = 0; i < 9; ++i) fl.push_back(rflight(secs[i], keys[i], std::vector<RouteWaypoint>(per, rwp(1, 1))));
+        le = redit(cur, seq, fl, RouteKind::LineUp);
+        le.before.clear();
+        le.summary = "Line-up";
+        if (route_edit_size(le) <= 5900) break;
+    }
+    const size_t le_bytes = route_edit_size(le);
+    const uint32_t le_base = seq;
+    hr = core.route_local(le);
+    std::vector<RouteEdit> lgot;
+    const bool lined = wait([&] {
+        lgot = wing.routes_after(le_base, &mission, &seq);
+        return !lgot.empty();
+    });
+    expect(le_bytes > 5000 && le_bytes <= kRouteEditMax && hr == RouteResult::Stored && lined && lgot[0].after.size() == 9 &&
+               lgot[0].after[8].wps.size() == per,
+           "a host line-up entry near the size cap is stored and reaches a pilot whole");
+    f1.stop();
+    f2.stop();
+    f3.stop();
+    core.stop(false);
+}
+
 void mission_content_tests() {
     tprintf("mission content list (what a shared mission uses)\n");
     namespace hk = LazyWorks::SF2Patch::hooks;
@@ -12717,7 +14523,7 @@ void gen_filter_tests() {
     expect(hk::host_check_pilot(mis, gpool, client, true).empty(), "ground-only host check: the client's extra ground types do not count");
     expect(hk::host_check_pilot(mis, gpool, {{'G', "SA-2", 3}}, true) == "missing: F-4E", "ground-only host check: a missing aircraft is still reported");
     // What a v20 parse (no ground-only line) makes of a ground-only sidecar: a full filter with no aircraft. This is why
-    // the protocol is v21: such a client would hide every aircraft.
+    // the protocol is v21 (now v22): such a client would hide every aircraft.
     const std::string old_text = gl.substr(gl.find("shared=G"));
     const hk::SharedTypes old_view = hk::parse_shared(old_text);
     expect(!old_view.ground_only && old_view.aircraft.empty() && !old_view.empty(), "v20 parse: a ground-only set reads as a full filter without aircraft");
@@ -13133,13 +14939,13 @@ void seat_picker_tests() {
         uint8_t out[sizeof(LobbyRosterMsg) + 8];
         const size_t n = encode(r, out, sizeof(out));
         LobbyRosterMsg back{};
-        expect(n == 629 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+        expect(n == 635 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
                    back.flight_count == 64 && back.flights[63].index == 63 && back.flights[63].seats == 4,
-               "roster_lists_64_flights: 629 bytes (it was 677 with 16 flights), sealed 653 of 1024, decoded intact");
+               "roster_lists_64_flights: 635 bytes (629 before v22, 677 with 16 flights), sealed 659 of 1024, decoded intact");
         LobbyRosterMsg bad = r;
         bad.flights[5].index = static_cast<uint8_t>(kSeatFlights);
         expect(decode(out, encode(bad, out, sizeof(out)), back) == Status::BadType, "roster: a flight index past 63 is refused");
-        expect(kVersion == 21, "the ground-only shared set is protocol v21");
+        expect(kVersion >= 21, "the ground-only shared set is protocol v21 or later");
     }
     // The model: three bases, flights in file order, a flight of 8, a lost seat, pilots in every state.
     auto flight = [](int index, const char* name, const char* type, const char* task, const char* base, int members, int start = 0) {
@@ -13213,6 +15019,14 @@ void seat_picker_tests() {
         hb.seat = 0;
         Pilot nr;
         nr.seat = 0;
+        Pilot rb;
+        rb.briefing = rb.ready = true;
+        rb.seat = 0;
+        Pilot nb;
+        nb.briefing = true;
+        nb.seat = 0;
+        expect(pilot_status(rb, false) == L"Ready" && pilot_status(nb, false) == L"In briefing",
+               "pilot status: a Ready pilot in the briefing reads Ready, one not Ready reads In briefing");
         expect(pilot_status(hb, true) == L"Host, in briefing" && pilot_status(hb, false) == L"In briefing" && pilot_status(nr, true) == L"Not ready",
                "pilot status: the host in the briefing reads Host, in briefing on the Pilots tab; Not ready");
         expect(pilots_of(rows, 7, {"HOST"})[0].lacks == false, "pilots_of: the host is never marked Can't fly");
@@ -13538,6 +15352,982 @@ void full_session_fetch_tests() {
     h.core.stop(false);
 }
 
+perf::Aircraft perf_test_jet(float sl_thrust) {
+    perf::Aircraft a;
+    a.stall = 70.0f;
+    a.cruise = 200.0f;
+    a.climb = 250.0f;
+    a.empty_kg = 8000.0f;
+    a.fuel_kg = 2000.0f;
+    perf::Component c;
+    c.cd0_a = 0.5f;
+    c.cdl_a = 1.0f;
+    c.cl0_a = 0.5f;
+    c.cla_a = 100.0f;
+    c.cd0_mach.y = {1.0f, 1.0f};
+    c.cl0_mach.y = {1.0f, 1.0f};
+    c.cla_mach.y = {1.0f, 1.0f};
+    c.cdl_alpha.x0 = 0.0f;
+    c.cdl_alpha.dx = 1.0f;
+    for (int d = 0; d <= 8; ++d) c.cdl_alpha.y.push_back(0.05f * static_cast<float>(d * d));  // 0.05 * alpha^2
+    a.parts.push_back(c);
+    a.engine.sl_thrust_dry = sl_thrust;
+    a.engine.mil_share = 0.8f;
+    a.engine.dry_mach.dx = 0.1f;
+    a.engine.dry_mach.y = {1.1f, 1.1f};
+    a.engine.mach_limit_dry = 0.98f;
+    a.power_ok = true;
+    return a;
+}
+
+void perf_climb_tests() {
+    tprintf("climb rate\n");
+    namespace P = LazyWorks::SF2Patch::perf;
+    const P::Aircraft jet = perf_test_jet(60000.0f);
+    const float low = P::climb_rate(jet, {}, 200.0f, 0.0f);
+    const float high = P::climb_rate(jet, {}, 200.0f, 8000.0f);
+    expect(std::isfinite(low) && low > 0.0f, "perf_climb_rate_sign: positive at low altitude and moderate TAS");
+    expect(!std::isfinite(high) || high < low, "perf_climb_rate_sign: lower at higher altitude");
+    P::Aircraft no_power = jet;
+    no_power.power_ok = false;
+    expect(std::isnan(P::climb_rate(no_power, {}, 200.0f, 0.0f)), "perf_climb_rate_sign: NaN without power data");
+    const float a = 200.0f / P::isa(0.0f).sound;
+    const float want = (P::mil_thrust_n(jet.engine, a, 0.0f) - P::drag_n(jet, {}, 200.0f, 0.0f)) * 200.0f /
+                       (P::total_mass(jet, {}) * P::kGravity);
+    expect(std::fabs(low - want) < 1e-3f, "perf_climb_rate_sign: (thrust - drag) x TAS / weight");
+}
+
+void route_check_ceiling_climb_tests() {
+    tprintf("route check ceiling and climb\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // Take-off, depart, then a leg: from alt0 to alt1 over `secs` seconds at 100 m/s.
+    auto mk = [](float alt0, float alt1, float secs, R::Cmd c1 = R::Cmd::Depart) {
+        R::Flight f;
+        f.alignment = "friendly";
+        f.target_area = "Tiran";
+        f.start = 1000.0f;
+        for (int i = 0; i < 3; ++i) {
+            R::Waypoint w;
+            w.cmd = i == 0 ? R::Cmd::Takeoff : (i == 1 ? c1 : R::Cmd::Waypoint);
+            w.z = i == 2 ? 100.0f * secs : 0.0f;
+            w.alt = i == 2 ? alt1 : alt0;
+            w.speed_tas = 100.0f;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    auto run = [&](const R::Flight& f, const R::CheckInput& ci, R::Plan* keep = nullptr) {
+        R::Plan p;
+        p.flights.push_back(f);
+        if (keep) *keep = p;
+        return R::check_plan(p, {0}, ci);
+    };
+    auto has = [](const std::vector<R::Issue>& v, R::Problem what) {
+        for (const R::Issue& i : v)
+            if (i.what == what) return true;
+        return false;
+    };
+    {
+        R::CheckInput in;
+        in.ceiling = [](int) { return 12000.0f; };
+        const auto over = run(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint), in);
+        expect(has(over, R::Problem::OverCeiling) && std::fabs(over.back().value - 12500.0f) < 0.1f, "check_ceiling_over: 12500 m over a 12000 m ceiling");
+        R::Plan p;
+        p.flights.push_back(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint));
+        expect(R::issue_text(p, over.back(), 0, -1) == L"Above the ceiling (39400 ft)", "check_ceiling_over: the sentence");
+        expect(!has(run(mk(5000.0f, 11900.0f, 600.0f, R::Cmd::Waypoint), in), R::Problem::OverCeiling), "check_ceiling_over: 11900 m is fine");
+        in.ceiling = [nan](int) { return nan; };
+        expect(!has(run(mk(5000.0f, 12500.0f, 600.0f, R::Cmd::Waypoint), in), R::Problem::OverCeiling), "check_ceiling_over: unknown ceiling is not red");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 20.0f; };
+        const R::Flight steep = mk(0.0f, 3000.0f, 60.0f, R::Cmd::Waypoint);
+        const auto v = run(steep, in);
+        expect(has(v, R::Problem::TooSteep) && std::fabs(v.back().value - 50.0f) < 0.01f, "check_climb_too_steep: needs 50 m/s, has 20");
+        in.climb = [](int, float, float) { return 60.0f; };
+        expect(!has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: 60 m/s is enough");
+        in.climb = [nan](int, float, float) { return nan; };
+        expect(!has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: unknown is not red");
+        in.climb = [](int, float, float) { return 0.0f; };
+        expect(has(run(steep, in), R::Problem::TooSteep), "check_climb_too_steep: no climb at all is red");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 0.5f; };
+        expect(!has(run(mk(3000.0f, 0.0f, 10.0f, R::Cmd::Waypoint), in), R::Problem::TooSteep), "check_descent_never_steep");
+        R::Flight f = mk(0.0f, 3000.0f, 60.0f, R::Cmd::Waypoint);
+        f.wps[1].alt = 3000.0f;  // the take-off to depart leg climbs 3000 m in 0 s of horizontal travel
+        f.wps[1].z = 6000.0f;
+        f.wps[2].alt = 3000.0f;
+        f.wps[2].z = 6000.0f;
+        f.wps[1].cmd = R::Cmd::Depart;
+        expect(!has(run(f, in), R::Problem::TooSteep), "check_climb_skips_takeoff_leg: take-off to depart is the game's own climb");
+        f.wps[1].cmd = R::Cmd::Waypoint;
+        expect(has(run(f, in), R::Problem::TooSteep), "check_climb_skips_takeoff_leg: the same leg to a plain waypoint is checked");
+    }
+    {
+        R::CheckInput in;
+        in.climb = [](int, float, float) { return 21.336f; };  // 4200 ft/min
+        R::Plan p;
+        // 6800 ft/min = 34.544 m/s: 2072.64 m in 60 s
+        p.flights.push_back(mk(0.0f, 2072.64f, 60.0f, R::Cmd::Waypoint));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(!v.empty() && R::issue_text(p, v.back(), 0, -1) == L"Climb too steep: needs 6800 ft/min, best 4200 ft/min",
+               "check_climb_text: unit 0 in ft/min rounded to 100");
+        expect(!v.empty() && R::issue_text(p, v.back(), 1, -1) == L"Climb too steep: needs 2070 m/min, best 1280 m/min",
+               "check_climb_text: other units in m/min rounded to 10");
+    }
+}
+
+void perf_card_tests() {
+    tprintf("performance card math\n");
+    {
+        perf::Table t;
+        expect(t.at(3.0f) == 1.0f, "an empty table is 1");
+        t.x0 = 1.0f;
+        t.dx = 2.0f;
+        t.y = {0.0f, 4.0f, 8.0f};
+        expect(std::fabs(t.at(2.0f) - 2.0f) < 1e-5f && std::fabs(t.at(4.0f) - 6.0f) < 1e-5f, "a table interpolates");
+        expect(t.at(-5.0f) == 0.0f && t.at(99.0f) == 8.0f, "a table clamps at both ends");
+    }
+    const perf::Aircraft jet = perf_test_jet(60000.0f);
+    const perf::Card c = perf::card(jet, {});
+    expect(std::fabs(c.takeoff - 1.2f * 70.0f) < 1e-4f && std::fabs(c.approach - 1.8f * 70.0f) < 1e-4f,
+           "take-off is 1.2 and approach 1.8 times the stall speed");
+    expect(c.stall == 70.0f && c.climb == 250.0f && c.cruise == 200.0f, "stall, climb and cruise come from FlightControl");
+
+    // 200 m/s at sea level: q = 24500 Pa; weight 10000 kg; alpha = (W/q - 0.5) / 100 rad; CDL table = 0.05 alpha^2.
+    const float q = 0.5f * 1.225f * 200.0f * 200.0f;
+    const float w = 10000.0f * 9.80665f;
+    const float alpha_deg = (w / q - 0.5f) / 100.0f * (180.0f / 3.14159265f);
+    const float cdl = 0.05f * alpha_deg * alpha_deg;
+    const float want = q * (0.5f + 1.0f * cdl);
+    const float got = perf::drag_n(jet, {}, 200.0f, 0.0f);
+    expect(std::fabs(got - want) / want < 0.005f, "drag solves alpha for L = W (within 0.5%)");
+
+    // A store: its drag area times q, plus the induced change from its mass.
+    perf::Aircraft heavier = jet;
+    heavier.fuel_kg += 500.0f;
+    const float with_store = perf::drag_n(jet, {{500.0f, 0.44f}}, 200.0f, 0.0f);
+    const float expect_store = perf::drag_n(heavier, {}, 200.0f, 0.0f) + q * 0.44f;
+    expect(std::fabs(with_store - expect_store) / expect_store < 0.001f, "a store adds q x its area and its weight's induced drag");
+    expect(with_store > got + q * 0.44f, "the store's mass raises the induced drag too");
+
+    const float mach = 200.0f / perf::isa(0.0f).sound;
+    const float thrust = 60000.0f * 0.8f * 1.1f;
+    expect(std::fabs(perf::mil_thrust_n(jet.engine, mach, 0.0f) - thrust) < 1.0f, "mil thrust = SLThrustDry x mil share x dry Mach table");
+    expect(std::fabs(c.cruise_power - got / thrust) < 0.002f && c.cruise_power > 0.3f && c.cruise_power < 0.4f,
+           "cruise power = drag over mil thrust");
+    expect(!c.over, "a strong engine is not over");
+    const perf::Card weak = perf::card(perf_test_jet(15000.0f), {});
+    expect(weak.over && weak.cruise_power >= 1.0f, "over is true at 1.0 or more of mil thrust");
+    expect(perf::card(jet, {{2000.0f, 0.44f}}).cruise_power > c.cruise_power, "a load raises cruise power");
+
+    {
+        const perf::Store bomb{340.0f, 0.015f}, rack{100.0f, 0.011f}, pylon{57.0f, 0.03f};
+        const perf::Store six = perf::station_store(bomb, 6, rack, pylon);
+        expect(std::fabs(six.mass_kg - (57.0f + 100.0f + 6 * 340.0f)) < 1e-3f &&
+                   std::fabs(six.cda_m2 - (0.03f + 0.011f + 6 * 0.015f)) < 1e-6f,
+               "a station counts quantity x weapon, the rack once and the pylon once");
+        const perf::Store bare = perf::station_store(bomb, 1, {}, {});
+        expect(bare.mass_kg == 340.0f && perf::station_store(bomb, 0, {}, pylon).mass_kg == 57.0f,
+               "no rack or pylon adds nothing; quantity 0 leaves the pylon only");
+        perf::Aircraft jet2 = jet;
+        const float one = perf::drag_n(jet2, {perf::station_store(bomb, 1, {}, {})}, 200.0f, 0.0f);
+        const float many = perf::drag_n(jet2, {six}, 200.0f, 0.0f);
+        expect(many > one, "a six-bomb rack costs more than one bomb");
+    }
+    perf::Aircraft no_power = jet;
+    no_power.power_ok = false;
+    const perf::Card np = perf::card(no_power, {});
+    expect(std::isnan(np.cruise_power) && !np.over && np.stall == 70.0f, "missing power data leaves a dash, not the speeds");
+    perf::Aircraft no_lift = jet;
+    no_lift.parts[0].cla_a = 0.0f;
+    expect(std::isnan(perf::card(no_lift, {}).cruise_power), "no lift slope gives no drag");
+    expect(perf::mil_thrust_n(jet.engine, 0.99f, 0.0f) == 0.0f && perf::mil_thrust_n(jet.engine, 0.97f, 0.0f) > 0.0f &&
+               perf::mil_thrust_n(jet.engine, 0.97f, 0.0f) < perf::mil_thrust_n(jet.engine, 0.5f, 0.0f),
+           "dry thrust fades out at the Mach limit");
+}
+
+// The edit modal's pure preview.
+void brief_modal_tests() {
+    tprintf("brief modal\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    // OYSTER as board 21 has it: Take-off, Depart, Marshal, Waypoint 4, IP, Tiran (target), Waypoint 7; 10 km a leg at 150 m/s TAS.
+    auto flight_of = [](const std::vector<R::Cmd>& cmds) {
+        R::Flight f;
+        f.name = "OYSTER";
+        f.alignment = "friendly";
+        f.mission_type = "Strike";
+        f.target_area = "Tiran";
+        f.start = 1000.0f;
+        float x = 0;
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.objective = c == R::Cmd::Objective;
+            w.x = x;
+            x += 10000;
+            w.alt = c == R::Cmd::Takeoff ? 0.0f : 3000.0f;
+            w.speed_tas = 150;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    const std::vector<R::Cmd> board = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Marshal, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective, R::Cmd::Waypoint};
+    R::Plan plan;
+    plan.flights.push_back(flight_of(board));
+    R::CheckInput none;  // no limits, no power: nothing is judged
+    B::LegFields speed200;
+    speed200.speed = L"300";
+
+    {
+        const B::Preview pv = B::preview_leg(plan, 0, 3, speed200, 0, 0, none);
+        bool others_same = pv.valid && pv.after.flights[0].wps.size() == 7;
+        for (size_t i = 0; others_same && i < 7; ++i)
+            if (i != 4) others_same = B::detail::wp_same(pv.after.flights[0].wps[i], plan.flights[0].wps[i]);
+        const R::Waypoint& w = pv.after.flights[0].wps[4];
+        expect(others_same && w.set_speed && !w.set_alt && std::fabs(w.speed_tas - R::tas_from_ias(300.0f / 1.94268f, 3000.0f)) < 0.01f,
+               "modal: a speed edit changes only the leg leaving the point, marked as set");
+        expect(pv.after.flights[0].start == plan.flights[0].start && std::isnan(pv.after.flights[0].tot_target), "modal: the flight's start and TOT stay");
+    }
+    {
+        R::CheckInput pw;
+        pw.power = [](int, float tas, float) { return tas / 300.0f; };
+        const B::Preview pv = B::preview_leg(plan, 0, 3, speed200, 0, 0, pw);
+        const float was = 150.0f / 300.0f, now = R::tas_from_ias(300.0f / 1.94268f, 3000.0f) / 300.0f;
+        const std::wstring power = L"Power on this leg: " + std::to_wstring(std::lround(was * 100)) + L"% \u2192 " + std::to_wstring(std::lround(now * 100)) + L"% mil";
+        expect(pv.lines.size() == 4 && pv.lines[0].rfind(L"Arrive IP: ", 0) == 0 && pv.lines[1].rfind(L"Arrive Tiran: ", 0) == 0 &&
+                   pv.lines[2].rfind(L"Arrive Waypoint 7: ", 0) == 0 && pv.lines[3] == power,
+               "modal: the preview lists the new arrivals of the following points and the power on the leg");
+        const float a = R::arrival(plan.flights[0], 4), b = R::arrival(pv.after.flights[0], 4);
+        expect(pv.lines[0] == L"Arrive IP: " + B::clock_text(a, 0) + L" \u2192 " + B::clock_text(b, 0) && b < a, "modal: a faster leg arrives earlier, old then new");
+    }
+    {  // a late flight: the target TOT was met before the edit
+        R::CheckInput lim;
+        lim.limits = [](int) { return std::optional<R::Limits>(R::Limits{20.0f, 400.0f, 0.95f}); };
+        R::Plan p = plan;
+        p.flights[0].tot_target = R::tot(p.flights[0]).value();
+        B::LegFields slow;
+        slow.speed = L"60";
+        const B::Preview pv = B::preview_leg(p, 0, 3, slow, 0, 0, lim);
+        expect(pv.valid && pv.red_note.rfind(L"Reaches Tiran ", 0) == 0 && pv.red_note.find(L" late for TOT ") != std::wstring::npos,
+               "modal: an edit that makes the flight late has the reason as the red note, and stays valid");
+        expect(B::preview_leg(p, 0, 3, B::LegFields{}, 0, 0, lim).red_note.empty(), "modal: an edit that adds no problem has no red note");
+    }
+    {
+        B::LegFields c;
+        c.use_cruise = true;
+        c.cruise_ias = 120.0f;
+        R::Plan p = plan;
+        p.flights[0].wps[4].set_speed = true;
+        const B::Preview pv = B::preview_leg(p, 0, 3, c, 0, 0, none);
+        const R::Waypoint& w = pv.after.flights[0].wps[4];
+        expect(pv.valid && !w.set_speed && std::fabs(w.speed_tas - R::tas_from_ias(120.0f, 3000.0f)) < 0.01f, "modal: use cruise sets the type's cruise and clears set_speed");
+        c.cruise_ias = std::numeric_limits<float>::quiet_NaN();
+        const B::Preview nan = B::preview_leg(p, 0, 3, c, 0, 0, none);
+        expect(!nan.valid && nan.error == L"Cruise speed unknown for this aircraft" && B::same_plan(nan.after, p), "modal: use cruise without a known cruise is refused");
+    }
+    {
+        B::LegFields f;
+        f.speed = L"abc";
+        const B::Preview s = B::preview_leg(plan, 0, 3, f, 0, 0, none);
+        expect(!s.valid && s.error == L"Speed: type a number" && B::same_plan(s.after, plan) && s.lines.empty(), "modal: a bad speed names the field and leaves the plan");
+        f = {};
+        f.alt = L"high";
+        expect(B::preview_leg(plan, 0, 3, f, 0, 0, none).error.rfind(L"Altitude", 0) == 0, "modal: a bad altitude names the field");
+        f = {};
+        f.hold = L"-5";
+        expect(B::preview_leg(plan, 0, 3, f, 0, 0, none).error.rfind(L"Hold", 0) == 0, "modal: a negative hold names the field");
+        expect(!B::preview_leg(plan, 0, 7, speed200, 0, 0, none).valid && !B::preview_leg(plan, 5, 3, speed200, 0, 0, none).valid, "modal: no such leg or flight");
+        const B::Preview last = B::preview_leg(plan, 0, 6, speed200, 0, 0, none);
+        expect(!last.valid && last.error == L"No leg after the last point" && B::same_plan(last.after, plan), "modal: no speed edit after the last point");
+        f = {};
+        f.alt = L"10000";
+        expect(B::preview_leg(plan, 0, 6, f, 0, 0, none).valid && B::preview_leg(plan, 0, 0, speed200, 0, 0, none).after.flights[0].wps[1].set_speed,
+               "modal: the last point takes an altitude; the take-off row's speed is the leg to Depart");
+    }
+    {
+        B::LegFields h;
+        h.hold = L"1:40";
+        const B::Preview pv = B::preview_leg(plan, 0, 2, h, 0, 0, none);
+        expect(pv.valid && pv.after.flights[0].wps[2].loiter == 100.0f && pv.lines.size() == 4 && pv.lines[0].rfind(L"Arrive Waypoint 4: ", 0) == 0,
+               "modal: a hold is set at the point and moves the later arrivals");
+    }
+    {  // clock text, board 21 convention
+        const int origin = 13 * 3600 + 27 * 60 + 10;
+        expect(B::parse_clock(L"14:02:30", origin) == 2120.0f && B::parse_clock(L"14:02", origin) == 2090.0f && B::parse_clock(L" 14:02:30 ", origin) == 2120.0f,
+               "modal: parse_clock reads a time of day against the mission start");
+        expect(B::parse_clock(L"0:10:00", -1) == 600.0f && B::parse_clock(L"25:00", origin) == std::nullopt && B::parse_clock(L"25:00", -1) == 90000.0f,
+               "modal: without a mission start it is a mission time; hours stay below 24 with one");
+        expect(B::parse_clock(L"00:05", 85800) == 900.0f, "modal: parse_clock takes the nearest time across midnight");
+        expect(!B::parse_clock(L"", origin) && !B::parse_clock(L"abc", origin) && !B::parse_clock(L"14", origin) && !B::parse_clock(L"14:61", origin) &&
+                   !B::parse_clock(L"14:02:61", origin) && !B::parse_clock(L"14:02:30:1", origin) && !B::parse_clock(L"-1:00", origin) && !B::parse_clock(L"14::30", origin),
+               "modal: parse_clock refuses junk");
+        expect(B::clock_text(*B::parse_clock(L"14:02:30", origin), origin) == L"14:02:30", "modal: parse_clock round-trips with clock_text");
+    }
+    expect(B::parse_hold(L"1:40") == 100.0f && B::parse_hold(L"100") == 100.0f && B::parse_hold(L"0:00") == 0.0f && B::parse_hold(L" 2:05 ") == 125.0f &&
+               !B::parse_hold(L"-5") && !B::parse_hold(L"1:75") && !B::parse_hold(L"x") && !B::parse_hold(L"") && !B::parse_hold(L"1:") && !B::parse_hold(L"1.5"),
+           "modal: parse_hold cases");
+    {
+        R::Plan agreed = plan;
+        agreed.flights[0].start = 777.0f;
+        agreed.flights[0].wps[3].alt = 1234.0f;
+        const R::Flight r = B::reset_flight(agreed, 0);
+        R::Plan back = plan;
+        back.flights[0] = r;
+        expect(B::same_plan(back, agreed) && B::reset_flight(agreed, 3).wps.empty() && B::reset_flight(agreed, -1).wps.empty(), "modal: reset route is the agreed flight");
+    }
+    {  // cascade: Take-off, Depart, three waypoints, IP, target
+        R::Plan p;
+        p.flights.push_back(flight_of({R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective}));
+        B::LegFields a;
+        a.alt = L"10000";
+        a.cascade_alt = true;
+        const B::Preview pv = B::preview_leg(p, 0, 2, a, 0, 0, none);
+        const float m = 10000.0f * 0.3048f;
+        const auto& w = pv.after.flights[0].wps;
+        expect(pv.valid && w[2].alt == m && w[3].alt == m && w[4].alt == m && w[5].alt == 3000.0f && w[6].alt == 3000.0f && w[3].set_alt && w[4].set_alt && !w[5].set_alt,
+               "modal: cascade sets the point and the nav points after it up to the IP");
+        expect(pv.lines.size() == 3 && pv.lines[0].rfind(L"Waypoint 3 altitude: ", 0) == 0 && pv.lines[2].rfind(L"Waypoint 5 altitude: ", 0) == 0,
+               "modal: the cascade preview lists every point it changes");
+        a.cascade_alt = false;
+        const B::Preview one = B::preview_leg(p, 0, 2, a, 0, 0, none);
+        expect(one.lines.size() == 1 && one.after.flights[0].wps[3].alt == 3000.0f, "modal: without cascade only that point changes");
+    }
+    {  // flight modal: take-off and TOT
+        R::Plan p = plan;
+        p.flights[0].tot_target = 2000.0f;
+        p.flights[0].set_tot = true;
+        B::FlightFields ff;
+        ff.tot = L"-";
+        const B::Preview clr = B::preview_flight(p, 0, ff, 0, none);
+        expect(clr.valid && std::isnan(clr.after.flights[0].tot_target) && !clr.after.flights[0].set_tot, "modal: a TOT of - clears the target");
+        ff.tot = L"none";
+        expect(std::isnan(B::preview_flight(p, 0, ff, 0, none).after.flights[0].tot_target), "modal: a TOT of none clears the target");
+        ff.tot = L"";
+        const B::Preview keep = B::preview_flight(p, 0, ff, 0, none);
+        expect(keep.valid && keep.after.flights[0].tot_target == 2000.0f && keep.lines.empty() && keep.red_note.empty(), "modal: empty fields change nothing");
+        ff.tot = L"0:40:00";
+        ff.takeoff = L"0:20:00";
+        const B::Preview both = B::preview_flight(p, 0, ff, 0, none);
+        const R::Flight& f = both.after.flights[0];
+        expect(both.valid && f.tot_target == 2400.0f && f.set_tot && f.start == 1200.0f && both.lines.size() == 3 && both.lines[0] == L"Take-off: 0:16:40 \u2192 0:20:00",
+               "modal: take-off and TOT are set, and the preview shows both");
+        ff.tot = L"zz";
+        const B::Preview bad = B::preview_flight(p, 0, ff, 0, none);
+        expect(!bad.valid && bad.error.rfind(L"TOT", 0) == 0 && B::same_plan(bad.after, p), "modal: a bad TOT names the field");
+        ff = {};
+        ff.takeoff = L"1:2";
+        expect(!B::preview_flight(p, 0, ff, 0, none).valid, "modal: a bad take-off is refused");
+        R::CheckInput lim;
+        ff = {};
+        ff.takeoff = L"0:30:00";  // 800 s later than planned, against a TOT of 2000
+        const B::Preview late = B::preview_flight(p, 0, ff, 0, lim);
+        expect(late.valid && late.red_note.find(L" late for TOT ") != std::wstring::npos, "modal: a later take-off turns the flight late");
+    }
+    {  // the popup's pre-fill texts, the unchanged-field rule and the change summaries
+        expect(B::speed_number(150.0f, 0) == L"291" && B::speed_number(150.0f, 1) == L"540", "modal: a speed is filled as a number in the display unit");
+        expect(B::alt_number(1000.0f, 0) == L"3281" && B::alt_number(1000.0f, 1) == L"1000", "modal: an altitude is filled as a number in the display unit");
+        expect(B::hold_text(100.0f) == L"1:40" && B::hold_text(0.0f) == L"0:00" && B::hold_text(3725.0f) == L"62:05", "modal: a hold is filled as m:ss");
+        expect(B::unless_unchanged(L"292", L"292").empty() && B::unless_unchanged(L"300", L"292") == L"300" && B::unless_unchanged(L" 292 ", L"292").empty(),
+               "modal: a field left as filled counts as empty");
+        expect(B::edit_summary_leg("OYSTER", 3) == "OYSTER edited Waypoint 4" && B::edit_summary_flight("OYSTER") == "OYSTER changed its times" &&
+                   B::edit_summary_reset("OYSTER") == "OYSTER reset its route",
+               "modal: the change summaries name the flight");
+    }
+}
+
+// The lobby brief's rows and texts.
+void brief_v2_state_tests() {
+    tprintf("brief v2 state\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    namespace D = LazyWorks::SF2Patch::deco;
+    // Board 20's OYSTER: Take-off, Depart, Marshal (hold 1:40), Waypoint 4, IP, Tiran (target), Waypoint 7.
+    auto board_flight = []() {
+        R::Flight f;
+        f.name = "OYSTER";
+        f.type = "A-4B";
+        f.alignment = "friendly";
+        f.mission_type = "Strike";
+        f.target_area = "Tiran";
+        f.start = 13 * 3600 + 29 * 60 + 30;
+        const R::Cmd cmds[] = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Marshal, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective, R::Cmd::Waypoint};
+        float x = 0;
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.objective = c == R::Cmd::Objective;
+            w.x = x;
+            x += 10000;
+            w.alt = c == R::Cmd::Takeoff ? 0.0f : 3000.0f;
+            w.speed_tas = 150;
+            f.wps.push_back(w);
+        }
+        f.wps[2].loiter = 100;
+        return f;
+    };
+    auto plan_of = [&](size_t points) {
+        R::Plan p;
+        R::Flight f = board_flight();
+        while (f.wps.size() < points) f.wps.push_back(f.wps.back());
+        f.wps.resize(points);
+        p.flights.push_back(f);
+        return p;
+    };
+    {  // v2_state_select_flight_resets_leg
+        const R::Plan p = plan_of(7);
+        B::State s;
+        s.wp = 5;
+        s.scroll = 3;
+        s.group = 2;
+        s = B::select_flight(s, p, 0);
+        expect(s.flight == 0 && s.wp == 0 && s.scroll == 0 && s.group == 2, "v2_state_select_flight_resets_leg");
+        s = B::select_flight(s, p, 9);
+        expect(s.flight == -1 && s.wp == -1, "v2_state_select_flight_resets_leg: out of range selects none");
+    }
+    {  // v2_state_select_wp_scrolls
+        const R::Plan p = plan_of(12);
+        B::State s = B::select_flight({}, p, 0);
+        s = B::select_wp(s, p, 9, 7);
+        expect(s.wp == 9 && s.scroll == 3, "v2_state_select_wp_scrolls: wp 9 of 12, 7 rows -> scroll 3");
+        s = B::select_wp(s, p, 4, 7);
+        expect(s.wp == 4 && s.scroll == 3, "v2_state_select_wp_scrolls: a visible row does not scroll");
+        s = B::select_wp(s, p, 1, 7);
+        expect(s.wp == 1 && s.scroll == 1, "v2_state_select_wp_scrolls: up scrolls to the row");
+    }
+    {  // v2_state_step_clamps
+        const R::Plan p = plan_of(12);
+        B::State s = B::select_flight({}, p, 0);
+        s = B::step_wp(s, p, -1, 7);
+        expect(s.wp == 0 && s.scroll == 0, "v2_state_step_clamps: at the top");
+        s = B::step_wp(s, p, 100, 7);
+        expect(s.wp == 11 && s.scroll == 5, "v2_state_step_clamps: at the end");
+        s = B::step_wp(s, p, 1, 7);
+        expect(s.wp == 11 && s.scroll == 5, "v2_state_step_clamps: stays at the end");
+    }
+    {  // v2_state_plan_changed_cancels
+        const R::Plan big = plan_of(12), shrunk = plan_of(7);
+        B::State s = B::select_flight({}, big, 0);
+        s = B::select_wp(s, big, 10, 7);
+        const uint64_t g = s.plan_gen;
+        s = B::on_plan_changed(s, shrunk);
+        expect(s.wp == 6 && s.flight == 0 && s.plan_gen != g && s.scroll <= 6, "v2_state_plan_changed_cancels: wp clamped, plan_gen bumped");
+        B::State none = B::select_flight({}, big, 0);
+        none.wp = -1;
+        none = B::on_plan_changed(none, shrunk);
+        expect(none.flight == 0 && none.wp == -1, "v2_state_plan_changed_cancels: no leg selected stays so");
+        s = B::on_plan_changed(s, R::Plan{});
+        expect(s.flight == -1 && s.wp == -1, "v2_state_plan_changed_cancels: no flights");
+    }
+    {  // v2_toolbar_rules
+        const R::Plan p = plan_of(7);
+        B::State s = B::select_flight({}, p, 0);
+        const wchar_t* why = L"Only the lead edits";
+        for (int wp = 0; wp < 7; ++wp) {
+            s.wp = wp;
+            const bool plain = wp == 2 || wp == 3 || wp == 6;  // marshal and the two plain waypoints
+            expect(B::tool_state(B::Tool::Trash, s, p, true, false, why).enabled == plain, "v2_toolbar_rules: trash only on plain points and the marshal");
+        }
+        s.wp = 3;
+        for (const B::Tool t : {B::Tool::NewWp, B::Tool::Trash, B::Tool::Edit}) {
+            const B::ToolState ts = B::tool_state(t, s, p, false, false, why);
+            expect(!ts.enabled && ts.hint == why, "v2_toolbar_rules: not the lead -> disabled with the lead hint");
+            const B::ToolState fr = B::tool_state(t, s, p, true, true, why);
+            expect(!fr.enabled && fr.hint == L"Launched: the plan is frozen", "v2_toolbar_rules: frozen");
+        }
+        s.wp = 6;
+        const B::ToolState last = B::tool_state(B::Tool::NewWp, s, p, true, false, why);
+        expect(!last.enabled && last.hint == L"Select a waypoint before the last one", "v2_toolbar_rules: no new waypoint after the last point");
+        s.wp = 3;
+        for (const B::Tool t : {B::Tool::Prev, B::Tool::Next, B::Tool::ZoomIn, B::Tool::ZoomOut})
+            expect(B::tool_state(t, s, p, false, true, why).enabled, "v2_toolbar_rules: view tools always enabled");
+        expect(B::tool_state(B::Tool::NewWp, s, p, true, false, why).enabled && B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled,
+               "v2_toolbar_rules: editing enabled for the lead");
+        s.wp = -1;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
+        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        s.wp = 3;
+        s.wp = -1;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
+        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        s.wp = 3;
+    }
+    {  // v2_toolbar_anchor: the point NEW_WP inserts after
+        const R::Plan p = plan_of(7);
+        B::State s = B::select_flight({}, p, 0);
+        s.wp = 3;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(3), "v2_toolbar_anchor: after the selected waypoint");
+        s.wp = -1;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(0), "v2_toolbar_anchor: no waypoint selected -> after the first");
+        s.wp = 6;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: nothing follows the last point");
+        s.flight = -1;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: no flight");
+    }
+    {  // v2_toolbar_position: where NEW_WP puts the point
+        R::Plan p = plan_of(7);
+        p.flights[0].wps[0].x = 0;
+        p.flights[0].wps[0].z = 0;
+        p.flights[0].wps[1].x = 1000;
+        p.flights[0].wps[1].z = -400;
+        B::State s = B::select_flight({}, p, 0);
+        s.wp = 0;
+        const auto at0 = B::new_wp_position(p, s);
+        expect(at0 && at0->first == 500 && at0->second == -200, "v2_toolbar_position: halfway to the next point");
+        s.wp = -1;
+        const auto first = B::new_wp_position(p, s);
+        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the first leg");
+        s.wp = 6;
+        expect(!B::new_wp_position(p, s), "v2_toolbar_position: none after the last point");
+        s.flight = -1;
+        expect(!B::new_wp_position(p, s), "v2_toolbar_position: none without a flight");
+    }
+    {  // v2_wheel_scroll
+        expect(B::wheel_scroll(0, -1, 11, 7) == 0, "v2_wheel_scroll: clamps at the top");
+        expect(B::wheel_scroll(0, 1, 11, 7) == 1, "v2_wheel_scroll: one row down");
+        expect(B::wheel_scroll(3, -1, 11, 7) == 2, "v2_wheel_scroll: one row up");
+        expect(B::wheel_scroll(4, 1, 11, 7) == 4, "v2_wheel_scroll: clamps at max_scroll");
+        expect(B::wheel_scroll(0, 1, 7, 7) == 0 && B::wheel_scroll(0, 1, 3, 7) == 0, "v2_wheel_scroll: nothing when everything fits");
+    }
+    {  // v2_toolbar_cap
+        const R::Plan p = plan_of(44);
+        B::State s = B::select_flight({}, p, 0);
+        const B::ToolState ts = B::tool_state(B::Tool::NewWp, s, p, true, false, L"");
+        expect(!ts.enabled && ts.hint == L"No more waypoints (44)", "v2_toolbar_cap");
+    }
+    {  // v2_rows_named_by_start
+        const R::Flight f = board_flight();
+        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1);
+        const wchar_t* names[] = {L"Take-off", L"Depart", L"Marshal \u00B7 hold 1:40", L"Waypoint 4", L"IP", L"Tiran (target)", L"Waypoint 7"};
+        bool ok = rows.size() == 7;
+        for (size_t i = 0; ok && i < 7; ++i) ok = rows[i].name == names[i];
+        expect(ok, "v2_rows_named_by_start");
+        expect(rows[0].arrive == L"13:29:30" && rows[0].alt == L"0", "v2_rows_named_by_start: first row arrives at the take-off time");
+        R::Flight g = board_flight();
+        g.wps[1].speed_tas = 100;
+        g.wps[1].set_speed = true;
+        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1);
+        expect(sr[0].speed == B::detail::grouped(std::lround(R::ias_from_tas(100.0f, 3000.0f) * 1.94268f)) && sr[0].speed_colour == D::kAmber &&
+                   sr[1].speed_colour == D::kTextDefault && sr[6].speed == B::kDashW,
+               "v2_rows_speed_is_the_leg_leaving: speed and amber from the next point; the last row has a dash");
+    }
+    {  // v2_rows_colours: per cell, as board 20 shows
+        R::Flight f = board_flight();
+        f.wps[5].set_speed = true;  // the leg leaving the IP
+        f.wps[6].set_alt = true;
+        const std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
+        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
+        expect(rows[3].arrive_colour == D::kTextRed && rows[3].colour == D::kTextDefault && rows[3].issue, "v2_rows_colours: only the Arrive cell of an issue leg is red");
+        expect(rows[4].speed_colour == D::kAmber && rows[4].alt_colour == D::kTextDefault && rows[4].arrive_colour == D::kTextDefault, "v2_rows_colours: amber only on the cell set by hand");
+        expect(rows[6].selected && rows[6].colour == D::kTextSelected && rows[6].alt_colour == D::kTextSelected && rows[6].speed_colour == D::kTextSelected &&
+                   rows[6].arrive_colour == D::kTextSelected,
+               "v2_rows_colours: a selected row is blue all through, even with a set-by-hand cell");
+        expect(!rows[1].issue && rows[1].arrive_colour == D::kTextDefault, "v2_rows_colours: another flight's and flight-row issues do not colour it");
+        rows = B::leg_rows(f, issues, 0, 0, 0, 3);
+        expect(rows[3].selected && rows[3].arrive_colour == D::kTextSelected && rows[3].issue, "v2_rows_colours: selected wins over the red cell");
+        expect(D::kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D::kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
+    }
+    {  // v2_range_text
+        expect(B::range_text(0, 7, 9) == std::wstring(L"1") + B::kRangeDash + L"7 of 9", "v2_range_text: first page");
+        expect(B::range_text(2, 7, 9) == std::wstring(L"3") + B::kRangeDash + L"9 of 9", "v2_range_text: clamped to the total");
+        expect(B::range_text(0, 7, 0).empty(), "v2_range_text: no rows");
+    }
+    {  // v2_window_top
+        expect(B::window_top(0, 5, 6, 4) == 2, "v2_window_top: scrolls down to the selected row");
+        expect(B::window_top(3, 1, 6, 4) == 1, "v2_window_top: scrolls up to it");
+        expect(B::window_top(1, 2, 6, 4) == 1, "v2_window_top: a visible row does not move it");
+        expect(B::window_top(9, -1, 3, 4) == 0 && B::window_top(0, 0, 0, 4) == 0, "v2_window_top: short lists stay at the top");
+    }
+    {  // v2_perf_line
+        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B \u00B7 Strike \u00B7 cruise 294 kt \u00B7 power 40% mil", "v2_perf_line");
+    }
+    {  // v2_wrap_text
+        auto w = B::wrap_text(L"Reaches Tiran 0:52 late for TOT 14:02:30", 160, 8, 3);  // 20 chars a line
+        expect(w.size() == 3 && w[0] == L"Reaches Tiran 0:52" && w[1] == L"late for TOT" && w[2] == L"14:02:30", "v2_wrap_text: breaks at spaces");
+        w = B::wrap_text(L"one two three four five six seven eight nine ten", 80, 8, 2);  // 10 chars a line
+        expect(w.size() == 2 && w[1].size() <= 10 && w[1].find(B::kEllipsis) != std::wstring::npos, "v2_wrap_text: the last line is cut with the ellipsis");
+        expect(B::wrap_text(L"", 80, 8, 3).empty(), "v2_wrap_text: empty text");
+        w = B::wrap_text(L"Supercalifragilistic", 80, 8, 3);
+        expect(w.size() >= 1 && w[0].size() <= 10, "v2_wrap_text: a long word is cut");
+    }
+    {  // v2_check_key
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        B::CheckKey a;
+        a.flights = {0};
+        a.tots = B::tot_stamps(p, a.flights);
+        B::CheckKey b = a;
+        expect(a == b && std::isnan(a.tots[0].target), "v2_check_key: equal keys, NaN equals NaN");
+        p.flights[0].tot_target = 50000.0f;
+        b.tots = B::tot_stamps(p, b.flights);
+        expect(!(a == b), "v2_check_key: differs when only tot_target changes");
+        B::CheckKey c = b;
+        expect(b == c, "v2_check_key: the same target is equal");
+        p.flights[0].set_tot = true;
+        c.tots = B::tot_stamps(p, c.flights);
+        expect(!(b == c), "v2_check_key: differs when only set_tot changes");
+        c = b;
+        c.packages = {{0, 1}};
+        expect(!(b == c), "v2_check_key: differs when the agreed packages change");
+    }
+    {  // v2_check_input
+        perf::Aircraft a;
+        a.stall = 50; a.max_sl = 300; a.mach_limit = 0.9f; a.ceiling_m = 12000;
+        std::vector<B::FlightPerf> ps(2);
+        ps[0].aircraft = a;
+        const R::CheckInput in = B::check_input(ps, {{0, 1}});
+        const std::optional<R::Limits> lm = in.limits(0);
+        expect(lm && lm->stall_ias == 50 && lm->max_ias_sl == 300 && lm->mach_limit == 0.9f, "v2_check_input: limits from the type");
+        expect(!in.limits(1) && !in.limits(5), "v2_check_input: unknown type or flight has no limits");
+        expect(in.ceiling(0) == 12000 && std::isnan(in.ceiling(1)), "v2_check_input: ceiling");
+        a.ceiling_m = 0;
+        ps[0].aircraft = a;
+        expect(std::isnan(B::check_input(ps, {}).ceiling(0)), "v2_check_input: a zero ceiling is unknown");
+        expect(std::isnan(in.power(0, 200, 3000)) && std::isnan(in.climb(0, 200, 3000)), "v2_check_input: no power data is NaN");
+        expect(in.packages.size() == 1 && in.packages[0][0] == 0, "v2_check_input: packages kept");
+        a.stall = perf::kNaN; a.max_sl = perf::kNaN; a.mach_limit = perf::kNaN;
+        ps[0].aircraft = a;
+        const std::optional<R::Limits> open = B::check_input(ps, {}).limits(0);
+        expect(open && open->stall_ias == 0 && open->max_ias_sl > 1e8f && open->mach_limit > 1e8f, "v2_check_input: missing limits refuse nothing");
+    }
+    {  // v2_tool_new_wp_halfway
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        p.flights[0].wps[3].x = 0;
+        p.flights[0].wps[3].z = 0;
+        p.flights[0].wps[4].x = 1000;
+        p.flights[0].wps[4].z = -400;
+        B::State s = B::select_flight({}, p, 0);
+        s = B::select_wp(s, p, 3, 7);
+        const auto mid = B::new_wp_position(p, s);
+        expect(mid && mid->first == 500 && mid->second == -200, "v2_tool_new_wp_halfway: midpoint of the selected and the next point");
+        const std::optional<size_t> at = mid ? R::add_after(p.flights[0], static_cast<size_t>(s.wp), mid->first, mid->second) : std::nullopt;
+        expect(at && *at == 4 && p.flights[0].wps[4].x == 500 && p.flights[0].wps[4].z == -200, "v2_tool_new_wp_halfway: add_after puts it there");
+        s = B::select_wp(s, p, static_cast<int>(at.value_or(0)), 7);
+        expect(s.wp == 4, "v2_tool_new_wp_halfway: the new point is selected");
+    }
+    {  // v2_tool_summary_texts
+        const R::Flight f = board_flight();
+        expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");
+        expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
+        expect(B::tool_summary(B::Tool::Move, f, 3) == "OYSTER moved Waypoint 4", "v2_tool_summary_texts: moved");
+        expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
+    }
+    {  // v2_ready_label
+        expect(B::ready_label(false, false) == L"Ready", "v2_ready_label: a pilot not ready");
+        expect(B::ready_label(false, true) == L"Ready \u2713" && B::ready_label(false, true) == std::wstring(B::kReadyOn), "v2_ready_label: ready has the tick (one glyph source)");
+        expect(B::ready_label(true, false).empty() && B::ready_label(true, true).empty(), "v2_ready_label: the host has none");
+    }
+    {  // v2_ready_hint
+        expect(B::ready_hint(true) == L"You are ready. Click Ready to cancel.", "v2_ready_hint: ready");
+        expect(B::ready_hint(false).empty(), "v2_ready_hint: not ready has none");
+    }
+    {  // v2_ready_hint_priority
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::strip_hint(L"", false, true, 0, log) == L"You are ready. Click Ready to cancel.", "v2_ready_hint_priority: ready, no edits: the ready hint");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.seq = 3;
+        e.author = "VIPER";
+        e.summary = "OYSTER moved Waypoint 4";
+        log.push_back(e);
+        expect(B::strip_hint(L"", false, true, 3, log) == L"You are ready. Click Ready to cancel.", "v2_ready_hint_priority: an edit from before Ready does not hide it");
+        expect(B::strip_hint(L"", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: a newer edit shows its banner");
+        expect(B::strip_hint(L"Not ready.", true, true, 2, log) == L"Not ready.", "v2_ready_hint_priority: a live note wins");
+        expect(B::strip_hint(L"old", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: an expired note is ignored");
+        expect(B::strip_hint(L"", false, false, 0, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: not ready: the banner");
+    }
+    {  // v2_popup_request: the popup kind is what was asked for, taken once
+        using namespace LazyWorks::SF2Patch::hooks;
+        PopupRequest pr;
+        expect(pr.take() == PopupKind::None, "v2_popup_request: nothing asked, nothing taken");
+        expect(pr.request(kLobbyBriefChanges) == PopupKind::Changes && pr.pending() == PopupKind::Changes, "v2_popup_request: the changes list");
+        expect(pr.take() == PopupKind::Changes && pr.take() == PopupKind::None, "v2_popup_request: taken once");
+        expect(pr.request(kLobbyBriefPopup) == PopupKind::Edit && pr.take() == PopupKind::Edit, "v2_popup_request: the edit popup");
+        expect(pr.request(L"Other") == PopupKind::None && pr.request(nullptr) == PopupKind::None, "v2_popup_request: an unknown name is none");
+        pr.request(kLobbyBriefChanges);
+        pr.clear();
+        expect(pr.take() == PopupKind::None, "v2_popup_request: a cleared request is gone");
+    }
+    {  // v2_changes_newest_hint
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::changes_newest_hint(log).empty(), "v2_changes_newest_hint: no edits, no hint");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.seq = 5;
+        e.author = "Cyberwiz";
+        e.summary = "OYSTER Waypoint 4 speed 294 -> 180";
+        log.push_back(e);
+        const std::wstring arrow = B::kFontHasGlyphs ? L"\u2192" : L"->";
+        expect(B::changes_newest_hint(log) == L"Cyberwiz: OYSTER Waypoint 4 speed 294 " + arrow + L" 180", "v2_changes_newest_hint: author, summary, arrow glyph");
+        if (B::kFontHasGlyphs) expect(B::changes_newest_hint(log) == L"Cyberwiz: OYSTER Waypoint 4 speed 294 \u2192 180", "v2_changes_newest_hint: the arrow");
+        log.back().author.clear();
+        log.back().summary = "OYSTER moved Waypoint 4";
+        expect(B::changes_newest_hint(log) == L"Host: OYSTER moved Waypoint 4", "v2_changes_newest_hint: a blank author is the host");
+        expect(B::strip_hint(L"", false, false, 0, log) == B::changes_newest_hint(log), "v2_changes_newest_hint: the strip shows it (one path)");
+    }
+    {  // v2_changes_rows
+        using E = LazyWorks::SF2Patch::net::RouteEdit;
+        std::vector<E> log(4);
+        log[0].seq = 1; log[0].kind = LazyWorks::SF2Patch::net::RouteKind::LineUp; log[0].author = "host"; log[0].summary = "Line-up";
+        log[1].seq = 2; log[1].author = "ASP 1"; log[1].summary = "ASP leg 2: 450 kt";
+        log[2].seq = 3; log[2].author = "VIPER"; log[2].summary = "OYSTER moved Waypoint 4";
+        log[3].seq = 4; log[3].kind = LazyWorks::SF2Patch::net::RouteKind::Undo; log[3].undoes = 2; log[3].author = "host"; log[3].summary = "Undo of #2";
+        const auto h = B::changes_rows(log, true);
+        expect(h.size() == 4 && h[0].seq == 4 && h[1].seq == 3 && h[2].seq == 2 && h[3].seq == 1, "v2_changes_rows: newest first, as log_rows");
+        expect(h[0].row.cell[2] == L"Undo" && h[1].row.cell[1] == L"VIPER" && h[1].text == L"#3 VIPER: OYSTER moved Waypoint 4", "v2_changes_rows: the text is number, author, summary");
+        expect(!h[0].undo && h[1].undo && !h[2].undo && !h[3].undo, "v2_changes_rows: host Undo only on an Edit not yet undone");
+        expect(h[2].undone && !h[1].undone && !h[0].undone, "v2_changes_rows: an undone edit is marked");
+        const auto p = B::changes_rows(log, false);
+        expect(p.size() == 4 && !p[0].undo && !p[1].undo && !p[2].undo && !p[3].undo, "v2_changes_rows: a pilot has no Undo");
+        expect(B::changes_rows({}, true).empty(), "v2_changes_rows: none without edits");
+    }
+    {  // v2_loadout_state
+        const B::ToolState seated = B::loadout_state(2);
+        expect(seated.enabled && seated.hint.empty(), "v2_loadout_state: a seated pilot may edit");
+        const B::ToolState none = B::loadout_state(-1);
+        expect(!none.enabled && none.hint == L"Take a seat to edit your loadout.", "v2_loadout_state: no seat, no loadout");
+    }
+    {  // v2_drag_cancel_restores
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        const R::Plan start = p;
+        B::State s = B::select_flight({}, p, 0);
+        B::DragState d;
+        expect(!d.start(p, s, 0, 0), "v2_drag_cancel_restores: a take-off point cannot be dragged");
+        expect(d.start(p, s, 0, 3) && d.active(), "v2_drag_cancel_restores: a waypoint can");
+        const R::Plan mid = d.move(1234.0f, 5678.0f);
+        expect(mid.flights[0].wps[3].x == 1234.0f && mid.flights[0].wps[3].z == 5678.0f && mid.flights[0].wps[2].x == start.flights[0].wps[2].x,
+               "v2_drag_cancel_restores: move shows the point at the cursor");
+        const R::Plan back = d.cancel();
+        expect(!d.active() && back.flights[0].wps[3].x == start.flights[0].wps[3].x && back.flights[0].wps[3].z == start.flights[0].wps[3].z &&
+                   LazyWorks::SF2Patch::brief::same_plan(back, start),
+               "v2_drag_cancel_restores: cancel gives the start plan");
+        // drop: submits the moved plan while the plan is unchanged
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart");
+        d.move(900.0f, 800.0f);
+        const std::optional<R::Plan> dropped = d.drop(p, s.plan_gen);
+        expect(dropped && dropped->flights[0].wps[3].x == 900.0f && !d.active(), "v2_drag_cancel_restores: drop gives the moved plan");
+        // stale: plan_gen changed
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 2");
+        d.move(900.0f, 800.0f);
+        expect(!d.drop(p, s.plan_gen + 1) && !d.active(), "v2_drag_cancel_restores: a changed plan_gen cancels");
+        // stale: the index is gone
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 3");
+        R::Plan shorter = p;
+        shorter.flights[0].wps.resize(3);
+        expect(!d.drop(shorter, s.plan_gen) && !d.active(), "v2_drag_cancel_restores: an index out of range cancels");
+        expect(!d.valid(shorter, s.plan_gen), "v2_drag_cancel_restores: inactive is not valid");
+        expect(d.start(p, s, 0, 3) && d.valid(p, s.plan_gen) && !d.valid(shorter, s.plan_gen) && !d.valid(p, s.plan_gen + 1),
+               "v2_drag_cancel_restores: valid only on the same generation with the index in range");
+        d.cancel();
+        // a click without any move submits nothing
+        expect(d.start(p, s, 0, 3), "v2_drag_cancel_restores: restart 4");
+        expect(!d.drop(p, s.plan_gen) && !d.active() && LazyWorks::SF2Patch::brief::same_plan(p, start), "v2_drag_cancel_restores: drop without a move is nothing to submit");
+    }
+    {  // v2_drag_network_cancel_hint
+        std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed. Check and try again.", "v2_drag_network_cancel_hint: no log");
+        LazyWorks::SF2Patch::net::RouteEdit e;
+        e.author = "VIPER";
+        log.push_back(e);
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed (by VIPER). Check and try again.", "v2_drag_network_cancel_hint: author");
+        log.back().author.clear();
+        expect(B::drag_cancel_hint("OYSTER", log) == L"OYSTER changed (by host). Check and try again.", "v2_drag_network_cancel_hint: host");
+    }
+}
+
+void lobby_brief_tests() {
+    tprintf("lobby brief\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    // A flight holds 45 s at its first waypoint (a marshal point), then flies 10 km at 200 m/s to its objective: TOT = StartTime + 95.
+    auto flight = [](const char* name, const char* task, const char* area, float tot, const char* type = "Test Jet") {
+        R::Flight f;
+        f.name = name;
+        f.type = type;
+        f.alignment = "friendly";
+        f.mission_type = task;
+        f.target_area = area;
+        f.start = tot - 95;
+        R::Waypoint a;
+        a.cmd = R::Cmd::Marshal;
+        a.speed_tas = 200;
+        a.alt = 3000;
+        a.loiter = 45;
+        R::Waypoint b;
+        b.cmd = R::Cmd::Objective;
+        b.objective = true;
+        b.x = 10000;
+        b.speed_tas = 200;
+        b.alt = 3000;
+        f.wps = {a, b};
+        return f;
+    };
+    R::Plan before;
+    before.flights = {flight("ANVIL", "STRIKE", "Depot", 39267), flight("GOPHER", "ESCORT", "Depot", 39270),
+                      flight("SWEEP", "SWEEP", "Depot", 39200), flight("OTHER", "STRIKE", "Bridge", 20000)};
+    R::Plan after = before;
+    after.flights[0].start = 39376 - 95;  // the strike's TOT moved 1:49 later
+    after.flights[1].start = 39379 - 95;
+    const std::vector<B::Group> gs = B::groups(after);
+    expect(gs.size() >= 2 && gs[0].area == "Depot" && gs[0].kind == "package" && gs[0].flights.size() >= 2 && gs[0].flights[0] == 0,
+           "the objective's groups: the strike's package first");
+    expect(B::areas(after) == std::vector<std::string>({"Depot", "Bridge"}), "the tabs list the target areas with friendly flights");
+    expect(B::group_label(gs[0]).find(L"Depot \u00B7 package (") == 0 && B::group_of(gs, 0) == 0 && B::group_of(gs, 99) == -1, "a tab reads target, group and count");
+    expect(B::group_note(gs[0]).size() == 2, "two lines above the flight list");
+    const std::vector<int> pkg = {0, 1, 2};
+    const auto rows = B::timing_table(after, pkg, &before, 0);
+    expect(rows.size() == 3 && rows[0].tot == L"10:56:16 ^ +1:49", "a changed TOT cell reads the time, an arrow and the shift");
+    expect(rows[0].takeoff == L"10:54:41 ^ +1:49", "the take-off cell shows its shift too");
+    expect(rows[0].hold == L"0:45", "an unchanged hold shows no marker");
+    expect(rows[2].tot == L"10:53:20", "a TOT that did not move has no marker");
+    expect(rows[0].kind == B::Check::Good && rows[0].check == L"Package time", "the strike reads Package time");
+    expect(B::timing_table(after, pkg, nullptr, 0)[0].tot == L"10:56:16", "no earlier plan: no markers");
+    expect(B::timing_table(after, pkg, &before, 0, 1000)[0].tot == L"11:12:56 ^ +1:49", "timing rows take the mission start as origin");
+    {
+        const auto sw = B::timing_table(after, pkg, &before, 0)[2];
+        expect(sw.kind != B::Check::Good && sw.check.find(L"the strike") != std::wstring::npos, "a sweep outside the package is compared with the strike");
+    }
+
+    // Legs: default or set, in the display unit; indicated speed.
+    R::Flight lf = before.flights[0];
+    lf.wps[1].set_speed = true;
+    lf.wps[1].speed_tas = 250;
+    const auto legs = B::leg_table(lf, nullptr, 0);
+    expect(legs.size() == 1 && legs[0].wp == 1 && legs[0].speed.find(L"set") != std::wstring::npos && legs[0].alt.find(L"9800 ft") == 0,
+           "a leg row names its end point, the speed tag and the altitude");
+    expect(B::leg_table(before.flights[0], nullptr, 0)[0].speed.find(L"default") != std::wstring::npos, "an untouched leg reads default");
+    expect(B::leg_table(lf, nullptr, 1)[0].alt.find(L"3000 m") == 0, "metric altitude");
+    {
+        R::Flight bf = lf;
+        bf.wps[1].speed_tas = 200;
+        const auto lr = B::leg_table(lf, &bf, 0);
+        expect(lr[0].changed && !B::leg_table(lf, &lf, 0)[0].changed, "a leg the last edit changed is marked");
+    }
+    expect(B::clock_text(109.0f, 39267) == L"10:56:16" && B::clock_text(100.0f, 86399) == L"0:01:39" && B::clock_text(109.0f) == L"0:01:49",
+           "the clock time is the mission's start time of day plus the seconds, wrapping at 24 h");
+
+    // The card.
+    perf::Card c;
+    c.takeoff = 93.0f;
+    c.climb = 268.0f;
+    c.cruise = 220.8f;
+    c.approach = 140.0f;
+    c.stall = 77.7f;
+    c.cruise_power = 0.612f;
+    const B::CardText ct = B::card_text(c, 0);
+    expect(ct.speeds.size() == 5 && ct.speeds[0].value == L"~181 kt" && ct.speeds[3].value == L"~272 kt" && ct.power == L"61% mil" && !ct.over,
+           "the card has five speed rows, with ~ on take-off and approach");
+    expect(ct.speeds[1].value == L"521 kt" && ct.speeds[2].value == L"429 kt" && ct.speeds[4].value == L"151 kt" && std::fabs(ct.power_fraction - 0.612f) < 1e-4f,
+           "the card's speeds in knots and the bar's fraction");
+    expect(B::card_text(c, 1).speeds[2].value == L"795 km/h", "the card in km/h");
+    perf::Card none;
+    expect(B::card_text(none, 0).speeds[0].value == L"\u2014" && B::card_text(none, 0).power == L"\u2014" && B::card_text(none, 0).power_fraction == 0.0f,
+           "an unknown value is a dash");
+
+    // Text helpers.
+    const auto w = B::wrap(L"alpha beta gamma delta", 11);
+    expect(w.size() == 2 && w[0] == L"alpha beta" && w[1] == L"gamma delta" && B::wrap(L"", 10).empty(), "wrap breaks at spaces");
+    expect(B::wrap(L"abcdefghij", 4).size() == 3, "a word longer than the line is cut");
+    expect(B::lead_name({9, 8, 4}, {L"B", L"A", L"C"}, 2) == L"A" && B::lead_name({9}, {L"B"}, 0).empty(), "the lead is the lowest human seat's pilot");
+    expect(B::later_text(52) == L"0:52 later" && B::later_text(-52) == L"0:52 earlier", "later and earlier text");
+    expect(B::mission_line(after, L"Vietnam", 1000).find(L"Strike \u00B7 Vietnam \u00B7 first take-off ") == 0, "the mission line");
+    {
+        R::Flight moved = before.flights[0];
+        moved.start += 52;
+        const std::wstring bn = B::drag_banner(before.flights[0], moved, "marshal point");
+        expect(bn.find(L"Dragging the marshal point: ANVIL now reaches Depot 0:52 later") == 0, "the drag banner names the point, the target and the shift");
+        expect(B::drag_banner(before.flights[0], before.flights[0], "IP").find(L"same time") != std::wstring::npos, "no shift reads as the same time");
+        R::Waypoint wp;
+        wp.cmd = R::Cmd::Marshal;
+        expect(B::point_name(wp) == "marshal point", "a marshal point is named so");
+    }
+
+    // The absorb prompt.
+    R::Plan edited = before;
+    edited.flights[0].wps[1].x = 60000;  // a longer route
+    auto lim = [](const std::string&) { return R::Limits{0.0f, 1e9f, 1e9f}; };
+    const std::vector<R::Option> opts = R::options(before, edited, 0, lim, 0);
+    const B::AbsorbText at = B::absorb_text(before, edited, 0, opts, 0, "marshal point moved");
+    expect(at.header == L"ANVIL: marshal point moved" && at.choices.size() == 4 && at.sentence.find(L"longer") != std::wstring::npos, "the prompt's header and sentence");
+    expect(!opts[0].allowed && !at.choices[0].allowed && at.choices[0].lines[0].find(L"Not possible") == 0 && at.choices[0].lines[0].find(B::detail::wide(opts[0].reason)) != std::wstring::npos,
+           "a refused choice says why");
+    expect(opts[2].allowed && at.choices[2].title.find(L"Take-off") == 0 && at.choices[2].title.find(L"\u2192") != std::wstring::npos, "the take-off choice shows before and after");
+    expect(at.choices[3].title.find(L"TOT") == 0 && B::absorb_text(before, edited, 9, opts, 0, "x").choices.empty(), "the TOT choice; a bad flight gives nothing");
+
+    expect(B::scroll_into_view(0, 3, 6) == 0 && B::scroll_into_view(0, 6, 6) == 1 && B::scroll_into_view(4, 2, 6) == 2 && B::scroll_into_view(2, -1, 6) == 0 &&
+               B::scroll_into_view(1, 9, 6) == 4,
+           "the legs table scrolls a picked leg into view and no further");
+    {   // The glyphs in the text table are single characters, not UTF-8 read as code pages (C1).
+        std::wstring up, down;
+        for (const LazyWorks::SF2Patch::hooks::LobbyText& t : LazyWorks::SF2Patch::hooks::kLobbyTexts) {
+            if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_UP") up = t.text;
+            if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_DOWN") down = t.text;
+        }
+        expect(up == L"^" && down == L"v", "the scroll arrows are the ASCII fallbacks (the game font has no triangles)");
+        expect(B::kUp == up && B::kDown == down && std::wstring(B::kReadyOn).find(L"Ready") != std::wstring::npos, "the glyphs are chosen in one place (brief::kUp, kDown, kReadyOn)");
+    }
+    {   // v2_fit_text_cuts: a long name is cut to its box with the ellipsis; a short one is left alone.
+        const std::wstring cut = B::fit_text(L"VMA-121 Green Knights 1", 120, 8);
+        const std::wstring ell = B::kEllipsis;
+        expect(cut.size() <= 15 && cut.size() > ell.size() && cut.compare(cut.size() - ell.size(), ell.size(), ell) == 0 && cut.compare(0, 6, L"VMA-12") == 0,
+               "v2_fit_text_cuts: cut to the box, ends with the ellipsis");
+        expect(B::fit_text(L"OYSTER", 120, 8) == L"OYSTER" && B::fit_text(L"", 120, 8).empty() && B::fit_text(L"ABCDEFGHIJKLMNO", 120, 8) == L"ABCDEFGHIJKLMNO" &&
+                   B::fit_text(L"ABCDEFGHIJKLMNOP", 120, 8).size() == 15 && B::fit_text(L"abc", 0, 8).empty() && B::fit_text(L"abc", 120, 0) == L"abc",
+               "a short text is unchanged, the box edge is exact, a zero box is empty");
+    }
+    // Who may edit, and what the fields take.
+    expect(B::can_edit(true, -1, {}, 3) && !B::can_edit(false, -1, {}, 3), "the host edits any flight");
+    expect(B::can_edit(false, 8, {8, 9, 4}, 2) && !B::can_edit(false, 9, {8, 9, 4}, 2) && !B::can_edit(false, 4, {8, 9, 4}, 2),
+           "the lead is the lowest human seat in the flight (seat / 4)");
+    expect(!B::can_edit(false, 8, {8}, 0), "a pilot cannot edit another flight");
+    expect(B::editable_flights(true, -1, {}, {0, 2}, false) == std::vector<int>({0, 2}), "the host drags every shown flight");
+    expect(B::editable_flights(true, -1, {}, {0, 2}, true).empty(), "nothing is draggable once the plan is frozen");
+    expect(B::editable_flights(false, 8, {8}, {0, 2}, false) == std::vector<int>({2}), "a lead drags only its own flight");
+    expect(B::parse_alt("5000", 0).value() > 1523.0f && B::parse_alt("5000 ft", 0).value() < 1525.0f && B::parse_alt("1500 m", 1).value() == 1500.0f,
+           "typed altitudes");
+    expect(!B::parse_alt("abc", 0) && !B::parse_alt("-5", 0) && !B::parse_alt("100 m", 0), "bad altitudes are refused");
+    const R::Flight el = B::edit_leg(before.flights[0], 1, R::parse_speed("432 kt", 0), B::parse_alt("5000", 0));
+    expect(el.wps[1].set_speed && el.wps[1].set_alt && std::fabs(el.wps[1].alt - 1524.0f) < 0.5f &&
+               std::fabs(R::ias_from_tas(el.wps[1].speed_tas, el.wps[1].alt) - 432.0f / 1.94268f) < 0.1f,
+           "a leg edit stores the typed indicated speed as a true airspeed at the typed altitude");
+    const R::Flight ea = B::edit_leg(before.flights[0], 1, std::nullopt, B::parse_alt("5000", 0));
+    expect(ea.wps[1].speed_tas == before.flights[0].wps[1].speed_tas && ea.wps[1].set_alt && !ea.wps[1].set_speed,
+           "an altitude edit keeps the true airspeed");
+    const std::string sum = B::change_summary(before.flights[0], el, R::Absorb::Takeoff, 0);
+    expect(sum.size() <= 80 && sum.find("ANVIL") == 0 && sum.find("432 kt") != std::string::npos && sum.find("take-off") != std::string::npos,
+           "a change summary names the flight, the leg and what absorbs it");
+    {
+        const std::string tot_sum = B::change_summary(before.flights[0], el, R::Absorb::Tot, 1);
+        expect(std::all_of(tot_sum.begin(), tot_sum.end(), [](char ch) { return ch >= 0x20 && ch < 0x7f; }), "a summary is printable ASCII");
+    }
+    expect(B::same_plan(before, before) && !B::same_plan(before, after) && !B::same_plan(before, edited), "plans compare by start and route");
+
+    // The change log.
+    std::vector<RouteEdit> edits(3);
+    edits[0].seq = 1;
+    edits[0].kind = RouteKind::LineUp;
+    edits[0].author = "host";
+    edits[0].summary = "Line-up";
+    edits[1].seq = 2;
+    edits[1].author = "ASP 1";
+    edits[1].summary = "ASP leg 2: 450 kt";
+    edits[2].seq = 3;
+    edits[2].kind = RouteKind::Undo;
+    edits[2].undoes = 2;
+    edits[2].author = "host";
+    edits[2].summary = "Undo of #2";
+    const auto log = B::log_rows(edits);
+    expect(log.size() == 3 && log[0].cell[0] == L"#3" && log[0].cell[2] == L"Undo" && log[0].flight == 2 && log[2].cell[0] == L"#1" && log[2].cell[2] == L"Line-up",
+           "the log lists the newest edit first, with its kind");
+    expect(log[1].cell[1] == L"ASP 1" && log[1].cell[3] == L"ASP leg 2: 450 kt", "the log row shows the author and the summary");
+    expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -13555,9 +16345,37 @@ int main(int argc, char** argv) {
         loadout_loopback_tests();
         return finish();
     }
+    if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
+        route_plan_tests();
+        route_absorb_tests();
+        route_check_tests();
+        route_check_ceiling_climb_tests();
+        route_edit_tests();
+        route_lineup_tests();
+        route_text_tests();
+        brief_map_tests();
+        route_wire_tests();
+        route_edit_codec_tests();
+        route_table_tests();
+        route_loopback_tests();
+        return finish();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
+        lobby_splice_tests();
+        lobby_brief_tests();
+        brief_v2_state_tests();
+        brief_modal_tests();
+        return finish();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
+        perf_card_tests();
+        perf_climb_tests();
+        return finish();
+    }
     if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
         lobby_loopback_tests();
         lobby_launch_tests();
+        lobby_brief_tests();
         return finish();
     }
     traffic_line_format();
@@ -13588,7 +16406,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 21 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 23 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -13637,10 +16455,27 @@ int main(int argc, char** argv) {
     lobby_book_tests();
     lobby_loopback_tests();
     lobby_launch_tests();
+    lobby_brief_tests();
+    brief_v2_state_tests();
+    brief_modal_tests();
     briefing_seat_tests();
+    route_plan_tests();
+    route_absorb_tests();
+    route_check_tests();
+    route_check_ceiling_climb_tests();
+    route_edit_tests();
+    route_lineup_tests();
+    route_text_tests();
+    brief_map_tests();
+    route_wire_tests();
     loadout_codec_tests();
     loadout_table_tests();
     loadout_loopback_tests();
+    route_edit_codec_tests();
+    route_table_tests();
+    perf_card_tests();
+    perf_climb_tests();
+    route_loopback_tests();
     lobby_flow_splice_tests();
     mission_content_tests();
     gen_filter_tests();

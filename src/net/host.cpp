@@ -1081,6 +1081,24 @@ bool host_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint3
     return true;
 }
 
+bool host_route_local(const net::RouteEdit& m, net::RouteResult* result) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *result = g_core->route_local(m);
+    return true;
+}
+
+bool host_routes(uint32_t after, std::vector<net::RouteEdit>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    *out = g_core->routes_after(after, mission, seq);
+    return true;
+}
+
+bool host_route_model(net::RouteModel model) {
+    if (!g_running.load() || !g_core || !g_lobby_hash) return false;
+    g_core->set_route_model(std::move(model));
+    return true;
+}
+
 bool host_lobby_on() { return g_running.load() && g_core && g_lobby_hash; }
 
 bool host_lobby_view(net::HostCore::LobbyView* out) {

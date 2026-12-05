@@ -229,6 +229,8 @@ uint32_t ground_pool_hash() {
 
 }  // namespace
 
+bool read_aircraft_file(const std::wstring& rel, std::vector<uint8_t>* out) { return read_content_file(rel, out); }
+
 uint32_t content_hash_in(char kind, const std::wstring& dir, const std::string& name) {
     g_source = nullptr;
     if (!content_name_ok(name) || dir.empty()) return 0;

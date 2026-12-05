@@ -125,6 +125,7 @@ net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (n
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
 std::string g_published_theatre;  // its theatre (game thread)
+int g_published_clock = -1;       // its start's time of day in seconds: g_armed is gone once the flight starts (game thread)
 std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
 std::vector<net::SeatFlight> g_fetched_flights;  // join: the friendly flights of the host's latest mission file (menu thread)
 uint32_t g_fetched_flights_id = 0;               // ... and its mission id
@@ -714,6 +715,40 @@ void prepare_host_filter(bool ground_only = false) {
             shared.aircraft.size(), shared.ground.size(), all.size());
 }
 
+// Host: the game's copy of the published mission is loaded again from the file with the route table put on, when the table
+// holds entries it lacks. The file the host published is not touched (its content id must stay); the aircraft edits are
+// sent before and applied after, as on a pilot's reload. Menu thread.
+bool host_reload_routes(const Ctx& c, const char* why) {
+    if (net_session_role() != NetRole::Host || !g_publish_ok || !g_published_id || !route_reload_due(g_published_id)) return false;
+    AcquireSRWLockShared(&g_lock);
+    const bool armed = g_armed.on && g_armed.msn == c.msn;
+    const std::wstring path = g_armed.msn_path;
+    const uint32_t seed = g_armed.seed;
+    ReleaseSRWLockShared(&g_lock);
+    if (!armed || path.empty()) return false;
+    loadout_moment("before the mission is loaded again");
+    const std::wstring load_path = route_apply_to_file(path, g_published_id).wstring();
+    call_seed(c.rnd, seed);
+    int lr = call_load(c.msn, load_path.c_str());
+    if (lr != 0 && load_path != path) {
+        LOG("world: ERR host: MSN Load of %ls %s; loading the published file without the route edits", load_path.c_str(),
+            lr == 1 ? "returned false" : "faulted");
+        route_load_ok();  // tried: the ERR is said once, not at every Briefing
+        route_apply_to_file(path, 0);
+        call_seed(c.rnd, seed);
+        lr = call_load(c.msn, path.c_str());
+    } else if (lr == 0) {
+        route_load_ok();
+    }
+    if (lr != 0) {
+        LOG("world: ERR host: the mission could not be loaded again; do not fly this mission");
+        return false;
+    }
+    LOG("world: host: the mission is loaded again with the route edits (%s)", why);
+    loadout_loaded(g_published_id);
+    return true;
+}
+
 // source: null for the generated mission (written by MSN Save); else the Load page's file, copied byte for byte (loose
 // or from a cat, through the exe's file manager) so hand-made keys survive.
 void accept_save(const Ctx& c, void* page, const wchar_t* source) {
@@ -785,7 +820,8 @@ void accept_save(const Ctx& c, void* page, const wchar_t* source) {
             write_text(side_path, format_sidecar(early.sidecar), false)) {
             publish_mission(early);
             LOG("world: shared at Accept (density %d, mission start %d)", early.sidecar.density, early.sidecar.mission_start);
-            loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
+            const bool reloaded = g_publish_ok && host_reload_routes(c, "the mission was lined up");
+            if (!reloaded) loadout_loaded(g_publish_ok ? g_published_id : 0);  // the aircraft are the file's again; the table is for this mission
             return;
         }
         LOG("world: not shared at Accept (Options.ini density or mission start not readable); shared at the start");
@@ -899,6 +935,7 @@ void take_fetched_mission() {
         g_content_fail = "its files could not be written";
         return;
     }
+    route_mission_held(offer.mission_id, msn);  // the file as received: the route edits are put on a copy of it
     if (g_lobby_hash) {
         g_content_diff = content_check_here(sidecar);
         g_content_id = offer.mission_id;
@@ -1029,7 +1066,17 @@ void accept_load(const Ctx& c, void* page, bool new_page) {
         LOG("world: ERR RND Seed faulted; flying the generated mission");
         return;
     }
-    const int lr = call_load(c.msn, g_load_path.c_str());
+    // The lobby's route edits go on a copy of the fetched file; the file itself stays as the host sent it.
+    const std::wstring load_path = g_join ? route_apply_to_file(g_load_path, g_fetched_id).wstring() : g_load_path;
+    int lr = call_load(c.msn, load_path.c_str());
+    if (lr != 0 && load_path != g_load_path) {
+        LOG("world: ERR MSN Load of %ls %s; loading the host's file without the route edits", load_path.c_str(),
+            lr == 1 ? "returned false" : "faulted");
+        route_apply_to_file(g_load_path, 0);
+        lr = call_load(c.msn, g_load_path.c_str());
+    } else if (lr == 0) {
+        route_load_ok();
+    }
     if (lr != 0) {
         LOG("world: ERR MSN Load of %ls %s", g_load_path.c_str(), lr == 1 ? "returned false" : "faulted");
         regenerate(c, page);
@@ -1488,6 +1535,7 @@ void publish_mission(const Armed& a) {
     g_host_content = HostMissionContent{id, g_host_content.seq + 1, !g_host_shared.empty(), listed_entries, listed_pool};
     g_published_id = id;
     g_published_theatre = a.sidecar.theatre;
+    g_published_clock = a.sidecar.hour * 3600 + a.sidecar.minute * 60 + a.sidecar.second;
     int seats = 0;
     for (const net::SeatFlight& f : g_seat_flights) seats += f.members < net::kSeatMembers ? f.members : net::kSeatMembers;
     // The lobby's summary of it (three short ASCII lines).
@@ -1500,6 +1548,7 @@ void publish_mission(const Armed& a) {
     host_lobby_info(lines);
     g_world_host.store(true, std::memory_order_release);
     g_publish_ok = true;
+    if (host_lobby_on()) route_host_published(id, msn);
 }
 
 int __fastcall h_Start(void* msn) {
@@ -4260,6 +4309,7 @@ void world_session_end() {
     g_world_host = false;
     g_published_id = 0;
     g_published_theatre.clear();
+    g_published_clock = -1;
     g_mode = Mode::Off;
     g_join = false;
     g_remote = false;
@@ -4283,10 +4333,18 @@ void world_session_end() {
     g_lobby_hash = 0;
     world_set_own_seat(-1);
     loadout_session_end();
+    route_session_end();
+    brief_map_close();
     LOG("world: session ended; Single Mission is stock again");
 }
 
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }
+
+bool world_host_reload_routes(const char* why) {
+    route_host_lineup();  // pilots may have taken seats since the mission was published
+    Ctx c{};
+    return net_session_role() == NetRole::Host && resolve(&c, "host route reload") && host_reload_routes(c, why);
+}
 
 bool world_loadout_send(const net::AircraftLoadout& m) {
     if (!g_join || !g_fetch) return false;
@@ -4297,6 +4355,15 @@ bool world_loadouts(uint32_t after, std::vector<net::AircraftLoadout>* out, uint
     if (!g_join || !g_fetch) return false;
     *out = g_fetch->loadouts_after(after, mission, seq);
     return true;
+}
+bool world_route_send(const net::RouteEdit& m) { return g_join && g_fetch && g_fetch->send_route(m); }
+bool world_routes(uint32_t after, std::vector<net::RouteEdit>* out, uint32_t* mission, uint32_t* seq) {
+    if (!g_join || !g_fetch) return false;
+    *out = g_fetch->routes_after(after, mission, seq);
+    return true;
+}
+bool world_route_refusal(net::RouteResult* result, uint32_t* base_seq) {
+    return g_join && g_fetch && g_fetch->route_refusal(result, base_seq);
 }
 int world_own_seat() { return g_seat; }
 
@@ -4375,6 +4442,21 @@ std::string world_host_mission_theatre() {
     std::string t = g_mode == Mode::Save && g_armed.on ? g_armed.sidecar.theatre : std::string();
     ReleaseSRWLockShared(&g_lock);
     return t.empty() && g_published_id ? g_published_theatre : t;
+}
+
+int world_mission_clock() {
+    WorldSidecar s;
+    if (g_join) {
+        std::string err;
+        if (g_content_sidecar.empty() || !parse_sidecar(g_content_sidecar, &s, &err)) return -1;
+    } else {
+        AcquireSRWLockShared(&g_lock);
+        const bool armed = g_mode == Mode::Save && g_armed.on;
+        if (armed) s = g_armed.sidecar;
+        ReleaseSRWLockShared(&g_lock);
+        if (!armed) return g_published_id ? g_published_clock : -1;  // after a flight the armed mission is gone
+    }
+    return s.hour * 3600 + s.minute * 60 + s.second;
 }
 
 int world_lobby_fetched(std::string* theatre) {
