@@ -1141,7 +1141,7 @@ void poll_list() {
     render_picker();
 }
 
-/// <summary>The handler object the menu system calls (thiscall slots: 0 frame(), 1 activate(int), 2 refresh(),
+/// <summary>The handler object the menu system calls (thiscall slots: 0 frame(), 1 activate(int), 2 refresh(int item) (command 5 from an item with GenerateEventMessage: the item number, so thiscall `ret 4`),
 /// 3 handle_event(event*); MenuSystem calls no other slot). The signatures must match: thiscall pops the arguments.</summary>
 class LobbyHandler {
 public:
@@ -1161,7 +1161,7 @@ public:
     virtual void activate(int on_top) {
         if (g_screen == Screen::Brief) brief_screen_activate(on_top != 0);
     }
-    virtual void refresh() {}
+    virtual void refresh(int /*item*/) {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
         if ((g_screen == Screen::Host || g_screen == Screen::Join) && is_esc(ev)) {
@@ -1197,7 +1197,7 @@ public:
         else brief_popup_frame();
     }
     virtual void activate(int /*on_top*/) {}
-    virtual void refresh() {}
+    virtual void refresh(int /*item*/) {}
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !ev) return;
         if (g_popup_kind == PopupKind::Edit) brief_popup_event(ev);
