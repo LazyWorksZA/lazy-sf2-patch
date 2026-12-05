@@ -50,6 +50,7 @@
 #include "hooks/route_check.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
+#include "hooks/map_units.h"
 #include "hooks/popup_request.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
@@ -15893,6 +15894,186 @@ void brief_modal_tests() {
     }
 }
 
+// The stock Planning Map's unit icon rules.
+void map_units_tests() {
+    tprintf("map units\n");
+    namespace U = LazyWorks::SF2Patch::units;
+    using K = U::Kind;
+    auto flight = [](uint32_t side, double x, double y) {
+        U::Flight f;
+        f.side = side;
+        f.x = x;
+        f.y = y;
+        f.type = 1;
+        f.f780 = 0;
+        f.count = 2;
+        return f;
+    };
+    auto scene2 = [&]() {
+        U::Scene s;
+        s.side_mask = 7;
+        s.neutral_bit = 4;
+        s.flights.push_back(flight(1, 1000, 2000));
+        s.flights.push_back(flight(1, 50000, 60000));
+        s.viewer = 0;
+        return s;
+    };
+    auto find = [](const std::vector<U::Icon>& v, int flight_index) -> const U::Icon* {
+        for (const U::Icon& i : v) {
+            if (i.flight == flight_index) return &i;
+        }
+        return nullptr;
+    };
+    auto has = [](const std::vector<U::Icon>& v, K k, double x, double y, int fl) {
+        for (const U::Icon& i : v) {
+            if (i.kind == k && i.x == x && i.y == y && i.flight == fl) return true;
+        }
+        return false;
+    };
+    expect(U::relation(1, 1, 7, 4) == 1, "units_relation: same side");
+    expect(U::relation(1, 2, 7, 4) == 0, "units_relation: opposing");
+    expect(U::relation(1, 4, 7, 4) == 2, "units_relation: neutral involved");
+    expect(U::relation(1 | 8, 1, 7, 4) == 1, "units_relation: bits outside the mask are ignored");
+    {
+        const std::vector<U::Icon> v = U::unit_icons(scene2());
+        expect(has(v, K::FriendAir, 50000, 60000, 1), "units_own_side_real_position: other flight at its position");
+        expect(has(v, K::FriendAir, 1000, 2000, 0), "units_own_side_real_position: the viewer");
+    }
+    {
+        const uint32_t flag_cases[] = {0x1000, 0x1000000};
+        for (const uint32_t fl : flag_cases) {
+            U::Scene s = scene2();
+            s.flights[1].flags = fl;
+            expect(find(U::unit_icons(s), 1) == nullptr, "units_filters: flight flags hide the flight");
+        }
+        U::Scene a = scene2();
+        a.flights[1].type = -1;
+        expect(find(U::unit_icons(a), 1) == nullptr, "units_filters: type -1");
+        U::Scene b = scene2();
+        b.flights[1].type = 0x1b;
+        expect(find(U::unit_icons(b), 1) == nullptr, "units_filters: type 0x1b");
+        U::Scene c = scene2();
+        c.flights[1].f780 = -1;
+        expect(find(U::unit_icons(c), 1) == nullptr, "units_filters: f780 -1");
+        U::Scene d = scene2();
+        d.flights[1].count = 0;
+        expect(find(U::unit_icons(d), 1) == nullptr, "units_filters: count 0");
+        U::Scene e = scene2();
+        e.flights[1].base = 0;
+        e.bases.push_back({true, 0x4, 9, 9});
+        expect(find(U::unit_icons(e), 1) == nullptr, "units_filters: base flag bit 2 hides the flight");
+        U::Scene g = scene2();
+        g.flights[0].flags = 0x1000;
+        g.flights[0].type = -1;
+        g.flights[0].count = 0;
+        expect(find(U::unit_icons(g), 0) != nullptr, "units_filters: the viewer is not filtered");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[1].type = 0x1a;
+        s.flights[1].first_cmd = 0;
+        s.flights[1].first_x = 70000;
+        s.flights[1].first_y = 80000;
+        expect(has(U::unit_icons(s), K::FriendAir, 70000, 80000, 1), "units_type_1a_first_waypoint: first waypoint position");
+        s.flights[1].first_cmd = 1;
+        expect(has(U::unit_icons(s), K::FriendAir, 50000, 60000, 1), "units_type_1a_first_waypoint: own position when first_cmd is 1");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[1].side = 2;
+        s.flights[1].base = 0;
+        s.bases.push_back({true, 0, 90000, 91000});
+        expect(has(U::unit_icons(s), K::EnemyAir, 90000, 91000, 1), "units_other_side_at_base: enemy at its base");
+        s.flights[1].f798 = 3;
+        expect(find(U::unit_icons(s), 1) == nullptr, "units_other_side_away_hidden");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[1].side = 2;
+        s.flights[1].base = 0;
+        s.flights.push_back(flight(1, 300, 400));
+        expect(find(U::unit_icons(s), 1) == nullptr, "units_other_side_needs_base: no bases");
+        expect(find(U::unit_icons(s), 2) != nullptr, "units_other_side_needs_base: same-side flight still drawn");
+        s.bases.push_back({true, 0, 90000, 91000});
+        s.flights[1].base = 5;
+        expect(find(U::unit_icons(s), 1) == nullptr, "units_other_side_needs_base: base out of range");
+        s.flights[1].base = 0;
+        s.bases[0].ok = false;
+        expect(find(U::unit_icons(s), 1) == nullptr, "units_other_side_needs_base: unreadable base");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[1].side = 4;
+        s.flights[1].base = 0;
+        s.bases.push_back({true, 0, 90000, 91000});
+        expect(has(U::unit_icons(s), K::FriendAir, 90000, 91000, 1), "units_neutral_looks_friendly");
+    }
+    {
+        U::Scene s = scene2();
+        s.naval.push_back({0x40000, 2, 10, 20});
+        s.naval.push_back({0x80000, 1, 30000, 40000});
+        s.naval.push_back({0, 2, 50000, 60000});
+        const std::vector<U::Icon> v = U::unit_icons(s);
+        expect(has(v, K::EnemyNaval, 10, 20, -1), "units_naval: enemy");
+        expect(has(v, K::FriendNaval, 30000, 40000, -1), "units_naval: friendly");
+        expect(!has(v, K::EnemyNaval, 50000, 60000, -1) && !has(v, K::FriendNaval, 50000, 60000, -1), "units_naval: no flag, no icon");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[0].target_area = 3;
+        s.have_target_pos = true;
+        s.target_x = 5;
+        s.target_y = 6;
+        expect(has(U::unit_icons(s), K::TargetArea, 5, 6, -1), "units_target_area: drawn");
+        s.flights[0].flags = 0x8000000;
+        expect(!has(U::unit_icons(s), K::TargetArea, 5, 6, -1), "units_target_area: hidden by flag");
+        s.flights[0].flags = 0;
+        s.flights[0].target_area = -1;
+        expect(!has(U::unit_icons(s), K::TargetArea, 5, 6, -1), "units_target_area: none without an area");
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[0].target_area = 3;
+        s.have_target_pos = true;
+        s.target_x = 5;
+        s.target_y = 6;
+        s.naval.push_back({0x40000, 2, 10, 20});
+        s.flights.push_back(flight(1, 300, 400));
+        const std::vector<U::Icon> v = U::unit_icons(s);
+        expect(v.size() == 5, "units_order: five icons");
+        if (v.size() == 5) {
+            expect(v[0].flight == -1 && v[0].kind == K::EnemyNaval, "units_order: naval first");
+            expect(v[1].flight == 0, "units_order: then the viewer");
+            expect(v[2].kind == K::TargetArea, "units_order: then the target area");
+            expect(v[3].flight == 1 && v[4].flight == 2, "units_order: then other flights in list order");
+        }
+    }
+    {
+        U::Scene s;
+        s.side_mask = 7;
+        s.neutral_bit = 4;
+        for (int i = 0; i < 3; ++i) s.flights.push_back(flight(1, 1000, 1000));
+        s.viewer = 0;
+        const std::vector<U::Icon> v = U::unit_icons(s);
+        expect(v.size() == 3, "units_nudge_apart: three icons");
+        if (v.size() == 3) {
+            expect(v[0].x == 1000 && v[0].y == 1000, "units_nudge_apart: the first keeps the exact point");
+            bool apart = true;
+            for (size_t i = 0; i < 3; ++i) {
+                for (size_t j = i + 1; j < 3; ++j) {
+                    if ((std::max)(std::fabs(v[i].x - v[j].x), std::fabs(v[i].y - v[j].y)) < 0.9 * 6000.0) apart = false;
+                }
+            }
+            expect(apart, "units_nudge_apart: pairwise apart");
+        }
+    }
+    {
+        U::Scene s = scene2();
+        s.viewer = -1;
+        expect(U::unit_icons(s).empty(), "units_no_viewer: nothing");
+    }
+}
+
 // The lobby brief's rows and texts.
 void brief_v2_state_tests() {
     tprintf("brief v2 state\n");
@@ -16580,6 +16761,7 @@ int main(int argc, char** argv) {
         lobby_brief_tests();
         brief_v2_state_tests();
         brief_modal_tests();
+        map_units_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
@@ -16673,6 +16855,7 @@ int main(int argc, char** argv) {
     lobby_brief_tests();
     brief_v2_state_tests();
     brief_modal_tests();
+    map_units_tests();
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();
