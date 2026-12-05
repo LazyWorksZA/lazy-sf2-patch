@@ -15461,7 +15461,7 @@ void brief_v2_state_tests() {
         expect(B::window_top(9, -1, 3, 4) == 0 && B::window_top(0, 0, 0, 4) == 0, "v2_window_top: short lists stay at the top");
     }
     {  // v2_perf_line
-        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B · Strike · cruise 294 kt · power 40% mil", "v2_perf_line");
+        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B \u00B7 Strike \u00B7 cruise 294 kt \u00B7 power 40% mil", "v2_perf_line");
     }
     {  // v2_wrap_text
         auto w = B::wrap_text(L"Reaches Tiran 0:52 late for TOT 14:02:30", 160, 8, 3);  // 20 chars a line
@@ -15471,6 +15471,26 @@ void brief_v2_state_tests() {
         expect(B::wrap_text(L"", 80, 8, 3).empty(), "v2_wrap_text: empty text");
         w = B::wrap_text(L"Supercalifragilistic", 80, 8, 3);
         expect(w.size() >= 1 && w[0].size() <= 10, "v2_wrap_text: a long word is cut");
+    }
+    {  // v2_check_key
+        R::Plan p;
+        p.flights.push_back(board_flight());
+        B::CheckKey a;
+        a.flights = {0};
+        a.tots = B::tot_stamps(p, a.flights);
+        B::CheckKey b = a;
+        expect(a == b && std::isnan(a.tots[0].target), "v2_check_key: equal keys, NaN equals NaN");
+        p.flights[0].tot_target = 50000.0f;
+        b.tots = B::tot_stamps(p, b.flights);
+        expect(!(a == b), "v2_check_key: differs when only tot_target changes");
+        B::CheckKey c = b;
+        expect(b == c, "v2_check_key: the same target is equal");
+        p.flights[0].set_tot = true;
+        c.tots = B::tot_stamps(p, c.flights);
+        expect(!(b == c), "v2_check_key: differs when only set_tot changes");
+        c = b;
+        c.packages = {{0, 1}};
+        expect(!(b == c), "v2_check_key: differs when the agreed packages change");
     }
     {  // v2_check_input
         perf::Aircraft a;

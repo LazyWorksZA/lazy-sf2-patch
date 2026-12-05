@@ -97,12 +97,7 @@ void refresh_card() {
 
 // ---- the plan checks ----
 
-struct CheckKey {
-    uint64_t plan_gen = ~0ull;
-    std::vector<int> flights;
-    std::vector<std::pair<bool, std::vector<net::LoadoutStation>>> loadouts;
-    bool operator==(const CheckKey& o) const { return plan_gen == o.plan_gen && flights == o.flights && loadouts == o.loadouts; }
-} g_check_key;
+brief::CheckKey g_check_key;
 std::vector<route::Issue> g_issues;
 
 /// <summary>A flight's aircraft data and loadout stores; a type whose data is missing or incomplete is said once.</summary>
@@ -125,7 +120,7 @@ brief::FlightPerf flight_perf(int fi) {
 
 /// <summary>Runs the checks of the shown group again when the plan, the group or a shown flight's loadout changed; never per frame.</summary>
 void refresh_checks() {
-    CheckKey k;
+    brief::CheckKey k;
     k.plan_gen = g_st.plan_gen;
     k.flights = g_flights;
     for (const int fi : g_flights) {
@@ -133,13 +128,15 @@ void refresh_checks() {
         const bool known = loadout_flight_stations(fi, &st);
         k.loadouts.emplace_back(known, std::move(st));
     }
+    k.tots = brief::tot_stamps(g_plan, g_flights);
+    const route::Plan agreed = route_agreed_plan();
+    k.packages = route::packages(agreed);
     if (k == g_check_key) return;
     g_check_key = k;
     std::vector<brief::FlightPerf> perfs(g_plan.flights.size());
     for (const int fi : g_flights)
         if (valid_flight(fi)) perfs[static_cast<size_t>(fi)] = flight_perf(fi);
-    const route::Plan agreed = route_agreed_plan();
-    g_issues = route::check_plan(g_plan, g_flights, brief::check_input(std::move(perfs), route::packages(agreed)));
+    g_issues = route::check_plan(g_plan, g_flights, brief::check_input(std::move(perfs), k.packages));
 }
 
 bool has_issue(int flight, std::initializer_list<route::Problem> kinds) {
@@ -280,7 +277,7 @@ void render(const M::Who& who, bool have) {
         boxes.push_back(D::filled(L::kFlightClickX, y + L::kSwatchDy, L::kSwatchW, L::kSwatchH, briefmap::flight_colour(static_cast<size_t>(k))));
         const std::wstring name = picker::fit(brief::detail::wide(f.name), L::kFlightNameChars);
         const brief::TimingRow& tr = trows[static_cast<size_t>(k)];
-        const bool wrong = has_issue(fi, {route::Problem::Late, route::Problem::Early});
+        const bool wrong = has_issue(fi, {route::Problem::Late, route::Problem::Early, route::Problem::OutsidePackage});
         txt(I::flight_item(r, I::kFlName), sel ? L"" : name);
         txt(I::flight_item(r, I::kFlNameSel), sel ? name : L"");
         txt(I::flight_item(r, I::kFlTakeoff), tr.takeoff);

@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -207,6 +208,38 @@ inline std::vector<std::wstring> wrap_text(const std::wstring& text, int box_px,
     return out;
 }
 
+/// <summary>What the cached plan checks were run on: the plan generation, the shown flights with their loadouts and TOT asks, and the
+/// agreed plan's packages. same_plan ignores the TOT asks, so they are compared here (NaN equals NaN).</summary>
+struct CheckKey {
+    struct Tot {
+        float target = std::numeric_limits<float>::quiet_NaN();
+        bool set = false;
+        bool operator==(const Tot& o) const { return set == o.set && (target == o.target || (std::isnan(target) && std::isnan(o.target))); }
+    };
+    uint64_t plan_gen = ~0ull;
+    std::vector<int> flights;
+    std::vector<std::pair<bool, std::vector<net::LoadoutStation>>> loadouts;
+    std::vector<Tot> tots;
+    std::vector<std::vector<int>> packages;
+    bool operator==(const CheckKey& o) const {
+        return plan_gen == o.plan_gen && flights == o.flights && loadouts == o.loadouts && tots == o.tots && packages == o.packages;
+    }
+};
+
+/// <summary>The TOT asks of the listed flights (an unknown flight counts as none).</summary>
+inline std::vector<CheckKey::Tot> tot_stamps(const route::Plan& p, const std::vector<int>& flights) {
+    std::vector<CheckKey::Tot> out;
+    for (const int fi : flights) {
+        CheckKey::Tot t;
+        if (fi >= 0 && static_cast<size_t>(fi) < p.flights.size()) {
+            t.target = p.flights[static_cast<size_t>(fi)].tot_target;
+            t.set = p.flights[static_cast<size_t>(fi)].set_tot;
+        }
+        out.push_back(t);
+    }
+    return out;
+}
+
 /// <summary>What the checks need to know about one flight: its aircraft data (none: unknown) and its loadout's stores.</summary>
 struct FlightPerf {
     std::optional<perf::Aircraft> aircraft;
@@ -246,6 +279,5 @@ inline route::CheckInput check_input(std::vector<FlightPerf> perfs, std::vector<
     in.packages = std::move(packages);
     return in;
 }
-
 
 }  // namespace LazyWorks::SF2Patch::brief
