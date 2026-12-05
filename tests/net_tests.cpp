@@ -48,6 +48,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
@@ -15401,6 +15402,180 @@ void perf_card_tests() {
            "dry thrust fades out at the Mach limit");
 }
 
+// The edit modal's pure preview.
+void brief_modal_tests() {
+    tprintf("brief modal\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    // OYSTER as board 21 has it: Take-off, Depart, Marshal, Waypoint 4, IP, Tiran (target), Waypoint 7; 10 km a leg at 150 m/s TAS.
+    auto flight_of = [](const std::vector<R::Cmd>& cmds) {
+        R::Flight f;
+        f.name = "OYSTER";
+        f.alignment = "friendly";
+        f.mission_type = "Strike";
+        f.target_area = "Tiran";
+        f.start = 1000.0f;
+        float x = 0;
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.objective = c == R::Cmd::Objective;
+            w.x = x;
+            x += 10000;
+            w.alt = c == R::Cmd::Takeoff ? 0.0f : 3000.0f;
+            w.speed_tas = 150;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    const std::vector<R::Cmd> board = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Marshal, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective, R::Cmd::Waypoint};
+    R::Plan plan;
+    plan.flights.push_back(flight_of(board));
+    R::CheckInput none;  // no limits, no power: nothing is judged
+    B::LegFields speed200;
+    speed200.speed = L"300";
+
+    {
+        const B::Preview pv = B::preview_leg(plan, 0, 3, speed200, 0, 0, none);
+        bool others_same = pv.valid && pv.after.flights[0].wps.size() == 7;
+        for (size_t i = 0; others_same && i < 7; ++i)
+            if (i != 3) others_same = B::detail::wp_same(pv.after.flights[0].wps[i], plan.flights[0].wps[i]);
+        const R::Waypoint& w = pv.after.flights[0].wps[3];
+        expect(others_same && w.set_speed && !w.set_alt && std::fabs(w.speed_tas - R::tas_from_ias(300.0f / 1.94268f, 3000.0f)) < 0.01f,
+               "modal: a speed edit changes only that leg, marked as set");
+        expect(pv.after.flights[0].start == plan.flights[0].start && std::isnan(pv.after.flights[0].tot_target), "modal: the flight's start and TOT stay");
+    }
+    {
+        R::CheckInput pw;
+        pw.power = [](int, float tas, float) { return tas / 300.0f; };
+        const B::Preview pv = B::preview_leg(plan, 0, 3, speed200, 0, 0, pw);
+        const float was = 150.0f / 300.0f, now = R::tas_from_ias(300.0f / 1.94268f, 3000.0f) / 300.0f;
+        const std::wstring power = L"Power on this leg: " + std::to_wstring(std::lround(was * 100)) + L"% \u2192 " + std::to_wstring(std::lround(now * 100)) + L"% mil";
+        expect(pv.lines.size() == 4 && pv.lines[0].rfind(L"Arrive IP: ", 0) == 0 && pv.lines[1].rfind(L"Arrive Tiran: ", 0) == 0 &&
+                   pv.lines[2].rfind(L"Arrive Waypoint 7: ", 0) == 0 && pv.lines[3] == power,
+               "modal: the preview lists the new arrivals of the following points and the power on the leg");
+        const float a = R::arrival(plan.flights[0], 4), b = R::arrival(pv.after.flights[0], 4);
+        expect(pv.lines[0] == L"Arrive IP: " + B::clock_text(a, 0) + L" \u2192 " + B::clock_text(b, 0) && b < a, "modal: a faster leg arrives earlier, old then new");
+    }
+    {  // a late flight: the target TOT was met before the edit
+        R::CheckInput lim;
+        lim.limits = [](int) { return std::optional<R::Limits>(R::Limits{20.0f, 400.0f, 0.95f}); };
+        R::Plan p = plan;
+        p.flights[0].tot_target = R::tot(p.flights[0]).value();
+        B::LegFields slow;
+        slow.speed = L"60";
+        const B::Preview pv = B::preview_leg(p, 0, 3, slow, 0, 0, lim);
+        expect(pv.valid && pv.red_note.rfind(L"Reaches Tiran ", 0) == 0 && pv.red_note.find(L" late for TOT ") != std::wstring::npos,
+               "modal: an edit that makes the flight late has the reason as the red note, and stays valid");
+        expect(B::preview_leg(p, 0, 3, B::LegFields{}, 0, 0, lim).red_note.empty(), "modal: an edit that adds no problem has no red note");
+    }
+    {
+        B::LegFields c;
+        c.use_cruise = true;
+        c.cruise_ias = 120.0f;
+        R::Plan p = plan;
+        p.flights[0].wps[3].set_speed = true;
+        const B::Preview pv = B::preview_leg(p, 0, 3, c, 0, 0, none);
+        const R::Waypoint& w = pv.after.flights[0].wps[3];
+        expect(pv.valid && !w.set_speed && std::fabs(w.speed_tas - R::tas_from_ias(120.0f, 3000.0f)) < 0.01f, "modal: use cruise sets the type's cruise and clears set_speed");
+        c.cruise_ias = std::numeric_limits<float>::quiet_NaN();
+        const B::Preview nan = B::preview_leg(p, 0, 3, c, 0, 0, none);
+        expect(!nan.valid && nan.error == L"Cruise speed unknown for this aircraft" && B::same_plan(nan.after, p), "modal: use cruise without a known cruise is refused");
+    }
+    {
+        B::LegFields f;
+        f.speed = L"abc";
+        const B::Preview s = B::preview_leg(plan, 0, 3, f, 0, 0, none);
+        expect(!s.valid && s.error == L"Speed: type a number" && B::same_plan(s.after, plan) && s.lines.empty(), "modal: a bad speed names the field and leaves the plan");
+        f = {};
+        f.alt = L"high";
+        expect(B::preview_leg(plan, 0, 3, f, 0, 0, none).error.rfind(L"Altitude", 0) == 0, "modal: a bad altitude names the field");
+        f = {};
+        f.hold = L"-5";
+        expect(B::preview_leg(plan, 0, 3, f, 0, 0, none).error.rfind(L"Hold", 0) == 0, "modal: a negative hold names the field");
+        expect(!B::preview_leg(plan, 0, 0, speed200, 0, 0, none).valid && !B::preview_leg(plan, 5, 3, speed200, 0, 0, none).valid, "modal: no such leg or flight");
+    }
+    {
+        B::LegFields h;
+        h.hold = L"1:40";
+        const B::Preview pv = B::preview_leg(plan, 0, 2, h, 0, 0, none);
+        expect(pv.valid && pv.after.flights[0].wps[2].loiter == 100.0f && pv.lines.size() == 4 && pv.lines[0].rfind(L"Arrive Waypoint 4: ", 0) == 0,
+               "modal: a hold is set at the point and moves the later arrivals");
+    }
+    {  // clock text, board 21 convention
+        const int origin = 13 * 3600 + 27 * 60 + 10;
+        expect(B::parse_clock(L"14:02:30", origin) == 2120.0f && B::parse_clock(L"14:02", origin) == 2090.0f && B::parse_clock(L" 14:02:30 ", origin) == 2120.0f,
+               "modal: parse_clock reads a time of day against the mission start");
+        expect(B::parse_clock(L"0:10:00", -1) == 600.0f && B::parse_clock(L"25:00", origin) == std::nullopt && B::parse_clock(L"25:00", -1) == 90000.0f,
+               "modal: without a mission start it is a mission time; hours stay below 24 with one");
+        expect(B::parse_clock(L"00:05", 85800) == 900.0f, "modal: parse_clock takes the nearest time across midnight");
+        expect(!B::parse_clock(L"", origin) && !B::parse_clock(L"abc", origin) && !B::parse_clock(L"14", origin) && !B::parse_clock(L"14:61", origin) &&
+                   !B::parse_clock(L"14:02:61", origin) && !B::parse_clock(L"14:02:30:1", origin) && !B::parse_clock(L"-1:00", origin) && !B::parse_clock(L"14::30", origin),
+               "modal: parse_clock refuses junk");
+        expect(B::clock_text(*B::parse_clock(L"14:02:30", origin), origin) == L"14:02:30", "modal: parse_clock round-trips with clock_text");
+    }
+    expect(B::parse_hold(L"1:40") == 100.0f && B::parse_hold(L"100") == 100.0f && B::parse_hold(L"0:00") == 0.0f && B::parse_hold(L" 2:05 ") == 125.0f &&
+               !B::parse_hold(L"-5") && !B::parse_hold(L"1:75") && !B::parse_hold(L"x") && !B::parse_hold(L"") && !B::parse_hold(L"1:") && !B::parse_hold(L"1.5"),
+           "modal: parse_hold cases");
+    {
+        R::Plan agreed = plan;
+        agreed.flights[0].start = 777.0f;
+        agreed.flights[0].wps[3].alt = 1234.0f;
+        const R::Flight r = B::reset_flight(agreed, 0);
+        R::Plan back = plan;
+        back.flights[0] = r;
+        expect(B::same_plan(back, agreed) && B::reset_flight(agreed, 3).wps.empty() && B::reset_flight(agreed, -1).wps.empty(), "modal: reset route is the agreed flight");
+    }
+    {  // cascade: Take-off, Depart, three waypoints, IP, target
+        R::Plan p;
+        p.flights.push_back(flight_of({R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Initial, R::Cmd::Objective}));
+        B::LegFields a;
+        a.alt = L"10000";
+        a.cascade_alt = true;
+        const B::Preview pv = B::preview_leg(p, 0, 2, a, 0, 0, none);
+        const float m = 10000.0f * 0.3048f;
+        const auto& w = pv.after.flights[0].wps;
+        expect(pv.valid && w[2].alt == m && w[3].alt == m && w[4].alt == m && w[5].alt == 3000.0f && w[6].alt == 3000.0f && w[3].set_alt && w[4].set_alt && !w[5].set_alt,
+               "modal: cascade sets the point and the nav points after it up to the IP");
+        expect(pv.lines.size() == 3 && pv.lines[0].rfind(L"Waypoint 3 altitude: ", 0) == 0 && pv.lines[2].rfind(L"Waypoint 5 altitude: ", 0) == 0,
+               "modal: the cascade preview lists every point it changes");
+        a.cascade_alt = false;
+        const B::Preview one = B::preview_leg(p, 0, 2, a, 0, 0, none);
+        expect(one.lines.size() == 1 && one.after.flights[0].wps[3].alt == 3000.0f, "modal: without cascade only that point changes");
+    }
+    {  // flight modal: take-off and TOT
+        R::Plan p = plan;
+        p.flights[0].tot_target = 2000.0f;
+        p.flights[0].set_tot = true;
+        B::FlightFields ff;
+        ff.tot = L"-";
+        const B::Preview clr = B::preview_flight(p, 0, ff, 0, none);
+        expect(clr.valid && std::isnan(clr.after.flights[0].tot_target) && !clr.after.flights[0].set_tot, "modal: a TOT of - clears the target");
+        ff.tot = L"none";
+        expect(std::isnan(B::preview_flight(p, 0, ff, 0, none).after.flights[0].tot_target), "modal: a TOT of none clears the target");
+        ff.tot = L"";
+        const B::Preview keep = B::preview_flight(p, 0, ff, 0, none);
+        expect(keep.valid && keep.after.flights[0].tot_target == 2000.0f && keep.lines.empty() && keep.red_note.empty(), "modal: empty fields change nothing");
+        ff.tot = L"0:40:00";
+        ff.takeoff = L"0:20:00";
+        const B::Preview both = B::preview_flight(p, 0, ff, 0, none);
+        const R::Flight& f = both.after.flights[0];
+        expect(both.valid && f.tot_target == 2400.0f && f.set_tot && f.start == 1200.0f && both.lines.size() == 3 && both.lines[0] == L"Take-off: 0:16:40 \u2192 0:20:00",
+               "modal: take-off and TOT are set, and the preview shows both");
+        ff.tot = L"zz";
+        const B::Preview bad = B::preview_flight(p, 0, ff, 0, none);
+        expect(!bad.valid && bad.error.rfind(L"TOT", 0) == 0 && B::same_plan(bad.after, p), "modal: a bad TOT names the field");
+        ff = {};
+        ff.takeoff = L"1:2";
+        expect(!B::preview_flight(p, 0, ff, 0, none).valid, "modal: a bad take-off is refused");
+        R::CheckInput lim;
+        ff = {};
+        ff.takeoff = L"0:30:00";  // 800 s later than planned, against a TOT of 2000
+        const B::Preview late = B::preview_flight(p, 0, ff, 0, lim);
+        expect(late.valid && late.red_note.find(L" late for TOT ") != std::wstring::npos, "modal: a later take-off turns the flight late");
+    }
+}
+
 // The lobby brief's rows and texts.
 void brief_v2_state_tests() {
     tprintf("brief v2 state\n");
@@ -15918,6 +16093,7 @@ int main(int argc, char** argv) {
         lobby_splice_tests();
         lobby_brief_tests();
         brief_v2_state_tests();
+        brief_modal_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
@@ -16010,6 +16186,7 @@ int main(int argc, char** argv) {
     lobby_launch_tests();
     lobby_brief_tests();
     brief_v2_state_tests();
+    brief_modal_tests();
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();
