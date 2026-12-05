@@ -78,7 +78,7 @@ inline State on_plan_changed(State s, const route::Plan& p) {
         return s;
     }
     const int n = detail::point_count(p, s.flight);
-    s.wp = n == 0 ? -1 : std::clamp(s.wp, 0, n - 1);
+    s.wp = n == 0 || s.wp < 0 ? -1 : std::clamp(s.wp, 0, n - 1);  // no selection stays none
     s.scroll = std::clamp(s.scroll, 0, (std::max)(0, n - 1));
     return s;
 }

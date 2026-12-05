@@ -19,6 +19,9 @@ inline constexpr uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563,
 /// <summary>Row text colours: the game's selected colour (48,8,220), a red for rows with an issue and the default grey.</summary>
 inline constexpr uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
 
+/// <summary>Board 20: the black top bar and hint strip, and the issue row (fill and outline).</summary>
+inline constexpr uint32_t kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
+
 /// <summary>A box: filled, outlined, or both (the outline is drawn over the fill).</summary>
 struct Box {
     int x = 0, y = 0, w = 0, h = 0;

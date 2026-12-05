@@ -114,6 +114,7 @@ bool refresh_data() {
         g_st.scroll = 0;
         return false;
     }
+    if (const int g = brief::group_of(g_groups, g_st.flight); g >= 0) g_st.group = g;  // the selected flight's group, wherever it moved to
     g_st.group = std::clamp(g_st.group, 0, static_cast<int>(g_groups.size()) - 1);
     g_flights = g_groups[static_cast<size_t>(g_st.group)].flights;
     if (changed) {
@@ -158,9 +159,8 @@ void leg_cell(int r, int normal, int sel, int amber, int warn, const std::wstrin
 void render(const M::Who& who, bool have) {
     std::vector<D::Box> boxes;
     // the stock frame is under the backdrop: its bars are drawn again
-    boxes.push_back(D::filled(L::kTopBar.x, L::kTopBar.y, L::kTopBar.w, L::kTopBar.h, 0x050607));
-    boxes.push_back(D::filled(L::kBar.x, L::kBar.y, L::kBar.w, L::kBar.h, D::kTab));
-    boxes.push_back(D::filled(L::kHintStrip.x, L::kHintStrip.y, L::kHintStrip.w, L::kHintStrip.h, 0x050607));
+    boxes.push_back(D::filled(L::kTopBar.x, L::kTopBar.y, L::kTopBar.w, L::kTopBar.h, D::kBlackBar));
+    boxes.push_back(D::filled(L::kHintStrip.x, L::kHintStrip.y, L::kHintStrip.w, L::kHintStrip.h, D::kBlackBar));
     boxes.push_back(D::outlined(L::kMap.x - 1, L::kMap.y - 1, L::kMap.w + 2, L::kMap.h + 2, D::kEdge));
     boxes.push_back(D::framed(L::kLoadoutBox.x, L::kLoadoutBox.y, L::kLoadoutBox.w, L::kLoadoutBox.h, D::kTab, D::kEdge));
     boxes.push_back(D::framed(L::kChangesBox.x, L::kChangesBox.y, L::kChangesBox.w, L::kChangesBox.h, D::kTab, D::kEdge));
@@ -185,7 +185,12 @@ void render(const M::Who& who, bool have) {
         txt(I::kTabText + t, sel ? L"" : label);
         txt(I::kTabSel + t, sel ? label : L"");
         const int x = L::kTabX + L::kTabStep * t;
-        if (exists) boxes.push_back(sel ? D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kPanel, D::kTextSelected) : D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kBack, D::kEdge));
+        if (exists && sel) {
+            boxes.push_back(D::filled(x, L::kTabY, L::kTabW, L::kTabH, D::kPanel));
+            boxes.push_back(D::filled(x, L::kTabY + L::kTabH - L::kTabEdgeH, L::kTabW, L::kTabEdgeH, D::kTextSelected));
+        } else if (exists) {
+            boxes.push_back( D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kBack, D::kEdge));
+        }
     }
 
     // flight table
@@ -203,8 +208,7 @@ void render(const M::Who& who, bool have) {
         const route::Flight& f = flight_at(fi);
         const bool sel = fi == g_st.flight;
         const int y = L::kFlightY + L::kFlightStep * r;
-        if (sel) boxes.push_back(D::filled(L::kFlights.x + 4, y, L::kFlights.w - 8, L::kFlightStep - 2, D::kTab));
-        boxes.push_back(D::filled(L::kFlightClickX, y + 14, 14, 4, briefmap::flight_colour(static_cast<size_t>(k))));
+        boxes.push_back(D::filled(L::kFlightClickX, y + L::kSwatchDy, L::kSwatchW, L::kSwatchH, briefmap::flight_colour(static_cast<size_t>(k))));
         const std::wstring name = picker::fit(brief::detail::wide(f.name), L::kFlightNameChars);
         const brief::TimingRow& tr = trows[static_cast<size_t>(k)];
         const bool wrong = brief::tot_wrong(f);
@@ -244,8 +248,8 @@ void render(const M::Who& who, bool have) {
             }
             const brief::LegRowV2& lr = rows[static_cast<size_t>(k)];
             const int y = L::kLegY + L::kLegStep * r;
-            if (lr.issue) boxes.push_back(D::framed(L::kLegRowsBox.x + 4, y, L::kLegRowsBox.w - 8, L::kLegStep - 2, 0x3a2020, D::kTextRed));
-            else if (lr.selected) boxes.push_back(D::filled(L::kLegRowsBox.x + 4, y, L::kLegRowsBox.w - 8, L::kLegStep - 2, D::kTab));
+            if (lr.issue)
+                boxes.push_back(D::framed(L::kLegRowsBox.x + L::kRowInset, y, L::kLegRowsBox.w - 2 * L::kRowInset, L::kLegStep - L::kRowGap, D::kIssueFill, D::kIssueEdge));
             leg_cell(r, I::kLgName, I::kLgNameSel, -1, -1, picker::fit(lr.name, L::kLegNameChars), lr.colour);
             leg_cell(r, I::kLgSpeed, I::kLgSpeedSel, I::kLgSpeedAmber, -1, lr.speed, lr.speed_colour);
             leg_cell(r, I::kLgAlt, I::kLgAltSel, I::kLgAltAmber, -1, lr.alt, lr.alt_colour);
@@ -263,7 +267,7 @@ void render(const M::Who& who, bool have) {
     // the hint strip: the newest note or change, else how to read the screen
     std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : brief::banner_text(g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
-    txt(I::kHint, picker::fit(hint, 100));
+    txt(I::kHint, picker::fit(hint, L::kHintChars));
     (void)who;
     brief_deco_set(boxes);
 }

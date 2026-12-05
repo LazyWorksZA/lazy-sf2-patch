@@ -15390,6 +15390,10 @@ void brief_v2_state_tests() {
         const uint64_t g = s.plan_gen;
         s = B::on_plan_changed(s, shrunk);
         expect(s.wp == 6 && s.flight == 0 && s.plan_gen != g && s.scroll <= 6, "v2_state_plan_changed_cancels: wp clamped, plan_gen bumped");
+        B::State none = B::select_flight({}, big, 0);
+        none.wp = -1;
+        none = B::on_plan_changed(none, shrunk);
+        expect(none.flight == 0 && none.wp == -1, "v2_state_plan_changed_cancels: no leg selected stays so");
         s = B::on_plan_changed(s, R::Plan{});
         expect(s.flight == -1 && s.wp == -1, "v2_state_plan_changed_cancels: no flights");
     }

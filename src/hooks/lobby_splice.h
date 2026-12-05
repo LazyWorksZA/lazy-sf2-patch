@@ -202,7 +202,7 @@ inline constexpr Rect kBar{0, kBarY, kScreenW, kBarH};
 inline constexpr Rect kHintStrip{0, kHintY, kScreenW, kHintH};
 
 // The objective tabs, a row of buttons under the top bar (each: a click area, its text and the selected text over it).
-inline constexpr int kTabs = 5, kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8;
+inline constexpr int kTabs = 5, kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;
 inline constexpr int kTabChars = (kTabW - 2 * kTabTextDx) / kCharPx;
 
 // Left column: the toolbar (seven 40 px icon buttons: three, a gap, two, a gap, two) and the map.
@@ -227,6 +227,9 @@ inline constexpr Rect kScrollRow{688, 522, 320, 30};
 inline constexpr Rect kReasonBox{694, 556, 308, 58};
 inline constexpr int kReasonLines = 3, kReasonX = 700, kReasonY = 560, kReasonStep = 18, kReasonChars = (308 - 12) / kCharPx;
 
+inline constexpr int kRowInset = 4, kRowGap = 2;                     // a highlighted row: inset from the panel's edges, shorter than its step
+inline constexpr int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 14;    // the flight colour line of a flight row
+inline constexpr int kHintChars = 100;                               // the hint strip's text
 inline constexpr Rect kLoadoutBox{688, 626, 154, 38};
 inline constexpr Rect kChangesBox{854, 626, 154, 38};
 
