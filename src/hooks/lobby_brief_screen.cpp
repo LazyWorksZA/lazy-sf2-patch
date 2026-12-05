@@ -33,6 +33,8 @@ namespace D = deco;
 bool g_open = false;
 bool g_popup_up = false;    // the edit popup is over this screen: no refresh until it closes
 bool g_popup_open = false;  // the popup's own screen is live (its code runs beside this one)
+ULONGLONG g_loadout_at = 0;   // when the Loadout was last opened from the brief (0 = never)
+ULONGLONG g_leave_ok_at = 0;  // Back, Ready (host) and Esc are ignored until this tick: a click carried over from the Loadout's Cancel
 brief::State g_st;
 int g_flight_top = 0;  // the first flight row shown (the table holds four)
 route::Plan g_plan;
@@ -88,7 +90,10 @@ bool valid_flight(int f) { return f >= 0 && static_cast<size_t>(f) < g_plan.flig
 const route::Flight& flight_at(int f) { return g_plan.flights[static_cast<size_t>(f)]; }
 
 /// <summary>Back to the lobby screen the session is on (the hidden go-to items hold the destinations).</summary>
-void go_back() { M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? I::kToHost : I::kToJoin); }
+void go_back() {
+    LOG("brief: going back to the lobby screen");
+    M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? I::kToHost : I::kToJoin);
+}
 
 // ---- the performance line of the selected flight ----
 
@@ -984,6 +989,13 @@ void brief_screen_open() {
     for (ToolSlot& s : g_tools) s.on = -1;
     g_ready_shown = -1;
     g_loadout_on = -1;
+    g_leave_ok_at = 0;
+    if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
+        // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
+        g_leave_ok_at = GetTickCount64() + 1000;
+        g_loadout_at = 0;
+        LOG("brief: back from the Loadout; Back, Ready and Esc are ignored for 1 s");
+    }
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
@@ -1084,11 +1096,17 @@ static void loadout_click() {
         return;
     }
     LOG("brief: Loadout opened from the brief");
+    g_loadout_at = GetTickCount64();
     M::post(M::kCmdGoTo, I::kLoadout);
 }
 
 void brief_screen_click(int item) {
     if (!g_open) return;
+    if ((item == I::kBack || item == I::kReady) && GetTickCount64() < g_leave_ok_at) {
+        LOG("brief: item %d ignored (a click carried over from the Loadout screen)", item);
+        return;
+    }
+    if (item == I::kBack || item == I::kReady) LOG("brief: item %d clicked (%s)", item, item == I::kBack ? "Back" : "Ready");
     if (item == I::kBack) {
         go_back();
     } else if (item == I::kReady) {
