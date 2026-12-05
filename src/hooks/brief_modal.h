@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include "hooks/brief_v2_state.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_check.h"
 #include "hooks/route_edit.h"
@@ -271,9 +272,48 @@ inline std::wstring unless_unchanged(const std::wstring& typed, const std::wstri
     return t == detail::trim(filled) ? std::wstring() : t;
 }
 
-/// <summary>The change log text of an edit of point `wp` (its number is the index + 1, as the legs list shows it).</summary>
-inline std::string edit_summary_leg(const std::string& callsign, size_t wp) { return callsign + " edited Waypoint " + std::to_string(wp + 1); }
-inline std::string edit_summary_flight(const std::string& callsign) { return callsign + " changed its times"; }
-inline std::string edit_summary_reset(const std::string& callsign) { return callsign + " reset its route"; }
+/// <summary>The change log text of a leg edit of point `wp` (its number is the index + 1, as the legs list shows it): each changed field
+/// old -> new as the legs list formats it, "OYSTER Waypoint 3 speed 294 -> 180, alt 15,000 -> 20,000 (+2 after)". Speed is the leg
+/// leaving the point; a cascade counts the later points whose altitude changed too.</summary>
+inline std::string edit_summary_leg(const route::Flight& was, const route::Flight& now, size_t wp, int unit) {
+    if (wp >= was.wps.size() || was.wps.size() != now.wps.size()) return fit_summary(now.name + " edited a waypoint");
+    std::string s = now.name + " " + detail::narrow(detail::point_label(now, wp));
+    std::vector<std::string> parts;
+    auto one = [](const char* what, const std::wstring& a, const std::wstring& b) { return std::string(what) + " " + detail::narrow(a) + " -> " + detail::narrow(b); };
+    if (wp + 1 < was.wps.size()) {
+        const float a = was.wps[wp + 1].speed_tas, b = now.wps[wp + 1].speed_tas;
+        const std::wstring sa = detail::speed_cell(was, wp, unit), sb = detail::speed_cell(now, wp, unit);
+        if (a != b && sa != sb) parts.push_back(one("speed", sa, sb));
+    }
+    if (was.wps[wp].alt != now.wps[wp].alt) {
+        std::string t = one("alt", detail::alt_cell(was.wps[wp].alt, unit), detail::alt_cell(now.wps[wp].alt, unit));
+        size_t later = 0;
+        for (size_t i = wp + 1; i < now.wps.size(); ++i) later += was.wps[i].alt != now.wps[i].alt;
+        if (later > 0) t += " (+" + std::to_string(later) + " after)";
+        parts.push_back(t);
+    }
+    if (was.wps[wp].loiter != now.wps[wp].loiter) {
+        auto hold = [](float v) { return v > 0 ? hold_text(v) : std::wstring(L"none"); };
+        parts.push_back(one("hold", hold(was.wps[wp].loiter), hold(now.wps[wp].loiter)));
+    }
+    if (parts.empty()) return fit_summary(s + " edited");
+    for (size_t k = 0; k < parts.size(); ++k) s += (k ? ", " : " ") + parts[k];
+    return fit_summary(s);
+}
+
+/// <summary>The change log text of a take-off or TOT edit: "OYSTER take-off 14:02:30 -> 14:05:00, TOT none -> 14:32:00".</summary>
+inline std::string edit_summary_flight(const route::Flight& was, const route::Flight& now, int origin) {
+    std::string s = now.name;
+    bool any = false;
+    auto add = [&](const std::string& t) { s += (any ? ", " : " ") + t; any = true; };
+    if (was.start != now.start) add("take-off " + detail::narrow(clock_text(was.start, origin)) + " -> " + detail::narrow(clock_text(now.start, origin)));
+    const bool wn = std::isnan(was.tot_target), nn = std::isnan(now.tot_target);
+    if (wn != nn || (!wn && was.tot_target != now.tot_target))
+        add("TOT " + (wn ? std::string("none") : detail::narrow(clock_text(was.tot_target, origin))) + " -> " +
+            (nn ? std::string("none") : detail::narrow(clock_text(now.tot_target, origin))));
+    return fit_summary(any ? s : s + " changed its times");
+}
+
+inline std::string edit_summary_reset(const std::string& callsign) { return fit_summary(callsign + " reset its route"); }
 
 }  // namespace LazyWorks::SF2Patch::brief

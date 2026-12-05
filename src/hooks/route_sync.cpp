@@ -118,6 +118,7 @@ const char* refusal_text(net::RouteResult r) {
     case net::RouteResult::HostOnly: return "Only the host can undo.";
     case net::RouteResult::NoUndoTarget: return "There is nothing to undo.";
     case net::RouteResult::TooBig: return "The change is too big to send.";
+    case net::RouteResult::FixedPoint: return "Take-off, departure and landing points are fixed.";
     case net::RouteResult::Launched: return "The flight has launched. Changes are closed.";
     case net::RouteResult::Full: return "No more route changes can be made in this session.";
     default: return "The change is not valid.";
@@ -360,6 +361,7 @@ void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn) 
         m.flight_key = static_cast<uint32_t>(i);
         for (size_t p = 0; p < pkgs.size(); ++p)
             if (std::find(pkgs[p].begin(), pkgs[p].end(), static_cast<int>(i)) != pkgs[p].end()) m.package = static_cast<int>(p);
+        m.base = route::to_wire(f, static_cast<uint32_t>(i)).wps;
         model.flights.push_back(m);
     }
     if (!host_route_model(std::move(model)) || g_lined_id == mission_id) return;

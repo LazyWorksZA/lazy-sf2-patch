@@ -20,6 +20,9 @@ namespace LazyWorks::SF2Patch::route {
 
 enum class Cmd : uint8_t { Takeoff, Depart, Waypoint, Marshal, Initial, Objective, Approach, LandLineup, LandTouchdown, Other };
 
+/// <summary>Take-off, Depart, Approach, Line-up and Touchdown: points the briefing never edits, moves, adds after or deletes.</summary>
+inline constexpr bool is_fixed(Cmd c) { return c == Cmd::Takeoff || c == Cmd::Depart || c == Cmd::Approach || c == Cmd::LandLineup || c == Cmd::LandTouchdown; }
+
 struct Waypoint {
     Cmd cmd = Cmd::Other;
     std::string command;  // as written, for the writer

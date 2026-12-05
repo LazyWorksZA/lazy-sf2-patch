@@ -1,6 +1,7 @@
 #pragma once
 // Pure text edits of MAINSCREEN.INI and MenuSystem.ini for the multiplayer lobby (no game calls, unit tested).
 // See lazy-sf2-recon: recon-notes §28.
+#include <cwchar>
 #include <string>
 
 #include "hooks/brief_glyphs.h"
@@ -123,6 +124,13 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_C_UNDO", L"Undo"},
     {L"TXT_LAZY_BRIEF_C_UNDO_INFO", L"Take this change back. Only the host can."},
 };
+
+/// <summary>The English text of one of our keys (empty for an unknown key), so a label drawn at run time and the text hook read the same entry.</summary>
+inline const wchar_t* lobby_text(const wchar_t* key) {
+    for (const LobbyText& t : kLobbyTexts)
+        if (wcscmp(key, t.key) == 0) return t.text;
+    return L"";
+}
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
 namespace lobby_item {

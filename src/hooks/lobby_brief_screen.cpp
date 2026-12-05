@@ -60,10 +60,11 @@ struct ToolSlot {
 ToolSlot g_tools[7] = {{I::kNewWp, brief::Tool::NewWp, -1, {}}, {I::kTrash, brief::Tool::Trash, -1, {}}, {I::kEdit, brief::Tool::Edit, -1, {}},
                        {I::kPrev, brief::Tool::Prev, -1, {}},   {I::kNext, brief::Tool::Next, -1, {}},   {I::kZoomIn, brief::Tool::ZoomIn, -1, {}},
                        {I::kZoomOut, brief::Tool::ZoomOut, -1, {}}};
-/// <summary>A waypoint this pilot just added: selected once the plan holds it (the host's table may take a moment to come back).</summary>
+/// <summary>A waypoint this pilot just added: selected once the flight holds a point at its place (the host's table may take a moment to
+/// come back, and another edit may land first, so an index would pick the wrong point).</summary>
 struct Pending {
     int flight = -1;
-    size_t wp = 0;
+    float x = 0, z = 0;
     ULONGLONG until = 0;
 } g_pending;
 struct CardKey {
@@ -214,8 +215,11 @@ bool refresh_data() {
     }
     if (std::find(g_flights.begin(), g_flights.end(), g_st.flight) == g_flights.end()) g_st = brief::select_flight(g_st, g_plan, g_flights.front());
     if (g_pending.flight >= 0) {
-        if (g_pending.flight == g_st.flight && valid_flight(g_pending.flight) && g_pending.wp < flight_at(g_pending.flight).wps.size() && changed) {
-            g_st = brief::select_wp(g_st, g_plan, static_cast<int>(g_pending.wp), L::kLegRows);
+        const std::optional<size_t> at = g_pending.flight == g_st.flight && valid_flight(g_pending.flight) && changed
+                                             ? brief::find_point_near(flight_at(g_pending.flight), g_pending.x, g_pending.z)
+                                             : std::nullopt;
+        if (at) {
+            g_st = brief::select_wp(g_st, g_plan, static_cast<int>(*at), L::kLegRows);
             g_pending = Pending{};
         } else if (GetTickCount64() >= g_pending.until) {
             g_pending = Pending{};
@@ -265,7 +269,7 @@ void update_ready_and_loadout(const M::Who& who) {
     if (g_ready_shown != (ready ? 1 : 0)) {
         g_ready_shown = ready ? 1 : 0;
         g_ready_since = g_edits.empty() ? 0 : g_edits.back().seq;
-        txt(I::kReadyLabel, ready ? std::wstring() : who.host ? L"Done" : L"Ready");  // the host's button goes back to the lobby: "Done", as in the Hangar
+        txt(I::kReadyLabel, ready ? std::wstring() : who.host ? lobby_text(L"TXT_LAZY_LOBBY_DONE") : L"Ready");  // the host's button goes back to the lobby: "Done", as in the Hangar
         txt(I::kReadyOn, brief::ready_label(who.host, ready));
     }
     const brief::ToolState ls = brief::loadout_state(who.you);
@@ -470,7 +474,7 @@ void tool_new_wp() {
         return;
     }
     if (submit_edit(brief::Tool::NewWp, after, *at)) {
-        g_pending = {g_st.flight, *at, GetTickCount64() + 3000};
+        g_pending = {g_st.flight, mid->first, mid->second, GetTickCount64() + 3000};
         LOG("brief: waypoint %zu added to flight %d", *at + 1, g_st.flight);
     }
 }
@@ -549,6 +553,15 @@ int g_drag_flight = -1;  // the flight of the drag in progress, for the cancel h
 
 std::string drag_callsign() { return valid_flight(g_drag_flight) ? flight_at(g_drag_flight).name : std::string("The route"); }
 
+/// <summary>How far the dragged point moved, in metres, from the plan the screen shows to the dropped one.</summary>
+float drag_distance(const route::Plan& after, const BriefMapEvent& e) {
+    if (!valid_flight(e.flight) || e.wp < 0) return 0;
+    const std::vector<route::Waypoint>& a = after.flights[static_cast<size_t>(e.flight)].wps;
+    const std::vector<route::Waypoint>& b = flight_at(e.flight).wps;
+    const size_t k = static_cast<size_t>(e.wp);
+    return k < a.size() && k < b.size() ? std::hypot(a[k].x - b[k].x, a[k].z - b[k].z) : 0.0f;
+}
+
 /// <summary>A drop: submits the moved plan as a "moved Waypoint n" edit; nothing for a plain click or a stale drag. A refusal goes to the hint strip.</summary>
 void drag_drop(const BriefMapEvent& e) {
     if (!g_dragst.active()) return;
@@ -561,7 +574,7 @@ void drag_drop(const BriefMapEvent& e) {
         return;
     }
     std::string refusal;
-    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(brief::Tool::Move, flight_at(e.flight), static_cast<size_t>(e.wp)), g_plan, *after, refusal)) {
+    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(brief::Tool::Move, flight_at(e.flight), static_cast<size_t>(e.wp), drag_distance(*after, e), g_unit), g_plan, *after, refusal)) {
         LOG("brief: waypoint drag refused: %s", refusal.c_str());
         note(picker::wide(refusal));
     }
@@ -584,9 +597,10 @@ void drag_sync() {
             if (brief_map_world(at, &x, &z)) g_dragst.move(x, z);
         }
     } else if (g_dragst.active()) {  // the map ended it itself (the plan changed there, or the point went)
+        const std::wstring hint = brief::drag_end_hint(g_dragst.plan_moved(g_st.plan_gen), g_dragst.point_gone(g_plan), drag_callsign(), g_edits);
         g_dragst.cancel();
-        LOG("brief: the waypoint drag was cancelled by the map");
-        note(brief::drag_cancel_hint(drag_callsign(), g_edits));
+        LOG("brief: the waypoint drag was ended by the map%s", hint.empty() ? " (the plan is unchanged)" : "; the plan changed");
+        if (!hint.empty()) note(hint);
     }
 }
 
@@ -813,7 +827,9 @@ void modal_accept() {
         return;
     }
     if (!g_modal.pv.valid) return;  // the error line says why; the popup stays
-    modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(g_modal.callsign) : brief::edit_summary_leg(g_modal.callsign, g_modal.wp));
+    const route::Flight& was = g_modal.plan.flights[static_cast<size_t>(g_modal.flight)];
+    const route::Flight& now = g_modal.pv.after.flights[static_cast<size_t>(g_modal.flight)];
+    modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(was, now, g_modal.origin) : brief::edit_summary_leg(was, now, g_modal.wp, g_modal.unit));
     g_modal.done = true;  // our own edit moves the plan: the frame before the pop must not take that for a remote change
     M::close_popup();
 }
@@ -906,6 +922,8 @@ struct Changes {
     std::wstring error;
     bool dirty = true;
     ULONGLONG next = 0;
+    uint32_t undo_seq = 0;      // an Undo sent and not yet shown in the table (a second click on it is ignored)
+    ULONGLONG undo_until = 0;   // ...but not for longer than this
 } g_changes;
 
 /// <summary>Opens the changes list over the brief: every pilot may read it, only the host gets Undo buttons.</summary>
@@ -928,6 +946,10 @@ void changes_draw() {
     route_entries(&c.edits);
     const M::Who who = M::who();
     c.rows = brief::changes_rows(c.edits, who.host && !plan_frozen());
+    if (c.undo_seq != 0) {
+        for (const brief::ChangeRow& r : c.rows)
+            if (r.seq == c.undo_seq && r.undone) c.undo_seq = 0;
+    }
     const int n = static_cast<int>(c.rows.size());
     c.top = std::clamp(c.top, 0, brief::detail::max_scroll(n, C::kRows));
     for (int r = 0; r < C::kRows; ++r) {
@@ -968,10 +990,16 @@ void changes_undo(int r) {
     const size_t k = static_cast<size_t>(c.top + r);
     if (k >= c.rows.size() || !c.rows[k].undo) return;
     const uint32_t seq = c.rows[k].seq;
+    if (c.undo_seq == seq && GetTickCount64() < c.undo_until) {
+        LOG("brief: changes popup: undo of #%u is already on its way; ignored", seq);
+        return;
+    }
     std::string refusal;
-    if (route_undo(seq, "Undo of #" + std::to_string(seq), refusal)) {
+    if (route_undo(seq, brief::undo_summary(seq, c.edits), refusal)) {
         LOG("brief: changes popup: undo of #%u", seq);
         c.error.clear();
+        c.undo_seq = seq;
+        c.undo_until = GetTickCount64() + 3000;
     } else {
         LOG("brief: changes popup: undo of #%u refused: %s", seq, refusal.c_str());
         c.error = picker::wide(refusal);
@@ -1005,6 +1033,14 @@ void brief_changes_close() {
     g_changes.active = false;
 }
 
+void brief_popup_refused() {
+    LOG("brief: a popup was refused; the popup and changes state is cleared");
+    g_modal.active = false;
+    g_modal.done = false;
+    g_changes.active = false;
+    g_popup_open = false;
+}
+
 void brief_screen_open() {
     g_open = true;
     g_popup_up = false;
@@ -1024,7 +1060,6 @@ void brief_screen_open() {
     g_tip_logged = false;
     g_wheel_logged = false;
     g_hover = 0;
-    M::hovered_item_reset();
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;
@@ -1092,9 +1127,10 @@ void brief_screen_event(const int* ev) {
         g_dirty = true;
         return;
     }
+    const bool ends_drag = ev[0] == 3 && (g_dragst.active() || brief_map_drag(&df, &dw, &da));
     brief_map_event(ev);
-    // A disabled button may swallow its click: its reason is told from the release over it.
-    if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
+    // A disabled button may swallow its click: its reason is told from the release over it (not a release that ends a drag).
+    if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0 && !ends_drag) {
         const int item = M::pointer_item();
         if (item >= I::kNewWp && item <= I::kZoomOut && !g_tools[item - I::kNewWp].enabled) tool_click(item - I::kNewWp);
         if (item == I::kLoadout && g_loadout_on == 0) loadout_click();
@@ -1187,7 +1223,7 @@ void brief_screen_click(int item) {
                 if (k < static_cast<int>(flight_at(g_st.flight).wps.size())) {
                     const bool again = k == g_st.wp;  // a second click on the selected row: the double-click
                     select_leg(k);
-                    if (again) open_modal(false);
+                    if (again && !route::is_fixed(flight_at(g_st.flight).wps[static_cast<size_t>(k)].cmd)) open_modal(false);
                 }
             }
     }

@@ -13958,6 +13958,7 @@ RouteModel rmodel(uint32_t mission) {
     m.mission_id = mission;
     m.flights = {{11, 0, 0}, {12, 5, 0}, {13, 6, -1}, {40, 1, -1}, {31, 9, -1}};
     for (int i = 0; i < 6; ++i) m.flights.push_back({static_cast<uint16_t>(20 + i), static_cast<uint32_t>(20 + i), -1});
+    for (RouteModelFlight& f : m.flights) f.base = {rwp(1, 1)};
     return m;
 }
 
@@ -14043,6 +14044,67 @@ void route_table_tests() {
     tiny.summary = std::string(200, 'x');
     res = sub(tiny, kLoadoutSenderHost);
     expect(res == RouteResult::Invalid, "a malformed edit is refused");
+    {
+        RouteTable u;
+        u.reset(77);
+        u.set_model(rmodel(77));
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
+        RouteWaypoint dep = rwp(1, 2), nav = rwp(2, 3);
+        dep.cmd = 1;
+        const RouteEdit base = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        RouteResult r = u.submit(base, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "fixed points: the host's first state is stored");
+        RouteEdit moved_dep = redit(77, 1, {rflight(13, 6, {dep, nav})});
+        moved_dep.after[0].wps[0].x += 50;
+        r = u.submit(moved_dep, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's edit that moves a Depart point is refused");
+        RouteEdit moved_wp = redit(77, 1, {rflight(13, 6, {dep, nav})});
+        moved_wp.after[0].wps[1].x += 50;
+        r = u.submit(moved_wp, seat_of(6, 0), l6);
+        expect(r == RouteResult::Stored, "a pilot's edit that moves a Waypoint is taken");
+        RouteEdit moved_leg = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        moved_leg.after[0].wps[1].speed += 10;
+        r = u.submit(moved_leg, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's edit of the speed stored after Depart is refused");
+        RouteEdit host_leg = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        host_leg.after[0].wps[1].speed += 10;
+        r = u.submit(host_leg, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "the host may change the speed after Depart");
+        RouteEdit host_dep = redit(77, 3, {rflight(13, 6, {dep, nav})});
+        host_dep.after[0].wps[0].x += 50;
+        r = u.submit(host_dep, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "the host may move a Depart point");
+    }
+    {
+        // No table entry: the baseline is the host's own copy of the file's flight; the pilot's `before` counts for nothing.
+        RouteTable w;
+        w.reset(77);
+        RouteModel mdl = rmodel(77);
+        RouteWaypoint dep = rwp(1, 2), nav = rwp(2, 3);
+        dep.cmd = 1;
+        for (RouteModelFlight& f : mdl.flights)
+            if (f.section == 13) f.base = {dep, nav};
+        w.set_model(mdl);
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
+        RouteEdit forged = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        forged.after[0].wps[0].x += 50;
+        forged.before = forged.after;
+        RouteResult r = w.submit(forged, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's before that equals a moved Depart does not make the move legal");
+        RouteEdit fine = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        fine.after[0].wps[1].x += 50;
+        r = w.submit(fine, seat_of(6, 0), l6);
+        expect(r == RouteResult::Stored, "with no table entry a Waypoint move is checked against the host's copy and taken");
+        RouteTable nb;
+        nb.reset(77);
+        RouteModel bare = rmodel(77);
+        for (RouteModelFlight& f : bare.flights) f.base.clear();
+        nb.set_model(bare);
+        r = nb.submit(redit(77, 0, {rflight(13, 6, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "no host copy and no table entry: a pilot's edit is refused");
+    }
     {
         RouteTable u;
         u.reset(77);
@@ -15735,9 +15797,75 @@ void brief_modal_tests() {
         expect(B::hold_text(100.0f) == L"1:40" && B::hold_text(0.0f) == L"0:00" && B::hold_text(3725.0f) == L"62:05", "modal: a hold is filled as m:ss");
         expect(B::unless_unchanged(L"292", L"292").empty() && B::unless_unchanged(L"300", L"292") == L"300" && B::unless_unchanged(L" 292 ", L"292").empty(),
                "modal: a field left as filled counts as empty");
-        expect(B::edit_summary_leg("OYSTER", 3) == "OYSTER edited Waypoint 4" && B::edit_summary_flight("OYSTER") == "OYSTER changed its times" &&
-                   B::edit_summary_reset("OYSTER") == "OYSTER reset its route",
-               "modal: the change summaries name the flight");
+        expect(B::edit_summary_reset("OYSTER") == "OYSTER reset its route", "modal: the reset summary names the flight");
+        namespace N = LazyWorks::SF2Patch::net;
+        R::Flight was;
+        was.name = "OYSTER";
+        const R::Cmd cmds[] = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint};
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.alt = 3000.0f;
+            w.speed_tas = 150;
+            was.wps.push_back(w);
+        }
+        was.start = 14 * 3600 + 2 * 60 + 30;
+        // Speed is the leg leaving the point (stored on the next one); altitude and hold are the point's own.
+        R::Flight now = B::edit_leg(was, 3, std::nullopt, 6096.0f);  // 20,000 ft
+        now = B::edit_leg(now, 4, 92.6f, std::nullopt);              // 180 kt
+        const std::string leg = B::edit_summary_leg(was, now, 3, 0);
+        tprintf("  leg summary: %s\n", leg.c_str());
+        expect(leg.rfind("OYSTER Waypoint 4 speed ", 0) == 0 && leg.find(" -> 180, alt 9,800 -> 20,000") != std::string::npos,
+               "modal summary: speed and altitude, old -> new in feet and knots");
+        expect(leg.find("(+") == std::string::npos, "modal summary: no cascade text without a cascade");
+        R::Flight casc = was;
+        R::set_alt_cascade(casc, 3, 6096.0f);
+        expect(B::edit_summary_leg(was, casc, 3, 0) == "OYSTER Waypoint 4 alt 9,800 -> 20,000 (+2 after)", "modal summary: a cascade counts the later points");
+        expect(B::edit_summary_leg(was, B::edit_leg(was, 3, std::nullopt, 6000.0f), 3, 1) == "OYSTER Waypoint 4 alt 3,000 -> 6,000", "modal summary: metric altitude in metres");
+        R::Flight held = was;
+        R::set_hold(held, 2, 240.0f);
+        R::Flight with_hold = was;
+        R::set_hold(with_hold, 2, 120.0f);
+        expect(B::edit_summary_leg(with_hold, held, 2, 0) == "OYSTER Waypoint 3 hold 2:00 -> 4:00", "modal summary: hold as m:ss");
+        expect(B::edit_summary_leg(was, with_hold, 2, 0) == "OYSTER Waypoint 3 hold none -> 2:00", "modal summary: no hold reads none");
+        expect(B::edit_summary_leg(was, was, 3, 0) == "OYSTER Waypoint 4 edited", "modal summary: no change");
+        expect(B::edit_summary_leg(was, was, 99, 0) == "OYSTER edited a waypoint", "modal summary: a bad point");
+        R::Flight longf = B::edit_leg(B::edit_leg(was, 3, 92.6f, 6096.0f), 4, 92.6f, std::nullopt);
+        R::set_hold(longf, 3, 3725.0f);
+        R::set_alt_cascade(longf, 3, 6096.0f);
+        const std::string cut = B::edit_summary_leg(was, longf, 3, 0);
+        expect(cut.size() <= N::kRouteMaxSummary && cut.rfind("OYSTER Waypoint 4 ", 0) == 0, "modal summary: over-long text stays within the limit");
+        R::Flight namef = longf;
+        namef.name = std::string(50, 'A');
+        const std::string cut2 = B::edit_summary_leg(was, namef, 3, 0);
+        expect(cut2.size() == N::kRouteMaxSummary && cut2.rfind(std::string(50, 'A') + " Waypoint 4 ", 0) == 0, "modal summary: the cut takes the end, keeps the callsign and point");
+        // the flight times
+        R::Flight tf = was;
+        tf.start = 14 * 3600 + 5 * 60;
+        expect(B::edit_summary_flight(was, tf, 0) == "OYSTER take-off 14:02:30 -> 14:05:00", "modal summary: take-off");
+        R::Flight tt = was;
+        R::set_tot_target(tt, 14 * 3600 + 32 * 60);
+        expect(B::edit_summary_flight(was, tt, 0) == "OYSTER TOT none -> 14:32:00", "modal summary: TOT set");
+        expect(B::edit_summary_flight(tt, was, 0) == "OYSTER TOT 14:32:00 -> none", "modal summary: TOT cleared");
+        R::Flight both = tt;
+        both.start = tf.start;
+        expect(B::edit_summary_flight(was, both, 0) == "OYSTER take-off 14:02:30 -> 14:05:00, TOT none -> 14:32:00", "modal summary: take-off and TOT");
+        expect(B::edit_summary_flight(was, was, 0) == "OYSTER changed its times", "modal summary: no change in times");
+        // the move and Undo texts
+        expect(B::moved_text(5926.4f, 0) == "3.2 nm" && B::moved_text(3200.0f, 1) == "3.2 km", "modal summary: moved distance in nm or km");
+        expect(B::tool_summary(B::Tool::Move, was, 3, 5926.4f, 0) == "OYSTER moved Waypoint 4 (3.2 nm)", "modal summary: a move says how far");
+        std::vector<N::RouteEdit> log(2);
+        log[0].seq = 1;
+        log[0].summary = "OYSTER Waypoint 3 hold 2:00 -> 4:00";
+        log[1].seq = 2;
+        log[1].summary = std::string(90, 'x');
+        expect(B::undo_summary(1, log) == "Undo of #1: OYSTER Waypoint 3 hold 2:00 -> 4:00", "modal summary: undo carries the entry's text");
+        expect(B::undo_summary(2, log).size() == N::kRouteMaxSummary, "modal summary: undo text is cut to fit");
+        expect(B::undo_summary(9, log) == "Undo of #9", "modal summary: undo of an unknown entry");
+        std::vector<N::RouteEdit> one(1);
+        one[0].summary = "OYSTER Waypoint 3 hold 2:00 -> 4:00";
+        const std::wstring hint = B::changes_newest_hint(one);
+        expect(hint.find(L"->") == std::wstring::npos && hint.find(B::kArrow) != std::wstring::npos, "modal summary: the hint strip turns -> into the arrow glyph");
     }
 }
 
@@ -15851,11 +15979,15 @@ void brief_v2_state_tests() {
         s.wp = -1;
         expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
         expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        for (const R::Cmd c : {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Approach, R::Cmd::LandLineup, R::Cmd::LandTouchdown}) {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = c;
+            s.wp = 3;
+            const B::ToolState ts = B::tool_state(B::Tool::Edit, s, q, true, false, why);
+            expect(!ts.enabled && ts.hint == L"Take-off, departure and landing points are fixed", "v2_toolbar_rules: EDIT on a fixed point is disabled with the reason");
+        }
         s.wp = 3;
-        s.wp = -1;
-        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
-        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
-        s.wp = 3;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT on a Waypoint is enabled");
     }
     {  // v2_toolbar_anchor: the point NEW_WP inserts after
         const R::Plan p = plan_of(7);
@@ -15863,7 +15995,26 @@ void brief_v2_state_tests() {
         s.wp = 3;
         expect(B::new_wp_anchor(p, s) == std::optional<size_t>(3), "v2_toolbar_anchor: after the selected waypoint");
         s.wp = -1;
-        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(0), "v2_toolbar_anchor: no waypoint selected -> after the first");
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(1), "v2_toolbar_anchor: no waypoint selected -> the first allowed point, Depart");
+        s.wp = 0;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: none after Take-off");
+        s.wp = 1;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(1), "v2_toolbar_anchor: allowed after Depart");
+        for (const R::Cmd c : {R::Cmd::Approach, R::Cmd::LandLineup, R::Cmd::LandTouchdown}) {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = c;
+            s.wp = 3;
+            expect(!B::new_wp_anchor(q, s), "v2_toolbar_anchor: none after Approach, Line-up and Touchdown");
+        }
+        {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = R::Cmd::Approach;
+            s.wp = 3;
+            const B::ToolState ts = B::tool_state(B::Tool::NewWp, s, q, true, false, L"");
+            expect(!ts.enabled && ts.hint == L"A new waypoint cannot go here", "v2_toolbar_anchor: the reason for a fixed anchor");
+        }
+        s.wp = 5;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(5), "v2_toolbar_anchor: allowed after the last point before the end");
         s.wp = 6;
         expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: nothing follows the last point");
         s.flight = -1;
@@ -15871,17 +16022,17 @@ void brief_v2_state_tests() {
     }
     {  // v2_toolbar_position: where NEW_WP puts the point
         R::Plan p = plan_of(7);
-        p.flights[0].wps[0].x = 0;
-        p.flights[0].wps[0].z = 0;
-        p.flights[0].wps[1].x = 1000;
-        p.flights[0].wps[1].z = -400;
+        p.flights[0].wps[1].x = 0;
+        p.flights[0].wps[1].z = 0;
+        p.flights[0].wps[2].x = 1000;
+        p.flights[0].wps[2].z = -400;
         B::State s = B::select_flight({}, p, 0);
-        s.wp = 0;
+        s.wp = 1;
         const auto at0 = B::new_wp_position(p, s);
         expect(at0 && at0->first == 500 && at0->second == -200, "v2_toolbar_position: halfway to the next point");
         s.wp = -1;
         const auto first = B::new_wp_position(p, s);
-        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the first leg");
+        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the leg after Depart");
         s.wp = 6;
         expect(!B::new_wp_position(p, s), "v2_toolbar_position: none after the last point");
         s.flight = -1;
@@ -16011,11 +16162,39 @@ void brief_v2_state_tests() {
         s = B::select_wp(s, p, static_cast<int>(at.value_or(0)), 7);
         expect(s.wp == 4, "v2_tool_new_wp_halfway: the new point is selected");
     }
+    {  // v2_find_point_near: NEW_WP selects the point it added by place
+        R::Flight f = board_flight();
+        f.wps[3].x = 500;
+        f.wps[3].z = -200;
+        f.wps[4].x = 500.4f;
+        f.wps[4].z = -200;
+        expect(B::find_point_near(f, 500, -200) == std::optional<size_t>(3), "v2_find_point_near: the exact point");
+        expect(B::find_point_near(f, 500.4f, -200) == std::optional<size_t>(4), "v2_find_point_near: the closer one wins");
+        expect(!B::find_point_near(f, 502, -200), "v2_find_point_near: nothing within 1 m");
+        R::Flight shifted = f;  // another edit inserted a point before it: the index moved, the place did not
+        shifted.wps.insert(shifted.wps.begin() + 1, shifted.wps[1]);
+        shifted.wps[1].x = 9999;
+        expect(B::find_point_near(shifted, 500, -200) == std::optional<size_t>(4), "v2_find_point_near: an inserted point does not move the match");
+        expect(!B::find_point_near(R::Flight{}, 0, 0), "v2_find_point_near: an empty flight");
+    }
     {  // v2_tool_summary_texts
         const R::Flight f = board_flight();
         expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");
         expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
-        expect(B::tool_summary(B::Tool::Move, f, 3) == "OYSTER moved Waypoint 4", "v2_tool_summary_texts: moved");
+        {  // v2_drag_end_hint: the map ending a drag says so only when the plan changed
+            std::vector<LazyWorks::SF2Patch::net::RouteEdit> lg(1);
+            lg[0].author = "VIPER";
+            expect(B::drag_end_hint(false, false, "OYSTER", lg).empty(), "v2_drag_end_hint: nothing changed, quiet");
+            expect(B::drag_end_hint(true, false, "OYSTER", lg) == B::drag_cancel_hint("OYSTER", lg), "v2_drag_end_hint: plan moved");
+            expect(B::drag_end_hint(false, true, "OYSTER", lg) == B::drag_cancel_hint("OYSTER", lg), "v2_drag_end_hint: point gone");
+            B::DragState d;
+            const R::Plan p = plan_of(7);
+            const B::State st = B::select_flight({}, p, 0);
+            expect(d.start(p, st, 0, 3) && !d.plan_moved(st.plan_gen) && !d.point_gone(p), "v2_drag_end_hint: a fresh drag has neither");
+            expect(d.plan_moved(st.plan_gen + 1), "v2_drag_end_hint: a newer generation is a moved plan");
+            expect(d.point_gone(plan_of(2)), "v2_drag_end_hint: a shorter route lost the point");
+        }
+        expect(B::tool_summary(B::Tool::Move, f, 3, 1852.0f, 0) == "OYSTER moved Waypoint 4 (1.0 nm)", "v2_tool_summary_texts: moved");
         expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
     }
     {  // v2_ready_label
