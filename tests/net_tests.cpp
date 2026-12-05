@@ -14280,6 +14280,47 @@ void route_loopback_tests() {
     core.set_lobby_launch(1u);
     hr = core.route_local(redit(cur, frozen_seq, {rflight(12, 5, {rwp(2, 1)})}));
     expect(hr == RouteResult::Stored, "route edits are taken again when the lobby is back in the menus");
+    // Entries over one datagram cross the link: a pilot's own flight at the waypoint limit (with its before), and the host's
+    // line-up of nine flights near the size cap, which the pilot must receive whole.
+    core.routes_after(0, &mission, &seq);
+    std::vector<RouteWaypoint> big;
+    for (int i = 0; i < 44; ++i) big.push_back(rwp(static_cast<float>(100 + i), 1));
+    RouteEdit pe = redit(cur, seq, {rflight(11, 0, big)});
+    pe.summary = std::string(79, 'p');
+    const size_t pe_bytes = route_edit_size(pe);
+    lead.send_route(pe);
+    const uint32_t pe_base = seq;
+    std::vector<RouteEdit> pgot;
+    const bool pilot_big = wait([&] {
+        pgot = wing.routes_after(pe_base, &mission, &seq);
+        return !pgot.empty();
+    });
+    expect(pe_bytes > 1400 && pilot_big && pgot[0].after.size() == 1 && pgot[0].after[0].wps.size() == 44 && pgot[0].after[0].wps[43].x == 143,
+           "a pilot's edit of over one datagram is taken by the host and reaches the other pilot whole");
+    core.routes_after(0, &mission, &seq);
+    const int secs[9] = {13, 40, 31, 20, 21, 22, 23, 24, 25};
+    const int keys[9] = {6, 1, 9, 20, 21, 22, 23, 24, 25};
+    size_t per = 44;
+    RouteEdit le;
+    for (; per > 1; --per) {
+        std::vector<RouteFlight> fl;
+        for (int i = 0; i < 9; ++i) fl.push_back(rflight(secs[i], keys[i], std::vector<RouteWaypoint>(per, rwp(1, 1))));
+        le = redit(cur, seq, fl, RouteKind::LineUp);
+        le.before.clear();
+        le.summary = "Line-up";
+        if (route_edit_size(le) <= 5900) break;
+    }
+    const size_t le_bytes = route_edit_size(le);
+    const uint32_t le_base = seq;
+    hr = core.route_local(le);
+    std::vector<RouteEdit> lgot;
+    const bool lined = wait([&] {
+        lgot = wing.routes_after(le_base, &mission, &seq);
+        return !lgot.empty();
+    });
+    expect(le_bytes > 5000 && le_bytes <= kRouteEditMax && hr == RouteResult::Stored && lined && lgot[0].after.size() == 9 &&
+               lgot[0].after[8].wps.size() == per,
+           "a host line-up entry near the size cap is stored and reaches a pilot whole");
     f1.stop();
     f2.stop();
     f3.stop();
