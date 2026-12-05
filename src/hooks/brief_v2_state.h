@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "hooks/brief_deco.h"
+#include "hooks/brief_glyphs.h"
 #include "hooks/brief_map.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_check.h"
@@ -123,6 +124,19 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
 inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp) {
     const char* verb = t == Tool::NewWp ? "added" : t == Tool::Trash ? "deleted" : "moved";
     return f.name + " " + verb + " Waypoint " + std::to_string(wp + 1);
+}
+
+/// <summary>The Ready button's text: "Ready", with the tick once pressed; none for the host (its button keeps its own label and goes back
+/// to the lobby). Shared by the briefing and the lobby's own Ready.</summary>
+inline std::wstring ready_label(bool host, bool ready) { return host ? std::wstring() : ready ? std::wstring(kReadyOn) : std::wstring(L"Ready"); }
+
+/// <summary>The hint strip's line while this pilot is ready (none otherwise).</summary>
+inline std::wstring ready_hint(bool ready) { return ready ? L"You are ready. Click Ready to cancel." : L""; }
+
+/// <summary>Loadout...: only a pilot with a seat has a flight of their own to edit (the stock Loadout screen edits the seat's flight).</summary>
+inline ToolState loadout_state(int own_seat) {
+    if (own_seat < 0) return {false, L"Take a seat to edit your loadout."};
+    return {true, L""};
 }
 
 /// <summary>The hint after a drag was cancelled by a change that arrived meanwhile: "OYSTER changed (by VIPER). Check and try again." The newest

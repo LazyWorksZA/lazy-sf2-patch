@@ -3461,8 +3461,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kCount,
-           "contiguous item counts: connect 16, join 52, host 53");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kReadyOn,
+           "contiguous item counts: connect 16, join 53 (with its Ready label and tick), host 53");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -3537,7 +3537,8 @@ void lobby_splice_tests() {
                has(c, lobby_item::kPassword, L"EditFieldSetting=EditFieldSetting"),
            "connect: the Session password field (31 characters) at the menu code's number");
     expect(has(h, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_LAUNCH") &&
-               has(j, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+               has(j, session_item::kAction, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(j, session_item::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
+               has(j, session_item::kReadyOn, L"TextSetting=LazyBriefReadyOn") &&
                has(h, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_CLOSE") &&
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
@@ -15898,6 +15899,21 @@ void brief_v2_state_tests() {
         expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
         expect(B::tool_summary(B::Tool::Move, f, 3) == "OYSTER moved Waypoint 4", "v2_tool_summary_texts: moved");
         expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
+    }
+    {  // v2_ready_label
+        expect(B::ready_label(false, false) == L"Ready", "v2_ready_label: a pilot not ready");
+        expect(B::ready_label(false, true) == L"Ready \u2713" && B::ready_label(false, true) == std::wstring(B::kReadyOn), "v2_ready_label: ready has the tick (one glyph source)");
+        expect(B::ready_label(true, false).empty() && B::ready_label(true, true).empty(), "v2_ready_label: the host has none");
+    }
+    {  // v2_ready_hint
+        expect(B::ready_hint(true) == L"You are ready. Click Ready to cancel.", "v2_ready_hint: ready");
+        expect(B::ready_hint(false).empty(), "v2_ready_hint: not ready has none");
+    }
+    {  // v2_loadout_state
+        const B::ToolState seated = B::loadout_state(2);
+        expect(seated.enabled && seated.hint.empty(), "v2_loadout_state: a seated pilot may edit");
+        const B::ToolState none = B::loadout_state(-1);
+        expect(!none.enabled && none.hint == L"Take a seat to edit your loadout.", "v2_loadout_state: no seat, no loadout");
     }
     {  // v2_drag_cancel_restores
         R::Plan p;

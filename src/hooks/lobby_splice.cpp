@@ -221,7 +221,12 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
         names.push_back(n(L"RowButton" + k));
         for (const wchar_t* c : {L"Own", L"Other", L"Open"}) names.push_back(n(L"RowStatus" + k + c));
     }
-    if (host) names.push_back(n(L"BriefingButton"));
+    if (host) {
+        names.push_back(n(L"BriefingButton"));
+    } else {
+        names.push_back(n(L"ReadyLabel"));  // the join screen's Ready: a blank click area with the label and the blue tick over it, as the brief's
+        names.push_back(n(L"ReadyOn"));
+    }
     ini.screen(host ? kLobbyHostScreen : kLobbyJoinScreen, L"RosterScreen.JPG", names, dll);
     auto at = [&](int item) { return names[item - 1].c_str(); };
 
@@ -229,8 +234,12 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
                host ? L"TXT_LAZY_LOBBY_CLOSE" : L"TXT_LAZY_LOBBY_LEAVE", 48, 694,
                host ? L"TXT_LAZY_LOBBY_CLOSE_INFO" : L"TXT_LAZY_LOBBY_LEAVE_INFO");
     ini.button(at(session_item::kAction), L"", L"LargerTextRight",
-               host ? L"TXT_LAZY_LOBBY_LAUNCH" : L"TXT_LAZY_LOBBY_READY", 976, 694,
+               host ? L"TXT_LAZY_LOBBY_LAUNCH" : L"TXT_LAZY_BRIEF_B16", 976, 694,
                host ? L"TXT_LAZY_LOBBY_LAUNCH_INFO" : L"TXT_LAZY_LOBBY_READY_INFO");
+    if (!host) {
+        ini.text(at(session_item::kReadyLabel), L"LargerTextRight", L"TXT_LAZY_LOBBY_READY", 976, 694);
+        ini.text(at(session_item::kReadyOn), L"LazyBriefReadyOn", kLobbyBlankKey, 976, 694);
+    }
     ini.button(at(session_item::kMissionButton), host ? L"SingleMissionScreen" : kLobbyBriefScreen, L"LargerTextCenter",
                host ? L"TXT_LAZY_LOBBY_SETUP" : L"TXT_LAZY_LOBBY_BRIEFING", 298, 575,
                host ? L"TXT_LAZY_LOBBY_SETUP_INFO" : L"TXT_LAZY_LOBBY_BRIEFING_INFO");

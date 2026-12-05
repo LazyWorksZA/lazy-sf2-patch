@@ -189,6 +189,7 @@ inline constexpr int row_of_button(int item) {
 }
 inline constexpr int kCount = kRowFirst + kRowItems * kSeatRows - 1;
 inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the join screen's is kMissionButton)
+inline constexpr int kReadyLabel = kCount + 1, kReadyOn = kCount + 2;  // the join screen only: the Ready label and the blue tick over kAction
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item

@@ -246,6 +246,23 @@ void update_tools(const M::Who& who) {
     }
 }
 
+int g_ready_shown = -1;   // -1 unknown, 0 not ready (or the host), 1 ready: what the Ready texts show
+int g_loadout_on = -1;    // the Loadout button's enabled state as last set
+
+/// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host keeps its label (its button goes
+/// back to the lobby). Loadout... is enabled for a pilot with a seat; the game is only called when a value changes.</summary>
+void update_ready_and_loadout(const M::Who& who) {
+    const bool ready = !who.host && who.ready;
+    if (g_ready_shown != (ready ? 1 : 0)) {
+        g_ready_shown = ready ? 1 : 0;
+        txt(I::kReadyLabel, ready ? std::wstring() : L"Ready");
+        txt(I::kReadyOn, brief::ready_label(who.host, ready));
+    }
+    const brief::ToolState ls = brief::loadout_state(who.you);
+    const int on = ls.enabled ? 1 : 0;
+    if (on != g_loadout_on && M::set_enabled(I::kLoadout, ls.enabled)) g_loadout_on = on;
+}
+
 void render_none(std::vector<D::Box>& boxes) {
     txt(I::kMission, L"");
     for (int t = 0; t < I::kTabs; ++t) {
@@ -285,6 +302,7 @@ void render(const M::Who& who, bool have) {
     boxes.push_back(D::filled(L::kLegs.x, L::kLegRuleY, L::kLegs.w, 1, D::kEdge));
     boxes.push_back(D::framed(L::kReasonBox.x, L::kReasonBox.y, L::kReasonBox.w, L::kReasonBox.h, D::kBack, D::kEdge));
     update_tools(who);
+    update_ready_and_loadout(who);
     if (!have) {
         render_none(boxes);
         return;
@@ -385,7 +403,7 @@ void render(const M::Who& who, bool have) {
     for (int i = 0; i < L::kReasonLines; ++i) txt(I::kReason + i, static_cast<size_t>(i) < reason.size() ? reason[static_cast<size_t>(i)] : L"");
 
     // the hint strip: the newest note or change, else how to read the screen
-    std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : brief::banner_text(g_edits);
+    std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : !who.host && who.ready ? brief::ready_hint(true) : brief::banner_text(g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
     txt(I::kHint, picker::fit(hint, L::kHintChars));
     brief_deco_set(boxes);
@@ -847,6 +865,8 @@ void brief_screen_open() {
     g_pending = Pending{};
     g_dragst.cancel();
     for (ToolSlot& s : g_tools) s.on = -1;
+    g_ready_shown = -1;
+    g_loadout_on = -1;
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
@@ -859,6 +879,7 @@ void brief_screen_activate(bool on_top) {
     if (on_top) {
         // Back from the popup: the menu system restored the items' enabled flags, so the toolbar is set again, and the plan is read afresh.
         for (ToolSlot& s : g_tools) s.on = -1;
+        g_loadout_on = -1;
         g_dirty = true;
         g_next = 0;
     }
@@ -893,6 +914,8 @@ void brief_screen_close() {
     LOG("lobby: brief screen closed");
 }
 
+static void loadout_click();
+
 void brief_screen_event(const int* ev) {
     if (!g_open) return;
     int df = -1, dw = -1;
@@ -909,6 +932,7 @@ void brief_screen_event(const int* ev) {
     if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
         const int item = M::pointer_item();
         if (item >= I::kNewWp && item <= I::kZoomOut && !g_tools[item - I::kNewWp].enabled) tool_click(item - I::kNewWp);
+        if (item == I::kLoadout && g_loadout_on == 0) loadout_click();
     }
 }
 
@@ -934,6 +958,18 @@ void brief_screen_frame() {
     }
 }
 
+/// <summary>Loadout...: the stock Loadout screen opens over the brief (the button's DestinationMenu, as the Hangar's does) and its Back or Fly
+/// returns here by name; it edits the pilot's own seat flight (briefing_seat). Without a seat the reason goes to the hint strip.</summary>
+static void loadout_click() {
+    const brief::ToolState ls = brief::loadout_state(M::who().you);
+    if (!ls.enabled) {
+        note(ls.hint);
+        return;
+    }
+    LOG("brief: Loadout opened from the brief");
+    M::post(M::kCmdGoTo, I::kLoadout);
+}
+
 void brief_screen_click(int item) {
     if (!g_open) return;
     if (item == I::kBack) {
@@ -946,6 +982,8 @@ void brief_screen_click(int item) {
             M::toggle_ready(&msg);
             note(msg);
         }
+    } else if (item == I::kLoadout) {
+        loadout_click();
     } else if (item >= I::kTab && item < I::kTab + I::kTabs) {
         select_group(item - I::kTab);
     } else if (item >= I::kNewWp && item <= I::kZoomOut) {

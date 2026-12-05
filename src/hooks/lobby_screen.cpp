@@ -14,6 +14,7 @@
 #include "acmi/ini.h"
 #include "config.h"
 #include "hooks/hook_util.h"
+#include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
@@ -799,7 +800,18 @@ void show_host_warning(uint32_t mission_id) {
     set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : widen_ansi(text.c_str()).c_str());
 }
 
+int g_join_ready_shown = -1;  // join screen: what its Ready texts show (-1 unknown): the label, or the blue tick over it, as the briefing's
+
+void show_join_ready() {
+    const int now = g_ready ? 1 : 0;
+    if (g_join_ready_shown == now) return;
+    g_join_ready_shown = now;
+    set_text(session_item::kReadyLabel, g_ready ? L"" : brief::ready_label(false, false).c_str());
+    set_text(session_item::kReadyOn, brief::ready_label(false, g_ready).c_str());
+}
+
 void session_frame() {
+    if (g_screen == Screen::Join) show_join_ready();
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
     if (g_screen == Screen::Host) {
@@ -1224,6 +1236,7 @@ void init_connect_screen() {
 }
 
 void init_session_screen() {
+    g_join_ready_shown = -1;
     const bool host = g_screen == Screen::Host;
     const NetRole role = net_session_role();
     g_next_roster = 0;
