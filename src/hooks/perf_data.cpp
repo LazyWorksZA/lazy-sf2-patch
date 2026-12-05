@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <map>
@@ -64,16 +65,26 @@ bool read_table(const acmi::Ini& ini, std::string_view section, const std::strin
     return true;
 }
 
-/// <summary>The section names listed as KEY[001], KEY[002], ... in [AircraftData], in order.</summary>
-std::vector<std::string> indexed_names(const acmi::Ini& ini, const char* key) {
+/// <summary>The section names listed as KEY[001], KEY[002], ... in `section`, in order.</summary>
+std::vector<std::string> indexed_names(const acmi::Ini& ini, const char* key, const std::string& section = "AircraftData") {
     std::vector<std::string> out;
     for (int i = 1; i < 512; ++i) {
         char k[48];
         std::snprintf(k, sizeof(k), "%s[%03d]", key, i);
-        const std::string* v = ini.get("AircraftData", k);
+        const std::string* v = ini.get(section, k);
         if (!v) break;
         out.push_back(*v);
     }
+    return out;
+}
+
+/// <summary>The systems (engine, tanks, stations): each component section lists its own as SystemName[nnn] (the A-4B's data
+/// has none in [AircraftData]); [AircraftData]'s own list, if a type has one, comes first.</summary>
+std::vector<std::string> system_names(const acmi::Ini& ini) {
+    std::vector<std::string> out = indexed_names(ini, "SystemName");
+    for (const std::string& comp : indexed_names(ini, "Component"))
+        for (std::string& n : indexed_names(ini, "SystemName", comp))
+            if (std::find(out.begin(), out.end(), n) == out.end()) out.push_back(std::move(n));
     return out;
 }
 
@@ -118,7 +129,7 @@ std::string read_power(const acmi::Ini& d, Aircraft* a, std::map<int, Station>* 
 
     float fuel = 0;
     int engines = 0;
-    for (const std::string& name : indexed_names(d, "SystemName")) {
+    for (const std::string& name : system_names(d)) {
         const std::string* type = d.get(name, "SystemType");
         if (!type) continue;
         const std::string t = acmi::to_lower_ascii(*type);
