@@ -296,17 +296,17 @@ void render_overview(const M::Who& who, bool have) {
         txt(I::row_item(r, I::kCheckWarn), tr.kind == brief::Check::Warn ? tr.check : L"");
         const bool can = editable(who, fi);
         const bool human = !brief::lead_name(who.seats, names, fi).empty();
-        txt(I::row_item(r, I::kEditLabel), can ? L"Edit…" : L"");
+        txt(I::row_item(r, I::kEditLabel), can ? L"Edit\u2026" : L"");
         txt(I::row_item(r, I::kEditMuted), !can && !human ? L"AI: host" : L"");
         if (can) button_box(boxes, L::kColEdit - 8, ty - 3, 80, L::kRowStep - 2);
     }
     // the flights of the group coloured as the map colours them
-    txt(I::kUp, total > I::kRows ? L"▲" : L"");
-    txt(I::kDown, total > I::kRows ? L"▼" : L"");
+    txt(I::kUp, total > I::kRows ? L"\u25B2" : L"");
+    txt(I::kDown, total > I::kRows ? L"\u25BC" : L"");
     std::wstring line0 = brief::banner_text(g_edits);
     if (!g_note.empty() && GetTickCount64() < g_note_until) line0 = g_note;
     txt(I::kNote, picker::fit(line0, 118));
-    txt(I::kNote + 1, L"Click a flight or its route to show it on the map. Edit… opens its route. Check compares each TOT with the strike's.");
+    txt(I::kNote + 1, L"Click a flight or its route to show it on the map. Edit\u2026 opens its route. Check compares each TOT with the strike's.");
     brief_deco_set(boxes);
 }
 
@@ -401,7 +401,7 @@ void render_route(const M::Who& who, bool have) {
     button_box(boxes, brief_layout::kRightX + 8 - 230, brief_layout::kBottomY - 22, 230, 44);
     if (!have || !valid_flight(g_edit_flight)) {
         txt(I::kTitle, L"Route");
-        txt(I::kSub, L"No flight is selected: go back and press Edit….");
+        txt(I::kSub, L"No flight is selected: go back and press Edit\u2026.");
         txt(I::kBanner, L"");
         brief_deco_set(boxes);
         return;
@@ -410,11 +410,11 @@ void render_route(const M::Who& who, bool have) {
     const bool can = editable(who, g_edit_flight);
     const std::wstring lead = brief::lead_name(who.seats, who.names, g_edit_flight);
     txt(I::kTitle, picker::fit(brief::detail::wide(f.name), 14) + L": route");
-    txt(I::kSub, (lead.empty() ? std::wstring(L"AI") : lead + L", flight lead") + L" · " + brief::detail::wide(f.type) + L" · " +
+    txt(I::kSub, (lead.empty() ? std::wstring(L"AI") : lead + L", flight lead") + L" \u00B7 " + brief::detail::wide(f.type) + L" \u00B7 " +
                      brief::detail::wide(picker::task_text(f.mission_type.c_str())));
     int df = -1, dwp = -1;
     briefmap::Px at{};
-    if (brief_map_drag(&df, &dwp, &at) && valid_flight(df)) {
+    if (brief_map_drag(&df, &dwp, &at) && valid_flight(df) && dwp >= 0 && static_cast<size_t>(dwp) < flight_at(df).wps.size()) {
         float x = 0, z = 0;
         if (brief_map_world(at, &x, &z)) {
             const route::Plan edited = briefmap::moved(g_plan, df, static_cast<size_t>(dwp), x, z);
@@ -431,7 +431,7 @@ void render_route(const M::Who& who, bool have) {
     // the performance card
     const brief::CardText ct = brief::card_text(g_card, g_unit);
     txt(I::kCardTitle, picker::fit(brief::detail::wide(f.type), 18) + L" performance");
-    txt(I::kCardUnit, g_unit == 0 ? L"Indicated airspeed · game units (kt, ft)" : L"Indicated airspeed · game units (km/h, m)");
+    txt(I::kCardUnit, g_unit == 0 ? L"Indicated airspeed \u00B7 game units (kt, ft)" : L"Indicated airspeed \u00B7 game units (km/h, m)");
     for (int i = 0; i < 5; ++i) {
         txt(I::kCardLabel + i, static_cast<size_t>(i) < ct.speeds.size() ? ct.speeds[static_cast<size_t>(i)].label : L"");
         txt(I::kCardValue + i, static_cast<size_t>(i) < ct.speeds.size() ? ct.speeds[static_cast<size_t>(i)].value : L"");
@@ -467,8 +467,8 @@ void render_route(const M::Who& who, bool have) {
         txt(I::row_item(r, I::kTime), lr.time);
         txt(I::row_item(r, I::kProfile), lr.profile);
     }
-    txt(I::kUp, total > I::kRows ? L"▲" : L"");
-    txt(I::kDown, total > I::kRows ? L"▼" : L"");
+    txt(I::kUp, total > I::kRows ? L"\u25B2" : L"");
+    txt(I::kDown, total > I::kRows ? L"\u25BC" : L"");
 
     // the edit strip
     if (can && g_leg >= 1 && static_cast<size_t>(g_leg) < f.wps.size()) txt(I::kStripLabel, L"Leg " + brief::leg_name(f, static_cast<size_t>(g_leg)) + L":");
@@ -535,7 +535,7 @@ void route_do_reset() {
         note(L"Only the flight's lead or the host can change its route.");
         return;
     }
-    const route::Plan& pristine = route_pristine_plan();
+    const route::Plan pristine = route_agreed_plan();
     if (static_cast<size_t>(g_edit_flight) >= pristine.flights.size() || pristine.flights.size() != g_plan.flights.size()) {
         note(L"The generated route is not available.");
         return;
@@ -547,7 +547,7 @@ void route_do_reset() {
         return;
     }
     std::string refusal;
-    const std::string summary = flight_at(g_edit_flight).name + ": reset to generated";
+    const std::string summary = flight_at(g_edit_flight).name + ": reset to the agreed route";
     if (route_submit(net::RouteKind::Edit, summary, g_plan, after, refusal)) {
         LOG("brief: change sent: %s", summary.c_str());
         note(L"Change sent.");
@@ -558,6 +558,8 @@ void route_do_reset() {
 
 void route_pick_leg(int wp, bool fill) {
     g_leg = wp;
+    const int row = wp - 1;  // the legs table lists the legs 1..n: scroll the picked one into view
+    g_leg_scroll = brief::scroll_into_view(g_leg_scroll, row, B::rt::kRows);
     g_fields_leg = -2;
     if (fill) note(L"Type the new value in the strip below, then press Set.");
     g_dirty = true;
@@ -637,7 +639,7 @@ void render_absorb(const M::Who& who) {
     const brief::AbsorbText& t = g_prompt.text;
     txt(I::kTitle, t.header);
     const std::wstring lead = brief::lead_name(who.seats, who.names, g_prompt.flight);
-    txt(I::kSub, picker::fit(brief::detail::wide(g_prompt.before.flights[static_cast<size_t>(g_prompt.flight)].type) + L" · " +
+    txt(I::kSub, picker::fit(brief::detail::wide(g_prompt.before.flights[static_cast<size_t>(g_prompt.flight)].type) + L" \u00B7 " +
                                  brief::detail::wide(picker::task_text(g_prompt.before.flights[static_cast<size_t>(g_prompt.flight)].mission_type.c_str())), 40));
     const std::vector<std::wstring> sent = brief::wrap(t.sentence, 112);
     for (int i = 0; i < 2; ++i) txt(I::kSentence + i, static_cast<size_t>(i) < sent.size() ? sent[static_cast<size_t>(i)] : L"");
@@ -730,7 +732,7 @@ void render_changes(const M::Who& who, bool have) {
     txt(I::kBanner, banner.empty() ? L"No change has been made to the routes yet." : picker::fit(banner, 80));
     txt(I::kBanner + 1, banner.empty() ? L"" : who.host ? L"Everyone in the lobby sees this. As host you can undo it." : L"Everyone in the lobby sees this. The host can undo it.");
     txt(I::kBannerUndoLabel, who.host && !g_edits.empty() ? L"Undo" : L"");
-    txt(I::kBannerAdjustLabel, L"Adjust…");
+    txt(I::kBannerAdjustLabel, L"Adjust\u2026");
     if (who.host && !g_edits.empty()) button_box(boxes, L::kUndoX - 8, L::kUndoY - 4, 62, 26);
     button_box(boxes, L::kAdjustX - 8, L::kUndoY - 4, 86, 26);
     boxes.push_back(D::framed(L::kTblX, L::kTblY, L::kTblW, L::kTblH, D::kPanel, D::kEdge));
@@ -757,7 +759,7 @@ void render_changes(const M::Who& who, bool have) {
     if (who.host) button_box(boxes, L::kUndoBtnX - 8, L::kUndoBtnY - 4, 110, 26, can_undo);
     std::wstring line = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : L"";
     txt(I::kNote, line);
-    txt(I::kNote + 1, L"Adjust… goes back to the overview, where each flight's Edit… opens its route.");
+    txt(I::kNote + 1, L"Adjust\u2026 goes back to the overview, where each flight's Edit\u2026 opens its route.");
     brief_deco_set(boxes);
 
     std::vector<picker::ListRow> rows = brief::log_rows(g_edits);

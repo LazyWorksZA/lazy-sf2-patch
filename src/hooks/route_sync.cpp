@@ -326,6 +326,12 @@ bool route_entries(std::vector<net::RouteEdit>* out) {
     return true;
 }
 
+route::Plan route_agreed_plan() {
+    std::vector<net::RouteEdit> entries;
+    if (!route_entries(&entries)) return g_plan;
+    return route::agreed_plan(g_plan, entries);
+}
+
 bool route_plan_before_newest(route::Plan* out) {
     std::vector<net::RouteEdit> entries;
     if (!route_entries(&entries) || entries.empty()) return false;

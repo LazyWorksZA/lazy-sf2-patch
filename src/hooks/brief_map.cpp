@@ -309,6 +309,12 @@ int wheel() {
     return g_inp ? reinterpret_cast<Axis_t>(vtable_slot(g_inp, kInpAxis))(g_inp, nullptr, 2) : 0;
 }
 
+/// <summary>Whether the drag's flight and waypoint still exist in the plan (a remote change can shorten or drop them).</summary>
+bool drag_valid() {
+    return g_drag.flight >= 0 && static_cast<size_t>(g_drag.flight) < g_plan.flights.size() &&
+           g_drag.wp < g_plan.flights[static_cast<size_t>(g_drag.flight)].wps.size();
+}
+
 bool in_list_of(const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 
 bool in_rect(const B::Px& p) { return p.x >= g_rect.l && p.x < g_rect.r && p.y >= g_rect.t && p.y < g_rect.b; }
@@ -371,7 +377,7 @@ void apply() {
     }
 
     // A waypoint being dragged is drawn where the cursor is; the flight's old route stays under it, dimmed.
-    const bool dragging = g_drag.active && g_drag.flight >= 0 && static_cast<size_t>(g_drag.flight) < g_plan.flights.size();
+    const bool dragging = g_drag.active && drag_valid();
     float dx = 0, dz = 0;
     route::Plan drawn;
     const route::Plan* plan = &g_plan;
@@ -677,6 +683,12 @@ void brief_map_frame(const BriefMapState& s) {
         if (!brief::same_plan(g_plan, *s.plan)) {
             g_plan = *s.plan;
             ++g_data;
+            if (g_drag.active || g_press.on) {
+                LOG("brief map: the plan changed under a drag; the drag is cancelled");
+                g_drag = Drag{};
+                g_press = Press{};
+                g_panning = false;
+            }
         }
     }
     if (*s.flights != g_flights) {
@@ -696,7 +708,7 @@ void brief_map_frame(const BriefMapState& s) {
     if (g_drag.active) {
         B::Px now;
         if (cursor(&now)) g_drag.to = {std::clamp(now.x, g_rect.l, g_rect.r - 1), std::clamp(now.y, g_rect.t, g_rect.b - 1)};
-        if (g_drag.flight < 0 || static_cast<size_t>(g_drag.flight) >= g_plan.flights.size()) g_drag = Drag{};
+        if (!drag_valid()) g_drag = Drag{};
     }
 
     if (g_press.on && g_press.kind == Press::Kind::Drag && !g_drag.active) {
@@ -813,7 +825,7 @@ bool brief_map_poll(BriefMapEvent* out) {
 }
 
 bool brief_map_drag(int* flight, int* wp, briefmap::Px* at) {
-    if (!g_drag.active) return false;
+    if (!g_drag.active || !drag_valid()) return false;
     *flight = g_drag.flight;
     *wp = static_cast<int>(g_drag.wp);
     *at = g_drag.to;

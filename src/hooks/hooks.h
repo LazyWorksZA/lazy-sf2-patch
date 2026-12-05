@@ -174,6 +174,8 @@ bool route_plan_before_newest(route::Plan* out);
 void brief_open_prompt(const route::Plan& edited, int flight, const std::string& what = "route changed", bool dragged = false);
 /// <summary>route_sync.cpp, menu thread: the held mission's plan exactly as the file has it, before any table entry.</summary>
 const route::Plan& route_pristine_plan();
+/// <summary>route_sync.cpp, menu thread: the mission as the host's line-up left it (the file plus the line-up entries only).</summary>
+route::Plan route_agreed_plan();
 
 /// <summary>brief_deco.cpp, menu thread: the brief screens' backdrop and flat boxes (brief_deco.h) through DSP, under the menu's items.</summary>
 void brief_deco_open();

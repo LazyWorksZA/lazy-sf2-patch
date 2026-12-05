@@ -70,8 +70,8 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly (clients), or go back to the lobby (host)."},
     {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
     {L"TXT_LAZY_BRIEF_SCROLL_INFO", L"Show the previous or next rows."},
-    {L"TXT_LAZY_BRIEF_UP", L"▲"},
-    {L"TXT_LAZY_BRIEF_DOWN", L"▼"},
+    {L"TXT_LAZY_BRIEF_UP", L"\u25B2"},
+    {L"TXT_LAZY_BRIEF_DOWN", L"\u25BC"},
     {L"TXT_LAZY_BRIEF_H_FLIGHT", L"Flight"},
     {L"TXT_LAZY_BRIEF_H_TAKEOFF", L"Take-off"},
     {L"TXT_LAZY_BRIEF_H_CRUISE", L"Cruise"},
@@ -217,11 +217,11 @@ inline constexpr int kBannerX = 40, kBannerY = 72, kBannerW = 944, kBannerH = 38
 inline constexpr int kMapX = 40, kMapY = 124, kMapW = 600, kMapH = 286;
 inline constexpr int kCardX = 656, kCardY = 124, kCardW = 328, kCardH = 286, kCardPad = 16;
 inline constexpr int kCardTitleY = 142, kCardUnitY = 166, kCardRowY = 196, kCardRowStep = 22, kPowerY = 316, kBarY = 340, kBarH = 10, kCardNoteY = 358, kCardNoteStep = 18;
-inline constexpr int kRows = 7, kTblX = 40, kTblY = 422, kTblW = 944, kTblH = 222, kHeadY = 428, kRuleY = 450, kRowY = 454, kRowStep = 26, kRowDy = 4;
+inline constexpr int kRows = 6, kTblX = 40, kTblY = 422, kTblW = 944, kTblH = 190, kHeadY = 428, kRuleY = 450, kRowY = 454, kRowStep = 26, kRowDy = 4;
 inline constexpr int kColLeg = 56, kColDist = 232, kColSpeed = 326, kColAlt = 492, kColTime = 668, kColProfile = 764;
 inline constexpr int kScrollUpX = 944, kScrollDownX = 962, kScrollY = 428;
-inline constexpr int kStripY = 652, kStripLabelX = 40, kSpeedLabelX = 350, kSpeedEditX = 408, kAltLabelX = 520, kAltEditX = 596, kEditW = 96, kSetX = 710, kSetY = 662;
-inline constexpr int kHintY = 680, kHintStep = 18;
+inline constexpr int kStripY = 622, kStripLabelX = 40, kSpeedLabelX = 350, kSpeedEditX = 408, kAltLabelX = 520, kAltEditX = 596, kEditW = 96, kSetX = 710, kSetY = 632;
+inline constexpr int kHintY = 652, kHintStep = 18;
 inline constexpr int kResetX = 984;
 }  // namespace rt
 

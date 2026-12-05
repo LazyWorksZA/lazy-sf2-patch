@@ -515,6 +515,13 @@ inline AbsorbText absorb_text(const route::Plan& before, const route::Plan& edit
     return t;
 }
 
+/// <summary>The scroll offset that shows `row` in a window of `rows` rows, moving as little as it must.</summary>
+inline int scroll_into_view(int scroll, int row, int rows) {
+    if (row < scroll) return row < 0 ? 0 : row;
+    if (row >= scroll + rows) return row - rows + 1;
+    return scroll;
+}
+
 /// <summary>Whether this pilot may change a flight's route: the host, or the lead (the lowest human seat) of that flight.
 /// Seats are flight * 4 + member.</summary>
 inline bool can_edit(bool host, int your_seat, const std::vector<int>& human_seats, int flight) {

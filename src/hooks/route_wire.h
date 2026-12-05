@@ -169,6 +169,21 @@ inline Plan apply_entries(const Plan& pristine, const std::vector<net::RouteEdit
     return p;
 }
 
+/// <summary>The pristine plan as the host's line-up left it: only the entries of kind LineUp that no Undo took back. A flight
+/// that a pilot edited keeps no trace of the edit here, but keeps its line-up.</summary>
+inline Plan agreed_plan(const Plan& pristine, const std::vector<net::RouteEdit>& entries) {
+    std::vector<net::RouteEdit> lineups;
+    for (const net::RouteEdit& e : entries) {
+        if (e.kind != net::RouteKind::LineUp) continue;
+        bool undone = false;
+        for (const net::RouteEdit& u : entries) undone |= u.kind == net::RouteKind::Undo && u.undoes == e.seq;
+        if (!undone) lineups.push_back(e);
+    }
+    std::vector<bool> touched;
+    size_t skipped = 0;
+    return apply_entries(pristine, lineups, &touched, &skipped);
+}
+
 /// <summary>The flights of `plan` that differ from the pristine ones, for apply_flights.</summary>
 inline std::vector<Flight> changed_flights(const Plan& pristine, const Plan& plan) {
     std::vector<Flight> out;

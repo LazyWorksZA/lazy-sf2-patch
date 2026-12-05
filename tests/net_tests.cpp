@@ -3614,9 +3614,10 @@ void lobby_splice_tests() {
     expect(!splice_lobby_screen(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
            "overlong path refused");
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
+    // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
     bool ascii = true;
     for (const LobbyText& lt : kLobbyTexts)
-        for (const wchar_t* q = lt.text; *q; ++q) ascii &= *q >= 0x20 && *q < 0x7f;
+        for (const wchar_t* q = lt.text; *q; ++q) ascii &= (*q >= 0x20 && *q < 0x7f) || *q == L'\u25B2' || *q == L'\u25BC';
     for (wchar_t ch : once) ascii &= ch < 0x7f;
     expect(ascii, "our menu strings and the spliced lobby screens are plain ASCII");
 }
@@ -13252,6 +13253,20 @@ void route_wire_tests() {
     p = R::apply_entries(pristine, table, &touched, &skipped);
     expect(R::changed_flights(pristine, p).empty() && R::apply_flights(text, R::changed_flights(pristine, p)) == text,
            "route wire: a flight put back to the file's state is not rewritten");
+    {   // Reset goes back to the agreed route: the line-up entries only, not a pilot's edit and not an undone line-up.
+        N::RouteEdit lineup = entry(1, first);
+        lineup.kind = N::RouteKind::LineUp;
+        N::RouteEdit pilot = entry(2, second);
+        const R::Plan agreed = R::agreed_plan(pristine, {lineup, pilot});
+        expect(agreed.flights[0].start == 12.5f && agreed.flights[0].wps.size() == 5 && R::same_route(agreed.flights[1], pristine.flights[1]),
+               "route wire: the agreed plan holds the line-up and drops the pilot's later edit");
+        N::RouteEdit undo = entry(3, restored);
+        undo.kind = N::RouteKind::Undo;
+        undo.undoes = 1;
+        const R::Plan undone = R::agreed_plan(pristine, {lineup, pilot, undo});
+        expect(R::same_route(undone.flights[0], pristine.flights[0]) && R::same_route(R::agreed_plan(pristine, {}).flights[0], pristine.flights[0]),
+               "route wire: an undone line-up is not agreed; no entries is the file");
+    }
     // Which packages a line-up may take: a seated human, and no table entry on any of the package's flights.
     {
         const std::vector<std::vector<int>> pkgs = {{0, 1}, {2, 3}, {4}};
@@ -14898,6 +14913,21 @@ void lobby_brief_tests() {
     expect(opts[2].allowed && at.choices[2].title.find(L"Take-off") == 0 && at.choices[2].title.find(L"\u2192") != std::wstring::npos, "the take-off choice shows before and after");
     expect(at.choices[3].title.find(L"TOT") == 0 && B::absorb_text(before, edited, 9, opts, 0, "x").choices.empty(), "the TOT choice; a bad flight gives nothing");
 
+    expect(B::scroll_into_view(0, 3, 6) == 0 && B::scroll_into_view(0, 6, 6) == 1 && B::scroll_into_view(4, 2, 6) == 2 && B::scroll_into_view(2, -1, 6) == 0 &&
+               B::scroll_into_view(1, 9, 6) == 4,
+           "the legs table scrolls a picked leg into view and no further");
+    {   // The glyphs in the text table are single characters, not UTF-8 read as code pages (C1).
+        std::wstring up, down;
+        for (const LazyWorks::SF2Patch::hooks::LobbyText& t : LazyWorks::SF2Patch::hooks::kLobbyTexts) {
+            if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_UP") up = t.text;
+            if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_DOWN") down = t.text;
+        }
+        expect(up == L"\u25B2" && down == L"\u25BC", "the scroll arrows are the one-character triangles");
+        namespace BL = LazyWorks::SF2Patch::hooks::brief_layout;
+        expect(BL::rt::kHintY + BL::rt::kHintStep + 16 <= BL::kBottomY - 22 && BL::rt::kSetY + 24 <= BL::rt::kHintY + 20 &&
+                   BL::rt::kStripY > BL::rt::kTblY + BL::rt::kTblH,
+               "the route editor's hint lines end above the bottom row's boxes and under the legs table");
+    }
     // Who may edit, and what the fields take.
     expect(B::can_edit(true, -1, {}, 3) && !B::can_edit(false, -1, {}, 3), "the host edits any flight");
     expect(B::can_edit(false, 8, {8, 9, 4}, 2) && !B::can_edit(false, 9, {8, 9, 4}, 2) && !B::can_edit(false, 4, {8, 9, 4}, 2),
