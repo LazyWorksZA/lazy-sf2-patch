@@ -90,12 +90,15 @@ inline State on_plan_changed(State s, const route::Plan& p) {
 }
 
 /// <summary>The point NEW_WP inserts after: the selected waypoint (the first when none is selected). None when no flight is selected or
-/// nothing follows that point (a waypoint cannot go after the last one).</summary>
+/// nothing follows that point (a waypoint cannot go after the last one), or when that point is the take-off, the approach or a landing
+/// point (a new point would fall inside the departure or the landing sequence).</summary>
 inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s) {
     if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return std::nullopt;
     const size_t n = p.flights[static_cast<size_t>(s.flight)].wps.size();
     const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
     if (at + 1 >= n) return std::nullopt;
+    const route::Flight& f = p.flights[static_cast<size_t>(s.flight)];
+    if (route::is_fixed(f.wps[at].cmd) && f.wps[at].cmd != route::Cmd::Depart) return std::nullopt;
     return at;
 }
 
@@ -123,13 +126,20 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
     switch (t) {
     case Tool::NewWp:
         if (f.wps.size() >= route::kMaxWaypoints) return {false, L"No more waypoints (" + std::to_wstring(route::kMaxWaypoints) + L")"};
-        if (!new_wp_anchor(p, s)) return {false, L"Select a waypoint before the last one"};
+        if (!new_wp_anchor(p, s)) {
+            const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
+            const bool landing = at + 1 < f.wps.size() && route::is_fixed(f.wps[at].cmd);
+            return {false, landing ? L"A new waypoint cannot go here" : L"Select a waypoint before the last one"};
+        }
         return {true, L""};
     case Tool::Trash:
         if (s.wp < 0) return {false, L"Select a waypoint"};
         if (!route::deletable(f, static_cast<size_t>(s.wp))) return {false, L"This point cannot be deleted"};
         return {true, L""};
-    case Tool::Edit: return {true, L""};  // a waypoint opens its leg, none opens the flight's times
+    case Tool::Edit:  // a waypoint opens its leg, none opens the flight's times
+        if (s.wp >= 0 && static_cast<size_t>(s.wp) < f.wps.size() && route::is_fixed(f.wps[static_cast<size_t>(s.wp)].cmd))
+            return {false, L"Take-off, departure and landing points are fixed"};
+        return {true, L""};
     default: return {true, L""};
     }
 }

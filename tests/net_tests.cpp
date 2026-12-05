@@ -14049,6 +14049,30 @@ void route_table_tests() {
         u.set_model(rmodel(77));
         SeatLeads l6;
         l6.add(seat_of(6, 0));
+        RouteWaypoint dep = rwp(1, 2), nav = rwp(2, 3);
+        dep.cmd = 1;
+        const RouteEdit base = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        RouteResult r = u.submit(base, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "fixed points: the host's first state is stored");
+        RouteEdit moved_dep = redit(77, 1, {rflight(13, 6, {dep, nav})});
+        moved_dep.after[0].wps[0].x += 50;
+        r = u.submit(moved_dep, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's edit that moves a Depart point is refused");
+        RouteEdit moved_wp = redit(77, 1, {rflight(13, 6, {dep, nav})});
+        moved_wp.after[0].wps[1].x += 50;
+        r = u.submit(moved_wp, seat_of(6, 0), l6);
+        expect(r == RouteResult::Stored, "a pilot's edit that moves a Waypoint is taken");
+        RouteEdit host_dep = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        host_dep.after[0].wps[0].x += 50;
+        r = u.submit(host_dep, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "the host may move a Depart point");
+    }
+    {
+        RouteTable u;
+        u.reset(77);
+        u.set_model(rmodel(77));
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
         const RouteResult alone = u.submit(redit(77, 0, {rflight(13, 6, {rwp(1, 1)})}), seat_of(6, 0), l6);
         const RouteResult mixed = u.submit(redit(77, 1, {rflight(13, 6, {rwp(1, 1)}), rflight(11, 0, {rwp(1, 1)})}), seat_of(6, 0), l6);
         expect(alone == RouteResult::Stored && mixed == RouteResult::NotPackage, "a flight in no package is edited alone");
@@ -15851,11 +15875,15 @@ void brief_v2_state_tests() {
         s.wp = -1;
         expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
         expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        for (const R::Cmd c : {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Approach, R::Cmd::LandLineup, R::Cmd::LandTouchdown}) {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = c;
+            s.wp = 3;
+            const B::ToolState ts = B::tool_state(B::Tool::Edit, s, q, true, false, why);
+            expect(!ts.enabled && ts.hint == L"Take-off, departure and landing points are fixed", "v2_toolbar_rules: EDIT on a fixed point is disabled with the reason");
+        }
         s.wp = 3;
-        s.wp = -1;
-        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
-        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
-        s.wp = 3;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT on a Waypoint is enabled");
     }
     {  // v2_toolbar_anchor: the point NEW_WP inserts after
         const R::Plan p = plan_of(7);
@@ -15863,7 +15891,26 @@ void brief_v2_state_tests() {
         s.wp = 3;
         expect(B::new_wp_anchor(p, s) == std::optional<size_t>(3), "v2_toolbar_anchor: after the selected waypoint");
         s.wp = -1;
-        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(0), "v2_toolbar_anchor: no waypoint selected -> after the first");
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: no waypoint selected -> after the first, the take-off: none");
+        s.wp = 0;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: none after Take-off");
+        s.wp = 1;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(1), "v2_toolbar_anchor: allowed after Depart");
+        for (const R::Cmd c : {R::Cmd::Approach, R::Cmd::LandLineup, R::Cmd::LandTouchdown}) {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = c;
+            s.wp = 3;
+            expect(!B::new_wp_anchor(q, s), "v2_toolbar_anchor: none after Approach, Line-up and Touchdown");
+        }
+        {
+            R::Plan q = p;
+            q.flights[0].wps[3].cmd = R::Cmd::Approach;
+            s.wp = 3;
+            const B::ToolState ts = B::tool_state(B::Tool::NewWp, s, q, true, false, L"");
+            expect(!ts.enabled && ts.hint == L"A new waypoint cannot go here", "v2_toolbar_anchor: the reason for a fixed anchor");
+        }
+        s.wp = 5;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(5), "v2_toolbar_anchor: allowed after the last point before the end");
         s.wp = 6;
         expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: nothing follows the last point");
         s.flight = -1;
@@ -15871,17 +15918,16 @@ void brief_v2_state_tests() {
     }
     {  // v2_toolbar_position: where NEW_WP puts the point
         R::Plan p = plan_of(7);
-        p.flights[0].wps[0].x = 0;
-        p.flights[0].wps[0].z = 0;
-        p.flights[0].wps[1].x = 1000;
-        p.flights[0].wps[1].z = -400;
+        p.flights[0].wps[1].x = 0;
+        p.flights[0].wps[1].z = 0;
+        p.flights[0].wps[2].x = 1000;
+        p.flights[0].wps[2].z = -400;
         B::State s = B::select_flight({}, p, 0);
-        s.wp = 0;
+        s.wp = 1;
         const auto at0 = B::new_wp_position(p, s);
         expect(at0 && at0->first == 500 && at0->second == -200, "v2_toolbar_position: halfway to the next point");
         s.wp = -1;
-        const auto first = B::new_wp_position(p, s);
-        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the first leg");
+        expect(!B::new_wp_position(p, s), "v2_toolbar_position: no waypoint selected anchors on Take-off: none");
         s.wp = 6;
         expect(!B::new_wp_position(p, s), "v2_toolbar_position: none after the last point");
         s.flight = -1;

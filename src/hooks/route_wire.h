@@ -12,6 +12,13 @@
 
 namespace LazyWorks::SF2Patch::route {
 
+static_assert(net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Takeoff)) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Depart)) &&
+              net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Approach)) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::LandLineup)) &&
+              net::route_cmd_fixed(static_cast<uint8_t>(Cmd::LandTouchdown)) && !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Waypoint)) &&
+              !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Marshal)) && !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Initial)) &&
+              !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Objective)) && !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Other)),
+              "net::route_cmd_fixed must match route::is_fixed");
+
 /// <summary>A mission file's text: UTF-16LE with a byte-order mark, or 8-bit (each byte one character). False for a
 /// big-endian or odd-length UTF-16 file.</summary>
 inline bool decode_text(const std::vector<uint8_t>& bytes, std::wstring* out, bool* utf16) {

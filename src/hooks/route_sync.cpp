@@ -118,6 +118,7 @@ const char* refusal_text(net::RouteResult r) {
     case net::RouteResult::HostOnly: return "Only the host can undo.";
     case net::RouteResult::NoUndoTarget: return "There is nothing to undo.";
     case net::RouteResult::TooBig: return "The change is too big to send.";
+    case net::RouteResult::FixedPoint: return "Take-off, departure and landing points are fixed.";
     case net::RouteResult::Launched: return "The flight has launched. Changes are closed.";
     case net::RouteResult::Full: return "No more route changes can be made in this session.";
     default: return "The change is not valid.";

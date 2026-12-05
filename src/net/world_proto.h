@@ -337,6 +337,8 @@ inline constexpr int kRouteMaxWaypoints = 44;  // waypoints in one flight
 inline constexpr size_t kRouteMaxAuthor = 15, kRouteMaxSummary = 80;
 inline constexpr uint8_t kRouteCmdMax = 9;     // the last route::Cmd
 inline constexpr uint8_t kRouteWpObjective = 1, kRouteWpSetSpeed = 2, kRouteWpSetAlt = 4, kRouteWpInserted = 8;
+/// <summary>A route::Cmd value of a fixed point (Takeoff, Depart, Approach, LandLineup, LandTouchdown): a pilot cannot edit it.</summary>
+inline constexpr bool route_cmd_fixed(uint8_t cmd) { return cmd == 0 || cmd == 1 || cmd == 6 || cmd == 7 || cmd == 8; }
 enum class RouteKind : uint8_t { Edit, Undo, LineUp };
 #pragma pack(push, 1)
 struct RouteEditHead {

@@ -967,6 +967,7 @@ void HostCore::run() {
                         : r == RouteResult::WrongEpoch  ? "for another table generation"
                         : r == RouteResult::NotLead     ? "the pilot does not lead that flight"
                         : r == RouteResult::NotPackage  ? "a flight is not in the lead's package"
+                        : r == RouteResult::FixedPoint  ? "it changes a fixed take-off, departure or landing point"
                         : r == RouteResult::NoModel     ? "the host has not published the mission's flights"
                         : r == RouteResult::Stale       ? "the plan changed since the pilot's base"
                         : r == RouteResult::HostOnly    ? "only the host undoes"
