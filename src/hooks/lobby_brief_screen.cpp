@@ -256,14 +256,14 @@ uint32_t g_ready_since = 0;  // the newest change number seen when Ready went on
 int g_loadout_on = -1;    // the Loadout button's enabled state as last set
 bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
 
-/// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host keeps its label (its button goes
+/// <summary>The Ready button: the label in the normal colour, or the blue tick over it once ready; the host reads "Done" (its button goes
 /// back to the lobby). Loadout... is enabled for a pilot with a seat; the game is only called when a value changes.</summary>
 void update_ready_and_loadout(const M::Who& who) {
     const bool ready = !who.host && who.ready;
     if (g_ready_shown != (ready ? 1 : 0)) {
         g_ready_shown = ready ? 1 : 0;
         g_ready_since = g_edits.empty() ? 0 : g_edits.back().seq;
-        txt(I::kReadyLabel, ready ? std::wstring() : L"Ready");
+        txt(I::kReadyLabel, ready ? std::wstring() : who.host ? L"Done" : L"Ready");  // the host's button goes back to the lobby: "Done", as in the Hangar
         txt(I::kReadyOn, brief::ready_label(who.host, ready));
     }
     const brief::ToolState ls = brief::loadout_state(who.you);
@@ -459,13 +459,10 @@ void tool_new_wp() {
         note(L"Select a waypoint before the last one");
         return;
     }
-    float x = 0, z = 0;
-    if (!brief_map_world({L::kMap.x + L::kMap.w / 2, L::kMap.y + L::kMap.h / 2}, &x, &z)) {
-        note(L"The map is not available");
-        return;
-    }
+    const std::optional<std::pair<float, float>> mid = brief::new_wp_position(g_plan, g_st);
+    if (!mid) return;
     route::Plan after = g_plan;
-    const std::optional<size_t> at = route::add_after(after.flights[static_cast<size_t>(g_st.flight)], *anchor, x, z);
+    const std::optional<size_t> at = route::add_after(after.flights[static_cast<size_t>(g_st.flight)], *anchor, mid->first, mid->second);
     if (!at) {
         note(L"No more waypoints");
         return;
@@ -714,8 +711,8 @@ void modal_fill() {
     for (int i = P::kTakeoffLabel; i <= P::kTotUnit; ++i) M::set_active(i, !leg);
     M::set_active(P::kReset, !leg);
     if (leg) {
-        txt(P::kTitle, picker::fit(brief::detail::wide(f.name) + L" · " + brief::detail::point_label(f, m.wp), L::kModalTitleChars));
-        txt(P::kSub, has_leg ? L"leg to " + brief::detail::point_label(f, m.wp + 1) + L" · " + leg_distance_text(f, m.wp, m.unit) : L"last point");
+        txt(P::kTitle, picker::fit(brief::detail::wide(f.name) + L" \u00B7 " + brief::detail::point_label(f, m.wp), L::kModalTitleChars));
+        txt(P::kSub, has_leg ? L"leg to " + brief::detail::point_label(f, m.wp + 1) + L" \u00B7 " + leg_distance_text(f, m.wp, m.unit) : L"last point");
         txt(P::kSpeedUnit, m.unit == 0 ? L"kt" : L"km/h");
         txt(P::kAltUnit, m.unit == 0 ? L"ft" : L"m");
         const route::Waypoint& next = has_leg ? f.wps[m.wp + 1] : f.wps[m.wp];

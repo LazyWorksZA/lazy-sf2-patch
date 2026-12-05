@@ -15815,6 +15815,24 @@ void brief_v2_state_tests() {
         s.flight = -1;
         expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: no flight");
     }
+    {  // v2_toolbar_position: where NEW_WP puts the point
+        R::Plan p = plan_of(7);
+        p.flights[0].wps[0].x = 0;
+        p.flights[0].wps[0].z = 0;
+        p.flights[0].wps[1].x = 1000;
+        p.flights[0].wps[1].z = -400;
+        B::State s = B::select_flight({}, p, 0);
+        s.wp = 0;
+        const auto at0 = B::new_wp_position(p, s);
+        expect(at0 && at0->first == 500 && at0->second == -200, "v2_toolbar_position: halfway to the next point");
+        s.wp = -1;
+        const auto first = B::new_wp_position(p, s);
+        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the first leg");
+        s.wp = 6;
+        expect(!B::new_wp_position(p, s), "v2_toolbar_position: none after the last point");
+        s.flight = -1;
+        expect(!B::new_wp_position(p, s), "v2_toolbar_position: none without a flight");
+    }
     {  // v2_toolbar_cap
         const R::Plan p = plan_of(44);
         B::State s = B::select_flight({}, p, 0);
@@ -15916,31 +15934,21 @@ void brief_v2_state_tests() {
         const std::optional<R::Limits> open = B::check_input(ps, {}).limits(0);
         expect(open && open->stall_ias == 0 && open->max_ias_sl > 1e8f && open->mach_limit > 1e8f, "v2_check_input: missing limits refuse nothing");
     }
-    {  // v2_tool_new_wp_at_map_centre
-        namespace BM = LazyWorks::SF2Patch::briefmap;
-        BM::Theatre th;
-        th.width_m = 100000;
-        th.height_m = 80000;
-        th.level_px = {500, 1000, 2000};
-        BM::View v;
-        v.level = 1;
-        v.cx_m = 40000;
-        v.cy_m = 30000;
-        v.rect_x = 10;
-        v.rect_y = 20;
-        v.rect_w = 600;
-        v.rect_h = 400;
-        const auto c = BM::new_wp_position(th, v);
-        expect(std::fabs(c.first - 40000) < 50 && std::fabs(c.second - 30000) < 50, "v2_tool_new_wp_at_map_centre: the view's centre in metres");
+    {  // v2_tool_new_wp_halfway
         R::Plan p;
         p.flights.push_back(board_flight());
+        p.flights[0].wps[3].x = 0;
+        p.flights[0].wps[3].z = 0;
+        p.flights[0].wps[4].x = 1000;
+        p.flights[0].wps[4].z = -400;
         B::State s = B::select_flight({}, p, 0);
         s = B::select_wp(s, p, 3, 7);
-        const std::optional<size_t> at = R::add_after(p.flights[0], static_cast<size_t>(s.wp), c.first, c.second);
-        expect(at && *at == 4 && p.flights[0].wps.size() == 8 && p.flights[0].wps[4].x == c.first && p.flights[0].wps[4].z == c.second,
-               "v2_tool_new_wp_at_map_centre: add_after puts it at the centre");
-        s = B::select_wp(s, p, static_cast<int>(*at), 7);
-        expect(s.wp == 4, "v2_tool_new_wp_at_map_centre: the new point is selected");
+        const auto mid = B::new_wp_position(p, s);
+        expect(mid && mid->first == 500 && mid->second == -200, "v2_tool_new_wp_halfway: midpoint of the selected and the next point");
+        const std::optional<size_t> at = mid ? R::add_after(p.flights[0], static_cast<size_t>(s.wp), mid->first, mid->second) : std::nullopt;
+        expect(at && *at == 4 && p.flights[0].wps[4].x == 500 && p.flights[0].wps[4].z == -200, "v2_tool_new_wp_halfway: add_after puts it there");
+        s = B::select_wp(s, p, static_cast<int>(at.value_or(0)), 7);
+        expect(s.wp == 4, "v2_tool_new_wp_halfway: the new point is selected");
     }
     {  // v2_tool_summary_texts
         const R::Flight f = board_flight();
@@ -16112,13 +16120,13 @@ void lobby_brief_tests() {
     expect(B::group_note(gs[0]).size() == 2, "two lines above the flight list");
     const std::vector<int> pkg = {0, 1, 2};
     const auto rows = B::timing_table(after, pkg, &before, 0);
-    expect(rows.size() == 3 && rows[0].tot == L"10:56:16 \u25B2 +1:49", "a changed TOT cell reads the time, an arrow and the shift");
-    expect(rows[0].takeoff == L"10:54:41 \u25B2 +1:49", "the take-off cell shows its shift too");
+    expect(rows.size() == 3 && rows[0].tot == L"10:56:16 ^ +1:49", "a changed TOT cell reads the time, an arrow and the shift");
+    expect(rows[0].takeoff == L"10:54:41 ^ +1:49", "the take-off cell shows its shift too");
     expect(rows[0].hold == L"0:45", "an unchanged hold shows no marker");
     expect(rows[2].tot == L"10:53:20", "a TOT that did not move has no marker");
     expect(rows[0].kind == B::Check::Good && rows[0].check == L"Package time", "the strike reads Package time");
     expect(B::timing_table(after, pkg, nullptr, 0)[0].tot == L"10:56:16", "no earlier plan: no markers");
-    expect(B::timing_table(after, pkg, &before, 0, 1000)[0].tot == L"11:12:56 \u25B2 +1:49", "timing rows take the mission start as origin");
+    expect(B::timing_table(after, pkg, &before, 0, 1000)[0].tot == L"11:12:56 ^ +1:49", "timing rows take the mission start as origin");
     {
         const auto sw = B::timing_table(after, pkg, &before, 0)[2];
         expect(sw.kind != B::Check::Good && sw.check.find(L"the strike") != std::wstring::npos, "a sweep outside the package is compared with the strike");
@@ -16199,7 +16207,7 @@ void lobby_brief_tests() {
             if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_UP") up = t.text;
             if (std::wstring(t.key) == L"TXT_LAZY_BRIEF_DOWN") down = t.text;
         }
-        expect(up == L"\u25B2" && down == L"\u25BC", "the scroll arrows are the one-character triangles");
+        expect(up == L"^" && down == L"v", "the scroll arrows are the ASCII fallbacks (the game font has no triangles)");
         expect(B::kUp == up && B::kDown == down && std::wstring(B::kReadyOn).find(L"Ready") != std::wstring::npos, "the glyphs are chosen in one place (brief::kUp, kDown, kReadyOn)");
     }
     {   // v2_fit_text_cuts: a long name is cut to its box with the ellipsis; a short one is left alone.

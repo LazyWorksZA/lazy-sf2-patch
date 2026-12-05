@@ -91,7 +91,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_LOADOUT_INFO", L"Edit your flight's loadout on the Loadout screen."},
     {L"TXT_LAZY_BRIEF_CHANGES", L"Changes..."},
     {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
-    {L"TXT_LAZY_BRIEF_T_NEWWP_INFO", L"Add a waypoint after the selected one, at the middle of the map."},
+    {L"TXT_LAZY_BRIEF_T_NEWWP_INFO", L"Add a waypoint halfway between the selected waypoint and the next one."},
     {L"TXT_LAZY_BRIEF_T_TRASH_INFO", L"Delete the selected waypoint."},
     {L"TXT_LAZY_BRIEF_T_EDIT_INFO", L"Change the selected waypoint's speed, altitude or hold."},
     {L"TXT_LAZY_BRIEF_T_PREV_INFO", L"Select the previous waypoint."},

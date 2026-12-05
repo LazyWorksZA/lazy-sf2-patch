@@ -99,6 +99,15 @@ inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s)
     return at;
 }
 
+/// <summary>Where NEW_WP puts its point: halfway (x and z) between the anchor and the waypoint after it, so it falls on the leg the map highlights.
+/// None when new_wp_anchor is none.</summary>
+inline std::optional<std::pair<float, float>> new_wp_position(const route::Plan& p, const State& s) {
+    const std::optional<size_t> at = new_wp_anchor(p, s);
+    if (!at) return std::nullopt;
+    const std::vector<route::Waypoint>& w = p.flights[static_cast<size_t>(s.flight)].wps;
+    return std::pair<float, float>{(w[*at].x + w[*at + 1].x) / 2, (w[*at].z + w[*at + 1].z) / 2};
+}
+
 /// <summary>Whether a toolbar button works now. Frozen (launched) wins over the lead's reason, which wins over the per-tool reasons.</summary>
 inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool can_edit, bool frozen, const std::wstring& lead_hint) {
     if (t == Tool::Prev || t == Tool::Next || t == Tool::ZoomIn || t == Tool::ZoomOut) return {true, L""};
