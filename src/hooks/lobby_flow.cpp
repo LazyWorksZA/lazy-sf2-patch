@@ -69,6 +69,54 @@ bool still_module(HMODULE base, const wchar_t* file);
 
 HMODULE g_mnu_base = nullptr;
 
+// MenuSystem's ini loader (MNU +0x170f0, thiscall (name, a, b, headroom)) sizes the read buffer as the file plus a fixed
+// headroom of 0xf000 characters; the lobby screens spliced into MenuSystem.ini outgrew it. The headroom is raised for
+// MenuSystem.ini only. See lazy-sf2-recon: recon-notes §28.1.
+constexpr DWORD kMnuIniLoadRva = 0x170f0;
+constexpr int kStockHeadroom = 0xf000;
+constexpr BYTE kIniLoadPrologue[] = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x68};  // then the handler address (relocated)
+constexpr BYTE kIniLoadSeh[] = {0x64, 0xa1, 0x00, 0x00, 0x00, 0x00};       // at +10
+using IniLoad_t = void*(__fastcall*)(void* self, void* edx, const wchar_t* name, int a, int b, int headroom);
+IniLoad_t o_ini_load = nullptr;
+HMODULE g_ini_base = nullptr;
+
+void* __fastcall h_ini_load(void* self, void* edx, const wchar_t* name, int a, int b, int headroom) {
+    if (headroom == kStockHeadroom && name) {
+        const size_t n = wcslen(name), k = wcslen(L"MenuSystem.ini");
+        if (n >= k && _wcsicmp(name + n - k, L"MenuSystem.ini") == 0 && (n == k || name[n - k - 1] == L'\\' || name[n - k - 1] == L'/')) {
+            static bool logged = false;
+            if (!logged) LOG("menu: MenuSystem.ini read buffer given %d characters of headroom (stock %d)", kLobbyIniHeadroom, kStockHeadroom);
+            logged = true;
+            headroom = kLobbyIniHeadroom;
+        }
+    }
+    return o_ini_load(self, edx, name, a, b, headroom);
+}
+
+/// <summary>Detours the ini loader of each MenuSystem.dll image, as hook_screen_open does for the screen open.</summary>
+void hook_ini_headroom() {
+    HMODULE m = GetModuleHandleW(L"MenuSystem.dll");
+    if (!m) return;
+    const auto* target = static_cast<const BYTE*>(at_rva(m, kMnuIniLoadRva));
+    if (m == g_ini_base && *target == 0xE9) return;
+    static HMODULE bad = nullptr;
+    if (m == bad) return;
+    if (g_ini_base && g_ini_base != m && still_module(g_ini_base, L"\\MenuSystem.dll"))
+        (void)MH_RemoveHook(at_rva(g_ini_base, kMnuIniLoadRva));
+    g_ini_base = nullptr;
+    if (!is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll") ||
+        std::memcmp(target, kIniLoadPrologue, sizeof(kIniLoadPrologue)) != 0 ||
+        std::memcmp(target + 10, kIniLoadSeh, sizeof(kIniLoadSeh)) != 0) {
+        bad = m;
+        LOG("lobby: MenuSystem ini loader not hooked (build or prologue); the lobby may not fit in MenuSystem.ini");
+        return;
+    }
+    (void)MH_RemoveHook(at_rva(m, kMnuIniLoadRva));
+    if (create_and_enable(at_rva(m, kMnuIniLoadRva), reinterpret_cast<void*>(&h_ini_load), reinterpret_cast<void**>(&o_ini_load),
+                          "MenuSystem ini loader"))
+        g_ini_base = m;
+}
+
 // The game frees MenuSystem.dll for the flight and loads it again for the menus after it (live: no screen open was
 // seen after a flight), so the detour is made again for each image, as for HangarScreen.dll.
 void hook_screen_open() {
@@ -112,6 +160,7 @@ bool still_module(HMODULE base, const wchar_t* file) {
 
 void lobby_flow_on_modules_loaded() {
     if (!lobby_menu_code_path().empty()) {  // only where the lobby can exist at all
+        hook_ini_headroom();
         hook_screen_open();
         gen_filter_on_modules_loaded();
     }

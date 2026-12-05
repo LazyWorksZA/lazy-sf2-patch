@@ -3604,6 +3604,11 @@ void lobby_splice_tests() {
     for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
     expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
 
+    // The spliced text must fit the read buffer: the file plus twice the headroom in bytes (wide characters).
+    const size_t added = s.size() - sys.size();
+    expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
+    expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus a large MenuSystem.ini fits the raised headroom");
+    expect(added > 0xf000, "the splice is larger than the stock headroom, so the loader hook is required");
     const std::wstring once = s;
     expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
     std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";

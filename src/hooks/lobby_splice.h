@@ -19,6 +19,11 @@ inline constexpr wchar_t kLobbyRouteScreen[] = L"LazyLobbyRouteScreen";
 inline constexpr wchar_t kLobbyAbsorbScreen[] = L"LazyLobbyAbsorbScreen";
 inline constexpr wchar_t kLobbyChangesScreen[] = L"LazyLobbyChangesScreen";
 
+/// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
+/// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
+inline constexpr int kLobbyIniHeadroom = 0x1e000;
+inline constexpr int kLobbySpliceBudget = 100000;
+
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
 inline constexpr wchar_t kLobbyBlankKey[] = L"TXT_LAZY_LOBBY_BLANK";
