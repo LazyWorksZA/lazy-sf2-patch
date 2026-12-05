@@ -305,6 +305,12 @@ void apply() {
         if (g_flights[k] != g_selected) order.push_back(k);
     int used = 0;
     bool full = false;
+    // A label that would land on one already placed is left out (its marker stays): the legs near the target are
+    // close together, and the labels piled up unreadably. Width is an estimate of the menu font's average advance.
+    struct LabelBox {
+        int x0, y0, x1, y1;
+    };
+    std::vector<LabelBox> placed;
     for (const size_t k : order) {
         const int fi = g_flights[k];
         if (fi < 0 || static_cast<size_t>(fi) >= g_plan.flights.size()) continue;
@@ -312,13 +318,25 @@ void apply() {
         for (size_t i = 0; i < f.wps.size(); ++i) {
             const B::Px p = B::to_screen(g_theatre, g_view, f.wps[i].x, f.wps[i].z);
             if (!in_rect(p)) continue;
-            const bool label = fi == g_selected;
+            const std::wstring text = fi == g_selected ? label_of(f, i) : std::wstring();
+            bool label = !text.empty();
+            LabelBox box{p.x + kLabelDx, p.y + kLabelDy, p.x + kLabelDx + static_cast<int>(text.size()) * 8, p.y + kLabelDy + 16};
+            if (label) {
+                for (const LabelBox& o : placed)
+                    if (box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1) {
+                        label = false;
+                        break;
+                    }
+            }
             if (used + (label ? 2 : 1) > kPool) {
                 full = true;
                 continue;
             }
             set_text_node(g_text[used++], true, kMarker, p.x + kMarkerDx, p.y + kMarkerDy, B::flight_colour(k));
-            if (label) set_text_node(g_text[used++], true, label_of(f, i), p.x + kLabelDx, p.y + kLabelDy, kLabelColour);
+            if (label) {
+                set_text_node(g_text[used++], true, text, p.x + kLabelDx, p.y + kLabelDy, kLabelColour);
+                placed.push_back(box);
+            }
         }
     }
     if (full && !g_pool_full_told) {
