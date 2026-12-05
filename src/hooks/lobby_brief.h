@@ -542,6 +542,15 @@ inline bool can_edit(bool host, int your_seat, const std::vector<int>& human_sea
     return true;
 }
 
+/// <summary>The shown flights whose waypoints this pilot may drag: those can_edit allows, none once the plan is frozen.</summary>
+inline std::vector<int> editable_flights(bool host, int your_seat, const std::vector<int>& human_seats, const std::vector<int>& shown, bool frozen) {
+    std::vector<int> out;
+    if (frozen) return out;
+    for (const int f : shown)
+        if (can_edit(host, your_seat, human_seats, f)) out.push_back(f);
+    return out;
+}
+
 /// <summary>A typed altitude in the display unit (ft or m, with an optional matching suffix), in metres.</summary>
 inline std::optional<float> parse_alt(std::string_view typed, int unit) {
     const std::string s(typed);

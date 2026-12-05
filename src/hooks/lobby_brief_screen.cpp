@@ -41,7 +41,7 @@ route::Plan g_plan;
 std::vector<brief::Group> g_groups;
 std::vector<net::RouteEdit> g_edits;
 std::vector<int> g_flights;  // the plan indexes of the shown group
-std::vector<int> g_movable;  // none yet: the map rewrite (Task 7) decides what can be dragged
+std::vector<int> g_movable;  // the shown flights this pilot may drag (set by map_state)
 int g_unit = 0;
 std::wstring g_note;
 ULONGLONG g_note_until = 0;
@@ -526,6 +526,10 @@ bool client_launched() {
 void map_state(BriefMapState* s) {
     s->plan = &g_plan;
     s->flights = &g_flights;
+    {
+        const M::Who who = M::who();
+        g_movable = brief::editable_flights(who.host, who.you, who.seats, g_flights, plan_frozen());
+    }
     s->editable = &g_movable;
     s->selected = std::find(g_flights.begin(), g_flights.end(), g_st.flight) != g_flights.end() ? g_st.flight : -1;
     s->selected_wp = g_st.wp;

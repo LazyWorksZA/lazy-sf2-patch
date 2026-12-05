@@ -16216,6 +16216,9 @@ void lobby_brief_tests() {
     expect(B::can_edit(false, 8, {8, 9, 4}, 2) && !B::can_edit(false, 9, {8, 9, 4}, 2) && !B::can_edit(false, 4, {8, 9, 4}, 2),
            "the lead is the lowest human seat in the flight (seat / 4)");
     expect(!B::can_edit(false, 8, {8}, 0), "a pilot cannot edit another flight");
+    expect(B::editable_flights(true, -1, {}, {0, 2}, false) == std::vector<int>({0, 2}), "the host drags every shown flight");
+    expect(B::editable_flights(true, -1, {}, {0, 2}, true).empty(), "nothing is draggable once the plan is frozen");
+    expect(B::editable_flights(false, 8, {8}, {0, 2}, false) == std::vector<int>({2}), "a lead drags only its own flight");
     expect(B::parse_alt("5000", 0).value() > 1523.0f && B::parse_alt("5000 ft", 0).value() < 1525.0f && B::parse_alt("1500 m", 1).value() == 1500.0f,
            "typed altitudes");
     expect(!B::parse_alt("abc", 0) && !B::parse_alt("-5", 0) && !B::parse_alt("100 m", 0), "bad altitudes are refused");
