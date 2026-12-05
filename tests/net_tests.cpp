@@ -15797,9 +15797,75 @@ void brief_modal_tests() {
         expect(B::hold_text(100.0f) == L"1:40" && B::hold_text(0.0f) == L"0:00" && B::hold_text(3725.0f) == L"62:05", "modal: a hold is filled as m:ss");
         expect(B::unless_unchanged(L"292", L"292").empty() && B::unless_unchanged(L"300", L"292") == L"300" && B::unless_unchanged(L" 292 ", L"292").empty(),
                "modal: a field left as filled counts as empty");
-        expect(B::edit_summary_leg("OYSTER", 3) == "OYSTER edited Waypoint 4" && B::edit_summary_flight("OYSTER") == "OYSTER changed its times" &&
-                   B::edit_summary_reset("OYSTER") == "OYSTER reset its route",
-               "modal: the change summaries name the flight");
+        expect(B::edit_summary_reset("OYSTER") == "OYSTER reset its route", "modal: the reset summary names the flight");
+        namespace N = LazyWorks::SF2Patch::net;
+        R::Flight was;
+        was.name = "OYSTER";
+        const R::Cmd cmds[] = {R::Cmd::Takeoff, R::Cmd::Depart, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint, R::Cmd::Waypoint};
+        for (const R::Cmd c : cmds) {
+            R::Waypoint w;
+            w.cmd = c;
+            w.alt = 3000.0f;
+            w.speed_tas = 150;
+            was.wps.push_back(w);
+        }
+        was.start = 14 * 3600 + 2 * 60 + 30;
+        // Speed is the leg leaving the point (stored on the next one); altitude and hold are the point's own.
+        R::Flight now = B::edit_leg(was, 3, std::nullopt, 6096.0f);  // 20,000 ft
+        now = B::edit_leg(now, 4, 92.6f, std::nullopt);              // 180 kt
+        const std::string leg = B::edit_summary_leg(was, now, 3, 0);
+        tprintf("  leg summary: %s\n", leg.c_str());
+        expect(leg.rfind("OYSTER Waypoint 4 speed ", 0) == 0 && leg.find(" -> 180, alt 9,800 -> 20,000") != std::string::npos,
+               "modal summary: speed and altitude, old -> new in feet and knots");
+        expect(leg.find("(+") == std::string::npos, "modal summary: no cascade text without a cascade");
+        R::Flight casc = was;
+        R::set_alt_cascade(casc, 3, 6096.0f);
+        expect(B::edit_summary_leg(was, casc, 3, 0) == "OYSTER Waypoint 4 alt 9,800 -> 20,000 (+2 after)", "modal summary: a cascade counts the later points");
+        expect(B::edit_summary_leg(was, B::edit_leg(was, 3, std::nullopt, 6000.0f), 3, 1) == "OYSTER Waypoint 4 alt 3,000 -> 6,000", "modal summary: metric altitude in metres");
+        R::Flight held = was;
+        R::set_hold(held, 2, 240.0f);
+        R::Flight with_hold = was;
+        R::set_hold(with_hold, 2, 120.0f);
+        expect(B::edit_summary_leg(with_hold, held, 2, 0) == "OYSTER Waypoint 3 hold 2:00 -> 4:00", "modal summary: hold as m:ss");
+        expect(B::edit_summary_leg(was, with_hold, 2, 0) == "OYSTER Waypoint 3 hold none -> 2:00", "modal summary: no hold reads none");
+        expect(B::edit_summary_leg(was, was, 3, 0) == "OYSTER Waypoint 4 edited", "modal summary: no change");
+        expect(B::edit_summary_leg(was, was, 99, 0) == "OYSTER edited a waypoint", "modal summary: a bad point");
+        R::Flight longf = B::edit_leg(B::edit_leg(was, 3, 92.6f, 6096.0f), 4, 92.6f, std::nullopt);
+        R::set_hold(longf, 3, 3725.0f);
+        R::set_alt_cascade(longf, 3, 6096.0f);
+        const std::string cut = B::edit_summary_leg(was, longf, 3, 0);
+        expect(cut.size() <= N::kRouteMaxSummary && cut.rfind("OYSTER Waypoint 4 ", 0) == 0, "modal summary: over-long text stays within the limit");
+        R::Flight namef = longf;
+        namef.name = std::string(50, 'A');
+        const std::string cut2 = B::edit_summary_leg(was, namef, 3, 0);
+        expect(cut2.size() == N::kRouteMaxSummary && cut2.rfind(std::string(50, 'A') + " Waypoint 4 ", 0) == 0, "modal summary: the cut takes the end, keeps the callsign and point");
+        // the flight times
+        R::Flight tf = was;
+        tf.start = 14 * 3600 + 5 * 60;
+        expect(B::edit_summary_flight(was, tf, 0) == "OYSTER take-off 14:02:30 -> 14:05:00", "modal summary: take-off");
+        R::Flight tt = was;
+        R::set_tot_target(tt, 14 * 3600 + 32 * 60);
+        expect(B::edit_summary_flight(was, tt, 0) == "OYSTER TOT none -> 14:32:00", "modal summary: TOT set");
+        expect(B::edit_summary_flight(tt, was, 0) == "OYSTER TOT 14:32:00 -> none", "modal summary: TOT cleared");
+        R::Flight both = tt;
+        both.start = tf.start;
+        expect(B::edit_summary_flight(was, both, 0) == "OYSTER take-off 14:02:30 -> 14:05:00, TOT none -> 14:32:00", "modal summary: take-off and TOT");
+        expect(B::edit_summary_flight(was, was, 0) == "OYSTER changed its times", "modal summary: no change in times");
+        // the move and Undo texts
+        expect(B::moved_text(5926.4f, 0) == "3.2 nm" && B::moved_text(3200.0f, 1) == "3.2 km", "modal summary: moved distance in nm or km");
+        expect(B::tool_summary(B::Tool::Move, was, 3, 5926.4f, 0) == "OYSTER moved Waypoint 4 (3.2 nm)", "modal summary: a move says how far");
+        std::vector<N::RouteEdit> log(2);
+        log[0].seq = 1;
+        log[0].summary = "OYSTER Waypoint 3 hold 2:00 -> 4:00";
+        log[1].seq = 2;
+        log[1].summary = std::string(90, 'x');
+        expect(B::undo_summary(1, log) == "Undo of #1: OYSTER Waypoint 3 hold 2:00 -> 4:00", "modal summary: undo carries the entry's text");
+        expect(B::undo_summary(2, log).size() == N::kRouteMaxSummary, "modal summary: undo text is cut to fit");
+        expect(B::undo_summary(9, log) == "Undo of #9", "modal summary: undo of an unknown entry");
+        std::vector<N::RouteEdit> one(1);
+        one[0].summary = "OYSTER Waypoint 3 hold 2:00 -> 4:00";
+        const std::wstring hint = B::changes_newest_hint(one);
+        expect(hint.find(L"->") == std::wstring::npos && hint.find(B::kArrow) != std::wstring::npos, "modal summary: the hint strip turns -> into the arrow glyph");
     }
 }
 
@@ -16100,7 +16166,7 @@ void brief_v2_state_tests() {
         const R::Flight f = board_flight();
         expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");
         expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
-        expect(B::tool_summary(B::Tool::Move, f, 3) == "OYSTER moved Waypoint 4", "v2_tool_summary_texts: moved");
+        expect(B::tool_summary(B::Tool::Move, f, 3, 1852.0f, 0) == "OYSTER moved Waypoint 4 (1.0 nm)", "v2_tool_summary_texts: moved");
         expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
     }
     {  // v2_ready_label

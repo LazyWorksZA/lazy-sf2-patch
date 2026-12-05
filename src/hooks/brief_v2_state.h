@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -145,10 +146,37 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
     }
 }
 
-/// <summary>The change log text of a toolbar or drag change: "OYSTER added Waypoint 5" (the point's index + 1, as leg_rows names it).</summary>
-inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp) {
+/// <summary>A change log text cut to what the network carries (net::kRouteMaxSummary): the end goes, never the callsign or point at the front.</summary>
+inline std::string fit_summary(std::string s) {
+    if (s.size() > net::kRouteMaxSummary) s.resize(net::kRouteMaxSummary);
+    return s;
+}
+
+/// <summary>The distance a dragged point moved, "3.2 nm" or "3.2 km" (one decimal).</summary>
+inline std::string moved_text(float metres, int unit) {
+    char b[32];
+    snprintf(b, sizeof b, unit == 0 ? "%.1f nm" : "%.1f km", unit == 0 ? metres / 1852.0 : metres / 1000.0);
+    return b;
+}
+
+/// <summary>The change log text of a toolbar or drag change: "OYSTER added Waypoint 5" (the point's index + 1, as leg_rows names it); a move
+/// adds how far: "OYSTER moved Waypoint 4 (3.2 nm)".</summary>
+inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp, float moved_m = 0, int unit = 0) {
     const char* verb = t == Tool::NewWp ? "added" : t == Tool::Trash ? "deleted" : "moved";
-    return f.name + " " + verb + " Waypoint " + std::to_string(wp + 1);
+    std::string s = f.name + " " + verb + " Waypoint " + std::to_string(wp + 1);
+    if (t == Tool::Move) s += " (" + moved_text(moved_m, unit) + ")";
+    return fit_summary(s);
+}
+
+/// <summary>"Undo of #2: OYSTER Waypoint 3 speed 294 -> 180", the undone entry's own text cut to fit; without that entry just "Undo of #2".</summary>
+inline std::string undo_summary(uint32_t seq, const std::vector<net::RouteEdit>& edits) {
+    std::string s = "Undo of #" + std::to_string(seq);
+    for (const net::RouteEdit& e : edits)
+        if (e.seq == seq) {
+            s += ": " + e.summary;
+            break;
+        }
+    return fit_summary(s);
 }
 
 /// <summary>The Ready button's text: "Ready", with the tick once pressed; none for the host (its button keeps its own label and goes back
@@ -297,6 +325,15 @@ inline std::wstring leg_name(const route::Flight& f, size_t i) {
     return n;
 }
 
+/// <summary>The legs list's Speed cell of point i (the leg leaving it, stored on the next point): the indicated speed in the display unit, grouped; a dash without a leg.</summary>
+inline std::wstring speed_cell(const route::Flight& f, size_t i, int unit) {
+    const route::Waypoint* out = i + 1 < f.wps.size() ? &f.wps[i + 1] : nullptr;
+    return out && out->speed_tas > 0 ? grouped(std::lround(route::ias_from_tas(out->speed_tas, out->alt) * (unit == 0 ? 1.94268f : 3.6f))) : std::wstring(kDashW);
+}
+
+/// <summary>The legs list's Altitude cell: feet or metres to the nearest 100, grouped.</summary>
+inline std::wstring alt_cell(float metres, int unit) { return grouped(std::lround((unit == 0 ? metres * 3.28084f : metres) / 100.0f) * 100); }
+
 }  // namespace detail
 
 /// <summary>The rows for every waypoint of a flight, named by the waypoint, with a colour per cell (see LegRowV2).</summary>
@@ -309,9 +346,8 @@ inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<
         r.name = detail::leg_name(f, i);
         // The Speed cell is the leg leaving this point (stored on the next waypoint); the last point has none.
         const route::Waypoint* out = i + 1 < f.wps.size() ? &f.wps[i + 1] : nullptr;
-        r.speed = out && out->speed_tas > 0 ? detail::grouped(std::lround(route::ias_from_tas(out->speed_tas, out->alt) * (unit == 0 ? 1.94268f : 3.6f)))
-                                            : std::wstring(kDashW);
-        r.alt = detail::grouped(std::lround((unit == 0 ? w.alt * 3.28084f : w.alt) / 100.0f) * 100);
+        r.speed = detail::speed_cell(f, i, unit);
+        r.alt = detail::alt_cell(w.alt, unit);
         r.arrive = clock_text(route::arrival(f, i), clock_origin);
         r.selected = static_cast<int>(i) == selected_wp;
         bool issue = false;

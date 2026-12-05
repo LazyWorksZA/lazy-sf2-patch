@@ -549,6 +549,15 @@ int g_drag_flight = -1;  // the flight of the drag in progress, for the cancel h
 
 std::string drag_callsign() { return valid_flight(g_drag_flight) ? flight_at(g_drag_flight).name : std::string("The route"); }
 
+/// <summary>How far the dragged point moved, in metres, from the plan the screen shows to the dropped one.</summary>
+float drag_distance(const route::Plan& after, const BriefMapEvent& e) {
+    if (!valid_flight(e.flight) || e.wp < 0) return 0;
+    const std::vector<route::Waypoint>& a = after.flights[static_cast<size_t>(e.flight)].wps;
+    const std::vector<route::Waypoint>& b = flight_at(e.flight).wps;
+    const size_t k = static_cast<size_t>(e.wp);
+    return k < a.size() && k < b.size() ? std::hypot(a[k].x - b[k].x, a[k].z - b[k].z) : 0.0f;
+}
+
 /// <summary>A drop: submits the moved plan as a "moved Waypoint n" edit; nothing for a plain click or a stale drag. A refusal goes to the hint strip.</summary>
 void drag_drop(const BriefMapEvent& e) {
     if (!g_dragst.active()) return;
@@ -561,7 +570,7 @@ void drag_drop(const BriefMapEvent& e) {
         return;
     }
     std::string refusal;
-    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(brief::Tool::Move, flight_at(e.flight), static_cast<size_t>(e.wp)), g_plan, *after, refusal)) {
+    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(brief::Tool::Move, flight_at(e.flight), static_cast<size_t>(e.wp), drag_distance(*after, e), g_unit), g_plan, *after, refusal)) {
         LOG("brief: waypoint drag refused: %s", refusal.c_str());
         note(picker::wide(refusal));
     }
@@ -813,7 +822,9 @@ void modal_accept() {
         return;
     }
     if (!g_modal.pv.valid) return;  // the error line says why; the popup stays
-    modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(g_modal.callsign) : brief::edit_summary_leg(g_modal.callsign, g_modal.wp));
+    const route::Flight& was = g_modal.plan.flights[static_cast<size_t>(g_modal.flight)];
+    const route::Flight& now = g_modal.pv.after.flights[static_cast<size_t>(g_modal.flight)];
+    modal_submit(g_modal.pv.after, g_modal.flight_mode ? brief::edit_summary_flight(was, now, g_modal.origin) : brief::edit_summary_leg(was, now, g_modal.wp, g_modal.unit));
     g_modal.done = true;  // our own edit moves the plan: the frame before the pop must not take that for a remote change
     M::close_popup();
 }
@@ -969,7 +980,7 @@ void changes_undo(int r) {
     if (k >= c.rows.size() || !c.rows[k].undo) return;
     const uint32_t seq = c.rows[k].seq;
     std::string refusal;
-    if (route_undo(seq, "Undo of #" + std::to_string(seq), refusal)) {
+    if (route_undo(seq, brief::undo_summary(seq, c.edits), refusal)) {
         LOG("brief: changes popup: undo of #%u", seq);
         c.error.clear();
     } else {
