@@ -179,6 +179,20 @@ inline std::string undo_summary(uint32_t seq, const std::vector<net::RouteEdit>&
     return fit_summary(s);
 }
 
+/// <summary>The point of the flight within 1 m of (x, z) (the nearest one), where NEW_WP put its point; none when no point is there yet.</summary>
+inline std::optional<size_t> find_point_near(const route::Flight& f, float x, float z) {
+    std::optional<size_t> best;
+    double best_d = 1.0;
+    for (size_t i = 0; i < f.wps.size(); ++i) {
+        const double d = std::hypot(static_cast<double>(f.wps[i].x) - x, static_cast<double>(f.wps[i].z) - z);
+        if (d <= best_d) {
+            best_d = d;
+            best = i;
+        }
+    }
+    return best;
+}
+
 /// <summary>The Ready button's text: "Ready", with the tick once pressed; none for the host (its button keeps its own label and goes back
 /// to the lobby). Shared by the briefing and the lobby's own Ready.</summary>
 inline std::wstring ready_label(bool host, bool ready) { return host ? std::wstring() : ready ? std::wstring(kReadyOn) : std::wstring(L"Ready"); }

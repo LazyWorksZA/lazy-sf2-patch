@@ -16162,6 +16162,21 @@ void brief_v2_state_tests() {
         s = B::select_wp(s, p, static_cast<int>(at.value_or(0)), 7);
         expect(s.wp == 4, "v2_tool_new_wp_halfway: the new point is selected");
     }
+    {  // v2_find_point_near: NEW_WP selects the point it added by place
+        R::Flight f = board_flight();
+        f.wps[3].x = 500;
+        f.wps[3].z = -200;
+        f.wps[4].x = 500.4f;
+        f.wps[4].z = -200;
+        expect(B::find_point_near(f, 500, -200) == std::optional<size_t>(3), "v2_find_point_near: the exact point");
+        expect(B::find_point_near(f, 500.4f, -200) == std::optional<size_t>(4), "v2_find_point_near: the closer one wins");
+        expect(!B::find_point_near(f, 502, -200), "v2_find_point_near: nothing within 1 m");
+        R::Flight shifted = f;  // another edit inserted a point before it: the index moved, the place did not
+        shifted.wps.insert(shifted.wps.begin() + 1, shifted.wps[1]);
+        shifted.wps[1].x = 9999;
+        expect(B::find_point_near(shifted, 500, -200) == std::optional<size_t>(4), "v2_find_point_near: an inserted point does not move the match");
+        expect(!B::find_point_near(R::Flight{}, 0, 0), "v2_find_point_near: an empty flight");
+    }
     {  // v2_tool_summary_texts
         const R::Flight f = board_flight();
         expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");

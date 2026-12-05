@@ -60,10 +60,11 @@ struct ToolSlot {
 ToolSlot g_tools[7] = {{I::kNewWp, brief::Tool::NewWp, -1, {}}, {I::kTrash, brief::Tool::Trash, -1, {}}, {I::kEdit, brief::Tool::Edit, -1, {}},
                        {I::kPrev, brief::Tool::Prev, -1, {}},   {I::kNext, brief::Tool::Next, -1, {}},   {I::kZoomIn, brief::Tool::ZoomIn, -1, {}},
                        {I::kZoomOut, brief::Tool::ZoomOut, -1, {}}};
-/// <summary>A waypoint this pilot just added: selected once the plan holds it (the host's table may take a moment to come back).</summary>
+/// <summary>A waypoint this pilot just added: selected once the flight holds a point at its place (the host's table may take a moment to
+/// come back, and another edit may land first, so an index would pick the wrong point).</summary>
 struct Pending {
     int flight = -1;
-    size_t wp = 0;
+    float x = 0, z = 0;
     ULONGLONG until = 0;
 } g_pending;
 struct CardKey {
@@ -214,8 +215,11 @@ bool refresh_data() {
     }
     if (std::find(g_flights.begin(), g_flights.end(), g_st.flight) == g_flights.end()) g_st = brief::select_flight(g_st, g_plan, g_flights.front());
     if (g_pending.flight >= 0) {
-        if (g_pending.flight == g_st.flight && valid_flight(g_pending.flight) && g_pending.wp < flight_at(g_pending.flight).wps.size() && changed) {
-            g_st = brief::select_wp(g_st, g_plan, static_cast<int>(g_pending.wp), L::kLegRows);
+        const std::optional<size_t> at = g_pending.flight == g_st.flight && valid_flight(g_pending.flight) && changed
+                                             ? brief::find_point_near(flight_at(g_pending.flight), g_pending.x, g_pending.z)
+                                             : std::nullopt;
+        if (at) {
+            g_st = brief::select_wp(g_st, g_plan, static_cast<int>(*at), L::kLegRows);
             g_pending = Pending{};
         } else if (GetTickCount64() >= g_pending.until) {
             g_pending = Pending{};
@@ -470,7 +474,7 @@ void tool_new_wp() {
         return;
     }
     if (submit_edit(brief::Tool::NewWp, after, *at)) {
-        g_pending = {g_st.flight, *at, GetTickCount64() + 3000};
+        g_pending = {g_st.flight, mid->first, mid->second, GetTickCount64() + 3000};
         LOG("brief: waypoint %zu added to flight %d", *at + 1, g_st.flight);
     }
 }
