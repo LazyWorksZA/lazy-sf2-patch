@@ -125,6 +125,7 @@ net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (n
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
 std::string g_published_theatre;  // its theatre (game thread)
+int g_published_clock = -1;       // its start's time of day in seconds: g_armed is gone once the flight starts (game thread)
 std::vector<net::SeatFlight> g_seat_flights;  // ... and its friendly flights, the lobby's seats (game thread)
 std::vector<net::SeatFlight> g_fetched_flights;  // join: the friendly flights of the host's latest mission file (menu thread)
 uint32_t g_fetched_flights_id = 0;               // ... and its mission id
@@ -1534,6 +1535,7 @@ void publish_mission(const Armed& a) {
     g_host_content = HostMissionContent{id, g_host_content.seq + 1, !g_host_shared.empty(), listed_entries, listed_pool};
     g_published_id = id;
     g_published_theatre = a.sidecar.theatre;
+    g_published_clock = a.sidecar.hour * 3600 + a.sidecar.minute * 60 + a.sidecar.second;
     int seats = 0;
     for (const net::SeatFlight& f : g_seat_flights) seats += f.members < net::kSeatMembers ? f.members : net::kSeatMembers;
     // The lobby's summary of it (three short ASCII lines).
@@ -4307,6 +4309,7 @@ void world_session_end() {
     g_world_host = false;
     g_published_id = 0;
     g_published_theatre.clear();
+    g_published_clock = -1;
     g_mode = Mode::Off;
     g_join = false;
     g_remote = false;
@@ -4451,7 +4454,7 @@ int world_mission_clock() {
         const bool armed = g_mode == Mode::Save && g_armed.on;
         if (armed) s = g_armed.sidecar;
         ReleaseSRWLockShared(&g_lock);
-        if (!armed) return -1;
+        if (!armed) return g_published_id ? g_published_clock : -1;  // after a flight the armed mission is gone
     }
     return s.hour * 3600 + s.minute * 60 + s.second;
 }
