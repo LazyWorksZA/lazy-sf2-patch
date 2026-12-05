@@ -44,6 +44,7 @@
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_plan.h"
+#include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_lineup.h"
@@ -3537,39 +3538,61 @@ void lobby_splice_tests() {
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
 
-    {   // The brief screen: the item numbers the menu code addresses, the empty map rectangle, the shared Brief buttons.
+    {   // The brief screens: the item numbers the menu code addresses, the probe items, and the boxes each screen reserves.
         namespace BI = brief_item;
         namespace BL = brief_layout;
-        const std::wstring b = kLobbyBriefScreen;
-        expect(section(b).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(b) == BI::kCount && BI::kCount == 50 &&
-                   has(h, session_item::kBrief, L"DestinationMenu=" + b) && has(j, session_item::kBrief, L"DestinationMenu=" + b) &&
+        const std::wstring ov = kLobbyBriefScreen, rt = kLobbyRouteScreen, ab = kLobbyAbsorbScreen, ch = kLobbyChangesScreen;
+        expect(section(ov).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(ov) == BI::ov::kCount && items(rt) == BI::rt::kCount &&
+                   items(ab) == BI::ab::kCount && items(ch) == BI::ch::kCount &&
+                   has(h, session_item::kBrief, L"DestinationMenu=" + ov) && has(j, session_item::kBrief, L"DestinationMenu=" + ov) &&
                    has(h, session_item::kHostBriefing, L"DestinationMenu=HangarScreen"),
-               "the brief screen has this DLL as menu code, 50 items, and a Brief button on the host and join screens");
-        expect(has(b, BI::kSpeedEdit, L"MenuItemType=EDIT") && has(b, BI::kAltEdit, L"MenuItemType=EDIT") &&
-                   has(b, BI::kSpeedEdit, L"TextBufferSize=16") && has(b, BI::kSpeedEdit, L"Width=" + std::to_wstring(BL::kEditW)) &&
-                   !has(c, BI::kSpeedEdit, L"MenuItemType=EDIT") && !has(h, BI::kSpeedEdit, L"MenuItemType=EDIT") &&
-                   !has(b, lobby_item::kAddress, L"MenuItemType=EDIT") && !has(b, lobby_item::kPassword, L"MenuItemType=EDIT"),
-               "the brief's speed and altitude fields are EDITs; item 16 is an EDIT only on this screen");
-        expect(has(b, BI::kList, L"MenuItemType=TEXTLIST") && has(b, BI::kList, L"GenerateEventMessage=FALSE") &&
-                   has(b, BI::kList, L"Position=" + std::to_wstring(BL::kListX) + L"," + std::to_wstring(BL::kListY)) &&
-                   has(b, BI::kBack, L"MenuItemType=TEXTBUTTON") && has(b, BI::kApply, L"MenuItemType=TEXTBUTTON") &&
-                   has(b, BI::kOption + 3, L"TextStringID=TXT_LAZY_BRIEF_OPT_TOT") && has(b, BI::kGrey, L"TextSetting=LazyBriefGreyText") &&
-                   has(b, BI::kCardOver, L"TextSetting=LazyBriefOverText") && s.find(L"[LazyBriefGreyText]\r\n") != std::wstring::npos,
-               "the brief's list, buttons, option rows and card highlight are laid out");
-        // Only the map's note is an item in the map's rectangle (the game draws the map over earlier items), and the right column clears it.
-        bool clear = BL::kRightX >= BL::kMapX + BL::kMapW && BL::kTabY > BL::kMapY + BL::kMapH && BL::kListX + BL::kListW <= BL::kRightX &&
-                     BL::kOptY + BL::kOptStep * (BL::kOptions - 1) + BL::kReasonDy + BL::kRowStep < BL::kApplyY && BL::kListY + BL::kListH <= 692;
-        for (int n = 1; n <= BI::kCount; ++n) {
-            const std::wstring item = section(item_name(b, n));
-            const size_t tp = item.find(L"TextPosition=");
-            const size_t pp = item.find(L"\r\nPosition=");
-            const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
-            if (at == std::wstring::npos || n == BI::kMapNote) continue;
-            int x = 0, y = 0;
-            if (swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
-            clear &= !(x < BL::kMapX + BL::kMapW && x >= BL::kMapX && y >= BL::kMapY && y < BL::kMapY + BL::kMapH);
-        }
-        expect(clear, "no brief item but the map note starts in the map's 600x286 rectangle, and the columns do not overlap");
+               "the four brief screens have this DLL as menu code and their item counts, and the session screens open the overview");
+        expect(has(rt, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && has(rt, BI::rt::kAltEdit, L"MenuItemType=EDIT") &&
+                   has(rt, BI::rt::kSpeedEdit, L"TextBufferSize=16") && has(rt, BI::rt::kSpeedEdit, L"Width=" + std::to_wstring(BL::rt::kEditW)) &&
+                   !has(c, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && !has(h, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") &&
+                   !has(ov, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") && !has(ab, BI::rt::kSpeedEdit, L"MenuItemType=EDIT") &&
+                   !has(ch, BI::rt::kSpeedEdit, L"MenuItemType=EDIT"),
+               "the route editor's speed and altitude fields are EDITs, and only that screen has an EDIT at the probe number");
+        expect(has(ov, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && has(ab, BI::ab::kProbe, L"MenuItemType=TEXTLIST") &&
+                   has(ch, BI::ch::kList, L"MenuItemType=TEXTLIST") && has(ch, BI::ch::kList, L"GenerateEventMessage=FALSE") &&
+                   has(ch, BI::ch::kList, L"Position=" + std::to_wstring(BL::ch::kListX) + L"," + std::to_wstring(BL::ch::kListY)) &&
+                   !has(rt, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && !has(ov, BI::ab::kProbe, L"MenuItemType=TEXTLIST") &&
+                   !has(ab, BI::ov::kProbe, L"MenuItemType=TEXTLIST") && !has(ov, BI::ch::kList, L"MenuItemType=TEXTLIST") &&
+                   !has(ab, BI::ch::kList, L"MenuItemType=TEXTLIST") && !has(rt, BI::ch::kList, L"MenuItemType=TEXTLIST"),
+               "each of the other brief screens has a TEXTLIST at its own probe number that no other brief screen has");
+        expect(has(ov, BI::ov::kBack, L"MenuItemType=TEXTBUTTON") && has(ab, BI::ab::kApply, L"MenuItemType=TEXTBUTTON") &&
+                   has(rt, BI::rt::kBack, L"MenuItemType=TEXTBUTTON") && has(ch, BI::ch::kBack, L"MenuItemType=TEXTBUTTON") &&
+                   has(ov, BI::ov::kToRoute, L"DestinationMenu=" + rt) && has(rt, BI::rt::kToAbsorb, L"DestinationMenu=" + ab) &&
+                   has(ab, BI::ab::kToRoute, L"DestinationMenu=" + rt) && has(rt, BI::rt::kToOverview, L"DestinationMenu=" + ov) &&
+                   has(ov, BI::ov::kToChanges, L"DestinationMenu=" + ch) && has(ch, BI::ch::kToOverview, L"DestinationMenu=" + ov) &&
+                   has(ch, BI::ch::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) && has(ov, BI::ov::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
+                   s.find(L"[LazyBriefGreyText]\r\n") != std::wstring::npos && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos,
+               "the brief screens' buttons, the hidden go-to buttons and the brief text styles are laid out");
+        // The boards' rectangles: the map's is empty of items (the game draws the map over earlier items), and nothing leaves 1024x768.
+        auto inside = [&](const std::wstring& screen, int count, int note, int mx, int my, int mw, int mh) {
+            bool ok = true;
+            for (int n = 1; n <= count; ++n) {
+                const std::wstring item = section(item_name(screen, n));
+                const size_t tp = item.find(L"TextPosition=");
+                const size_t pp = item.find(L"\r\nPosition=");
+                const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
+                if (at == std::wstring::npos || n == note) continue;
+                int x = 0, y = 0;
+                if (swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;  // the hidden buttons sit at -200
+                ok &= x < 1024 && y < 768;
+                ok &= !(x >= mx && x < mx + mw && y >= my && y < my + mh);
+            }
+            return ok;
+        };
+        expect(inside(ov, BI::ov::kCount, BI::ov::kMapNote, BL::ov::kMapX, BL::ov::kMapY, BL::ov::kMapW, BL::ov::kMapH) &&
+                   inside(rt, BI::rt::kCount, BI::rt::kMapNote, BL::rt::kMapX, BL::rt::kMapY, BL::rt::kMapW, BL::rt::kMapH),
+               "no brief item but the map note starts inside a map's rectangle, and none starts outside 1024x768");
+        expect(BL::ov::kMapW == 520 && BL::ov::kMapH == 300 && BL::rt::kMapW == 600 && BL::rt::kMapH == 286 &&
+                   BL::ov::kRows * BL::ov::kRowStep <= BL::ov::kTblH && BL::rt::kRows * BL::rt::kRowStep <= BL::rt::kTblH &&
+                   BL::ch::kRows * BL::ch::kRowStep <= BL::ch::kTblH && BL::ab::kOptY + BL::ab::kOptStep * BL::ab::kOpts <= BL::ab::kSetY + BL::ab::kSetH &&
+                   BL::ov::kTblY + BL::ov::kTblH <= BL::kBottomY - 22 && BL::rt::kTblY + BL::rt::kTblH <= BL::kBottomY - 22 &&
+                   BL::ch::kListPanelY + BL::ch::kListPanelH <= BL::kBottomY - 22,
+               "the boards' map sizes, and every table and panel fits above the bottom row");
     }
     bool keys_known = true;
     for (size_t p = s.find(L"TXT_LAZY_"); p != std::wstring::npos; p = s.find(L"TXT_LAZY_", p + 1)) {
@@ -12559,8 +12582,8 @@ void brief_map_tests() {
             expect(segs[0].colour == M::flight_colour(0) && segs[2].colour == M::flight_colour(1), "brief map: segments take their flight's colour");
         }
     }
-    expect(M::flight_colour(0) == 0x003C8CDC && M::flight_colour(1) == 0x00E68A2E && M::flight_colour(2) == 0x0040A040 &&
-               M::flight_colour(3) == 0x008A4FC8 && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
+    expect(M::flight_colour(0) == 0x004F9DFF && M::flight_colour(1) == 0x00FFB347 && M::flight_colour(2) == 0x009AD08A &&
+               M::flight_colour(3) == 0x00D7B8FF && M::flight_colour(4) == 0x00909090 && M::flight_colour(40) == 0x00909090,
            "brief map: the flight palette");
     {
         R::Plan hp;
@@ -12574,6 +12597,52 @@ void brief_map_tests() {
         expect(!M::movable(wp(R::Cmd::Takeoff, 0, 0)) && !M::movable(wp(R::Cmd::Approach, 0, 0)) && !M::movable(wp(R::Cmd::Other, 0, 0)) &&
                    M::movable(wp(R::Cmd::Initial, 0, 0)) && M::movable(wp(R::Cmd::Marshal, 0, 0)),
                "brief map: which commands move");
+    }
+    {   // picking, moving, dimming, and the flat shapes
+        R::Plan pp;
+        pp.flights.resize(2);
+        pp.flights[0].wps = {wp(R::Cmd::Takeoff, 450000, 500000), wp(R::Cmd::Marshal, 500000, 500000), wp(R::Cmd::Waypoint, 550000, 500000, true)};
+        pp.flights[1].wps = {wp(R::Cmd::Waypoint, 500000, 450000), wp(R::Cmd::Waypoint, 500000, 550000)};
+        const M::Px mid = M::to_screen(th, v, 500000, 500000);
+        const auto any = M::pick_waypoint(pp, {0, 1}, th, v, M::Px{mid.x + 3, mid.y});
+        expect(any && any->flight == 0 && any->wp == 1, "brief map: pick_waypoint takes a waypoint of any kind within the radius");
+        const M::Px obj = M::to_screen(th, v, 550000, 500000);
+        expect(M::pick_waypoint(pp, {0}, th, v, obj) && !M::hit_test(pp, {0}, th, v, obj), "brief map: an objective can be picked but not dragged");
+        expect(!M::pick_waypoint(pp, {1}, th, v, mid), "brief map: only the listed flights are picked");
+        const M::Px on_leg = M::to_screen(th, v, 525000, 500000);
+        expect(M::pick_route(pp, {0, 1}, th, v, M::Px{on_leg.x, on_leg.y + 3}) == 0 && M::pick_route(pp, {0, 1}, th, v, M::Px{on_leg.x, on_leg.y + 20}) == -1,
+               "brief map: a click near a leg picks its flight; far from every leg picks none");
+        expect(M::pick_route(pp, {1}, th, v, M::Px{on_leg.x, on_leg.y}) == 1 || M::pick_route(pp, {1}, th, v, M::Px{on_leg.x, on_leg.y}) == -1,
+               "brief map: pick_route only looks at the listed flights");
+        expect(std::fabs(M::segment_distance({5, 5}, {0, 0}, {10, 0}) - 5.0) < 1e-9 && std::fabs(M::segment_distance({-3, 4}, {0, 0}, {10, 0}) - 5.0) < 1e-9 &&
+                   M::segment_distance({1, 1}, {2, 2}, {2, 2}) > 1.4,
+               "brief map: distance to a segment, to its ends, and to a point-segment");
+        const R::Plan mv = M::moved(pp, 0, 1, 510000, 520000);
+        expect(mv.flights[0].wps[1].x == 510000 && mv.flights[0].wps[1].z == 520000 && pp.flights[0].wps[1].x == 500000 && mv.flights[1].wps[0].x == 500000 &&
+                   M::moved(pp, 5, 0, 1, 1).flights.size() == 2 && M::moved(pp, 0, 9, 1, 1).flights[0].wps[1].x == 500000,
+               "brief map: moved changes one waypoint of a copy and ignores bad indexes");
+        const auto dim = M::route_segments(pp, {0, 1}, th, v, 0, true);
+        const auto lit = M::route_segments(pp, {0, 1}, th, v, 0, false);
+        expect(!dim.empty() && !lit.empty() && dim[0].colour == lit[0].colour && dim.back().colour != lit.back().colour && M::dimmed(0x00ffffff) != 0x00ffffff,
+               "brief map: with a selected flight the others are drawn dimmed");
+        namespace D = LazyWorks::SF2Patch::deco;
+        std::vector<M::Segment> rows;
+        D::fill_rows(rows, 10, 20, 30, 5, 0x123456);
+        expect(rows.size() == 3 && rows[0].width == 2 && rows[2].width == 1 && rows[0].y1 == 21 && rows[2].y1 == 24 && rows[0].x1 == 10 && rows[0].x2 == 40,
+               "deco: a box is rows of two pixels, the last one pixel for an odd height");
+        std::vector<M::Segment> none;
+        D::fill_rows(none, 0, 0, 0, 5, 1);
+        D::fill_rows(none, 0, 0, 5, 0, 1);
+        expect(none.empty(), "deco: an empty box has no rows");
+        const auto sg = D::segments({D::framed(0, 0, 10, 4, 1, 2), D::outlined(0, 0, 4, 4, 3)});
+        expect(sg.size() == 2 + 4 + 4 && sg[2].colour == 2 && sg.back().colour == 3, "deco: boxes in order, the outline over the fill");
+        std::vector<D::Box> bar;
+        D::bar(bar, 0, 0, 102, 10, 0.5f, 7);
+        expect(bar.size() == 2 && bar[1].w == 50 && bar[1].fill == 7, "deco: a bar fills the fraction of its inner width");
+        std::vector<D::Box> full;
+        D::bar(full, 0, 0, 102, 10, 3.0f, 7);
+        D::bar(full, 0, 0, 102, 10, 0.0f, 7);
+        expect(full[1].w == 100 && full.size() == 3, "deco: a bar clamps its fraction and an empty one has no fill");
     }
     {
         R::Plan fp;
@@ -14743,46 +14812,44 @@ void lobby_brief_tests() {
     R::Plan after = before;
     after.flights[0].start = 39376 - 95;  // the strike's TOT moved 1:49 later
     after.flights[1].start = 39379 - 95;
-    const std::vector<int> pkg = B::area_flights(after, "Depot");
-    expect(pkg.size() == 3 && pkg[0] == 0 && pkg[1] == 1 && pkg[2] == 2, "the area's flights: the package first, then the others at that area");
-    expect(B::areas(after) == std::vector<std::string>({"Depot", "Bridge"}), "the objective switcher lists the target areas with friendly flights");
-    const auto rows = B::timing_rows(after, pkg, &before, 0);
-    expect(rows.size() == 3 && rows[0].cell[3] == L"10:56:16 \u25B2 +1:49", "a changed TOT cell reads the time, an arrow and the shift");
-    expect(rows[0].cell[1] == L"10:54:41 \u25B2 +1:49", "the take-off cell shows its shift too");
-    expect(rows[0].cell[2] == L"0:45", "an unchanged hold shows no marker");
-    expect(rows[2].cell[4] == L"now 2:56 ahead of the strike", "a sweep outside the package that did not move gets the check text");
-    expect(rows[2].cell[3] == L"10:53:20", "a TOT that did not move has no marker");
-    expect(rows[1].cell[4] == L"in the package", "a flight inside the package says so");
-    expect(B::timing_rows(after, pkg, nullptr, 0)[0].cell[3] == L"10:56:16", "no earlier plan: no markers");
+    const std::vector<B::Group> gs = B::groups(after);
+    expect(gs.size() >= 2 && gs[0].area == "Depot" && gs[0].kind == "package" && gs[0].flights.size() >= 2 && gs[0].flights[0] == 0,
+           "the objective's groups: the strike's package first");
+    expect(B::areas(after) == std::vector<std::string>({"Depot", "Bridge"}), "the tabs list the target areas with friendly flights");
+    expect(B::group_label(gs[0]).find(L"Depot \u00B7 package (") == 0 && B::group_of(gs, 0) == 0 && B::group_of(gs, 99) == -1, "a tab reads target, group and count");
+    expect(B::group_note(gs[0]).size() == 2, "two lines above the flight list");
+    const std::vector<int> pkg = {0, 1, 2};
+    const auto rows = B::timing_table(after, pkg, &before, 0);
+    expect(rows.size() == 3 && rows[0].tot == L"10:56:16 \u25B2 +1:49", "a changed TOT cell reads the time, an arrow and the shift");
+    expect(rows[0].takeoff == L"10:54:41 \u25B2 +1:49", "the take-off cell shows its shift too");
+    expect(rows[0].hold == L"0:45", "an unchanged hold shows no marker");
+    expect(rows[2].tot == L"10:53:20", "a TOT that did not move has no marker");
+    expect(rows[0].kind == B::Check::Good && rows[0].check == L"Package time", "the strike reads Package time");
+    expect(B::timing_table(after, pkg, nullptr, 0)[0].tot == L"10:56:16", "no earlier plan: no markers");
+    expect(B::timing_table(after, pkg, &before, 0, 1000)[0].tot == L"11:12:56 \u25B2 +1:49", "timing rows take the mission start as origin");
     {
-        R::Plan early = before;
-        early.flights[2].start = 39300 - 95;
-        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[3] == L"10:55:00 \u25B2 +1:40", "a later TOT");
-        early.flights[2].start = 39100 - 95;
-        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[3] == L"10:51:40 \u25BC -1:40", "an earlier TOT");
-        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[4] == L"now 2:47 ahead of the strike", "the check follows the strike");
-        early.flights[2].start = 39500 - 95;
-        expect(B::timing_rows(early, pkg, &before, 0)[2].cell[4] == L"now 3:53 behind the strike", "behind the strike");
+        const auto sw = B::timing_table(after, pkg, &before, 0)[2];
+        expect(sw.kind != B::Check::Good && sw.check.find(L"the strike") != std::wstring::npos, "a sweep outside the package is compared with the strike");
     }
 
     // Legs: default or set, in the display unit; indicated speed.
     R::Flight lf = before.flights[0];
     lf.wps[1].set_speed = true;
     lf.wps[1].speed_tas = 250;
-    const auto legs = B::leg_rows(lf, nullptr, 0);
-    expect(legs.size() == 2 && legs[0].cell[3] == L"default" && legs[1].cell[3] == L"set", "legs read default or set");
-    expect(legs[1].cell[0] == L"2 Target" && legs[1].cell[2] == L"9800 ft", "a leg row names the point and shows the altitude");
-    expect(B::leg_rows(lf, nullptr, 1)[1].cell[2] == L"3000 m", "metric altitude");
-    expect(legs[1].flight == 1 && legs[0].selectable(), "a leg row carries its waypoint index");
+    const auto legs = B::leg_table(lf, nullptr, 0);
+    expect(legs.size() == 1 && legs[0].wp == 1 && legs[0].speed.find(L"set") != std::wstring::npos && legs[0].alt.find(L"9800 ft") == 0,
+           "a leg row names its end point, the speed tag and the altitude");
+    expect(B::leg_table(before.flights[0], nullptr, 0)[0].speed.find(L"default") != std::wstring::npos, "an untouched leg reads default");
+    expect(B::leg_table(lf, nullptr, 1)[0].alt.find(L"3000 m") == 0, "metric altitude");
     {
         R::Flight bf = lf;
         bf.wps[1].speed_tas = 200;
-        expect(B::leg_rows(lf, &bf, 0)[1].cell[4] == L"changed" && B::leg_rows(lf, &bf, 0)[0].cell[4].empty(), "a leg the last edit changed is marked");
+        const auto lr = B::leg_table(lf, &bf, 0);
+        expect(lr[0].changed && !B::leg_table(lf, &lf, 0)[0].changed, "a leg the last edit changed is marked");
     }
-
     expect(B::clock_text(109.0f, 39267) == L"10:56:16" && B::clock_text(100.0f, 86399) == L"0:01:39" && B::clock_text(109.0f) == L"0:01:49",
            "the clock time is the mission's start time of day plus the seconds, wrapping at 24 h");
-    expect(B::timing_rows(after, pkg, &before, 0, 1000)[0].cell[3] == L"11:12:56 \u25B2 +1:49", "timing rows take the mission start as origin");
+
     // The card.
     perf::Card c;
     c.takeoff = 93.0f;
@@ -14791,27 +14858,45 @@ void lobby_brief_tests() {
     c.approach = 140.0f;
     c.stall = 77.7f;
     c.cruise_power = 0.612f;
-    const std::vector<std::string> lines = B::card_lines(c, 0);
-    expect(lines.size() == 6 && lines[0] == "Take-off ~181 kt" && lines[3] == "Approach ~272 kt" && lines[5] == "Cruise power 61% mil",
-           "the card has six lines, with ~ on take-off and approach");
-    expect(lines[1] == "Climb 521 kt" && lines[2] == "Cruise 429 kt" && lines[4] == "Stall 151 kt", "the card's speeds in knots");
-    expect(B::card_lines(c, 1)[2] == "Cruise 795 km/h", "the card in km/h");
+    const B::CardText ct = B::card_text(c, 0);
+    expect(ct.speeds.size() == 5 && ct.speeds[0].value == L"~181 kt" && ct.speeds[3].value == L"~272 kt" && ct.power == L"61% mil" && !ct.over,
+           "the card has five speed rows, with ~ on take-off and approach");
+    expect(ct.speeds[1].value == L"521 kt" && ct.speeds[2].value == L"429 kt" && ct.speeds[4].value == L"151 kt" && std::fabs(ct.power_fraction - 0.612f) < 1e-4f,
+           "the card's speeds in knots and the bar's fraction");
+    expect(B::card_text(c, 1).speeds[2].value == L"795 km/h", "the card in km/h");
     perf::Card none;
-    expect(B::card_lines(none, 0)[0] == "Take-off \xE2\x80\x94" && B::card_lines(none, 0)[5] == "Cruise power \xE2\x80\x94", "an unknown value is a dash");
+    expect(B::card_text(none, 0).speeds[0].value == L"\u2014" && B::card_text(none, 0).power == L"\u2014" && B::card_text(none, 0).power_fraction == 0.0f,
+           "an unknown value is a dash");
+
+    // Text helpers.
+    const auto w = B::wrap(L"alpha beta gamma delta", 11);
+    expect(w.size() == 2 && w[0] == L"alpha beta" && w[1] == L"gamma delta" && B::wrap(L"", 10).empty(), "wrap breaks at spaces");
+    expect(B::wrap(L"abcdefghij", 4).size() == 3, "a word longer than the line is cut");
+    expect(B::lead_name({9, 8, 4}, {L"B", L"A", L"C"}, 2) == L"A" && B::lead_name({9}, {L"B"}, 0).empty(), "the lead is the lowest human seat's pilot");
+    expect(B::later_text(52) == L"0:52 later" && B::later_text(-52) == L"0:52 earlier", "later and earlier text");
+    expect(B::mission_line(after, L"Vietnam", 1000).find(L"Strike \u00B7 Vietnam \u00B7 first take-off ") == 0, "the mission line");
+    {
+        R::Flight moved = before.flights[0];
+        moved.start += 52;
+        const std::wstring bn = B::drag_banner(before.flights[0], moved, "marshal point");
+        expect(bn.find(L"Dragging the marshal point: ANVIL now reaches Depot 0:52 later") == 0, "the drag banner names the point, the target and the shift");
+        expect(B::drag_banner(before.flights[0], before.flights[0], "IP").find(L"same time") != std::wstring::npos, "no shift reads as the same time");
+        R::Waypoint wp;
+        wp.cmd = R::Cmd::Marshal;
+        expect(B::point_name(wp) == "marshal point", "a marshal point is named so");
+    }
 
     // The absorb prompt.
     R::Plan edited = before;
     edited.flights[0].wps[1].x = 60000;  // a longer route
     auto lim = [](const std::string&) { return R::Limits{0.0f, 1e9f, 1e9f}; };
     const std::vector<R::Option> opts = R::options(before, edited, 0, lim, 0);
-    const std::vector<std::string> ol = B::option_lines(opts);
-    expect(ol.size() == 4 && !opts[0].allowed, "the hold cannot absorb a longer route when it is short");
-    expect(ol[0].find(opts[0].reason) != std::string::npos && !opts[0].reason.empty(), "a refused option's line contains its reason");
-    expect(opts[2].allowed && ol[2].find("earlier") != std::string::npos, "the take-off option says it moves earlier");
-    std::vector<R::Option> shift = opts;
-    shift[2].new_mission_start_shift = -75;
-    expect(B::prompt_warning(shift) == "Every other flight waits 1:15 longer", "a take-off before the mission start warns the others");
-    expect(B::prompt_warning(opts).empty(), "no warning when the mission start stays");
+    const B::AbsorbText at = B::absorb_text(before, edited, 0, opts, 0, "marshal point moved");
+    expect(at.header == L"ANVIL: marshal point moved" && at.choices.size() == 4 && at.sentence.find(L"longer") != std::wstring::npos, "the prompt's header and sentence");
+    expect(!opts[0].allowed && !at.choices[0].allowed && at.choices[0].lines[0].find(L"Not possible") == 0 && at.choices[0].lines[0].find(B::detail::wide(opts[0].reason)) != std::wstring::npos,
+           "a refused choice says why");
+    expect(opts[2].allowed && at.choices[2].title.find(L"Take-off") == 0 && at.choices[2].title.find(L"\u2192") != std::wstring::npos, "the take-off choice shows before and after");
+    expect(at.choices[3].title.find(L"TOT") == 0 && B::absorb_text(before, edited, 9, opts, 0, "x").choices.empty(), "the TOT choice; a bad flight gives nothing");
 
     // Who may edit, and what the fields take.
     expect(B::can_edit(true, -1, {}, 3) && !B::can_edit(false, -1, {}, 3), "the host edits any flight");

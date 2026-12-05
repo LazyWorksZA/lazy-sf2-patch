@@ -48,6 +48,8 @@ void line_visible(void* l, bool on);
 void line_clear(void* l);
 void line_add(void* l, const Segment& seg);
 void line_clip(void* l, const Rect& r);
+/// <summary>Moves the node first in the draw list: under the menu's own items and every node made after it.</summary>
+void line_to_back(void* l);
 
 void text_visible(void* t, bool on);
 void text_position(void* t, int x, int y);

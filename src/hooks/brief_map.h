@@ -125,15 +125,25 @@ inline bool movable(const route::Waypoint& w) {
     return w.cmd == route::Cmd::Waypoint || w.cmd == route::Cmd::Marshal || w.cmd == route::Cmd::Initial;
 }
 
-/// <summary>Board 12 palette (0x00RRGGBB): blue, orange, green, violet, then grey.</summary>
+/// <summary>Boards 12 and 18 palette (0x00RRGGBB): blue, orange, green, violet, then grey.</summary>
 inline uint32_t flight_colour(size_t index_in_package) {
-    static constexpr uint32_t kColours[] = {0x003C8CDC, 0x00E68A2E, 0x0040A040, 0x008A4FC8};
+    static constexpr uint32_t kColours[] = {0x004F9DFF, 0x00FFB347, 0x009AD08A, 0x00D7B8FF};
     static constexpr uint32_t kOther = 0x00909090;
     return index_in_package < std::size(kColours) ? kColours[index_in_package] : kOther;
 }
 
-/// <summary>One segment per leg of each listed flight, coloured by its place in the list, selected flight width 2, clipped to the rect.</summary>
-inline std::vector<Segment> route_segments(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, int selected) {
+/// <summary>A colour pulled two thirds of the way to the map's grey, for the flights that are not selected.</summary>
+inline uint32_t dimmed(uint32_t rgb) {
+    constexpr uint32_t kMap = 0x33404a;
+    uint32_t out = 0;
+    for (int shift = 0; shift < 24; shift += 8) out |= ((((rgb >> shift) & 0xff) + 2 * ((kMap >> shift) & 0xff)) / 3) << shift;
+    return out;
+}
+
+/// <summary>One segment per leg of each listed flight, coloured by its place in the list, selected flight width 2, clipped to the rect.
+/// With `dim_others` and a selected flight, the other flights are drawn dimmed.</summary>
+inline std::vector<Segment> route_segments(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, int selected,
+                                           bool dim_others = false) {
     std::vector<Segment> out;
     const double x0 = v.rect_x, y0 = v.rect_y, x1 = v.rect_x + v.rect_w, y1 = v.rect_y + v.rect_h;
     for (size_t k = 0; k < flights.size(); ++k) {
@@ -145,7 +155,8 @@ inline std::vector<Segment> route_segments(const route::Plan& plan, const std::v
             detail::Pt b = detail::to_screen_f(t, v, f.wps[i].x, f.wps[i].z);
             if (!detail::clip(a, b, x0, y0, x1, y1)) continue;
             Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                      static_cast<int>(std::lround(b.y)), fi == selected ? 2 : 1, flight_colour(k)};
+                      static_cast<int>(std::lround(b.y)), fi == selected ? 2 : 1,
+                      dim_others && selected >= 0 && fi != selected ? dimmed(flight_colour(k)) : flight_colour(k)};
             if (s.x1 == s.x2 && s.y1 == s.y2) continue;
             out.push_back(s);
         }
@@ -172,6 +183,61 @@ inline std::optional<Hit> hit_test(const route::Plan& plan, const std::vector<in
         }
     }
     return best;
+}
+
+/// <summary>Distance in pixels from p to the segment a-b.</summary>
+inline double segment_distance(detail::Pt p, detail::Pt a, detail::Pt b) {
+    const double dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    const double u = len2 > 0 ? std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0) : 0.0;
+    return std::hypot(p.x - (a.x + u * dx), p.y - (a.y + u * dy));
+}
+
+/// <summary>The nearest waypoint of any kind of the listed flights within radius_px of the cursor.</summary>
+inline std::optional<Hit> pick_waypoint(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, Px cursor, int radius_px = 10) {
+    std::optional<Hit> best;
+    double best_d = radius_px;
+    for (int fi : flights) {
+        if (fi < 0 || static_cast<size_t>(fi) >= plan.flights.size()) continue;
+        const route::Flight& f = plan.flights[static_cast<size_t>(fi)];
+        for (size_t i = 0; i < f.wps.size(); ++i) {
+            const detail::Pt p = detail::to_screen_f(t, v, f.wps[i].x, f.wps[i].z);
+            const double d = std::hypot(p.x - cursor.x, p.y - cursor.y);
+            if (d <= best_d) {
+                best_d = d;
+                best = Hit{fi, i};
+            }
+        }
+    }
+    return best;
+}
+
+/// <summary>The listed flight whose route passes nearest the cursor, within radius_px; -1 for none.</summary>
+inline int pick_route(const route::Plan& plan, const std::vector<int>& flights, const Theatre& t, const View& v, Px cursor, int radius_px = 6) {
+    int best = -1;
+    double best_d = radius_px;
+    for (int fi : flights) {
+        if (fi < 0 || static_cast<size_t>(fi) >= plan.flights.size()) continue;
+        const route::Flight& f = plan.flights[static_cast<size_t>(fi)];
+        for (size_t i = 1; i < f.wps.size(); ++i) {
+            const double d = segment_distance({static_cast<double>(cursor.x), static_cast<double>(cursor.y)}, detail::to_screen_f(t, v, f.wps[i - 1].x, f.wps[i - 1].z),
+                                              detail::to_screen_f(t, v, f.wps[i].x, f.wps[i].z));
+            if (d <= best_d) {
+                best_d = d;
+                best = fi;
+            }
+        }
+    }
+    return best;
+}
+
+/// <summary>The plan with one waypoint of one flight put at (x, z) metres; the altitude and everything else stay.</summary>
+inline route::Plan moved(const route::Plan& plan, int flight, size_t wp, float x, float z) {
+    route::Plan out = plan;
+    if (flight >= 0 && static_cast<size_t>(flight) < out.flights.size() && wp < out.flights[static_cast<size_t>(flight)].wps.size()) {
+        out.flights[static_cast<size_t>(flight)].wps[wp].x = x;
+        out.flights[static_cast<size_t>(flight)].wps[wp].z = z;
+    }
+    return out;
 }
 
 /// <summary>Moves the window by (dx, dy) screen pixels, clamped to the image as the stock map does.</summary>

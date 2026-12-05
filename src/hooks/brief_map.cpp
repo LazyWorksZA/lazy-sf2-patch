@@ -40,7 +40,14 @@ constexpr int kBaseSide = 512;     // level 0's image side; each level doubles i
 constexpr int kMarkerDx = -5, kMarkerDy = -9;  // the marker glyph's top-left from its waypoint's pixel
 constexpr int kLabelDx = 8, kLabelDy = -9;
 constexpr wchar_t kMarker[] = {0x25CB, 0};  // U+25CB, written as a code: the source has no BOM
-constexpr uint32_t kLabelColour = 0x00ffffff;
+constexpr uint32_t kLabelColour = 0x00ffffff, kAmber = 0x00e8b04a, kDimMark = 0x008b95a1;
+// The stock Planning Map's icons (32x32 TGAs with alpha in Menu\MenuData.cat), loaded by name; their sizes on this map.
+// See lazy-sf2-recon: recon-notes §41.
+constexpr int kIconKinds = 3, kIconPool = 16, kHighlights = 2;
+constexpr const wchar_t* kIconFile[kIconKinds] = {L"WaypointIcon.tga", L"WaypointIPIcon.tga", L"WaypointTargetIcon.tga"};
+constexpr wchar_t kHighlightFile[] = L"HighlightIcon.tga";
+constexpr int kIconSize[kIconKinds] = {16, 16, 22}, kHighlightSize = 30;
+constexpr int kDragSlop = 3, kPickWp = 10, kPickDrag = 9, kPickRoute = 6;
 
 /// <summary>The current theatre's [Map] record as TerrainEngine holds it (strings copied).</summary>
 struct RawTheatre {
@@ -90,9 +97,35 @@ struct TextNode {
 struct Key {
     int level = -1;
     float cx = 0, cy = 0;
-    int selected = -2;
+    int selected = -2, selected_wp = -2;
     uint32_t data = 0;
-    bool operator==(const Key& o) const { return level == o.level && cx == o.cx && cy == o.cy && selected == o.selected && data == o.data; }
+    bool overview = false, dragging = false;
+    int drag_x = 0, drag_y = 0;
+    bool operator==(const Key& o) const {
+        return level == o.level && cx == o.cx && cy == o.cy && selected == o.selected && selected_wp == o.selected_wp && data == o.data &&
+               overview == o.overview && dragging == o.dragging && drag_x == o.drag_x && drag_y == o.drag_y;
+    }
+};
+
+struct IconNode {
+    void* node = nullptr;
+    bool visible = false;
+    int x = 0, y = 0;
+};
+
+/// <summary>What the left button is down on: a waypoint this pilot may drag, any waypoint, a route, or nothing (the map pans).</summary>
+struct Press {
+    enum class Kind { None, Drag, Waypoint, Route } kind = Kind::None;
+    bool on = false;
+    int flight = -1;
+    size_t wp = 0;
+    B::Px at{};
+};
+struct Drag {
+    bool active = false;
+    int flight = -1;
+    size_t wp = 0;
+    B::Px to{};
 };
 
 std::atomic<bool> g_open{false};
@@ -105,6 +138,16 @@ void* g_inp = nullptr;
 void* g_surface[kMaxLevels] = {};
 void* g_line = nullptr;
 TextNode g_text[kPool];
+IconNode g_icon[kIconKinds][kIconPool], g_highlight[kHighlights];
+bool g_icons_ok = false;
+std::vector<int> g_editable;
+int g_selected_wp = -1;
+bool g_overview = false;
+Press g_press;
+Drag g_drag;
+std::vector<BriefMapEvent> g_events;
+int g_note_item = 0;
+std::wstring g_theatre_name;
 B::Theatre g_theatre;
 B::View g_view;
 Key g_key;
@@ -195,6 +238,17 @@ int destroy_nodes() {
                 dsp::destroy_text(g_dsp, &t.node);
                 ++n;
             }
+        for (auto& kind : g_icon)
+            for (IconNode& i : kind)
+                if (i.node) {
+                    dsp::destroy_surface(g_dsp, &i.node);
+                    ++n;
+                }
+        for (IconNode& i : g_highlight)
+            if (i.node) {
+                dsp::destroy_surface(g_dsp, &i.node);
+                ++n;
+            }
         if (g_line) {
             dsp::destroy_line(g_dsp, &g_line);
             ++n;
@@ -206,6 +260,10 @@ int destroy_nodes() {
             }
     }
     for (TextNode& t : g_text) t = TextNode{};
+    for (auto& kind : g_icon)
+        for (IconNode& i : kind) i = IconNode{};
+    for (IconNode& i : g_highlight) i = IconNode{};
+    g_icons_ok = false;
     g_line = nullptr;
     for (void*& s : g_surface) s = nullptr;
     return n;
@@ -222,6 +280,8 @@ void do_close() {
     release_services();
     g_ok = false;
     g_panning = false;
+    g_press = Press{};
+    g_drag = Drag{};
     g_open = false;
     LOG("brief map: closed, %d nodes destroyed", n);
 }
@@ -231,7 +291,7 @@ void fail(const char* why, const wchar_t* note) {
     release_services();
     g_ok = false;
     LOG("brief map: %s; the map is left out for this visit (%d nodes destroyed)", why, n);
-    M::set_text(brief_item::kMapNote, note);
+    M::set_text(g_note_item, note);
 }
 
 bool cursor(B::Px* p) {
@@ -248,6 +308,8 @@ int wheel() {
     using Axis_t = int(__fastcall*)(void*, void*, int);
     return g_inp ? reinterpret_cast<Axis_t>(vtable_slot(g_inp, kInpAxis))(g_inp, nullptr, 2) : 0;
 }
+
+bool in_list_of(const std::vector<int>& v, int x) { return std::find(v.begin(), v.end(), x) != v.end(); }
 
 bool in_rect(const B::Px& p) { return p.x >= g_rect.l && p.x < g_rect.r && p.y >= g_rect.t && p.y < g_rect.b; }
 
@@ -278,6 +340,22 @@ std::wstring label_of(const route::Flight& f, size_t wp) {
     return brief::detail::wide(brief::detail::cmd_name(f.wps[wp])) + L" +" + brief::detail::wide(brief::span_text(route::arrival(f, wp)));
 }
 
+void set_icon(IconNode& n, bool visible, int cx, int cy, int size) {
+    if (!n.node) return;
+    if (visible) {
+        const int x = cx - size / 2, y = cy - size / 2;
+        if (n.x != x || n.y != y || !n.visible) {
+            dsp::surface_position(n.node, x, y);
+            n.x = x;
+            n.y = y;
+        }
+    }
+    if (n.visible != visible) {
+        dsp::surface_visible(n.node, visible);
+        n.visible = visible;
+    }
+}
+
 /// <summary>Puts every node where the view and the plan say.</summary>
 void apply() {
     const B::detail::Pt tl = B::detail::top_left(g_theatre, g_view);
@@ -292,9 +370,42 @@ void apply() {
         dsp::surface_visible(g_surface[i], shown);
     }
 
+    // A waypoint being dragged is drawn where the cursor is; the flight's old route stays under it, dimmed.
+    const bool dragging = g_drag.active && g_drag.flight >= 0 && static_cast<size_t>(g_drag.flight) < g_plan.flights.size();
+    float dx = 0, dz = 0;
+    route::Plan drawn;
+    const route::Plan* plan = &g_plan;
+    if (dragging) {
+        const auto w = B::to_world(g_theatre, g_view, g_drag.to);
+        dx = w.first;
+        dz = w.second;
+        drawn = B::moved(g_plan, g_drag.flight, g_drag.wp, dx, dz);
+        plan = &drawn;
+    }
+
     dsp::line_clear(g_line);
-    for (const B::Segment& s : B::route_segments(g_plan, g_flights, g_theatre, g_view, g_selected))
+    if (dragging) {
+        const route::Flight& old = g_plan.flights[static_cast<size_t>(g_drag.flight)];
+        for (size_t i = 1; i < old.wps.size(); ++i) {
+            B::detail::Pt a = B::detail::to_screen_f(g_theatre, g_view, old.wps[i - 1].x, old.wps[i - 1].z);
+            B::detail::Pt b = B::detail::to_screen_f(g_theatre, g_view, old.wps[i].x, old.wps[i].z);
+            if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
+                dsp::line_add(g_line, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                       static_cast<int>(std::lround(b.y)), 1, dsp::line_colour(kDimMark)});
+        }
+    }
+    for (const B::Segment& s : B::route_segments(*plan, g_flights, g_theatre, g_view, g_selected, true))
         dsp::line_add(g_line, {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
+    if (dragging) {  // the dragged point's two legs in amber
+        const route::Flight& f = plan->flights[static_cast<size_t>(g_drag.flight)];
+        for (size_t i = (std::max<size_t>)(1, g_drag.wp); i <= g_drag.wp + 1 && i < f.wps.size(); ++i) {
+            B::detail::Pt a = B::detail::to_screen_f(g_theatre, g_view, f.wps[i - 1].x, f.wps[i - 1].z);
+            B::detail::Pt b = B::detail::to_screen_f(g_theatre, g_view, f.wps[i].x, f.wps[i].z);
+            if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
+                dsp::line_add(g_line, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                       static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(kAmber)});
+        }
+    }
     dsp::line_visible(g_line, true);
 
     // The selected flight first, so a full pool drops the others' markers, not its own.
@@ -303,7 +414,7 @@ void apply() {
         if (g_flights[k] == g_selected) order.push_back(k);
     for (size_t k = 0; k < g_flights.size(); ++k)
         if (g_flights[k] != g_selected) order.push_back(k);
-    int used = 0;
+    int used = 0, icons[kIconKinds] = {0, 0, 0};
     bool full = false;
     // A label that would land on one already placed is left out (its marker stays): the legs near the target are
     // close together, and the labels piled up unreadably. Width is an estimate of the menu font's average advance.
@@ -311,34 +422,74 @@ void apply() {
         int x0, y0, x1, y1;
     };
     std::vector<LabelBox> placed;
+    bool highlight = false;
+    auto put_marker = [&](const std::wstring& glyph_text, uint32_t colour, const std::wstring& text, uint32_t text_colour, B::Px p, int kind) {
+        if (kind >= 0 && g_icons_ok && icons[kind] < kIconPool) {
+            set_icon(g_icon[kind][icons[kind]++], true, p.x, p.y, kIconSize[kind]);
+        } else {
+            if (used + 1 > kPool) { full = true; return; }
+            set_text_node(g_text[used++], true, glyph_text, p.x + kMarkerDx, p.y + kMarkerDy, colour);
+        }
+        if (text.empty()) return;
+        LabelBox box{p.x + kLabelDx, p.y + kLabelDy, p.x + kLabelDx + static_cast<int>(text.size()) * 8, p.y + kLabelDy + 16};
+        for (const LabelBox& o : placed)
+            if (box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1) return;
+        if (used + 1 > kPool) { full = true; return; }
+        set_text_node(g_text[used++], true, text, p.x + kLabelDx, p.y + kLabelDy, text_colour);
+        placed.push_back(box);
+    };
+    bool target_named = false;
     for (const size_t k : order) {
         const int fi = g_flights[k];
-        if (fi < 0 || static_cast<size_t>(fi) >= g_plan.flights.size()) continue;
-        const route::Flight& f = g_plan.flights[static_cast<size_t>(fi)];
+        if (fi < 0 || static_cast<size_t>(fi) >= plan->flights.size()) continue;
+        const route::Flight& f = plan->flights[static_cast<size_t>(fi)];
+        const uint32_t colour = fi == g_selected || g_selected < 0 ? B::flight_colour(k) : B::dimmed(B::flight_colour(k));
         for (size_t i = 0; i < f.wps.size(); ++i) {
-            const B::Px p = B::to_screen(g_theatre, g_view, f.wps[i].x, f.wps[i].z);
+            const route::Waypoint& w = f.wps[i];
+            const B::Px p = B::to_screen(g_theatre, g_view, w.x, w.z);
             if (!in_rect(p)) continue;
-            const std::wstring text = fi == g_selected ? label_of(f, i) : std::wstring();
-            bool label = !text.empty();
-            LabelBox box{p.x + kLabelDx, p.y + kLabelDy, p.x + kLabelDx + static_cast<int>(text.size()) * 8, p.y + kLabelDy + 16};
-            if (label) {
-                for (const LabelBox& o : placed)
-                    if (box.x0 < o.x1 && o.x0 < box.x1 && box.y0 < o.y1 && o.y0 < box.y1) {
-                        label = false;
-                        break;
-                    }
-            }
-            if (used + (label ? 2 : 1) > kPool) {
-                full = true;
+            const bool is_drag = dragging && fi == g_drag.flight && i == g_drag.wp;
+            const int kind = w.objective ? 2 : w.cmd == route::Cmd::Initial ? 1 : w.cmd == route::Cmd::Waypoint ? 0 : -1;
+            if (g_overview) {
+                if (w.cmd == route::Cmd::Marshal) put_marker(kMarker, colour, L"hold " + brief::detail::wide(brief::span_text(w.loiter)), colour, p, -1);
+                else if (w.objective) {
+                    put_marker(kMarker, colour, target_named || f.target_area.empty() ? std::wstring() : brief::detail::wide(f.target_area), kLabelColour, p, 2);
+                    target_named = true;
+                }
                 continue;
             }
-            set_text_node(g_text[used++], true, kMarker, p.x + kMarkerDx, p.y + kMarkerDy, B::flight_colour(k));
-            if (label) {
-                set_text_node(g_text[used++], true, text, p.x + kLabelDx, p.y + kLabelDy, kLabelColour);
-                placed.push_back(box);
+            if (fi != g_selected && g_selected >= 0) {
+                if (kind >= 0 || w.cmd == route::Cmd::Marshal) put_marker(kMarker, colour, std::wstring(), kLabelColour, p, kind);
+                continue;
+            }
+            std::wstring text = fi == g_selected || g_selected < 0 ? label_of(f, i) : std::wstring();
+            uint32_t text_colour = kLabelColour;
+            if (is_drag) {
+                const float delta = route::detail::delta_of(g_plan.flights[static_cast<size_t>(fi)], f);
+                text = brief::detail::wide(brief::detail::cmd_name(w)) + L" \u00B7 " + (delta < 0 ? L"-" : L"+") + brief::detail::wide(brief::span_text(delta));
+                text_colour = kAmber;
+            }
+            put_marker(kMarker, colour, text, text_colour, p, kind);
+            if (is_drag || (fi == g_selected && static_cast<int>(i) == g_selected_wp)) {
+                IconNode& h = g_highlight[is_drag ? 1 : 0];
+                if (h.node && !(highlight && !is_drag)) set_icon(h, true, p.x, p.y, kHighlightSize);
+                else if (!h.node) put_marker(kMarker, kAmber, std::wstring(), kLabelColour, p, -1);
+                if (!is_drag) highlight = true;
             }
         }
     }
+    if (dragging) {  // where the point was
+        const route::Waypoint& was = g_plan.flights[static_cast<size_t>(g_drag.flight)].wps[g_drag.wp];
+        const B::Px p = B::to_screen(g_theatre, g_view, was.x, was.z);
+        if (in_rect(p) && used + 2 <= kPool) {
+            set_text_node(g_text[used++], true, kMarker, p.x + kMarkerDx, p.y + kMarkerDy, kDimMark);
+            set_text_node(g_text[used++], true, L"was here", p.x + kLabelDx, p.y + kLabelDy, kDimMark);
+        }
+    }
+    for (int kind = 0; kind < kIconKinds; ++kind)
+        for (int i = icons[kind]; i < kIconPool; ++i) set_icon(g_icon[kind][i], false, 0, 0, 0);
+    if (!highlight) set_icon(g_highlight[0], false, 0, 0, 0);
+    if (!dragging) set_icon(g_highlight[1], false, 0, 0, 0);
     if (full && !g_pool_full_told) {
         g_pool_full_told = true;
         LOG("brief map: more than %d waypoint nodes in view; the rest are not drawn", kPool);
@@ -354,7 +505,8 @@ void zoom_at(int delta, B::Px about) {
 
 }  // namespace
 
-void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h) {
+void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_item) {
+    g_note_item = note_item;
     if (g_open) do_close();
     g_open = true;
     g_close_req = false;
@@ -369,13 +521,19 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h) {
     g_plan = route::Plan{};
     g_flights.clear();
     g_selected = -1;
+    g_selected_wp = -1;
+    g_overview = false;
+    g_editable.clear();
+    g_press = Press{};
+    g_drag = Drag{};
+    g_events.clear();
     g_rect = {rect_x, rect_y, rect_x + rect_w, rect_y + rect_h};
 
     if (!dsp::available() || !ter_build_ok()) {
         static bool told = false;
         if (!told) LOG("brief map: not available (the display manager or terrain engine is not the analysed build)");
         told = true;
-        M::set_text(brief_item::kMapNote, L"Map not available with this renderer");
+        M::set_text(g_note_item, L"Map not available with this renderer");
         return;
     }
     g_dsp = M::service(L"DSP");
@@ -404,6 +562,40 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h) {
     if (pictures == 0) {
         fail("no map picture could be loaded", L"The map picture could not be loaded.");
         return;
+    }
+    g_icons_ok = true;
+    for (int kind = 0; kind < kIconKinds && g_icons_ok; ++kind)
+        for (IconNode& n : g_icon[kind]) {
+            n.node = dsp::load_surface(g_dsp, kIconFile[kind]);
+            if (!n.node) {
+                g_icons_ok = false;
+                break;
+            }
+            dsp::surface_size(n.node, kIconSize[kind], kIconSize[kind]);
+            dsp::surface_clip(n.node, g_rect);
+            dsp::surface_visible(n.node, false);
+        }
+    for (IconNode& n : g_highlight) {
+        if (!g_icons_ok) break;
+        n.node = dsp::load_surface(g_dsp, kHighlightFile);
+        if (!n.node) {
+            g_icons_ok = false;
+            break;
+        }
+        dsp::surface_size(n.node, kHighlightSize, kHighlightSize);
+        dsp::surface_clip(n.node, g_rect);
+        dsp::surface_visible(n.node, false);
+    }
+    if (!g_icons_ok) {
+        for (auto& kind : g_icon)
+            for (IconNode& n : kind)
+                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
+        for (IconNode& n : g_highlight)
+            if (n.node) dsp::destroy_surface(g_dsp, &n.node);
+        for (auto& kind : g_icon)
+            for (IconNode& n : kind) n = IconNode{};
+        for (IconNode& n : g_highlight) n = IconNode{};
+        LOG("brief map: the stock waypoint icons could not be loaded; glyph markers are used");
     }
     g_line = dsp::create_line(g_dsp);
     if (!g_line) {
@@ -456,8 +648,9 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h) {
         const B::detail::Pt tl = B::detail::top_left(g_theatre, g_view);
         g_view = B::detail::with_top_left(g_theatre, g_view, tl.x, tl.y);
     }
+    g_theatre_name = t.name;
     g_ok = true;
-    M::set_text(brief_item::kMapNote, L" ");
+    M::set_text(g_note_item, L" ");
     LOG("brief map: open, theatre %ls, %d levels, %.0f x %.0f m, %d pictures, %d nodes", t.name, static_cast<int>(g_theatre.level_px.size()),
         t.width, t.height, pictures, pictures + 1 + kPool);
 }
@@ -496,7 +689,23 @@ void brief_map_frame(const BriefMapState& s) {
         }
     }
     g_selected = s.selected;
+    g_selected_wp = s.selected_wp;
+    g_overview = s.overview;
+    if (s.editable) g_editable = *s.editable;
+    else g_editable.clear();
+    if (g_drag.active) {
+        B::Px now;
+        if (cursor(&now)) g_drag.to = {std::clamp(now.x, g_rect.l, g_rect.r - 1), std::clamp(now.y, g_rect.t, g_rect.b - 1)};
+        if (g_drag.flight < 0 || static_cast<size_t>(g_drag.flight) >= g_plan.flights.size()) g_drag = Drag{};
+    }
 
+    if (g_press.on && g_press.kind == Press::Kind::Drag && !g_drag.active) {
+        B::Px now;
+        if (cursor(&now) && std::abs(now.x - g_press.at.x) + std::abs(now.y - g_press.at.y) > kDragSlop) {
+            g_drag = {true, g_press.flight, g_press.wp, now};
+            LOG("brief map: drag of flight %d waypoint %d started", g_press.flight, static_cast<int>(g_press.wp));
+        }
+    }
     if (g_panning) {
         B::Px now;
         if (cursor(&now) && (now.x != g_last.x || now.y != g_last.y)) {
@@ -511,6 +720,11 @@ void brief_map_frame(const BriefMapState& s) {
     k.cx = g_view.cx_m;
     k.cy = g_view.cy_m;
     k.selected = g_selected;
+    k.selected_wp = g_selected_wp;
+    k.overview = g_overview;
+    k.dragging = g_drag.active;
+    k.drag_x = g_drag.to.x;
+    k.drag_y = g_drag.to.y;
     k.data = g_data;
     if (k == g_key) return;
     g_key = k;
@@ -522,14 +736,62 @@ void brief_map_event(const int* ev) {
     if (ev[0] == 3 && ev[2] == 0) {  // the left button: pressed or released (see the menu click idiom)
         B::Px p;
         if ((ev[3] & 0xf) != 0) {
-            if (!g_panning && cursor(&p) && in_rect(p)) {
+            if (g_press.on || !cursor(&p) || !in_rect(p)) return;
+            g_press = Press{};
+            g_press.on = true;
+            g_press.at = p;
+            if (!g_overview) {
+                const std::vector<int> all = g_flights;
+                if (const auto drag = B::hit_test(g_plan, g_editable, g_theatre, g_view, p, kPickDrag); drag && in_list_of(g_flights, drag->flight)) {
+                    g_press.kind = Press::Kind::Drag;
+                    g_press.flight = drag->flight;
+                    g_press.wp = drag->wp;
+                } else if (const auto wp = B::pick_waypoint(g_plan, all, g_theatre, g_view, p, kPickWp)) {
+                    g_press.kind = Press::Kind::Waypoint;
+                    g_press.flight = wp->flight;
+                    g_press.wp = wp->wp;
+                }
+            }
+            if (g_press.kind == Press::Kind::None) {
+                const int fi = B::pick_route(g_plan, g_flights, g_theatre, g_view, p, kPickRoute);
+                if (fi >= 0) {
+                    g_press.kind = Press::Kind::Route;
+                    g_press.flight = fi;
+                }
+            }
+            if (g_press.kind != Press::Kind::Drag) {
                 g_panning = true;
                 g_moved = false;
                 g_last = p;
             }
-        } else if (g_panning) {
-            g_panning = false;
-            if (g_moved) LOG("brief map: panned, level %d of %d, centre %.0f, %.0f m", g_view.level + 1, static_cast<int>(g_theatre.level_px.size()), g_view.cx_m, g_view.cy_m);
+        } else if (g_press.on) {
+            const Press press = g_press;
+            g_press = Press{};
+            if (g_drag.active) {
+                BriefMapEvent e;
+                e.kind = BriefMapEvent::Kind::DragEnd;
+                e.flight = g_drag.flight;
+                e.wp = static_cast<int>(g_drag.wp);
+                e.at = g_drag.to;
+                g_events.push_back(e);
+                LOG("brief map: drag of flight %d waypoint %d dropped at %d, %d", e.flight, e.wp, e.at.x, e.at.y);
+                g_drag.active = false;
+                g_key = Key{};
+                return;
+            }
+            const bool click = press.kind == Press::Kind::Drag || !g_moved;
+            if (g_panning) {
+                g_panning = false;
+                if (g_moved) LOG("brief map: panned, level %d of %d, centre %.0f, %.0f m", g_view.level + 1, static_cast<int>(g_theatre.level_px.size()), g_view.cx_m, g_view.cy_m);
+            }
+            if (click && press.kind != Press::Kind::None) {
+                BriefMapEvent e;
+                e.kind = press.kind == Press::Kind::Route ? BriefMapEvent::Kind::PickFlight : BriefMapEvent::Kind::PickWaypoint;
+                e.flight = press.flight;
+                e.wp = static_cast<int>(press.wp);
+                e.at = press.at;
+                g_events.push_back(e);
+            }
         }
     } else if (ev[0] == 2 && ev[2] == 2 && ev[3] == 1) {  // the wheel: the stock map zooms a level every second notch
         const int now = wheel();
@@ -542,6 +804,40 @@ void brief_map_event(const int* ev) {
         zoom_at(delta < 0 ? -1 : 1, p);
     }
 }
+
+bool brief_map_poll(BriefMapEvent* out) {
+    if (g_events.empty()) return false;
+    *out = g_events.front();
+    g_events.erase(g_events.begin());
+    return true;
+}
+
+bool brief_map_drag(int* flight, int* wp, briefmap::Px* at) {
+    if (!g_drag.active) return false;
+    *flight = g_drag.flight;
+    *wp = static_cast<int>(g_drag.wp);
+    *at = g_drag.to;
+    return true;
+}
+
+void brief_map_drag_cancel() {
+    if (!g_drag.active && !g_press.on) return;
+    g_drag = Drag{};
+    g_press = Press{};
+    g_panning = false;
+    g_key = Key{};
+    LOG("brief map: drag cancelled");
+}
+
+bool brief_map_world(briefmap::Px at, float* x, float* z) {
+    if (!g_open || !g_ok) return false;
+    const auto w = B::to_world(g_theatre, g_view, at);
+    *x = w.first;
+    *z = w.second;
+    return true;
+}
+
+std::wstring brief_theatre_name() { return g_theatre_name; }
 
 void brief_map_zoom_step(int delta) {
     if (!g_open || !g_ok) return;

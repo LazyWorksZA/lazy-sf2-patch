@@ -28,7 +28,11 @@ struct Who {
     bool host = false;
     int you = -1;
     std::vector<int> seats;
+    std::vector<std::wstring> names;  // each pilot's callsign, in the order of `seats`
+    bool ready = false;               // a joined pilot's Ready
 };
+/// <summary>A joined pilot's Ready on or off, as the join screen's button does it. True: Ready is on now. `message` says what happened.</summary>
+bool toggle_ready(std::wstring* message);
 Who who();
 /// <summary>A joined pilot: the join screen would follow the host's Launch now (see launch_follow_due in lobby_logic.h).</summary>
 bool launch_follow_due();
@@ -43,7 +47,8 @@ void* menu_ini(int which);
 
 namespace LazyWorks::SF2Patch::hooks {
 /// <summary>lobby_brief_screen.cpp: the brief screen's menu code, driven by lobby_screen.cpp's handler (frame, click, open, close).</summary>
-void brief_screen_open();
+enum class BriefScreen { Overview, Route, Absorb, Changes };
+void brief_screen_open(BriefScreen which);
 void brief_screen_frame();
 void brief_screen_click(int item);
 /// <summary>Every menu event of the brief screen, before the click is read (the map pans and zooms from them).</summary>

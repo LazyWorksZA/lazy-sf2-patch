@@ -16,7 +16,7 @@ constexpr DWORD kDspVtableRva = 0x1f9d4;
 constexpr int kLoadSurface = 0x34 / 4, kDestroySurface = 0x38 / 4, kCreateText = 0x3c / 4, kDestroyText = 0x40 / 4;
 constexpr int kCreateLine = 0x4c / 4, kDestroyLine = 0x50 / 4, kParseTextStyle = 0x60 / 4;
 constexpr int kSurfVisible = 0x08 / 4, kSurfPosition = 0x14 / 4, kSurfSize = 0x20 / 4, kSurfClip = 0x28 / 4;
-constexpr int kLineVisible = 0x08 / 4, kLineClear = 0x0c / 4, kLineAdd = 0x10 / 4, kLineClip = 0x1c / 4;
+constexpr int kLineVisible = 0x08 / 4, kLineClear = 0x0c / 4, kLineAdd = 0x10 / 4, kLineClip = 0x1c / 4, kLineToBack = 0x24 / 4;
 constexpr int kTextVisible = 0x08 / 4, kTextPosition = 0x10 / 4, kTextSet = 0x18 / 4, kTextColour = 0x38 / 4, kTextClip = 0x40 / 4;
 
 using Fn1 = void*(__fastcall*)(void*, void*, const void*);
@@ -76,6 +76,7 @@ void line_visible(void* l, bool on) { reinterpret_cast<FnInt>(vtable_slot(l, kLi
 void line_clear(void* l) { reinterpret_cast<FnVoid>(vtable_slot(l, kLineClear))(l, nullptr); }
 void line_add(void* l, const Segment& seg) { reinterpret_cast<FnPtr>(vtable_slot(l, kLineAdd))(l, nullptr, &seg); }
 void line_clip(void* l, const Rect& r) { reinterpret_cast<FnPtr>(vtable_slot(l, kLineClip))(l, nullptr, &r); }
+void line_to_back(void* l) { reinterpret_cast<FnVoid>(vtable_slot(l, kLineToBack))(l, nullptr); }
 
 void text_visible(void* t, bool on) { reinterpret_cast<FnInt>(vtable_slot(t, kTextVisible))(t, nullptr, on ? 1 : 0); }
 void text_position(void* t, int x, int y) { reinterpret_cast<FnInt2>(vtable_slot(t, kTextPosition))(t, nullptr, x, y); }

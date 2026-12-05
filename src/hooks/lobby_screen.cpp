@@ -106,6 +106,7 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
+int g_brief_kind = 0;  // which brief screen (hooks::BriefScreen) is open when g_screen is Brief
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
@@ -1170,7 +1171,23 @@ LobbyHandler g_handler;
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
 Screen identify_screen() {
-    if (item_iface(brief_item::kSpeedEdit, kIfaceEdit)) return Screen::Brief;
+    // Each brief screen has one item the others cannot have as that kind (the route editor's EDIT, a list elsewhere).
+    if (item_iface(brief_item::rt::kSpeedEdit, kIfaceEdit)) {
+        g_brief_kind = static_cast<int>(BriefScreen::Route);
+        return Screen::Brief;
+    }
+    if (list_of(brief_item::ov::kProbe)) {
+        g_brief_kind = static_cast<int>(BriefScreen::Overview);
+        return Screen::Brief;
+    }
+    if (list_of(brief_item::ab::kProbe)) {
+        g_brief_kind = static_cast<int>(BriefScreen::Absorb);
+        return Screen::Brief;
+    }
+    if (list_of(brief_item::ch::kList)) {
+        g_brief_kind = static_cast<int>(BriefScreen::Changes);
+        return Screen::Brief;
+    }
     if (item_iface(lobby_item::kAddress, kIfaceEdit)) return Screen::Connect;
     return net_session_role() == NetRole::Host ? Screen::Host : Screen::Join;
 }
@@ -1325,12 +1342,32 @@ void* menu_ini(int which) {
 Who who() {
     Who w;
     w.host = net_session_role() == NetRole::Host;
+    w.ready = g_ready;
     const Roster r = read_roster(w.host);
     if (!r.have) return w;
     w.you = r.you;
     for (size_t i = 0; i < r.count; ++i)
-        if (r.rows[i].callsign[0] && r.rows[i].seat != net::kNoSeat) w.seats.push_back(r.rows[i].seat);
+        if (r.rows[i].callsign[0] && r.rows[i].seat != net::kNoSeat) {
+            w.seats.push_back(r.rows[i].seat);
+            w.names.push_back(widen(r.rows[i].callsign));
+        }
     return w;
+}
+
+bool toggle_ready(std::wstring* message) {
+    if (g_ready) {
+        g_ready = false;
+        g_ready_mission = 0;
+        world_lobby_ready(false, 0);
+        LOG("lobby: Ready off (brief screen)");
+        *message = L"Not ready.";
+        g_next_roster = 0;
+        return true;
+    }
+    const wchar_t* why = try_ready();
+    *message = why ? why : L"Ready: the host can launch the mission.";
+    g_next_roster = 0;
+    return why == nullptr;
 }
 
 }  // namespace lobby_menu
@@ -1547,7 +1584,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     if (g_screen == Screen::Connect) {
         init_connect_screen();
     } else if (g_screen == Screen::Brief) {
-        brief_screen_open();
+        brief_screen_open(static_cast<BriefScreen>(g_brief_kind));
     } else {
         init_session_screen();
     }

@@ -221,6 +221,8 @@ const route::Plan& route_current_plan() {
     return g_cur;
 }
 
+const route::Plan& route_pristine_plan() { return g_plan; }
+
 bool route_submit(net::RouteKind kind, std::string summary, const route::Plan& before, const route::Plan& after,
                   std::string& refusal, uint32_t undoes) {
     const NetRole role = net_session_role();

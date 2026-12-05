@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
 #include "hooks/route_plan.h"
 #include "net/auth.h"
@@ -166,29 +167,56 @@ bool route_poll_refusal(std::string* text);
 bool route_entries(std::vector<net::RouteEdit>* out);
 /// <summary>route_sync.cpp, menu thread: the plan as it was before the table's newest entry (false when the table is empty).</summary>
 bool route_plan_before_newest(route::Plan* out);
-/// <summary>lobby_brief_screen.cpp, menu thread: the lobby brief's absorb prompt for a route edit made anywhere (a leg typed
-/// on the brief, a waypoint dragged on a map): `edited` is the plan right after the change, `flight` its index. The prompt
-/// shows on the brief screen; Apply sends the change through route_submit.</summary>
-void brief_open_prompt(const route::Plan& edited, int flight);
+/// <summary>lobby_brief_screen.cpp, menu thread: the lobby brief's absorb prompt for a route edit made anywhere (a leg typed on the
+/// route editor, a waypoint dragged on its map): `edited` is the plan right after the change, `flight` its index, `what` the words
+/// after the callsign in the prompt's header ("marshal point moved"), `dragged` whether it was a drag (the prompt's cancel then reads
+/// "Undo the drag"). Opens the absorb screen; Apply sends the change through route_submit.</summary>
+void brief_open_prompt(const route::Plan& edited, int flight, const std::string& what = "route changed", bool dragged = false);
+/// <summary>route_sync.cpp, menu thread: the held mission's plan exactly as the file has it, before any table entry.</summary>
+const route::Plan& route_pristine_plan();
+
+/// <summary>brief_deco.cpp, menu thread: the brief screens' backdrop and flat boxes (brief_deco.h) through DSP, under the menu's items.</summary>
+void brief_deco_open();
+void brief_deco_set(const std::vector<deco::Box>& boxes);
+void brief_deco_close();
+bool brief_deco_active();
 
 /// <summary>brief_map.cpp: what the brief screen shows on its map each frame. `serial` changes whenever the screen read the plan again.</summary>
 struct BriefMapState {
     const route::Plan* plan = nullptr;
-    const std::vector<int>* flights = nullptr;  // the plan indexes shown (the objective's flights), coloured by their place in it
-    int selected = -1;
+    const std::vector<int>* flights = nullptr;   // the plan indexes shown, coloured by their place in the list
+    const std::vector<int>* editable = nullptr;  // the flights whose waypoints this pilot may drag
+    int selected = -1;                           // the selected flight (its route highlighted, the others dimmed)
+    int selected_wp = -1;                        // the selected waypoint of it (the route editor)
+    bool overview = false;                       // only the marshal points and targets are marked
     uint32_t serial = 0;
-    std::optional<briefmap::Px> drag_to;  // a waypoint being dragged: where the cursor is (not used yet)
+};
+/// <summary>What the map saw the pilot do: a click on a waypoint or on a route, or a drag dropped.</summary>
+struct BriefMapEvent {
+    enum class Kind { PickFlight, PickWaypoint, DragEnd } kind = Kind::PickFlight;
+    int flight = -1;
+    int wp = -1;
+    briefmap::Px at{};
 };
 /// <summary>brief_map.cpp, menu thread: makes the map's DSP nodes in the rectangle (the brief screen's Init). Failures leave the map out.</summary>
-void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h);
+void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_item);
 /// <summary>brief_map.cpp, menu thread: every frame of the brief screen.</summary>
 void brief_map_frame(const BriefMapState& state);
 /// <summary>brief_map.cpp: destroys every node (the screen's Exit and the lobby session's end; off the menu thread it only asks).</summary>
 void brief_map_close();
-/// <summary>brief_map.cpp, menu thread: a menu event of the brief screen (the left button for panning, the wheel).</summary>
-void brief_map_event(const int* ev);
-/// <summary>brief_map.cpp, menu thread: one zoom level in (+1) or out (-1) about the map's centre.</summary>
 void brief_map_zoom_step(int delta);
+/// <summary>brief_map.cpp, menu thread: a menu event of the brief screen (the left button: click, drag, pan; the wheel zooms).</summary>
+void brief_map_event(const int* ev);
+/// <summary>brief_map.cpp, menu thread: the next click or dropped drag, oldest first; false when none.</summary>
+bool brief_map_poll(BriefMapEvent* out);
+/// <summary>brief_map.cpp, menu thread: a waypoint is being dragged: its flight, waypoint and where the cursor is.</summary>
+bool brief_map_drag(int* flight, int* wp, briefmap::Px* at);
+void brief_map_drag_cancel();
+/// <summary>brief_map.cpp, menu thread: the world position (metres) under a screen point of the map; false without a map.</summary>
+bool brief_map_world(briefmap::Px at, float* x, float* z);
+/// <summary>brief_map.cpp, menu thread: the current theatre's name (empty when TER cannot say).</summary>
+std::wstring brief_theatre_name();
+
 /// <summary>host.cpp, a hosted lobby: the host's own route entry; the route entries numbered after `after`; the flights pilots'
 /// edits are checked against. False outside a hosted lobby.</summary>
 bool host_route_local(const net::RouteEdit& m, net::RouteResult* result);

@@ -14,6 +14,10 @@ inline constexpr wchar_t kLobbyHostScreen[] = L"LazyLobbyHostScreen";
 inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
 /// <summary>The brief: package timing, leg edits, the performance card and the change log (opened from the host and join screens).</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
+/// <summary>The brief's other three screens: one flight's route editor, the absorb prompt, the change list.</summary>
+inline constexpr wchar_t kLobbyRouteScreen[] = L"LazyLobbyRouteScreen";
+inline constexpr wchar_t kLobbyAbsorbScreen[] = L"LazyLobbyAbsorbScreen";
+inline constexpr wchar_t kLobbyChangesScreen[] = L"LazyLobbyChangesScreen";
 
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
@@ -60,39 +64,56 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_BRIEF", L"Brief"},
     {L"TXT_LAZY_LOBBY_BRIEF_INFO", L"Package timing, routes and the performance card for the flights."},
     {L"TXT_LAZY_BRIEF_BACK", L"Back"},
-    {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
-    {L"TXT_LAZY_BRIEF_PREV", L"<"},
-    {L"TXT_LAZY_BRIEF_NEXT", L">"},
-    {L"TXT_LAZY_BRIEF_PREV_INFO", L"The previous objective."},
-    {L"TXT_LAZY_BRIEF_NEXT_INFO", L"The next objective."},
+    {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back."},
+    {L"TXT_LAZY_BRIEF_ROW_INFO", L"Click to choose."},
+    {L"TXT_LAZY_BRIEF_EDIT_INFO", L"Edit this flight's route. The flight's lead and the host can."},
+    {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly (clients), or go back to the lobby (host)."},
+    {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
+    {L"TXT_LAZY_BRIEF_SCROLL_INFO", L"Show the previous or next rows."},
+    {L"TXT_LAZY_BRIEF_UP", L"▲"},
+    {L"TXT_LAZY_BRIEF_DOWN", L"▼"},
+    {L"TXT_LAZY_BRIEF_H_FLIGHT", L"Flight"},
+    {L"TXT_LAZY_BRIEF_H_TAKEOFF", L"Take-off"},
+    {L"TXT_LAZY_BRIEF_H_CRUISE", L"Cruise"},
+    {L"TXT_LAZY_BRIEF_H_HOLD", L"Hold (marshal)"},
+    {L"TXT_LAZY_BRIEF_H_HOLD2", L"Hold"},
+    {L"TXT_LAZY_BRIEF_H_TOT", L"TOT"},
+    {L"TXT_LAZY_BRIEF_H_CHECK", L"Check"},
+    {L"TXT_LAZY_BRIEF_H_LEG", L"Leg"},
+    {L"TXT_LAZY_BRIEF_H_DIST", L"Distance"},
+    {L"TXT_LAZY_BRIEF_H_SPEED", L"Speed (IAS)"},
+    {L"TXT_LAZY_BRIEF_H_ALT", L"Altitude"},
+    {L"TXT_LAZY_BRIEF_H_TIME", L"Time"},
+    {L"TXT_LAZY_BRIEF_H_PROFILE", L"Profile"},
+    {L"TXT_LAZY_BRIEF_LEGEND1", L"Each flight has its own colour. The circle on"},
+    {L"TXT_LAZY_BRIEF_LEGEND2", L"a route is its marshal point; hold is shown there."},
+    {L"TXT_LAZY_BRIEF_RESET", L"Reset to generated"},
+    {L"TXT_LAZY_BRIEF_RESET_INFO", L"Put this flight's route and times back as the mission generated them."},
     {L"TXT_LAZY_BRIEF_SPEED", L"Speed"},
     {L"TXT_LAZY_BRIEF_ALT", L"Altitude"},
-    {L"TXT_LAZY_BRIEF_EDIT_INFO", L"Type a value in the game's units, then press Change."},
-    {L"TXT_LAZY_BRIEF_CHANGE", L"Change"},
-    {L"TXT_LAZY_BRIEF_CHANGE_INFO", L"Change the selected leg. The flight's lead and the host can."},
-    {L"TXT_LAZY_BRIEF_TAB_TIMING", L"Timing"},
-    {L"TXT_LAZY_BRIEF_TAB_LEGS", L"Legs"},
-    {L"TXT_LAZY_BRIEF_TAB_LOG", L"Change log"},
-    {L"TXT_LAZY_BRIEF_TAB_TIMING_INFO", L"Take-off, hold and time on target of the objective's flights."},
-    {L"TXT_LAZY_BRIEF_TAB_LEGS_INFO", L"The selected flight's legs. Click one to edit it."},
-    {L"TXT_LAZY_BRIEF_TAB_LOG_INFO", L"Every change to the plan, newest first."},
-    {L"TXT_LAZY_BRIEF_UNDO", L"Undo"},
-    {L"TXT_LAZY_BRIEF_UNDO_INFO", L"Take back the selected change. Only the host can."},
-    {L"TXT_LAZY_BRIEF_LIST_INFO", L"Click a flight, a leg or a change."},
-    {L"TXT_LAZY_BRIEF_PROMPT", L"Absorb the change with:"},
-    {L"TXT_LAZY_BRIEF_OPT_HOLD", L"Hold"},
-    {L"TXT_LAZY_BRIEF_OPT_CRUISE", L"Cruise speed"},
-    {L"TXT_LAZY_BRIEF_OPT_TAKEOFF", L"Take-off"},
-    {L"TXT_LAZY_BRIEF_OPT_TOT", L"TOT"},
-    {L"TXT_LAZY_BRIEF_OPT_INFO", L"Choose what takes up the time change, then press Apply."},
+    {L"TXT_LAZY_BRIEF_SET", L"Set"},
+    {L"TXT_LAZY_BRIEF_SET_INFO", L"Use the typed speed and altitude for the selected leg."},
+    {L"TXT_LAZY_BRIEF_FIELD_INFO", L"Type a value in the game's units, then press Set."},
+    {L"TXT_LAZY_BRIEF_RT_HINT1", L"Click a speed or altitude to pick the leg, type the new value and press Set; that opens the"},
+    {L"TXT_LAZY_BRIEF_RT_HINT2", L"same prompt as a drag. Drag the flight's marshal point, IP or waypoints on the map to move them."},
+    {L"TXT_LAZY_BRIEF_UNDO_DRAG", L"Undo the drag"},
+    {L"TXT_LAZY_BRIEF_UNDO_DRAG_INFO", L"Drop the change; the route stays as it was."},
     {L"TXT_LAZY_BRIEF_APPLY", L"Apply"},
-    {L"TXT_LAZY_BRIEF_APPLY_INFO", L"Make the change."},
-    {L"TXT_LAZY_BRIEF_CANCEL", L"Cancel"},
-    {L"TXT_LAZY_BRIEF_CANCEL_INFO", L"Drop the change."},
-    {L"TXT_LAZY_BRIEF_ZOOM_IN", L"+"},
-    {L"TXT_LAZY_BRIEF_ZOOM_OUT", L"-"},
-    {L"TXT_LAZY_BRIEF_ZOOM_IN_INFO", L"Zoom the map in. The mouse wheel does too."},
-    {L"TXT_LAZY_BRIEF_ZOOM_OUT_INFO", L"Zoom the map out. Drag the map to move it."},
+    {L"TXT_LAZY_BRIEF_APPLY_INFO", L"Make the change with the chosen absorber."},
+    {L"TXT_LAZY_BRIEF_OPT_INFO", L"Choose what takes up the time change, then press Apply."},
+    {L"TXT_LAZY_BRIEF_AB_NOTE1", L"Take-off and TOT can always absorb a change, so a drag never has to be undone. Hold and cruise are"},
+    {L"TXT_LAZY_BRIEF_AB_NOTE2", L"greyed out, with the reason, when the result breaks a limit: a hold below 0:00, or a speed outside"},
+    {L"TXT_LAZY_BRIEF_AB_NOTE3", L"stall and the aircraft's maximum. Any package flight's lead can pick TOT; other flights move alone."},
+    {L"TXT_LAZY_BRIEF_CH_HEAD", L"Changes this briefing"},
+    {L"TXT_LAZY_BRIEF_UNDO", L"Undo"},
+    {L"TXT_LAZY_BRIEF_UNDO_INFO", L"Take back this change. Only the host can."},
+    {L"TXT_LAZY_BRIEF_ADJUST", L"Adjust..."},
+    {L"TXT_LAZY_BRIEF_ADJUST_INFO", L"Back to the overview, to change the flights' routes."},
+    {L"TXT_LAZY_BRIEF_ZOOM_INFO", L"Zoom the map with the mouse wheel; drag the map to move it."},
+    {L"TXT_LAZY_BRIEF_B30", L"                              "},
+    {L"TXT_LAZY_BRIEF_B20", L"                    "},
+    {L"TXT_LAZY_BRIEF_B80", L"                                                                                "},
+    {L"TXT_LAZY_BRIEF_B190", L"                                                                                                                                                                                              "},
 };
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>
@@ -167,64 +188,133 @@ inline constexpr int kHostBriefing = kCount + 2;  // the host screen only: Brief
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
 
-/// <summary>Pixel positions of the brief screen (1024x768): the objective switcher and banner on top, the map's reserved
-/// rectangle (the map's DSP nodes are drawn in it), the card and the leg editor and the absorb prompt in the right column, and one
-/// TEXTLIST (timing, legs or change log) under the map. The list's columns serve all three tabs.</summary>
+/// <summary>Pixel positions of the brief's four screens (1024x768, the boards' own coordinates; the one place to change them: a
+/// later version can read them from a Menu ini). Text items: Medium styles are top-left anchored, Larger ones vertically centred.
+/// Every screen's own backdrop, panels and highlights are drawn by brief_deco.cpp from these numbers.</summary>
 namespace brief_layout {
-inline constexpr int kBackX = 48, kBackY = 694;
-inline constexpr int kPrevX = 108, kNextX = 134, kAreaX = 164, kAreaY = 150, kBannerX = 108, kBannerY = 178;
-inline constexpr int kMapX = 108, kMapY = 204, kMapW = 600, kMapH = 286;
-inline constexpr int kRightX = 724, kCardTitleY = 204, kCardY = 228, kCardStep = 22, kCardLines = 6;
-inline constexpr int kSpeedY = 374, kAltY = 402, kEditX = 800, kEditW = 136, kChangeY = 430, kNoteY = 458;
-inline constexpr int kTabY = 498, kTabTimingX = 108, kTabLegsX = 200, kTabLogX = 270, kUndoX = 420;
-inline constexpr int kHeadY = 524, kListX = 108, kListY = 546, kListW = 600, kListH = 144;
-inline constexpr int kRowStep = 22, kListRows = kListH / kRowStep;
-inline constexpr int kColumns = 5;
-inline constexpr int kColOffset[kColumns] = {0, 74, 198, 290, 414};
-inline constexpr int kColLimit[kColumns] = {70, 0, 0, 0, 186};
-inline constexpr int kPromptTitleY = 486, kOptY = 508, kOptStep = 40, kReasonDy = 20, kOptions = 4;
-inline constexpr int kApplyX = 976, kApplyY = 694, kCancelX = 880, kCancelY = 694;
-// The map's zoom buttons sit above it, not in it: the game draws the map over every item made before it.
-inline constexpr int kZoomY = kAreaY, kZoomInX = 650, kZoomOutX = 680;
-inline constexpr int kMapNoteX = kMapX + 16, kMapNoteY = kMapY + kMapH / 2 - 10;  // shown in the map's rectangle only when it has no map
+inline constexpr int kBottomY = 722, kBackX = 48, kRightX = 976;  // the bottom row's centre line; Back's left, the right button's right edge
+
+/// <summary>Board 12: the overview.</summary>
+namespace ov {
+inline constexpr int kTitleX = 48, kTitleY = 52, kMissionX = 976, kMissionY = 44;
+inline constexpr int kTabs = 5, kTabX = 48, kTabY = 88, kTabStep = 186, kTabW = 182, kTabH = 40, kTabLabelDx = 10, kTabLabelDy = 12;
+inline constexpr int kTabChars = 21;
+inline constexpr int kMapX = 48, kMapY = 146, kMapW = 520, kMapH = 300;
+inline constexpr int kColX = 588, kColW = 388, kNoteY = 146, kNoteStep = 18;
+inline constexpr int kRows = 5, kFlightY = 190, kFlightStep = 44, kFlightH = 40, kSwatchDx = 10, kSwatchDy = 18, kSwatchW = 22, kSwatchH = 4;
+inline constexpr int kFlightNameX = 632, kFlightDetailX = 724, kFlightTextDy = 11;
+inline constexpr int kLegendY = 410;
+inline constexpr int kTblX = 48, kTblY = 456, kTblW = 928, kTblH = 186, kHeadY = 464, kRuleY = 486, kRowY = 490, kRowStep = 28, kRowDy = 5;
+inline constexpr int kColName = 64, kColTakeoff = 160, kColCruise = 316, kColHold = 392, kColTot = 492, kColCheck = 650, kColEdit = 880;
+inline constexpr int kScrollUpX = 940, kScrollDownX = 958, kScrollY = 462;
+inline constexpr int kNoteLineY = 648, kNoteLineStep = 18, kChangesX = 512;
+}  // namespace ov
+
+/// <summary>Board 16: one flight's route editor.</summary>
+namespace rt {
+inline constexpr int kTitleX = 40, kTitleY = 46, kSubX = 984, kSubY = 40;
+inline constexpr int kBannerX = 40, kBannerY = 72, kBannerW = 944, kBannerH = 38, kBannerTextX = 56, kBannerTextY = 82;
+inline constexpr int kMapX = 40, kMapY = 124, kMapW = 600, kMapH = 286;
+inline constexpr int kCardX = 656, kCardY = 124, kCardW = 328, kCardH = 286, kCardPad = 16;
+inline constexpr int kCardTitleY = 142, kCardUnitY = 166, kCardRowY = 196, kCardRowStep = 22, kPowerY = 316, kBarY = 340, kBarH = 10, kCardNoteY = 358, kCardNoteStep = 18;
+inline constexpr int kRows = 7, kTblX = 40, kTblY = 422, kTblW = 944, kTblH = 222, kHeadY = 428, kRuleY = 450, kRowY = 454, kRowStep = 26, kRowDy = 4;
+inline constexpr int kColLeg = 56, kColDist = 232, kColSpeed = 326, kColAlt = 492, kColTime = 668, kColProfile = 764;
+inline constexpr int kScrollUpX = 944, kScrollDownX = 962, kScrollY = 428;
+inline constexpr int kStripY = 652, kStripLabelX = 40, kSpeedLabelX = 350, kSpeedEditX = 408, kAltLabelX = 520, kAltEditX = 596, kEditW = 96, kSetX = 710, kSetY = 662;
+inline constexpr int kHintY = 680, kHintStep = 18;
+inline constexpr int kResetX = 984;
+}  // namespace rt
+
+/// <summary>Board 17: what absorbs the change.</summary>
+namespace ab {
+inline constexpr int kTitleX = 48, kTitleY = 46, kSubX = 976, kSubY = 40;
+inline constexpr int kSentX = 48, kSentY = 84, kSentW = 928, kSentH = 58, kSentTextX = 64, kSentTextY = 92, kSentStep = 20;
+inline constexpr int kSetX = 48, kSetY = 164, kSetW = 928, kSetH = 386, kLegendX = 64, kLegendY = 152;
+inline constexpr int kOpts = 4, kOptY = 176, kOptStep = 92, kOptH = 84, kOptX = 60, kOptW = 904;
+inline constexpr int kTitleDx = 14, kTitleDy = 10, kLineDx = 40, kLineDy = 32, kLineStep = 20;
+inline constexpr int kNoteX = 48, kNoteY = 560, kNoteStep = 18;
+}  // namespace ab
+
+/// <summary>Board 18: a lobby change, and the list of them.</summary>
+namespace ch {
+inline constexpr int kTitleX = 48, kTitleY = 52, kMissionX = 976, kMissionY = 44;
+inline constexpr int kBannerX = 48, kBannerY = 76, kBannerW = 928, kBannerH = 56, kBannerTextX = 64, kBannerTextY = 84, kBannerStep = 20;
+inline constexpr int kUndoX = 800, kUndoY = 94, kAdjustX = 868;
+inline constexpr int kRows = 5, kTblX = 48, kTblY = 142, kTblW = 928, kTblH = 190, kHeadY = 148, kRuleY = 170, kRowY = 174, kRowStep = 30, kRowDy = 6;
+inline constexpr int kColName = 64, kColTakeoff = 184, kColHold = 354, kColTot = 474, kColCheck = 634;
+inline constexpr int kListPanelY = 342, kListPanelH = 296, kListHeadX = 64, kListHeadY = 350, kUndoBtnX = 880, kUndoBtnY = 350;
+inline constexpr int kListX = 64, kListY = 374, kListW = 896, kListH = 252, kRowStepList = 22, kListRows = kListH / kRowStepList;
+inline constexpr int kColumns = 4;
+inline constexpr int kColOffset[kColumns] = {0, 60, 210, 290};
+inline constexpr int kColLimit[kColumns] = {56, 140, 76, 0};
+inline constexpr int kNoteX = 48, kNoteY = 648, kNoteStep = 18;
+}  // namespace ch
 }  // namespace brief_layout
 
-/// <summary>The brief screen's MenuItemNNN numbers. Item 16 is an EDIT: the menu code tells this screen from the connect
-/// screen by it (the connect screen's EDITs are items 9 and 15).</summary>
+/// <summary>The brief screens' MenuItemNNN numbers. Each screen has one item of a kind no other has, so the menu code can tell them
+/// apart (kProbe): the route editor's speed EDIT, a TEXTLIST on the others (the overview's and the absorb prompt's are off screen).</summary>
 namespace brief_item {
-inline constexpr int kBack = 1;  // also what Esc reports
-inline constexpr int kTitle = 2;
-inline constexpr int kPrev = 3;
-inline constexpr int kNext = 4;
-inline constexpr int kArea = 5;
-inline constexpr int kBanner = 6;
-inline constexpr int kCardTitle = 7;
-inline constexpr int kCard = 8;       // six lines: 8..13
-inline constexpr int kCardOver = 14;  // the last line again, highlighted when the cruise power is at or above 100%
-inline constexpr int kSpeedLabel = 15;
-inline constexpr int kSpeedEdit = 16;
-inline constexpr int kAltLabel = 17;
-inline constexpr int kAltEdit = 18;
-inline constexpr int kChange = 19;
-inline constexpr int kNote = 20;
-inline constexpr int kTabTiming = 21;
-inline constexpr int kTabLegs = 22;
-inline constexpr int kTabLog = 23;
-inline constexpr int kUndo = 24;
-inline constexpr int kColHead = 25;  // five headings: 25..29
-inline constexpr int kList = 30;
-inline constexpr int kPromptTitle = 31;
-inline constexpr int kOption = 32;   // four buttons: 32..35 (Hold, Cruise speed, Take-off, TOT)
-inline constexpr int kReason = 36;   // each one's reason text: 36..39
-inline constexpr int kGrey = 40;     // ... and the same text greyed, for a refused option: 40..43
-inline constexpr int kApply = 44;
-inline constexpr int kCancel = 45;
-inline constexpr int kReturnHost = 46;  // hidden buttons the Back button's click goes through (to the host or join screen)
-inline constexpr int kReturnJoin = 47;
-inline constexpr int kZoomIn = 48;   // + and - above the map
-inline constexpr int kZoomOut = 49;
-inline constexpr int kMapNote = 50;  // a TEXT in the map's rectangle: why there is no map
-inline constexpr int kCount = 50;
+/// <summary>Board 12.</summary>
+namespace ov {
+inline constexpr int kBack = 1, kReady = 2, kReadyLabel = 3, kChanges = 4, kChangesLabel = 5, kTitle = 6, kMission = 7;
+inline constexpr int kTabs = brief_layout::ov::kTabs, kRows = brief_layout::ov::kRows;
+inline constexpr int kTab = 8, kTabText = kTab + kTabs, kTabSel = kTabText + kTabs;                     // buttons, labels, amber labels
+inline constexpr int kNoteHead = kTabSel + kTabs;                                                      // two lines over the flight list
+inline constexpr int kFlightBtn = kNoteHead + 2, kFlightName = kFlightBtn + kRows, kFlightDetail = kFlightName + kRows;
+inline constexpr int kLegend = kFlightDetail + kRows;                                                  // two lines
+inline constexpr int kHead = kLegend + 2;                                                              // seven table headings
+inline constexpr int kRow = kHead + 7, kRowItems = 12;
+/// <summary>Within a table row: the row's click area, the Edit button's, then the cells, the Check text in three colours, the Edit label and "AI: host" in muted.</summary>
+enum RowItem { kRowBtn = 0, kEditBtn, kName, kTakeoff, kCruise, kHold, kTot, kCheckGood, kCheckMuted, kCheckWarn, kEditLabel, kEditMuted };
+inline constexpr int row_item(int r, int what) { return kRow + kRowItems * r + what; }
+inline constexpr int kUp = kRow + kRowItems * kRows, kDown = kUp + 1, kNote = kDown + 1;               // kNote: two lines
+inline constexpr int kMapNote = kNote + 2, kProbe = kMapNote + 1, kToHost = kProbe + 1, kToJoin = kToHost + 1, kToRoute = kToJoin + 1, kToChanges = kToRoute + 1;
+inline constexpr int kCount = kToChanges;
+}  // namespace ov
+
+/// <summary>Board 16.</summary>
+namespace rt {
+inline constexpr int kRows = brief_layout::rt::kRows;
+inline constexpr int kBack = 1, kReset = 2, kTitle = 3, kSub = 4, kBanner = 5, kCardTitle = 6, kCardUnit = 7;
+inline constexpr int kCardLabel = 8, kCardValue = kCardLabel + 5, kPowerLabel = kCardValue + 5, kPower = kPowerLabel + 1, kPowerOver = kPower + 1;
+inline constexpr int kCardNote = kPowerOver + 1;                                                       // three lines
+inline constexpr int kHead = kCardNote + 3;                                                            // six headings
+inline constexpr int kRow = kHead + 6, kRowItems = 9;
+enum RowItem { kLegBtn = 0, kSpeedBtn, kAltBtn, kLeg, kDist, kSpeed, kAlt, kTime, kProfile };
+inline constexpr int row_item(int r, int what) { return kRow + kRowItems * r + what; }
+inline constexpr int kUp = kRow + kRowItems * kRows, kDown = kUp + 1;
+inline constexpr int kStripLabel = kDown + 1, kSpeedLabel = kStripLabel + 1, kSpeedEdit = kSpeedLabel + 1, kAltLabel = kSpeedEdit + 1, kAltEdit = kAltLabel + 1;
+inline constexpr int kSet = kAltEdit + 1, kHint = kSet + 1;                                            // kHint: two lines
+inline constexpr int kMapNote = kHint + 2, kToOverview = kMapNote + 1, kToAbsorb = kToOverview + 1;
+inline constexpr int kCount = kToAbsorb;
+}  // namespace rt
+
+/// <summary>Board 17.</summary>
+namespace ab {
+inline constexpr int kOpts = brief_layout::ab::kOpts;
+inline constexpr int kCancel = 1, kApply = 2, kTitle = 3, kSub = 4, kSentence = 5, kLegend = 7, kCancelLabel = 8;  // kSentence: two lines
+inline constexpr int kOpt = 9, kOptItems = 9;
+/// <summary>Within an option: the click area (a row of spaces), the title in two colours, then the explanation's two lines in
+/// normal, greyed and warning colours.</summary>
+enum OptItem { kBtn = 0, kTitleText, kTitleGrey, kLine1, kLine1Grey, kLine1Warn, kLine2, kLine2Grey, kLine2Warn };
+inline constexpr int opt_item(int o, int what) { return kOpt + kOptItems * o + what; }
+inline constexpr int kNote = kOpt + kOptItems * kOpts, kProbe = kNote + 3, kToRoute = kProbe + 1;      // kNote: three lines
+inline constexpr int kCount = kToRoute;
+}  // namespace ab
+
+/// <summary>Board 18.</summary>
+namespace ch {
+inline constexpr int kRows = brief_layout::ch::kRows;
+inline constexpr int kBack = 1, kReady = 2, kReadyLabel = 3, kTitle = 4, kMission = 5, kBanner = 6;   // kBanner: two lines
+inline constexpr int kBannerUndo = 8, kBannerUndoLabel = 9, kBannerAdjust = 10, kBannerAdjustLabel = 11, kHead = 12;  // five headings
+inline constexpr int kRow = kHead + 5, kRowItems = 7;
+enum RowItem { kName = 0, kTakeoff, kHold, kTot, kCheckGood, kCheckMuted, kCheckWarn };
+inline constexpr int row_item(int r, int what) { return kRow + kRowItems * r + what; }
+inline constexpr int kListHead = kRow + kRowItems * kRows, kList = kListHead + 1, kUndo = kList + 1, kUndoLabel = kUndo + 1;
+inline constexpr int kNote = kUndoLabel + 1;                                                           // two lines
+inline constexpr int kToOverview = kNote + 2, kToHost = kToOverview + 1, kToJoin = kToHost + 1;
+inline constexpr int kCount = kToJoin;
+}  // namespace ch
 }  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>
