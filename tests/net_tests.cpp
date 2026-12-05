@@ -15952,6 +15952,12 @@ void map_units_tests() {
         U::Scene b = scene2();
         b.flights[1].type = 0x1b;
         expect(find(U::unit_icons(b), 1) == nullptr, "units_filters: type 0x1b");
+        U::Scene b2 = scene2();
+        b2.flights[1].type = -2;
+        expect(find(U::unit_icons(b2), 1) == nullptr, "units_filters: type -2");
+        U::Scene b3 = scene2();
+        b3.flights[1].type = 0x1c;
+        expect(find(U::unit_icons(b3), 1) == nullptr, "units_filters: type 0x1c");
         U::Scene c = scene2();
         c.flights[1].f780 = -1;
         expect(find(U::unit_icons(c), 1) == nullptr, "units_filters: f780 -1");
@@ -16066,6 +16072,22 @@ void map_units_tests() {
             }
             expect(apart, "units_nudge_apart: pairwise apart");
         }
+    }
+    {
+        U::Scene s = scene2();
+        s.flights[0].target_area = 3;
+        s.have_target_pos = true;
+        s.target_x = 50000;
+        s.target_y = 60000;
+        expect(has(U::unit_icons(s), K::FriendAir, 50000, 60000, 1), "units_target_area: does not block or nudge a flight icon");
+        expect(has(U::unit_icons(s), K::TargetArea, 50000, 60000, -1), "units_target_area: itself not nudged");
+        U::Scene t = scene2();
+        t.flights[1].base = 9;
+        expect(has(U::unit_icons(t), K::FriendAir, 50000, 60000, 1), "units_same_side_bad_base: drawn at its real position");
+        U::Scene w = scene2();
+        w.flights[0].base = 0;
+        w.bases.push_back({true, 0x4, 9, 9});
+        expect(find(U::unit_icons(w), 0) != nullptr, "units_viewer_base_flag: the viewer is not hidden");
     }
     {
         U::Scene s = scene2();

@@ -2,6 +2,7 @@
 // The stock Planning Map's unit icon rules with no game calls (unit tested). The screen draws them in brief_map.cpp.
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -136,7 +137,7 @@ inline std::vector<Icon> unit_icons(const Scene& s, double base_offset_m = 6000.
         if (static_cast<int>(i) == s.viewer) continue;
         const Flight& f = s.flights[i];
         if ((f.flags & 0x1000) != 0 || (f.flags & 0x1000000) != 0) continue;
-        if (f.type == -1 || f.type == 0x1b || f.f780 == -1 || f.count == 0) continue;
+        if (f.type < 0 || f.type > 0x1a || f.f780 == -1 || f.count == 0) continue;
         const Base* base = detail::readable_base(s, f.base);
         if (base != nullptr && (base->flags & 0x4) != 0) continue;
         const int rel = relation(f.side, v.side, s.side_mask, s.neutral_bit);
