@@ -47,6 +47,7 @@
 #include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
+#include "hooks/route_check.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
 #include "hooks/route_wire.h"
@@ -12446,6 +12447,148 @@ void route_plan_tests() {
 }
 
 // Route line-up: package take-offs spaced by TOT offsets, marshal holds so every TOT stays.
+void route_check_tests() {
+    tprintf("route check\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    namespace B = LazyWorks::SF2Patch::brief;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    // A flight of three waypoints on a line: take-off, a leg, the objective; 50 km a leg.
+    auto mk = [](float start, float speed, float alt) {
+        R::Flight f;
+        f.alignment = "friendly";
+        f.mission_type = "STRIKE";
+        f.target_area = "Tiran";
+        f.start = start;
+        for (int i = 0; i < 3; ++i) {
+            R::Waypoint w;
+            w.cmd = i == 0 ? R::Cmd::Takeoff : R::Cmd::Waypoint;
+            w.z = 50000.0f * static_cast<float>(i);
+            w.alt = alt;
+            w.speed_tas = i == 0 ? 100.0f : speed;
+            w.objective = i == 2;
+            f.wps.push_back(w);
+        }
+        return f;
+    };
+    // Made-up aircraft: stall 60 m/s IAS, max 250 m/s IAS, Mach 0.9.
+    R::CheckInput in;
+    in.limits = [](int) { return std::optional<R::Limits>(R::Limits{60.0f, 250.0f, 0.9f}); };
+    auto run = [&](const R::Flight& f, const R::CheckInput& ci) {
+        R::Plan p;
+        p.flights.push_back(f);
+        return R::check_plan(p, {0}, ci);
+    };
+    auto has = [](const std::vector<R::Issue>& v, R::Problem what, int wp) {
+        for (const R::Issue& i : v)
+            if (i.what == what && i.wp == wp) return true;
+        return false;
+    };
+
+    R::Flight base = mk(1000.0f, 200.0f, 0.0f);  // 250 s a leg; objective at 1500 s
+    base.tot_target = R::tot(base).value();
+    expect(run(base, in).empty(), "check: an on-time flight within its limits has no issues");
+
+    R::Flight late = base;
+    late.tot_target = *R::tot(base) - 52.0f;
+    {
+        const auto v = run(late, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::Late && v[0].wp == 2 && std::fabs(v[0].value - 52.0f) < 0.01f,
+               "check: a TOT target 52 s before the arrival is Late on the TOT waypoint");
+        R::Plan p;
+        p.flights.push_back(late);
+        const int origin = 14 * 3600 + 150 - static_cast<int>(std::lround(late.tot_target));
+        expect(!v.empty() && R::issue_text(p, v[0], 0, origin) == L"Reaches Tiran 0:52 late for TOT 14:02:30",
+               "check: the late sentence names the area, the lateness and the TOT clock");
+    }
+
+    R::Flight early = base;
+    early.tot_target = *R::tot(base) + 4.0f;
+    expect(run(early, in).empty(), "check: 4 s early is within the tolerance");
+    early.tot_target = *R::tot(base) + 6.0f;
+    {
+        const auto v = run(early, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::Early && std::fabs(v[0].value - 6.0f) < 0.01f, "check: 6 s early is Early");
+        R::Plan p;
+        p.flights.push_back(early);
+        expect(R::issue_text(p, v[0], 0, 0).find(L" early for TOT ") != std::wstring::npos, "check: the early sentence says early");
+    }
+
+    R::Flight none = mk(1000.0f, 200.0f, 0.0f);
+    none.tot_target = nan;
+    none.start = 5000.0f;
+    expect(run(none, in).empty(), "check: no TOT target, no Late or Early");
+
+    expect(has(run(mk(1000.0f, 50.0f, 0.0f), in), R::Problem::BelowStall, 1), "check: IAS 50 is below the stall speed");
+    {
+        R::Plan p;
+        p.flights.push_back(mk(1000.0f, 50.0f, 0.0f));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(!v.empty() && R::issue_text(p, v[0], 0, -1) == L"Below the stall speed (97 kt)", "check: the stall sentence shows the speed in the display unit");
+    }
+    expect(has(run(mk(1000.0f, 260.0f, 0.0f), in), R::Problem::OverMax, 2), "check: IAS 260 is over the maximum");
+    {
+        const float tas = 0.95f * R::detail::speed_of_sound(11000.0f);
+        R::Plan p;
+        p.flights.push_back(mk(1000.0f, tas, 11000.0f));
+        const auto v = R::check_plan(p, {0}, in);
+        expect(has(v, R::Problem::OverMach, 1) && std::fabs(v[0].value - 0.95f) < 0.001f, "check: Mach 0.95 is over the limit");
+        expect(R::issue_text(p, v[0], 1, -1) == L"Over the Mach limit (Mach 0.95)", "check: the Mach sentence");
+    }
+    {
+        R::CheckInput none_lim = in;
+        none_lim.limits = [](int) { return std::optional<R::Limits>(); };
+        expect(run(mk(1000.0f, 260.0f, 0.0f), none_lim).empty(), "check: no limits, no speed checks");
+    }
+
+    {
+        R::CheckInput pw = in;
+        pw.power = [](int, float, float) { return 1.2f; };
+        const auto v = run(base, pw);
+        expect(has(v, R::Problem::OverPower, 1) && std::fabs(v[0].value - 1.2f) < 1e-5f, "check: a power share over 1 is OverPower");
+        R::Plan p;
+        p.flights.push_back(base);
+        expect(R::issue_text(p, v[0], 0, -1) == L"Needs 120% mil power with this loadout", "check: the power sentence");
+        pw.power = [](int, float, float) { return std::numeric_limits<float>::quiet_NaN(); };
+        expect(run(base, pw).empty(), "check: an unknown power is not an issue");
+    }
+
+    {
+        R::Flight h = base;
+        h.wps[1].loiter = -10.0f;
+        h.tot_target = nan;
+        const auto v = run(h, in);
+        expect(v.size() == 1 && v[0].what == R::Problem::NegativeHold && v[0].wp == 1, "check: a negative hold is flagged");
+        R::Plan p;
+        p.flights.push_back(h);
+        expect(R::issue_text(p, v[0], 0, -1) == L"Hold below 0:00", "check: the hold sentence");
+    }
+
+    {
+        R::Plan p;
+        p.flights.push_back(base);
+        R::Flight wing = base;
+        wing.target_area = "Tiran";
+        wing.tot_target = *R::tot(base) + 90.0f;
+        wing.start = 1090.0f;  // the derived TOT follows the target
+        p.flights.push_back(wing);
+        R::CheckInput pk = in;
+        pk.packages = {{0, 1}};
+        auto only_pkg = [&](const R::Plan& pl) {
+            std::vector<R::Issue> r;
+            for (const R::Issue& i : R::check_plan(pl, {0, 1}, pk))
+                if (i.what == R::Problem::OutsidePackage) r.push_back(i);
+            return r;
+        };
+        const auto v = only_pkg(p);
+        expect(v.size() == 1 && v[0].flight == 1 && v[0].wp == -1 && std::fabs(v[0].value - 90.0f) < 0.01f, "check: 90 s from the strike is outside the package");
+        expect(R::issue_text(p, v[0], 0, -1) == L"TOT " + B::clock_text(wing.tot_target) + L" outside the package (+1:30)",
+               "check: the package sentence gives the TOT and the signed span");
+        p.flights[1].tot_target = *R::tot(base) + 60.0f;
+        p.flights[1].start = 1060.0f;
+        expect(only_pkg(p).empty(), "check: 60 s from the strike is inside the package");
+    }
+}
+
 void route_lineup_tests() {
     tprintf("route lineup\n");
     namespace R = LazyWorks::SF2Patch::route;
@@ -14997,6 +15140,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
         route_plan_tests();
         route_absorb_tests();
+        route_check_tests();
         route_lineup_tests();
         route_text_tests();
         brief_map_tests();
@@ -15097,6 +15241,7 @@ int main(int argc, char** argv) {
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();
+    route_check_tests();
     route_lineup_tests();
     route_text_tests();
     brief_map_tests();

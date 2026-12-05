@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,6 +37,8 @@ struct Flight {
     int size = 1;
     float start = 0;
     std::vector<Waypoint> wps;
+    float tot_target = std::numeric_limits<float>::quiet_NaN();  // lobby-session: the TOT the lead asked for, NaN when none
+    bool set_tot = false;
 };
 
 struct Plan {
