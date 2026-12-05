@@ -922,6 +922,8 @@ struct Changes {
     std::wstring error;
     bool dirty = true;
     ULONGLONG next = 0;
+    uint32_t undo_seq = 0;      // an Undo sent and not yet shown in the table (a second click on it is ignored)
+    ULONGLONG undo_until = 0;   // ...but not for longer than this
 } g_changes;
 
 /// <summary>Opens the changes list over the brief: every pilot may read it, only the host gets Undo buttons.</summary>
@@ -944,6 +946,10 @@ void changes_draw() {
     route_entries(&c.edits);
     const M::Who who = M::who();
     c.rows = brief::changes_rows(c.edits, who.host && !plan_frozen());
+    if (c.undo_seq != 0) {
+        for (const brief::ChangeRow& r : c.rows)
+            if (r.seq == c.undo_seq && r.undone) c.undo_seq = 0;
+    }
     const int n = static_cast<int>(c.rows.size());
     c.top = std::clamp(c.top, 0, brief::detail::max_scroll(n, C::kRows));
     for (int r = 0; r < C::kRows; ++r) {
@@ -984,10 +990,16 @@ void changes_undo(int r) {
     const size_t k = static_cast<size_t>(c.top + r);
     if (k >= c.rows.size() || !c.rows[k].undo) return;
     const uint32_t seq = c.rows[k].seq;
+    if (c.undo_seq == seq && GetTickCount64() < c.undo_until) {
+        LOG("brief: changes popup: undo of #%u is already on its way; ignored", seq);
+        return;
+    }
     std::string refusal;
     if (route_undo(seq, brief::undo_summary(seq, c.edits), refusal)) {
         LOG("brief: changes popup: undo of #%u", seq);
         c.error.clear();
+        c.undo_seq = seq;
+        c.undo_until = GetTickCount64() + 3000;
     } else {
         LOG("brief: changes popup: undo of #%u refused: %s", seq, refusal.c_str());
         c.error = picker::wide(refusal);
