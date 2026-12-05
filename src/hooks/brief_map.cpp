@@ -837,9 +837,16 @@ void brief_map_event(const int* ev) {
         B::Px p;
         if (delta == 0 || !cursor(&p)) return;
         if (!in_rect(p)) {
+            const auto& box = brief_layout::v2::kLegRowsBox;
+            if (p.x < box.x || p.x >= box.x + box.w || p.y < box.y || p.y >= box.y + box.h) return;
+            const int dir = delta > 0 ? -1 : 1;
+            if (!g_events.empty() && g_events.back().kind == BriefMapEvent::Kind::Scroll) {  // nothing drains while a popup is up: one pending event
+                g_events.back().wp = std::clamp(g_events.back().wp + dir, -3, 3);
+                return;
+            }
             BriefMapEvent e;
             e.kind = BriefMapEvent::Kind::Scroll;
-            e.wp = delta > 0 ? -1 : 1;
+            e.wp = dir;
             e.at = p;
             g_events.push_back(e);
             return;
@@ -848,6 +855,10 @@ void brief_map_event(const int* ev) {
         g_notches = 0;
         zoom_at(delta < 0 ? -1 : 1, p);
     }
+}
+
+void brief_map_drop_scrolls() {
+    g_events.erase(std::remove_if(g_events.begin(), g_events.end(), [](const BriefMapEvent& e) { return e.kind == BriefMapEvent::Kind::Scroll; }), g_events.end());
 }
 
 bool brief_map_poll(BriefMapEvent* out) {

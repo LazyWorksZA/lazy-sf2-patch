@@ -601,7 +601,8 @@ void map_events() {
             const L::Rect& b = L::kLegRowsBox;
             if (!valid_flight(g_st.flight) || e.at.x < b.x || e.at.x >= b.x + b.w || e.at.y < b.y || e.at.y >= b.y + b.h) continue;
             const int n = static_cast<int>(flight_at(g_st.flight).wps.size());
-            const int top = brief::wheel_scroll(g_st.scroll, e.wp, n, I::kLegRows);
+            int top = g_st.scroll;
+            for (int k = 0; k < std::abs(e.wp); ++k) top = brief::wheel_scroll(top, e.wp, n, I::kLegRows);
             if (top == g_st.scroll) continue;
             g_st.scroll = top;
             g_dirty = true;
@@ -1023,6 +1024,7 @@ void brief_screen_open() {
     g_tip_logged = false;
     g_wheel_logged = false;
     g_hover = 0;
+    M::hovered_item_reset();
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;
@@ -1038,6 +1040,7 @@ void brief_screen_open() {
 void brief_screen_activate(bool on_top) {
     if (!g_open) return;
     g_popup_up = !on_top;
+    if (!on_top) brief_map_drop_scrolls();
     if (on_top) {
         // Back from the popup: the menu system restored the items' enabled flags, so the toolbar is set again, and the plan is read afresh.
         for (ToolSlot& s : g_tools) s.on = -1;

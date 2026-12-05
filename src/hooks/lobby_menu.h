@@ -31,6 +31,8 @@ int pointer_item();
 /// <summary>The lowest item number in 1..count that `has_info` accepts and that is the screen's hovered item (its `+0x28`; recon §42), else 0.
 /// Only the object pointers are compared; nothing is called on the item.</summary>
 int hovered_item_where(bool (*has_info)(int item), int count);
+/// <summary>Forgets the item hovered_item_where cached (a screen opened).</summary>
+void hovered_item_reset();
 /// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
 void post(int cmd, int arg);
 /// <summary>Replaces the rows of the TEXTLIST `item` (the scroll position kept when keep_top) and selects `selected` (-1: none).

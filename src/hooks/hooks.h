@@ -211,6 +211,8 @@ bool brief_map_poll(BriefMapEvent* out);
 /// <summary>brief_map.cpp, menu thread: a waypoint is being dragged: its flight, waypoint and where the cursor is.</summary>
 bool brief_map_drag(int* flight, int* wp, briefmap::Px* at);
 void brief_map_drag_cancel();
+/// <summary>Drops the wheel notches queued for the legs list (a popup opened over the brief).</summary>
+void brief_map_drop_scrolls();
 /// <summary>brief_map.cpp, menu thread: the world position (metres) under a screen point of the map; false without a map.</summary>
 bool brief_map_world(briefmap::Px at, float* x, float* z);
 /// <summary>brief_map.cpp, menu thread: the pointer in screen pixels (false before the screen's input service is known).</summary>
