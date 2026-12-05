@@ -141,7 +141,7 @@ void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn);
 /// seated human and has no table entry yet, as host LineUp entries. Packages with entries are never lined up again.</summary>
 void route_host_lineup();
 /// <summary>route_sync.cpp, menu thread: the file to load for the held mission: `msn` itself when the table changes nothing, else a
-/// copy beside it (`world_NNN.route.msn`) holding the pristine text with every table entry put on, written whole (temp, rename).
+/// copy of the same name in a `route` folder beside it (the game shows the file's name) holding the pristine text with every table entry put on, written whole (temp, rename).
 /// `msn` is never changed: the host's publish reads it again and its content id must not move.</summary>
 std::filesystem::path route_apply_to_file(const std::filesystem::path& msn, uint32_t mission_id);
 /// <summary>route_sync.cpp, menu thread: the game loaded what route_apply_to_file last returned.</summary>

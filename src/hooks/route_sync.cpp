@@ -162,8 +162,12 @@ std::filesystem::path route_apply_to_file(const std::filesystem::path& msn, uint
         LOG("route: applied %zu edits (seq %u..%u): the routes are the file's", entries.size(), entries.front().seq, entries.back().seq);
         return msn;
     }
-    std::filesystem::path copy = msn;
-    copy.replace_extension(L".route.msn");
+    // The game shows the loaded file's name in the Hangar and the Debrief, so the copy keeps the name (world_NNN.msn) in a
+    // folder of its own beside the original.
+    const std::filesystem::path folder = msn.parent_path() / L"route";
+    std::error_code ec;
+    std::filesystem::create_directory(folder, ec);
+    const std::filesystem::path copy = folder / msn.filename();
     if (!write_atomic(copy.wstring(), route::encode_text(route::apply_flights(g_text, changed), g_utf16))) {
         LOG("route: ERR could not write %ls; the mission loads without the route edits", copy.c_str());
         g_prepared_id = 0;
@@ -373,12 +377,10 @@ void route_host_lineup() {
     const route::LineupScope scope = route::lineup_scope(route::packages(g_plan), seated, touched);
     if (scope.packages == 0) return;
     const route::Plan lined = route::line_up(g_plan, scope.pilots);
-    std::vector<size_t> changed;  // only flights of the packages taken, and only ones the model holds
-    for (const int f : scope.flights) {
-        const size_t i = static_cast<size_t>(f);
-        if (i < lined.flights.size() && i < static_cast<size_t>(net::kSeatFlights) && g_plan.flights[i].alignment == "friendly" &&
-            !route::same_route(g_plan.flights[i], lined.flights[i]))
-            changed.push_back(i);
+    // Friendly flights the model holds that differ: the packages taken, and every other flight when line_up had to shift the plan.
+    std::vector<size_t> changed;
+    for (size_t i = 0; i < lined.flights.size() && i < static_cast<size_t>(net::kSeatFlights); ++i) {
+        if (g_plan.flights[i].alignment == "friendly" && !touched[i] && !route::same_route(g_plan.flights[i], lined.flights[i])) changed.push_back(i);
     }
     if (changed.empty()) return;
     std::sort(changed.begin(), changed.end());
