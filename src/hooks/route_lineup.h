@@ -69,7 +69,7 @@ inline float route_time(Flight f, int marshal) {
 /// <summary>
 /// For each package that holds a flight with pilots: the longest route is the reference and holds 0; every flight's start is
 /// the reference's plus its TOT offset, and its marshal hold is the route difference, so no TOT changes. If that puts a start
-/// below 0 the whole plan shifts later by the shortfall. Flights outside the packages are not touched.
+/// below 0 (or below the earliest start the mission already had) the whole plan shifts later by the shortfall. Flights outside the packages are not touched.
 /// </summary>
 inline Plan line_up(const Plan& plan, const std::vector<int>& flights_with_pilots) {
     Plan out = plan;
@@ -98,10 +98,13 @@ inline Plan line_up(const Plan& plan, const std::vector<int>& flights_with_pilot
             if (it.marshal >= 0) f.wps[static_cast<size_t>(it.marshal)].loiter = ref.route - it.route;
         }
     }
-    float lowest = (std::numeric_limits<float>::max)();
+    // The earliest start may not drop below 0, nor below what the mission already had: the generator itself starts flights
+    // before the mission clock (a negative StartTime), and those stay as they are.
+    float lowest = (std::numeric_limits<float>::max)(), limit = 0;
     for (const Flight& f : out.flights) lowest = (std::min)(lowest, f.start);
-    if (lowest < 0)
-        for (Flight& f : out.flights) f.start -= lowest;
+    for (const Flight& f : plan.flights) limit = (std::min)(limit, f.start);
+    if (lowest < limit)
+        for (Flight& f : out.flights) f.start += limit - lowest;
     return out;
 }
 

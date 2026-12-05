@@ -12498,6 +12498,15 @@ void route_lineup_tests() {
     expect(std::fabs(ln.flights[2].start) < 0.5f && std::fabs(ln.flights[0].start - 60.0f) < 0.5f &&
                std::fabs(ln.flights[1].start - 65.0f) < 0.5f && std::fabs(ln.flights[3].start - 940.0f) < 0.5f,
            "lineup: a start below 0 shifts the whole plan so the earliest is 0");
+
+    // A flight the game itself starts before the mission clock (start -81) and that is outside the package window (TOT
+    // 111 s ahead of the strike): the line-up leaves the strike's take-off and TOT alone and writes nothing to the sweep.
+    const R::Plan native = parse(flight(0, "Anvil", "STRIKE", 30, 160000, true) + flight(1, "Wasp", "SEAD", -81, 160000, true));
+    const R::Plan keep = R::line_up(native, {0});
+    expect(R::packages(native).size() == 1 && R::packages(native)[0] == std::vector<int>({0}), "lineup: the early SEAD is outside the package");
+    expect(std::fabs(keep.flights[0].start - 30.0f) < 0.5f && std::fabs(*R::tot(keep.flights[0]) - 670.0f) < 0.5f &&
+               keep.flights[1].start == native.flights[1].start,
+           "lineup: a start the game already had below 0 does not move the plan");
 }
 
 // Route text: edited flights written back into the mission text.
