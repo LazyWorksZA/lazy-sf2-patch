@@ -347,8 +347,8 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
                                                            L"SpeedSel", L"AltSel", L"ArriveSel", L"SpeedAmber", L"AltAmber", L"ArriveWarn"};
     for (int r = 0; r < I::kLegRows; ++r)
         for (int c = 0; c < I::kLegItems; ++c) num(L"Leg" + std::to_wstring(r) + kLegCells[c], I::leg_item(r, c));
-    num(L"Up", I::kUp);
-    num(L"Down", I::kDown);
+    num(L"ScrollBar", I::kScrollBar);
+    num(L"Spare", I::kSpare);
     num(L"Range", I::kRange);
     for (int i = 0; i < L::kReasonLines; ++i) num(numbered(L"Reason", i), I::kReason + i);
     num(L"Loadout", I::kLoadout);
@@ -416,7 +416,7 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
     }
     ini.text(n.at(I::kPerf), kMuted, kLobbyBlankKey, L::kLegNameX, L::kPerfY);
 
-    // The legs list: headings, seven rows, the scroll buttons with "n-m of N", the reason box.
+    // The legs list: headings, seven rows, the game's scroll bar with "n-m of N", the reason box.
     static const wchar_t* const kLegHeads[4] = {L"TXT_LAZY_BRIEF_H_WAYPOINT", L"TXT_LAZY_BRIEF_H_SPEED", L"TXT_LAZY_BRIEF_H_ALT", L"TXT_LAZY_BRIEF_H_ARRIVE"};
     const int lhx[4] = {L::kLegNameX, L::kLegSpeedX, L::kLegAltX, L::kLegArriveX};
     for (int c = 0; c < 4; ++c) ini.text(n.at(I::kLegHead + c), kMuted, kLegHeads[c], lhx[c], L::kLegHeadY);
@@ -432,8 +432,12 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
                      {I::kLgAltAmber, L::kLegAltX, kAmber},     {I::kLgArriveWarn, L::kLegArriveX, kWarn}};
         for (const auto& c : cells) ini.text(n.at(I::leg_item(r, c.what)), c.style, kLobbyBlankKey, c.x, y);
     }
-    ini.button(n.at(I::kUp), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_UP", L::kUpX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
-    ini.button(n.at(I::kDown), L"", L"MediumTextLeft", L"TXT_LAZY_BRIEF_DOWN", L::kDownX, L::kScrollY, L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    {
+        const int off[1] = {0}, lim[1] = {0};
+        ini.list(n.at(I::kScrollBar), L::kLegRowsBox.x + L::kLegRowsBox.w - L::kScrollBarW, L::kLegRowsBox.y, L::kScrollBarW, L::kLegRowsBox.h, off, lim, 1,
+                 L"TXT_LAZY_BRIEF_SCROLL_INFO");
+    }
+    ini.text(n.at(I::kSpare), kMuted, kLobbyBlankKey, -600, -600);
     ini.text(n.at(I::kRange), kMuted, kLobbyBlankKey, L::kRangeX, L::kScrollY);
     for (int i = 0; i < L::kReasonLines; ++i) ini.text(n.at(I::kReason + i), kWarn, kLobbyBlankKey, L::kReasonX, L::kReasonY + L::kReasonStep * i);
 

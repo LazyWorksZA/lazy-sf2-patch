@@ -37,6 +37,10 @@ void post(int cmd, int arg);
 /// <summary>Replaces the rows of the TEXTLIST `item` (the scroll position kept when keep_top) and selects `selected` (-1: none).
 /// False if the list is not the one analysed.</summary>
 bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top, int selected, int visible_rows);
+/// <summary>The top row of the TEXTLIST `item` (its scroll position); -1 when the item is not a list.</summary>
+int list_top(int item);
+/// <summary>Sets the top row of the TEXTLIST `item` (moves its scroll bar too); no-op when the item is not a list.</summary>
+void list_set_top(int item, int top);
 int list_selected(int item);  // -1: none
 void list_select(int item, int row);
 

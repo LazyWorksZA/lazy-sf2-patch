@@ -257,7 +257,8 @@ inline constexpr int kFlightClickX = 696, kPerfY = 262, kPerfChars = (kColW - 2 
 inline constexpr Rect kLegs{688, 292, 320, 326};
 inline constexpr int kLegRows = 7, kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
 inline constexpr int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926, kLegNameChars = (kLegSpeedX - kLegNameX - 6) / kCharPx;
-inline constexpr int kLegClickX = 696, kScrollY = 526, kUpX = 698, kDownX = 980, kRangeX = 815;
+inline constexpr int kLegClickX = 696, kScrollY = 526, kRangeX = 815;
+inline constexpr int kScrollBarW = 16;  // the game's scroll bar at the right edge of the rows box; its real width comes from the game's style
 inline constexpr Rect kLegRowsBox{688, 324, 320, 196};
 inline constexpr Rect kScrollRow{688, 522, 320, 30};
 inline constexpr Rect kReasonBox{694, 556, 308, 58};
@@ -322,7 +323,8 @@ inline constexpr int kLegHead = kPerf + 1;                                      
 enum LegItem { kLgBtn = 0, kLgName, kLgSpeed, kLgAlt, kLgArrive, kLgNameSel, kLgSpeedSel, kLgAltSel, kLgArriveSel, kLgSpeedAmber, kLgAltAmber, kLgArriveWarn };
 inline constexpr int kLeg = kLegHead + 4, kLegItems = 12;
 inline constexpr int leg_item(int r, int what) { return kLeg + kLegItems * r + what; }
-inline constexpr int kUp = kLeg + kLegItems * kLegRows, kDown = kUp + 1, kRange = kDown + 1;
+/// <summary>kScrollBar is the game's TEXTLIST that only supplies the bar (one blank row per point); kSpare is a blank, never-written text that keeps the numbers after it where they were.</summary>
+inline constexpr int kScrollBar = kLeg + kLegItems * kLegRows, kSpare = kScrollBar + 1, kRange = kSpare + 1;
 inline constexpr int kReason = kRange + 1;                                                            // three lines
 inline constexpr int kLoadout = kReason + L::kReasonLines, kChanges = kLoadout + 1, kHint = kChanges + 1;
 inline constexpr int kMapNote = kHint + 1, kProbe = kMapNote + 1, kToHost = kProbe + 1, kToJoin = kToHost + 1;
@@ -337,16 +339,16 @@ struct Range {
 /// <summary>Every group of numbers, in order: they tile 1..kCount without a gap or an overlap (a unit test holds it).</summary>
 inline constexpr Range kGroups[] = {
     {kBack, 6},       {kTab, kTabs * 3},   {kFlight, kFlightItems * kFlightRows}, {kFlightHead, 3}, {kPerf, 1},       {kLegHead, 4},
-    {kLeg, kLegItems * kLegRows}, {kUp, 3}, {kReason, L::kReasonLines},            {kLoadout, 1},    {kChanges, 1},   {kHint, 1},
+    {kLeg, kLegItems * kLegRows}, {kScrollBar, 3}, {kReason, L::kReasonLines},            {kLoadout, 1},    {kChanges, 1},   {kHint, 1},
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };
 
 /// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is over it).</summary>
 inline constexpr bool has_info_text(int item) {
-    if (item == kBack || item == kReady || item == kUp || item == kDown || item == kLoadout || item == kChanges) return true;
+    if (item == kBack || item == kReady || item == kScrollBar || item == kLoadout || item == kChanges) return true;
     if (item >= kTab && item < kTab + kTabs) return true;
     if (item >= kFlight && item < kFlightHead) return (item - kFlight) % kFlightItems == kFlBtn;
-    if (item >= kLeg && item < kUp) return (item - kLeg) % kLegItems == kLgBtn;
+    if (item >= kLeg && item < kScrollBar) return (item - kLeg) % kLegItems == kLgBtn;
     return item >= kNewWp && item <= kZoomOut;
 }
 }  // namespace v2
@@ -386,6 +388,8 @@ inline constexpr int kEmpty = kRange + 1, kError = kEmpty + 1, kProbe = kError +
 inline constexpr int kCount = kClose;
 inline constexpr v2::Range kGroups[] = {{kTitle, 2}, {kRow, kRowItems * kRows}, {kUp, 3}, {kEmpty, 1}, {kError, 1}, {kProbe, 1}, {kClose, 1}};
 }  // namespace changes
+// identify_screen tells the screens apart by the TEXTLIST at these numbers: the scroll bar list must not be one of them
+static_assert(v2::kScrollBar != v2::kProbe && v2::kScrollBar != changes::kProbe, "the scroll bar list must not be a probe");
 }  // namespace brief_item
 
 /// <summary>Characters the Address and Session password fields hold (TextBufferSize minus the terminator).</summary>

@@ -1422,6 +1422,15 @@ bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top
     return true;
 }
 
+int list_top(int item) {
+    void* l = list_of(item);
+    return l ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetTop))(l, nullptr) : -1;
+}
+
+void list_set_top(int item, int top) {
+    if (void* l = list_of(item)) reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, (std::max)(top, 0));
+}
+
 int list_selected(int item) {
     void* l = list_of(item);
     return l ? reinterpret_cast<ListGet_t>(vtable_slot(l, kListGetSelected))(l, nullptr) : -1;

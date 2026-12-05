@@ -118,6 +118,19 @@ inline int wheel_scroll(int scroll, int dir, int points, int rows) {
     return std::clamp(scroll + (dir < 0 ? -1 : dir > 0 ? 1 : 0), 0, detail::max_scroll(points, rows));
 }
 
+/// <summary>What the once-a-frame scroll bar sync does: the new list scroll and bar top, whether to push the scroll to the bar, whether the player moved the bar.</summary>
+struct BarSync {
+    int scroll, bar_top;
+    bool push, dirty;
+};
+/// <summary>`list_top` is the bar's top read now (-1: no list). A bar the player moved (list_top differs from bar_top) sets the scroll, clamped; else a scroll that differs from bar_top is pushed to the bar.</summary>
+inline BarSync bar_sync(int scroll, int bar_top, int list_top, int points, int rows) {
+    if (list_top < 0) return {scroll, bar_top, false, false};
+    if (list_top != bar_top) return {std::clamp(list_top, 0, detail::max_scroll(points, rows)), list_top, false, true};
+    if (scroll != bar_top) return {scroll, scroll, true, false};
+    return {scroll, bar_top, false, false};
+}
+
 /// <summary>Whether a toolbar button works now. Frozen (launched) wins over the lead's reason, which wins over the per-tool reasons.</summary>
 inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool can_edit, bool frozen, const std::wstring& lead_hint) {
     if (t == Tool::Prev || t == Tool::Next || t == Tool::ZoomIn || t == Tool::ZoomOut) return {true, L""};

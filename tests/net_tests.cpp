@@ -3750,7 +3750,8 @@ void lobby_splice_tests() {
                    has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
-                   has(scr, BI::kUp, L"TextStringID=TXT_LAZY_BRIEF_UP") && has(scr, BI::kDown, L"TextStringID=TXT_LAZY_BRIEF_DOWN") &&
+                   has(scr, BI::kScrollBar, L"MenuItemType=TEXTLIST") && has(scr, BI::kScrollBar, L"ScrollBarSetting=ScrollBarSetting") &&
+                   has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
@@ -16067,6 +16068,18 @@ void brief_v2_state_tests() {
         expect(B::wheel_scroll(3, -1, 11, 7) == 2, "v2_wheel_scroll: one row up");
         expect(B::wheel_scroll(4, 1, 11, 7) == 4, "v2_wheel_scroll: clamps at max_scroll");
         expect(B::wheel_scroll(0, 1, 7, 7) == 0 && B::wheel_scroll(0, 1, 3, 7) == 0, "v2_wheel_scroll: nothing when everything fits");
+    }
+    {  // v2_bar_sync
+        const B::BarSync moved = B::bar_sync(2, 2, 9, 11, 7);
+        expect(moved.dirty && !moved.push && moved.scroll == 4 && moved.bar_top == 9, "v2_bar_sync: a bar the player moved sets the scroll, clamped");
+        const B::BarSync low = B::bar_sync(5, 5, 1, 11, 7);
+        expect(low.dirty && low.scroll == 1 && low.bar_top == 1, "v2_bar_sync: the bar moved up");
+        const B::BarSync wheel = B::bar_sync(3, 2, 2, 11, 7);
+        expect(wheel.push && !wheel.dirty && wheel.scroll == 3 && wheel.bar_top == 3, "v2_bar_sync: a wheel move is pushed to the bar");
+        const B::BarSync same = B::bar_sync(3, 3, 3, 11, 7);
+        expect(!same.push && !same.dirty && same.scroll == 3 && same.bar_top == 3, "v2_bar_sync: nothing when both agree");
+        const B::BarSync none = B::bar_sync(3, 2, -1, 11, 7);
+        expect(!none.push && !none.dirty && none.scroll == 3 && none.bar_top == 2, "v2_bar_sync: nothing without a list");
     }
     {  // v2_toolbar_cap
         const R::Plan p = plan_of(44);
