@@ -1,10 +1,21 @@
-// The briefing screen's menu code (board 20, brief_item::v2). Stub for the one-screen layout: Back and Ready work, the rest of the
-// screen stays as spliced until the renderers of the v2 plan land here. Menu thread only.
+// The briefing screen's menu code (board 20, brief_item::v2): objective tabs, the flight table with its performance line and the legs
+// list. The pure texts and the selection rules are lobby_brief.h and brief_v2_state.h, the flat shapes deco (brief_deco.h), the menu
+// access lobby_screen.cpp's (lobby_menu.h) and the map brief_map.cpp's. See lazy-sf2-recon: recon-notes §36, §39, §41.
+// Menu thread only. The module is pinned, so the globals below outlive a screen: the selection carries from one opening to the next.
 #include <windows.h>
 
+#include <algorithm>
+#include <cmath>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "hooks/brief_glyphs.h"
+#include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/perf_data.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -12,25 +23,352 @@ namespace {
 
 namespace M = lobby_menu;
 namespace I = brief_item::v2;
+namespace L = brief_layout::v2;
+namespace D = deco;
 
 bool g_open = false;
+brief::State g_st;
+int g_flight_top = 0;  // the first flight row shown (the table holds four)
+route::Plan g_plan;
+std::vector<brief::Group> g_groups;
+std::vector<net::RouteEdit> g_edits;
+std::vector<int> g_flights;  // the plan indexes of the shown group
+std::vector<int> g_movable;  // none yet: the map rewrite (Task 7) decides what can be dragged
+int g_unit = 0;
+std::wstring g_note;
+ULONGLONG g_note_until = 0;
+ULONGLONG g_next = 0;
+bool g_dirty = true;
+uint32_t g_plan_serial = 0;
+perf::Card g_card;
+struct CardKey {
+    int flight = -1;
+    std::string type;
+    bool known = false;
+    std::vector<net::LoadoutStation> stations;
+} g_card_key;
+
+void txt(int item, const std::wstring& text) { M::set_text(item, text.empty() ? L" " : text.c_str()); }
+
+void note(const std::wstring& text) {
+    g_note = text;
+    g_note_until = GetTickCount64() + 8000;
+    g_dirty = true;
+}
+
+int display_unit() {
+    int v = 0;
+    return game_option_int(L"GameplayOptions", L"DisplayUnit", &v) ? v : 0;
+}
+
+bool valid_flight(int f) { return f >= 0 && static_cast<size_t>(f) < g_plan.flights.size(); }
+const route::Flight& flight_at(int f) { return g_plan.flights[static_cast<size_t>(f)]; }
 
 /// <summary>Back to the lobby screen the session is on (the hidden go-to items hold the destinations).</summary>
 void go_back() { M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? I::kToHost : I::kToJoin); }
+
+// ---- the performance line of the selected flight ----
+
+void refresh_card() {
+    if (!valid_flight(g_st.flight)) {
+        g_card = perf::Card{};
+        g_card_key = CardKey{};
+        return;
+    }
+    CardKey k;
+    k.flight = g_st.flight;
+    k.type = flight_at(g_st.flight).type;
+    k.known = loadout_flight_stations(g_st.flight, &k.stations);
+    if (g_card_key.flight == k.flight && g_card_key.type == k.type && g_card_key.known == k.known && g_card_key.stations == k.stations) return;
+    g_card_key = k;
+    g_card = perf::Card{};
+    if (const std::optional<perf::Aircraft> a = perf::load_aircraft(k.type)) {
+        std::vector<perf::StationLoad> load;
+        for (const net::LoadoutStation& s : k.stations) load.push_back({s.station, s.quantity, s.weapon, s.rack});
+        g_card = perf::card(*a, perf::load_stores(k.type, load));
+        if (!k.known) {  // the loadout is not loaded here yet: the power would be for a clean aircraft
+            g_card.cruise_power = perf::kNaN;
+            g_card.over = false;
+        }
+    }
+}
+
+// ---- reading the plan ----
+
+/// <summary>Reads the plan, the log and the groups again and keeps the selection valid. False when there is nothing to show.</summary>
+bool refresh_data() {
+    g_dirty = false;
+    g_unit = display_unit();
+    const route::Plan fresh = route_current_plan();
+    const bool changed = fresh.flights.size() != g_plan.flights.size() || !brief::same_plan(fresh, g_plan);
+    g_plan = fresh;
+    route_entries(&g_edits);
+    if (std::string refusal; route_poll_refusal(&refusal)) {
+        LOG("brief: the host refused this pilot's change: %s", refusal.c_str());
+        note(picker::wide(refusal));
+    }
+    g_groups = brief::groups(g_plan);
+    g_flights.clear();
+    if (g_plan.flights.empty() || g_groups.empty()) {
+        g_st.flight = g_st.wp = -1;
+        g_st.scroll = 0;
+        return false;
+    }
+    g_st.group = std::clamp(g_st.group, 0, static_cast<int>(g_groups.size()) - 1);
+    g_flights = g_groups[static_cast<size_t>(g_st.group)].flights;
+    if (changed) {
+        g_st = brief::on_plan_changed(g_st, g_plan);
+        if (g_st.wp >= 0) g_st = brief::select_wp(g_st, g_plan, g_st.wp, L::kLegRows);  // the scroll never passes max_scroll
+    }
+    if (std::find(g_flights.begin(), g_flights.end(), g_st.flight) == g_flights.end()) g_st = brief::select_flight(g_st, g_plan, g_flights.front());
+    return true;
+}
+
+// ---- drawing ----
+
+void clear_cells(int first, int count) {
+    for (int i = 0; i < count; ++i) txt(first + i, L"");
+}
+
+void render_none(std::vector<D::Box>& boxes) {
+    txt(I::kMission, L"");
+    for (int t = 0; t < I::kTabs; ++t) {
+        txt(I::kTabText + t, L"");
+        txt(I::kTabSel + t, L"");
+    }
+    for (int r = 0; r < I::kFlightRows; ++r) clear_cells(I::flight_item(r, 0), I::kFlightItems);
+    for (int r = 0; r < I::kLegRows; ++r) clear_cells(I::leg_item(r, 0), I::kLegItems);
+    txt(I::kPerf, L"");
+    txt(I::kRange, L"");
+    txt(I::kUp, L"");
+    txt(I::kDown, L"");
+    clear_cells(I::kReason, L::kReasonLines);
+    txt(I::kMapNote, g_plan.flights.empty() ? L"No shared mission yet: the host shares one first." : L"No friendly flight has an objective in this mission.");
+    txt(I::kHint, L"");
+    brief_deco_set(boxes);
+}
+
+/// <summary>The cell of a leg row in the variant of its colour (normal, blue when selected, amber, red).</summary>
+void leg_cell(int r, int normal, int sel, int amber, int warn, const std::wstring& text, uint32_t colour) {
+    const int which = colour == D::kTextSelected ? sel : colour == D::kAmber ? amber : colour == D::kTextRed ? warn : normal;
+    for (const int v : {normal, sel, amber, warn})
+        if (v >= 0) txt(I::leg_item(r, v), v == which ? text : std::wstring());
+}
+
+void render(const M::Who& who, bool have) {
+    std::vector<D::Box> boxes;
+    // the stock frame is under the backdrop: its bars are drawn again
+    boxes.push_back(D::filled(L::kTopBar.x, L::kTopBar.y, L::kTopBar.w, L::kTopBar.h, 0x050607));
+    boxes.push_back(D::filled(L::kBar.x, L::kBar.y, L::kBar.w, L::kBar.h, D::kTab));
+    boxes.push_back(D::filled(L::kHintStrip.x, L::kHintStrip.y, L::kHintStrip.w, L::kHintStrip.h, 0x050607));
+    boxes.push_back(D::outlined(L::kMap.x - 1, L::kMap.y - 1, L::kMap.w + 2, L::kMap.h + 2, D::kEdge));
+    boxes.push_back(D::framed(L::kLoadoutBox.x, L::kLoadoutBox.y, L::kLoadoutBox.w, L::kLoadoutBox.h, D::kTab, D::kEdge));
+    boxes.push_back(D::framed(L::kChangesBox.x, L::kChangesBox.y, L::kChangesBox.w, L::kChangesBox.h, D::kTab, D::kEdge));
+    boxes.push_back(D::framed(L::kFlights.x, L::kFlights.y, L::kFlights.w, L::kFlights.h, D::kPanel, D::kEdge));
+    boxes.push_back(D::filled(L::kFlights.x, L::kFlightRuleY, L::kFlights.w, 1, D::kEdge));
+    boxes.push_back(D::framed(L::kLegs.x, L::kLegs.y, L::kLegs.w, L::kLegs.h, D::kPanel, D::kEdge));
+    boxes.push_back(D::filled(L::kLegs.x, L::kLegRuleY, L::kLegs.w, 1, D::kEdge));
+    boxes.push_back(D::framed(L::kReasonBox.x, L::kReasonBox.y, L::kReasonBox.w, L::kReasonBox.h, D::kBack, D::kEdge));
+    if (!have) {
+        render_none(boxes);
+        return;
+    }
+    const int origin = world_mission_clock();
+    txt(I::kMission, brief::mission_line(g_plan, brief_theatre_name(), origin));
+    txt(I::kMapNote, L"");
+
+    // objective tabs
+    for (int t = 0; t < I::kTabs; ++t) {
+        const bool exists = t < static_cast<int>(g_groups.size());
+        const bool sel = exists && t == g_st.group;
+        const std::wstring label = exists ? picker::fit(brief::group_label(g_groups[static_cast<size_t>(t)]), L::kTabChars) : std::wstring();
+        txt(I::kTabText + t, sel ? L"" : label);
+        txt(I::kTabSel + t, sel ? label : L"");
+        const int x = L::kTabX + L::kTabStep * t;
+        if (exists) boxes.push_back(sel ? D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kPanel, D::kTextSelected) : D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kBack, D::kEdge));
+    }
+
+    // flight table
+    const int total = static_cast<int>(g_flights.size());
+    const int sel_pos = static_cast<int>(std::find(g_flights.begin(), g_flights.end(), g_st.flight) - g_flights.begin());
+    g_flight_top = brief::window_top(g_flight_top, sel_pos < total ? sel_pos : -1, total, I::kFlightRows);
+    const std::vector<brief::TimingRow> trows = brief::timing_table(g_plan, g_flights, nullptr, g_unit, origin);
+    for (int r = 0; r < I::kFlightRows; ++r) {
+        const int k = g_flight_top + r;
+        if (k >= total) {
+            clear_cells(I::flight_item(r, 0), I::kFlightItems);
+            continue;
+        }
+        const int fi = g_flights[static_cast<size_t>(k)];
+        const route::Flight& f = flight_at(fi);
+        const bool sel = fi == g_st.flight;
+        const int y = L::kFlightY + L::kFlightStep * r;
+        if (sel) boxes.push_back(D::filled(L::kFlights.x + 4, y, L::kFlights.w - 8, L::kFlightStep - 2, D::kTab));
+        boxes.push_back(D::filled(L::kFlightClickX, y + 14, 14, 4, briefmap::flight_colour(static_cast<size_t>(k))));
+        const std::wstring name = picker::fit(brief::detail::wide(f.name), L::kFlightNameChars);
+        const brief::TimingRow& tr = trows[static_cast<size_t>(k)];
+        const bool wrong = brief::tot_wrong(f);
+        txt(I::flight_item(r, I::kFlName), sel ? L"" : name);
+        txt(I::flight_item(r, I::kFlNameSel), sel ? name : L"");
+        txt(I::flight_item(r, I::kFlTakeoff), tr.takeoff);
+        txt(I::flight_item(r, I::kFlTakeoffAmber), L"");
+        txt(I::flight_item(r, I::kFlTot), !f.set_tot && !wrong ? tr.tot : L"");
+        txt(I::flight_item(r, I::kFlTotAmber), f.set_tot && !wrong ? tr.tot : L"");
+        txt(I::flight_item(r, I::kFlTotWarn), wrong ? tr.tot : L"");
+    }
+
+    // the performance line
+    std::wstring perf;
+    if (valid_flight(g_st.flight)) {
+        refresh_card();
+        const route::Flight& f = flight_at(g_st.flight);
+        const brief::CardText ct = brief::card_text(g_card, g_unit);
+        perf = picker::fit(brief::perf_line(brief::detail::wide(f.type), brief::detail::wide(picker::task_text(f.mission_type.c_str())), ct.speeds[2].value, ct.power),
+                           L::kPerfChars);
+    }
+    txt(I::kPerf, perf);
+
+    // the legs list
+    int shown = 0;
+    if (valid_flight(g_st.flight)) {
+        const route::Flight& f = flight_at(g_st.flight);
+        const std::vector<brief::LegRowV2> rows = brief::leg_rows(f, {}, g_st.flight, g_unit, origin, g_st.wp);
+        const int n = static_cast<int>(rows.size());
+        g_st.scroll = std::clamp(g_st.scroll, 0, brief::detail::max_scroll(n, I::kLegRows));
+        shown = n;
+        for (int r = 0; r < I::kLegRows; ++r) {
+            const int k = g_st.scroll + r;
+            if (k >= n) {
+                clear_cells(I::leg_item(r, 0), I::kLegItems);
+                continue;
+            }
+            const brief::LegRowV2& lr = rows[static_cast<size_t>(k)];
+            const int y = L::kLegY + L::kLegStep * r;
+            if (lr.issue) boxes.push_back(D::framed(L::kLegRowsBox.x + 4, y, L::kLegRowsBox.w - 8, L::kLegStep - 2, 0x3a2020, D::kTextRed));
+            else if (lr.selected) boxes.push_back(D::filled(L::kLegRowsBox.x + 4, y, L::kLegRowsBox.w - 8, L::kLegStep - 2, D::kTab));
+            leg_cell(r, I::kLgName, I::kLgNameSel, -1, -1, picker::fit(lr.name, L::kLegNameChars), lr.colour);
+            leg_cell(r, I::kLgSpeed, I::kLgSpeedSel, I::kLgSpeedAmber, -1, lr.speed, lr.speed_colour);
+            leg_cell(r, I::kLgAlt, I::kLgAltSel, I::kLgAltAmber, -1, lr.alt, lr.alt_colour);
+            leg_cell(r, I::kLgArrive, I::kLgArriveSel, -1, I::kLgArriveWarn, lr.arrive, lr.arrive_colour);
+        }
+    } else {
+        for (int r = 0; r < I::kLegRows; ++r) clear_cells(I::leg_item(r, 0), I::kLegItems);
+    }
+    const bool scrolls = shown > I::kLegRows;
+    txt(I::kUp, scrolls ? brief::kUp : L"");
+    txt(I::kDown, scrolls ? brief::kDown : L"");
+    txt(I::kRange, scrolls ? brief::range_text(g_st.scroll, I::kLegRows, shown) : L"");
+    clear_cells(I::kReason, L::kReasonLines);  // the plan checks fill it (Task 6b2)
+
+    // the hint strip: the newest note or change, else how to read the screen
+    std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : brief::banner_text(g_edits);
+    if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
+    txt(I::kHint, picker::fit(hint, 100));
+    (void)who;
+    brief_deco_set(boxes);
+}
+
+// ---- clicks ----
+
+void select_group(int t) {
+    if (t < 0 || t >= static_cast<int>(g_groups.size()) || t == g_st.group) return;
+    g_st.group = t;
+    g_flight_top = 0;
+    const std::vector<int>& fl = g_groups[static_cast<size_t>(t)].flights;
+    g_st = brief::select_flight(g_st, g_plan, fl.empty() ? -1 : fl.front());
+    LOG("brief: objective %d of %d", t + 1, static_cast<int>(g_groups.size()));
+}
+
+void select_flight(int fi) {
+    if (fi == g_st.flight) return;
+    g_st = brief::select_flight(g_st, g_plan, fi);
+    LOG("brief: flight %d selected", fi);
+}
+
+void select_leg(int wp) { g_st = brief::select_wp(g_st, g_plan, wp, L::kLegRows); }
+
+/// <summary>A client the join screen would follow into the host's Launch goes back toward it at once (the roster's launch count
+/// outlives the screens). Anyone else, a pilot already flown or not Ready, stays and reads.</summary>
+bool client_launched() {
+    static uint32_t told = 0;
+    if (net_session_role() != NetRole::Client) return false;
+    net::LobbyRosterMsg m;
+    uint32_t rtt = 0;
+    if (!world_lobby_roster(&m, &rtt) || !M::launch_follow_due()) return false;
+    if (told != m.launch_seq) {
+        told = m.launch_seq;
+        LOG("brief: the host launched (Launch %u); back to the join screen", m.launch_seq & ~net::kLaunchFlying);
+    }
+    go_back();
+    return true;
+}
+
+/// <summary>The map's flights, for the open screen. The map still draws as the v1 overview did (Task 7 rewrites it).</summary>
+void map_state(BriefMapState* s) {
+    s->plan = &g_plan;
+    s->flights = &g_flights;
+    s->editable = &g_movable;
+    s->selected = std::find(g_flights.begin(), g_flights.end(), g_st.flight) != g_flights.end() ? g_st.flight : -1;
+    s->selected_wp = g_st.wp;
+    s->overview = true;
+    s->serial = g_plan_serial;
+}
+
+void map_events() {
+    BriefMapEvent e;
+    while (brief_map_poll(&e)) {
+        if (!valid_flight(e.flight) || std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) continue;
+        if (e.flight != g_st.flight) select_flight(e.flight);
+        if (e.kind == BriefMapEvent::Kind::PickWaypoint && e.wp >= 0) select_leg(e.wp);
+        g_dirty = true;
+    }
+}
 
 }  // namespace
 
 void brief_screen_open() {
     g_open = true;
+    g_dirty = true;
+    g_next = 0;
+    g_card_key = CardKey{};
+    g_flight_top = 0;
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
+    brief_deco_open();
+    brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
     LOG("lobby: brief screen opened");
 }
 
-void brief_screen_close() { g_open = false; }
+void brief_screen_close() {
+    g_open = false;
+    brief_map_close();
+    brief_deco_close();
+    LOG("lobby: brief screen closed");
+}
 
-void brief_screen_event(const int* /*ev*/) {}
+void brief_screen_event(const int* ev) {
+    if (g_open) brief_map_event(ev);
+}
 
-void brief_screen_frame() {}
+void brief_screen_frame() {
+    if (!g_open) return;
+    if (client_launched()) return;
+    const ULONGLONG now = GetTickCount64();
+    static M::Who who;
+    static bool have = false;
+    if (g_dirty || now >= g_next) {
+        g_next = now + 500;
+        who = M::who();
+        have = refresh_data();
+        render(who, have);
+        ++g_plan_serial;
+    }
+    if (have) {
+        BriefMapState map;
+        map_state(&map);
+        brief_map_frame(map);
+        map_events();
+    }
+}
 
 void brief_screen_click(int item) {
     if (!g_open) return;
@@ -42,8 +380,28 @@ void brief_screen_click(int item) {
         } else {
             std::wstring msg;
             M::toggle_ready(&msg);
+            note(msg);
         }
+    } else if (item >= I::kTab && item < I::kTab + I::kTabs) {
+        select_group(item - I::kTab);
+    } else if (item == I::kUp || item == I::kDown) {
+        if (valid_flight(g_st.flight)) {
+            const int n = static_cast<int>(flight_at(g_st.flight).wps.size());
+            g_st.scroll = std::clamp(g_st.scroll + (item == I::kDown ? 1 : -1), 0, brief::detail::max_scroll(n, I::kLegRows));
+        }
+    } else {
+        for (int r = 0; r < I::kFlightRows; ++r)
+            if (item == I::flight_item(r, I::kFlBtn)) {
+                const size_t k = static_cast<size_t>(g_flight_top + r);
+                if (k < g_flights.size()) select_flight(g_flights[k]);
+            }
+        for (int r = 0; r < I::kLegRows; ++r)
+            if (item == I::leg_item(r, I::kLgBtn) && valid_flight(g_st.flight)) {
+                const int k = g_st.scroll + r;
+                if (k < static_cast<int>(flight_at(g_st.flight).wps.size())) select_leg(k);
+            }
     }
+    g_dirty = true;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

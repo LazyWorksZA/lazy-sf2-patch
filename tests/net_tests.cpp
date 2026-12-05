@@ -15450,6 +15450,22 @@ void brief_v2_state_tests() {
         expect(B::range_text(2, 7, 9) == std::wstring(L"3") + B::kRangeDash + L"9 of 9", "v2_range_text: clamped to the total");
         expect(B::range_text(0, 7, 0).empty(), "v2_range_text: no rows");
     }
+    {  // v2_window_top
+        expect(B::window_top(0, 5, 6, 4) == 2, "v2_window_top: scrolls down to the selected row");
+        expect(B::window_top(3, 1, 6, 4) == 1, "v2_window_top: scrolls up to it");
+        expect(B::window_top(1, 2, 6, 4) == 1, "v2_window_top: a visible row does not move it");
+        expect(B::window_top(9, -1, 3, 4) == 0 && B::window_top(0, 0, 0, 4) == 0, "v2_window_top: short lists stay at the top");
+    }
+    {  // v2_perf_line_tot_wrong
+        expect(B::perf_line(L"A-4B", L"Strike", L"294 kt", L"40% mil") == L"A-4B \u00B7 Strike \u00B7 cruise 294 kt \u00B7 power 40% mil", "v2_perf_line");
+        R::Flight f = board_flight();
+        expect(!B::tot_wrong(f), "v2_tot_wrong: not set by hand");
+        f.set_tot = true;
+        f.tot_target = *R::tot(f);
+        expect(!B::tot_wrong(f), "v2_tot_wrong: on target");
+        f.tot_target += 30.0f;
+        expect(B::tot_wrong(f), "v2_tot_wrong: off by 30 s");
+    }
 }
 
 void lobby_brief_tests() {

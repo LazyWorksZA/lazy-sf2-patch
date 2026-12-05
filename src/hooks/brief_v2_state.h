@@ -166,4 +166,26 @@ inline std::wstring range_text(int scroll, int visible_rows, int total) {
     return std::to_wstring(first) + kRangeDash + std::to_wstring(last) + L" of " + std::to_wstring(total);
 }
 
+/// <summary>The first row of a list of `total` rows `rows` high that shows row `selected` (-1: none), moving `current` the least.</summary>
+inline int window_top(int current, int selected, int total, int rows) {
+    const int n = (std::max)(1, rows);
+    int top = std::clamp(current, 0, (std::max)(0, total - n));
+    if (selected >= 0) {
+        if (selected < top) top = selected;
+        else if (selected >= top + n) top = selected - n + 1;
+    }
+    return std::clamp(top, 0, (std::max)(0, total - n));
+}
+
+/// <summary>"A-4B · Strike · cruise 294 kt · power 40% mil"; `cruise` and `power` are already dashes when unknown.</summary>
+inline std::wstring perf_line(const std::wstring& type, const std::wstring& task, const std::wstring& cruise, const std::wstring& power) {
+    return type + L" \u00B7 " + task + L" \u00B7 cruise " + cruise + L" \u00B7 power " + power;
+}
+
+/// <summary>A TOT the lead asked for that the flight does not hold (the table shows it red).</summary>
+inline bool tot_wrong(const route::Flight& f) {
+    const std::optional<float> t = route::tot(f);
+    return f.set_tot && t && std::isfinite(f.tot_target) && std::fabs(*t - f.tot_target) > route::kTotTolerance;
+}
+
 }  // namespace LazyWorks::SF2Patch::brief

@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **One briefing screen (in progress).** "Briefing..." on the host and join screens now opens a single briefing screen (the map, the flights and legs on the right, Loadout..., Changes..., Back and Ready in the grey bar) instead of the stock Hangar, and the separate Brief button and its four pages are gone. This step lays the screen out; its map, tables and buttons are filled in by the next changes.
+- **One briefing screen (in progress).** "Briefing..." on the host and join screens now opens a single briefing screen (the map, the flights and legs on the right, Loadout..., Changes..., Back and Ready in the grey bar) instead of the stock Hangar, and the separate Brief button and its four pages are gone. The objective tabs, the flight table (take-off, TOT, performance line) and the legs list now show the plan; the toolbar, edit box and checks follow.
 
 ## 1.2.0-alpha
 
