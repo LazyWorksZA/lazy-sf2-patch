@@ -265,7 +265,7 @@ void update_ready_and_loadout(const M::Who& who) {
     if (g_ready_shown != (ready ? 1 : 0)) {
         g_ready_shown = ready ? 1 : 0;
         g_ready_since = g_edits.empty() ? 0 : g_edits.back().seq;
-        txt(I::kReadyLabel, ready ? std::wstring() : who.host ? L"Done" : L"Ready");  // the host's button goes back to the lobby: "Done", as in the Hangar
+        txt(I::kReadyLabel, ready ? std::wstring() : who.host ? lobby_text(L"TXT_LAZY_LOBBY_DONE") : L"Ready");  // the host's button goes back to the lobby: "Done", as in the Hangar
         txt(I::kReadyOn, brief::ready_label(who.host, ready));
     }
     const brief::ToolState ls = brief::loadout_state(who.you);

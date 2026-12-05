@@ -809,6 +809,8 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
+    // The host's Done button on the brief shares the Ready button's items: its tooltip is the hangar Done one.
+    if (wcscmp(key, L"TXT_LAZY_BRIEF_READY_INFO") == 0 && net_session_role() == NetRole::Host) return lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO");
     if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0 || wcsncmp(key, L"TXT_LAZY_BRIEF_", 15) == 0) {
         for (const LobbyText& t : kLobbyTexts) {
             if (wcscmp(key, t.key) == 0) return t.text;
