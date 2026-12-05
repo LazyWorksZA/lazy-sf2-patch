@@ -108,8 +108,9 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
 /// <summary>One row of the legs list: a waypoint with its speed, altitude (display unit, no suffix) and arrival.</summary>
 struct LegRowV2 {
     std::wstring name, speed, alt, arrive;
-    uint32_t colour = 0;
+    uint32_t colour = 0, speed_colour = 0, alt_colour = 0, arrive_colour = 0;  // colour = the name; the cells follow board 20
     bool selected = false;
+    bool issue = false;  // a check failed on this point (the row also gets the red highlight)
 };
 
 namespace detail {
@@ -132,8 +133,7 @@ inline std::wstring leg_name(const route::Flight& f, size_t i) {
 
 }  // namespace detail
 
-/// <summary>The rows for every waypoint of a flight, named by the waypoint. Colour, one per row: red (an issue on the point), else selected,
-/// else amber (speed or altitude set by hand), else the default.</summary>
+/// <summary>The rows for every waypoint of a flight, named by the waypoint, with a colour per cell (see LegRowV2).</summary>
 inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<route::Issue>& issues, int flight, int unit, int clock_origin,
                                       int selected_wp) {
     std::vector<LegRowV2> rows;
@@ -147,10 +147,23 @@ inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<
         r.selected = static_cast<int>(i) == selected_wp;
         bool issue = false;
         for (const route::Issue& is : issues) issue = issue || (is.flight == flight && is.wp == static_cast<int>(i));
-        r.colour = issue ? deco::kTextRed : r.selected ? deco::kTextSelected : (w.set_speed || w.set_alt) ? deco::kAmber : deco::kTextDefault;
+        r.issue = issue;
+        // A selected row is blue all through; else amber marks only a Speed or Alt set by hand and red only the Arrive of a leg with an issue.
+        auto cell = [&](uint32_t special) { return r.selected ? deco::kTextSelected : special; };
+        r.colour = cell(deco::kTextDefault);
+        r.speed_colour = cell(w.set_speed ? deco::kAmber : deco::kTextDefault);
+        r.alt_colour = cell(w.set_alt ? deco::kAmber : deco::kTextDefault);
+        r.arrive_colour = cell(issue ? deco::kTextRed : deco::kTextDefault);
         rows.push_back(std::move(r));
     }
     return rows;
+}
+
+/// <summary>"1-7 of 9" for the rows shown from `scroll`; empty without rows.</summary>
+inline std::wstring range_text(int scroll, int visible_rows, int total) {
+    if (total <= 0) return L"";
+    const int first = (std::min)(scroll, total - 1) + 1, last = (std::min)(scroll + (std::max)(1, visible_rows), total);
+    return std::to_wstring(first) + kRangeDash + std::to_wstring(last) + L" of " + std::to_wstring(total);
 }
 
 }  // namespace LazyWorks::SF2Patch::brief

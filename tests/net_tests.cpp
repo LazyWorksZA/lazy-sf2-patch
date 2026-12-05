@@ -15429,19 +15429,26 @@ void brief_v2_state_tests() {
         expect(ok, "v2_rows_named_by_start");
         expect(rows[0].arrive == L"13:29:30" && rows[0].alt == L"0", "v2_rows_named_by_start: first row arrives at the take-off time");
     }
-    {  // v2_rows_colours
+    {  // v2_rows_colours: per cell, as board 20 shows
         R::Flight f = board_flight();
-        f.wps[4].set_speed = true;  // amber
-        f.wps[6].set_alt = true;    // amber and selected: selected wins
-        std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
+        f.wps[4].set_speed = true;
+        f.wps[6].set_alt = true;
+        const std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
         std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
-        expect(rows[3].colour == D::kTextRed && !rows[3].selected, "v2_rows_colours: issue row is red");
-        expect(rows[6].colour == D::kTextSelected && rows[6].selected, "v2_rows_colours: selected is the selected blue");
-        expect(rows[4].colour == D::kAmber, "v2_rows_colours: set by hand is amber");
-        expect(rows[1].colour == D::kTextDefault, "v2_rows_colours: the other flight's issue and flight-row issues do not colour it");
+        expect(rows[3].arrive_colour == D::kTextRed && rows[3].colour == D::kTextDefault && rows[3].issue, "v2_rows_colours: only the Arrive cell of an issue leg is red");
+        expect(rows[4].speed_colour == D::kAmber && rows[4].alt_colour == D::kTextDefault && rows[4].arrive_colour == D::kTextDefault, "v2_rows_colours: amber only on the cell set by hand");
+        expect(rows[6].selected && rows[6].colour == D::kTextSelected && rows[6].alt_colour == D::kTextSelected && rows[6].speed_colour == D::kTextSelected &&
+                   rows[6].arrive_colour == D::kTextSelected,
+               "v2_rows_colours: a selected row is blue all through, even with a set-by-hand cell");
+        expect(!rows[1].issue && rows[1].arrive_colour == D::kTextDefault, "v2_rows_colours: another flight's and flight-row issues do not colour it");
         rows = B::leg_rows(f, issues, 0, 0, 0, 3);
-        expect(rows[3].colour == D::kTextRed && rows[3].selected, "v2_rows_colours: red beats selected");
+        expect(rows[3].selected && rows[3].arrive_colour == D::kTextSelected && rows[3].issue, "v2_rows_colours: selected wins over the red cell");
         expect(D::kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D::kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
+    }
+    {  // v2_range_text
+        expect(B::range_text(0, 7, 9) == std::wstring(L"1") + B::kRangeDash + L"7 of 9", "v2_range_text: first page");
+        expect(B::range_text(2, 7, 9) == std::wstring(L"3") + B::kRangeDash + L"9 of 9", "v2_range_text: clamped to the total");
+        expect(B::range_text(0, 7, 0).empty(), "v2_range_text: no rows");
     }
 }
 
