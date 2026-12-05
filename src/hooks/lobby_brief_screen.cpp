@@ -258,6 +258,9 @@ void update_tools(const M::Who& who) {
 int g_ready_shown = -1;   // -1 unknown, 0 not ready (or the host), 1 ready: what the Ready texts show
 uint32_t g_ready_since = 0;  // the newest change number seen when Ready went on: only a newer change replaces the ready hint
 int g_loadout_on = -1;    // the Loadout button's enabled state as last set
+int g_bar_rows = -1;      // the rows the scroll bar's list holds (one per point); -1 until filled on this screen open
+int g_bar_top = 0;        // the bar's top row as we last pushed or read it
+bool g_bar_logged = false;  // "scroll bar moves the legs list" is logged once per session
 bool g_wheel_logged = false;  // "wheel scrolls the legs list" is logged once per brief session
 int g_hover = 0;            // the item with a game tooltip under the pointer as last seen: a change redraws the hint at once
 bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
@@ -277,6 +280,39 @@ void update_ready_and_loadout(const M::Who& who) {
     if (on != g_loadout_on && M::set_enabled(I::kLoadout, ls.enabled)) g_loadout_on = on;
 }
 
+/// <summary>Gives the scroll bar's TEXTLIST one blank row per point, so the game draws its bar when they do not all fit; the top follows the legs list.</summary>
+void fill_bar(int rows) {
+    if (rows == g_bar_rows) return;
+    picker::ListRow blank;
+    blank.cell[0] = L" ";
+    const std::vector<picker::ListRow> list(static_cast<size_t>(rows), blank);
+    if (!M::list_fill(I::kScrollBar, list, true, -1, I::kLegRows)) return;
+    if (g_bar_rows < 0) LOG("brief: legs scroll bar filled (%d rows)", rows);
+    g_bar_rows = rows;
+    M::list_set_top(I::kScrollBar, g_st.scroll);
+    g_bar_top = g_st.scroll;
+}
+
+/// <summary>Once a frame: the bar the player moved moves the legs list, and a list moved otherwise (wheel, selection) moves the bar.</summary>
+void sync_bar() {
+    const int n = valid_flight(g_st.flight) ? static_cast<int>(flight_at(g_st.flight).wps.size()) : 0;
+    if (g_bar_rows != n) {
+        g_dirty = true;  // the next render refills the bar first
+        return;
+    }
+    const brief::BarSync s = brief::bar_sync(g_st.scroll, g_bar_top, M::list_top(I::kScrollBar), n, I::kLegRows);
+    if (s.push) M::list_set_top(I::kScrollBar, s.scroll);
+    if (s.dirty) {
+        g_dirty = true;
+        if (!g_bar_logged) {
+            g_bar_logged = true;
+            LOG("brief: scroll bar moves the legs list");
+        }
+    }
+    g_st.scroll = s.scroll;
+    g_bar_top = s.bar_top;
+}
+
 void render_none(std::vector<D::Box>& boxes) {
     txt(I::kMission, L"");
     for (int t = 0; t < I::kTabs; ++t) {
@@ -287,8 +323,7 @@ void render_none(std::vector<D::Box>& boxes) {
     for (int r = 0; r < I::kLegRows; ++r) clear_cells(I::leg_item(r, 0), I::kLegItems);
     txt(I::kPerf, L"");
     txt(I::kRange, L"");
-    txt(I::kUp, L"");
-    txt(I::kDown, L"");
+    fill_bar(0);
     clear_cells(I::kReason, L::kReasonLines);
     txt(I::kMapNote, g_plan.flights.empty() ? L"No shared mission yet: the host shares one first." : L"No friendly flight has an objective in this mission.");
     txt(I::kHint, L"");
@@ -407,8 +442,7 @@ void render(const M::Who& who, bool have) {
         for (int r = 0; r < I::kLegRows; ++r) clear_cells(I::leg_item(r, 0), I::kLegItems);
     }
     const bool scrolls = shown > I::kLegRows;
-    txt(I::kUp, scrolls ? brief::kUp : L"");
-    txt(I::kDown, scrolls ? brief::kDown : L"");
+    fill_bar(shown);
     txt(I::kRange, scrolls ? brief::range_text(g_st.scroll, I::kLegRows, shown) : L"");
     const route::Issue* told = shown_issue();
     const std::vector<std::wstring> reason =
@@ -1059,6 +1093,8 @@ void brief_screen_open() {
     g_leave_ok_at = 0;
     g_tip_logged = false;
     g_wheel_logged = false;
+    g_bar_rows = -1;
+    g_bar_top = 0;
     g_hover = 0;
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
@@ -1148,6 +1184,7 @@ void brief_screen_frame() {
         g_hover = hover;
         g_dirty = true;
     }
+    sync_bar();
     if (g_dirty || now >= g_next) {
         g_next = now + 500;
         who = M::who();
@@ -1202,11 +1239,6 @@ void brief_screen_click(int item) {
         select_group(item - I::kTab);
     } else if (item >= I::kNewWp && item <= I::kZoomOut) {
         tool_click(item - I::kNewWp);
-    } else if (item == I::kUp || item == I::kDown) {
-        if (valid_flight(g_st.flight)) {
-            const int n = static_cast<int>(flight_at(g_st.flight).wps.size());
-            g_st.scroll = std::clamp(g_st.scroll + (item == I::kDown ? 1 : -1), 0, brief::detail::max_scroll(n, I::kLegRows));
-        }
     } else {
         for (int r = 0; r < I::kFlightRows; ++r)
             if (item == I::flight_item(r, I::kFlBtn)) {

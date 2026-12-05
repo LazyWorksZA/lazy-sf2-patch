@@ -28,13 +28,19 @@ bool open_popup(const wchar_t* name);
 void close_popup();
 /// <summary>The item under the pointer (0: none), as the stock click test reads it; for the menu event hook.</summary>
 int pointer_item();
-/// <summary>The item under the pointer (pointer_item) if it is in 1..count and `has_info` accepts it (it has an info text), else 0.</summary>
+/// <summary>The item number the pointer is over right now (0: none), from the screen's hover index: no press needed, unlike pointer_item.</summary>
+int hovered_item();
+/// <summary>The hovered item (hovered_item) if it is in 1..count and `has_info` accepts it (it has an info text), else 0.</summary>
 int hovered_item_where(bool (*has_info)(int item), int count);
 /// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
 void post(int cmd, int arg);
 /// <summary>Replaces the rows of the TEXTLIST `item` (the scroll position kept when keep_top) and selects `selected` (-1: none).
 /// False if the list is not the one analysed.</summary>
 bool list_fill(int item, const std::vector<picker::ListRow>& rows, bool keep_top, int selected, int visible_rows);
+/// <summary>The top row of the TEXTLIST `item` (its scroll position); -1 when the item is not a list.</summary>
+int list_top(int item);
+/// <summary>Sets the top row of the TEXTLIST `item` (moves its scroll bar too); no-op when the item is not a list.</summary>
+void list_set_top(int item, int top);
 int list_selected(int item);  // -1: none
 void list_select(int item, int row);
 
