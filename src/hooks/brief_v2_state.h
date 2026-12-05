@@ -89,17 +89,18 @@ inline State on_plan_changed(State s, const route::Plan& p) {
     return s;
 }
 
-/// <summary>The point NEW_WP inserts after: the selected waypoint (the first when none is selected). None when no flight is selected or
+/// <summary>The point NEW_WP inserts after: the selected waypoint (the first allowed one when none is selected: Depart in a normal flight). None when no flight is selected or
 /// nothing follows that point (a waypoint cannot go after the last one), or when that point is the take-off, the approach or a landing
 /// point (a new point would fall inside the departure or the landing sequence).</summary>
 inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s) {
     if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return std::nullopt;
-    const size_t n = p.flights[static_cast<size_t>(s.flight)].wps.size();
-    const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
-    if (at + 1 >= n) return std::nullopt;
     const route::Flight& f = p.flights[static_cast<size_t>(s.flight)];
-    if (route::is_fixed(f.wps[at].cmd) && f.wps[at].cmd != route::Cmd::Depart) return std::nullopt;
-    return at;
+    const size_t n = f.wps.size();
+    const auto allowed = [&](size_t i) { return i + 1 < n && !(route::is_fixed(f.wps[i].cmd) && f.wps[i].cmd != route::Cmd::Depart); };
+    if (s.wp >= 0) return allowed(static_cast<size_t>(s.wp)) ? std::optional<size_t>(static_cast<size_t>(s.wp)) : std::nullopt;
+    for (size_t i = 0; i < n; ++i)
+        if (allowed(i)) return i;
+    return std::nullopt;
 }
 
 /// <summary>Where NEW_WP puts its point: halfway (x and z) between the anchor and the waypoint after it, so it falls on the leg the map highlights.

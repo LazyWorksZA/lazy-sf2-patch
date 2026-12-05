@@ -13958,6 +13958,7 @@ RouteModel rmodel(uint32_t mission) {
     m.mission_id = mission;
     m.flights = {{11, 0, 0}, {12, 5, 0}, {13, 6, -1}, {40, 1, -1}, {31, 9, -1}};
     for (int i = 0; i < 6; ++i) m.flights.push_back({static_cast<uint16_t>(20 + i), static_cast<uint32_t>(20 + i), -1});
+    for (RouteModelFlight& f : m.flights) f.base = {rwp(1, 1)};
     return m;
 }
 
@@ -14062,10 +14063,47 @@ void route_table_tests() {
         moved_wp.after[0].wps[1].x += 50;
         r = u.submit(moved_wp, seat_of(6, 0), l6);
         expect(r == RouteResult::Stored, "a pilot's edit that moves a Waypoint is taken");
-        RouteEdit host_dep = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        RouteEdit moved_leg = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        moved_leg.after[0].wps[1].speed += 10;
+        r = u.submit(moved_leg, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's edit of the speed stored after Depart is refused");
+        RouteEdit host_leg = redit(77, 2, {rflight(13, 6, {dep, nav})});
+        host_leg.after[0].wps[1].speed += 10;
+        r = u.submit(host_leg, kLoadoutSenderHost, l6);
+        expect(r == RouteResult::Stored, "the host may change the speed after Depart");
+        RouteEdit host_dep = redit(77, 3, {rflight(13, 6, {dep, nav})});
         host_dep.after[0].wps[0].x += 50;
         r = u.submit(host_dep, kLoadoutSenderHost, l6);
         expect(r == RouteResult::Stored, "the host may move a Depart point");
+    }
+    {
+        // No table entry: the baseline is the host's own copy of the file's flight; the pilot's `before` counts for nothing.
+        RouteTable w;
+        w.reset(77);
+        RouteModel mdl = rmodel(77);
+        RouteWaypoint dep = rwp(1, 2), nav = rwp(2, 3);
+        dep.cmd = 1;
+        for (RouteModelFlight& f : mdl.flights)
+            if (f.section == 13) f.base = {dep, nav};
+        w.set_model(mdl);
+        SeatLeads l6;
+        l6.add(seat_of(6, 0));
+        RouteEdit forged = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        forged.after[0].wps[0].x += 50;
+        forged.before = forged.after;
+        RouteResult r = w.submit(forged, seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "a pilot's before that equals a moved Depart does not make the move legal");
+        RouteEdit fine = redit(77, 0, {rflight(13, 6, {dep, nav})});
+        fine.after[0].wps[1].x += 50;
+        r = w.submit(fine, seat_of(6, 0), l6);
+        expect(r == RouteResult::Stored, "with no table entry a Waypoint move is checked against the host's copy and taken");
+        RouteTable nb;
+        nb.reset(77);
+        RouteModel bare = rmodel(77);
+        for (RouteModelFlight& f : bare.flights) f.base.clear();
+        nb.set_model(bare);
+        r = nb.submit(redit(77, 0, {rflight(13, 6, {rwp(1, 1)})}), seat_of(6, 0), l6);
+        expect(r == RouteResult::FixedPoint, "no host copy and no table entry: a pilot's edit is refused");
     }
     {
         RouteTable u;
@@ -15891,7 +15929,7 @@ void brief_v2_state_tests() {
         s.wp = 3;
         expect(B::new_wp_anchor(p, s) == std::optional<size_t>(3), "v2_toolbar_anchor: after the selected waypoint");
         s.wp = -1;
-        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: no waypoint selected -> after the first, the take-off: none");
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(1), "v2_toolbar_anchor: no waypoint selected -> the first allowed point, Depart");
         s.wp = 0;
         expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: none after Take-off");
         s.wp = 1;
@@ -15927,7 +15965,8 @@ void brief_v2_state_tests() {
         const auto at0 = B::new_wp_position(p, s);
         expect(at0 && at0->first == 500 && at0->second == -200, "v2_toolbar_position: halfway to the next point");
         s.wp = -1;
-        expect(!B::new_wp_position(p, s), "v2_toolbar_position: no waypoint selected anchors on Take-off: none");
+        const auto first = B::new_wp_position(p, s);
+        expect(first && first->first == 500 && first->second == -200, "v2_toolbar_position: no waypoint selected uses the leg after Depart");
         s.wp = 6;
         expect(!B::new_wp_position(p, s), "v2_toolbar_position: none after the last point");
         s.flight = -1;

@@ -335,6 +335,7 @@ inline constexpr size_t kRouteEditMax = 6000;  // bytes; refused, not cut, above
 inline constexpr int kRouteMaxFlights = 16;    // flights in one list
 inline constexpr int kRouteMaxWaypoints = 44;  // waypoints in one flight
 inline constexpr size_t kRouteMaxAuthor = 15, kRouteMaxSummary = 80;
+inline constexpr uint8_t kRouteCmdDepart = 1;  // route::Cmd::Depart
 inline constexpr uint8_t kRouteCmdMax = 9;     // the last route::Cmd
 inline constexpr uint8_t kRouteWpObjective = 1, kRouteWpSetSpeed = 2, kRouteWpSetAlt = 4, kRouteWpInserted = 8;
 /// <summary>A route::Cmd value of a fixed point (Takeoff, Depart, Approach, LandLineup, LandTouchdown): a pilot cannot edit it.</summary>

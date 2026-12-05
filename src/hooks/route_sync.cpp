@@ -361,6 +361,7 @@ void route_host_published(uint32_t mission_id, const std::vector<uint8_t>& msn) 
         m.flight_key = static_cast<uint32_t>(i);
         for (size_t p = 0; p < pkgs.size(); ++p)
             if (std::find(pkgs[p].begin(), pkgs[p].end(), static_cast<int>(i)) != pkgs[p].end()) m.package = static_cast<int>(p);
+        m.base = route::to_wire(f, static_cast<uint32_t>(i)).wps;
         model.flights.push_back(m);
     }
     if (!host_route_model(std::move(model)) || g_lined_id == mission_id) return;

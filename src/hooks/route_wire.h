@@ -12,7 +12,7 @@
 
 namespace LazyWorks::SF2Patch::route {
 
-static_assert(net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Takeoff)) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Depart)) &&
+static_assert(net::kRouteCmdDepart == static_cast<uint8_t>(Cmd::Depart) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Takeoff)) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Depart)) &&
               net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Approach)) && net::route_cmd_fixed(static_cast<uint8_t>(Cmd::LandLineup)) &&
               net::route_cmd_fixed(static_cast<uint8_t>(Cmd::LandTouchdown)) && !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Waypoint)) &&
               !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Marshal)) && !net::route_cmd_fixed(static_cast<uint8_t>(Cmd::Initial)) &&

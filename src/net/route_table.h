@@ -56,6 +56,7 @@ struct RouteModelFlight {
     uint16_t section = 0;
     uint32_t flight_key = 0;
     int package = -1;
+    std::vector<RouteWaypoint> base;  // the flight as the mission file has it (the host's own copy); empty: unknown
 };
 struct RouteModel {
     uint32_t mission_id = 0;
@@ -191,35 +192,35 @@ public:
 
 private:
     /// <summary>Every flight is a section of the model with its flight_key, and no section comes twice.</summary>
-    /// <summary>False when a pilot's edit changes a fixed point of its flight against the state the table holds (else the `before` he sent;
-    /// none: only a fixed point with no source is caught): one added or removed, or its x, z, alt or loiter changed, or its speed when the
-    /// point before it is fixed in both states (a nav point's speed cell lives on the point after it). The take-off time is not a point field.</summary>
+    /// <summary>False when a pilot's edit changes a fixed point of its flight against the state the table holds (else the host's copy of
+    /// the mission file's flight; none of either: refused; the sender's `before` is never used): one added or removed, or its x, z, alt or
+    /// loiter changed, or its speed when the point before it is fixed in both states, or the speed stored on the point after a Depart (a
+    /// nav point's speed cell lives on the point after it). The take-off time is not a point field.</summary>
     bool keeps_fixed_points(const RouteEdit& in) const {
         const RouteFlight& now = in.after[0];
-        const RouteFlight* base = nullptr;
+        const std::vector<RouteWaypoint>* base = nullptr;
         for (size_t i = e_.size(); i > 0 && !base; --i)
             for (const RouteFlight& g : e_[i - 1].after)
-                if (g.section == now.section) base = &g;
-        if (!base)
-            for (const RouteFlight& g : in.before)
-                if (g.section == now.section) base = &g;
+                if (g.section == now.section) base = &g.wps;
         if (!base) {
-            for (const RouteWaypoint& w : now.wps)
-                if (route_cmd_fixed(w.cmd) && w.src == 0) return false;
-            return true;
+            const RouteModelFlight* m = model_.find(now.section);
+            if (m && !m->base.empty()) base = &m->base;
         }
+        if (!base) return false;
         std::vector<size_t> was, is;
-        for (size_t i = 0; i < base->wps.size(); ++i)
-            if (route_cmd_fixed(base->wps[i].cmd)) was.push_back(i);
+        for (size_t i = 0; i < base->size(); ++i)
+            if (route_cmd_fixed((*base)[i].cmd)) was.push_back(i);
         for (size_t i = 0; i < now.wps.size(); ++i)
             if (route_cmd_fixed(now.wps[i].cmd)) is.push_back(i);
         if (was.size() != is.size()) return false;
         for (size_t k = 0; k < is.size(); ++k) {
-            const RouteWaypoint& a = base->wps[was[k]];
+            const RouteWaypoint& a = (*base)[was[k]];
             const RouteWaypoint& b = now.wps[is[k]];
             if (a.cmd != b.cmd || a.x != b.x || a.z != b.z || a.alt != b.alt || a.loiter != b.loiter) return false;
-            const bool prev_fixed = was[k] == 0 || is[k] == 0 || (route_cmd_fixed(base->wps[was[k] - 1].cmd) && route_cmd_fixed(now.wps[is[k] - 1].cmd));
+            const bool prev_fixed = was[k] == 0 || is[k] == 0 || (route_cmd_fixed((*base)[was[k] - 1].cmd) && route_cmd_fixed(now.wps[is[k] - 1].cmd));
             if (prev_fixed && a.speed != b.speed) return false;
+            if (a.cmd == kRouteCmdDepart && was[k] + 1 < base->size() && is[k] + 1 < now.wps.size() && (*base)[was[k] + 1].speed != now.wps[is[k] + 1].speed)
+                return false;
         }
         return true;
     }
