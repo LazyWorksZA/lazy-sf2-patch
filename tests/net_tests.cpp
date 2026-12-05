@@ -16166,6 +16166,19 @@ void brief_v2_state_tests() {
         const R::Flight f = board_flight();
         expect(B::tool_summary(B::Tool::NewWp, f, 4) == "OYSTER added Waypoint 5", "v2_tool_summary_texts: added");
         expect(B::tool_summary(B::Tool::Trash, f, 3) == "OYSTER deleted Waypoint 4", "v2_tool_summary_texts: deleted");
+        {  // v2_drag_end_hint: the map ending a drag says so only when the plan changed
+            std::vector<LazyWorks::SF2Patch::net::RouteEdit> lg(1);
+            lg[0].author = "VIPER";
+            expect(B::drag_end_hint(false, false, "OYSTER", lg).empty(), "v2_drag_end_hint: nothing changed, quiet");
+            expect(B::drag_end_hint(true, false, "OYSTER", lg) == B::drag_cancel_hint("OYSTER", lg), "v2_drag_end_hint: plan moved");
+            expect(B::drag_end_hint(false, true, "OYSTER", lg) == B::drag_cancel_hint("OYSTER", lg), "v2_drag_end_hint: point gone");
+            B::DragState d;
+            const R::Plan p = plan_of(7);
+            const B::State st = B::select_flight({}, p, 0);
+            expect(d.start(p, st, 0, 3) && !d.plan_moved(st.plan_gen) && !d.point_gone(p), "v2_drag_end_hint: a fresh drag has neither");
+            expect(d.plan_moved(st.plan_gen + 1), "v2_drag_end_hint: a newer generation is a moved plan");
+            expect(d.point_gone(plan_of(2)), "v2_drag_end_hint: a shorter route lost the point");
+        }
         expect(B::tool_summary(B::Tool::Move, f, 3, 1852.0f, 0) == "OYSTER moved Waypoint 4 (1.0 nm)", "v2_tool_summary_texts: moved");
         expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
     }

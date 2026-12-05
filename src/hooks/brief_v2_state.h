@@ -245,6 +245,12 @@ inline std::wstring drag_cancel_hint(const std::string& callsign, const std::vec
     return detail::wide(callsign) + L" changed" + who + L". Check and try again.";
 }
 
+/// <summary>The hint when the map ended a waypoint drag by itself: only a plan that moved or a point that went says so (the same text as
+/// a cancelled drag); otherwise empty, and the drag ends quietly.</summary>
+inline std::wstring drag_end_hint(bool plan_moved, bool point_gone, const std::string& callsign, const std::vector<net::RouteEdit>& log) {
+    return plan_moved || point_gone ? drag_cancel_hint(callsign, log) : std::wstring();
+}
+
 /// <summary>A waypoint drag on the map, over the plan it started on. The screen shows `move`'s plan while dragging; Esc calls `cancel`, a
 /// release calls `drop`, which refuses (cancels) when the plan changed under the drag or the point is gone, so no stale index is used.</summary>
 class DragState {
@@ -266,11 +272,14 @@ public:
         return true;
     }
     bool active() const { return active_; }
-    /// <summary>Still the drag's plan and point: same generation, index in range.</summary>
-    bool valid(const route::Plan& current, uint64_t plan_gen) const {
-        return active_ && plan_gen == gen_ && flight_ >= 0 && static_cast<size_t>(flight_) < current.flights.size() &&
-               wp_ < current.flights[static_cast<size_t>(flight_)].wps.size();
+    /// <summary>The plan moved on from the generation the drag started on.</summary>
+    bool plan_moved(uint64_t plan_gen) const { return plan_gen != gen_; }
+    /// <summary>The dragged point no longer exists in `current`.</summary>
+    bool point_gone(const route::Plan& current) const {
+        return flight_ < 0 || static_cast<size_t>(flight_) >= current.flights.size() || wp_ >= current.flights[static_cast<size_t>(flight_)].wps.size();
     }
+    /// <summary>Still the drag's plan and point: same generation, index in range.</summary>
+    bool valid(const route::Plan& current, uint64_t plan_gen) const { return active_ && !plan_moved(plan_gen) && !point_gone(current); }
     /// <summary>The start plan with the point at (x, z) metres; the start plan when no drag is active.</summary>
     route::Plan move(float x, float z) {
         last_x_ = x;

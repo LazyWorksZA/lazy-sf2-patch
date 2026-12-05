@@ -593,9 +593,10 @@ void drag_sync() {
             if (brief_map_world(at, &x, &z)) g_dragst.move(x, z);
         }
     } else if (g_dragst.active()) {  // the map ended it itself (the plan changed there, or the point went)
+        const std::wstring hint = brief::drag_end_hint(g_dragst.plan_moved(g_st.plan_gen), g_dragst.point_gone(g_plan), drag_callsign(), g_edits);
         g_dragst.cancel();
-        LOG("brief: the waypoint drag was cancelled by the map");
-        note(brief::drag_cancel_hint(drag_callsign(), g_edits));
+        LOG("brief: the waypoint drag was ended by the map%s", hint.empty() ? " (the plan is unchanged)" : "; the plan changed");
+        if (!hint.empty()) note(hint);
     }
 }
 
@@ -1102,9 +1103,10 @@ void brief_screen_event(const int* ev) {
         g_dirty = true;
         return;
     }
+    const bool ends_drag = ev[0] == 3 && (g_dragst.active() || brief_map_drag(&df, &dw, &da));
     brief_map_event(ev);
-    // A disabled button may swallow its click: its reason is told from the release over it.
-    if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
+    // A disabled button may swallow its click: its reason is told from the release over it (not a release that ends a drag).
+    if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0 && !ends_drag) {
         const int item = M::pointer_item();
         if (item >= I::kNewWp && item <= I::kZoomOut && !g_tools[item - I::kNewWp].enabled) tool_click(item - I::kNewWp);
         if (item == I::kLoadout && g_loadout_on == 0) loadout_click();
