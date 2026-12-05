@@ -114,9 +114,7 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
         if (s.wp < 0) return {false, L"Select a waypoint"};
         if (!route::deletable(f, static_cast<size_t>(s.wp))) return {false, L"This point cannot be deleted"};
         return {true, L""};
-    case Tool::Edit:
-        if (s.wp < 0 || static_cast<size_t>(s.wp) >= f.wps.size()) return {false, L"Select a waypoint"};
-        return {true, L""};
+    case Tool::Edit: return {true, L""};  // a waypoint opens its leg, none opens the flight's times
     default: return {true, L""};
     }
 }

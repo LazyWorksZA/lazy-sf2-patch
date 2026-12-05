@@ -15744,6 +15744,14 @@ void brief_v2_state_tests() {
             expect(B::tool_state(t, s, p, false, true, why).enabled, "v2_toolbar_rules: view tools always enabled");
         expect(B::tool_state(B::Tool::NewWp, s, p, true, false, why).enabled && B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled,
                "v2_toolbar_rules: editing enabled for the lead");
+        s.wp = -1;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
+        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        s.wp = 3;
+        s.wp = -1;
+        expect(B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled, "v2_toolbar_rules: EDIT with no waypoint opens the flight's times");
+        expect(!B::tool_state(B::Tool::Edit, s, p, false, false, why).enabled, "v2_toolbar_rules: EDIT still needs the lead");
+        s.wp = 3;
     }
     {  // v2_toolbar_anchor: the point NEW_WP inserts after
         const R::Plan p = plan_of(7);
