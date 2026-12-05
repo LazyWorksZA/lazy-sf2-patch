@@ -48,6 +48,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
 #include "hooks/route_wire.h"
@@ -12924,6 +12925,111 @@ void route_text_tests() {
     expect(wn.find(L"Size=2\r\nStartTime=42.000000\r\n\r\n") != std::wstring::npos, "route text: a missing StartTime is added at the section's end");
 }
 
+// Route edit: add, delete and value edits of steerpoints.
+void route_edit_tests() {
+    tprintf("route edit\n");
+    namespace R = LazyWorks::SF2Patch::route;
+    // Seven points: take-off, depart, marshal, waypoint, waypoint, objective, touch-down; each with its own speed and altitude.
+    auto mk = []() {
+        R::Flight f;
+        f.section = 5;
+        f.name = "Anvil";
+        f.start = 100;
+        const struct { R::Cmd c; const char* t; bool obj; } k[] = {
+            {R::Cmd::Takeoff, "TAKEOFF", false},       {R::Cmd::Depart, "DEPART", false},   {R::Cmd::Marshal, "MARSHAL_POINT", false},
+            {R::Cmd::Waypoint, "WAYPOINT", false},     {R::Cmd::Waypoint, "WAYPOINT", false}, {R::Cmd::Objective, "OBJECTIVE_POINT", true},
+            {R::Cmd::LandTouchdown, "LAND_TOUCHDOWN", false}};
+        for (int i = 0; i < 7; ++i) {
+            R::Waypoint w;
+            w.cmd = k[i].c;
+            w.command = k[i].t;
+            w.objective = k[i].obj;
+            w.x = 0;
+            w.z = 10000.0f * static_cast<float>(i);
+            w.alt = 100.0f * static_cast<float>(i + 1);
+            w.speed_tas = 100.0f + 10.0f * static_cast<float>(i);
+            f.wps.push_back(w);
+        }
+        f.wps[2].loiter = 90;
+        return f;
+    };
+
+    R::Flight f = mk();
+    const auto at = R::add_after(f, 3, 1234.0f, -56.0f);
+    expect(at && *at == 4 && f.wps.size() == 8 && f.wps[4].cmd == R::Cmd::Waypoint && f.wps[4].command == "WAYPOINT" && f.wps[4].inserted &&
+               f.wps[4].x == 1234.0f && f.wps[4].z == -56.0f && f.wps[4].alt == 500.0f && f.wps[4].speed_tas == 140.0f && f.wps[4].loiter == 0 &&
+               f.wps[5].cmd == R::Cmd::Waypoint && f.wps[5].alt == 500.0f,
+           "edit: adding after a point splits the leg, the new point takes the split leg's speed and altitude");
+
+    R::Flight full = mk();
+    while (full.wps.size() < R::kMaxWaypoints) full.wps.insert(full.wps.begin() + 3, full.wps[3]);
+    const R::Flight full_before = full;
+    expect(!R::add_after(full, 3, 0, 0) && full.wps.size() == full_before.wps.size() && full.wps[3].z == full_before.wps[3].z,
+           "edit: adding at the cap is refused and changes nothing");
+
+    R::Flight g = mk();
+    expect(!R::add_after(g, 6, 0, 0) && !R::add_after(g, 99, 0, 0) && g.wps.size() == 7 && R::add_after(g, 5, 0, 0).has_value(),
+           "edit: nothing is added after the last point; the last-but-one point can take one");
+
+    const R::Flight d = mk();
+    expect(!R::deletable(d, 0) && !R::deletable(d, 1) && !R::deletable(d, 5) && !R::deletable(d, 6) && R::deletable(d, 2) && R::deletable(d, 3) &&
+               !R::deletable(d, 7),
+           "edit: only waypoints and the marshal can be deleted");
+    R::Flight ini = mk();
+    ini.wps[3].cmd = R::Cmd::Initial;
+    ini.wps[4].cmd = R::Cmd::Approach;
+    expect(!R::deletable(ini, 3) && !R::deletable(ini, 4), "edit: initial and approach points cannot be deleted");
+
+    R::Flight e = mk();
+    expect(R::remove_at(e, 4) && e.wps.size() == 6 && e.wps[4].cmd == R::Cmd::Objective && e.wps[4].speed_tas == 140.0f &&
+               e.wps[4].alt == 500.0f && e.wps[4].set_speed && e.wps[4].set_alt && !R::remove_at(e, 5),
+           "edit: deleting a point joins with the earlier leg, the next point takes its speed and altitude");
+
+    R::Flight m = mk();
+    expect(R::remove_at(m, 2) && m.wps.size() == 6 && m.wps[2].cmd == R::Cmd::Marshal && m.wps[2].command == "MARSHAL_POINT" &&
+               m.wps[2].loiter == 90 && m.wps[3].cmd == R::Cmd::Waypoint && m.wps[3].loiter == 0,
+           "edit: deleting the marshal makes the next waypoint the marshal, with the old hold");
+
+    R::Flight one = mk();
+    R::remove_at(one, 3);
+    R::remove_at(one, 3);  // the two plain waypoints are gone
+    expect(R::remove_at(one, 2) && one.wps.size() == 4, "edit: the marshal is deleted");
+    bool any = false;
+    for (const R::Waypoint& w : one.wps) any = any || w.cmd == R::Cmd::Marshal || w.loiter > 0;
+    expect(!any, "edit: deleting the last nav point before the target leaves no marshal and no hold");
+
+    // The writer carries an inserted and a removed point.
+    const std::wstring text =
+        L"[AircraftMission005]\r\nName=Anvil\r\nStartTime=100\r\n"
+        L"Waypoint[01].Command=TAKEOFF\r\nWaypoint[01].Position=0,0,100\r\nWaypoint[01].Speed=100\r\n"
+        L"Waypoint[02].Command=DEPART\r\nWaypoint[02].Position=0,10000,200\r\nWaypoint[02].Speed=110\r\n"
+        L"Waypoint[03].Command=WAYPOINT\r\nWaypoint[03].Position=0,20000,300\r\nWaypoint[03].Speed=120\r\n"
+        L"Waypoint[04].Command=WAYPOINT\r\nWaypoint[04].Position=0,30000,400\r\nWaypoint[04].Speed=130\r\n"
+        L"Waypoint[05].Command=OBJECTIVE_POINT\r\nWaypoint[05].Position=0,40000,500\r\nWaypoint[05].Speed=140\r\n"
+        L"Waypoint[05].Objective=TRUE\r\n\r\n";
+    R::Flight w = R::parse_plan(text).flights[0];
+    expect(R::add_after(w, 1, 77.0f, 15000.0f).has_value() && R::remove_at(w, 4), "edit: round trip setup");
+    const R::Flight back = R::parse_plan(R::apply_flights(text, {w})).flights[0];
+    bool same = back.wps.size() == w.wps.size() && w.wps.size() == 5;
+    for (size_t i = 0; same && i < w.wps.size(); ++i)
+        same = back.wps[i].cmd == w.wps[i].cmd && back.wps[i].x == w.wps[i].x && back.wps[i].z == w.wps[i].z && back.wps[i].alt == w.wps[i].alt &&
+               back.wps[i].speed_tas == w.wps[i].speed_tas && back.wps[i].objective == w.wps[i].objective;
+    expect(same && back.wps[2].x == 77.0f && back.wps[3].speed_tas == 120.0f, "edit: an added and a deleted point go through the writer and parse back the same");
+
+    R::Flight v = mk();
+    v.tot_target = 500;
+    v.set_tot = true;
+    R::set_takeoff(v, 321.0f);
+    expect(v.start == 321.0f && v.tot_target == 500.0f && v.wps[3].loiter == 0, "edit: set_takeoff changes only the start");
+    R::set_hold(v, 3, 45.0f);
+    R::set_hold(v, 99, 45.0f);
+    expect(v.wps[3].loiter == 45.0f && !v.wps[3].set_speed && !v.wps[3].inserted, "edit: set_hold sets the hold and no flag");
+    R::set_tot_target(v, 700.0f);
+    expect(v.tot_target == 700.0f && v.set_tot, "edit: set_tot_target sets the target");
+    R::set_tot_target(v, std::numeric_limits<float>::quiet_NaN());
+    expect(std::isnan(v.tot_target) && !v.set_tot, "edit: set_tot_target(NaN) clears it");
+}
+
 // Route absorb: the ways a timing change is taken up, and speed text.
 void route_absorb_tests() {
     tprintf("route absorb\n");
@@ -15141,6 +15247,7 @@ int main(int argc, char** argv) {
         route_plan_tests();
         route_absorb_tests();
         route_check_tests();
+        route_edit_tests();
         route_lineup_tests();
         route_text_tests();
         brief_map_tests();
@@ -15242,6 +15349,7 @@ int main(int argc, char** argv) {
     route_plan_tests();
     route_absorb_tests();
     route_check_tests();
+    route_edit_tests();
     route_lineup_tests();
     route_text_tests();
     brief_map_tests();
