@@ -92,6 +92,13 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_LOADOUT_INFO", L"Edit your flight's loadout on the Loadout screen."},
     {L"TXT_LAZY_BRIEF_CHANGES", L"Changes..."},
     {L"TXT_LAZY_BRIEF_CHANGES_INFO", L"Every change to the plan, newest first."},
+    {L"TXT_LAZY_BRIEF_T_NEWWP_INFO", L"Add a waypoint after the selected one, at the middle of the map."},
+    {L"TXT_LAZY_BRIEF_T_TRASH_INFO", L"Delete the selected waypoint."},
+    {L"TXT_LAZY_BRIEF_T_EDIT_INFO", L"Change the selected waypoint's speed, altitude or hold."},
+    {L"TXT_LAZY_BRIEF_T_PREV_INFO", L"Select the previous waypoint."},
+    {L"TXT_LAZY_BRIEF_T_NEXT_INFO", L"Select the next waypoint."},
+    {L"TXT_LAZY_BRIEF_T_ZOOMIN_INFO", L"Zoom the map in."},
+    {L"TXT_LAZY_BRIEF_T_ZOOMOUT_INFO", L"Zoom the map out."},
     {L"TXT_LAZY_BRIEF_B44", L"                                            "},
     {L"TXT_LAZY_BRIEF_B16", L"                "},
     {L"TXT_LAZY_BRIEF_B66", L"                                                                  "},
@@ -206,7 +213,7 @@ inline constexpr int kTabs = 5, kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 
 inline constexpr int kTabChars = (kTabW - 2 * kTabTextDx) / kCharPx;
 
 // Left column: the toolbar (seven 40 px icon buttons: three, a gap, two, a gap, two) and the map.
-inline constexpr int kToolY = 100, kToolSize = 40;
+inline constexpr int kToolY = 100, kToolSize = 40, kToolIcon = 32;  // the stock icons are 32 px, centred in their 40 px cell
 inline constexpr int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
 inline constexpr Rect kToolbar{16, 100, 660, 40};
 inline constexpr Rect kMap{16, 146, 660, 470};

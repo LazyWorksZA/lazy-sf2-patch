@@ -110,6 +110,16 @@ inline ToolState tool_state(Tool t, const State& s, const route::Plan& p, bool c
     }
 }
 
+/// <summary>The point NEW_WP inserts after: the selected waypoint (the first when none is selected). None when no flight is selected or
+/// nothing follows that point (a waypoint cannot go after the last one).</summary>
+inline std::optional<size_t> new_wp_anchor(const route::Plan& p, const State& s) {
+    if (s.flight < 0 || static_cast<size_t>(s.flight) >= p.flights.size()) return std::nullopt;
+    const size_t n = p.flights[static_cast<size_t>(s.flight)].wps.size();
+    const size_t at = s.wp < 0 ? 0 : static_cast<size_t>(s.wp);
+    if (at + 1 >= n) return std::nullopt;
+    return at;
+}
+
 /// <summary>The change log text of a toolbar or drag change: "OYSTER added Waypoint 5" (the point's index + 1, as leg_rows names it).</summary>
 inline std::string tool_summary(Tool t, const route::Flight& f, size_t wp) {
     const char* verb = t == Tool::NewWp ? "added" : t == Tool::Trash ? "deleted" : "moved";

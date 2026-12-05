@@ -15,6 +15,11 @@ inline constexpr int kCmdBack = 4;  // go back (the stock Cancel buttons post it
 void set_text(int item, const wchar_t* text);
 std::wstring edit_text(int item);
 void set_edit(int item, const wchar_t* text);
+/// <summary>Enables or disables a HOTSPOT (icon button) item: disabled shows its disabled art and ignores clicks. False if the item or the
+/// interface is not the analysed one (then the button simply stays as it is).</summary>
+bool set_enabled(int item, bool enabled);
+/// <summary>The item under the pointer (0: none), as the stock click test reads it; for the menu event hook.</summary>
+int pointer_item();
 /// <summary>Posts a command to the menu system (go back, go to an item's screen...).</summary>
 void post(int cmd, int arg);
 /// <summary>Replaces the rows of the TEXTLIST `item` (the scroll position kept when keep_top) and selects `selected` (-1: none).

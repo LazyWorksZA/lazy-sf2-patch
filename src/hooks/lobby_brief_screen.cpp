@@ -18,6 +18,7 @@
 #include "hooks/lobby_splice.h"
 #include "hooks/perf_data.h"
 #include "hooks/route_check.h"
+#include "hooks/route_edit.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -43,6 +44,22 @@ ULONGLONG g_next = 0;
 bool g_dirty = true;
 uint32_t g_plan_serial = 0;
 perf::Card g_card;
+// The toolbar, in board order: its item and tool, the last enabled state set (-1: not set yet) and the reason shown when it is disabled.
+struct ToolSlot {
+    int item;
+    brief::Tool tool;
+    int on;
+    std::wstring hint;
+};
+ToolSlot g_tools[7] = {{I::kNewWp, brief::Tool::NewWp, -1, {}}, {I::kTrash, brief::Tool::Trash, -1, {}}, {I::kEdit, brief::Tool::Edit, -1, {}},
+                       {I::kPrev, brief::Tool::Prev, -1, {}},   {I::kNext, brief::Tool::Next, -1, {}},   {I::kZoomIn, brief::Tool::ZoomIn, -1, {}},
+                       {I::kZoomOut, brief::Tool::ZoomOut, -1, {}}};
+/// <summary>A waypoint this pilot just added: selected once the plan holds it (the host's table may take a moment to come back).</summary>
+struct Pending {
+    int flight = -1;
+    size_t wp = 0;
+    ULONGLONG until = 0;
+} g_pending;
 struct CardKey {
     int flight = -1;
     std::string type;
@@ -187,6 +204,14 @@ bool refresh_data() {
         if (g_st.wp >= 0) g_st = brief::select_wp(g_st, g_plan, g_st.wp, L::kLegRows);  // the scroll never passes max_scroll
     }
     if (std::find(g_flights.begin(), g_flights.end(), g_st.flight) == g_flights.end()) g_st = brief::select_flight(g_st, g_plan, g_flights.front());
+    if (g_pending.flight >= 0) {
+        if (g_pending.flight == g_st.flight && valid_flight(g_pending.flight) && g_pending.wp < flight_at(g_pending.flight).wps.size() && changed) {
+            g_st = brief::select_wp(g_st, g_plan, static_cast<int>(g_pending.wp), L::kLegRows);
+            g_pending = Pending{};
+        } else if (GetTickCount64() >= g_pending.until) {
+            g_pending = Pending{};
+        }
+    }
     refresh_checks();
     return true;
 }
@@ -195,6 +220,25 @@ bool refresh_data() {
 
 void clear_cells(int first, int count) {
     for (int i = 0; i < count; ++i) txt(first + i, L"");
+}
+
+/// <summary>The roster says the host has launched: the plan is frozen.</summary>
+bool plan_frozen() {
+    net::LobbyRosterMsg m;
+    uint32_t rtt = 0;
+    return world_lobby_roster(&m, &rtt) && (m.launch_seq & net::kLaunchFlying) != 0;
+}
+
+/// <summary>Enables or disables each toolbar button by its rule; the game is only called when a value changes.</summary>
+void update_tools(const M::Who& who) {
+    const bool can = brief::can_edit(who.host, who.you, who.seats, g_st.flight);
+    const bool frozen = plan_frozen();
+    for (ToolSlot& s : g_tools) {
+        const brief::ToolState ts = brief::tool_state(s.tool, g_st, g_plan, can, frozen, L"Only the flight's lead can change its route");
+        s.hint = ts.hint;
+        const int on = ts.enabled ? 1 : 0;
+        if (on != s.on && M::set_enabled(s.item, ts.enabled)) s.on = on;
+    }
 }
 
 void render_none(std::vector<D::Box>& boxes) {
@@ -235,6 +279,7 @@ void render(const M::Who& who, bool have) {
     boxes.push_back(D::framed(L::kLegs.x, L::kLegs.y, L::kLegs.w, L::kLegs.h, D::kPanel, D::kEdge));
     boxes.push_back(D::filled(L::kLegs.x, L::kLegRuleY, L::kLegs.w, 1, D::kEdge));
     boxes.push_back(D::framed(L::kReasonBox.x, L::kReasonBox.y, L::kReasonBox.w, L::kReasonBox.h, D::kBack, D::kEdge));
+    update_tools(who);
     if (!have) {
         render_none(boxes);
         return;
@@ -338,7 +383,6 @@ void render(const M::Who& who, bool have) {
     std::wstring hint = !g_note.empty() && GetTickCount64() < g_note_until ? g_note : brief::banner_text(g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
     txt(I::kHint, picker::fit(hint, L::kHintChars));
-    (void)who;
     brief_deco_set(boxes);
 }
 
@@ -360,6 +404,68 @@ void select_flight(int fi) {
 }
 
 void select_leg(int wp) { g_st = brief::select_wp(g_st, g_plan, wp, L::kLegRows); }
+
+/// <summary>Sends an edit of the selected flight; a refusal goes to the hint strip. True when it was taken.</summary>
+bool submit_edit(brief::Tool tool, const route::Plan& after, size_t wp) {
+    std::string refusal;
+    if (!route_submit(net::RouteKind::Edit, brief::tool_summary(tool, flight_at(g_st.flight), wp), g_plan, after, refusal)) {
+        LOG("brief: toolbar edit refused: %s", refusal.c_str());
+        note(picker::wide(refusal));
+        return false;
+    }
+    return true;
+}
+
+void tool_new_wp() {
+    const std::optional<size_t> anchor = brief::new_wp_anchor(g_plan, g_st);
+    if (!anchor) {
+        note(L"Select a waypoint before the last one");
+        return;
+    }
+    float x = 0, z = 0;
+    if (!brief_map_world({L::kMap.x + L::kMap.w / 2, L::kMap.y + L::kMap.h / 2}, &x, &z)) {
+        note(L"The map is not available");
+        return;
+    }
+    route::Plan after = g_plan;
+    const std::optional<size_t> at = route::add_after(after.flights[static_cast<size_t>(g_st.flight)], *anchor, x, z);
+    if (!at) {
+        note(L"No more waypoints");
+        return;
+    }
+    if (submit_edit(brief::Tool::NewWp, after, *at)) {
+        g_pending = {g_st.flight, *at, GetTickCount64() + 3000};
+        LOG("brief: waypoint %zu added to flight %d", *at + 1, g_st.flight);
+    }
+}
+
+void tool_trash() {
+    if (g_st.wp < 0) return;
+    route::Plan after = g_plan;
+    if (!route::remove_at(after.flights[static_cast<size_t>(g_st.flight)], static_cast<size_t>(g_st.wp))) {
+        note(L"This point cannot be deleted");
+        return;
+    }
+    if (submit_edit(brief::Tool::Trash, after, static_cast<size_t>(g_st.wp))) LOG("brief: waypoint %d deleted from flight %d", g_st.wp + 1, g_st.flight);
+}
+
+/// <summary>A toolbar click. A disabled tool says why on the hint strip; EDIT does nothing yet (Task 9 opens the edit box from it).</summary>
+void tool_click(int i) {
+    const ToolSlot& s = g_tools[i];
+    if (s.on == 0) {
+        if (!s.hint.empty()) note(s.hint);
+        return;
+    }
+    switch (s.tool) {
+    case brief::Tool::NewWp: if (valid_flight(g_st.flight)) tool_new_wp(); break;
+    case brief::Tool::Trash: if (valid_flight(g_st.flight)) tool_trash(); break;
+    case brief::Tool::Prev: g_st = brief::step_wp(g_st, g_plan, -1, L::kLegRows); break;
+    case brief::Tool::Next: g_st = brief::step_wp(g_st, g_plan, 1, L::kLegRows); break;
+    case brief::Tool::ZoomIn: brief_map_zoom_step(1); break;
+    case brief::Tool::ZoomOut: brief_map_zoom_step(-1); break;
+    default: break;
+    }
+}
 
 /// <summary>A client the join screen would follow into the host's Launch goes back toward it at once (the roster's launch count
 /// outlives the screens). Anyone else, a pilot already flown or not Ready, stays and reads.</summary>
@@ -407,6 +513,8 @@ void brief_screen_open() {
     g_next = 0;
     g_card_key = CardKey{};
     g_flight_top = 0;
+    g_pending = Pending{};
+    for (ToolSlot& s : g_tools) s.on = -1;
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
@@ -421,7 +529,13 @@ void brief_screen_close() {
 }
 
 void brief_screen_event(const int* ev) {
-    if (g_open) brief_map_event(ev);
+    if (!g_open) return;
+    brief_map_event(ev);
+    // A disabled button may swallow its click: its reason is told from the release over it.
+    if (ev[0] == 3 && ev[2] == 0 && (ev[3] & 0xf) == 0) {
+        const int item = M::pointer_item();
+        if (item >= I::kNewWp && item <= I::kZoomOut && g_tools[item - I::kNewWp].on == 0) tool_click(item - I::kNewWp);
+    }
 }
 
 void brief_screen_frame() {
@@ -459,6 +573,8 @@ void brief_screen_click(int item) {
         }
     } else if (item >= I::kTab && item < I::kTab + I::kTabs) {
         select_group(item - I::kTab);
+    } else if (item >= I::kNewWp && item <= I::kZoomOut) {
+        tool_click(item - I::kNewWp);
     } else if (item == I::kUp || item == I::kDown) {
         if (valid_flight(g_st.flight)) {
             const int n = static_cast<int>(flight_at(g_st.flight).wps.size());

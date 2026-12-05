@@ -3553,7 +3553,7 @@ void lobby_splice_tests() {
                    s.find(L"LazyLobbyChangesScreen") == std::wstring::npos && std::wstring(kLobbyBriefPopup) != scr &&
                    std::wstring(kLobbyBriefChanges) != scr && s.find(L"[" + std::wstring(kLobbyBriefPopup) + L"]") == std::wstring::npos &&
                    s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]") == std::wstring::npos &&
-                   section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kSplicedCount,
+                   section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
                "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, popup and changes names reserved but not spliced");
         const size_t v2_added = s.size() - sys.size();
         expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
@@ -3568,9 +3568,41 @@ void lobby_splice_tests() {
         }
         std::set<std::wstring> names;
         for (int n = 1; n <= items(scr); ++n) names.insert(item_name(scr, n));
-        expect(tiled && next == BI::kCount + 1 && static_cast<int>(names.size()) == BI::kSplicedCount && BI::kSplicedCount + 7 == BI::kCount &&
+        expect(tiled && next == BI::kCount + 1 && static_cast<int>(names.size()) == BI::kCount && BI::kSplicedCount + 7 == BI::kCount &&
                    BI::kNewWp == BI::kSplicedCount + 1 && BI::kZoomOut == BI::kCount,
                "v2_items_unique: no item number twice, the seven toolbar numbers reserved after the spliced items");
+
+        // The toolbar: seven stock icon buttons (HOTSPOT) at the reserved numbers, the stock button inis included once each.
+        {
+            static const struct {
+                int item;
+                const wchar_t* name;
+                const wchar_t* file;
+                const wchar_t* anim;
+                const wchar_t* disabled;
+            } kTools[7] = {{BI::kNewWp, L"NewWp", L"menu_new_wp_button.ini", L"NewWpAnimation", L"NewWpDisabledAnimation"},
+                           {BI::kTrash, L"Trash", L"menu_delete_button.ini", L"DeleteAnimation", L"DeleteDisabledAnimation"},
+                           {BI::kEdit, L"Edit", L"menu_edit_button.ini", L"EditAnimation", L"EditDisabledAnimation"},
+                           {BI::kPrev, L"Prev", L"menu_prev_button.ini", L"PrevAnimation", L"PrevDisabledAnimation"},
+                           {BI::kNext, L"Next", L"menu_next_button.ini", L"NextAnimation", L"NextDisabledAnimation"},
+                           {BI::kZoomIn, L"ZoomIn", L"menu_zoom_in_button.ini", L"ZoomInAnimation", L"ZoomInDisabledAnimation"},
+                           {BI::kZoomOut, L"ZoomOut", L"menu_zoom_out_button.ini", L"ZoomOutAnimation", L"ZoomOutDisabledAnimation"}};
+            bool ok = true;
+            for (int t = 0; t < 7; ++t) {
+                const auto& k = kTools[t];
+                const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kToolX[t] + (BL::kToolSize - 32) / 2) + L"," +
+                                              std::to_wstring(BL::kToolY + (BL::kToolSize - 32) / 2);
+                const std::wstring inc = L"#include \"" + std::wstring(k.file) + L"\"";
+                size_t incs = 0;
+                for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
+                ok &= item_name(scr, k.item) == L"LazyBriefV2" + std::wstring(k.name) && has(scr, k.item, L"MenuItemType=HOTSPOT") &&
+                      has(scr, k.item, L"UseHotSpotImage=FALSE") && has(scr, k.item, L"GenerateEventMessage=TRUE") &&
+                      has(scr, k.item, L"NormalAnimation=" + std::wstring(k.anim)) &&
+                      has(scr, k.item, L"DisabledAnimation=" + std::wstring(k.disabled)) && has(scr, k.item, want_pos) &&
+                      has(scr, k.item, L"DestinationMenu=") && incs == 1;
+            }
+            expect(ok, "v2_splice_toolbar: seven HOTSPOT items at the reserved numbers, positioned from the layout, each stock button ini included once");
+        }
 
         // The layout: every region inside 1024x768, content between the top bar and the grey bar, no two regions meet.
         bool fits = true, apart = true;
@@ -15472,6 +15504,18 @@ void brief_v2_state_tests() {
             expect(B::tool_state(t, s, p, false, true, why).enabled, "v2_toolbar_rules: view tools always enabled");
         expect(B::tool_state(B::Tool::NewWp, s, p, true, false, why).enabled && B::tool_state(B::Tool::Edit, s, p, true, false, why).enabled,
                "v2_toolbar_rules: editing enabled for the lead");
+    }
+    {  // v2_toolbar_anchor: the point NEW_WP inserts after
+        const R::Plan p = plan_of(7);
+        B::State s = B::select_flight({}, p, 0);
+        s.wp = 3;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(3), "v2_toolbar_anchor: after the selected waypoint");
+        s.wp = -1;
+        expect(B::new_wp_anchor(p, s) == std::optional<size_t>(0), "v2_toolbar_anchor: no waypoint selected -> after the first");
+        s.wp = 6;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: nothing follows the last point");
+        s.flight = -1;
+        expect(!B::new_wp_anchor(p, s), "v2_toolbar_anchor: no flight");
     }
     {  // v2_toolbar_cap
         const R::Plan p = plan_of(44);

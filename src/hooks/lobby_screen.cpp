@@ -53,6 +53,10 @@ constexpr int kListGetTop = 0x30 / 4;       // GetTopRow(): the scroll position
 constexpr int kListSetTop = 0x34 / 4;       // SetTopRow(n)
 constexpr int kCellLeft = 10;               // SetCell flags the stock name columns use: left-aligned at the column
 constexpr int kTextSet = 0x0c / 4;  // TEXT SetText(text)
+// The HOTSPOT item's interface (GetItem type 3); see lazy-sf2-recon: recon-notes §42.2, §42.3.
+constexpr int kIfaceHotspot = 3;
+constexpr DWORD kHotspotVtableRva = 0x2fac4;  // MenuSystem.dll
+constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
@@ -82,6 +86,7 @@ using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
+using SetEnabledFn = void(__fastcall*)(void* iface, void* edx, int enabled);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
 using ListSetCell_t = int(__fastcall*)(void* list, void* edx, int row, int col, const wchar_t* text, int flags, int selectable);
 using ListGet_t = int(__fastcall*)(void* list, void* edx);
@@ -1261,6 +1266,27 @@ std::wstring edit_text(int item) {
 
 void set_edit(int item, const wchar_t* text) {
     if (void* e = item_iface(item, kIfaceEdit)) reinterpret_cast<SetText_t>(vtable_slot(e, kEditSet))(e, nullptr, text ? text : L"");
+}
+
+bool set_enabled(int item, bool enabled) {
+    static int state = 0;  // 0 = unchecked, 1 = the interface is the analysed one, -1 = refused
+    void* hs = state < 0 ? nullptr : item_iface(item, kIfaceHotspot);
+    if (!hs) return false;
+    if (state == 0) {
+        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
+        const bool ok = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") &&
+                        *static_cast<void**>(hs) == at_rva(mnu_dll, kHotspotVtableRva);
+        state = ok ? 1 : -1;
+        LOG(ok ? "lobby: toolbar buttons are enabled and disabled through the HOTSPOT interface (slot 4)"
+               : "lobby: the toolbar's HOTSPOT interface is not as analysed; the buttons stay enabled");
+        if (!ok) return false;
+    }
+    reinterpret_cast<SetEnabledFn>(vtable_slot(hs, kHotspotSetEnabled))(hs, nullptr, enabled ? 1 : 0);
+    return true;
+}
+
+int pointer_item() {
+    return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
 }
 
 void post(int cmd, int arg) {

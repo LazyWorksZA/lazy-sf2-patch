@@ -145,6 +145,27 @@ struct Ini {
         line(L"InfoTextStringID", info);
         t += L"\r\n";
     }
+    /// <summary>An image button from the stock `menu_<name>_button.ini` pair of sections: `anim` is the section stem ("ZoomIn" for
+    /// ZoomInAnimation, ZoomInOverAnimation, ZoomInDownAnimation and ZoomInDisabledAnimation). The position is the icon's top-left.</summary>
+    void icon(const wchar_t* name, const wchar_t* anim, int x, int y, const wchar_t* info) {
+        const std::wstring a = anim;
+        t += L"[" + std::wstring(name) + L"]\r\n";
+        line(L"MenuItemType", L"HOTSPOT");
+        line(L"UseHotSpotImage", L"FALSE");
+        line(L"GenerateEventMessage", L"TRUE");
+        line(L"NormalAnimation", a + L"Animation");
+        line(L"MouseOverAnimation", a + L"OverAnimation");
+        line(L"MouseDownAnimation", a + L"DownAnimation");
+        line(L"SelectedAnimation", a + L"DownAnimation");
+        line(L"DisabledAnimation", a + L"DisabledAnimation");
+        line(L"Position", pos(x, y));
+        line(L"DestinationMenu", L"");
+        line(L"ButtonSetting", L"MenuButtonSetting");
+        line(L"InfoTextSetting", L"InfoTextSetting");
+        line(L"InfoTextStringID", info);
+        line(L"SelectionSound", L"click.wav");
+        t += L"\r\n";
+    }
     void area(const wchar_t* name, int x, int y, int w, int h, bool scroll) {
         t += L"[" + std::wstring(name) + L"]\r\n";
         line(L"MenuItemType", L"TEXTAREA");
@@ -228,8 +249,8 @@ void session_screen(Ini& ini, bool host, const std::wstring& dll) {
 
 // The briefing: one screen (board 20). Positions: brief_layout::v2, numbers: brief_item::v2 (lobby_splice.h). Items the menu code fills
 // are TEXT; a click area is a TEXTBUTTON of spaces, as the seat rows are. The flat shapes (backdrop, panels, highlights, the route
-// swatches) are not items: brief_deco.cpp draws them. The seven toolbar HOTSPOT items (numbers kNewWp..kZoomOut) are added with the
-// code that drives them; the edit box (kLobbyBriefPopup) and the changes list (kLobbyBriefChanges) are screens of their own, spliced
+// swatches) are not items: brief_deco.cpp draws them. The seven toolbar HOTSPOT items (numbers kNewWp..kZoomOut) are the stock icon
+// buttons; the edit box (kLobbyBriefPopup) and the changes list (kLobbyBriefChanges) are screens of their own, spliced
 // then too.
 constexpr wchar_t kBlank44[] = L"TXT_LAZY_BRIEF_B44", kBlank66[] = L"TXT_LAZY_BRIEF_B66";
 constexpr wchar_t kTxt[] = L"LazyBriefText", kMuted[] = L"LazyBriefMuted", kAmber[] = L"LazyBriefAmber", kWarn[] = L"LazyBriefWarn",
@@ -306,6 +327,27 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
     num(L"ToHost", I::kToHost);
     num(L"ToJoin", I::kToJoin);
     if (static_cast<int>(n.v.size()) != I::kSplicedCount) ok = false;
+    // The toolbar's seven stock icon buttons, after the other items (numbers reserved in brief_item::v2).
+    struct Tool {
+        int item;
+        const wchar_t* name;
+        const wchar_t* file;  // the stock button ini that holds its animation sections
+        const wchar_t* anim;  // the stem of the section names: <anim>Animation, <anim>OverAnimation, ...
+        const wchar_t* info;
+    };
+    static const Tool kTools[7] = {
+        {I::kNewWp, L"NewWp", L"menu_new_wp_button.ini", L"NewWp", L"TXT_LAZY_BRIEF_T_NEWWP_INFO"},
+        {I::kTrash, L"Trash", L"menu_delete_button.ini", L"Delete", L"TXT_LAZY_BRIEF_T_TRASH_INFO"},
+        {I::kEdit, L"Edit", L"menu_edit_button.ini", L"Edit", L"TXT_LAZY_BRIEF_T_EDIT_INFO"},
+        {I::kPrev, L"Prev", L"menu_prev_button.ini", L"Prev", L"TXT_LAZY_BRIEF_T_PREV_INFO"},
+        {I::kNext, L"Next", L"menu_next_button.ini", L"Next", L"TXT_LAZY_BRIEF_T_NEXT_INFO"},
+        {I::kZoomIn, L"ZoomIn", L"menu_zoom_in_button.ini", L"ZoomIn", L"TXT_LAZY_BRIEF_T_ZOOMIN_INFO"},
+        {I::kZoomOut, L"ZoomOut", L"menu_zoom_out_button.ini", L"ZoomOut", L"TXT_LAZY_BRIEF_T_ZOOMOUT_INFO"},
+    };
+    for (const Tool& k : kTools) num(k.name, k.item);
+    // MenuSystem.ini does not include the stock button inis; the loader follows an #include line in the text it is given.
+    for (const Tool& k : kTools) ini.t += L"#include \"" + std::wstring(k.file) + L"\"\r\n";
+    ini.t += L"\r\n";
     ini.screen(kLobbyBriefScreen, L"RosterScreen.JPG", n.v, dll);
 
     // The stock frame: the top bar's mission line (the title is the style's own place), the grey bar's two buttons, the hint strip.
@@ -368,6 +410,9 @@ bool brief_screen(Ini& ini, const std::wstring& dll) {
                L::kLoadoutBox.y + L::kLoadoutBox.h / 2, L"TXT_LAZY_BRIEF_LOADOUT_INFO");
     ini.button(n.at(I::kChanges), L"", L"LargerTextCenter", L"TXT_LAZY_BRIEF_CHANGES", L::kChangesBox.x + L::kChangesBox.w / 2,
                L::kChangesBox.y + L::kChangesBox.h / 2, L"TXT_LAZY_BRIEF_CHANGES_INFO");
+    for (int i = 0; i < 7; ++i)
+        ini.icon(n.at(kTools[i].item), kTools[i].anim, L::kToolX[i] + (L::kToolSize - L::kToolIcon) / 2, L::kToolY + (L::kToolSize - L::kToolIcon) / 2,
+                 kTools[i].info);
     ini.text(n.at(I::kMapNote), kMuted, kLobbyBlankKey, L::kMap.x + 16, L::kMap.y + L::kMap.h / 2 - 10);
     probe_list(ini, n.at(I::kProbe));
     hidden_go(ini, n.at(I::kToHost), kLobbyHostScreen);
