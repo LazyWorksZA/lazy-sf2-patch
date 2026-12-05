@@ -102,8 +102,6 @@ using ListSet_t = void(__fastcall*)(void* list, void* edx, int v);
 // Menu thread only: the menu system calls InitMenuCode, the handler and ExitMenuCode on its own thread.
 void* g_sys = nullptr;
 void* g_mnu = nullptr;
-const void* g_hover_ptr = nullptr;  // the hovered item object hovered_item_where last resolved, and the item number it gave
-int g_hover_item = 0;
 std::wstring g_saved_address;  // what Options.ini holds (as last read or written)
 std::wstring g_join_address;   // the address Join was clicked with
 bool g_ready = false;          // join screen: this pilot's Ready (sent with every status)
@@ -1380,25 +1378,8 @@ int pointer_item() {
 }
 
 int hovered_item_where(bool (*has_info)(int item), int count) {
-    constexpr size_t kScreenHovered = 0x28;  // the item the frame update found under the pointer
-    if (!g_mnu) return 0;
-    const void* hovered = *reinterpret_cast<void* const*>(static_cast<const char*>(g_mnu) + kScreenHovered);
-    if (!hovered) return 0;
-    // The item loop calls the game: it runs only when the hovered pointer changes (hovered_item_reset clears the cache).
-    if (hovered == g_hover_ptr) return g_hover_item;
-    g_hover_ptr = hovered;
-    g_hover_item = 0;
-    for (int i = 1; i <= count; ++i)
-        if (has_info(i) && item_iface(i, 0) == hovered) {
-            g_hover_item = i;
-            break;
-        }
-    return g_hover_item;
-}
-
-void hovered_item_reset() {
-    g_hover_ptr = nullptr;
-    g_hover_item = 0;
+    const int item = pointer_item();
+    return item >= 1 && item <= count && has_info(item) ? item : 0;
 }
 
 void post(int cmd, int arg) {

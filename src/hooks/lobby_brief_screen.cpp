@@ -1024,7 +1024,6 @@ void brief_screen_open() {
     g_tip_logged = false;
     g_wheel_logged = false;
     g_hover = 0;
-    M::hovered_item_reset();
     if (g_loadout_at != 0 && GetTickCount64() - g_loadout_at < 120000) {
         // Live 2026-12-05: the screen opened by the Loadout's Cancel closed again 0.6 s later; a second click of the same press reached Back.
         g_leave_ok_at = GetTickCount64() + 1000;
@@ -1187,7 +1186,7 @@ void brief_screen_click(int item) {
                 if (k < static_cast<int>(flight_at(g_st.flight).wps.size())) {
                     const bool again = k == g_st.wp;  // a second click on the selected row: the double-click
                     select_leg(k);
-                    if (again) open_modal(false);
+                    if (again && !route::is_fixed(flight_at(g_st.flight).wps[static_cast<size_t>(k)].cmd)) open_modal(false);
                 }
             }
     }
