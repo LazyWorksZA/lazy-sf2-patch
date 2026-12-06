@@ -500,7 +500,7 @@ void render(const M::Who& who, bool have) {
             const brief::LegRowV2& lr = rows[static_cast<size_t>(k)];
             const int y = GB().kLegY + GB().kLegStep * r;
             if (lr.issue)
-                boxes.push_back(D::framed(GB().kLegRowsBox.x + GB().kRowInset, y, GB().kLegRowsBox.w - 2 * GB().kRowInset, GB().kLegStep - GB().kRowGap, PAL().kIssueFill, PAL().kIssueEdge));
+                boxes.push_back(D::outlined(GB().kLegRowsBox.x + GB().kRowInset, y, GB().kLegRowsBox.w - GB().kScrollBarW - GB().kRowInset, GB().kLegStep - GB().kRowGap, PAL().kIssueEdge));
             leg_cell(r, I::kLgName, I::kLgNameSel, -1, -1, picker::fit(lr.name, GB().kLegNameChars()), lr.colour);
             leg_cell(r, I::kLgSpeed, I::kLgSpeedSel, I::kLgSpeedAmber, -1, lr.speed, lr.speed_colour);
             leg_cell(r, I::kLgAlt, I::kLgAltSel, I::kLgAltAmber, -1, lr.alt, lr.alt_colour);

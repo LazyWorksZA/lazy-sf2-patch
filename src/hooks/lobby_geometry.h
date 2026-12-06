@@ -66,8 +66,8 @@ struct LobbyGeometry {
         int kLegNameChars() const { return (kLegSpeedX - kLegNameX - 6) / brief_layout::v2::kCharPx; }
         int kLegClickX = 680, kScrollY = 506, kRangeX = 799;
         int kScrollBarW = 16;
-        Rect kLegRowsBox{672, 336, 320, 168}, kScrollRow{672, 504, 320, 20}, kReasonBox{676, 524, 312, 52};
-        int kReasonX = 680, kReasonY = 526, kReasonStep = 16;
+        Rect kLegRowsBox{672, 336, 320, 168}, kScrollRow{672, 504, 320, 18}, kReasonBox{676, 522, 312, 50};
+        int kReasonX = 680, kReasonY = 524, kReasonStep = 16;
         int kReasonChars() const { return (kReasonBox.w - 12) / brief_layout::v2::kCharPx; }
 
         int kRowInset = 4, kRowGap = 2;

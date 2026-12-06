@@ -3666,7 +3666,7 @@ void lobby_geometry_tests() {
                "geometry defaults: the picker's columns");
         expect(is(b.kTopBar, 0, 0, 1024, 50) && is(b.kBar, 0, 672, 1024, 46) && is(b.kHintStrip, 0, 718, 1024, 50) && is(b.kToolbar, 672, 576, 320, 40) &&
                    is(b.kMap, 47, 79, 606, 550) && is(b.kFlights, 672, 174, 320, 142) && is(b.kLegs, 672, 316, 320, 260) &&
-                   is(b.kLegRowsBox, 672, 336, 320, 168) && is(b.kScrollRow, 672, 504, 320, 20) && is(b.kReasonBox, 676, 524, 312, 52) &&
+                   is(b.kLegRowsBox, 672, 336, 320, 168) && is(b.kScrollRow, 672, 504, 320, 18) && is(b.kReasonBox, 676, 522, 312, 50) &&
                    is(b.kLoadoutBox, 672, 618, 152, 24) && is(b.kChangesBox, 840, 618, 152, 24) && is(b.kModal, 272, 150, 480, 400) &&
                    is(b.kChangesModal, 232, 150, 560, 400),
                "geometry defaults: every Rect of the briefing");
@@ -3684,7 +3684,7 @@ void lobby_geometry_tests() {
                "geometry defaults: the flight table");
         expect(b.kLegHeadY == 318 && b.kLegRuleY == 334 && b.kLegY == 336 && b.kLegStep == 24 && b.kLegTextDy == 4 && b.kLegNameX == 680 &&
                    b.kLegSpeedX == 792 && b.kLegAltX == 840 && b.kLegArriveX == 908 && b.kLegNameChars() == 13 && b.kLegClickX == 680 &&
-                   b.kScrollY == 506 && b.kRangeX == 799 && g.kBarSpacing() == 3 && b.kScrollBarW == 16 && b.kReasonX == 680 && b.kReasonY == 526 &&
+                   b.kScrollY == 506 && b.kRangeX == 799 && g.kBarSpacing() == 3 && b.kScrollBarW == 16 && b.kReasonX == 680 && b.kReasonY == 524 &&
                    b.kReasonStep == 16 && b.kReasonChars() == 37 && b.kRowInset == 4 && b.kRowGap == 2 && b.kSwatchW == 14 && b.kSwatchH == 4 &&
                    b.kSwatchDy == 10 && b.kHintChars == 100,
                "geometry defaults: the legs panel and the rows");

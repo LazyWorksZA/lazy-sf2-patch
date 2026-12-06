@@ -1,5 +1,6 @@
-// The brief screens' flat shapes through DSP (see brief_deco.h): one static line node, moved to the back of the draw list so the
-// menu's own text and the map draw over it. The stock Planning Map screen is the backdrop.
+// The brief screens' flat shapes through DSP (see brief_deco.h): one static line node. It is left where it is made, after the screen's
+// own nodes: the screen's BackgroundImage is a node of the same list, so a node sent to the back would sit under the picture (nothing
+// showed, live 2026-12-06). The shapes therefore draw over the menu's text and must not cover any (outlines, rules, frames).
 //
 // Menu thread only. DSP's node list is global and outlives the screen: brief_deco_close destroys the node (the screen's
 // Exit; the next screen opens its own). Nothing is drawn when DSP is not the analysed build.
@@ -45,7 +46,6 @@ void brief_deco_open() {
         brief_deco_close();
         return;
     }
-    dsp::line_to_back(g_line);
     dsp::line_visible(g_line, true);
     g_boxes.clear();
     g_have = false;
@@ -100,7 +100,6 @@ void session_tab_rules_open() {
         session_tab_rules_close();
         return;
     }
-    dsp::line_to_back(g_rule);
     const LobbyGeometry::Session& s = lobby_geometry().session;
     std::vector<deco::Segment> segs;
     deco::fill_rows(segs, s.kTabFlightsX, s.kTabY + s.kTabRuleDy, s.kTabFlightsW, s.kTabRuleH, s.kTabRule);

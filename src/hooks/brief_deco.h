@@ -52,13 +52,13 @@ inline std::vector<Box> map_frame(int x, int y, int w, int h, int frame, uint32_
 }
 
 /// <summary>The briefing's fixed shapes, drawn over the stock Planning Map screen (which supplies the backdrop, bars and panes): the map
-/// frame, the loadout and changes buttons' boxes, the header rules of the flights and legs panels and the reason box's edge.</summary>
+/// frame, the loadout and changes buttons' outlines (the shapes draw over the menu's text, so none that holds text is filled), the header rules of the flights and legs panels and the reason box's edge.</summary>
 inline std::vector<Box> brief_static_boxes(const hooks::LobbyGeometry& g) {
     const hooks::LobbyGeometry::Brief& b = g.brief;
     const hooks::LobbyGeometry::Deco& p = g.deco;
     std::vector<Box> out = map_frame(b.kMap.x, b.kMap.y, b.kMap.w, b.kMap.h, b.kMapFrame, p.kMapFrameColour);
-    out.push_back(framed(b.kLoadoutBox.x, b.kLoadoutBox.y, b.kLoadoutBox.w, b.kLoadoutBox.h, p.kTab, p.kEdge));
-    out.push_back(framed(b.kChangesBox.x, b.kChangesBox.y, b.kChangesBox.w, b.kChangesBox.h, p.kTab, p.kEdge));
+    out.push_back(outlined(b.kLoadoutBox.x, b.kLoadoutBox.y, b.kLoadoutBox.w, b.kLoadoutBox.h, p.kEdge));
+    out.push_back(outlined(b.kChangesBox.x, b.kChangesBox.y, b.kChangesBox.w, b.kChangesBox.h, p.kEdge));
     out.push_back(filled(b.kFlights.x, b.kFlightRuleY, b.kFlights.w, 1, p.kEdge));
     out.push_back(filled(b.kLegs.x, b.kLegRuleY, b.kLegs.w, 1, p.kEdge));
     out.push_back(outlined(b.kReasonBox.x, b.kReasonBox.y, b.kReasonBox.w, b.kReasonBox.h, p.kEdge));
