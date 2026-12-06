@@ -48,7 +48,9 @@ constexpr const wchar_t* kIconFile[kIconKinds] = {L"WaypointIcon.tga", L"Waypoin
 constexpr wchar_t kHighlightFile[] = L"HighlightIcon.tga";
 constexpr int kIconSize[kIconKinds] = {16, 16, 22};
 constexpr int kFrameSize = 34;  // the selection frame (HighlightIcon.tga) around a flight's square
-constexpr uint32_t kSelGreen = 0x0040d040;
+// The stock map's own state pictures of the same icons: "over" is green (the selected waypoint), "down" orange (the dragged one).
+constexpr const wchar_t* kIconStateFile[2][kIconKinds] = {{L"WaypointOverIcon.tga", L"WaypointIPOverIcon.tga", L"WaypointTargetOverIcon.tga"},
+                                                         {L"WaypointDownIcon.tga", L"WaypointIPDownIcon.tga", L"WaypointTargetDownIcon.tga"}};
 // The stock Planning Map's unit icons (24-bit BMPs, no alpha: they draw as squares, as on the stock map) and the target area TGA.
 constexpr int kUnitKinds = 5, kUnitPoolAir = 64, kUnitPoolNaval = 16;
 constexpr int kUnitAirSize = 32, kTargetAreaSize = 64, kPickUnit = kUnitAirSize / 2;
@@ -156,6 +158,7 @@ void* g_sel_line = nullptr;        // the selected flight's route, in front of t
 void* g_hov_line = nullptr;        // a hovered listed flight's route, in front of the selected one
 TextNode g_text[kPool];
 IconNode g_icon[kIconKinds][kIconPool];
+IconNode g_icon_state[2][kIconKinds];  // [0] selected, [1] dragged: one of each kind
 bool g_icons_ok = false;
 IconNode g_unit[kUnitKinds][kUnitPoolAir];
 bool g_units_ok = false;
@@ -301,6 +304,12 @@ int destroy_nodes() {
                     dsp::destroy_surface(g_dsp, &i.node);
                     ++n;
                 }
+        for (auto& st : g_icon_state)
+            for (IconNode& i : st)
+                if (i.node) {
+                    dsp::destroy_surface(g_dsp, &i.node);
+                    ++n;
+                }
         n += destroy_slot_nodes();
         for (void** l : all_lines())
             if (*l) {
@@ -316,6 +325,8 @@ int destroy_nodes() {
     for (TextNode& t : g_text) t = TextNode{};
     for (auto& kind : g_icon)
         for (IconNode& i : kind) i = IconNode{};
+    for (auto& st : g_icon_state)
+        for (IconNode& i : st) i = IconNode{};
     g_icons_ok = false;
     g_units_ok = false;
     g_unit_px.clear();
@@ -616,8 +627,10 @@ void apply() {
         int x0, y0, x1, y1;
     };
     std::vector<LabelBox> placed;
+    bool state_used[2][kIconKinds] = {};
     auto put_marker = [&](const std::wstring& glyph_text, uint32_t colour, const std::wstring& text, uint32_t text_colour, B::Px p, int kind) {
-        if (kind >= 0 && g_icons_ok && icons[kind] < kIconPool) {
+        if (kind == -2) {
+        } else if (kind >= 0 && g_icons_ok && icons[kind] < kIconPool) {
             set_icon(g_icon[kind][icons[kind]++], true, p.x, p.y, kIconSize[kind]);
         } else {
             if (used + 1 > kPool) { full = true; return; }
@@ -660,8 +673,14 @@ void apply() {
                 text = brief::detail::wide(brief::detail::cmd_name(w)) + L" \u00B7 " + (delta < 0 ? L"-" : L"+") + brief::detail::wide(brief::span_text(delta));
                 text_colour = kAmber;
             }
-            put_marker(kMarker, colour, text, text_colour, p, kind);
-            if (is_drag || static_cast<int>(i) == g_selected_wp) put_marker(kMarker, kSelGreen, std::wstring(), kLabelColour, p, -1);
+            const int st = is_drag ? 1 : static_cast<int>(i) == g_selected_wp ? 0 : -1;
+            if (st >= 0 && g_icons_ok && !state_used[st][kind]) {
+                set_icon(g_icon_state[st][kind], true, p.x, p.y, kIconSize[kind]);
+                state_used[st][kind] = true;
+                put_marker(kMarker, colour, text, text_colour, p, -2);
+            } else {
+                put_marker(kMarker, colour, text, text_colour, p, kind);
+            }
         }
     }
     if (dragging) {  // where the point was
@@ -674,6 +693,9 @@ void apply() {
     }
     for (int kind = 0; kind < kIconKinds; ++kind)
         for (int i = icons[kind]; i < kIconPool; ++i) set_icon(g_icon[kind][i], false, 0, 0, 0);
+    for (int st = 0; st < 2; ++st)
+        for (int kind = 0; kind < kIconKinds; ++kind)
+            if (!state_used[st][kind]) set_icon(g_icon_state[st][kind], false, 0, 0, 0);
     if (full && !g_pool_full_told) {
         g_pool_full_told = true;
         LOG("brief map: more than %d waypoint nodes in view; the rest are not drawn", kPool);
@@ -816,9 +838,26 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
             dsp::surface_clip(n.node, g_rect);
             dsp::surface_visible(n.node, false);
         }
+    for (int st = 0; st < 2 && g_icons_ok; ++st)
+        for (int kind = 0; kind < kIconKinds && g_icons_ok; ++kind) {
+            IconNode& n = g_icon_state[st][kind];
+            n.node = dsp::load_surface(g_dsp, kIconStateFile[st][kind]);
+            if (!n.node) {
+                g_icons_ok = false;
+                break;
+            }
+            dsp::surface_size(n.node, kIconSize[kind], kIconSize[kind]);
+            dsp::surface_clip(n.node, g_rect);
+            dsp::surface_visible(n.node, false);
+        }
     if (!g_icons_ok) {
         for (auto& kind : g_icon)
             for (IconNode& n : kind) {
+                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
+                n = IconNode{};
+            }
+        for (auto& st : g_icon_state)
+            for (IconNode& n : st) {
                 if (n.node) dsp::destroy_surface(g_dsp, &n.node);
                 n = IconNode{};
             }
