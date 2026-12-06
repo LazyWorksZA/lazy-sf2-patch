@@ -50,6 +50,7 @@
 #include "hooks/route_check.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
+#include "hooks/map_tips.h"
 #include "hooks/map_units.h"
 #include "hooks/popup_request.h"
 #include "hooks/route_edit.h"
@@ -16145,6 +16146,84 @@ void map_units_tests() {
     }
 }
 
+// The stock Planning Map's hover text, in the short form.
+void map_tips_tests() {
+    tprintf("map tips\n");
+    namespace T = LazyWorks::SF2Patch::tips;
+    namespace R = LazyWorks::SF2Patch::route;
+    using V = std::vector<std::wstring>;
+    const T::Strings en = T::english();
+    auto flight = [](const char* mission, int size, const char* base) {
+        R::Flight f;
+        f.name = "Viper 1";
+        f.type = "F-4E";
+        f.mission_type = mission;
+        f.base_area = base;
+        f.size = size;
+        return f;
+    };
+    {
+        R::Flight f = flight("STRIKE", 4, "P6");
+        f.target_area = "D1 Airfield";
+        expect(T::flight_tip(en, f, true, L"F-4E Phantom II") ==
+                   V({L"Viper 1", L"Strike", L"Target Area: D1 Airfield", L"4 F-4E Phantom II", L"Home Base: P6"}),
+               "tips_friendly: name, mission, target, size and aircraft, base");
+        f.target_area.clear();
+        f.base_area.clear();
+        expect(T::flight_tip(en, f, true, L"") == V({L"Viper 1", L"Strike", L"4 F-4E"}),
+               "tips_friendly: no target or base drops those parts, the type stands in for the name");
+    }
+    {
+        R::Flight f = flight("CAP", 4, "P1");
+        expect(T::flight_tip(en, f, false, L"MiG-21") == V({L"ENEMY AIR UNIT", L"Unidentified", L"Home Base: P1", L"Strength: Unknown"}),
+               "tips_enemy: a flight of four shows no aircraft");
+        f.size = 6;
+        expect(T::flight_tip(en, f, false, L"MiG-21") ==
+                   V({L"ENEMY AIR UNIT", L"Unidentified", L"Home Base: P1", L"MiG-21", L"Strength: 5+ (estimated)"}),
+               "tips_enemy: six show the aircraft and 5+");
+        f.size = 12;
+        expect(T::flight_tip(en, f, false, L"MiG-21").back() == L"Strength: 10+ (estimated)", "tips_enemy: twelve are 10+");
+        f.size = 20;
+        expect(T::flight_tip(en, f, false, L"MiG-21").back() == L"Strength: 20+ (estimated)", "tips_enemy: twenty are 20+");
+        f.mission_type = "TRANSPORT";
+        f.size = 6;
+        expect(T::flight_tip(en, f, false, L"MiG-21") == V({L"ENEMY AIR UNIT", L"Unidentified", L"Home Base: P1", L"Strength: Unknown"}),
+               "tips_enemy: a transport (index 12) shows no aircraft");
+    }
+    expect(T::naval_tip(en, true) == V({L"Friendly Naval Unit"}) && T::naval_tip(en, false) == V({L"Enemy Naval Unit"}), "tips_naval");
+    expect(T::target_tip(en, L"D1 Airfield") == V({L"Target Area: D1 Airfield"}), "tips_target");
+    {
+        R::Flight f = flight("STRIKE", 2, "P6");
+        R::Waypoint w;
+        w.cmd = R::Cmd::Waypoint;
+        w.alt = 3048;
+        w.speed_tas = 200;
+        f.wps.push_back(w);
+        expect(T::waypoint_tip(en, f, 0, false, L"14:02:30") ==
+                   V({L"Waypoint 1", L"Navigation Point", L"10000 ft", L"380 knots", L"Timing: 14:02:30"}),
+               "tips_wp: imperial");
+        expect(T::waypoint_tip(en, f, 0, true, L"14:02:30") ==
+                   V({L"Waypoint 1", L"Navigation Point", L"3000 m", L"720 km/h", L"Timing: 14:02:30"}),
+               "tips_wp: metric");
+        f.wps[0].loiter = 300;
+        expect(T::waypoint_tip(en, f, 0, false, L"").back() == L"Loiter Time: 5:00", "tips_wp: a loiter adds its part");
+        f.wps[0].speed_tas = 0;
+        f.wps[0].cmd = R::Cmd::Other;
+        f.wps[0].command = "TAXI";
+        expect(T::waypoint_tip(en, f, 0, false, L"") == V({L"Waypoint 1", L"TAXI", L"10000 ft", L"Loiter Time: 5:00"}),
+               "tips_wp: no speed, no timing, the route's own command name");
+    }
+    expect(T::mission_index("strike") == 4 && T::mission_index("TRANSPORT") == 12 && T::mission_index("BOGUS") == -1, "tips_index: mission");
+    expect(T::command_index(R::Cmd::Takeoff) == 5 && T::command_index(R::Cmd::Marshal) == 3 && T::command_index(R::Cmd::Other) == -1,
+           "tips_index: command");
+    {
+        const T::Strings g = T::from_game([](const wchar_t*, const wchar_t* key) -> const wchar_t* {
+            return wcscmp(key, L"TXT_MENU_TIMING") == 0 ? L"Zeit:" : nullptr;
+        });
+        expect(g.timing == L"Zeit:" && g.base == L"Home Base:" && g.mission[4] == L"Strike", "tips_from_game: found keys replace, the rest stay English");
+    }
+}
+
 // The lobby brief's rows and texts.
 void brief_v2_state_tests() {
     tprintf("brief v2 state\n");
@@ -16833,6 +16912,7 @@ int main(int argc, char** argv) {
         brief_v2_state_tests();
         brief_modal_tests();
         map_units_tests();
+        map_tips_tests();
         return finish();
     }
     if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
@@ -16927,6 +17007,7 @@ int main(int argc, char** argv) {
     brief_v2_state_tests();
     brief_modal_tests();
     map_units_tests();
+    map_tips_tests();
     briefing_seat_tests();
     route_plan_tests();
     route_absorb_tests();

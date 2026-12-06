@@ -822,7 +822,10 @@ const wchar_t* our_text(const wchar_t* key) {
     return nullptr;
 }
 
+void* g_text_self = nullptr;  // the text service object the game last called GetText on (menu thread)
+
 const wchar_t* __fastcall h_GetText(void* self, void* edx, const wchar_t* file, const wchar_t* key) {
+    g_text_self = self;
     if (const wchar_t* t = our_text(key)) return t;
     return o_GetText(self, edx, file, key);
 }
@@ -916,6 +919,12 @@ bool old_opts_still_loaded(HMODULE base) {
 }
 
 }  // namespace
+
+const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
+    if (!o_GetText || !g_text_self || !file || !key) return nullptr;
+    const wchar_t* t = o_GetText(g_text_self, nullptr, file, key);
+    return !t || wcscmp(t, key) == 0 ? nullptr : t;
+}
 
 int lobby_hangar_return_item() { return g_hangar_return.load(); }
 int lobby_debrief_return_item() { return g_debrief_return.load(); }

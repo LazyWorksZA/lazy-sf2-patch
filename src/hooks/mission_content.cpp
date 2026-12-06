@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -230,6 +231,20 @@ uint32_t ground_pool_hash() {
 }  // namespace
 
 bool read_aircraft_file(const std::wstring& rel, std::vector<uint8_t>* out) { return read_content_file(rel, out); }
+
+std::wstring aircraft_full_name(const std::string& type) {
+    static std::map<std::string, std::wstring> cache;
+    if (!content_name_ok(type)) return {};
+    if (const auto it = cache.find(type); it != cache.end()) return it->second;
+    std::wstring name;
+    std::vector<uint8_t> bytes;
+    const std::wstring t = widen_ansi(type);
+    if (read_content_file(L"Objects\\Aircraft\\" + t + L"\\" + t + L".ini", &bytes)) {
+        const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
+        if (const std::string* v = ini.get("aircraftdata", "aircraftfullname")) name = widen_ansi(*v);
+    }
+    return cache.emplace(type, name).first->second;
+}
 
 uint32_t content_hash_in(char kind, const std::wstring& dir, const std::string& name) {
     g_source = nullptr;

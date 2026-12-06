@@ -260,6 +260,9 @@ void lobby_loadout_event_enter(void* self);
 void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
+/// <summary>menu_hooks.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the text
+/// service the game last used; menu thread only. Null before the game used it, or when the key is unknown.</summary>
+const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out);
 /// <summary>lobby_screen.cpp: the Hangar's handler (self) got an event in a lobby session; true if the lobby took it

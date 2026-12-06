@@ -394,4 +394,8 @@ uint32_t content_hash_in(char kind, const std::wstring& dir, const std::string& 
 /// the game folder, then the cats), as the content list does.</summary>
 bool read_aircraft_file(const std::wstring& rel, std::vector<uint8_t>* out);
 
+/// <summary>mission_content.cpp: an aircraft type's display name ([AircraftData] AircraftFullName of its main ini),
+/// cached per type; menu thread only. Empty if the ini or the key is missing.</summary>
+std::wstring aircraft_full_name(const std::string& type);
+
 }  // namespace LazyWorks::SF2Patch::hooks
