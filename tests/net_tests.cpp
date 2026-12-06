@@ -13070,6 +13070,11 @@ void brief_map_tests() {
         expect(z1.level == 2 && std::abs(after.x - about.x) <= 1 && std::abs(after.y - about.y) <= 1, "brief map: zoom keeps the point under the cursor");
         expect(M::zoom(th, z1, 1, about).level == 2 && M::zoom(th, M::View{0, 5e5f, 5e5f, 100, 50, 512, 512}, -1, about).level == 0,
                "brief map: zoom stops at the first and last level");
+        M::Theatre th4 = th;
+        th4.level_px = {512, 1024, 2048, 4096};
+        const M::View y2{2, 500000.0f, 500000.0f, 100, 50, 512, 512};
+        const M::View y3 = M::zoom(th4, y2, 1, about);
+        expect(y3.level == 3 && M::zoom(th4, y3, 1, about).level == 3, "map_levels_four: a four-level theatre zooms in from level 2 to 3 and no further");
         const M::View p = M::pan(th, z1, 100, 0);
         expect(M::to_screen(th, p, before.first, before.second).x == after.x - 100, "brief map: pan moves the window by whole pixels");
         const M::View edge = M::pan(th, z1, -100000, 100000);

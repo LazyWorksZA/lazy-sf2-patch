@@ -37,8 +37,8 @@ constexpr DWORD kInpStamp = 0x51d21fcc, kInpSize = 0x30000, kInpVtableRva = 0x1f
 constexpr int kInpCursor = 0x48 / 4, kInpAxis = 0x58 / 4;
 
 constexpr int kPool = 64;          // text nodes: waypoint markers and labels
-constexpr int kMaxLevels = 3;      // the stock map's MaxLevel (4) less one
-constexpr int kBaseSide = 512;     // level 0's image side; each level doubles it (the stock Level1..3.MapWidth)
+constexpr int kMaxLevels = 4;      // the stock map's MaxLevel; a level beyond the theatre's pictures shows the last picture, larger
+constexpr int kBaseSide = 512;     // level 0's image side; each level doubles it (the stock Level1..4.MapWidth)
 constexpr int kMarkerDx = -5, kMarkerDy = -9;  // the marker glyph's top-left from its waypoint's pixel
 constexpr int kLabelDx = 8, kLabelDy = -9;
 constexpr wchar_t kMarker[] = {0x25CB, 0};  // U+25CB, written as a code: the source has no BOM
@@ -770,13 +770,16 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_theatre = B::Theatre{};
     g_theatre.width_m = t.width;
     g_theatre.height_m = t.height;
-    for (int i = 0; i < (std::min)(t.levels, kMaxLevels); ++i) g_theatre.level_px.push_back(kBaseSide << i);
+    for (int i = 0; i < kMaxLevels; ++i) g_theatre.level_px.push_back(kBaseSide << i);
 
-    int pictures = 0;
+    int pictures = 0;  // distinct picture files loaded
+    int surfaces = 0;  // one per level
     for (int i = 0; i < static_cast<int>(g_theatre.level_px.size()); ++i) {
-        g_surface[i] = load_level(t, i);
+        const int pic = (std::min)(i, t.levels - 1);
+        g_surface[i] = load_level(t, pic);
         if (!g_surface[i]) continue;
-        ++pictures;
+        ++surfaces;
+        if (pic == i) ++pictures;
         dsp::surface_clip(g_surface[i], g_rect);
         dsp::surface_visible(g_surface[i], false);
     }
@@ -919,7 +922,7 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_ok = true;
     M::set_text(g_note_item, L" ");
     LOG("brief map: open, theatre %ls, %d levels, %.0f x %.0f m, %d pictures, %d nodes", t.name, static_cast<int>(g_theatre.level_px.size()),
-        t.width, t.height, pictures, pictures + 1 + kPool);
+        t.width, t.height, pictures, surfaces + 1 + kPool);
 }
 
 void brief_map_close() {
