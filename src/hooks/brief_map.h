@@ -38,6 +38,7 @@ struct Segment {
     int x1, y1, x2, y2, width;
     uint32_t colour;  // 0x00RRGGBB
     bool top = false;  // the selected flight: drawn on its own line node, in front
+    int flight = -1;   // the plan flight index the segment belongs to (v2 only)
 };
 
 struct Hit {
@@ -212,7 +213,7 @@ inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std
                 if (red(fi, i)) colour = kLegRed;
                 else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp) + 1) colour = kLegGreen;
                 const Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1};
+                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1, fi};
                 if (s.x1 == s.x2 && s.y1 == s.y2) continue;
                 if (pass == 1) out.push_back(s);
                 else for (const Segment& d : dashed(s)) out.push_back(d);

@@ -43,10 +43,12 @@ constexpr wchar_t kMarker[] = {0x25CB, 0};  // U+25CB, written as a code: the so
 constexpr uint32_t kLabelColour = 0x00ffffff, kAmber = 0x00e8b04a, kDimMark = 0x008b95a1;
 // The stock Planning Map's icons (32x32 TGAs with alpha in Menu\MenuData.cat), loaded by name; their sizes on this map.
 // See lazy-sf2-recon: recon-notes §41.
-constexpr int kIconKinds = 3, kIconPool = 16, kHighlights = 2;
+constexpr int kIconKinds = 3, kIconPool = 16;
 constexpr const wchar_t* kIconFile[kIconKinds] = {L"WaypointIcon.tga", L"WaypointIPIcon.tga", L"WaypointTargetIcon.tga"};
 constexpr wchar_t kHighlightFile[] = L"HighlightIcon.tga";
-constexpr int kIconSize[kIconKinds] = {16, 16, 22}, kHighlightSize = 30;
+constexpr int kIconSize[kIconKinds] = {16, 16, 22};
+constexpr int kFrameSize = 34;  // the selection frame (HighlightIcon.tga) around a flight's square
+constexpr uint32_t kSelGreen = 0x0040d040;
 // The stock Planning Map's unit icons (24-bit BMPs, no alpha: they draw as squares, as on the stock map) and the target area TGA.
 constexpr int kUnitKinds = 5, kUnitPoolAir = 64, kUnitPoolNaval = 16;
 constexpr int kUnitAirSize = 32, kTargetAreaSize = 64, kPickUnit = kUnitAirSize / 2;
@@ -54,6 +56,10 @@ constexpr wchar_t kUnitFile[kUnitKinds][32] = {L"TargetAreaIcon.tga", L"Friendly
                                                L"FriendlyAircraftIcon.bmp", L"EnemyAircraftIcon.bmp"};
 constexpr int kUnitPool[kUnitKinds] = {1, kUnitPoolNaval, kUnitPoolNaval, kUnitPoolAir, kUnitPoolAir};
 constexpr int kUnitSize[kUnitKinds] = {kTargetAreaSize, kUnitAirSize, kUnitAirSize, kUnitAirSize, kUnitAirSize};
+// Per-flight layers: the first kSlots listed flights each get a line node and a square, interleaved so a later flight draws over an earlier one.
+constexpr int kSlots = 16, kHoverKinds = 4, kSpreadPx = 32, kPickHover = 16;
+constexpr int kHoverFileKind[kHoverKinds] = {3, 4, 1, 2};   // unit kind of each hover square: friendly air, enemy air, friendly naval, enemy naval
+constexpr int kHoverOf[kUnitKinds] = {-1, 2, 3, 0, 1};      // the inverse
 constexpr int kDragSlop = 3, kPickWp = 10, kPickDrag = 9, kPickRoute = 6;
 
 /// <summary>The current theatre's [Map] record as TerrainEngine holds it (strings copied).</summary>
@@ -104,12 +110,12 @@ struct TextNode {
 struct Key {
     int level = -1;
     float cx = 0, cy = 0;
-    int selected = -2, selected_wp = -2;
+    int selected = -2, selected_wp = -2, hover = -2;
     uint32_t data = 0;
     bool overview = false, dragging = false;
     int drag_x = 0, drag_y = 0;
     bool operator==(const Key& o) const {
-        return level == o.level && cx == o.cx && cy == o.cy && selected == o.selected && selected_wp == o.selected_wp && data == o.data &&
+        return level == o.level && cx == o.cx && cy == o.cy && selected == o.selected && selected_wp == o.selected_wp && hover == o.hover && data == o.data &&
                overview == o.overview && dragging == o.dragging && drag_x == o.drag_x && drag_y == o.drag_y;
     }
 };
@@ -144,14 +150,19 @@ void* g_dsp = nullptr;
 void* g_inp = nullptr;
 void* g_surface[kMaxLevels] = {};
 void* g_line = nullptr;
-void* g_line_top = nullptr;  // the selected flight, created after g_line so it draws in front
+void* g_slot_line[kSlots] = {};  // slot k's line node, created before slot k's square
+void* g_sel_line = nullptr;        // the selected flight's route, in front of the listed slots
+void* g_hov_line = nullptr;        // a hovered listed flight's route, in front of the selected one
 TextNode g_text[kPool];
-IconNode g_icon[kIconKinds][kIconPool], g_highlight[kHighlights];
+IconNode g_icon[kIconKinds][kIconPool];
 bool g_icons_ok = false;
 IconNode g_unit[kUnitKinds][kUnitPoolAir];
 bool g_units_ok = false;
 std::vector<units::Icon> g_units;
-std::vector<units::Icon> g_units_shown;  // the icons actually drawn (in the rect, not dropped by a full pool): the clickable ones
+IconNode g_slot_sq[kSlots], g_sel_sq, g_sel_frame, g_hov_sq[kHoverKinds], g_hov_frame;
+std::vector<B::Px> g_unit_px;  // parallel to g_units: the spread screen position; an icon not drawn sits far off, so it is never hit
+int g_hover_icon = -1;
+bool g_layers_told = false, g_slots_told = false;
 bool g_units_full_told = false;
 std::vector<int> g_editable;
 int g_selected_wp = -1;
@@ -244,6 +255,35 @@ void* load_level(const RawTheatre& t, int index) {
     return nullptr;
 }
 
+/// <summary>Every line node, in the order they are created (so in draw order).</summary>
+std::vector<void**> all_lines() {
+    std::vector<void**> v{&g_line};
+    for (void*& l : g_slot_line) v.push_back(&l);
+    v.push_back(&g_sel_line);
+    v.push_back(&g_hov_line);
+    return v;
+}
+
+/// <summary>Destroys every unit surface (pools, slot squares, selected and hover squares, frames) and resets them.</summary>
+int destroy_slot_nodes() {
+    int n = 0;
+    auto kill = [&](IconNode& i) {
+        if (i.node && g_dsp) {
+            dsp::destroy_surface(g_dsp, &i.node);
+            ++n;
+        }
+        i = IconNode{};
+    };
+    for (auto& kind : g_unit)
+        for (IconNode& i : kind) kill(i);
+    for (IconNode& i : g_slot_sq) kill(i);
+    kill(g_sel_sq);
+    kill(g_sel_frame);
+    for (IconNode& i : g_hov_sq) kill(i);
+    kill(g_hov_frame);
+    return n;
+}
+
 int destroy_nodes() {
     int n = 0;
     if (g_dsp) {
@@ -252,31 +292,18 @@ int destroy_nodes() {
                 dsp::destroy_text(g_dsp, &t.node);
                 ++n;
             }
-        for (auto& kind : g_unit)
-            for (IconNode& i : kind)
-                if (i.node) {
-                    dsp::destroy_surface(g_dsp, &i.node);
-                    ++n;
-                }
         for (auto& kind : g_icon)
             for (IconNode& i : kind)
                 if (i.node) {
                     dsp::destroy_surface(g_dsp, &i.node);
                     ++n;
                 }
-        for (IconNode& i : g_highlight)
-            if (i.node) {
-                dsp::destroy_surface(g_dsp, &i.node);
+        n += destroy_slot_nodes();
+        for (void** l : all_lines())
+            if (*l) {
+                dsp::destroy_line(g_dsp, l);
                 ++n;
             }
-        if (g_line) {
-            dsp::destroy_line(g_dsp, &g_line);
-            ++n;
-        }
-        if (g_line_top) {
-            dsp::destroy_line(g_dsp, &g_line_top);
-            ++n;
-        }
         for (void*& s : g_surface)
             if (s) {
                 dsp::destroy_surface(g_dsp, &s);
@@ -286,14 +313,11 @@ int destroy_nodes() {
     for (TextNode& t : g_text) t = TextNode{};
     for (auto& kind : g_icon)
         for (IconNode& i : kind) i = IconNode{};
-    for (IconNode& i : g_highlight) i = IconNode{};
-    for (auto& kind : g_unit)
-        for (IconNode& i : kind) i = IconNode{};
     g_icons_ok = false;
     g_units_ok = false;
-    g_units_shown.clear();
-    g_line = nullptr;
-    g_line_top = nullptr;
+    g_unit_px.clear();
+    g_hover_icon = -1;
+    for (void** l : all_lines()) *l = nullptr;
     for (void*& s : g_surface) s = nullptr;
     return n;
 }
@@ -391,31 +415,116 @@ void set_icon(IconNode& n, bool visible, int cx, int cy, int size) {
     }
 }
 
-/// <summary>Puts the unit icons where the stock map would: the same transform the waypoints use, centred, a fixed size at every zoom,
-/// hidden outside the map rectangle.</summary>
-void place_units() {
-    if (!g_units_ok) return;
-    int used[kUnitKinds] = {};
-    bool full = false;
-    g_units_shown.clear();
+int unit_kind(units::Kind k) {
+    return k == units::Kind::TargetArea ? 0 : k == units::Kind::FriendNaval ? 1 : k == units::Kind::EnemyNaval ? 2 : k == units::Kind::FriendAir ? 3 : 4;
+}
+
+/// <summary>A friendly aircraft icon whose flight is in the list: the only icons a click or the frame acts on.</summary>
+bool selectable_icon(int i) {
+    return i >= 0 && static_cast<size_t>(i) < g_units.size() && g_units[static_cast<size_t>(i)].kind == units::Kind::FriendAir &&
+           in_list_of(g_flights, g_units[static_cast<size_t>(i)].flight);
+}
+
+/// <summary>The unit icons' screen positions (the waypoints' transform, then spread so no two squares overlap), into g_unit_px.</summary>
+void compute_unit_px() {
+    g_unit_px.clear();
+    std::vector<bool> blocks;
     for (const units::Icon& ic : g_units) {
-        const int kind = ic.kind == units::Kind::TargetArea ? 0 : ic.kind == units::Kind::FriendNaval ? 1 : ic.kind == units::Kind::EnemyNaval ? 2
-                         : ic.kind == units::Kind::FriendAir ? 3 : 4;
-        const B::Px p = B::to_screen(g_theatre, g_view, static_cast<float>(ic.x), static_cast<float>(ic.y));
+        g_unit_px.push_back(B::to_screen(g_theatre, g_view, static_cast<float>(ic.x), static_cast<float>(ic.y)));
+        blocks.push_back(ic.kind != units::Kind::TargetArea);
+    }
+    B::spread_px(g_unit_px, blocks, kSpreadPx);
+}
+
+/// <summary>Puts each unit icon on its band's node, bottom to top (see B::layer_order), a fixed size at every zoom, hidden outside the map
+/// rectangle. Returns the icon index drawn as the selected flight's square, or -1.</summary>
+int place_units() {
+    if (!g_units_ok) {
+        g_unit_px.clear();
+        return -1;
+    }
+    compute_unit_px();
+    const std::vector<B::Layer> order = B::layer_order(g_units, g_flights, g_selected, g_hover_icon);
+    int used[kUnitKinds] = {};
+    bool slot_used[kSlots] = {}, sel_used = false, hov_used = false, full = false;
+    int sel_icon = -1, listed = 0, background = 0;
+    std::vector<bool> drawn(g_units.size(), false);
+    for (const B::Layer& l : order) {
+        const units::Icon& ic = g_units[l.icon];
+        const B::Px p = g_unit_px[l.icon];
         if (!in_rect(p)) continue;
-        if (used[kind] >= kUnitPool[kind]) {
-            full = true;
-            continue;
+        const int kind = unit_kind(ic.kind);
+        auto pool = [&](int pk) {
+            if (used[pk] >= kUnitPool[pk]) {
+                full = true;
+                return false;
+            }
+            set_icon(g_unit[pk][used[pk]++], true, p.x, p.y, kUnitSize[pk]);
+            return true;
+        };
+        bool ok = false;
+        switch (l.band) {
+        case B::Band::Target:
+            ok = pool(kind);
+            break;
+        case B::Band::Background:
+            ok = pool(kind);
+            if (ok) ++background;
+            break;
+        case B::Band::Listed:
+            if (l.slot >= 0 && l.slot < kSlots && !slot_used[l.slot]) {
+                set_icon(g_slot_sq[l.slot], true, p.x, p.y, kUnitAirSize);
+                slot_used[l.slot] = ok = true;
+            } else {
+                if (l.slot >= kSlots && !g_slots_told) {
+                    g_slots_told = true;
+                    LOG("map icons: more than %d listed flights; the rest share one layer", kSlots);
+                }
+                ok = pool(3);
+            }
+            if (ok) ++listed;
+            break;
+        case B::Band::Selected:
+            if (!sel_used) {
+                set_icon(g_sel_sq, true, p.x, p.y, kUnitAirSize);
+                sel_used = ok = true;
+                sel_icon = static_cast<int>(l.icon);
+            } else {
+                ok = pool(3);
+            }
+            if (ok) ++listed;
+            break;
+        case B::Band::Hovered:
+            if (!hov_used && kHoverOf[kind] >= 0) {
+                set_icon(g_hov_sq[kHoverOf[kind]], true, p.x, p.y, kUnitAirSize);
+                hov_used = ok = true;
+                for (int h = 0; h < kHoverKinds; ++h)
+                    if (h != kHoverOf[kind]) set_icon(g_hov_sq[h], false, 0, 0, 0);
+            } else {
+                ok = pool(kind);
+            }
+            break;
         }
-        set_icon(g_unit[kind][used[kind]++], true, p.x, p.y, kUnitSize[kind]);
-        g_units_shown.push_back(ic);
+        drawn[l.icon] = ok;
     }
     for (int kind = 0; kind < kUnitKinds; ++kind)
         for (int i = used[kind]; i < kUnitPool[kind]; ++i) set_icon(g_unit[kind][i], false, 0, 0, 0);
+    for (int k = 0; k < kSlots; ++k)
+        if (!slot_used[k]) set_icon(g_slot_sq[k], false, 0, 0, 0);
+    if (!sel_used) set_icon(g_sel_sq, false, 0, 0, 0);
+    if (!hov_used)
+        for (IconNode& n : g_hov_sq) set_icon(n, false, 0, 0, 0);
+    for (size_t i = 0; i < drawn.size(); ++i)
+        if (!drawn[i]) g_unit_px[i] = {-100000, -100000};
     if (full && !g_units_full_told) {
         g_units_full_told = true;
         LOG("map icons: %d icons, pool full", static_cast<int>(g_units.size()));
     }
+    if (!g_layers_told && !g_units.empty()) {
+        g_layers_told = true;
+        LOG("map icons: layers: %d listed, %d background, frame on flight %d", listed, background, g_selected);
+    }
+    return sel_icon;
 }
 
 /// <summary>Puts every node where the view and the plan say.</summary>
@@ -445,34 +554,50 @@ void apply() {
         plan = &drawn;
     }
 
-    place_units();
+    const int sel_icon = place_units();
+    const bool hover_sel = selectable_icon(g_hover_icon) && g_units[static_cast<size_t>(g_hover_icon)].flight != g_selected;
+    const int hover_flight = hover_sel ? g_units[static_cast<size_t>(g_hover_icon)].flight : -1;
+    if (hover_sel && in_rect(g_unit_px[static_cast<size_t>(g_hover_icon)])) {
+        set_icon(g_hov_frame, true, g_unit_px[static_cast<size_t>(g_hover_icon)].x, g_unit_px[static_cast<size_t>(g_hover_icon)].y, kFrameSize);
+        set_icon(g_sel_frame, false, 0, 0, 0);
+    } else {
+        set_icon(g_hov_frame, false, 0, 0, 0);
+        if (sel_icon >= 0) set_icon(g_sel_frame, true, g_unit_px[static_cast<size_t>(sel_icon)].x, g_unit_px[static_cast<size_t>(sel_icon)].y, kFrameSize);
+        else set_icon(g_sel_frame, false, 0, 0, 0);
+    }
 
-    dsp::line_clear(g_line);
-    dsp::line_clear(g_line_top);
+    // A flight's route goes on its band's line node: selected, hovered, its list slot, or the shared one past the slots.
+    auto line_for = [&](int fi) -> void* {
+        if (fi >= 0 && fi == g_selected) return g_sel_line;
+        if (fi >= 0 && fi == hover_flight) return g_hov_line;
+        for (size_t k = 0; k < g_flights.size(); ++k)
+            if (g_flights[k] == fi) return k < static_cast<size_t>(kSlots) ? g_slot_line[k] : g_line;
+        return g_line;
+    };
+    for (void** l : all_lines()) dsp::line_clear(*l);
     if (dragging) {
         const route::Flight& old = g_plan.flights[static_cast<size_t>(g_drag.flight)];
         for (size_t i = 1; i < old.wps.size(); ++i) {
             B::detail::Pt a = B::detail::to_screen_f(g_theatre, g_view, old.wps[i - 1].x, old.wps[i - 1].z);
             B::detail::Pt b = B::detail::to_screen_f(g_theatre, g_view, old.wps[i].x, old.wps[i].z);
             if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
-                dsp::line_add(g_line, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                       static_cast<int>(std::lround(b.y)), 1, dsp::line_colour(kDimMark)});
+                dsp::line_add(line_for(g_drag.flight), {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                                        static_cast<int>(std::lround(b.y)), 1, dsp::line_colour(kDimMark)});
         }
     }
     for (const B::Segment& s : B::route_segments_v2(*plan, g_flights, g_theatre, g_view, g_selected, g_selected_wp, g_issues))
-        dsp::line_add(s.top ? g_line_top : g_line, {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
+        dsp::line_add(line_for(s.flight), {s.x1, s.y1, s.x2, s.y2, s.width, dsp::line_colour(s.colour)});
     if (dragging) {  // the dragged point's two legs in amber
         const route::Flight& f = plan->flights[static_cast<size_t>(g_drag.flight)];
         for (size_t i = (std::max<size_t>)(1, g_drag.wp); i <= g_drag.wp + 1 && i < f.wps.size(); ++i) {
             B::detail::Pt a = B::detail::to_screen_f(g_theatre, g_view, f.wps[i - 1].x, f.wps[i - 1].z);
             B::detail::Pt b = B::detail::to_screen_f(g_theatre, g_view, f.wps[i].x, f.wps[i].z);
             if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
-                dsp::line_add(g_line_top, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                           static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(kAmber)});
+                dsp::line_add(line_for(g_drag.flight), {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
+                                                        static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(kAmber)});
         }
     }
-    dsp::line_visible(g_line, true);
-    dsp::line_visible(g_line_top, true);
+    for (void** l : all_lines()) dsp::line_visible(*l, true);
 
     // The selected flight first, so a full pool drops the others' markers, not its own.
     std::vector<size_t> order;
@@ -488,7 +613,6 @@ void apply() {
         int x0, y0, x1, y1;
     };
     std::vector<LabelBox> placed;
-    bool highlight = false;
     auto put_marker = [&](const std::wstring& glyph_text, uint32_t colour, const std::wstring& text, uint32_t text_colour, B::Px p, int kind) {
         if (kind >= 0 && g_icons_ok && icons[kind] < kIconPool) {
             set_icon(g_icon[kind][icons[kind]++], true, p.x, p.y, kIconSize[kind]);
@@ -534,12 +658,7 @@ void apply() {
                 text_colour = kAmber;
             }
             put_marker(kMarker, colour, text, text_colour, p, kind);
-            if (is_drag || (fi == g_selected && static_cast<int>(i) == g_selected_wp)) {
-                IconNode& h = g_highlight[is_drag ? 1 : 0];
-                if (h.node && !(highlight && !is_drag)) set_icon(h, true, p.x, p.y, kHighlightSize);
-                else if (!h.node) put_marker(kMarker, kAmber, std::wstring(), kLabelColour, p, -1);
-                if (!is_drag) highlight = true;
-            }
+            if (is_drag || static_cast<int>(i) == g_selected_wp) put_marker(kMarker, kSelGreen, std::wstring(), kLabelColour, p, -1);
         }
     }
     if (dragging) {  // where the point was
@@ -552,8 +671,6 @@ void apply() {
     }
     for (int kind = 0; kind < kIconKinds; ++kind)
         for (int i = icons[kind]; i < kIconPool; ++i) set_icon(g_icon[kind][i], false, 0, 0, 0);
-    if (!highlight) set_icon(g_highlight[0], false, 0, 0, 0);
-    if (!dragging) set_icon(g_highlight[1], false, 0, 0, 0);
     if (full && !g_pool_full_told) {
         g_pool_full_told = true;
         LOG("brief map: more than %d waypoint nodes in view; the rest are not drawn", kPool);
@@ -580,7 +697,9 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_pool_full_told = false;
     g_units_full_told = false;
     g_units.clear();
-    g_units_shown.clear();
+    g_unit_px.clear();
+    g_hover_icon = -1;
+    g_layers_told = g_slots_told = false;
     g_notches = 0;
     g_key = Key{};
     g_serial = 0;
@@ -631,29 +750,56 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
         fail("no map picture could be loaded", L"The map picture could not be loaded.");
         return;
     }
-    // The stock unit icons: the target area first, then naval, then aircraft, so later kinds draw above earlier ones; all before the
-    // waypoint icons and the line nodes so the routes and markers draw over them. A failed load leaves the unit icons out and the map working.
+    // Draw order is creation order: the map, the target area, the background unit pools, the shared line node, then each listed slot
+    // (a line node, then its square), the selected band (line, square, frame), the hovered band (line, one square per kind, frame), the
+    // waypoint icons and the text. A failed unit load leaves the unit icons out and the map working.
     g_units_ok = true;
-    for (int kind = 0; kind < kUnitKinds && g_units_ok; ++kind)
-        for (int i = 0; i < kUnitPool[kind]; ++i) {
-            IconNode& n = g_unit[kind][i];
-            n.node = dsp::load_surface(g_dsp, kUnitFile[kind]);
-            if (!n.node) {
-                g_units_ok = false;
-                LOG("map icons: %ls could not be loaded; the unit icons are off", kUnitFile[kind]);
-                break;
-            }
-            dsp::surface_size(n.node, kUnitSize[kind], kUnitSize[kind]);
-            dsp::surface_clip(n.node, g_rect);
-            dsp::surface_visible(n.node, false);
+    auto load_unit = [&](IconNode& n, const wchar_t* file, int size) {
+        if (!g_units_ok) return;
+        n.node = dsp::load_surface(g_dsp, file);
+        if (!n.node) {
+            g_units_ok = false;
+            LOG("map icons: %ls could not be loaded; the unit icons are off", file);
+            return;
         }
-    if (!g_units_ok) {
-        for (auto& kind : g_unit)
-            for (IconNode& n : kind) {
-                if (n.node) dsp::destroy_surface(g_dsp, &n.node);
-                n = IconNode{};
-            }
+        dsp::surface_size(n.node, size, size);
+        dsp::surface_clip(n.node, g_rect);
+        dsp::surface_visible(n.node, false);
+    };
+    auto make_line = [&](void** out) {
+        *out = dsp::create_line(g_dsp);
+        if (!*out) return false;
+        dsp::line_clip(*out, g_rect);
+        dsp::line_visible(*out, false);
+        return true;
+    };
+    for (const int kind : {0, 1, 2, 4, 3})
+        for (int i = 0; i < kUnitPool[kind]; ++i) load_unit(g_unit[kind][i], kUnitFile[kind], kUnitSize[kind]);
+    if (!make_line(&g_line)) {
+        fail("the line node could not be created", L"The map could not be drawn.");
+        return;
     }
+    for (int k = 0; k < kSlots; ++k) {
+        if (!make_line(&g_slot_line[k])) {
+            fail("a flight line node could not be created", L"The map could not be drawn.");
+            return;
+        }
+        load_unit(g_slot_sq[k], kUnitFile[3], kUnitAirSize);
+    }
+    if (!make_line(&g_sel_line)) {
+        fail("the selected-flight line node could not be created", L"The map could not be drawn.");
+        return;
+    }
+    load_unit(g_sel_sq, kUnitFile[3], kUnitAirSize);
+    load_unit(g_sel_frame, kHighlightFile, kFrameSize);
+    if (!make_line(&g_hov_line)) {
+        fail("the hovered-flight line node could not be created", L"The map could not be drawn.");
+        return;
+    }
+    for (int h = 0; h < kHoverKinds; ++h) load_unit(g_hov_sq[h], kUnitFile[kHoverFileKind[h]], kUnitAirSize);
+    load_unit(g_hov_frame, kHighlightFile, kFrameSize);
+    if (!g_units_ok) destroy_slot_nodes();
+
     g_icons_ok = true;
     for (int kind = 0; kind < kIconKinds && g_icons_ok; ++kind)
         for (IconNode& n : g_icon[kind]) {
@@ -666,42 +812,14 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
             dsp::surface_clip(n.node, g_rect);
             dsp::surface_visible(n.node, false);
         }
-    for (IconNode& n : g_highlight) {
-        if (!g_icons_ok) break;
-        n.node = dsp::load_surface(g_dsp, kHighlightFile);
-        if (!n.node) {
-            g_icons_ok = false;
-            break;
-        }
-        dsp::surface_size(n.node, kHighlightSize, kHighlightSize);
-        dsp::surface_clip(n.node, g_rect);
-        dsp::surface_visible(n.node, false);
-    }
     if (!g_icons_ok) {
         for (auto& kind : g_icon)
-            for (IconNode& n : kind)
+            for (IconNode& n : kind) {
                 if (n.node) dsp::destroy_surface(g_dsp, &n.node);
-        for (IconNode& n : g_highlight)
-            if (n.node) dsp::destroy_surface(g_dsp, &n.node);
-        for (auto& kind : g_icon)
-            for (IconNode& n : kind) n = IconNode{};
-        for (IconNode& n : g_highlight) n = IconNode{};
+                n = IconNode{};
+            }
         LOG("brief map: the stock waypoint icons could not be loaded; glyph markers are used");
     }
-    g_line = dsp::create_line(g_dsp);
-    if (!g_line) {
-        fail("the line node could not be created", L"The map could not be drawn.");
-        return;
-    }
-    dsp::line_clip(g_line, g_rect);
-    dsp::line_visible(g_line, false);
-    g_line_top = dsp::create_line(g_dsp);
-    if (!g_line_top) {
-        fail("the selected-flight line node could not be created", L"The map could not be drawn.");
-        return;
-    }
-    dsp::line_clip(g_line_top, g_rect);
-    dsp::line_visible(g_line_top, false);
 
     dsp::TextStyle style{};
     void* ini = M::menu_ini(1);
@@ -843,12 +961,21 @@ void brief_map_frame(const BriefMapState& s) {
         }
     }
 
+    {
+        int h = -1;
+        B::Px p;
+        if (g_inp && !g_press.on && !g_drag.active && !g_panning && g_unit_px.size() == g_units.size() && cursor(&p) && in_rect(p))
+            h = B::hit_icon(B::layer_order(g_units, g_flights, g_selected, g_hover_icon), g_unit_px, p, kPickHover);
+        g_hover_icon = h;
+    }
+
     Key k;
     k.level = g_view.level;
     k.cx = g_view.cx_m;
     k.cy = g_view.cy_m;
     k.selected = g_selected;
     k.selected_wp = g_selected_wp;
+    k.hover = g_hover_icon;
     k.overview = g_overview;
     k.dragging = g_drag.active;
     k.drag_x = g_drag.to.x;
@@ -888,12 +1015,10 @@ void brief_map_event(const int* ev) {
                 }
             }
             if (g_press.kind == Press::Kind::None) {
-                std::vector<B::Px> at;
-                for (const units::Icon& ic : g_units_shown) at.push_back(B::to_screen(g_theatre, g_view, static_cast<float>(ic.x), static_cast<float>(ic.y)));
-                const int hit = B::hit_icon(B::layer_order(g_units_shown, g_flights, g_selected, -1), at, p, kPickUnit);
-                const int fi = hit >= 0 && g_units_shown[static_cast<size_t>(hit)].kind == units::Kind::FriendAir && in_list_of(g_flights, g_units_shown[static_cast<size_t>(hit)].flight)
-                                   ? g_units_shown[static_cast<size_t>(hit)].flight
-                                   : -1;
+                const int hit = g_unit_px.size() == g_units.size()
+                                    ? B::hit_icon(B::layer_order(g_units, g_flights, g_selected, g_hover_icon), g_unit_px, p, kPickUnit)
+                                    : -1;
+                const int fi = selectable_icon(hit) ? g_units[static_cast<size_t>(hit)].flight : -1;
                 if (fi >= 0) {
                     g_press.kind = Press::Kind::Route;
                     g_press.flight = fi;
