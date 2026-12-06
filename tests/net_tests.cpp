@@ -15980,8 +15980,8 @@ void map_units_tests() {
         expect(find(U::unit_icons(d), 1) == nullptr, "units_filters: count 0");
         U::Scene e = scene2();
         e.flights[1].base = 0;
-        e.bases.push_back({true, 0x4, 9, 9});
-        expect(find(U::unit_icons(e), 1) == nullptr, "units_filters: base flag bit 2 hides the flight");
+        e.bases.push_back({true, 0x14, 9, 9});
+        expect(find(U::unit_icons(e), 1) != nullptr, "units_filters: base flags left by a flight (0x14) do not hide the flight");
         U::Scene g = scene2();
         g.flights[0].flags = 0x1000;
         g.flights[0].type = -1;

@@ -148,7 +148,8 @@ inline std::vector<Icon> unit_icons(const Scene& s, double base_offset_m = 6000.
         if ((f.flags & 0x1000) != 0 || (f.flags & 0x1000000) != 0) continue;
         if (f.type < 0 || f.type > 0x1a || f.f780 == -1 || f.count == 0) continue;
         const Base* base = detail::readable_base(s, f.base);
-        if (base != nullptr && (base->flags & 0x4) != 0) continue;
+        // Stock also hides a flight whose base entry has flag 0x4, but a flight sets 0x4 (and 0x10) on the theatre's bases and a
+        // mission load does not clear them, so after one launch stock hides every unit. The flag is ignored.
         const int rel = relation(f.side, v.side, s.side_mask, s.neutral_bit);
         double x, y;
         if (rel == 1) {
