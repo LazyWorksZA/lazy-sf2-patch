@@ -58,6 +58,7 @@ void brief_deco_set(const std::vector<deco::Box>& boxes) {
     g_have = true;
     dsp::line_clear(g_line);
     add(g_line, deco::segments(boxes));
+    dsp::line_visible(g_line, true);  // a clear hides the node; the map's lines are shown again after theirs too
 }
 
 void brief_deco_close() {
