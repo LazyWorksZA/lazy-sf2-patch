@@ -16,6 +16,7 @@
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/perf_data.h"
@@ -30,6 +31,10 @@ namespace M = lobby_menu;
 namespace I = brief_item::v2;
 namespace L = brief_layout::v2;
 namespace D = deco;
+
+/// <summary>The briefing's geometry and palette, from the lobby ini.</summary>
+const LobbyGeometry::Brief& GB() { return lobby_geometry().brief; }
+const LobbyGeometry::Deco& PAL() { return lobby_geometry().deco; }
 
 /// <summary>The item numbers of the brief screens, from the lobby ini.</summary>
 const LobbyItemNumbers::Brief& BR() { return lobby_items().brief; }
@@ -412,7 +417,7 @@ void render_none(std::vector<D::Box>& boxes) {
 
 /// <summary>The cell of a leg row in the variant of its colour (normal, blue when selected, amber, red).</summary>
 void leg_cell(int r, int normal, int sel, int amber, int warn, const std::wstring& text, uint32_t colour) {
-    const int which = colour == D::kTextSelected ? sel : colour == D::kAmber ? amber : colour == D::kTextRed ? warn : normal;
+    const int which = colour == PAL().kTextSelected ? sel : colour == PAL().kAmber ? amber : colour == PAL().kTextRed ? warn : normal;
     for (const int v : {normal, sel, amber, warn})
         if (v >= 0) txt(BR().leg_item(r, v), v == which ? text : std::wstring());
 }
@@ -420,16 +425,16 @@ void leg_cell(int r, int normal, int sel, int amber, int warn, const std::wstrin
 void render(const M::Who& who, bool have) {
     std::vector<D::Box> boxes;
     // the stock frame is under the backdrop: its bars are drawn again
-    boxes.push_back(D::filled(L::kTopBar.x, L::kTopBar.y, L::kTopBar.w, L::kTopBar.h, D::kBlackBar));
-    boxes.push_back(D::filled(L::kHintStrip.x, L::kHintStrip.y, L::kHintStrip.w, L::kHintStrip.h, D::kBlackBar));
-    boxes.push_back(D::outlined(L::kMap.x - 1, L::kMap.y - 1, L::kMap.w + 2, L::kMap.h + 2, D::kEdge));
-    boxes.push_back(D::framed(L::kLoadoutBox.x, L::kLoadoutBox.y, L::kLoadoutBox.w, L::kLoadoutBox.h, D::kTab, D::kEdge));
-    boxes.push_back(D::framed(L::kChangesBox.x, L::kChangesBox.y, L::kChangesBox.w, L::kChangesBox.h, D::kTab, D::kEdge));
-    boxes.push_back(D::framed(L::kFlights.x, L::kFlights.y, L::kFlights.w, L::kFlights.h, D::kPanel, D::kEdge));
-    boxes.push_back(D::filled(L::kFlights.x, L::kFlightRuleY, L::kFlights.w, 1, D::kEdge));
-    boxes.push_back(D::framed(L::kLegs.x, L::kLegs.y, L::kLegs.w, L::kLegs.h, D::kPanel, D::kEdge));
-    boxes.push_back(D::filled(L::kLegs.x, L::kLegRuleY, L::kLegs.w, 1, D::kEdge));
-    boxes.push_back(D::framed(L::kReasonBox.x, L::kReasonBox.y, L::kReasonBox.w, L::kReasonBox.h, D::kBack, D::kEdge));
+    boxes.push_back(D::filled(GB().kTopBar.x, GB().kTopBar.y, GB().kTopBar.w, GB().kTopBar.h, PAL().kBlackBar));
+    boxes.push_back(D::filled(GB().kHintStrip.x, GB().kHintStrip.y, GB().kHintStrip.w, GB().kHintStrip.h, PAL().kBlackBar));
+    boxes.push_back(D::outlined(GB().kMap.x - 1, GB().kMap.y - 1, GB().kMap.w + 2, GB().kMap.h + 2, PAL().kEdge));
+    boxes.push_back(D::framed(GB().kLoadoutBox.x, GB().kLoadoutBox.y, GB().kLoadoutBox.w, GB().kLoadoutBox.h, PAL().kTab, PAL().kEdge));
+    boxes.push_back(D::framed(GB().kChangesBox.x, GB().kChangesBox.y, GB().kChangesBox.w, GB().kChangesBox.h, PAL().kTab, PAL().kEdge));
+    boxes.push_back(D::framed(GB().kFlights.x, GB().kFlights.y, GB().kFlights.w, GB().kFlights.h, PAL().kPanel, PAL().kEdge));
+    boxes.push_back(D::filled(GB().kFlights.x, GB().kFlightRuleY, GB().kFlights.w, 1, PAL().kEdge));
+    boxes.push_back(D::framed(GB().kLegs.x, GB().kLegs.y, GB().kLegs.w, GB().kLegs.h, PAL().kPanel, PAL().kEdge));
+    boxes.push_back(D::filled(GB().kLegs.x, GB().kLegRuleY, GB().kLegs.w, 1, PAL().kEdge));
+    boxes.push_back(D::framed(GB().kReasonBox.x, GB().kReasonBox.y, GB().kReasonBox.w, GB().kReasonBox.h, PAL().kBack, PAL().kEdge));
     update_tools(who);
     update_ready_and_loadout(who);
     if (!have) {
@@ -445,15 +450,15 @@ void render(const M::Who& who, bool have) {
     for (int t = 0; t < I::kTabs; ++t) {
         const bool exists = t < static_cast<int>(g_groups.size());
         const bool sel = exists && t == g_st.group;
-        const std::wstring label = exists ? picker::fit(brief::group_label(g_groups[static_cast<size_t>(t)]), L::kTabChars) : std::wstring();
+        const std::wstring label = exists ? picker::fit(brief::group_label(g_groups[static_cast<size_t>(t)]), GB().kTabChars()) : std::wstring();
         txt(BR().kTabText + t, sel ? L"" : label);
         txt(BR().kTabSel + t, sel ? label : L"");
-        const int x = L::kTabX + L::kTabStep * t;
+        const int x = GB().kTabX + GB().kTabStep * t;
         if (exists && sel) {
-            boxes.push_back(D::filled(x, L::kTabY, L::kTabW, L::kTabH, D::kPanel));
-            boxes.push_back(D::filled(x, L::kTabY + L::kTabH - L::kTabEdgeH, L::kTabW, L::kTabEdgeH, D::kTextSelected));
+            boxes.push_back(D::filled(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kPanel));
+            boxes.push_back(D::filled(x, GB().kTabY + GB().kTabH - GB().kTabEdgeH, GB().kTabW, GB().kTabEdgeH, PAL().kTextSelected));
         } else if (exists) {
-            boxes.push_back( D::framed(x, L::kTabY, L::kTabW, L::kTabH, D::kBack, D::kEdge));
+            boxes.push_back( D::framed(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kBack, PAL().kEdge));
         }
     }
 
@@ -471,9 +476,9 @@ void render(const M::Who& who, bool have) {
         const int fi = g_flights[static_cast<size_t>(k)];
         const route::Flight& f = flight_at(fi);
         const bool sel = fi == g_st.flight;
-        const int y = L::kFlightY + L::kFlightStep * r;
-        boxes.push_back(D::filled(L::kFlightClickX, y + L::kSwatchDy, L::kSwatchW, L::kSwatchH, briefmap::flight_colour(static_cast<size_t>(k))));
-        const std::wstring name = picker::fit(brief::detail::wide(f.name), L::kFlightNameChars);
+        const int y = GB().kFlightY + GB().kFlightStep * r;
+        boxes.push_back(D::filled(GB().kFlightClickX, y + GB().kSwatchDy, GB().kSwatchW, GB().kSwatchH, briefmap::flight_colour(static_cast<size_t>(k))));
+        const std::wstring name = picker::fit(brief::detail::wide(f.name), GB().kFlightNameChars());
         const brief::TimingRow& tr = trows[static_cast<size_t>(k)];
         const bool wrong = has_issue(fi, {route::Problem::Late, route::Problem::Early, route::Problem::OutsidePackage});
         txt(BR().flight_item(r, I::kFlName), sel ? L"" : name);
@@ -492,7 +497,7 @@ void render(const M::Who& who, bool have) {
         const route::Flight& f = flight_at(g_st.flight);
         const brief::CardText ct = brief::card_text(g_card, g_unit);
         perf = picker::fit(brief::perf_line(brief::detail::wide(f.type), brief::detail::wide(picker::task_text(f.mission_type.c_str())), ct.speeds[2].value, ct.power),
-                           L::kPerfChars);
+                           GB().kPerfChars());
     }
     txt(BR().kPerf, perf);
 
@@ -500,7 +505,7 @@ void render(const M::Who& who, bool have) {
     int shown = 0;
     if (valid_flight(g_st.flight)) {
         const route::Flight& f = flight_at(g_st.flight);
-        const std::vector<brief::LegRowV2> rows = brief::leg_rows(f, g_issues, g_st.flight, g_unit, origin, g_st.wp);
+        const std::vector<brief::LegRowV2> rows = brief::leg_rows(f, g_issues, g_st.flight, g_unit, origin, g_st.wp, PAL());
         const int n = static_cast<int>(rows.size());
         g_st.scroll = std::clamp(g_st.scroll, 0, brief::detail::max_scroll(n, I::kLegRows));
         shown = n;
@@ -511,10 +516,10 @@ void render(const M::Who& who, bool have) {
                 continue;
             }
             const brief::LegRowV2& lr = rows[static_cast<size_t>(k)];
-            const int y = L::kLegY + L::kLegStep * r;
+            const int y = GB().kLegY + GB().kLegStep * r;
             if (lr.issue)
-                boxes.push_back(D::framed(L::kLegRowsBox.x + L::kRowInset, y, L::kLegRowsBox.w - 2 * L::kRowInset, L::kLegStep - L::kRowGap, D::kIssueFill, D::kIssueEdge));
-            leg_cell(r, I::kLgName, I::kLgNameSel, -1, -1, picker::fit(lr.name, L::kLegNameChars), lr.colour);
+                boxes.push_back(D::framed(GB().kLegRowsBox.x + GB().kRowInset, y, GB().kLegRowsBox.w - 2 * GB().kRowInset, GB().kLegStep - GB().kRowGap, PAL().kIssueFill, PAL().kIssueEdge));
+            leg_cell(r, I::kLgName, I::kLgNameSel, -1, -1, picker::fit(lr.name, GB().kLegNameChars()), lr.colour);
             leg_cell(r, I::kLgSpeed, I::kLgSpeedSel, I::kLgSpeedAmber, -1, lr.speed, lr.speed_colour);
             leg_cell(r, I::kLgAlt, I::kLgAltSel, I::kLgAltAmber, -1, lr.alt, lr.alt_colour);
             leg_cell(r, I::kLgArrive, I::kLgArriveSel, -1, I::kLgArriveWarn, lr.arrive, lr.arrive_colour);
@@ -527,7 +532,7 @@ void render(const M::Who& who, bool have) {
     txt(BR().kRange, scrolls ? brief::range_text(g_st.scroll, I::kLegRows, shown) : L"");
     const route::Issue* told = shown_issue();
     const std::vector<std::wstring> reason =
-        told ? brief::wrap_text(route::issue_text(g_plan, *told, g_unit, origin), L::kReasonBox.w - 2 * (L::kReasonX - L::kReasonBox.x), L::kCharPx, L::kReasonLines)
+        told ? brief::wrap_text(route::issue_text(g_plan, *told, g_unit, origin), GB().kReasonBox.w - 2 * (GB().kReasonX - GB().kReasonBox.x), L::kCharPx, L::kReasonLines)
               : std::vector<std::wstring>();
     for (int i = 0; i < L::kReasonLines; ++i) txt(BR().kReason + i, static_cast<size_t>(i) < reason.size() ? reason[static_cast<size_t>(i)] : L"");
 
@@ -541,7 +546,7 @@ void render(const M::Who& who, bool have) {
         LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
     }
     g_map_tip = tip != 0 ? std::wstring() : brief_map_tip();
-    txt(BR().kHint, tip != 0 ? std::wstring() : picker::fit(g_map_tip.empty() ? hint : g_map_tip, L::kHintChars));
+    txt(BR().kHint, tip != 0 ? std::wstring() : picker::fit(g_map_tip.empty() ? hint : g_map_tip, GB().kHintChars));
     brief_deco_set(boxes);
 }
 
@@ -735,7 +740,7 @@ void map_events() {
             continue;
         }
         if (e.kind == BriefMapEvent::Kind::Scroll) {
-            const L::Rect& b = L::kLegRowsBox;
+            const L::Rect& b = GB().kLegRowsBox;
             if (!valid_flight(g_st.flight) || e.at.x < b.x || e.at.x >= b.x + b.w || e.at.y < b.y || e.at.y >= b.y + b.h) continue;
             const int n = static_cast<int>(flight_at(g_st.flight).wps.size());
             int top = g_st.scroll;
@@ -845,7 +850,7 @@ void open_modal(bool flight_mode) {
     g_modal.active = true;
     txt(BR().kHint, picker::fit(flight_mode ? L"Take-off and TOT: type a clock time such as 14:02:30. A TOT of - asks for none."
                                           : L"Speed is for the leg after this point; Altitude and Hold are the point's. Empty fields stay as they are.",
-                              L::kHintChars));
+                              GB().kHintChars));
     if (!M::open_popup(kLobbyBriefPopup)) {
         g_modal.active = false;
         note(L"The edit box is not available");
@@ -874,7 +879,7 @@ void modal_fill() {
     for (int i = PU().kTakeoffLabel; i <= PU().kTotUnit; ++i) M::set_active(i, !leg);
     M::set_active(PU().kReset, !leg);
     if (leg) {
-        txt(PU().kTitle, picker::fit(brief::detail::wide(f.name) + L" \u00B7 " + brief::detail::point_label(f, m.wp), L::kModalTitleChars));
+        txt(PU().kTitle, picker::fit(brief::detail::wide(f.name) + L" \u00B7 " + brief::detail::point_label(f, m.wp), GB().kModalTitleChars));
         txt(PU().kSub, has_leg ? L"leg to " + brief::detail::point_label(f, m.wp + 1) + L" \u00B7 " + leg_distance_text(f, m.wp, m.unit) : L"last point");
         txt(PU().kSpeedUnit, m.unit == 0 ? L"kt" : L"km/h");
         txt(PU().kAltUnit, m.unit == 0 ? L"ft" : L"m");
@@ -883,7 +888,7 @@ void modal_fill() {
         m.filled_text[1] = brief::alt_number(f.wps[m.wp].alt, m.unit);
         m.filled_text[2] = f.wps[m.wp].loiter > 0 ? brief::hold_text(f.wps[m.wp].loiter) : L"";
     } else {
-        txt(PU().kTitle, picker::fit(brief::detail::wide(f.name), L::kModalTitleChars));
+        txt(PU().kTitle, picker::fit(brief::detail::wide(f.name), GB().kModalTitleChars));
         txt(PU().kSub, L"take-off and time on target");
         m.filled_text[3] = brief::clock_text(f.start, m.origin);
         const std::optional<float> tot = route::tot(f);
@@ -904,13 +909,13 @@ void modal_show() {
         const bool more = i == L::kModalEffects - 1 && pv.lines.size() > static_cast<size_t>(L::kModalEffects);
         std::wstring line = static_cast<size_t>(i) < pv.lines.size() ? pv.lines[static_cast<size_t>(i)] : L"";
         if (more) line = L"+" + std::to_wstring(pv.lines.size() - static_cast<size_t>(L::kModalEffects) + 1) + L" more changes";
-        txt(PU().kEffect + i, picker::fit(line, (L::kModal.w - 2 * (L::kModalLabelX - L::kModal.x)) / L::kCharPx));
+        txt(PU().kEffect + i, picker::fit(line, (GB().kModal.w - 2 * (GB().kModalLabelX - GB().kModal.x)) / L::kCharPx));
         txt(PU().kEffectValue + i, L"");
     }
     const std::vector<std::wstring> note_lines =
-        brief::wrap_text(pv.red_note, L::kModal.w - 2 * (L::kModalLabelX - L::kModal.x), L::kCharPx, L::kModalNoteLines);
+        brief::wrap_text(pv.red_note, GB().kModal.w - 2 * (GB().kModalLabelX - GB().kModal.x), L::kCharPx, L::kModalNoteLines);
     for (int i = 0; i < L::kModalNoteLines; ++i) txt(PU().kNote + i, static_cast<size_t>(i) < note_lines.size() ? note_lines[static_cast<size_t>(i)] : L"");
-    txt(PU().kError, picker::fit(pv.error, L::kModalErrorChars));
+    txt(PU().kError, picker::fit(pv.error, GB().kModalErrorChars));
     txt(PU().kUseCruiseTick, m.use_cruise ? L"[x]" : L"[ ]");
     txt(PU().kApplyAltTick, m.cascade ? L"[x]" : L"[ ]");
 }
@@ -1088,7 +1093,7 @@ void changes_draw() {
         const int k = c.top + r;
         const bool have = k < n;
         const brief::ChangeRow* row = have ? &c.rows[static_cast<size_t>(k)] : nullptr;
-        const std::wstring text = have ? picker::fit(row->text, L::kChangesRowChars) : std::wstring();
+        const std::wstring text = have ? picker::fit(row->text, GB().kChangesRowChars()) : std::wstring();
         txt(CG().row_item(r, C::kText), have && !row->undone ? text : L"");
         txt(CG().row_item(r, C::kMuted), have && row->undone ? text : L"");
         const bool want = have && row->undo;
@@ -1100,7 +1105,7 @@ void changes_draw() {
     txt(CG().kRange, scrolls ? brief::range_text(c.top, C::kRows, n) : L"");
     txt(CG().kSub, n > 0 ? L"newest first \u00B7 " + std::to_wstring(n) + (n == 1 ? L" change" : L" changes") : L"");
     txt(CG().kEmpty, n == 0 ? L"No changes yet." : L"");
-    txt(CG().kError, picker::fit(c.error, L::kChangesErrorChars));
+    txt(CG().kError, picker::fit(c.error, GB().kChangesErrorChars()));
 }
 
 void changes_frame() {
@@ -1207,7 +1212,7 @@ void brief_screen_open() {
     g_units_axis_told = false;
     g_units_fail_told = false;
     g_units_retry_at = 0;
-    brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, BR().kMapNote);
+    brief_map_open(GB().kMap.x, GB().kMap.y, GB().kMap.w, GB().kMap.h, BR().kMapNote);
     LOG("lobby: brief screen opened");
 }
 
@@ -1350,7 +1355,7 @@ void brief_screen_click(int item) {
                 if (k < g_flights.size()) {
                     select_flight(g_flights[k]);
                     int cx = 0, cy = 0;  // the take-off and TOT cells open the flight's times
-                    if (brief_map_cursor(&cx, &cy) && cx >= L::kFlightTimesX) open_modal(true);
+                    if (brief_map_cursor(&cx, &cy) && cx >= GB().kFlightTimesX()) open_modal(true);
                 }
             }
         for (int r = 0; r < I::kLegRows; ++r)

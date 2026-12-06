@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_picker.h"
@@ -683,7 +684,7 @@ void render_list() {
                     reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c,
                                                                                   rows[i].cell[c].c_str(), kCellLeft,
                                                                                   rows[i].selectable() ? 1 : 0);
-        const int last = std::max(0, static_cast<int>(rows.size()) - session_layout::kListRows);  // never scrolled past the end
+        const int last = std::max(0, static_cast<int>(rows.size()) - lobby_geometry().session.kListRows());  // never scrolled past the end
         reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
         g_listed = rows;
         g_listed_tab = g_tab;

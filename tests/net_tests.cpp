@@ -13292,11 +13292,11 @@ void brief_map_tests() {
         const auto sg = D::segments({D::framed(0, 0, 10, 4, 1, 2), D::outlined(0, 0, 4, 4, 3)});
         expect(sg.size() == 2 + 4 + 4 && sg[2].colour == 2 && sg.back().colour == 3, "deco: boxes in order, the outline over the fill");
         std::vector<D::Box> bar;
-        D::bar(bar, 0, 0, 102, 10, 0.5f, 7);
+        D::bar(bar, 0, 0, 102, 10, 0.5f, 7, D::kBarBack, D::kEdge);
         expect(bar.size() == 2 && bar[1].w == 50 && bar[1].fill == 7, "deco: a bar fills the fraction of its inner width");
         std::vector<D::Box> full;
-        D::bar(full, 0, 0, 102, 10, 3.0f, 7);
-        D::bar(full, 0, 0, 102, 10, 0.0f, 7);
+        D::bar(full, 0, 0, 102, 10, 3.0f, 7, D::kBarBack, D::kEdge);
+        D::bar(full, 0, 0, 102, 10, 0.0f, 7, D::kBarBack, D::kEdge);
         expect(full[1].w == 100 && full.size() == 3, "deco: a bar clamps its fraction and an empty one has no fill");
     }
     {   // map v2: palette, dashes, leg colours, icons
@@ -16735,7 +16735,7 @@ void brief_v2_state_tests() {
     }
     {  // v2_rows_named_by_start
         const R::Flight f = board_flight();
-        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1);
+        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1, LazyWorks::SF2Patch::hooks::LobbyGeometry{}.deco);
         const wchar_t* names[] = {L"Take-off", L"Depart", L"Marshal \u00B7 hold 1:40", L"Waypoint 4", L"IP", L"Tiran (target)", L"Waypoint 7"};
         bool ok = rows.size() == 7;
         for (size_t i = 0; ok && i < 7; ++i) ok = rows[i].name == names[i];
@@ -16744,7 +16744,7 @@ void brief_v2_state_tests() {
         R::Flight g = board_flight();
         g.wps[1].speed_tas = 100;
         g.wps[1].set_speed = true;
-        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1);
+        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1, LazyWorks::SF2Patch::hooks::LobbyGeometry{}.deco);
         expect(sr[0].speed == B::detail::grouped(std::lround(R::ias_from_tas(100.0f, 3000.0f) * 1.94268f)) && sr[0].speed_colour == D::kAmber &&
                    sr[1].speed_colour == D::kTextDefault && sr[6].speed == B::kDashW,
                "v2_rows_speed_is_the_leg_leaving: speed and amber from the next point; the last row has a dash");
@@ -16754,14 +16754,14 @@ void brief_v2_state_tests() {
         f.wps[5].set_speed = true;  // the leg leaving the IP
         f.wps[6].set_alt = true;
         const std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
-        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
+        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6, LazyWorks::SF2Patch::hooks::LobbyGeometry{}.deco);
         expect(rows[3].arrive_colour == D::kTextRed && rows[3].colour == D::kTextDefault && rows[3].issue, "v2_rows_colours: only the Arrive cell of an issue leg is red");
         expect(rows[4].speed_colour == D::kAmber && rows[4].alt_colour == D::kTextDefault && rows[4].arrive_colour == D::kTextDefault, "v2_rows_colours: amber only on the cell set by hand");
         expect(rows[6].selected && rows[6].colour == D::kTextSelected && rows[6].alt_colour == D::kTextSelected && rows[6].speed_colour == D::kTextSelected &&
                    rows[6].arrive_colour == D::kTextSelected,
                "v2_rows_colours: a selected row is blue all through, even with a set-by-hand cell");
         expect(!rows[1].issue && rows[1].arrive_colour == D::kTextDefault, "v2_rows_colours: another flight's and flight-row issues do not colour it");
-        rows = B::leg_rows(f, issues, 0, 0, 0, 3);
+        rows = B::leg_rows(f, issues, 0, 0, 0, 3, LazyWorks::SF2Patch::hooks::LobbyGeometry{}.deco);
         expect(rows[3].selected && rows[3].arrive_colour == D::kTextSelected && rows[3].issue, "v2_rows_colours: selected wins over the red cell");
         expect(D::kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D::kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
     }
@@ -16877,7 +16877,7 @@ void brief_v2_state_tests() {
             expect(d.point_gone(plan_of(2)), "v2_drag_end_hint: a shorter route lost the point");
         }
         expect(B::tool_summary(B::Tool::Move, f, 3, 1852.0f, 0) == "OYSTER moved Waypoint 4 (1.0 nm)", "v2_tool_summary_texts: moved");
-        expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
+        expect(B::leg_rows(f, {}, 0, 0, 0, -1, LazyWorks::SF2Patch::hooks::LobbyGeometry{}.deco)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
     }
     {  // v2_ready_label
         expect(B::ready_label(false, false) == L"Ready", "v2_ready_label: a pilot not ready");

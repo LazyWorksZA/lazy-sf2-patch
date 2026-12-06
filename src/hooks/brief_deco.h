@@ -63,9 +63,9 @@ inline std::vector<Segment> segments(const std::vector<Box>& boxes) {
     return out;
 }
 
-/// <summary>A bar: its track and the part `fraction` (0..1, clamped) of it filled.</summary>
-inline void bar(std::vector<Box>& out, int x, int y, int w, int h, float fraction, uint32_t colour) {
-    out.push_back(framed(x, y, w, h, kBarBack, kEdge));
+/// <summary>A bar: its track (colours `track` and `edge`) and the part `fraction` (0..1, clamped) of it filled.</summary>
+inline void bar(std::vector<Box>& out, int x, int y, int w, int h, float fraction, uint32_t colour, uint32_t track, uint32_t edge) {
+    out.push_back(framed(x, y, w, h, track, edge));
     const float f = (std::max)(0.0f, (std::min)(1.0f, fraction));
     const int inner = static_cast<int>((w - 2) * f);
     if (inner > 0) out.push_back(filled(x + 1, y + 1, inner, h - 2, colour));

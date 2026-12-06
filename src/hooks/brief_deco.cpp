@@ -10,6 +10,7 @@
 #include "hooks/brief_deco.h"
 #include "hooks/dsp_api.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_menu.h"
 #include "log.h"
 
@@ -50,7 +51,7 @@ void brief_deco_open() {
     dsp::line_to_back(g_line);
     dsp::line_to_back(g_back);
     std::vector<deco::Segment> back;
-    deco::fill_rows(back, 0, 0, 1024, 768, deco::kBack);
+    deco::fill_rows(back, 0, 0, 1024, 768, lobby_geometry().deco.kBack);
     add(g_back, back);
     dsp::line_visible(g_back, true);
     dsp::line_visible(g_line, true);
