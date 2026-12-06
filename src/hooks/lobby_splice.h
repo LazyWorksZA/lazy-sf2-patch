@@ -2,7 +2,9 @@
 // Pure text edits of MAINSCREEN.INI and MenuSystem.ini for the multiplayer lobby (no game calls, unit tested).
 // See lazy-sf2-recon: recon-notes §28.
 #include <cwchar>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "hooks/brief_glyphs.h"
 #include "net/world_proto.h"
@@ -406,12 +408,69 @@ inline constexpr int kLobbyPasswordChars = 31;
 /// </summary>
 bool splice_main_screen_button(std::wstring& text);
 
+/// <summary>The lobby's MenuItemNNN numbers, resolved by item name from the lobby ini (the menu code addresses items by number).
+/// Field names are those of lobby_item, session_item and brief_item (the compiled defaults); a field is 0 until resolved. host and
+/// join share one struct: kHostBriefing is set on host only, kReadyLabel and kReadyOn on join only.</summary>
+struct LobbyItemNumbers {
+    struct Connect {
+        int kBack = 0, kHost = 0, kJoin = 0, kCallsign = 0, kAddress = 0, kStatus = 0, kPassword = 0;
+    } connect;
+    struct Session {
+        int kLeave = 0, kAction = 0, kMissionButton = 0, kHeader = 0, kSummary = 0, kTabFlights = 0, kTabPilots = 0, kListHint = 0;
+        int kColHead = 0, kList = 0, kStatus = 0, kYouFly = 0, kPaneTitle = 0, kPaneInfo = 0, kPaneNote = 0, kPaneLoadout = 0;
+        int kRowFirst = 0, kHostBriefing = 0, kReadyLabel = 0, kReadyOn = 0;
+        int row_label(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + colour; }
+        int row_button(int r) const { return kRowFirst + session_item::kRowItems * r + 3; }
+        int row_status(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + 4 + colour; }
+        /// <summary>The seat row whose button is item, or -1.</summary>
+        int row_of_button(int item) const {
+            const int last = kRowFirst + session_item::kRowItems * session_item::kSeatRows;
+            return kRowFirst > 0 && item >= kRowFirst && item < last && (item - kRowFirst) % session_item::kRowItems == 3
+                       ? (item - kRowFirst) / session_item::kRowItems
+                       : -1;
+        }
+    } host, join;
+    struct Brief {
+        int kBack = 0, kReady = 0, kReadyLabel = 0, kReadyOn = 0, kTitle = 0, kMission = 0, kTab = 0, kTabText = 0, kTabSel = 0, kFlight = 0;
+        int kFlightHead = 0, kPerf = 0, kLegHead = 0, kLeg = 0, kScrollBar = 0, kSpare = 0, kRange = 0, kReason = 0, kLoadout = 0, kChanges = 0;
+        int kHint = 0, kMapNote = 0, kProbe = 0, kToHost = 0, kToJoin = 0;
+        int kNewWp = 0, kTrash = 0, kEdit = 0, kPrev = 0, kNext = 0, kZoomIn = 0, kZoomOut = 0;
+        int flight_item(int r, int what) const { return kFlight + brief_item::v2::kFlightItems * r + what; }
+        int leg_item(int r, int what) const { return kLeg + brief_item::v2::kLegItems * r + what; }
+    } brief;
+    struct Popup {
+        int kTitle = 0, kSub = 0, kSpeedLabel = 0, kSpeed = 0, kSpeedUnit = 0, kAltLabel = 0, kAlt = 0, kAltUnit = 0, kHoldLabel = 0, kHold = 0, kHoldUnit = 0;
+        int kUseCruise = 0, kUseCruiseTick = 0, kApplyAlt = 0, kApplyAltTick = 0, kTakeoffLabel = 0, kTakeoff = 0, kTakeoffUnit = 0;
+        int kTotLabel = 0, kTot = 0, kTotUnit = 0, kEffect = 0, kEffectValue = 0, kNote = 0, kError = 0, kReset = 0, kClose = 0, kAccept = 0;
+    } popup;
+    struct Changes {
+        int kTitle = 0, kSub = 0, kRow = 0, kUp = 0, kDown = 0, kRange = 0, kEmpty = 0, kError = 0, kProbe = 0, kClose = 0;
+        int row_item(int r, int what) const { return kRow + brief_item::changes::kRowItems * r + what; }
+    } changes;
+};
+
 /// <summary>
-/// Appends the lobby's three screens (connect, host, join) and their items to MenuSystem.ini text, with
-/// `menu_code_dll` (an absolute path) as their MenuCodeDLL. Returns false and leaves `text` untouched if a screen is
-/// already defined or the path is not usable in an ini value.
+/// Resolves every item the menu code uses from the lobby ini: its number is the position of its `MenuItemNNN=<name>` line in its
+/// screen's section. A range (seat rows, column heads, the brief's rows, ...) is found by its first name and must be followed by
+/// the other names in order. Returns false, with `*missing` naming the first item that is absent or out of order, otherwise.
 /// </summary>
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll);
+bool resolve_lobby_items(const std::wstring& ini, LobbyItemNumbers& out, std::wstring* missing);
+
+/// <summary>Drops the lines whose first non-blank character is `;`, normalises line ends to CRLF, ends the text with one.</summary>
+std::wstring lobby_ini_prepare(const std::wstring& raw);
+
+/// <summary>Decodes a lobby ini file: UTF-16 LE (with its BOM), UTF-8 (with or without a BOM), else the bytes as Latin-1.
+/// False for an empty file or UTF-16 of odd length.</summary>
+bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
+
+/// <summary>
+/// Appends the lobby's screens (from `lobby_ini`, prepared text: see lobby_ini_prepare) to MenuSystem.ini text, with
+/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the six screens, and returns their item numbers in `items`
+/// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
+/// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
+/// </summary>
+bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
+                         std::wstring* why);
 
 /// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
 inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
@@ -419,8 +478,9 @@ inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
 /// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
 std::wstring lobby_ini_default();
 
-/// <summary>The text splice_lobby_screen appends, built in C++ (what the embedded file must equal). Empty if a screen fails to build.</summary>
-std::wstring lobby_ini_build(const std::wstring& menu_code_dll);
+/// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
+const LobbyItemNumbers& lobby_items();
+void set_lobby_items(const LobbyItemNumbers& items);
 
 /// <summary>
 /// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor

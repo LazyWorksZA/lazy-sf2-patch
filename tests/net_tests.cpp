@@ -3395,26 +3395,179 @@ void gameplay_row_splice_tests() {
            "page without MenuItem lines left unchanged");
 }
 
-// The embedded default lobby ini is today's C++-built text (minus its ';' comment header and with the menu code token filled in).
-void lobby_ini_golden() {
-    tprintf("lobby ini golden\n");
+// The lobby ini as a file: prepared, decoded, resolved by item name, spliced with the menu code forced.
+void lobby_ini_tests() {
+    tprintf("lobby ini\n");
     using namespace LazyWorks::SF2Patch::hooks;
-    const std::wstring file = lobby_ini_default();
-    bool ascii = !file.empty();
-    for (wchar_t c : file) ascii = ascii && c < 0x80;
+    const std::wstring dll = L"C:/Games/SF2/winmm.dll";
+    const std::wstring def = lobby_ini_default();
+    const std::wstring prepared = lobby_ini_prepare(def);
+    bool ascii = !def.empty();
+    for (wchar_t c : def) ascii = ascii && c < 0x80;
     expect(ascii, "the embedded lobby ini is ASCII");
-    const std::wstring dll = L"C:\\Games\\SF2\\winmm.dll";
-    std::wstring body;
-    size_t p = 0;
-    while (p < file.size()) {
-        size_t e = file.find(L'\n', p);
-        e = e == std::wstring::npos ? file.size() : e + 1;
-        if (file[p] != L';') body += file.substr(p, e - p);
-        p = e;
+    auto count = [](const std::wstring& t, const std::wstring& what) {
+        size_t n = 0;
+        for (size_t p = t.find(what); p != std::wstring::npos; p = t.find(what, p + what.size())) ++n;
+        return n;
+    };
+    auto swap_names = [](std::wstring t, const std::wstring& a, const std::wstring& b) {
+        const std::wstring la = L"=" + a + L"\r\n", lb = L"=" + b + L"\r\n", tmp = L"=@swap@\r\n";
+        const size_t pa = t.find(la), pb = t.find(lb);
+        if (pa == std::wstring::npos || pb == std::wstring::npos) return std::wstring();
+        t.replace(pa, la.size(), tmp);
+        t.replace(t.find(lb), lb.size(), la);
+        t.replace(t.find(tmp), tmp.size(), lb);
+        return t;
+    };
+
+    // lobby_ini_prepare_comments_and_lf
+    const std::wstring prep = lobby_ini_prepare(L"; header\n  ; indented\n[A]\nk=1 ; kept\n\r\n\t;x\r[B]\nj=2");
+    expect(prep == L"[A]\r\nk=1 ; kept\r\n\r\n[B]\r\nj=2\r\n", "lobby_ini_prepare_comments_and_lf: comment lines dropped, every line ends CRLF");
+    expect(prepared.find(L"\n;") == std::wstring::npos && prepared.find(L'\n') != std::wstring::npos && count(prepared, L"\r\n") == count(prepared, L"\n"),
+           "the prepared default has no comment lines and only CRLF");
+
+    // lobby_ini_decode_*
+    std::wstring out;
+    const std::vector<uint8_t> u16 = {0xff, 0xfe, '[', 0, 'A', 0, ']', 0};
+    expect(lobby_ini_decode(u16, out) && out == L"[A]", "lobby_ini_decode_utf16_bom");
+    expect(!lobby_ini_decode({0xff, 0xfe, '[', 0, 'A'}, out) && !lobby_ini_decode({}, out), "odd-length UTF-16 and an empty file are refused");
+    const std::vector<uint8_t> u8 = {0xef, 0xbb, 0xbf, '[', 'A', ']', 0xc3, 0xa9};
+    expect(lobby_ini_decode(u8, out) && out == L"[A]\x00e9", "lobby_ini_decode_utf8_bom");
+    expect(lobby_ini_decode({'[', 'A', ']', 0xc3, 0xa9}, out) && out == L"[A]\x00e9", "UTF-8 without a BOM");
+    expect(lobby_ini_decode({'[', 'A', ']', '\n'}, out) && out == L"[A]\n", "lobby_ini_decode_ascii");
+    expect(lobby_ini_decode({'[', 'A', ']', 0xe9}, out) && out == L"[A]\x00e9", "bytes that are not UTF-8 read as Latin-1");
+
+    // lobby_items_default
+    LobbyItemNumbers it;
+    std::wstring missing;
+    expect(resolve_lobby_items(def, it, &missing), "lobby_items_default: the default resolves");
+    bool eq = true;
+    auto same = [&](int a, int b) { eq = eq && a == b; };
+    same(it.connect.kBack, lobby_item::kBack);
+    same(it.connect.kHost, lobby_item::kHost);
+    same(it.connect.kJoin, lobby_item::kJoin);
+    same(it.connect.kCallsign, lobby_item::kCallsign);
+    same(it.connect.kAddress, lobby_item::kAddress);
+    same(it.connect.kStatus, lobby_item::kStatus);
+    same(it.connect.kPassword, lobby_item::kPassword);
+    for (const LobbyItemNumbers::Session* s : {&it.host, &it.join}) {
+        same(s->kLeave, session_item::kLeave);
+        same(s->kAction, session_item::kAction);
+        same(s->kMissionButton, session_item::kMissionButton);
+        same(s->kHeader, session_item::kHeader);
+        same(s->kSummary, session_item::kSummary);
+        same(s->kTabFlights, session_item::kTabFlights);
+        same(s->kTabPilots, session_item::kTabPilots);
+        same(s->kListHint, session_item::kListHint);
+        same(s->kColHead, session_item::kColHead);
+        same(s->kList, session_item::kList);
+        same(s->kStatus, session_item::kStatus);
+        same(s->kYouFly, session_item::kYouFly);
+        same(s->kPaneTitle, session_item::kPaneTitle);
+        same(s->kPaneInfo, session_item::kPaneInfo);
+        same(s->kPaneNote, session_item::kPaneNote);
+        same(s->kPaneLoadout, session_item::kPaneLoadout);
+        same(s->kRowFirst, session_item::kRowFirst);
+        for (int r = 0; r < session_item::kSeatRows; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                same(s->row_label(r, c), session_item::row_label(r, c));
+                same(s->row_status(r, c), session_item::row_status(r, c));
+            }
+            same(s->row_button(r), session_item::row_button(r));
+            same(s->row_of_button(session_item::row_button(r)), r);
+        }
     }
-    const std::wstring token = kLobbyMenuCodeToken;
-    for (size_t q = body.find(token); q != std::wstring::npos; q = body.find(token, q + dll.size())) body.replace(q, token.size(), dll);
-    expect(body == lobby_ini_build(dll), "the embedded lobby ini equals the built text");
+    same(it.host.kHostBriefing, session_item::kHostBriefing);
+    same(it.join.kReadyLabel, session_item::kReadyLabel);
+    same(it.join.kReadyOn, session_item::kReadyOn);
+    namespace BI = brief_item::v2;
+    const LobbyItemNumbers::Brief& b = it.brief;
+    same(b.kBack, BI::kBack); same(b.kReady, BI::kReady); same(b.kReadyLabel, BI::kReadyLabel); same(b.kReadyOn, BI::kReadyOn);
+    same(b.kTitle, BI::kTitle); same(b.kMission, BI::kMission); same(b.kTab, BI::kTab); same(b.kTabText, BI::kTabText);
+    same(b.kTabSel, BI::kTabSel); same(b.kFlight, BI::kFlight); same(b.kFlightHead, BI::kFlightHead); same(b.kPerf, BI::kPerf);
+    same(b.kLegHead, BI::kLegHead); same(b.kLeg, BI::kLeg); same(b.kScrollBar, BI::kScrollBar); same(b.kSpare, BI::kSpare);
+    same(b.kRange, BI::kRange); same(b.kReason, BI::kReason); same(b.kLoadout, BI::kLoadout); same(b.kChanges, BI::kChanges);
+    same(b.kHint, BI::kHint); same(b.kMapNote, BI::kMapNote); same(b.kProbe, BI::kProbe); same(b.kToHost, BI::kToHost);
+    same(b.kToJoin, BI::kToJoin); same(b.kNewWp, BI::kNewWp); same(b.kTrash, BI::kTrash); same(b.kEdit, BI::kEdit);
+    same(b.kPrev, BI::kPrev); same(b.kNext, BI::kNext); same(b.kZoomIn, BI::kZoomIn); same(b.kZoomOut, BI::kZoomOut);
+    same(b.flight_item(3, BI::kFlTotWarn), BI::flight_item(3, BI::kFlTotWarn));
+    same(b.leg_item(6, BI::kLgArriveWarn), BI::leg_item(6, BI::kLgArriveWarn));
+    namespace BP = brief_item::popup;
+    const LobbyItemNumbers::Popup& u = it.popup;
+    same(u.kTitle, BP::kTitle); same(u.kSub, BP::kSub); same(u.kSpeedLabel, BP::kSpeedLabel); same(u.kSpeed, BP::kSpeed);
+    same(u.kSpeedUnit, BP::kSpeedUnit); same(u.kAltLabel, BP::kAltLabel); same(u.kAlt, BP::kAlt); same(u.kAltUnit, BP::kAltUnit);
+    same(u.kHoldLabel, BP::kHoldLabel); same(u.kHold, BP::kHold); same(u.kHoldUnit, BP::kHoldUnit); same(u.kUseCruise, BP::kUseCruise);
+    same(u.kUseCruiseTick, BP::kUseCruiseTick); same(u.kApplyAlt, BP::kApplyAlt); same(u.kApplyAltTick, BP::kApplyAltTick);
+    same(u.kTakeoffLabel, BP::kTakeoffLabel); same(u.kTakeoff, BP::kTakeoff); same(u.kTakeoffUnit, BP::kTakeoffUnit);
+    same(u.kTotLabel, BP::kTotLabel); same(u.kTot, BP::kTot); same(u.kTotUnit, BP::kTotUnit); same(u.kEffect, BP::kEffect);
+    same(u.kEffectValue, BP::kEffectValue); same(u.kNote, BP::kNote); same(u.kError, BP::kError); same(u.kReset, BP::kReset);
+    same(u.kClose, BP::kClose); same(u.kAccept, BP::kAccept);
+    namespace BC = brief_item::changes;
+    const LobbyItemNumbers::Changes& c = it.changes;
+    same(c.kTitle, BC::kTitle); same(c.kSub, BC::kSub); same(c.kRow, BC::kRow); same(c.kUp, BC::kUp); same(c.kDown, BC::kDown);
+    same(c.kRange, BC::kRange); same(c.kEmpty, BC::kEmpty); same(c.kError, BC::kError); same(c.kProbe, BC::kProbe); same(c.kClose, BC::kClose);
+    same(c.row_item(7, BC::kUndo), BC::row_item(7, BC::kUndo));
+    expect(eq, "lobby_items_default: every resolved item number equals today's constant");
+    expect(lobby_items().brief.kNewWp == BI::kNewWp && lobby_items().connect.kStatus == lobby_item::kStatus, "lobby_items() starts as the default's numbers");
+
+    // lobby_ini_forces_menu_code
+    std::wstring other = prepared;
+    for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
+        other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
+    expect(count(other, L"MenuCodeDLL=X\r\n") == 6, "the override carries its own MenuCodeDLL in all six screens");
+    const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
+    std::wstring s = sys, why;
+    LobbyItemNumbers got;
+    expect(splice_lobby_screen(s, dll, other, &got, &why), "lobby_ini_forces_menu_code: the override splices");
+    expect(count(s, L"MenuCodeDLL=" + dll + L"\r\n") == 6 && s.find(L"MenuCodeDLL=X") == std::wstring::npos,
+           "the spliced text has the mod's menu code in each of the six screens and none of the override's");
+    expect(got.brief.kNewWp == BI::kNewWp && got.host.kHostBriefing == session_item::kHostBriefing, "the splice returns the item numbers");
+    std::wstring bare = sys;
+    expect(splice_lobby_screen(bare, dll, prepared, nullptr, nullptr), "a null items and why are fine");
+    std::wstring nokey = prepared;  // a screen without a MenuCodeDLL line gets one
+    for (size_t p = nokey.find(L"MenuCodeDLL="); p != std::wstring::npos; p = nokey.find(L"MenuCodeDLL=", p)) nokey.erase(p, nokey.find(L"\r\n", p) + 2 - p);
+    std::wstring added = sys;
+    expect(splice_lobby_screen(added, dll, nokey, nullptr, nullptr) && count(added, L"MenuCodeDLL=" + dll + L"\r\n") == 6, "a missing MenuCodeDLL line is added");
+
+    // lobby_ini_missing_item_falls_back
+    std::wstring gone = prepared;
+    const size_t sb = gone.find(L"\r\n[LazyLobbyStatus]\r\n");
+    const size_t se = gone.find(L"\r\n\r\n", sb + 2);
+    const size_t line = gone.find(L"MenuItem011=LazyLobbyStatus\r\n");
+    expect(sb != std::wstring::npos && se != std::wstring::npos && line != std::wstring::npos, "the default has the status item");
+    gone.erase(sb + 2, se - sb);
+    gone.erase(gone.find(L"MenuItem011=LazyLobbyStatus\r\n"), 29);
+    std::wstring t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, gone, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
+           "lobby_ini_missing_item_falls_back: a missing item rejects the override and names it");
+    expect(!resolve_lobby_items(gone, it, &missing) && missing == L"LazyLobbyStatus", "resolve_lobby_items names the missing item");
+
+    // lobby_ini_range_order
+    const std::wstring swapped = swap_names(prepared, L"LazyHostRowLabel1Own", L"LazyHostRowLabel1Other");
+    expect(!swapped.empty(), "the default has the seat row names");
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, swapped, nullptr, &why) && t == sys && !why.empty(), "lobby_ini_range_order: two seat-row names swapped reject the override");
+    const std::wstring swapped_tabs = swap_names(prepared, L"LazyBriefV2Tab1", L"LazyBriefV2Tab2");
+    t = sys;
+    expect(!swapped_tabs.empty() && !splice_lobby_screen(t, dll, swapped_tabs, nullptr, nullptr), "the brief's tab range must stay in order");
+
+    // lobby_ini_over_budget
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, prepared + std::wstring(100001, L' '), nullptr, &why) && t == sys && !why.empty(),
+           "lobby_ini_over_budget: text over the budget is refused");
+    // a section missing
+    std::wstring nosec = prepared;
+    nosec.replace(nosec.find(L"[LazyChgClose]"), 14, L"[LazyChgClosed]");
+    t = sys;
+    expect(splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a stray section header is harmless (only screens and named items matter)");
+    std::wstring noscreen = prepared;
+    noscreen.replace(noscreen.find(L"[LazyLobbyBriefChanges]"), 23, L"[LazyLobbyBriefChangeX]");
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefChanges") != std::wstring::npos, "a missing screen section is named");
 }
 
 void lobby_splice_tests() {
@@ -3452,8 +3605,10 @@ void lobby_splice_tests() {
 
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n\r\n#include \"MenuSetting.ini\"\r\n";
     const std::wstring dll = L"C:\\Games\\Strike Fighters 2 (x86)\\winmm.dll";
+    const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+    auto splice = [&](std::wstring& text, const std::wstring& d) { return splice_lobby_screen(text, d, prepared, nullptr, nullptr); };
     std::wstring s = sys;
-    expect(splice_lobby_screen(s, dll), "lobby screens spliced");
+    expect(splice(s, dll), "lobby screens spliced");
     expect(s.rfind(sys, 0) == 0, "stock text kept in front");
 
     // A section's text, from its header to the blank line that ends it.
@@ -3818,13 +3973,13 @@ void lobby_splice_tests() {
     expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
     expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus 20000 characters of other MenuSystem.ini text fits the raised headroom");
     const std::wstring once = s;
-    expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
+    expect(!splice(s, dll) && s == once, "second splice refused");
     std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
-    expect(!splice_lobby_screen(lower_case, dll), "an existing screen (any case) is left alone");
+    expect(!splice(lower_case, dll), "an existing screen (any case) is left alone");
     std::wstring t = sys;
-    expect(!splice_lobby_screen(t, L"winmm.dll") && t == sys, "relative path refused");
-    expect(!splice_lobby_screen(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
-    expect(!splice_lobby_screen(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
+    expect(!splice(t, L"winmm.dll") && t == sys, "relative path refused");
+    expect(!splice(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
+    expect(!splice(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
            "overlong path refused");
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
     // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
@@ -16904,15 +17059,6 @@ void lobby_brief_tests() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
-    if (argc > 2 && std::strcmp(argv[1], "dumplobbyini") == 0) {  // writes the built lobby ini as ASCII, for src/hooks/lobby/LazySF2Lobby.ini
-        const std::wstring w = LazyWorks::SF2Patch::hooks::lobby_ini_build(LazyWorks::SF2Patch::hooks::kLobbyMenuCodeToken);
-        std::string a;
-        for (wchar_t c : w) a += static_cast<char>(c);
-        FILE* f = nullptr;
-        if (fopen_s(&f, argv[2], "wb") != 0 || !f || w.empty() || std::fwrite(a.data(), 1, a.size(), f) != a.size()) return 1;
-        std::fclose(f);
-        return 0;
-    }
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();
@@ -16945,7 +17091,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
-        lobby_ini_golden();
+        lobby_ini_tests();
         lobby_brief_tests();
         brief_v2_state_tests();
         brief_modal_tests();
@@ -17032,7 +17178,7 @@ int main(int argc, char** argv) {
     client_logic_tests();
     gameplay_row_splice_tests();
     lobby_splice_tests();
-    lobby_ini_golden();
+    lobby_ini_tests();
     lobby_logic_tests();
     session_lifecycle_tests();
     session_password_tests();

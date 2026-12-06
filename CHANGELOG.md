@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Lobby layout:** the look of the multiplayer lobby screens is now in a file, `LazySF2Lobby.ini`, built into the mod. To change it, put your own copy in `Saved Games\ThirdWire\StrikeFighters2\Menu`. The mod uses it when it is complete, and otherwise logs why and keeps the built-in layout. See `docs/lobby-layout.md`.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
