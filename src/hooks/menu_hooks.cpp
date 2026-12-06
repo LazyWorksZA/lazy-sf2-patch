@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cwchar>
 #include <algorithm>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -15,6 +16,7 @@
 #include "monitors.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/options_gameplay_splice.h"
 #include "log.h"
@@ -375,9 +377,19 @@ size_t encode_ini(const std::wstring& out, bool wide, char* buf, unsigned bytes)
     return need;
 }
 
+// Reads [LazySF2LobbyLayout] of the ini that was spliced; a key that is missing or bad keeps its default, logged once per key per process.
+void set_lobby_geometry_from(const std::wstring& ini) {
+    static std::set<std::wstring> logged;  // menu thread
+    std::vector<std::wstring> defaulted;
+    set_lobby_geometry(parse_lobby_geometry(ini, &defaulted));
+    for (const std::wstring& key : defaulted) {
+        if (logged.insert(key).second) LOG("menu: lobby layout key %ls missing or bad, default used", key.c_str());
+    }
+}
+
 // The player's lobby layout: LazySF2Lobby.ini in the mod's Menu folder, spliced into `text` when it is readable and complete.
 // False (text untouched) when there is none or it is not usable; an unusable one is logged (once per reason).
-bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wide, LobbyItemNumbers& items) {
+bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wide, LobbyItemNumbers& items, std::wstring& used_ini) {
     static std::wstring last_failure;  // menu thread; MenuSystem.ini is read on every return to the menus
     const std::wstring dir = config::game_data_dir();  // the shell: fine here, once per MenuSystem.ini read
     if (dir.empty()) return false;
@@ -403,7 +415,9 @@ bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wid
         std::any_of(raw.begin(), raw.end(), [](wchar_t ch) { return ch > 0xff; })) {
         why = L"the file has characters outside Latin-1, and MenuSystem.ini is 8-bit";
     }
-    if (why.empty() && splice_lobby_screen(text, dll, lobby_ini_prepare(raw), &items, &why)) {
+    const std::wstring prepared = lobby_ini_prepare(raw);
+    if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why)) {
+        used_ini = prepared;
         last_failure.clear();
         return true;
     }
@@ -471,8 +485,10 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         }
         LobbyItemNumbers items;
         std::wstring why;
-        const bool from_file = splice_lobby_override(text, dll, wide, items);
-        if (!from_file && !splice_lobby_screen(text, dll, lobby_ini_prepare(lobby_ini_default()), &items, &why)) {
+        std::wstring used_ini;
+        const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
+        if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
+        if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why)) {
             if (!refusal_logged) {
                 LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
             }
@@ -480,6 +496,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
             return n;
         }
         set_lobby_items(items);
+        set_lobby_geometry_from(used_ini);
         static int last_source = -1;  // menu thread
         if (last_source != (from_file ? 1 : 0)) {
             last_source = from_file ? 1 : 0;

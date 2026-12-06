@@ -78,6 +78,7 @@ add_library(lazysf2 SHARED
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/lobby_geometry.cpp
     src/hooks/lobby_screen.cpp
     src/hooks/lobby_brief_screen.cpp
     src/hooks/brief_map.cpp
@@ -192,6 +193,7 @@ add_executable(lazysf2-net-tests
     src/acmi/ini.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/lobby_geometry.cpp
     src/hooks/jet_census.cpp
     src/hooks/jet_mirror_core.cpp
 )

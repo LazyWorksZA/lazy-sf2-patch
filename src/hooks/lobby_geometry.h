@@ -1,0 +1,120 @@
+#pragma once
+// The lobby screens' pixel layout and colours, read at run time from the [LazySF2LobbyLayout] section of the lobby ini (see
+// src/hooks/lobby/LazySF2Lobby.ini). Defaults are the values of session_layout, brief_layout::v2 and the deco palette (lobby_splice.h,
+// brief_deco.h), under the same names. Pure text parsing, unit tested.
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "hooks/lobby_splice.h"
+
+namespace LazyWorks::SF2Patch::hooks {
+
+/// <summary>Every position, size and colour the lobby screens' code uses. `session` holds the host and join screens' picker
+/// (ini keys prefixed Session: SessionTabY), `brief` the briefing and its two popups (key = field name without the k: kMap is Map),
+/// `deco` the briefing's palette (colours as R,G,B). A Rect is x,y,w,h; an array is a comma list. Counts (rows, tabs, fields) are not
+/// here: they stay constexpr, because the item numbers depend on them.</summary>
+struct LobbyGeometry {
+    using Rect = brief_layout::v2::Rect;
+
+    struct Session {
+        int kTabY = 168, kTabFlightsX = 380, kTabPilotsX = 480;
+        int kHintX = 590, kHintY = 172;
+        int kHeadY = 192;
+        int kListX = 380, kListY = 214, kListW = 560, kListH = 330;
+        int kRowStep = 22;
+        int kColOffset[session_layout::kColumns] = {0, 160, 240, 325, 410};
+        int kColLimit[session_layout::kColumns] = {0, 78, 80, 80, 130};
+        int kPaneX = 108, kPaneTitleY = 282, kPaneInfoY = 312;
+        int kSeatY = 340, kSeatStep = 22, kSeatStatusX = 290;
+        int kPaneNoteY = 432, kPaneLoadoutY = 454;
+        /// <summary>Rows of the list visible at once.</summary>
+        int kListRows() const { return kListH / kRowStep; }
+    } session;
+
+    struct Brief {
+        int kTopBarH = 50, kBarY = 672, kBarH = 46, kHintY = 718, kHintH = 50;
+        int kBarTextY = 694, kBackX = 48, kRightX = 976;
+        int kMissionX = 24, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
+        Rect kTopBar{0, 0, 1024, 50}, kBar{0, 672, 1024, 46}, kHintStrip{0, 718, 1024, 50};
+
+        int kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;
+        int kTabChars() const { return (kTabW - 2 * kTabTextDx) / brief_layout::v2::kCharPx; }
+
+        int kToolY = 100, kToolSize = 40, kToolIcon = 32;
+        int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
+        Rect kToolbar{16, 100, 660, 40}, kMap{16, 146, 660, 470};
+
+        int kColX = 688, kColW = 320, kPadX = 10;
+        Rect kFlights{688, 100, 320, 184};
+        int kFlightHeadY = 108, kFlightRuleY = 128, kFlightY = 130, kFlightStep = 32, kFlightTextDy = 8;
+        int kFlightNameX = 716, kFlightTakeoffX = 858, kFlightTotX = 928;
+        int kFlightClickX = 696, kPerfY = 262;
+        int kFlightNameChars() const { return (kFlightTakeoffX - kFlightNameX - 6) / brief_layout::v2::kCharPx; }
+        int kPerfChars() const { return (kColW - 2 * kPadX) / brief_layout::v2::kCharPx; }
+        /// <summary>Where a flight row's time cells start.</summary>
+        int kFlightTimesX() const { return kFlightTakeoffX - 4; }
+
+        Rect kLegs{688, 292, 320, 326};
+        int kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
+        int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926;
+        int kLegNameChars() const { return (kLegSpeedX - kLegNameX - 6) / brief_layout::v2::kCharPx; }
+        int kLegClickX = 696, kScrollY = 526, kRangeX = 815;
+        int kScrollBarW = 16;
+        Rect kLegRowsBox{688, 324, 320, 196}, kScrollRow{688, 522, 320, 30}, kReasonBox{694, 556, 308, 58};
+        int kReasonX = 700, kReasonY = 560, kReasonStep = 18;
+        int kReasonChars() const { return (kReasonBox.w - 12) / brief_layout::v2::kCharPx; }
+
+        int kRowInset = 4, kRowGap = 2;
+        int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 14;
+        int kHintChars = 100;
+        Rect kLoadoutBox{688, 626, 154, 38}, kChangesBox{854, 626, 154, 38};
+
+        Rect kModal{272, 150, 480, 400};
+        int kModalTitleX = 292, kModalTitleY = 166, kModalSubX = 732;
+        int kModalFieldY = 212, kModalFieldStep = 42;
+        int kModalLabelX = 292, kModalInputX = 462, kModalInputW = 130, kModalInputH = 32, kModalUnitX = 602;
+        int kModalEffectY = 348, kModalEffectStep = 24, kModalNoteY = 424, kModalNoteStep = 18;
+        int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626, kModalAcceptX = 684;
+        int kModalLabelDy = 8, kModalInputDy = 5, kModalSubDy = 10, kModalCruiseDx = 24, kModalCloseIcon = 24, kModalAcceptIcon = 32;
+        int kModalTitleChars = 28, kModalErrorChars = 27;
+        int kModalApplyY = 330, kModalTickDx = 24, kModalErrorX = 402, kModalResetX = 292;
+        int kModalLineY() const { return kModalButtonY + 16; }
+
+        Rect kChangesModal{232, 150, 560, 400};
+        int kChangesTitleX = 252, kChangesTitleY = 166, kChangesSubX = 772;
+        int kChangesRowY = 208, kChangesRowStep = 28, kChangesRowDy = 4;
+        int kChangesTextX = 252, kChangesUndoX = 728;
+        int kChangesRowChars() const { return (kChangesUndoX - kChangesTextX - 8) / brief_layout::v2::kCharPx; }
+        int kChangesScrollY = 444, kChangesUpX = 252, kChangesDownX = 760, kChangesRangeX = 440;
+        int kChangesCloseX = 724, kChangesErrorX = 252;
+        int kChangesErrorChars() const { return (kChangesCloseX - kChangesErrorX - 8) / brief_layout::v2::kCharPx; }
+    } brief;
+
+    /// <summary>The briefing's palette and row text colours (0x00RRGGBB).</summary>
+    struct Deco {
+        uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563, kAmber = 0xe8b04a, kAmberFill = 0x3a2f18, kBarBack = 0x14181d,
+                 kGood = 0x9ad08a, kWarn = 0xe8b04a, kTab = 0x2a3038;
+        uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
+        uint32_t kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
+    } deco;
+
+    /// <summary>The bar list's Spacing: its row step is the legs step (recon §36.1).</summary>
+    int kBarSpacing() const { return (brief.kLegStep - (session.kRowStep - 4)) / 2; }
+};
+
+/// <summary>Reads [LazySF2LobbyLayout] of the lobby ini text. A key that is missing or malformed (wrong count of numbers, not a
+/// number, outside -4096..4096; a colour outside 0..255) keeps its default and is added, by its ini key, to `*defaulted` (if not null).</summary>
+LobbyGeometry parse_lobby_geometry(const std::wstring& ini, std::vector<std::wstring>* defaulted);
+
+/// <summary>Every ini key of the section, in order.</summary>
+std::vector<std::wstring> lobby_geometry_keys();
+
+/// <summary>The section text (header and one `Key=value` line per field, CRLF) for `g`; parse_lobby_geometry reads it back.</summary>
+std::wstring lobby_geometry_section(const LobbyGeometry& g);
+
+/// <summary>The geometry of the layout the last successful splice used (the defaults before any). Menu thread only.</summary>
+const LobbyGeometry& lobby_geometry();
+void set_lobby_geometry(const LobbyGeometry& g);
+
+}  // namespace LazyWorks::SF2Patch::hooks

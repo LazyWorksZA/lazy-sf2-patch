@@ -40,6 +40,7 @@
 #include "hooks/perf_card.h"
 #include "hooks/gen_filter.h"
 #include "hooks/spawn_draws_logic.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -3581,6 +3582,124 @@ void lobby_ini_tests() {
     t = sys;
     why.clear();
     expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefChanges") != std::wstring::npos, "a missing screen section is named");
+}
+
+// The lobby geometry: [LazySF2LobbyLayout] of the lobby ini, read at run time (defaults = the compiled constants).
+void lobby_geometry_tests() {
+    tprintf("lobby geometry\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    namespace L = brief_layout::v2;
+    namespace S = session_layout;
+    namespace D = LazyWorks::SF2Patch::deco;
+    const std::vector<std::wstring> keys = lobby_geometry_keys();
+    {
+        std::vector<std::wstring> defaulted;
+        const LobbyGeometry g = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\n", &defaulted);
+        expect(!keys.empty() && defaulted == keys, "lobby_geometry_defaults: an empty section lists every key");
+        expect(g.brief.kMap.x == 16 && g.brief.kMap.y == 146 && g.brief.kMap.w == 660 && g.brief.kMap.h == 470, "an empty section gives the default map");
+        defaulted.clear();
+        const LobbyGeometry bad = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\nMap=abc\r\n", &defaulted);
+        expect(bad.brief.kMap.x == 16 && bad.brief.kMap.w == 660 && std::find(defaulted.begin(), defaulted.end(), L"Map") != defaulted.end() &&
+                   defaulted.size() == keys.size(),
+               "Map=abc keeps the default and is listed");
+        defaulted.clear();
+        parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\nMap=1,2,3\r\nBack=1,2,300\r\nLegStep=x\r\nToolX=1,2\r\n", &defaulted);
+        expect(std::count(defaulted.begin(), defaulted.end(), L"Map") == 1 && std::count(defaulted.begin(), defaulted.end(), L"Back") == 1 &&
+                   std::count(defaulted.begin(), defaulted.end(), L"LegStep") == 1 && std::count(defaulted.begin(), defaulted.end(), L"ToolX") == 1,
+               "a short rect, a colour over 255, a non-number and a short list are all refused");
+    }
+    {
+        std::vector<std::wstring> defaulted;
+        const LobbyGeometry g = parse_lobby_geometry(lobby_ini_default(), &defaulted);
+        const LobbyGeometry d;
+        expect(defaulted.empty(), "lobby_geometry_default_ini: the embedded default names every key");
+        expect(lobby_geometry_section(g) == lobby_geometry_section(d), "the embedded default equals the defaults");
+        const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+        std::vector<std::wstring> again;
+        parse_lobby_geometry(prepared, &again);
+        expect(again.empty(), "the prepared default parses too");
+        std::vector<std::wstring> back;
+        const LobbyGeometry rt = parse_lobby_geometry(lobby_geometry_section(d), &back);
+        expect(back.empty() && lobby_geometry_section(rt) == lobby_geometry_section(d), "the section text reads back");
+        expect(std::set<std::wstring>(keys.begin(), keys.end()).size() == keys.size(), "no key is listed twice");
+    }
+    {
+        std::vector<std::wstring> defaulted;
+        const LobbyGeometry g = parse_lobby_geometry(
+            L"[Other]\r\nMap=1,1,1,1\r\n[LazySF2LobbyLayout]\r\nMap=40,72,620,564\r\n map = 1, 2, 3, 4 \r\nBack=1,2,3\r\nSessionTabY=200\r\nToolX=1,2,3,4,5,6,7\r\n",
+            &defaulted);
+        expect(g.brief.kMap.x == 40 && g.brief.kMap.y == 72 && g.brief.kMap.w == 620 && g.brief.kMap.h == 564, "lobby_geometry_override: Map is the override");
+        expect(g.deco.kBack == 0x010203 && g.session.kTabY == 200 && g.brief.kTabY == 60 && g.brief.kToolX[6] == 7, "colour, session key, a brief key of the same name and a list");
+        expect(std::find(defaulted.begin(), defaulted.end(), L"Map") == defaulted.end() && defaulted.size() == keys.size() - 4, "the keys given are not listed as defaulted");
+    }
+    {
+        const LobbyGeometry g;
+        const auto& b = g.brief;
+        const auto& s = g.session;
+        auto same = [](const LobbyGeometry::Rect& a, const L::Rect& c) { return a.x == c.x && a.y == c.y && a.w == c.w && a.h == c.h; };
+        expect(s.kTabY == S::kTabY && s.kTabFlightsX == S::kTabFlightsX && s.kTabPilotsX == S::kTabPilotsX && s.kHintX == S::kHintX &&
+                   s.kHintY == S::kHintY && s.kHeadY == S::kHeadY && s.kListX == S::kListX && s.kListY == S::kListY && s.kListW == S::kListW &&
+                   s.kListH == S::kListH && s.kRowStep == S::kRowStep && s.kListRows() == S::kListRows && s.kPaneX == S::kPaneX &&
+                   s.kPaneTitleY == S::kPaneTitleY && s.kPaneInfoY == S::kPaneInfoY && s.kSeatY == S::kSeatY && s.kSeatStep == S::kSeatStep &&
+                   s.kSeatStatusX == S::kSeatStatusX && s.kPaneNoteY == S::kPaneNoteY && s.kPaneLoadoutY == S::kPaneLoadoutY,
+               "geometry defaults: session_layout");
+        bool cols = true;
+        for (int i = 0; i < S::kColumns; ++i) cols = cols && s.kColOffset[i] == S::kColOffset[i] && s.kColLimit[i] == S::kColLimit[i];
+        expect(cols, "geometry defaults: the picker's columns");
+        expect(same(b.kTopBar, L::kTopBar) && same(b.kBar, L::kBar) && same(b.kHintStrip, L::kHintStrip) && same(b.kToolbar, L::kToolbar) &&
+                   same(b.kMap, L::kMap) && same(b.kFlights, L::kFlights) && same(b.kLegs, L::kLegs) && same(b.kLegRowsBox, L::kLegRowsBox) &&
+                   same(b.kScrollRow, L::kScrollRow) && same(b.kReasonBox, L::kReasonBox) && same(b.kLoadoutBox, L::kLoadoutBox) &&
+                   same(b.kChangesBox, L::kChangesBox) && same(b.kModal, L::kModal) && same(b.kChangesModal, L::kChangesModal),
+               "geometry defaults: every Rect of brief_layout::v2");
+        bool tools = true;
+        for (int i = 0; i < 7; ++i) tools = tools && b.kToolX[i] == L::kToolX[i];
+        expect(tools && b.kTopBarH == L::kTopBarH && b.kBarY == L::kBarY && b.kBarH == L::kBarH && b.kHintY == L::kHintY && b.kHintH == L::kHintH &&
+                   b.kBarTextY == L::kBarTextY && b.kBackX == L::kBackX && b.kRightX == L::kRightX && b.kMissionX == L::kMissionX &&
+                   b.kMissionY == L::kMissionY && b.kHintTextX == L::kHintTextX && b.kHintTextY == L::kHintTextY && b.kTabX == L::kTabX &&
+                   b.kTabY == L::kTabY && b.kTabStep == L::kTabStep && b.kTabW == L::kTabW && b.kTabH == L::kTabH && b.kTabTextDx == L::kTabTextDx &&
+                   b.kTabTextDy == L::kTabTextDy && b.kTabEdgeH == L::kTabEdgeH && b.kTabChars() == L::kTabChars && b.kToolY == L::kToolY &&
+                   b.kToolSize == L::kToolSize && b.kToolIcon == L::kToolIcon,
+               "geometry defaults: the frame, tabs and toolbar");
+        expect(b.kColX == L::kColX && b.kColW == L::kColW && b.kPadX == L::kPadX && b.kFlightHeadY == L::kFlightHeadY &&
+                   b.kFlightRuleY == L::kFlightRuleY && b.kFlightY == L::kFlightY && b.kFlightStep == L::kFlightStep &&
+                   b.kFlightTextDy == L::kFlightTextDy && b.kFlightNameX == L::kFlightNameX && b.kFlightTakeoffX == L::kFlightTakeoffX &&
+                   b.kFlightTotX == L::kFlightTotX && b.kFlightNameChars() == L::kFlightNameChars && b.kFlightClickX == L::kFlightClickX &&
+                   b.kPerfY == L::kPerfY && b.kPerfChars() == L::kPerfChars && b.kFlightTimesX() == L::kFlightTimesX,
+               "geometry defaults: the flight table");
+        expect(b.kLegHeadY == L::kLegHeadY && b.kLegRuleY == L::kLegRuleY && b.kLegY == L::kLegY && b.kLegStep == L::kLegStep &&
+                   b.kLegTextDy == L::kLegTextDy && b.kLegNameX == L::kLegNameX && b.kLegSpeedX == L::kLegSpeedX && b.kLegAltX == L::kLegAltX &&
+                   b.kLegArriveX == L::kLegArriveX && b.kLegNameChars() == L::kLegNameChars && b.kLegClickX == L::kLegClickX &&
+                   b.kScrollY == L::kScrollY && b.kRangeX == L::kRangeX && g.kBarSpacing() == L::kBarSpacing && b.kScrollBarW == L::kScrollBarW &&
+                   b.kReasonX == L::kReasonX && b.kReasonY == L::kReasonY && b.kReasonStep == L::kReasonStep && b.kReasonChars() == L::kReasonChars &&
+                   b.kRowInset == L::kRowInset && b.kRowGap == L::kRowGap && b.kSwatchW == L::kSwatchW && b.kSwatchH == L::kSwatchH &&
+                   b.kSwatchDy == L::kSwatchDy && b.kHintChars == L::kHintChars,
+               "geometry defaults: the legs panel and the rows");
+        expect(b.kModalTitleX == L::kModalTitleX && b.kModalTitleY == L::kModalTitleY && b.kModalSubX == L::kModalSubX &&
+                   b.kModalFieldY == L::kModalFieldY && b.kModalFieldStep == L::kModalFieldStep && b.kModalLabelX == L::kModalLabelX &&
+                   b.kModalInputX == L::kModalInputX && b.kModalInputW == L::kModalInputW && b.kModalInputH == L::kModalInputH &&
+                   b.kModalUnitX == L::kModalUnitX && b.kModalEffectY == L::kModalEffectY && b.kModalEffectStep == L::kModalEffectStep &&
+                   b.kModalNoteY == L::kModalNoteY && b.kModalNoteStep == L::kModalNoteStep && b.kModalButtonY == L::kModalButtonY &&
+                   b.kModalButton == L::kModalButton && b.kModalCloseX == L::kModalCloseX && b.kModalAcceptX == L::kModalAcceptX &&
+                   b.kModalLabelDy == L::kModalLabelDy && b.kModalInputDy == L::kModalInputDy && b.kModalSubDy == L::kModalSubDy &&
+                   b.kModalCruiseDx == L::kModalCruiseDx && b.kModalCloseIcon == L::kModalCloseIcon && b.kModalAcceptIcon == L::kModalAcceptIcon &&
+                   b.kModalTitleChars == L::kModalTitleChars && b.kModalErrorChars == L::kModalErrorChars && b.kModalApplyY == L::kModalApplyY &&
+                   b.kModalTickDx == L::kModalTickDx && b.kModalErrorX == L::kModalErrorX && b.kModalResetX == L::kModalResetX &&
+                   b.kModalLineY() == L::kModalLineY,
+               "geometry defaults: the edit popup");
+        expect(b.kChangesTitleX == L::kChangesTitleX && b.kChangesTitleY == L::kChangesTitleY && b.kChangesSubX == L::kChangesSubX &&
+                   b.kChangesRowY == L::kChangesRowY && b.kChangesRowStep == L::kChangesRowStep && b.kChangesRowDy == L::kChangesRowDy &&
+                   b.kChangesTextX == L::kChangesTextX && b.kChangesUndoX == L::kChangesUndoX && b.kChangesRowChars() == L::kChangesRowChars &&
+                   b.kChangesScrollY == L::kChangesScrollY && b.kChangesUpX == L::kChangesUpX && b.kChangesDownX == L::kChangesDownX &&
+                   b.kChangesRangeX == L::kChangesRangeX && b.kChangesCloseX == L::kChangesCloseX && b.kChangesErrorX == L::kChangesErrorX &&
+                   b.kChangesErrorChars() == L::kChangesErrorChars,
+               "geometry defaults: the changes popup");
+        const auto& d = g.deco;
+        expect(d.kBack == D::kBack && d.kPanel == D::kPanel && d.kEdge == D::kEdge && d.kAmber == D::kAmber && d.kAmberFill == D::kAmberFill &&
+                   d.kBarBack == D::kBarBack && d.kGood == D::kGood && d.kWarn == D::kWarn && d.kTab == D::kTab &&
+                   d.kTextSelected == D::kTextSelected && d.kTextRed == D::kTextRed && d.kTextDefault == D::kTextDefault &&
+                   d.kBlackBar == D::kBlackBar && d.kIssueFill == D::kIssueFill && d.kIssueEdge == D::kIssueEdge,
+               "geometry defaults: the deco palette");
+    }
 }
 
 void lobby_splice_tests() {
@@ -17105,6 +17224,7 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
         lobby_ini_tests();
+        lobby_geometry_tests();
         lobby_brief_tests();
         brief_v2_state_tests();
         brief_modal_tests();
@@ -17192,6 +17312,7 @@ int main(int argc, char** argv) {
     gameplay_row_splice_tests();
     lobby_splice_tests();
     lobby_ini_tests();
+    lobby_geometry_tests();
     lobby_logic_tests();
     session_lifecycle_tests();
     session_password_tests();
