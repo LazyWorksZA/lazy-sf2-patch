@@ -13,6 +13,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
+- **Briefing map units:** after the first launch of a game session, the briefing map shows only your own flight's icon until the game is restarted (the flight leaves a mark on the theatre's airfields that hides the others).
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
 
 ### Player features
