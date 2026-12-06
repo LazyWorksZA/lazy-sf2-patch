@@ -1,5 +1,7 @@
 #include "hooks/lobby_splice.h"
 
+#include "lobby_ini.h"
+
 #include <cwchar>
 #include <cwctype>
 #include <initializer_list>
@@ -721,21 +723,19 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
     return id;
 }
 
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
-    const std::wstring low = lower(text);
-    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges}) {
-        if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
+std::wstring lobby_ini_default() {
+    std::wstring out;
+    for (const char* c = kLobbyIniDefault; *c; ++c) {
+        if (*c == '\r') continue;  // the generated header's line ends may be either; the text is CRLF
+        if (*c == '\n') out += L'\r';
+        out += static_cast<wchar_t>(static_cast<unsigned char>(*c));
     }
-    // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
-    if (menu_code_dll.size() < 4 || menu_code_dll.size() > 200 || menu_code_dll[1] != L':' ||
-        menu_code_dll.find_first_of(L"\r\n;[]") != std::wstring::npos) {
-        return false;
-    }
+    return out;
+}
 
+std::wstring lobby_ini_build(const std::wstring& menu_code_dll) {
     Ini ini;
-    ini.t = text;
-    if (!ini.t.empty() && ini.t.back() != L'\n') ini.t += L"\r\n";
-    ini.t += L"\r\n";
+    ini.t = L"\r\n";
     // Connect screen on the Hangar background: its left panel (x 20-490, header rule at y 146) holds the form; Back
     // where the stock screens put Exit.
     ini.screen(kLobbyScreen, L"DefaultHangarScreen.JPG",
@@ -767,9 +767,9 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
 
     session_screen(ini, true, menu_code_dll);
     session_screen(ini, false, menu_code_dll);
-    if (!brief_screen(ini, menu_code_dll)) return false;
-    if (!popup_screen(ini, menu_code_dll)) return false;
-    if (!changes_screen(ini, menu_code_dll)) return false;
+    if (!brief_screen(ini, menu_code_dll)) return {};
+    if (!popup_screen(ini, menu_code_dll)) return {};
+    if (!changes_screen(ini, menu_code_dll)) return {};
 
     // The stock screen title style lives in TitleTextSetting.ini, which MenuSystem.ini does not include.
     ini.t += L"[LazyLobbyTitleText]\r\n"
@@ -815,7 +815,23 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) 
                  L"ForegroundColor=" + std::wstring(st.colour) + L"\r\n"
                  L"TransparentBackground=TRUE\r\n\r\n";
     }
-    text = std::move(ini.t);
+    return std::move(ini.t);
+}
+
+bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll) {
+    const std::wstring low = lower(text);
+    for (const wchar_t* s : {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges}) {
+        if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return false;
+    }
+    // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
+    if (menu_code_dll.size() < 4 || menu_code_dll.size() > 200 || menu_code_dll[1] != L':' ||
+        menu_code_dll.find_first_of(L"\r\n;[]") != std::wstring::npos) {
+        return false;
+    }
+    const std::wstring add = lobby_ini_build(menu_code_dll);
+    if (add.empty()) return false;
+    if (!text.empty() && text.back() != L'\n') text += L"\r\n";
+    text += add;
     return true;
 }
 

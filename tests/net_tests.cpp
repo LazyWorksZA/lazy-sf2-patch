@@ -3395,6 +3395,28 @@ void gameplay_row_splice_tests() {
            "page without MenuItem lines left unchanged");
 }
 
+// The embedded default lobby ini is today's C++-built text (minus its ';' comment header and with the menu code token filled in).
+void lobby_ini_golden() {
+    tprintf("lobby ini golden\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    const std::wstring file = lobby_ini_default();
+    bool ascii = !file.empty();
+    for (wchar_t c : file) ascii = ascii && c < 0x80;
+    expect(ascii, "the embedded lobby ini is ASCII");
+    const std::wstring dll = L"C:\\Games\\SF2\\winmm.dll";
+    std::wstring body;
+    size_t p = 0;
+    while (p < file.size()) {
+        size_t e = file.find(L'\n', p);
+        e = e == std::wstring::npos ? file.size() : e + 1;
+        if (file[p] != L';') body += file.substr(p, e - p);
+        p = e;
+    }
+    const std::wstring token = kLobbyMenuCodeToken;
+    for (size_t q = body.find(token); q != std::wstring::npos; q = body.find(token, q + dll.size())) body.replace(q, token.size(), dll);
+    expect(body == lobby_ini_build(dll), "the embedded lobby ini equals the built text");
+}
+
 void lobby_splice_tests() {
     tprintf("lobby splice\n");
     using namespace LazyWorks::SF2Patch::hooks;
@@ -16882,6 +16904,15 @@ void lobby_brief_tests() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    if (argc > 2 && std::strcmp(argv[1], "dumplobbyini") == 0) {  // writes the built lobby ini as ASCII, for src/hooks/lobby/LazySF2Lobby.ini
+        const std::wstring w = LazyWorks::SF2Patch::hooks::lobby_ini_build(LazyWorks::SF2Patch::hooks::kLobbyMenuCodeToken);
+        std::string a;
+        for (wchar_t c : w) a += static_cast<char>(c);
+        FILE* f = nullptr;
+        if (fopen_s(&f, argv[2], "wb") != 0 || !f || w.empty() || std::fwrite(a.data(), 1, a.size(), f) != a.size()) return 1;
+        std::fclose(f);
+        return 0;
+    }
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();
@@ -16914,6 +16945,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
+        lobby_ini_golden();
         lobby_brief_tests();
         brief_v2_state_tests();
         brief_modal_tests();
@@ -17000,6 +17032,7 @@ int main(int argc, char** argv) {
     client_logic_tests();
     gameplay_row_splice_tests();
     lobby_splice_tests();
+    lobby_ini_golden();
     lobby_logic_tests();
     session_lifecycle_tests();
     session_password_tests();

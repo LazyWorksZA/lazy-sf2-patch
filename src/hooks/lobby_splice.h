@@ -413,6 +413,15 @@ bool splice_main_screen_button(std::wstring& text);
 /// </summary>
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll);
 
+/// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
+inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
+
+/// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
+std::wstring lobby_ini_default();
+
+/// <summary>The text splice_lobby_screen appends, built in C++ (what the embedded file must equal). Empty if a screen fails to build.</summary>
+std::wstring lobby_ini_build(const std::wstring& menu_code_dll);
+
 /// <summary>
 /// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor
 /// button stays: world_sync shares the edited mission at the editor's Accept. False (text untouched) if the file is
