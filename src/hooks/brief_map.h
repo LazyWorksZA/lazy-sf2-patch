@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "map_units.h"
 #include "route_check.h"
 #include "route_plan.h"
 
@@ -37,6 +38,7 @@ struct Segment {
     int x1, y1, x2, y2, width;
     uint32_t colour;  // 0x00RRGGBB
     bool top = false;  // the selected flight: drawn on its own line node, in front
+    int flight = -1;   // the plan flight index the segment belongs to (v2 only)
 };
 
 struct Hit {
@@ -211,7 +213,7 @@ inline std::vector<Segment> route_segments_v2(const route::Plan& plan, const std
                 if (red(fi, i)) colour = kLegRed;
                 else if (pass == 1 && selected_wp >= 0 && i == static_cast<size_t>(selected_wp) + 1) colour = kLegGreen;
                 const Segment s{static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1};
+                                static_cast<int>(std::lround(b.y)), pass == 1 ? 2 : 1, colour, pass == 1, fi};
                 if (s.x1 == s.x2 && s.y1 == s.y2) continue;
                 if (pass == 1) out.push_back(s);
                 else for (const Segment& d : dashed(s)) out.push_back(d);
@@ -295,6 +297,87 @@ inline int pick_route(const route::Plan& plan, const std::vector<int>& flights, 
         }
     }
     return best;
+}
+
+/// <summary>Moves the icons that block apart, in vector order: the first free of the spot itself, then rings 1..3 of the 8 directions at r*d
+/// (diagonals not normalised; the screen version of units::detail::nudge, y down). An entry with blocks[i] == false is never moved and never
+/// blocks. If no spot is free the icon stays.</summary>
+inline void spread_px(std::vector<Px>& at, const std::vector<bool>& blocks, int d) {
+    static const int dirs[8][2] = {{1, 0}, {1, -1}, {0, -1}, {-1, -1}, {-1, 0}, {-1, 1}, {0, 1}, {1, 1}};
+    const double limit = 0.9 * d;
+    auto free_at = [&](size_t upto, int x, int y) {
+        for (size_t j = 0; j < upto; ++j) {
+            if (j >= blocks.size() || !blocks[j]) continue;
+            if ((std::max)(std::abs(x - at[j].x), std::abs(y - at[j].y)) < limit) return false;
+        }
+        return true;
+    };
+    for (size_t i = 0; i < at.size(); ++i) {
+        if (i >= blocks.size() || !blocks[i]) continue;
+        if (free_at(i, at[i].x, at[i].y)) continue;
+        const Px home = at[i];
+        bool done = false;
+        for (int r = 1; r <= 3 && !done; ++r) {
+            for (const auto& dir : dirs) {
+                const int x = home.x + dir[0] * r * d, y = home.y + dir[1] * r * d;
+                if (free_at(i, x, y)) {
+                    at[i] = {x, y};
+                    done = true;
+                    break;
+                }
+            }
+        }
+    }
+}
+
+/// <summary>Draw bands of the unit icons, bottom to top.</summary>
+enum class Band { Target, Background, Listed, Selected, Hovered };
+
+/// <summary>One icon in draw order; slot is the flight's position in the list for Listed, else -1.</summary>
+struct Layer {
+    size_t icon;
+    Band band;
+    int slot;
+};
+
+/// <summary>The icons bottom to top: target areas, the background icons (icons order), the listed flights' icons by list position, the
+/// selected flight's icon, then the hovered one (any kind but a target area; the selected flight's icon stays Selected).</summary>
+inline std::vector<Layer> layer_order(const std::vector<units::Icon>& icons, const std::vector<int>& listed, int selected, int hovered_icon) {
+    std::vector<Layer> target, background, list, top;
+    for (size_t i = 0; i < icons.size(); ++i) {
+        const units::Icon& ic = icons[i];
+        if (ic.kind == units::Kind::TargetArea) {
+            target.push_back({i, Band::Target, -1});
+            continue;
+        }
+        const auto it = ic.kind == units::Kind::FriendAir ? std::find(listed.begin(), listed.end(), ic.flight) : listed.end();
+        const bool is_listed = it != listed.end();
+        if (is_listed && ic.flight == selected) {
+            top.push_back({i, Band::Selected, -1});
+        } else if (static_cast<int>(i) == hovered_icon) {
+            top.push_back({i, Band::Hovered, -1});
+        } else if (is_listed) {
+            list.push_back({i, Band::Listed, static_cast<int>(it - listed.begin())});
+        } else {
+            background.push_back({i, Band::Background, -1});
+        }
+    }
+    std::stable_sort(list.begin(), list.end(), [](const Layer& a, const Layer& b) { return a.slot < b.slot; });
+    std::stable_sort(top.begin(), top.end(), [](const Layer& a, const Layer& b) { return a.band < b.band; });
+    std::vector<Layer> out = std::move(target);
+    for (auto* part : {&background, &list, &top}) out.insert(out.end(), part->begin(), part->end());
+    return out;
+}
+
+/// <summary>The topmost (last in `order`) non-target icon whose square (|dx|, |dy| <= half) around its screen position contains p; the icon
+/// index, or -1.</summary>
+inline int hit_icon(const std::vector<Layer>& order, const std::vector<Px>& at, Px p, int half) {
+    for (size_t k = order.size(); k-- > 0;) {
+        const Layer& l = order[k];
+        if (l.band == Band::Target || l.icon >= at.size()) continue;
+        if (std::abs(at[l.icon].x - p.x) <= half && std::abs(at[l.icon].y - p.y) <= half) return static_cast<int>(l.icon);
+    }
+    return -1;
 }
 
 /// <summary>The plan with one waypoint of one flight put at (x, z) metres; the altitude and everything else stay.</summary>

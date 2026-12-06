@@ -14,23 +14,16 @@
 #include "hooks/briefing_seat_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/msn_layout.h"
 #include "log.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
-constexpr DWORD kSmStamp = 0x51d220e5, kSmSize = 0xc1000;
 constexpr DWORD kRvaLoadoutEvent = 0x567b0;  // LoadoutScreenClass slot 3: HandleEvent(event*)
 constexpr BYTE kEventPrologue[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x56, 0x50, 0x8b, 0xf1};
-// The mission object (SingleMission's own view, not the +0xc0 one the screens use).
-constexpr size_t kOffType = 0x2b20, kOffFlight = 0x2b24, kOffMember = 0x2b28, kOffSide = 0x30, kOffNation = 0x2904;
-constexpr size_t kOffFlightHead = 0x2c10, kOffFlightCount = 0x2c18, kNodeNext = 0x00, kNodeRec = 0x08;
-// The flight record: nation (short), side mask, time offset (float), member count, waypoints, member records.
-constexpr size_t kFlightNation = 0x80, kFlightSide = 0x88, kFlightOffset = 0x90, kFlightMembers = 0xe8;
-constexpr size_t kFlightWaypoints = 0xf4, kFlightWaypointArr = 0xf8, kWaypointBytes = 0x30, kWaypointTime = 0x24;
-constexpr size_t kFlightMemberArr = 0x938, kMemberBytes = 0x2d0, kMemberType = 0x128;
-constexpr int kMaxFlights = 4096, kMaxWaypoints = 512;
+using namespace msn;
 
 struct Flights {
     std::vector<BYTE*> rec;

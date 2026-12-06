@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cmath>
 #include <optional>
 #include <set>
@@ -41,6 +42,7 @@ route::Plan g_plan;
 std::vector<brief::Group> g_groups;
 std::vector<net::RouteEdit> g_edits;
 std::vector<int> g_flights;  // the plan indexes of the shown group
+std::vector<int> g_pickable;  // every group's flights: a click on one's map square selects it and its tab
 std::vector<int> g_movable;  // the shown flights this pilot may drag (set by map_state)
 int g_unit = 0;
 std::wstring g_note;
@@ -48,6 +50,13 @@ ULONGLONG g_note_until = 0;
 ULONGLONG g_next = 0;
 bool g_dirty = true;
 uint32_t g_plan_serial = 0;
+std::vector<units::Icon> g_units;  // the stock map's unit icons for the viewer's flight (read on open, and when the viewer or mission changes)
+bool g_units_read = false;
+int g_units_viewer = -2;
+uint64_t g_units_sig = 0;
+bool g_units_axis_told = false;
+bool g_units_fail_told = false;
+ULONGLONG g_units_retry_at = 0;  // after a failed read: the next try
 perf::Card g_card;
 // The toolbar, in board order: its item and tool, the last enabled state set (-1: not set yet) and the reason shown when it is disabled.
 struct ToolSlot {
@@ -187,6 +196,70 @@ const route::Issue* shown_issue() {
 
 // ---- reading the plan ----
 
+/// <summary>Reads the mission's unit scene again, only when the viewer's flight or the shared mission (the plan's flight sections and names)
+/// changed since the last read: it walks the mission lists.</summary>
+void refresh_units(const M::Who& who) {
+    int viewer = -1;
+    if (who.you >= 0) viewer = who.you / net::kSeatMembers;
+    else if (!g_flights.empty()) viewer = g_flights.front();
+    uint64_t sig = 1469598103934665603ull;
+    auto mix = [&](uint64_t v) { sig = (sig ^ v) * 1099511628211ull; };
+    mix(g_plan.flights.size());
+    for (const route::Flight& f : g_plan.flights) {
+        mix(static_cast<uint64_t>(f.section));
+        for (const char c : f.name) mix(static_cast<unsigned char>(c));
+        if (!f.wps.empty()) {
+            uint32_t bits[2];
+            std::memcpy(&bits[0], &f.wps.front().x, 4);
+            std::memcpy(&bits[1], &f.wps.front().z, 4);
+            mix(bits[0]);
+            mix(bits[1]);
+        }
+    }
+    if (g_units_read && viewer == g_units_viewer && sig == g_units_sig) return;
+    const ULONGLONG now = GetTickCount64();
+    if (!g_units_read && now < g_units_retry_at) return;
+    if (viewer < 0) {
+        g_units.clear();
+        g_units_read = true;
+        g_units_viewer = viewer;
+        g_units_sig = sig;
+        return;
+    }
+    units::Scene scene;
+    if (!read_unit_scene(viewer, &scene)) {  // tried again at most once a second
+        g_units.clear();
+        g_units_read = false;
+        g_units_retry_at = now + 1000;
+        if (!g_units_fail_told) {
+            g_units_fail_told = true;
+            LOG("map icons: the mission's unit lists could not be read; no unit icons (retrying)");
+        }
+        return;
+    }
+    if (!units::lines_up_with_plan(scene, g_plan.flights.size())) {  // the MSN's list and the brief's plan must line up, or the viewer could be an enemy
+        g_units.clear();
+        g_units_read = false;
+        g_units_retry_at = now + 1000;
+        if (!g_units_fail_told) {
+            g_units_fail_told = true;
+            LOG("map icons: mission has %d flights, the brief %d; no icons", static_cast<int>(scene.flights.size()), static_cast<int>(g_plan.flights.size()));
+        }
+        return;
+    }
+    g_units_read = true;
+    g_units_viewer = viewer;
+    g_units_sig = sig;
+    g_units = units::unit_icons(scene, 0.0);  // no world nudge: the map spreads the squares in pixels (brief_map.h spread_px)
+    if (!g_units_axis_told && scene.viewer >= 0 && static_cast<size_t>(scene.viewer) < scene.flights.size() && static_cast<size_t>(viewer) < g_plan.flights.size() &&
+        !g_plan.flights[static_cast<size_t>(viewer)].wps.empty()) {
+        g_units_axis_told = true;
+        const units::Flight& vf = scene.flights[static_cast<size_t>(scene.viewer)];
+        const route::Waypoint& w0 = g_plan.flights[static_cast<size_t>(viewer)].wps.front();
+        LOG("map icons: viewer flight %d at MSN %.0f, %.0f; route first waypoint %.0f, %.0f", viewer, vf.x, vf.y, w0.x, w0.z);
+    }
+}
+
 /// <summary>Reads the plan, the log and the groups again and keeps the selection valid. False when there is nothing to show.</summary>
 bool refresh_data() {
     g_dirty = false;
@@ -226,6 +299,7 @@ bool refresh_data() {
         }
     }
     refresh_checks();
+    refresh_units(M::who());
     return true;
 }
 
@@ -262,6 +336,7 @@ int g_bar_rows = -1;      // the rows the scroll bar's list holds (one per point
 int g_bar_top = 0;        // the bar's top row as we last pushed or read it
 bool g_bar_logged = false;  // "scroll bar moves the legs list" is logged once per session
 bool g_wheel_logged = false;  // "wheel scrolls the legs list" is logged once per brief session
+std::wstring g_map_tip;     // the map's hover text shown on the hint strip: a change redraws it at once
 int g_hover = 0;            // the item with a game tooltip under the pointer as last seen: a change redraws the hint at once
 bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
 
@@ -353,6 +428,7 @@ void render(const M::Who& who, bool have) {
     update_tools(who);
     update_ready_and_loadout(who);
     if (!have) {
+        g_map_tip.clear();
         render_none(boxes);
         return;
     }
@@ -459,7 +535,8 @@ void render(const M::Who& who, bool have) {
         g_tip_logged = true;
         LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
     }
-    txt(I::kHint, tip != 0 ? std::wstring() : picker::fit(hint, L::kHintChars));
+    g_map_tip = tip != 0 ? std::wstring() : brief_map_tip();
+    txt(I::kHint, tip != 0 ? std::wstring() : picker::fit(g_map_tip.empty() ? hint : g_map_tip, L::kHintChars));
     brief_deco_set(boxes);
 }
 
@@ -579,6 +656,13 @@ void map_state(BriefMapState* s) {
     s->selected_wp = g_st.wp;
     s->overview = false;
     s->issues = &g_issues;
+    s->metric = g_unit != 0;
+    s->viewer = g_units_viewer;
+    s->clock_origin = world_mission_clock();
+    s->units = &g_units;
+    g_pickable.clear();
+    for (const brief::Group& g : g_groups) g_pickable.insert(g_pickable.end(), g.flights.begin(), g.flights.end());
+    s->pickable = &g_pickable;
     s->serial = g_plan_serial;
 }
 
@@ -660,7 +744,13 @@ void map_events() {
             }
             continue;
         }
-        if (!valid_flight(e.flight) || std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) continue;
+        if (!valid_flight(e.flight)) continue;
+        if (std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) {  // another tab's flight: its tab first
+            const int g = brief::group_of(g_groups, e.flight);
+            if (g < 0) continue;
+            select_group(g);
+            g_flights = g_groups[static_cast<size_t>(g)].flights;
+        }
         if (e.flight != g_st.flight) select_flight(e.flight);
         if (e.kind == BriefMapEvent::Kind::PickWaypoint && e.wp >= 0) select_leg(e.wp);
         g_dirty = true;
@@ -1104,6 +1194,11 @@ void brief_screen_open() {
     }
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
+    g_units.clear();
+    g_units_read = false;
+    g_units_axis_told = false;
+    g_units_fail_told = false;
+    g_units_retry_at = 0;
     brief_map_open(L::kMap.x, L::kMap.y, L::kMap.w, L::kMap.h, I::kMapNote);
     LOG("lobby: brief screen opened");
 }
@@ -1184,6 +1279,7 @@ void brief_screen_frame() {
         g_hover = hover;
         g_dirty = true;
     }
+    if (have && hover == 0 && brief_map_tip() != g_map_tip) g_dirty = true;
     sync_bar();
     if (g_dirty || now >= g_next) {
         g_next = now + 500;

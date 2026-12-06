@@ -14,6 +14,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
+#include "hooks/map_units.h"
 #include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
@@ -187,6 +188,11 @@ struct BriefMapState {
     int selected_wp = -1;                        // the selected waypoint of it (the route editor)
     bool overview = false;                       // only the marshal points and targets are marked
     const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
+    const std::vector<units::Icon>* units = nullptr;    // the stock map's unit icons (map_units.h); null draws none
+    const std::vector<int>* pickable = nullptr;         // the flights a click on their square selects (every tab's); null: `flights`
+    int viewer = -1;                                    // the plan index of the viewer's flight (the target area icon's flight)
+    bool metric = false;                                // the player's display unit is metric (the hover text)
+    int clock_origin = -1;                              // the mission clock's origin for arrival times (see brief::clock_text)
     uint32_t serial = 0;
 };
 /// <summary>What the map saw the pilot do: a click on a waypoint or on a route, a drag dropped, or a wheel notch with the cursor outside the map
@@ -204,6 +210,8 @@ void brief_map_frame(const BriefMapState& state);
 /// <summary>brief_map.cpp: destroys every node (the screen's Exit and the lobby session's end; off the menu thread it only asks).</summary>
 void brief_map_close();
 void brief_map_zoom_step(int delta);
+/// <summary>brief_map.cpp, menu thread: the hover text of the unit or waypoint under the pointer as one line; empty when none (or a press, drag or pan).</summary>
+std::wstring brief_map_tip();
 /// <summary>brief_map.cpp, menu thread: a menu event of the brief screen (the left button: click, drag, pan; the wheel zooms).</summary>
 void brief_map_event(const int* ev);
 /// <summary>brief_map.cpp, menu thread: the next click or dropped drag, oldest first; false when none.</summary>
@@ -235,6 +243,10 @@ bool world_host_reload_routes(const char* why);
 /// <summary>loadout_sync.cpp: SingleMission.dll's mission object (the MSN, not the +0xc0 view the screens use), or null when the DLL
 /// is not the expected build or not loaded.</summary>
 void* sm_msn_object();
+/// <summary>msn_units.cpp, menu thread: the stock Planning Map's unit data from the loaded mission (flights, second list, base
+/// table, side mask) for the viewer's flight. False and an empty scene when the DLL is not the expected build, the MSN is null or
+/// the flight list can't be walked; a base table or naval list that can't be read stays empty and it still returns true.</summary>
+bool read_unit_scene(int viewer_flight, units::Scene* out);
 /// <summary>briefing_seat.cpp, menu thread: a screen is about to open. In a lobby session a briefing screen (Hangar, Loadout,
 /// Planning Map) points the mission's player flight at this pilot's seat (Ready is kept); any other screen puts the
 /// mission's own player flight back.</summary>
@@ -253,6 +265,12 @@ void lobby_loadout_event_enter(void* self);
 void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
+/// <summary>menu_hooks.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the text
+/// service the game last used; menu thread only. Null before the game used it, or when the key is unknown.</summary>
+const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
+/// <summary>menu_hooks.cpp: loads (or releases) a .str file in the game's text service, as a stock screen does around its texts
+/// (see lazy-sf2-recon: recon-notes §40.7.9). Menu thread only; false before the game used the service.</summary>
+bool game_text_file(const wchar_t* file, bool load);
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out);
 /// <summary>lobby_screen.cpp: the Hangar's handler (self) got an event in a lobby session; true if the lobby took it
