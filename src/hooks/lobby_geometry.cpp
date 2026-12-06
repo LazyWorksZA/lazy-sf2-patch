@@ -197,6 +197,18 @@ LobbyGeometry parse_lobby_geometry(const std::wstring& ini, std::vector<std::wst
     return g;
 }
 
+bool lobby_geometry_has_section(const std::wstring& ini) {
+    const std::wstring want = lower(std::wstring(L"[") + kSection + L"]");
+    for (size_t p = 0; p < ini.size();) {
+        size_t eol = ini.find(L'\n', p);
+        if (eol == std::wstring::npos) eol = ini.size();
+        const std::wstring line = trim(ini.substr(p, eol - p));
+        p = eol + 1;
+        if (lower(line) == want) return true;
+    }
+    return false;
+}
+
 std::vector<std::wstring> lobby_geometry_keys() {
     const LobbyGeometry g;
     Keys k;

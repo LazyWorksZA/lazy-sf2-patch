@@ -382,6 +382,12 @@ void set_lobby_geometry_from(const std::wstring& ini) {
     static std::set<std::wstring> logged;  // menu thread
     std::vector<std::wstring> defaulted;
     set_lobby_geometry(parse_lobby_geometry(ini, &defaulted));
+    if (!lobby_geometry_has_section(ini)) {  // an override without the section: one line, not one per key
+        static bool logged_section = false;
+        if (!logged_section) LOG("menu: lobby layout section missing, built-in sizes used");
+        logged_section = true;
+        return;
+    }
     for (const std::wstring& key : defaulted) {
         if (logged.insert(key).second) LOG("menu: lobby layout key %ls missing or bad, default used", key.c_str());
     }

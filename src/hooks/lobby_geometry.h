@@ -107,6 +107,9 @@ struct LobbyGeometry {
 /// number, outside -4096..4096; a colour outside 0..255) keeps its default and is added, by its ini key, to `*defaulted` (if not null).</summary>
 LobbyGeometry parse_lobby_geometry(const std::wstring& ini, std::vector<std::wstring>* defaulted);
 
+/// <summary>True when the ini text has a [LazySF2LobbyLayout] header (even with no keys under it).</summary>
+bool lobby_geometry_has_section(const std::wstring& ini);
+
 /// <summary>Every ini key of the section, in order.</summary>
 std::vector<std::wstring> lobby_geometry_keys();
 

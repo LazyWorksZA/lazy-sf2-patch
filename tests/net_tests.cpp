@@ -3594,6 +3594,9 @@ void lobby_geometry_tests() {
     const std::vector<std::wstring> keys = lobby_geometry_keys();
     {
         std::vector<std::wstring> defaulted;
+        expect(lobby_geometry_has_section(L"[Other]\r\n [lazysf2lobbylayout] \r\nMap=1,2,3,4\r\n") && !lobby_geometry_has_section(L"[Other]\r\nMap=1,2,3,4\r\n") &&
+                   lobby_geometry_has_section(lobby_ini_default()),
+               "geometry: the layout section is found by its header, any case");
         const LobbyGeometry g = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\n", &defaulted);
         expect(!keys.empty() && defaulted == keys, "lobby_geometry_defaults: an empty section lists every key");
         expect(g.brief.kMap.x == 16 && g.brief.kMap.y == 146 && g.brief.kMap.w == 660 && g.brief.kMap.h == 470, "an empty section gives the default map");
