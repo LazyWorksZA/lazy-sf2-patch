@@ -130,6 +130,7 @@ struct IconNode {
 struct Press {
     enum class Kind { None, Drag, Waypoint, Route } kind = Kind::None;
     bool on = false;
+    bool unit = false;  // on a unit square: the pick keeps the view, even when it switches the brief's tab
     int flight = -1;
     size_t wp = 0;
     B::Px at{};
@@ -181,6 +182,7 @@ route::Plan g_plan;
 std::vector<route::Issue> g_issues;
 std::vector<int> g_flights;
 std::vector<int> g_pickable;  // the flights whose square a click selects, in any tab
+int g_keep_view_for = -1;     // a square's flight was picked: no refit when the shown flights change for it
 int g_selected = -1;
 bool g_pool_full_told = false;
 bool g_panning = false, g_moved = false;
@@ -709,6 +711,7 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_issues.clear();
     g_flights.clear();
     g_selected = -1;
+    g_keep_view_for = -1;
     g_selected_wp = -1;
     g_overview = false;
     g_editable.clear();
@@ -930,13 +933,16 @@ void brief_map_frame(const BriefMapState& s) {
     if (*s.flights != g_flights) {
         g_flights = *s.flights;
         ++g_data;
-        if (!g_flights.empty()) {
+        if (!g_flights.empty() && std::find(g_flights.begin(), g_flights.end(), g_keep_view_for) != g_flights.end()) {
+            LOG("brief map: tab changed by a click on flight %d's square; the view is kept", g_keep_view_for);
+        } else if (!g_flights.empty()) {
             g_view = B::fit(g_theatre, g_plan, g_flights, g_rect.l, g_rect.t, g_rect.r - g_rect.l, g_rect.b - g_rect.t);
             LOG("brief map: fit to %d flights at level %d of %d", static_cast<int>(g_flights.size()), g_view.level + 1,
                 static_cast<int>(g_theatre.level_px.size()));
         }
     }
     g_selected = s.selected;
+    if (g_selected == g_keep_view_for) g_keep_view_for = -1;
     g_selected_wp = s.selected_wp;
     g_overview = s.overview;
     if (s.editable) g_editable = *s.editable;
@@ -1024,6 +1030,7 @@ void brief_map_event(const int* ev) {
                 if (fi >= 0) {
                     g_press.kind = Press::Kind::Route;
                     g_press.flight = fi;
+                    g_press.unit = true;
                 }
             }
             if (g_press.kind != Press::Kind::Drag) {
@@ -1054,6 +1061,7 @@ void brief_map_event(const int* ev) {
             if (click && press.kind != Press::Kind::None) {
                 BriefMapEvent e;
                 e.kind = press.kind == Press::Kind::Route ? BriefMapEvent::Kind::PickFlight : BriefMapEvent::Kind::PickWaypoint;
+                if (press.unit) g_keep_view_for = press.flight;
                 e.flight = press.flight;
                 e.wp = static_cast<int>(press.wp);
                 e.at = press.at;
