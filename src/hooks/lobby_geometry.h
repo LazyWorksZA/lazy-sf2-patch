@@ -37,7 +37,7 @@ struct LobbyGeometry {
     struct Brief {
         int kTopBarH = 50, kBarY = 672, kBarH = 46, kHintY = 718, kHintH = 50;
         int kBarTextY = 694, kBackX = 48, kRightX = 976;
-        int kMissionX = 24, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
+        int kMissionX = 52, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
         Rect kTopBar{0, 0, 1024, 50}, kBar{0, 672, 1024, 46}, kHintStrip{0, 718, 1024, 50};
 
         int kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;

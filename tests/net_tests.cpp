@@ -3670,7 +3670,7 @@ void lobby_geometry_tests() {
                    is(b.kChangesModal, 232, 150, 560, 400),
                "geometry defaults: every Rect of the briefing");
         expect(b.kTopBarH == 50 && b.kBarY == 672 && b.kBarH == 46 && b.kHintY == 718 && b.kHintH == 50 && b.kBarTextY == 694 && b.kBackX == 48 &&
-                   b.kRightX == 976 && b.kMissionX == 24 && b.kMissionY == 17 && b.kHintTextX == 512 && b.kHintTextY == 743 && b.kTabX == 16 &&
+                   b.kRightX == 976 && b.kMissionX == 52 && b.kMissionY == 17 && b.kHintTextX == 512 && b.kHintTextY == 743 && b.kTabX == 16 &&
                    b.kTabY == 60 && b.kTabStep == 198 && b.kTabW == 194 && b.kTabH == 32 && b.kTabTextDx == 14 && b.kTabTextDy == 8 &&
                    b.kTabEdgeH == 2 && b.kTabChars() == 20 && b.kToolY == 100 && b.kToolSize == 40 && b.kToolIcon == 32,
                "geometry defaults: the frame and tabs");
