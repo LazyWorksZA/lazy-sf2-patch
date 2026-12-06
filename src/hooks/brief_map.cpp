@@ -180,6 +180,7 @@ uint32_t g_serial = 0;
 route::Plan g_plan;
 std::vector<route::Issue> g_issues;
 std::vector<int> g_flights;
+std::vector<int> g_pickable;  // the flights whose square a click selects, in any tab
 int g_selected = -1;
 bool g_pool_full_told = false;
 bool g_panning = false, g_moved = false;
@@ -419,10 +420,10 @@ int unit_kind(units::Kind k) {
     return k == units::Kind::TargetArea ? 0 : k == units::Kind::FriendNaval ? 1 : k == units::Kind::EnemyNaval ? 2 : k == units::Kind::FriendAir ? 3 : 4;
 }
 
-/// <summary>A friendly aircraft icon whose flight is in the list: the only icons a click or the frame acts on.</summary>
+/// <summary>A friendly aircraft icon whose flight is in a tab of the brief: the only icons a click or the frame acts on.</summary>
 bool selectable_icon(int i) {
     return i >= 0 && static_cast<size_t>(i) < g_units.size() && g_units[static_cast<size_t>(i)].kind == units::Kind::FriendAir &&
-           in_list_of(g_flights, g_units[static_cast<size_t>(i)].flight);
+           in_list_of(g_pickable, g_units[static_cast<size_t>(i)].flight);
 }
 
 /// <summary>The unit icons' screen positions (the waypoints' transform, then spread so no two squares overlap), into g_unit_px.</summary>
@@ -925,6 +926,7 @@ void brief_map_frame(const BriefMapState& s) {
         g_units.clear();
         ++g_data;
     }
+    g_pickable = s.pickable ? *s.pickable : *s.flights;
     if (*s.flights != g_flights) {
         g_flights = *s.flights;
         ++g_data;

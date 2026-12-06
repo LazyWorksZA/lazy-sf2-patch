@@ -42,6 +42,7 @@ route::Plan g_plan;
 std::vector<brief::Group> g_groups;
 std::vector<net::RouteEdit> g_edits;
 std::vector<int> g_flights;  // the plan indexes of the shown group
+std::vector<int> g_pickable;  // every group's flights: a click on one's map square selects it and its tab
 std::vector<int> g_movable;  // the shown flights this pilot may drag (set by map_state)
 int g_unit = 0;
 std::wstring g_note;
@@ -653,6 +654,9 @@ void map_state(BriefMapState* s) {
     s->overview = false;
     s->issues = &g_issues;
     s->units = &g_units;
+    g_pickable.clear();
+    for (const brief::Group& g : g_groups) g_pickable.insert(g_pickable.end(), g.flights.begin(), g.flights.end());
+    s->pickable = &g_pickable;
     s->serial = g_plan_serial;
 }
 
@@ -734,7 +738,13 @@ void map_events() {
             }
             continue;
         }
-        if (!valid_flight(e.flight) || std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) continue;
+        if (!valid_flight(e.flight)) continue;
+        if (std::find(g_flights.begin(), g_flights.end(), e.flight) == g_flights.end()) {  // another tab's flight: its tab first
+            const int g = brief::group_of(g_groups, e.flight);
+            if (g < 0) continue;
+            select_group(g);
+            g_flights = g_groups[static_cast<size_t>(g)].flights;
+        }
         if (e.flight != g_st.flight) select_flight(e.flight);
         if (e.kind == BriefMapEvent::Kind::PickWaypoint && e.wp >= 0) select_leg(e.wp);
         g_dirty = true;
