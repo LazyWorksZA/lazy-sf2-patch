@@ -250,7 +250,7 @@ void refresh_units(const M::Who& who) {
     g_units_read = true;
     g_units_viewer = viewer;
     g_units_sig = sig;
-    g_units = units::unit_icons(scene);
+    g_units = units::unit_icons(scene, 0.0);  // no world nudge: the map spreads the squares in pixels (brief_map.h spread_px)
     if (!g_units_axis_told && scene.viewer >= 0 && static_cast<size_t>(scene.viewer) < scene.flights.size() && static_cast<size_t>(viewer) < g_plan.flights.size() &&
         !g_plan.flights[static_cast<size_t>(viewer)].wps.empty()) {
         g_units_axis_told = true;
