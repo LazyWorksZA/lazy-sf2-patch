@@ -423,18 +423,7 @@ void leg_cell(int r, int normal, int sel, int amber, int warn, const std::wstrin
 }
 
 void render(const M::Who& who, bool have) {
-    std::vector<D::Box> boxes;
-    // the stock frame is under the backdrop: its bars are drawn again
-    boxes.push_back(D::filled(GB().kTopBar.x, GB().kTopBar.y, GB().kTopBar.w, GB().kTopBar.h, PAL().kBlackBar));
-    boxes.push_back(D::filled(GB().kHintStrip.x, GB().kHintStrip.y, GB().kHintStrip.w, GB().kHintStrip.h, PAL().kBlackBar));
-    boxes.push_back(D::outlined(GB().kMap.x - 1, GB().kMap.y - 1, GB().kMap.w + 2, GB().kMap.h + 2, PAL().kEdge));
-    boxes.push_back(D::framed(GB().kLoadoutBox.x, GB().kLoadoutBox.y, GB().kLoadoutBox.w, GB().kLoadoutBox.h, PAL().kTab, PAL().kEdge));
-    boxes.push_back(D::framed(GB().kChangesBox.x, GB().kChangesBox.y, GB().kChangesBox.w, GB().kChangesBox.h, PAL().kTab, PAL().kEdge));
-    boxes.push_back(D::framed(GB().kFlights.x, GB().kFlights.y, GB().kFlights.w, GB().kFlights.h, PAL().kPanel, PAL().kEdge));
-    boxes.push_back(D::filled(GB().kFlights.x, GB().kFlightRuleY, GB().kFlights.w, 1, PAL().kEdge));
-    boxes.push_back(D::framed(GB().kLegs.x, GB().kLegs.y, GB().kLegs.w, GB().kLegs.h, PAL().kPanel, PAL().kEdge));
-    boxes.push_back(D::filled(GB().kLegs.x, GB().kLegRuleY, GB().kLegs.w, 1, PAL().kEdge));
-    boxes.push_back(D::framed(GB().kReasonBox.x, GB().kReasonBox.y, GB().kReasonBox.w, GB().kReasonBox.h, PAL().kBack, PAL().kEdge));
+    std::vector<D::Box> boxes = D::brief_static_boxes(lobby_geometry());  // the stock Planning Map screen is the backdrop, bars and panes
     update_tools(who);
     update_ready_and_loadout(who);
     if (!have) {
@@ -455,10 +444,9 @@ void render(const M::Who& who, bool have) {
         txt(BR().kTabSel + t, sel ? label : L"");
         const int x = GB().kTabX + GB().kTabStep * t;
         if (exists && sel) {
-            boxes.push_back(D::filled(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kPanel));
             boxes.push_back(D::filled(x, GB().kTabY + GB().kTabH - GB().kTabEdgeH, GB().kTabW, GB().kTabEdgeH, PAL().kTextSelected));
         } else if (exists) {
-            boxes.push_back( D::framed(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kBack, PAL().kEdge));
+            boxes.push_back( D::outlined(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kEdge));
         }
     }
 

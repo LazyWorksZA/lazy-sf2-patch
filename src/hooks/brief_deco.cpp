@@ -1,7 +1,7 @@
-// The brief screens' flat shapes through DSP (see brief_deco.h): one static line node for the full-screen backdrop and one for
-// everything else, both moved to the back of the draw list so the menu's own text and the map draw over them.
+// The brief screens' flat shapes through DSP (see brief_deco.h): one static line node, moved to the back of the draw list so the
+// menu's own text and the map draw over it. The stock Planning Map screen is the backdrop.
 //
-// Menu thread only. DSP's node list is global and outlives the screen: brief_deco_close destroys both nodes (the screen's
+// Menu thread only. DSP's node list is global and outlives the screen: brief_deco_close destroys the node (the screen's
 // Exit; the next screen opens its own). Nothing is drawn when DSP is not the analysed build.
 #include <windows.h>
 
@@ -20,7 +20,6 @@ namespace {
 namespace M = lobby_menu;
 
 void* g_dsp = nullptr;
-void* g_back = nullptr;  // the backdrop
 void* g_line = nullptr;  // the boxes
 std::vector<deco::Box> g_boxes;
 bool g_have = false;
@@ -41,23 +40,16 @@ void brief_deco_open() {
         return;
     }
     g_line = dsp::create_line(g_dsp);
-    g_back = dsp::create_line(g_dsp);
-    if (!g_line || !g_back) {
+    if (!g_line) {
         LOG("brief deco: a line node could not be created; the screen keeps the stock background");
         brief_deco_close();
         return;
     }
-    // Made first and sent back first, so the backdrop ends up under the boxes.
     dsp::line_to_back(g_line);
-    dsp::line_to_back(g_back);
-    std::vector<deco::Segment> back;
-    deco::fill_rows(back, 0, 0, 1024, 768, lobby_geometry().deco.kBack);
-    add(g_back, back);
-    dsp::line_visible(g_back, true);
     dsp::line_visible(g_line, true);
     g_boxes.clear();
     g_have = false;
-    LOG("brief deco: open (%d backdrop segments)", static_cast<int>(back.size()));
+    LOG("brief deco: open");
 }
 
 void brief_deco_set(const std::vector<deco::Box>& boxes) {
@@ -71,10 +63,9 @@ void brief_deco_set(const std::vector<deco::Box>& boxes) {
 void brief_deco_close() {
     if (g_dsp) {
         if (g_line) dsp::destroy_line(g_dsp, &g_line);
-        if (g_back) dsp::destroy_line(g_dsp, &g_back);
         M::release_service(L"DSP", g_dsp);
     }
-    g_dsp = g_line = g_back = nullptr;
+    g_dsp = g_line = nullptr;
     g_boxes.clear();
     g_have = false;
 }

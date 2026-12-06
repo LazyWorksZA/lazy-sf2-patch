@@ -45,7 +45,9 @@ struct LobbyGeometry {
 
         int kToolY = 100, kToolSize = 40, kToolIcon = 32;
         int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
-        Rect kToolbar{16, 100, 660, 40}, kMap{16, 146, 660, 470};
+        Rect kToolbar{16, 100, 660, 40}, kMap{47, 79, 606, 550};
+        /// <summary>The frame drawn around the map, in px on each side of it (colour: Deco::kMapFrameColour).</summary>
+        int kMapFrame = 7;
 
         int kColX = 688, kColW = 320, kPadX = 10;
         Rect kFlights{688, 100, 320, 184};
@@ -98,7 +100,7 @@ struct LobbyGeometry {
         uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563, kAmber = 0xe8b04a, kAmberFill = 0x3a2f18, kBarBack = 0x14181d,
                  kGood = 0x9ad08a, kWarn = 0xe8b04a, kTab = 0x2a3038;
         uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
-        uint32_t kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
+        uint32_t kMapFrameColour = 0xc3c28a, kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
     } deco;
 
     /// <summary>The bar list's Spacing: its row step is the legs step (recon §36.1).</summary>

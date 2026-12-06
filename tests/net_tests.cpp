@@ -3604,6 +3604,7 @@ void lobby_ini_tests() {
 void lobby_geometry_tests() {
     tprintf("lobby geometry\n");
     using namespace LazyWorks::SF2Patch::hooks;
+    namespace deco = LazyWorks::SF2Patch::deco;
     const std::vector<std::wstring> keys = lobby_geometry_keys();
     {
         std::vector<std::wstring> defaulted;
@@ -3612,10 +3613,10 @@ void lobby_geometry_tests() {
                "geometry: the layout section is found by its header, any case");
         const LobbyGeometry g = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\n", &defaulted);
         expect(!keys.empty() && defaulted == keys, "lobby_geometry_defaults: an empty section lists every key");
-        expect(g.brief.kMap.x == 16 && g.brief.kMap.y == 146 && g.brief.kMap.w == 660 && g.brief.kMap.h == 470, "an empty section gives the default map");
+        expect(g.brief.kMap.x == 47 && g.brief.kMap.y == 79 && g.brief.kMap.w == 606 && g.brief.kMap.h == 550, "an empty section gives the default map");
         defaulted.clear();
         const LobbyGeometry bad = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\nMap=abc\r\n", &defaulted);
-        expect(bad.brief.kMap.x == 16 && bad.brief.kMap.w == 660 && std::find(defaulted.begin(), defaulted.end(), L"Map") != defaulted.end() &&
+        expect(bad.brief.kMap.x == 47 && bad.brief.kMap.w == 606 && std::find(defaulted.begin(), defaulted.end(), L"Map") != defaulted.end() &&
                    defaulted.size() == keys.size(),
                "Map=abc keeps the default and is listed");
         defaulted.clear();
@@ -3664,7 +3665,7 @@ void lobby_geometry_tests() {
                    s.kColLimit[0] == 0 && s.kColLimit[1] == 78 && s.kColLimit[2] == 80 && s.kColLimit[3] == 80 && s.kColLimit[4] == 130,
                "geometry defaults: the picker's columns");
         expect(is(b.kTopBar, 0, 0, 1024, 50) && is(b.kBar, 0, 672, 1024, 46) && is(b.kHintStrip, 0, 718, 1024, 50) && is(b.kToolbar, 16, 100, 660, 40) &&
-                   is(b.kMap, 16, 146, 660, 470) && is(b.kFlights, 688, 100, 320, 184) && is(b.kLegs, 688, 292, 320, 326) &&
+                   is(b.kMap, 47, 79, 606, 550) && is(b.kFlights, 688, 100, 320, 184) && is(b.kLegs, 688, 292, 320, 326) &&
                    is(b.kLegRowsBox, 688, 324, 320, 196) && is(b.kScrollRow, 688, 522, 320, 30) && is(b.kReasonBox, 694, 556, 308, 58) &&
                    is(b.kLoadoutBox, 688, 626, 154, 38) && is(b.kChangesBox, 854, 626, 154, 38) && is(b.kModal, 272, 150, 480, 400) &&
                    is(b.kChangesModal, 232, 150, 560, 400),
@@ -3706,6 +3707,52 @@ void lobby_geometry_tests() {
                    d.kTextRed == 0xf0a8a0 && d.kTextDefault == 0xb8c0c9 && d.kBlackBar == 0x050607 && d.kIssueFill == 0x3a1f1f &&
                    d.kIssueEdge == 0xe5534b,
                "geometry defaults: the deco palette");
+        expect(b.kMapFrame == 7 && d.kMapFrameColour == 0xc3c28a, "geometry defaults: the map frame (the colour is the baked frame's band, 195,194,138)");
+    }
+    {
+        // deco_no_backdrop: the briefing's fixed shapes are the stock Planning Map screen's to draw: no full-screen backdrop, no bar or strip redraw.
+        const LobbyGeometry g;
+        const std::vector<deco::Box> boxes = deco::brief_static_boxes(g);
+        bool none = !boxes.empty();
+        for (const deco::Box& bx : boxes) {
+            none &= bx.h < 600;
+            for (const LobbyGeometry::Rect& r : {g.brief.kTopBar, g.brief.kBar, g.brief.kHintStrip})
+                none &= !(bx.x == r.x && bx.y == r.y && bx.w == r.w && bx.h == r.h) && !(bx.has_fill && bx.fill == g.deco.kBlackBar);
+            none &= !(bx.has_fill && bx.fill == g.deco.kBack && bx.w * bx.h > 100000);
+        }
+        expect(none, "deco_no_backdrop: no full-screen backdrop and no top bar, button bar or hint strip redraw");
+    }
+    {
+        // deco_map_frame: Map 47,79,606,550 with MapFrame 7 is framed from x40..660 and y72..636, in MapFrameColour, around the map and over the baked frame.
+        const LobbyGeometry g;
+        const std::vector<deco::Box> fr = deco::map_frame(g.brief.kMap.x, g.brief.kMap.y, g.brief.kMap.w, g.brief.kMap.h, g.brief.kMapFrame, g.deco.kMapFrameColour);
+        const std::vector<deco::Segment> segs = deco::segments(fr);
+        int x0 = 99999, y0 = 99999, x1 = -99999, y1 = -99999;
+        bool colour = !segs.empty(), map_clear = true;
+        std::vector<uint8_t> covered(1024 * 768, 0);
+        for (const deco::Segment& sg : segs) {
+            colour &= sg.colour == g.deco.kMapFrameColour;
+            const int top = sg.y1 - sg.width + (sg.width + 1) / 2;  // the rows a segment covers
+            for (int row = top; row < top + sg.width; ++row)
+                for (int x = (std::min)(sg.x1, sg.x2); x < (std::max)(sg.x1, sg.x2); ++x) {
+                    covered[static_cast<size_t>(row) * 1024 + static_cast<size_t>(x)] = 1;
+                    x0 = (std::min)(x0, x);
+                    x1 = (std::max)(x1, x + 1);
+                    y0 = (std::min)(y0, row);
+                    y1 = (std::max)(y1, row + 1);
+                }
+        }
+        for (int y = g.brief.kMap.y; y < g.brief.kMap.y + g.brief.kMap.h; ++y)
+            for (int x = g.brief.kMap.x; x < g.brief.kMap.x + g.brief.kMap.w; ++x) map_clear &= covered[static_cast<size_t>(y) * 1024 + static_cast<size_t>(x)] == 0;
+        bool ring = true;  // every pixel between the map and the outer box is covered
+        for (int y = 72; y < 636; ++y)
+            for (int x = 40; x < 660; ++x) {
+                const bool in_map = x >= 47 && x < 653 && y >= 79 && y < 629;
+                ring &= in_map || covered[static_cast<size_t>(y) * 1024 + static_cast<size_t>(x)] == 1;
+            }
+        expect(colour && x0 == 40 && x1 == 660 && y0 == 72 && y1 == 636 && map_clear && ring && x0 <= 45 && x1 >= 586 && y0 <= 83 && y1 >= 624,
+               "deco_map_frame: the frame covers x40..660, y72..636 around the map, in MapFrameColour, and contains the baked frame x45..586, y83..624");
+        expect(deco::map_frame(47, 79, 606, 550, 0, 1).empty(), "deco_map_frame: MapFrame 0 draws no frame");
     }
 }
 
@@ -3935,7 +3982,7 @@ void lobby_splice_tests() {
             const char* name;
             BL::Rect r;
         };
-        const std::vector<Region> regions = {{"tabs", {16, 60, 992, 32}}, {"toolbar", GB.kToolbar},       {"map", GB.kMap},
+        const std::vector<Region> regions = {{"tabs", {16, 60, 992, 32}}, {"toolbar", GB.kToolbar},
                                              {"flights", GB.kFlights},    {"legs", GB.kLegs},             {"loadout", GB.kLoadoutBox},
                                              {"changes", GB.kChangesBox}};
         const std::vector<Region> leg_parts = {{"head", {688, 296, 320, 28}}, {"rows", GB.kLegRowsBox}, {"scroll", GB.kScrollRow}, {"reason", GB.kReasonBox}};
@@ -3951,6 +3998,12 @@ void lobby_splice_tests() {
             for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, regions[a].r);
         }
         apart &= !BL::overlaps(GB.kBar, GB.kHintStrip) && !BL::overlaps(GB.kTopBar, GB.kBar);
+        // The map (with its frame) sits inside the screen between the bars and clear of the right column. It overlaps the tabs and the
+        // toolbar until the tabs and toolbar move (the lobby look's Task 8), so it is not in the list above.
+        const BL::Rect map_outer{GB.kMap.x - GB.kMapFrame, GB.kMap.y - GB.kMapFrame, GB.kMap.w + 2 * GB.kMapFrame, GB.kMap.h + 2 * GB.kMapFrame};
+        fits &= map_outer.x >= 0 && map_outer.y >= GB.kTopBarH && map_outer.x + map_outer.w <= BL::kScreenW && map_outer.y + map_outer.h <= GB.kBarY;
+        for (const Region& r : regions)
+            if (std::string(r.name) != "toolbar") apart &= !BL::overlaps(map_outer, r.r) || std::string(r.name) == "tabs";
         // The legs panel's parts sit inside it and apart; the toolbar's seven buttons inside the toolbar and apart.
         const size_t n_parts = leg_parts.size();
         for (size_t a = 0; a < n_parts; ++a) {
@@ -3965,7 +4018,7 @@ void lobby_splice_tests() {
         fits &= GB.kLegY + GB.kLegStep * BL::kLegRows <= GB.kLegRowsBox.y + GB.kLegRowsBox.h &&
                 GB.kFlightY + GB.kFlightStep * BL::kFlightRows <= GB.kPerfY && GB.kPerfY + 20 <= GB.kFlights.y + GB.kFlights.h &&
                 GB.kTabX + GB.kTabStep * (BL::kTabs - 1) + GB.kTabW <= BL::kScreenW - GB.kTabX;
-        expect(fits && apart && GB.kMap.x + GB.kMap.w < GB.kLegs.x && GB.kMap.w == 660 && GB.kMap.h == 470 &&
+        expect(fits && apart && GB.kMap.x + GB.kMap.w < GB.kLegs.x && GB.kMap.w == 606 && GB.kMap.h == 550 &&
                    GB.kHintStrip.y == GB.kBar.y + GB.kBar.h && GB.kHintStrip.y + GB.kHintStrip.h == BL::kScreenH,
                "v2_layout_no_overlap: regions inside the screen between the bars, none touching, the map clear of the right column");
         const BL::Rect modal = GB.kModal;
@@ -4094,6 +4147,7 @@ void lobby_splice_tests() {
             const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
             int x = 0, y = 0;
             if (at == std::wstring::npos || n == BI::kMapNote || swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
+            if (y < 146) continue;  // the tabs and the toolbar sit over the map until Task 8 moves them
             placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= GB.kMap.x && x < GB.kMap.x + GB.kMap.w && y >= GB.kMap.y && y < GB.kMap.y + GB.kMap.h);
         }
         expect(placed, "no brief item but the map note starts inside the map's rectangle or outside 1024x768");

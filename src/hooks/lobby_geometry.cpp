@@ -150,7 +150,7 @@ void walk(G& g, V& v) {
     LG(v, b, kMissionX); LG(v, b, kMissionY); LG(v, b, kHintTextX); LG(v, b, kHintTextY);
     LG(v, b, kTopBar); LG(v, b, kBar); LG(v, b, kHintStrip);
     LG(v, b, kTabX); LG(v, b, kTabY); LG(v, b, kTabStep); LG(v, b, kTabW); LG(v, b, kTabH); LG(v, b, kTabTextDx); LG(v, b, kTabTextDy); LG(v, b, kTabEdgeH);
-    LG(v, b, kToolY); LG(v, b, kToolSize); LG(v, b, kToolIcon); LG(v, b, kToolX); LG(v, b, kToolbar); LG(v, b, kMap);
+    LG(v, b, kToolY); LG(v, b, kToolSize); LG(v, b, kToolIcon); LG(v, b, kToolX); LG(v, b, kToolbar); LG(v, b, kMap); LG(v, b, kMapFrame);
     LG(v, b, kColX); LG(v, b, kColW); LG(v, b, kPadX); LG(v, b, kFlights);
     LG(v, b, kFlightHeadY); LG(v, b, kFlightRuleY); LG(v, b, kFlightY); LG(v, b, kFlightStep); LG(v, b, kFlightTextDy);
     LG(v, b, kFlightNameX); LG(v, b, kFlightTakeoffX); LG(v, b, kFlightTotX); LG(v, b, kFlightClickX); LG(v, b, kPerfY);
@@ -179,7 +179,7 @@ void walk(G& g, V& v) {
     LG(v, d, kBack); LG(v, d, kPanel); LG(v, d, kEdge); LG(v, d, kAmber); LG(v, d, kAmberFill); LG(v, d, kBarBack); LG(v, d, kGood);
     LG(v, d, kWarn); LG(v, d, kTab);
     LG(v, d, kTextSelected); LG(v, d, kTextRed); LG(v, d, kTextDefault);
-    LG(v, d, kBlackBar); LG(v, d, kIssueFill); LG(v, d, kIssueEdge);
+    LG(v, d, kMapFrameColour); LG(v, d, kBlackBar); LG(v, d, kIssueFill); LG(v, d, kIssueEdge);
 }
 
 #undef LG

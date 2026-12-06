@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "hooks/brief_map.h"
+#include "hooks/lobby_geometry.h"
 
 namespace LazyWorks::SF2Patch::deco {
 
@@ -41,6 +42,27 @@ inline void edge_lines(std::vector<Segment>& out, int x, int y, int w, int h, ui
     out.push_back({x, y + h - 1, x + w, y + h - 1, 1, colour});
     out.push_back({x, y, x, y + h, 1, colour});
     out.push_back({x + w - 1, y, x + w - 1, y + h, 1, colour});
+}
+
+/// <summary>The frame around a map of x,y,w,h: four bars `frame` px thick, so the outer box is the map grown by `frame` on each side.</summary>
+inline std::vector<Box> map_frame(int x, int y, int w, int h, int frame, uint32_t colour) {
+    if (frame <= 0) return {};
+    return {filled(x - frame, y - frame, w + 2 * frame, frame, colour), filled(x - frame, y + h, w + 2 * frame, frame, colour),
+            filled(x - frame, y, frame, h, colour), filled(x + w, y, frame, h, colour)};
+}
+
+/// <summary>The briefing's fixed shapes, drawn over the stock Planning Map screen (which supplies the backdrop, bars and panes): the map
+/// frame, the loadout and changes buttons' boxes, the header rules of the flights and legs panels and the reason box's edge.</summary>
+inline std::vector<Box> brief_static_boxes(const hooks::LobbyGeometry& g) {
+    const hooks::LobbyGeometry::Brief& b = g.brief;
+    const hooks::LobbyGeometry::Deco& p = g.deco;
+    std::vector<Box> out = map_frame(b.kMap.x, b.kMap.y, b.kMap.w, b.kMap.h, b.kMapFrame, p.kMapFrameColour);
+    out.push_back(framed(b.kLoadoutBox.x, b.kLoadoutBox.y, b.kLoadoutBox.w, b.kLoadoutBox.h, p.kTab, p.kEdge));
+    out.push_back(framed(b.kChangesBox.x, b.kChangesBox.y, b.kChangesBox.w, b.kChangesBox.h, p.kTab, p.kEdge));
+    out.push_back(filled(b.kFlights.x, b.kFlightRuleY, b.kFlights.w, 1, p.kEdge));
+    out.push_back(filled(b.kLegs.x, b.kLegRuleY, b.kLegs.w, 1, p.kEdge));
+    out.push_back(outlined(b.kReasonBox.x, b.kReasonBox.y, b.kReasonBox.w, b.kReasonBox.h, p.kEdge));
+    return out;
 }
 
 /// <summary>The boxes in order (later ones over earlier ones) as segments.</summary>
