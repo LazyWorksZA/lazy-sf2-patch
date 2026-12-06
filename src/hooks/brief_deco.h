@@ -1,5 +1,5 @@
 #pragma once
-// The brief screens' flat shapes (the backdrop, panels, row highlights, swatches, the power bar) as DSP line segments, with no
+// The brief screens' flat shapes (the map frame, buttons' boxes, rules, row highlights, swatches) as DSP line segments, with no
 // game calls (unit tested). The game has no rectangle node, so a filled box is rows of thick horizontal segments and an
 // outline is four thin ones. See brief_deco.cpp.
 #include <algorithm>

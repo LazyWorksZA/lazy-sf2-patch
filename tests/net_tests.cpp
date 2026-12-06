@@ -3646,7 +3646,7 @@ void lobby_geometry_tests() {
             L"[Other]\r\nMap=1,1,1,1\r\n[LazySF2LobbyLayout]\r\nMap=40,72,620,564\r\n map = 1, 2, 3, 4 \r\nBack=1,2,3\r\nSessionTabY=200\r\nToolX=1,2,3,4,5,6,7\r\n",
             &defaulted);
         expect(g.brief.kMap.x == 40 && g.brief.kMap.y == 72 && g.brief.kMap.w == 620 && g.brief.kMap.h == 564, "lobby_geometry_override: Map is the override");
-        expect(g.deco.kBack == 0x010203 && g.session.kTabY == 200 && g.brief.kTabY == 60 && g.brief.kToolX[6] == 7, "colour, session key, a brief key of the same name and a list");
+        expect(g.deco.kBack == 0x010203 && g.session.kTabY == 200 && g.brief.kTabY == 74 && g.brief.kToolX[6] == 7, "colour, session key, a brief key of the same name and a list");
         expect(std::find(defaulted.begin(), defaulted.end(), L"Map") == defaulted.end() && defaulted.size() == keys.size() - 4, "the keys given are not listed as defaulted");
     }
     {
@@ -3664,29 +3664,29 @@ void lobby_geometry_tests() {
         expect(s.kColOffset[0] == 0 && s.kColOffset[1] == 160 && s.kColOffset[2] == 240 && s.kColOffset[3] == 325 && s.kColOffset[4] == 410 &&
                    s.kColLimit[0] == 0 && s.kColLimit[1] == 78 && s.kColLimit[2] == 80 && s.kColLimit[3] == 80 && s.kColLimit[4] == 130,
                "geometry defaults: the picker's columns");
-        expect(is(b.kTopBar, 0, 0, 1024, 50) && is(b.kBar, 0, 672, 1024, 46) && is(b.kHintStrip, 0, 718, 1024, 50) && is(b.kToolbar, 16, 100, 660, 40) &&
-                   is(b.kMap, 47, 79, 606, 550) && is(b.kFlights, 688, 100, 320, 184) && is(b.kLegs, 688, 292, 320, 326) &&
-                   is(b.kLegRowsBox, 688, 324, 320, 196) && is(b.kScrollRow, 688, 522, 320, 30) && is(b.kReasonBox, 694, 556, 308, 58) &&
-                   is(b.kLoadoutBox, 688, 626, 154, 38) && is(b.kChangesBox, 854, 626, 154, 38) && is(b.kModal, 272, 150, 480, 400) &&
+        expect(is(b.kTopBar, 0, 0, 1024, 50) && is(b.kBar, 0, 672, 1024, 46) && is(b.kHintStrip, 0, 718, 1024, 50) && is(b.kToolbar, 672, 576, 320, 40) &&
+                   is(b.kMap, 47, 79, 606, 550) && is(b.kFlights, 672, 174, 320, 142) && is(b.kLegs, 672, 316, 320, 260) &&
+                   is(b.kLegRowsBox, 672, 336, 320, 168) && is(b.kScrollRow, 672, 504, 320, 20) && is(b.kReasonBox, 676, 524, 312, 52) &&
+                   is(b.kLoadoutBox, 672, 618, 152, 24) && is(b.kChangesBox, 840, 618, 152, 24) && is(b.kModal, 272, 150, 480, 400) &&
                    is(b.kChangesModal, 232, 150, 560, 400),
                "geometry defaults: every Rect of the briefing");
         expect(b.kTopBarH == 50 && b.kBarY == 672 && b.kBarH == 46 && b.kHintY == 718 && b.kHintH == 50 && b.kBarTextY == 694 && b.kBackX == 48 &&
-                   b.kRightX == 976 && b.kMissionX == 52 && b.kMissionY == 17 && b.kHintTextX == 512 && b.kHintTextY == 743 && b.kTabX == 16 &&
-                   b.kTabY == 60 && b.kTabStep == 198 && b.kTabW == 194 && b.kTabH == 32 && b.kTabTextDx == 14 && b.kTabTextDy == 8 &&
-                   b.kTabEdgeH == 2 && b.kTabChars() == 20 && b.kToolY == 100 && b.kToolSize == 40 && b.kToolIcon == 32,
+                   b.kRightX == 976 && b.kMissionX == 52 && b.kMissionY == 17 && b.kHintTextX == 512 && b.kHintTextY == 743 && b.kTabX == 680 &&
+                   b.kTabY == 74 && b.kTabStepX == 0 && b.kTabStepY == 20 && b.kTabW == 304 && b.kTabH == 20 && b.kTabTextDx == 0 && b.kTabTextDy == 2 &&
+                   b.kTabChars() == 38 && b.kToolY == 576 && b.kToolSize == 40 && b.kToolIcon == 32,
                "geometry defaults: the frame and tabs");
-        expect(b.kToolX[0] == 16 && b.kToolX[1] == 62 && b.kToolX[2] == 108 && b.kToolX[3] == 169 && b.kToolX[4] == 215 && b.kToolX[5] == 276 &&
-                   b.kToolX[6] == 322,
+        expect(b.kToolX[0] == 672 && b.kToolX[1] == 716 && b.kToolX[2] == 760 && b.kToolX[3] == 804 && b.kToolX[4] == 848 && b.kToolX[5] == 892 &&
+                   b.kToolX[6] == 936,
                "geometry defaults: the toolbar's icons");
-        expect(b.kColX == 688 && b.kColW == 320 && b.kPadX == 10 && b.kFlightHeadY == 108 && b.kFlightRuleY == 128 && b.kFlightY == 130 &&
-                   b.kFlightStep == 32 && b.kFlightTextDy == 8 && b.kFlightNameX == 716 && b.kFlightTakeoffX == 858 && b.kFlightTotX == 928 &&
-                   b.kFlightNameChars() == 17 && b.kFlightClickX == 696 && b.kPerfY == 262 && b.kPerfChars() == 37 && b.kFlightTimesX() == 854,
+        expect(b.kColX == 672 && b.kColW == 320 && b.kPadX == 8 && b.kFlightHeadY == 178 && b.kFlightRuleY == 194 && b.kFlightY == 196 &&
+                   b.kFlightStep == 24 && b.kFlightTextDy == 4 && b.kFlightNameX == 700 && b.kFlightTakeoffX == 840 && b.kFlightTotX == 912 &&
+                   b.kFlightNameChars() == 16 && b.kFlightClickX == 680 && b.kPerfY == 296 && b.kPerfChars() == 38 && b.kFlightTimesX() == 836,
                "geometry defaults: the flight table");
-        expect(b.kLegHeadY == 300 && b.kLegRuleY == 320 && b.kLegY == 324 && b.kLegStep == 28 && b.kLegTextDy == 5 && b.kLegNameX == 698 &&
-                   b.kLegSpeedX == 810 && b.kLegAltX == 858 && b.kLegArriveX == 926 && b.kLegNameChars() == 13 && b.kLegClickX == 696 &&
-                   b.kScrollY == 526 && b.kRangeX == 815 && g.kBarSpacing() == 5 && b.kScrollBarW == 16 && b.kReasonX == 700 && b.kReasonY == 560 &&
-                   b.kReasonStep == 18 && b.kReasonChars() == 37 && b.kRowInset == 4 && b.kRowGap == 2 && b.kSwatchW == 14 && b.kSwatchH == 4 &&
-                   b.kSwatchDy == 14 && b.kHintChars == 100,
+        expect(b.kLegHeadY == 318 && b.kLegRuleY == 334 && b.kLegY == 336 && b.kLegStep == 24 && b.kLegTextDy == 4 && b.kLegNameX == 680 &&
+                   b.kLegSpeedX == 792 && b.kLegAltX == 840 && b.kLegArriveX == 908 && b.kLegNameChars() == 13 && b.kLegClickX == 680 &&
+                   b.kScrollY == 506 && b.kRangeX == 799 && g.kBarSpacing() == 3 && b.kScrollBarW == 16 && b.kReasonX == 680 && b.kReasonY == 526 &&
+                   b.kReasonStep == 16 && b.kReasonChars() == 37 && b.kRowInset == 4 && b.kRowGap == 2 && b.kSwatchW == 14 && b.kSwatchH == 4 &&
+                   b.kSwatchDy == 10 && b.kHintChars == 100,
                "geometry defaults: the legs panel and the rows");
         expect(b.kModalTitleX == 292 && b.kModalTitleY == 166 && b.kModalSubX == 732 && b.kModalFieldY == 212 && b.kModalFieldStep == 42 &&
                    b.kModalLabelX == 292 && b.kModalInputX == 462 && b.kModalInputW == 130 && b.kModalInputH == 32 && b.kModalUnitX == 602 &&
@@ -3982,10 +3982,10 @@ void lobby_splice_tests() {
             const char* name;
             BL::Rect r;
         };
-        const std::vector<Region> regions = {{"tabs", {16, 60, 992, 32}}, {"toolbar", GB.kToolbar},
+        const std::vector<Region> regions = {{"tabs", {GB.kTabX, GB.kTabY, GB.kTabW, GB.kTabH + GB.kTabStepY * (BL::kTabs - 1)}}, {"toolbar", GB.kToolbar},
                                              {"flights", GB.kFlights},    {"legs", GB.kLegs},             {"loadout", GB.kLoadoutBox},
                                              {"changes", GB.kChangesBox}};
-        const std::vector<Region> leg_parts = {{"head", {688, 296, 320, 28}}, {"rows", GB.kLegRowsBox}, {"scroll", GB.kScrollRow}, {"reason", GB.kReasonBox}};
+        const std::vector<Region> leg_parts = {{"head", {GB.kLegs.x, GB.kLegs.y, GB.kLegs.w, GB.kLegRowsBox.y - GB.kLegs.y}}, {"rows", GB.kLegRowsBox}, {"scroll", GB.kScrollRow}, {"reason", GB.kReasonBox}};
         const size_t n_regions = regions.size();
         for (size_t a = 0; a < n_regions; ++a) {
             const BL::Rect& r = regions[a].r;
@@ -3998,12 +3998,13 @@ void lobby_splice_tests() {
             for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, regions[a].r);
         }
         apart &= !BL::overlaps(GB.kBar, GB.kHintStrip) && !BL::overlaps(GB.kTopBar, GB.kBar);
-        // The map (with its frame) sits inside the screen between the bars and clear of the right column. It overlaps the tabs and the
-        // toolbar until the tabs and toolbar move (the lobby look's Task 8), so it is not in the list above.
+        // The map (with its frame) sits inside the screen between the bars and clear of everything in the right column.
         const BL::Rect map_outer{GB.kMap.x - GB.kMapFrame, GB.kMap.y - GB.kMapFrame, GB.kMap.w + 2 * GB.kMapFrame, GB.kMap.h + 2 * GB.kMapFrame};
         fits &= map_outer.x >= 0 && map_outer.y >= GB.kTopBarH && map_outer.x + map_outer.w <= BL::kScreenW && map_outer.y + map_outer.h <= GB.kBarY;
-        for (const Region& r : regions)
-            if (std::string(r.name) != "toolbar") apart &= !BL::overlaps(map_outer, r.r) || std::string(r.name) == "tabs";
+        for (const Region& r : regions) apart &= !BL::overlaps(map_outer, r.r);
+        // The right column stays inside the stock pane (x 672..992, y 62..643).
+        const BL::Rect pane{672, 62, 320, 581};
+        for (const Region& r : regions) fits &= BL::inside(r.r, pane);
         // The legs panel's parts sit inside it and apart; the toolbar's seven buttons inside the toolbar and apart.
         const size_t n_parts = leg_parts.size();
         for (size_t a = 0; a < n_parts; ++a) {
@@ -4017,7 +4018,7 @@ void lobby_splice_tests() {
         }
         fits &= GB.kLegY + GB.kLegStep * BL::kLegRows <= GB.kLegRowsBox.y + GB.kLegRowsBox.h &&
                 GB.kFlightY + GB.kFlightStep * BL::kFlightRows <= GB.kPerfY && GB.kPerfY + 20 <= GB.kFlights.y + GB.kFlights.h &&
-                GB.kTabX + GB.kTabStep * (BL::kTabs - 1) + GB.kTabW <= BL::kScreenW - GB.kTabX;
+                GB.kTabY + GB.kTabStepY * (BL::kTabs - 1) + GB.kTabH <= GB.kFlights.y && GB.kTabX + GB.kTabW <= pane.x + pane.w;
         expect(fits && apart && GB.kMap.x + GB.kMap.w < GB.kLegs.x && GB.kMap.w == 606 && GB.kMap.h == 550 &&
                    GB.kHintStrip.y == GB.kBar.y + GB.kBar.h && GB.kHintStrip.y + GB.kHintStrip.h == BL::kScreenH,
                "v2_layout_no_overlap: regions inside the screen between the bars, none touching, the map clear of the right column");
@@ -4134,7 +4135,7 @@ void lobby_splice_tests() {
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
                    has(scr, BI::kScrollBar, L"MenuItemType=TEXTLIST") && has(scr, BI::kScrollBar, L"ScrollBarSetting=ScrollBarSetting") &&
-                   has(scr, BI::kScrollBar, L"Spacing=5") && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
+                   has(scr, BI::kScrollBar, L"Spacing=" + std::to_wstring(geo1.kBarSpacing())) && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
@@ -4147,10 +4148,9 @@ void lobby_splice_tests() {
             const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
             int x = 0, y = 0;
             if (at == std::wstring::npos || n == BI::kMapNote || swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
-            if (y < 146) continue;  // the tabs and the toolbar sit over the map until Task 8 moves them
-            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= GB.kMap.x && x < GB.kMap.x + GB.kMap.w && y >= GB.kMap.y && y < GB.kMap.y + GB.kMap.h);
+            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= map_outer.x && x < map_outer.x + map_outer.w && y >= map_outer.y && y < map_outer.y + map_outer.h);
         }
-        expect(placed, "no brief item but the map note starts inside the map's rectangle or outside 1024x768");
+        expect(placed, "no brief item but the map note starts inside the map's frame box or outside 1024x768");
 
         // v2_lobby_briefing_button: "Briefing..." opens the brief screen for the host and the pilots; the Brief button is gone.
         bool brief_only = true;

@@ -442,12 +442,6 @@ void render(const M::Who& who, bool have) {
         const std::wstring label = exists ? picker::fit(brief::group_label(g_groups[static_cast<size_t>(t)]), GB().kTabChars()) : std::wstring();
         txt(BR().kTabText + t, sel ? L"" : label);
         txt(BR().kTabSel + t, sel ? label : L"");
-        const int x = GB().kTabX + GB().kTabStep * t;
-        if (exists && sel) {
-            boxes.push_back(D::filled(x, GB().kTabY + GB().kTabH - GB().kTabEdgeH, GB().kTabW, GB().kTabEdgeH, PAL().kTextSelected));
-        } else if (exists) {
-            boxes.push_back( D::outlined(x, GB().kTabY, GB().kTabW, GB().kTabH, PAL().kEdge));
-        }
     }
 
     // flight table

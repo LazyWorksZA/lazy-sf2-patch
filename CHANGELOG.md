@@ -6,6 +6,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 ## Unreleased
 
 - **Lobby layout:** the look of the multiplayer lobby screens is now in a file, `LazySF2Lobby.ini`, built into the mod. To change it, put your own copy in `Saved Games\ThirdWire\StrikeFighters2\Menu`. The mod uses it when it is complete, and otherwise logs why and keeps the built-in layout. See `docs/lobby-layout.md`.
+- **Briefing look:** the briefing now sits on the game's own Planning Map frame, with a larger framed map on the left. The objective tabs (one under the other), the flights, the waypoints, the toolbar and the Loadout... and Changes... buttons are all in the right-hand column, clear of the map. The system-menu icon and the gold lines under the Flights and Pilots tabs are described below.
 - **Lobby screens:** the stock system-menu icon (top left) is on the multiplayer screens. It opens the system menu on the connect screen, and is greyed out in a session so you cannot leave one by mistake. The Flights and Pilots tabs have the gold rule under them, like Single Mission.
 
 ## 1.2.0-alpha

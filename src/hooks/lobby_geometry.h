@@ -40,39 +40,40 @@ struct LobbyGeometry {
         int kMissionX = 52, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
         Rect kTopBar{0, 0, 1024, 50}, kBar{0, 672, 1024, 46}, kHintStrip{0, 718, 1024, 50};
 
-        int kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;
+        /// <summary>The objective tabs: a vertical list (row i at x + i*StepX, y + i*StepY, a row kTabH high, its text Dx,Dy inside it).</summary>
+        int kTabX = 680, kTabY = 74, kTabStepX = 0, kTabStepY = 20, kTabW = 304, kTabH = 20, kTabTextDx = 0, kTabTextDy = 2;
         int kTabChars() const { return (kTabW - 2 * kTabTextDx) / brief_layout::v2::kCharPx; }
 
-        int kToolY = 100, kToolSize = 40, kToolIcon = 32;
-        int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
-        Rect kToolbar{16, 100, 660, 40}, kMap{47, 79, 606, 550};
+        int kToolY = 576, kToolSize = 40, kToolIcon = 32;
+        int kToolX[7] = {672, 716, 760, 804, 848, 892, 936};
+        Rect kToolbar{672, 576, 320, 40}, kMap{47, 79, 606, 550};
         /// <summary>The frame drawn around the map, in px on each side of it (colour: Deco::kMapFrameColour).</summary>
         int kMapFrame = 7;
 
-        int kColX = 688, kColW = 320, kPadX = 10;
-        Rect kFlights{688, 100, 320, 184};
-        int kFlightHeadY = 108, kFlightRuleY = 128, kFlightY = 130, kFlightStep = 32, kFlightTextDy = 8;
-        int kFlightNameX = 716, kFlightTakeoffX = 858, kFlightTotX = 928;
-        int kFlightClickX = 696, kPerfY = 262;
+        int kColX = 672, kColW = 320, kPadX = 8;
+        Rect kFlights{672, 174, 320, 142};
+        int kFlightHeadY = 178, kFlightRuleY = 194, kFlightY = 196, kFlightStep = 24, kFlightTextDy = 4;
+        int kFlightNameX = 700, kFlightTakeoffX = 840, kFlightTotX = 912;
+        int kFlightClickX = 680, kPerfY = 296;
         int kFlightNameChars() const { return (kFlightTakeoffX - kFlightNameX - 6) / brief_layout::v2::kCharPx; }
         int kPerfChars() const { return (kColW - 2 * kPadX) / brief_layout::v2::kCharPx; }
         /// <summary>Where a flight row's time cells start.</summary>
         int kFlightTimesX() const { return kFlightTakeoffX - 4; }
 
-        Rect kLegs{688, 292, 320, 326};
-        int kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
-        int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926;
+        Rect kLegs{672, 316, 320, 260};
+        int kLegHeadY = 318, kLegRuleY = 334, kLegY = 336, kLegStep = 24, kLegTextDy = 4;
+        int kLegNameX = 680, kLegSpeedX = 792, kLegAltX = 840, kLegArriveX = 908;
         int kLegNameChars() const { return (kLegSpeedX - kLegNameX - 6) / brief_layout::v2::kCharPx; }
-        int kLegClickX = 696, kScrollY = 526, kRangeX = 815;
+        int kLegClickX = 680, kScrollY = 506, kRangeX = 799;
         int kScrollBarW = 16;
-        Rect kLegRowsBox{688, 324, 320, 196}, kScrollRow{688, 522, 320, 30}, kReasonBox{694, 556, 308, 58};
-        int kReasonX = 700, kReasonY = 560, kReasonStep = 18;
+        Rect kLegRowsBox{672, 336, 320, 168}, kScrollRow{672, 504, 320, 20}, kReasonBox{676, 524, 312, 52};
+        int kReasonX = 680, kReasonY = 526, kReasonStep = 16;
         int kReasonChars() const { return (kReasonBox.w - 12) / brief_layout::v2::kCharPx; }
 
         int kRowInset = 4, kRowGap = 2;
-        int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 14;
+        int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 10;
         int kHintChars = 100;
-        Rect kLoadoutBox{688, 626, 154, 38}, kChangesBox{854, 626, 154, 38};
+        Rect kLoadoutBox{672, 618, 152, 24}, kChangesBox{840, 618, 152, 24};
 
         Rect kModal{272, 150, 480, 400};
         int kModalTitleX = 292, kModalTitleY = 166, kModalSubX = 732;
