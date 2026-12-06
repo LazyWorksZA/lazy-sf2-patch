@@ -1054,12 +1054,17 @@ std::wstring brief_map_tip() {
     if (!g_tip_text_ready) {
         g_tip_text_ready = true;
         int found = 0, total = 0;
+        static constexpr const wchar_t* kTipFiles[] = {L"PlanningMapScreen.str", L"MissionType.str", L"WaypointType.str"};
+        bool loaded[3] = {};
+        for (int i = 0; i < 3; ++i) loaded[i] = game_text_file(kTipFiles[i], true);
         g_tip_text = tips::from_game([&](const wchar_t* file, const wchar_t* key) -> const wchar_t* {
             ++total;
             const wchar_t* t = game_text(file, key);
             if (t && *t) ++found;
             return t;
         });
+        for (int i = 0; i < 3; ++i)
+            if (loaded[i]) game_text_file(kTipFiles[i], false);  // the texts are copied: released at once, as the stock map does on exit
         LOG("map tips: %d of %d texts from the game, the rest in English", found, total);
     }
     const auto plan_flight = [](int f) -> const route::Flight* {

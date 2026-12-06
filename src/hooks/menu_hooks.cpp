@@ -920,6 +920,18 @@ bool old_opts_still_loaded(HMODULE base) {
 
 }  // namespace
 
+bool game_text_file(const wchar_t* file, bool load) {
+    if (!g_text_self || !file) return false;
+    using File_t = int(__fastcall*)(void*, void*, const wchar_t*);
+    __try {
+        void* const* vt = *static_cast<void* const* const*>(g_text_self);
+        reinterpret_cast<File_t>(vt[load ? 0 : 1])(g_text_self, nullptr, file);  // slot 0 loads a .str, slot 1 (+0x04) releases it
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
     if (!o_GetText || !g_text_self || !file || !key) return nullptr;
     const wchar_t* t = o_GetText(g_text_self, nullptr, file, key);
