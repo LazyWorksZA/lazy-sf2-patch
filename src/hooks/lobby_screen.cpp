@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_picker.h"
@@ -73,6 +74,7 @@ constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
+constexpr int kCmdOpen = 2;         // open the item's DestinationMenu as a popup (the system-menu icon)
 constexpr int kCmdBack = 4;         // go back (the stock Cancel buttons post (4,0))
 constexpr int kCmdLeave = 0;        // leave the menus: (0,1) flies the selected mission
 constexpr DWORD kMmgStamp = 0x51d21faa, kMmgSize = 0x25000;  // Core\MissionManager.dll
@@ -125,6 +127,9 @@ bool g_host_gone = false;      // client: "the host has gone" is shown
 bool g_picked = false;         // the pilot clicked a flight in the picker (else its pane follows their own seat's flight)
 enum class Screen { Connect, Host, Join, Brief };
 Screen g_screen = Screen::Connect;
+/// <summary>The item numbers of the open screen, from the lobby ini (the host and join screens may differ).</summary>
+const LobbyItemNumbers::Connect& CN() { return lobby_items().connect; }
+const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_items().host : lobby_items().join; }
 PopupRequest g_popup_request;              // the popup open_popup asked for, until its InitMenuCode takes it
 PopupKind g_popup_kind = PopupKind::None;  // which of the brief's popups is live
 bool g_popup_closing = false;  // a pop is posted for the live popup and its ExitMenuCode has not run: a second pop would end the brief under it (live 2026-12-05)
@@ -185,7 +190,7 @@ void set_text(int item, const wchar_t* text) {
 }
 
 void set_status(const wchar_t* text) {
-    set_text(g_screen == Screen::Connect ? lobby_item::kStatus : session_item::kStatus, text);
+    set_text(g_screen == Screen::Connect ? CN().kStatus : SS().kStatus, text);
     static std::wstring last;  // a lasting status is set again every redraw: logged when it changes
     if (text && last != text) {
         last = text;
@@ -195,7 +200,7 @@ void set_status(const wchar_t* text) {
 
 std::wstring read_address() {
     wchar_t buf[kLobbyAddressChars + 1] = {};
-    if (void* e = item_iface(lobby_item::kAddress, kIfaceEdit)) {
+    if (void* e = item_iface(CN().kAddress, kIfaceEdit)) {
         reinterpret_cast<GetText_t>(vtable_slot(e, kEditGet))(e, nullptr, buf, _countof(buf));
     }
     buf[kLobbyAddressChars] = L'\0';
@@ -309,7 +314,7 @@ int clicked_item(const int* ev) {
             item = reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr);
         }
     } else if (ev[0] == 1 && (ev[3] & 0xf) != 0 && ev[2] == 1) {
-        item = lobby_item::kBack;
+        item = CN().kBack;
     }
     return item > 0 && item_iface(item, kIfaceSelection) ? item : 0;
 }
@@ -374,7 +379,7 @@ std::string wire_callsign() { return lobby_callsign(active_callsign(), ""); }
 /// needs (the host a derived key, a client the password until it leaves), and every copy here is wiped after use.</summary>
 std::string take_password() {
     wchar_t buf[kLobbyPasswordChars + 1] = {};
-    if (void* e = item_iface(lobby_item::kPassword, kIfaceEdit)) {
+    if (void* e = item_iface(CN().kPassword, kIfaceEdit)) {
         reinterpret_cast<GetText_t>(vtable_slot(e, kEditGet))(e, nullptr, buf, _countof(buf));
     }
     buf[kLobbyPasswordChars] = L'\0';
@@ -388,7 +393,7 @@ std::string take_password() {
 
 /// <summary>Clears the Session password field (after a session started with it).</summary>
 void clear_password_field() {
-    if (void* e = item_iface(lobby_item::kPassword, kIfaceEdit)) {
+    if (void* e = item_iface(CN().kPassword, kIfaceEdit)) {
         reinterpret_cast<SetText_t>(vtable_slot(e, kEditSet))(e, nullptr, L"");
     }
 }
@@ -426,7 +431,7 @@ void start_host() {
     }
     LOG("lobby: hosting as \"%s\" on port %u", cs.c_str(), static_cast<unsigned>(kLobbyPort));
     reset_session_state();
-    post(kCmdGoTo, lobby_item::kHost);
+    post(kCmdGoTo, CN().kHost);
 }
 
 bool g_joining = false;  // a join waits for the host's first roster
@@ -487,7 +492,7 @@ void connect_frame() {
         fail = L"Cannot connect: couldn't find the host. Check the address.";
     } else if (world_lobby_roster(&m, &rtt)) {
         g_joining = false;
-        post(kCmdGoTo, lobby_item::kJoin);
+        post(kCmdGoTo, CN().kJoin);
         return;
     } else if (GetTickCount64() > g_join_deadline) {
         LOG("lobby: no answer from the host; the join is abandoned");
@@ -500,9 +505,19 @@ void connect_frame() {
 }
 
 void connect_click(int item) {
-    if (g_joining && item != lobby_item::kBack) return;
-    switch (item) {
-        case lobby_item::kBack:
+    if (g_joining && item != CN().kBack) return;
+    // The item numbers come from the ini at run time, so the switch is over which item it is.
+    enum class Click { None, Back, Host, Join, SystemMenu };
+    const Click which = item == CN().kBack ? Click::Back : item == CN().kHost ? Click::Host : item == CN().kJoin ? Click::Join
+                        : item == CN().kSysMenu ? Click::SystemMenu : Click::None;
+    switch (which) {
+        case Click::SystemMenu:
+            // The stock screens' own code does this for their icon: command 2 opens the item's DestinationMenu (SystemPopupMenu) as a popup.
+            take_address();
+            LOG("lobby: system menu");
+            post(kCmdOpen, item);
+            break;
+        case Click::Back:
             take_address();
             if (g_joining) {
                 g_joining = false;
@@ -511,10 +526,10 @@ void connect_click(int item) {
             LOG("lobby: Back");
             post(kCmdGoTo, item);
             break;
-        case lobby_item::kHost:
+        case Click::Host:
             start_host();
             break;
-        case lobby_item::kJoin:
+        case Click::Join:
             start_join();
             break;
         default:
@@ -622,7 +637,7 @@ bool g_logged_named = false;
 void* list_iface() {
     static bool bad = false;
     if (bad) return nullptr;
-    void* l = item_iface(session_item::kList, kIfaceList);
+    void* l = item_iface(SS().kList, kIfaceList);
     if (!l) return nullptr;
     HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
     if (!mnu_dll || *static_cast<void**>(l) != at_rva(mnu_dll, kListVtableRva)) {
@@ -662,7 +677,7 @@ int current_flight() {
 void render_list() {
     const std::vector<P::ListRow> rows = g_tab == P::Tab::Flights ? P::flight_rows(g_model) : P::pilot_rows(g_model);
     const wchar_t* const* heads = P::column_heads(g_tab);
-    for (int c = 0; c < P::kColumns; ++c) set_text(session_item::kColHead + c, heads[c]);
+    for (int c = 0; c < P::kColumns; ++c) set_text(SS().kColHead + c, heads[c]);
     void* l = list_iface();
     if (!l) return;
     const bool same = g_listed_valid && g_listed_tab == g_tab && rows == g_listed;
@@ -677,7 +692,7 @@ void render_list() {
                     reinterpret_cast<ListSetCell_t>(vtable_slot(l, kListSetCell))(l, nullptr, static_cast<int>(i), c,
                                                                                   rows[i].cell[c].c_str(), kCellLeft,
                                                                                   rows[i].selectable() ? 1 : 0);
-        const int last = std::max(0, static_cast<int>(rows.size()) - session_layout::kListRows);  // never scrolled past the end
+        const int last = std::max(0, static_cast<int>(rows.size()) - lobby_geometry().session.kListRows());  // never scrolled past the end
         reinterpret_cast<ListSet_t>(vtable_slot(l, kListSetTop))(l, nullptr, std::min(std::max(top, 0), last));
         g_listed = rows;
         g_listed_tab = g_tab;
@@ -694,8 +709,8 @@ void render_list() {
 
 void blank_seat_row(int r) {
     for (int c = 0; c < 3; ++c) {
-        set_text(session_item::row_label(r, c), L" ");
-        set_text(session_item::row_status(r, c), L" ");
+        set_text(SS().row_label(r, c), L" ");
+        set_text(SS().row_status(r, c), L" ");
     }
 }
 
@@ -703,19 +718,19 @@ void blank_seat_row(int r) {
 void render_pane() {
     const int fi = current_flight();
     if (fi < 0) {
-        set_text(session_item::kPaneTitle, L" ");
-        set_text(session_item::kPaneInfo, L" ");
-        set_text(session_item::kPaneNote, L" ");
-        set_text(session_item::kPaneLoadout, L" ");
+        set_text(SS().kPaneTitle, L" ");
+        set_text(SS().kPaneInfo, L" ");
+        set_text(SS().kPaneNote, L" ");
+        set_text(SS().kPaneLoadout, L" ");
         for (int r = 0; r < P::kSeatRows; ++r) blank_seat_row(r);
         return;
     }
     const P::FlightView& f = g_model.flights[static_cast<size_t>(fi)];
     const P::PaneText t = P::pane_text(f);
-    set_text(session_item::kPaneTitle, t.title.c_str());
-    set_text(session_item::kPaneInfo, t.info.c_str());
-    set_text(session_item::kPaneNote, t.note.c_str());
-    set_text(session_item::kPaneLoadout, t.loadout.c_str());
+    set_text(SS().kPaneTitle, t.title.c_str());
+    set_text(SS().kPaneInfo, t.info.c_str());
+    set_text(SS().kPaneNote, t.note.c_str());
+    set_text(SS().kPaneLoadout, t.loadout.c_str());
     const std::vector<P::SeatRow> seats = P::seat_rows(g_model, f);
     for (int r = 0; r < P::kSeatRows; ++r) {
         const P::SeatRow& row = seats[static_cast<size_t>(r)];
@@ -728,8 +743,8 @@ void render_pane() {
                                                             : session_item::kRowOpen;
         // One colour's items carry the text; the other two hold a space.
         for (int c = 0; c < 3; ++c) {
-            set_text(session_item::row_label(r, c), c == colour ? row.label.c_str() : L" ");
-            set_text(session_item::row_status(r, c), c == colour ? row.status.c_str() : L" ");
+            set_text(SS().row_label(r, c), c == colour ? row.label.c_str() : L" ");
+            set_text(SS().row_status(r, c), c == colour ? row.status.c_str() : L" ");
         }
     }
     static int pane_logged = -1;  // logged when the pane changes flight, not at every redraw
@@ -762,7 +777,7 @@ void show_roster(const Roster& r) {
             g_model.named ? "named from the mission file" : "the mission file is not here yet", g_model.pilots.size());
     }
     render_picker();
-    set_text(session_item::kListHint,
+    set_text(SS().kListHint,
              g_model.flights.empty() ? L" "
              : !g_model.named        ? L"Waiting for the host's mission file..."
              : g_tab == P::Tab::Flights ? L"Pick a flight, then a free seat on the left."
@@ -772,24 +787,24 @@ void show_roster(const Roster& r) {
         uint16_t port = 0;
         bool failed = false;
         host_session_port(&port, &failed);
-        set_text(session_item::kHeader, (L"Hosting on port " + std::to_wstring(port) + L" - " + players).c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
-        if (r.summary[0].empty()) set_text(session_item::kSummary, L"No mission yet: Set up mission...");
+        set_text(SS().kHeader, (L"Hosting on port " + std::to_wstring(port) + L" - " + players).c_str());
+        for (int i = 0; i < 3; ++i) set_text(SS().kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
+        if (r.summary[0].empty()) set_text(SS().kSummary, L"No mission yet: Set up mission...");
     } else {
         std::wstring h = L"Host " + (r.host_callsign.empty() ? std::wstring(L"?") : r.host_callsign) + L" - " +
                          g_join_address + L" - answers in " + std::to_wstring(r.rtt_ms) + L" ms";
-        set_text(session_item::kHeader, h.c_str());
-        for (int i = 0; i < 3; ++i) set_text(session_item::kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
-        if (r.summary[0].empty()) set_text(session_item::kSummary, L"The host has not set up a mission yet.");
+        set_text(SS().kHeader, h.c_str());
+        for (int i = 0; i < 3; ++i) set_text(SS().kSummary + i, P::fit(r.summary[i], P::kPaneChars).c_str());
+        if (r.summary[0].empty()) set_text(SS().kSummary, L"The host has not set up a mission yet.");
     }
     if (r.members == 0) {
-        set_text(session_item::kYouFly, L"Seats appear once the host has set up the mission.");
+        set_text(SS().kYouFly, L"Seats appear once the host has set up the mission.");
     } else if (r.you < 0) {
-        set_text(session_item::kYouFly, L"No seat yet: pick a flight, then a free seat on the left.");
+        set_text(SS().kYouFly, L"No seat yet: pick a flight, then a free seat on the left.");
     } else {
         std::wstring y = L"You fly " + seat_text(r.you);
         if (!host) y += L" with the host's loadout";
-        set_text(session_item::kYouFly, P::fit(y + L".", P::kPaneChars).c_str());
+        set_text(SS().kYouFly, P::fit(y + L".", P::kPaneChars).c_str());
     }
 }
 
@@ -817,8 +832,8 @@ void show_join_ready() {
     const int now = g_ready ? 1 : 0;
     if (g_join_ready_shown == now) return;
     g_join_ready_shown = now;
-    set_text(session_item::kReadyLabel, g_ready ? L"" : brief::ready_label(false, false).c_str());
-    set_text(session_item::kReadyOn, brief::ready_label(false, g_ready).c_str());
+    set_text(SS().kReadyLabel, g_ready ? L"" : brief::ready_label(false, false).c_str());
+    set_text(SS().kReadyOn, brief::ready_label(false, g_ready).c_str());
 }
 
 void session_frame() {
@@ -831,7 +846,7 @@ void session_frame() {
         if (!host_session_port(&port, &failed) && failed) {
             LOG("lobby: the host could not open its port; closing the session");
             net_session_close();
-            set_text(session_item::kHeader, L"Not hosting");
+            set_text(SS().kHeader, L"Not hosting");
             set_status(L"Could not open UDP port 7777: is another game or program using it?");
             return;
         }
@@ -858,7 +873,7 @@ void session_frame() {
         if (!g_host_gone) {
             g_host_gone = true;
             LOG("lobby: no roster from the host for %llu s; the host has gone", static_cast<unsigned long long>(r.age_ms / 1000));
-            set_text(session_item::kHeader, (L"Host at " + g_join_address + L" - not answering").c_str());
+            set_text(SS().kHeader, (L"Host at " + g_join_address + L" - not answering").c_str());
             set_status(L"The host has gone. Leave, or wait for it to host again.");
         }
         return;
@@ -1051,13 +1066,24 @@ void host_briefing(int item) {
 
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
-    switch (item) {
-        case session_item::kLeave:
+    // The item numbers come from the ini at run time, so the switch is over which item it is.
+    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, TabFlights, TabPilots };
+    const auto& ss = SS();
+    const Click which = item == ss.kLeave          ? Click::Leave
+                        : item == ss.kAction       ? Click::Action
+                        : item == ss.kMissionButton ? Click::Mission
+                        : item == ss.kHostBriefing ? Click::HostBriefing
+                        : item == ss.kTabFlights   ? Click::TabFlights
+                        : item == ss.kTabPilots    ? Click::TabPilots
+                        : ss.row_of_button(item) >= 0 ? Click::Seat
+                                                   : Click::None;  // the system-menu icon (disabled here) and any unknown item
+    switch (which) {
+        case Click::Leave:
             LOG("lobby: %s", host ? "Close session" : "Leave");
             net_session_close();
             post(kCmdGoTo, item);
             break;
-        case session_item::kAction:
+        case Click::Action:
             if (host) {
                 if (!world_host_armed()) {
                     set_status(L"Set up the mission first.");
@@ -1086,7 +1112,7 @@ void session_click(int item) {
                 g_next_roster = 0;
             }
             break;
-        case session_item::kMissionButton:
+        case Click::Mission:
             if (host) {
                 g_host_briefing = false;
                 if (!select_single_mission()) {
@@ -1101,12 +1127,12 @@ void session_click(int item) {
                 post(kCmdGoTo, item);  // its DestinationMenu: LazyLobbyBriefScreen
             }
             break;
-        case session_item::kHostBriefing:
+        case Click::HostBriefing:
             if (host) host_briefing(item);
             break;
-        case session_item::kTabFlights:
-        case session_item::kTabPilots: {
-            const P::Tab t = item == session_item::kTabFlights ? P::Tab::Flights : P::Tab::Pilots;
+        case Click::TabFlights:
+        case Click::TabPilots: {
+            const P::Tab t = which == Click::TabFlights ? P::Tab::Flights : P::Tab::Pilots;
             if (t != g_tab) {
                 g_tab = t;
                 LOG("lobby: the %s tab", t == P::Tab::Flights ? "Flights" : "Pilots");
@@ -1114,8 +1140,10 @@ void session_click(int item) {
             }
             break;
         }
-        default:
-            take_seat_row(session_item::row_of_button(item));
+        case Click::Seat:
+            take_seat_row(ss.row_of_button(item));
+            break;
+        case Click::None:
             break;
     }
 }
@@ -1228,8 +1256,8 @@ PopupHandler g_popup_handler;
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
 Screen identify_screen() {
     // The brief screen has the one TEXTLIST the host and join screens do not have at its probe number.
-    if (list_of(brief_item::v2::kProbe)) return Screen::Brief;
-    if (item_iface(lobby_item::kAddress, kIfaceEdit)) return Screen::Connect;
+    if (list_of(lobby_items().brief.kProbe)) return Screen::Brief;
+    if (item_iface(CN().kAddress, kIfaceEdit)) return Screen::Connect;
     return net_session_role() == NetRole::Host ? Screen::Host : Screen::Join;
 }
 
@@ -1241,14 +1269,14 @@ void init_connect_screen() {
         net_session_close();
     }
     const std::wstring callsign = active_callsign();
-    set_text(lobby_item::kCallsign, callsign.empty() ? L"(no callsign)" : callsign.c_str());
+    set_text(CN().kCallsign, callsign.empty() ? L"(no callsign)" : callsign.c_str());
     wchar_t address[kLobbyAddressChars + 1] = {};
     const bool have_options = read_option(kAddressSection, kAddressKey, address, _countof(address));
     g_saved_address = address;
-    if (void* e = item_iface(lobby_item::kAddress, kIfaceEdit)) {
+    if (void* e = item_iface(CN().kAddress, kIfaceEdit)) {
         reinterpret_cast<SetText_t>(vtable_slot(e, kEditSet))(e, nullptr, address);
     }
-    set_text(lobby_item::kStatus, L"Not connected.");
+    set_text(CN().kStatus, L"Not connected.");
     LOG("lobby: connect screen opened (callsign \"%ls\", saved address \"%ls\"%s)", callsign.c_str(), address,
         have_options ? "" : ", Options.ini not available");
 }
@@ -1269,18 +1297,21 @@ void init_session_screen() {
     if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
     lobby_briefing_closed();
     if (role != (host ? NetRole::Host : NetRole::Client)) {
-        set_text(session_item::kHeader, L"Not in a session");
+        set_text(SS().kHeader, L"Not in a session");
         set_status(L"The session has ended. Go back to start a new one.");
     } else if (host) {
         if (g_launches) host_lobby_launch(g_launches);  // back from the flight: no longer flying, no late joins
-        set_text(session_item::kHeader, L"Starting the host...");
+        set_text(SS().kHeader, L"Starting the host...");
         set_status(g_launches ? L"Set up the next mission, then Launch." : L"Waiting for players. Set up the mission when you are ready.");
     } else {
-        set_text(session_item::kHeader, (L"Host at " + g_join_address).c_str());
+        set_text(SS().kHeader, (L"Host at " + g_join_address).c_str());
         set_status(g_ready ? L"Ready." : L"Pick a seat, then Ready.");
     }
     if (!g_pending_status.empty() && role != NetRole::None) set_status(g_pending_status.c_str());
     g_pending_status.clear();
+    // A popup route out would leave the session open without net_session_close: the icon stays disabled here.
+    if (SS().kSysMenu > 0) lobby_menu::set_enabled(SS().kSysMenu, false);
+    session_tab_rules_open();
     LOG("lobby: %s screen opened", host ? "host" : "join");
 }
 
@@ -1695,8 +1726,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         LOG("lobby: popup init: MNU service again=%p brief's=%p, asked kind %d", again, g_mnu, static_cast<int>(asked));
         // Identified by the request (same sys as the live brief), not by the service pointer: live 2026-12-05 `again != g_mnu` rejected every popup.
         if (asked != PopupKind::None) {
-            const bool confirmed = asked == PopupKind::Edit ? item_iface(brief_item::popup::kSpeed, kIfaceEdit) != nullptr
-                                                           : list_of(brief_item::changes::kProbe) != nullptr;
+            const bool confirmed = asked == PopupKind::Edit ? item_iface(lobby_items().popup.kSpeed, kIfaceEdit) != nullptr
+                                                           : list_of(lobby_items().changes.kProbe) != nullptr;
             LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
                 confirmed ? "resolves" : "does not resolve");
             g_popup_kind = asked;
@@ -1755,6 +1786,7 @@ extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
         return;
     }
     if (g_screen == Screen::Brief) brief_screen_close();
+    session_tab_rules_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;
     g_sys = nullptr;

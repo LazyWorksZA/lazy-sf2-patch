@@ -2,7 +2,9 @@
 // Pure text edits of MAINSCREEN.INI and MenuSystem.ini for the multiplayer lobby (no game calls, unit tested).
 // See lazy-sf2-recon: recon-notes §28.
 #include <cwchar>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "hooks/brief_glyphs.h"
 #include "net/world_proto.h"
@@ -20,6 +22,8 @@ inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
 /// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
+/// <summary>The system-menu icon: the last item of the four full screens, dropped when MenuSystem.ini has no [SystemPopupMenu].</summary>
+inline constexpr wchar_t kLobbySystemMenuItem[] = L"LazyLobbySystemMenu";
 
 /// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
 /// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
@@ -99,9 +103,9 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_T_NEXT_INFO", L"Select the next waypoint."},
     {L"TXT_LAZY_BRIEF_T_ZOOMIN_INFO", L"Zoom the map in."},
     {L"TXT_LAZY_BRIEF_T_ZOOMOUT_INFO", L"Zoom the map out."},
-    {L"TXT_LAZY_BRIEF_B44", L"                                            "},
+    {L"TXT_LAZY_BRIEF_B76", L"                                                                            "},
     {L"TXT_LAZY_BRIEF_B16", L"                "},
-    {L"TXT_LAZY_BRIEF_B66", L"                                                                  "},
+    {L"TXT_LAZY_BRIEF_B74", L"                                                                          "},
     {L"TXT_LAZY_BRIEF_P_SPEED", L"Speed (IAS)"},
     {L"TXT_LAZY_BRIEF_P_ALT", L"Altitude"},
     {L"TXT_LAZY_BRIEF_P_HOLD", L"Hold"},
@@ -144,22 +148,9 @@ inline constexpr int kPassword = 15;  // EDIT; not masked (the menu system's EDI
 inline constexpr int kCount = 16;
 }  // namespace lobby_item
 
-/// <summary>Pixel positions of the host and join screens' picker (the one place to change them: a later version can read
-/// them from a Menu ini). The list's columns are offsets from its left edge; a limit of 0 leaves the column's text
-/// unsqueezed.</summary>
+/// <summary>The host and join screens' picker: its column count (positions are read from the lobby ini, lobby_geometry.h).</summary>
 namespace session_layout {
-inline constexpr int kTabY = 168, kTabFlightsX = 380, kTabPilotsX = 480;  // the two tab buttons (left-aligned)
-inline constexpr int kHintX = 590, kHintY = 172;
-inline constexpr int kHeadY = 192;
-inline constexpr int kListX = 380, kListY = 214, kListW = 560, kListH = 330;
-inline constexpr int kRowStep = 22;                     // the list's row step (Arial 16, Spacing 2)
-inline constexpr int kListRows = kListH / kRowStep;      // rows visible at once
 inline constexpr int kColumns = 5;
-inline constexpr int kColOffset[kColumns] = {0, 160, 240, 325, 410};
-inline constexpr int kColLimit[kColumns] = {0, 78, 80, 80, 130};
-inline constexpr int kPaneX = 108, kPaneTitleY = 282, kPaneInfoY = 312;
-inline constexpr int kSeatY = 340, kSeatStep = 22, kSeatStatusX = 290;
-inline constexpr int kPaneNoteY = 432, kPaneLoadoutY = 454;
 }  // namespace session_layout
 
 /// <summary>Item numbers shared by the host and join screens (the menu code tells them apart by the session's role).</summary>
@@ -204,9 +195,8 @@ inline constexpr int kReadyLabel = kCount + 1, kReadyOn = kCount + 2;  // the jo
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
 
-/// <summary>Pixel positions of the briefing (board 20) and its edit box (board 21), in the boards' own 1024x768 coordinates; the one
-/// place to change them. Text items: Medium styles are top-left anchored, Larger ones vertically centred. The flat shapes (panels,
-/// highlights, route swatches) are not items: brief_deco.cpp draws them from these numbers.</summary>
+/// <summary>The briefing's (board 20) and its popups' counts and screen size; the positions, sizes and colours are read from the lobby
+/// ini (lobby_geometry.h). Counts stay constexpr because the item numbers depend on them.</summary>
 namespace brief_layout {
 namespace v2 {
 inline constexpr int kScreenW = 1024, kScreenH = 768;
@@ -220,90 +210,13 @@ constexpr bool overlaps(const Rect& a, const Rect& b) {
 constexpr bool inside(const Rect& r, const Rect& outer) {
     return r.x >= outer.x && r.y >= outer.y && r.x + r.w <= outer.x + outer.w && r.y + r.h <= outer.y + outer.h;
 }
-struct Region {
-    const char* name;
-    Rect r;
-};
 
 /// <summary>Text widths the layout is measured with: the average pixels of a Medium (Arial 16) character, and of a space (the click
 /// areas of TEXTBUTTONs are rows of spaces, see the TXT_LAZY_BRIEF_Bnn strings).</summary>
 inline constexpr int kCharPx = 8, kSpacePx = 4;
 
-// The stock frame: the black top bar (mission line left, BRIEFING right), the grey button bar and the black hint strip.
-inline constexpr int kTopBarH = 50, kBarY = 672, kBarH = 46, kHintY = 718, kHintH = 50;
-inline constexpr int kBarTextY = 694, kBackX = 48, kRightX = 976;  // the button text's centre line (the stock y); Back's left, Ready's right
-inline constexpr int kMissionX = 24, kMissionY = 17, kHintTextX = 512, kHintTextY = 743;
-inline constexpr Rect kTopBar{0, 0, kScreenW, kTopBarH};
-inline constexpr Rect kBar{0, kBarY, kScreenW, kBarH};
-inline constexpr Rect kHintStrip{0, kHintY, kScreenW, kHintH};
-
-// The objective tabs, a row of buttons under the top bar (each: a click area, its text and the selected text over it).
-inline constexpr int kTabs = 5, kTabX = 16, kTabY = 60, kTabStep = 198, kTabW = 194, kTabH = 32, kTabTextDx = 14, kTabTextDy = 8, kTabEdgeH = 2;
-inline constexpr int kTabChars = (kTabW - 2 * kTabTextDx) / kCharPx;
-
-// Left column: the toolbar (seven 40 px icon buttons: three, a gap, two, a gap, two) and the map.
-inline constexpr int kToolY = 100, kToolSize = 40, kToolIcon = 32;  // the stock icons are 32 px, centred in their 40 px cell
-inline constexpr int kToolX[7] = {16, 62, 108, 169, 215, 276, 322};
-inline constexpr Rect kToolbar{16, 100, 660, 40};
-inline constexpr Rect kMap{16, 146, 660, 470};
-
-// Right column: the flight table, the legs list, then Loadout... and Changes....
-inline constexpr int kColX = 688, kColW = 320, kPadX = 10;
-inline constexpr Rect kFlights{688, 100, 320, 184};
-inline constexpr int kFlightRows = 4, kFlightHeadY = 108, kFlightRuleY = 128, kFlightY = 130, kFlightStep = 32, kFlightTextDy = 8;
-inline constexpr int kFlightNameX = 716, kFlightTakeoffX = 858, kFlightTotX = 928, kFlightNameChars = (kFlightTakeoffX - kFlightNameX - 6) / kCharPx;
-inline constexpr int kFlightClickX = 696, kPerfY = 262, kPerfChars = (kColW - 2 * kPadX) / kCharPx;
-
-inline constexpr Rect kLegs{688, 292, 320, 326};
-inline constexpr int kLegRows = 7, kLegHeadY = 300, kLegRuleY = 320, kLegY = 324, kLegStep = 28, kLegTextDy = 5;
-inline constexpr int kLegNameX = 698, kLegSpeedX = 810, kLegAltX = 858, kLegArriveX = 926, kLegNameChars = (kLegSpeedX - kLegNameX - 6) / kCharPx;
-inline constexpr int kLegClickX = 696, kScrollY = 526, kRangeX = 815;
-// Row step = text height (kRowStep - 2*2) + 2 x Spacing; recon §36.1. The bar's list steps like our legs rows, so kLegRows rows fit.
-inline constexpr int kBarSpacing = (kLegStep - (session_layout::kRowStep - 4)) / 2;
-static_assert((session_layout::kRowStep - 4) + 2 * kBarSpacing == kLegStep, "the bar list's row step is the legs step");
-inline constexpr int kScrollBarW = 16;  // the game's scroll bar at the right edge of the rows box; its real width comes from the game's style
-inline constexpr Rect kLegRowsBox{688, 324, 320, 196};
-inline constexpr Rect kScrollRow{688, 522, 320, 30};
-inline constexpr Rect kReasonBox{694, 556, 308, 58};
-inline constexpr int kReasonLines = 3, kReasonX = 700, kReasonY = 560, kReasonStep = 18, kReasonChars = (308 - 12) / kCharPx;
-
-inline constexpr int kRowInset = 4, kRowGap = 2;                     // a highlighted row: inset from the panel's edges, shorter than its step
-inline constexpr int kSwatchW = 14, kSwatchH = 4, kSwatchDy = 14;    // the flight colour line of a flight row
-inline constexpr int kHintChars = 100;                               // the hint strip's text
-inline constexpr Rect kLoadoutBox{688, 626, 154, 38};
-inline constexpr Rect kChangesBox{854, 626, 154, 38};
-
-/// <summary>Every top-level region of the content area: none meets another, all lie between the top bar and the grey bar.</summary>
-inline constexpr Region kRegions[] = {
-    {"tabs", {16, 60, 992, 32}}, {"toolbar", kToolbar}, {"map", kMap},           {"flights", kFlights},
-    {"legs", kLegs},             {"loadout", kLoadoutBox}, {"changes", kChangesBox},
-};
-/// <summary>The legs panel's parts: inside kLegs, and none meets another.</summary>
-inline constexpr Region kLegParts[] = {
-    {"head", {688, 296, 320, 28}}, {"rows", kLegRowsBox}, {"scroll", kScrollRow}, {"reason", kReasonBox},
-};
-
-/// <summary>Board 21: the edit box over the briefing (the key-remap style popup, centred above the middle). Its CLOSE and ACCEPT are
-/// the stock icon buttons; the fields are three rows of a label, an input and a unit.</summary>
-inline constexpr Rect kModal{272, 150, 480, 400};
-inline constexpr int kModalTitleX = 292, kModalTitleY = 166, kModalSubX = 732;  // the title at the left; the leg's distance at the right edge
-inline constexpr int kModalFieldY = 212, kModalFieldStep = 42, kModalFields = 3;
-inline constexpr int kModalLabelX = 292, kModalInputX = 462, kModalInputW = 130, kModalInputH = 32, kModalUnitX = 602;
-inline constexpr int kModalEffectY = 348, kModalEffectStep = 24, kModalEffects = 3, kModalNoteY = 424, kModalNoteLines = 3, kModalNoteStep = 18;
-inline constexpr int kModalButtonY = 486, kModalButton = 48, kModalCloseX = 626, kModalAcceptX = 684;
-inline constexpr int kModalLabelDy = 8, kModalInputDy = 5, kModalSubDy = 10, kModalCruiseDx = 24, kModalCloseIcon = 24, kModalAcceptIcon = 32;  // text and icon offsets inside a row or button
-inline constexpr int kModalTitleChars = 28, kModalErrorChars = 27, kFlightTimesX = kFlightTakeoffX - 4;  // fitted text widths; where a flight row's time cells start
-inline constexpr int kModalApplyY = 330, kModalTickDx = 24, kModalErrorX = 402, kModalResetX = 292, kModalLineY = kModalButtonY + 16;  // the toggle line under the fields; the error and Reset on the button row
-
-/// <summary>The changes list (the key-remap style popup like the edit box, but wider): a title, eight rows of the log (newest first) with an
-/// Undo for the host, a scroll line, the error line and the stock CLOSE.</summary>
-inline constexpr Rect kChangesModal{232, 150, 560, 400};
-inline constexpr int kChangesTitleX = 252, kChangesTitleY = 166, kChangesSubX = 772;  // the title at the left; the count at the right edge
-inline constexpr int kChangesRows = 8, kChangesRowY = 208, kChangesRowStep = 28, kChangesRowDy = 4;
-inline constexpr int kChangesTextX = 252, kChangesUndoX = 728;
-inline constexpr int kChangesRowChars = (kChangesUndoX - kChangesTextX - 8) / kCharPx;  // a row's text before its Undo
-inline constexpr int kChangesScrollY = 444, kChangesUpX = 252, kChangesDownX = 760, kChangesRangeX = 440;
-inline constexpr int kChangesCloseX = 724, kChangesErrorX = 252, kChangesErrorChars = (kChangesCloseX - kChangesErrorX - 8) / kCharPx;
+inline constexpr int kTabs = 5, kFlightRows = 4, kLegRows = 7, kReasonLines = 3;
+inline constexpr int kModalFields = 3, kModalEffects = 3, kModalNoteLines = 3, kChangesRows = 8;
 }  // namespace v2
 }  // namespace brief_layout
 
@@ -346,14 +259,6 @@ inline constexpr Range kGroups[] = {
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };
 
-/// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is over it).</summary>
-inline constexpr bool has_info_text(int item) {
-    if (item == kBack || item == kReady || item == kScrollBar || item == kLoadout || item == kChanges) return true;
-    if (item >= kTab && item < kTab + kTabs) return true;
-    if (item >= kFlight && item < kFlightHead) return (item - kFlight) % kFlightItems == kFlBtn;
-    if (item >= kLeg && item < kScrollBar) return (item - kLeg) % kLegItems == kLgBtn;
-    return item >= kNewWp && item <= kZoomOut;
-}
 }  // namespace v2
 
 /// <summary>The edit popup's MenuItemNNN numbers (board 21). A popup is a screen of its own: its numbers start at 1 and are looked up on
@@ -406,12 +311,86 @@ inline constexpr int kLobbyPasswordChars = 31;
 /// </summary>
 bool splice_main_screen_button(std::wstring& text);
 
+/// <summary>The lobby's MenuItemNNN numbers, resolved by item name from the lobby ini (the menu code addresses items by number).
+/// Field names are those of lobby_item, session_item and brief_item (the compiled defaults); a field is 0 until resolved. host and
+/// join share one struct: kHostBriefing is set on host only, kReadyLabel and kReadyOn on join only.</summary>
+struct LobbyItemNumbers {
+    struct Connect {
+        int kBack = 0, kHost = 0, kJoin = 0, kCallsign = 0, kAddress = 0, kStatus = 0, kPassword = 0;
+        int kSysMenu = 0;  // the system-menu icon (optional: 0 when the ini or the splice left it out)
+    } connect;
+    struct Session {
+        int kLeave = 0, kAction = 0, kMissionButton = 0, kHeader = 0, kSummary = 0, kTabFlights = 0, kTabPilots = 0, kListHint = 0;
+        int kColHead = 0, kList = 0, kStatus = 0, kYouFly = 0, kPaneTitle = 0, kPaneInfo = 0, kPaneNote = 0, kPaneLoadout = 0;
+        int kRowFirst = 0, kHostBriefing = 0, kReadyLabel = 0, kReadyOn = 0;
+        int kSysMenu = 0;
+        int row_label(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + colour; }
+        int row_button(int r) const { return kRowFirst + session_item::kRowItems * r + 3; }
+        int row_status(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + 4 + colour; }
+        /// <summary>The seat row whose button is item, or -1.</summary>
+        int row_of_button(int item) const {
+            const int last = kRowFirst + session_item::kRowItems * session_item::kSeatRows;
+            return kRowFirst > 0 && item >= kRowFirst && item < last && (item - kRowFirst) % session_item::kRowItems == 3
+                       ? (item - kRowFirst) / session_item::kRowItems
+                       : -1;
+        }
+    } host, join;
+    struct Brief {
+        int kBack = 0, kReady = 0, kReadyLabel = 0, kReadyOn = 0, kTitle = 0, kMission = 0, kTab = 0, kTabText = 0, kTabSel = 0, kFlight = 0;
+        int kFlightHead = 0, kPerf = 0, kLegHead = 0, kLeg = 0, kScrollBar = 0, kSpare = 0, kRange = 0, kReason = 0, kLoadout = 0, kChanges = 0;
+        int kHint = 0, kMapNote = 0, kProbe = 0, kToHost = 0, kToJoin = 0;
+        int kNewWp = 0, kTrash = 0, kEdit = 0, kPrev = 0, kNext = 0, kZoomIn = 0, kZoomOut = 0;
+        int kSysMenu = 0;
+        int flight_item(int r, int what) const { return kFlight + brief_item::v2::kFlightItems * r + what; }
+        int leg_item(int r, int what) const { return kLeg + brief_item::v2::kLegItems * r + what; }
+    } brief;
+    struct Popup {
+        int kTitle = 0, kSub = 0, kSpeedLabel = 0, kSpeed = 0, kSpeedUnit = 0, kAltLabel = 0, kAlt = 0, kAltUnit = 0, kHoldLabel = 0, kHold = 0, kHoldUnit = 0;
+        int kUseCruise = 0, kUseCruiseTick = 0, kApplyAlt = 0, kApplyAltTick = 0, kTakeoffLabel = 0, kTakeoff = 0, kTakeoffUnit = 0;
+        int kTotLabel = 0, kTot = 0, kTotUnit = 0, kEffect = 0, kEffectValue = 0, kNote = 0, kError = 0, kReset = 0, kClose = 0, kAccept = 0;
+    } popup;
+    struct Changes {
+        int kTitle = 0, kSub = 0, kRow = 0, kUp = 0, kDown = 0, kRange = 0, kEmpty = 0, kError = 0, kProbe = 0, kClose = 0;
+        int row_item(int r, int what) const { return kRow + brief_item::changes::kRowItems * r + what; }
+    } changes;
+};
+
 /// <summary>
-/// Appends the lobby's three screens (connect, host, join) and their items to MenuSystem.ini text, with
-/// `menu_code_dll` (an absolute path) as their MenuCodeDLL. Returns false and leaves `text` untouched if a screen is
-/// already defined or the path is not usable in an ini value.
+/// Resolves every item the menu code uses from the lobby ini: its number is the position of its `MenuItemNNN=<name>` line in its
+/// screen's section. A range (seat rows, column heads, the brief's rows, ...) is found by its first name and must be followed by
+/// the other names in order. Returns false, with `*missing` naming the first item that is absent or out of order, otherwise.
 /// </summary>
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll);
+bool resolve_lobby_items(const std::wstring& ini, LobbyItemNumbers& out, std::wstring* missing);
+
+/// <summary>Drops the lines whose first non-blank character is `;`, normalises line ends to CRLF, ends the text with one.</summary>
+std::wstring lobby_ini_prepare(const std::wstring& raw);
+
+/// <summary>Decodes a lobby ini file: UTF-16 LE (with its BOM), UTF-8 (with or without a BOM), else the bytes as Latin-1.
+/// False for an empty file or UTF-16 of odd length.</summary>
+bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
+
+/// <summary>
+/// Appends the lobby's screens (from `lobby_ini`, prepared text: see lobby_ini_prepare) to MenuSystem.ini text, with
+/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the six screens, and returns their item numbers in `items`
+/// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
+/// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
+/// </summary>
+bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
+                         std::wstring* why);
+
+/// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
+inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
+
+/// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
+std::wstring lobby_ini_default();
+
+/// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
+const LobbyItemNumbers& lobby_items();
+void set_lobby_items(const LobbyItemNumbers& items);
+
+/// <summary>Whether the brief screen's item (by lobby_items()) has an InfoTextStringID: the game then draws that text on the bottom
+/// line while the pointer is over it.</summary>
+bool brief_has_info_text(int item);
 
 /// <summary>
 /// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor

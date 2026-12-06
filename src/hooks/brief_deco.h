@@ -1,5 +1,5 @@
 #pragma once
-// The brief screens' flat shapes (the backdrop, panels, row highlights, swatches, the power bar) as DSP line segments, with no
+// The brief screens' flat shapes (the map frame, buttons' boxes, rules, row highlights, swatches) as DSP line segments, with no
 // game calls (unit tested). The game has no rectangle node, so a filled box is rows of thick horizontal segments and an
 // outline is four thin ones. See brief_deco.cpp.
 #include <algorithm>
@@ -7,20 +7,11 @@
 #include <vector>
 
 #include "hooks/brief_map.h"
+#include "hooks/lobby_geometry.h"
 
 namespace LazyWorks::SF2Patch::deco {
 
 using Segment = briefmap::Segment;
-
-/// <summary>Board palette (0x00RRGGBB).</summary>
-inline constexpr uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563, kAmber = 0xe8b04a, kAmberFill = 0x3a2f18,
-                          kBarBack = 0x14181d, kGood = 0x9ad08a, kWarn = 0xe8b04a, kTab = 0x2a3038;
-
-/// <summary>Row text colours: the game's selected colour (48,8,220), a red for rows with an issue and the default grey.</summary>
-inline constexpr uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
-
-/// <summary>Board 20: the black top bar and hint strip, and the issue row (fill and outline).</summary>
-inline constexpr uint32_t kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
 
 /// <summary>A box: filled, outlined, or both (the outline is drawn over the fill).</summary>
 struct Box {
@@ -53,6 +44,27 @@ inline void edge_lines(std::vector<Segment>& out, int x, int y, int w, int h, ui
     out.push_back({x + w - 1, y, x + w - 1, y + h, 1, colour});
 }
 
+/// <summary>The frame around a map of x,y,w,h: four bars `frame` px thick, so the outer box is the map grown by `frame` on each side.</summary>
+inline std::vector<Box> map_frame(int x, int y, int w, int h, int frame, uint32_t colour) {
+    if (frame <= 0) return {};
+    return {filled(x - frame, y - frame, w + 2 * frame, frame, colour), filled(x - frame, y + h, w + 2 * frame, frame, colour),
+            filled(x - frame, y, frame, h, colour), filled(x + w, y, frame, h, colour)};
+}
+
+/// <summary>The briefing's fixed shapes, drawn over the stock Planning Map screen (which supplies the backdrop, bars and panes): the map
+/// frame, the loadout and changes buttons' outlines (the shapes draw over the menu's text, so none that holds text is filled), the header rules of the flights and legs panels and the reason box's edge.</summary>
+inline std::vector<Box> brief_static_boxes(const hooks::LobbyGeometry& g) {
+    const hooks::LobbyGeometry::Brief& b = g.brief;
+    const hooks::LobbyGeometry::Deco& p = g.deco;
+    std::vector<Box> out = map_frame(b.kMap.x, b.kMap.y, b.kMap.w, b.kMap.h, b.kMapFrame, p.kMapFrameColour);
+    out.push_back(outlined(b.kLoadoutBox.x, b.kLoadoutBox.y, b.kLoadoutBox.w, b.kLoadoutBox.h, p.kEdge));
+    out.push_back(outlined(b.kChangesBox.x, b.kChangesBox.y, b.kChangesBox.w, b.kChangesBox.h, p.kEdge));
+    out.push_back(filled(b.kFlights.x, b.kFlightRuleY, b.kFlights.w, 1, p.kEdge));
+    out.push_back(filled(b.kLegs.x, b.kLegRuleY, b.kLegs.w, 1, p.kEdge));
+    out.push_back(outlined(b.kReasonBox.x, b.kReasonBox.y, b.kReasonBox.w, b.kReasonBox.h, p.kEdge));
+    return out;
+}
+
 /// <summary>The boxes in order (later ones over earlier ones) as segments.</summary>
 inline std::vector<Segment> segments(const std::vector<Box>& boxes) {
     std::vector<Segment> out;
@@ -61,14 +73,6 @@ inline std::vector<Segment> segments(const std::vector<Box>& boxes) {
         if (b.has_edge) edge_lines(out, b.x, b.y, b.w, b.h, b.edge);
     }
     return out;
-}
-
-/// <summary>A bar: its track and the part `fraction` (0..1, clamped) of it filled.</summary>
-inline void bar(std::vector<Box>& out, int x, int y, int w, int h, float fraction, uint32_t colour) {
-    out.push_back(framed(x, y, w, h, kBarBack, kEdge));
-    const float f = (std::max)(0.0f, (std::min)(1.0f, fraction));
-    const int inner = static_cast<int>((w - 2) * f);
-    if (inner > 0) out.push_back(filled(x + 1, y + 1, inner, h - 2, colour));
 }
 
 }  // namespace LazyWorks::SF2Patch::deco

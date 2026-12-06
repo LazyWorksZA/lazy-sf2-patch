@@ -19,6 +19,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_brief.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/map_tips.h"
@@ -1177,7 +1178,7 @@ void brief_map_event(const int* ev) {
         B::Px p;
         if (delta == 0 || !cursor(&p)) return;
         if (!in_rect(p)) {
-            const auto& box = brief_layout::v2::kLegRowsBox;
+            const auto& box = lobby_geometry().brief.kLegRowsBox;
             if (p.x < box.x || p.x >= box.x + box.w || p.y < box.y || p.y >= box.y + box.h) return;
             const int dir = delta > 0 ? -1 : 1;
             if (!g_events.empty() && g_events.back().kind == BriefMapEvent::Kind::Scroll) {  // nothing drains while a popup is up: one pending event

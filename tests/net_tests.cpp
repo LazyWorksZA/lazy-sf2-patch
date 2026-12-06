@@ -40,6 +40,7 @@
 #include "hooks/perf_card.h"
 #include "hooks/gen_filter.h"
 #include "hooks/spawn_draws_logic.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -3395,6 +3396,366 @@ void gameplay_row_splice_tests() {
            "page without MenuItem lines left unchanged");
 }
 
+// The lobby ini as a file: prepared, decoded, resolved by item name, spliced with the menu code forced.
+void lobby_ini_tests() {
+    tprintf("lobby ini\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    const std::wstring dll = L"C:/Games/SF2/winmm.dll";
+    const std::wstring def = lobby_ini_default();
+    const std::wstring prepared = lobby_ini_prepare(def);
+    bool ascii = !def.empty();
+    for (wchar_t c : def) ascii = ascii && c < 0x80;
+    expect(ascii, "the embedded lobby ini is ASCII");
+    auto count = [](const std::wstring& t, const std::wstring& what) {
+        size_t n = 0;
+        for (size_t p = t.find(what); p != std::wstring::npos; p = t.find(what, p + what.size())) ++n;
+        return n;
+    };
+    auto swap_names = [](std::wstring t, const std::wstring& a, const std::wstring& b) {
+        const std::wstring la = L"=" + a + L"\r\n", lb = L"=" + b + L"\r\n", tmp = L"=@swap@\r\n";
+        const size_t pa = t.find(la), pb = t.find(lb);
+        if (pa == std::wstring::npos || pb == std::wstring::npos) return std::wstring();
+        t.replace(pa, la.size(), tmp);
+        t.replace(t.find(lb), lb.size(), la);
+        t.replace(t.find(tmp), tmp.size(), lb);
+        return t;
+    };
+
+    // lobby_ini_prepare_comments_and_lf
+    const std::wstring prep = lobby_ini_prepare(L"; header\n  ; indented\n[A]\nk=1 ; kept\n\r\n\t;x\r[B]\nj=2");
+    expect(prep == L"[A]\r\nk=1 ; kept\r\n\r\n[B]\r\nj=2\r\n", "lobby_ini_prepare_comments_and_lf: comment lines dropped, every line ends CRLF");
+    expect(prepared.find(L"\n;") == std::wstring::npos && prepared.find(L'\n') != std::wstring::npos && count(prepared, L"\r\n") == count(prepared, L"\n"),
+           "the prepared default has no comment lines and only CRLF");
+
+    // lobby_ini_decode_*
+    std::wstring out;
+    const std::vector<uint8_t> u16 = {0xff, 0xfe, '[', 0, 'A', 0, ']', 0};
+    expect(lobby_ini_decode(u16, out) && out == L"[A]", "lobby_ini_decode_utf16_bom");
+    expect(!lobby_ini_decode({0xff, 0xfe, '[', 0, 'A'}, out) && !lobby_ini_decode({}, out), "odd-length UTF-16 and an empty file are refused");
+    const std::vector<uint8_t> u8 = {0xef, 0xbb, 0xbf, '[', 'A', ']', 0xc3, 0xa9};
+    expect(lobby_ini_decode(u8, out) && out == L"[A]\x00e9", "lobby_ini_decode_utf8_bom");
+    expect(lobby_ini_decode({'[', 'A', ']', 0xc3, 0xa9}, out) && out == L"[A]\x00e9", "UTF-8 without a BOM");
+    expect(lobby_ini_decode({'[', 'A', ']', '\n'}, out) && out == L"[A]\n", "lobby_ini_decode_ascii");
+    expect(lobby_ini_decode({'[', 'A', ']', 0xe9}, out) && out == L"[A]\x00e9", "bytes that are not UTF-8 read as Latin-1");
+
+    // lobby_items_default
+    LobbyItemNumbers it;
+    std::wstring missing;
+    expect(resolve_lobby_items(def, it, &missing), "lobby_items_default: the default resolves");
+    bool eq = true;
+    auto same = [&](int a, int b) { eq = eq && a == b; };
+    same(it.connect.kBack, lobby_item::kBack);
+    same(it.connect.kHost, lobby_item::kHost);
+    same(it.connect.kJoin, lobby_item::kJoin);
+    same(it.connect.kCallsign, lobby_item::kCallsign);
+    same(it.connect.kAddress, lobby_item::kAddress);
+    same(it.connect.kStatus, lobby_item::kStatus);
+    same(it.connect.kPassword, lobby_item::kPassword);
+    for (const LobbyItemNumbers::Session* s : {&it.host, &it.join}) {
+        same(s->kLeave, session_item::kLeave);
+        same(s->kAction, session_item::kAction);
+        same(s->kMissionButton, session_item::kMissionButton);
+        same(s->kHeader, session_item::kHeader);
+        same(s->kSummary, session_item::kSummary);
+        same(s->kTabFlights, session_item::kTabFlights);
+        same(s->kTabPilots, session_item::kTabPilots);
+        same(s->kListHint, session_item::kListHint);
+        same(s->kColHead, session_item::kColHead);
+        same(s->kList, session_item::kList);
+        same(s->kStatus, session_item::kStatus);
+        same(s->kYouFly, session_item::kYouFly);
+        same(s->kPaneTitle, session_item::kPaneTitle);
+        same(s->kPaneInfo, session_item::kPaneInfo);
+        same(s->kPaneNote, session_item::kPaneNote);
+        same(s->kPaneLoadout, session_item::kPaneLoadout);
+        same(s->kRowFirst, session_item::kRowFirst);
+        for (int r = 0; r < session_item::kSeatRows; ++r) {
+            for (int c = 0; c < 3; ++c) {
+                same(s->row_label(r, c), session_item::row_label(r, c));
+                same(s->row_status(r, c), session_item::row_status(r, c));
+            }
+            same(s->row_button(r), session_item::row_button(r));
+            same(s->row_of_button(session_item::row_button(r)), r);
+        }
+    }
+    same(it.host.kHostBriefing, session_item::kHostBriefing);
+    same(it.join.kReadyLabel, session_item::kReadyLabel);
+    same(it.join.kReadyOn, session_item::kReadyOn);
+    namespace BI = brief_item::v2;
+    const LobbyItemNumbers::Brief& b = it.brief;
+    same(b.kBack, BI::kBack); same(b.kReady, BI::kReady); same(b.kReadyLabel, BI::kReadyLabel); same(b.kReadyOn, BI::kReadyOn);
+    same(b.kTitle, BI::kTitle); same(b.kMission, BI::kMission); same(b.kTab, BI::kTab); same(b.kTabText, BI::kTabText);
+    same(b.kTabSel, BI::kTabSel); same(b.kFlight, BI::kFlight); same(b.kFlightHead, BI::kFlightHead); same(b.kPerf, BI::kPerf);
+    same(b.kLegHead, BI::kLegHead); same(b.kLeg, BI::kLeg); same(b.kScrollBar, BI::kScrollBar); same(b.kSpare, BI::kSpare);
+    same(b.kRange, BI::kRange); same(b.kReason, BI::kReason); same(b.kLoadout, BI::kLoadout); same(b.kChanges, BI::kChanges);
+    same(b.kHint, BI::kHint); same(b.kMapNote, BI::kMapNote); same(b.kProbe, BI::kProbe); same(b.kToHost, BI::kToHost);
+    same(b.kToJoin, BI::kToJoin); same(b.kNewWp, BI::kNewWp); same(b.kTrash, BI::kTrash); same(b.kEdit, BI::kEdit);
+    same(b.kPrev, BI::kPrev); same(b.kNext, BI::kNext); same(b.kZoomIn, BI::kZoomIn); same(b.kZoomOut, BI::kZoomOut);
+    same(b.flight_item(3, BI::kFlTotWarn), BI::flight_item(3, BI::kFlTotWarn));
+    same(b.leg_item(6, BI::kLgArriveWarn), BI::leg_item(6, BI::kLgArriveWarn));
+    namespace BP = brief_item::popup;
+    const LobbyItemNumbers::Popup& u = it.popup;
+    same(u.kTitle, BP::kTitle); same(u.kSub, BP::kSub); same(u.kSpeedLabel, BP::kSpeedLabel); same(u.kSpeed, BP::kSpeed);
+    same(u.kSpeedUnit, BP::kSpeedUnit); same(u.kAltLabel, BP::kAltLabel); same(u.kAlt, BP::kAlt); same(u.kAltUnit, BP::kAltUnit);
+    same(u.kHoldLabel, BP::kHoldLabel); same(u.kHold, BP::kHold); same(u.kHoldUnit, BP::kHoldUnit); same(u.kUseCruise, BP::kUseCruise);
+    same(u.kUseCruiseTick, BP::kUseCruiseTick); same(u.kApplyAlt, BP::kApplyAlt); same(u.kApplyAltTick, BP::kApplyAltTick);
+    same(u.kTakeoffLabel, BP::kTakeoffLabel); same(u.kTakeoff, BP::kTakeoff); same(u.kTakeoffUnit, BP::kTakeoffUnit);
+    same(u.kTotLabel, BP::kTotLabel); same(u.kTot, BP::kTot); same(u.kTotUnit, BP::kTotUnit); same(u.kEffect, BP::kEffect);
+    same(u.kEffectValue, BP::kEffectValue); same(u.kNote, BP::kNote); same(u.kError, BP::kError); same(u.kReset, BP::kReset);
+    same(u.kClose, BP::kClose); same(u.kAccept, BP::kAccept);
+    namespace BC = brief_item::changes;
+    const LobbyItemNumbers::Changes& c = it.changes;
+    same(c.kTitle, BC::kTitle); same(c.kSub, BC::kSub); same(c.kRow, BC::kRow); same(c.kUp, BC::kUp); same(c.kDown, BC::kDown);
+    same(c.kRange, BC::kRange); same(c.kEmpty, BC::kEmpty); same(c.kError, BC::kError); same(c.kProbe, BC::kProbe); same(c.kClose, BC::kClose);
+    same(c.row_item(7, BC::kUndo), BC::row_item(7, BC::kUndo));
+    expect(eq, "lobby_items_default: every resolved item number equals today's constant");
+    expect(lobby_items().brief.kNewWp == BI::kNewWp && lobby_items().connect.kStatus == lobby_item::kStatus, "lobby_items() starts as the default's numbers");
+
+    // lobby_ini_forces_menu_code
+    std::wstring other = prepared;
+    for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
+        other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
+    expect(count(other, L"MenuCodeDLL=X\r\n") == 6, "the override carries its own MenuCodeDLL in all six screens");
+    const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
+    std::wstring s = sys, why;
+    LobbyItemNumbers got;
+    expect(splice_lobby_screen(s, dll, other, &got, &why), "lobby_ini_forces_menu_code: the override splices");
+    expect(count(s, L"MenuCodeDLL=" + dll + L"\r\n") == 6 && s.find(L"MenuCodeDLL=X") == std::wstring::npos,
+           "the spliced text has the mod's menu code in each of the six screens and none of the override's");
+    expect(got.brief.kNewWp == BI::kNewWp && got.host.kHostBriefing == session_item::kHostBriefing, "the splice returns the item numbers");
+    std::wstring bare = sys;
+    expect(splice_lobby_screen(bare, dll, prepared, nullptr, nullptr), "a null items and why are fine");
+    {  // lobby_system_menu_conditional: the icon is the last item of the four full screens, and only with [SystemPopupMenu] to open
+        std::wstring with = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n", without = sys;
+        LobbyItemNumbers w, wo;
+        expect(splice_lobby_screen(with, dll, prepared, &w, nullptr) && splice_lobby_screen(without, dll, prepared, &wo, nullptr),
+               "lobby_system_menu_conditional: both splice");
+        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
+               "the four full screens list the icon with the popup section, and none without it");
+        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kHostBriefing + 1 &&
+                   w.join.kSysMenu == session_item::kReadyOn + 1 && w.brief.kSysMenu == BI::kCount + 1,
+               "the icon is last on each screen, so no other number moves");
+        expect(wo.connect.kSysMenu == 0 && wo.host.kSysMenu == 0 && wo.join.kSysMenu == 0 && wo.brief.kSysMenu == 0 &&
+                   wo.brief.kNewWp == BI::kNewWp && wo.connect.kBack == lobby_item::kBack,
+               "without the popup section the icon is 0 and the other numbers are unchanged");
+        LobbyItemNumbers d;
+        expect(resolve_lobby_items(prepared, d, nullptr) && d.connect.kSysMenu == lobby_item::kCount + 1, "the default ini resolves the icon as an optional item");
+    }
+    std::wstring nokey = prepared;  // a screen without a MenuCodeDLL line gets one
+    for (size_t p = nokey.find(L"MenuCodeDLL="); p != std::wstring::npos; p = nokey.find(L"MenuCodeDLL=", p)) nokey.erase(p, nokey.find(L"\r\n", p) + 2 - p);
+    std::wstring added = sys;
+    expect(splice_lobby_screen(added, dll, nokey, nullptr, nullptr) && count(added, L"MenuCodeDLL=" + dll + L"\r\n") == 6, "a missing MenuCodeDLL line is added");
+
+    // lobby_ini_missing_item_falls_back
+    std::wstring gone = prepared;
+    const size_t sb = gone.find(L"\r\n[LazyLobbyStatus]\r\n");
+    const size_t se = gone.find(L"\r\n\r\n", sb + 2);
+    const size_t line = gone.find(L"MenuItem011=LazyLobbyStatus\r\n");
+    expect(sb != std::wstring::npos && se != std::wstring::npos && line != std::wstring::npos, "the default has the status item");
+    gone.erase(sb + 2, se - sb);
+    gone.erase(gone.find(L"MenuItem011=LazyLobbyStatus\r\n"), 29);
+    std::wstring t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, gone, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
+           "lobby_ini_missing_item_falls_back: a missing item rejects the override and names it");
+    expect(!resolve_lobby_items(gone, it, &missing) && missing == L"LazyLobbyStatus", "resolve_lobby_items names the missing item");
+
+    // lobby_ini_missing_item_section: the MenuItem line stays, its section goes
+    std::wstring nosect = prepared;
+    const size_t nb = nosect.find(L"\r\n[LazyLobbyStatus]\r\n");
+    const size_t ne = nosect.find(L"\r\n\r\n", nb + 2);
+    expect(nb != std::wstring::npos && ne != std::wstring::npos, "the default has the status section");
+    nosect.erase(nb + 2, ne - nb);
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, nosect, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
+           "lobby_ini_missing_item_section: a MenuItem line without its section rejects the override and names it");
+
+    // lobby_ini_range_order
+    const std::wstring swapped = swap_names(prepared, L"LazyHostRowLabel1Own", L"LazyHostRowLabel1Other");
+    expect(!swapped.empty(), "the default has the seat row names");
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, swapped, nullptr, &why) && t == sys && !why.empty(), "lobby_ini_range_order: two seat-row names swapped reject the override");
+    const std::wstring swapped_tabs = swap_names(prepared, L"LazyBriefV2Tab1", L"LazyBriefV2Tab2");
+    t = sys;
+    expect(!swapped_tabs.empty() && !splice_lobby_screen(t, dll, swapped_tabs, nullptr, nullptr), "the brief's tab range must stay in order");
+
+    // lobby_ini_over_budget
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, prepared + std::wstring(100001, L' '), nullptr, &why) && t == sys && !why.empty(),
+           "lobby_ini_over_budget: text over the budget is refused");
+    // a section missing
+    std::wstring nosec = prepared;
+    nosec.replace(nosec.find(L"[LazyChgClose]"), 14, L"[LazyChgClosed]");
+    t = sys;
+    expect(!splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a renamed item section leaves its MenuItem line without one: refused");
+    t = sys;
+    expect(splice_lobby_screen(t, dll, prepared + L"[Unused]\r\nX=1\r\n", nullptr, nullptr), "a stray section nothing names is harmless");
+    std::wstring noscreen = prepared;
+    noscreen.replace(noscreen.find(L"[LazyLobbyBriefChanges]"), 23, L"[LazyLobbyBriefChangeX]");
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefChanges") != std::wstring::npos, "a missing screen section is named");
+}
+
+// The lobby geometry: [LazySF2LobbyLayout] of the lobby ini, read at run time (defaults = the compiled constants).
+void lobby_geometry_tests() {
+    tprintf("lobby geometry\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    namespace deco = LazyWorks::SF2Patch::deco;
+    const std::vector<std::wstring> keys = lobby_geometry_keys();
+    {
+        std::vector<std::wstring> defaulted;
+        expect(lobby_geometry_has_section(L"[Other]\r\n [lazysf2lobbylayout] \r\nMap=1,2,3,4\r\n") && !lobby_geometry_has_section(L"[Other]\r\nMap=1,2,3,4\r\n") &&
+                   lobby_geometry_has_section(lobby_ini_default()),
+               "geometry: the layout section is found by its header, any case");
+        const LobbyGeometry g = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\n", &defaulted);
+        expect(!keys.empty() && defaulted == keys, "lobby_geometry_defaults: an empty section lists every key");
+        expect(g.brief.kMap.x == 47 && g.brief.kMap.y == 79 && g.brief.kMap.w == 606 && g.brief.kMap.h == 550, "an empty section gives the default map");
+        defaulted.clear();
+        const LobbyGeometry bad = parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\nMap=abc\r\n", &defaulted);
+        expect(bad.brief.kMap.x == 47 && bad.brief.kMap.w == 606 && std::find(defaulted.begin(), defaulted.end(), L"Map") != defaulted.end() &&
+                   defaulted.size() == keys.size(),
+               "Map=abc keeps the default and is listed");
+        defaulted.clear();
+        parse_lobby_geometry(L"[LazySF2LobbyLayout]\r\nMap=1,2,3\r\nBack=1,2,300\r\nLegStep=x\r\nToolX=1,2\r\n", &defaulted);
+        expect(std::count(defaulted.begin(), defaulted.end(), L"Map") == 1 && std::count(defaulted.begin(), defaulted.end(), L"Back") == 1 &&
+                   std::count(defaulted.begin(), defaulted.end(), L"LegStep") == 1 && std::count(defaulted.begin(), defaulted.end(), L"ToolX") == 1,
+               "a short rect, a colour over 255, a non-number and a short list are all refused");
+    }
+    {
+        std::vector<std::wstring> defaulted;
+        const LobbyGeometry g = parse_lobby_geometry(lobby_ini_default(), &defaulted);
+        const LobbyGeometry d;
+        expect(defaulted.empty(), "lobby_geometry_default_ini: the embedded default names every key");
+        expect(lobby_geometry_section(g) == lobby_geometry_section(d), "the embedded default equals the defaults");
+        const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+        std::vector<std::wstring> again;
+        parse_lobby_geometry(prepared, &again);
+        expect(again.empty(), "the prepared default parses too");
+        std::vector<std::wstring> back;
+        const LobbyGeometry rt = parse_lobby_geometry(lobby_geometry_section(d), &back);
+        expect(back.empty() && lobby_geometry_section(rt) == lobby_geometry_section(d), "the section text reads back");
+        expect(std::set<std::wstring>(keys.begin(), keys.end()).size() == keys.size(), "no key is listed twice");
+    }
+    {
+        std::vector<std::wstring> defaulted;
+        const LobbyGeometry g = parse_lobby_geometry(
+            L"[Other]\r\nMap=1,1,1,1\r\n[LazySF2LobbyLayout]\r\nMap=40,72,620,564\r\n map = 1, 2, 3, 4 \r\nBack=1,2,3\r\nSessionTabY=200\r\nToolX=1,2,3,4,5,6,7\r\n",
+            &defaulted);
+        expect(g.brief.kMap.x == 40 && g.brief.kMap.y == 72 && g.brief.kMap.w == 620 && g.brief.kMap.h == 564, "lobby_geometry_override: Map is the override");
+        expect(g.deco.kBack == 0x010203 && g.session.kTabY == 200 && g.brief.kTabY == 74 && g.brief.kToolX[6] == 7, "colour, session key, a brief key of the same name and a list");
+        expect(std::find(defaulted.begin(), defaulted.end(), L"Map") == defaulted.end() && defaulted.size() == keys.size() - 4, "the keys given are not listed as defaulted");
+    }
+    {
+        const LobbyGeometry g;
+        const auto& b = g.brief;
+        const auto& s = g.session;
+        auto is = [](const LobbyGeometry::Rect& r, int x, int y, int w, int h) { return r.x == x && r.y == y && r.w == w && r.h == h; };
+        // Literal values of the built-in layout: a change here is a visible change of the lobby screens.
+        expect(s.kTabY == 168 && s.kTabFlightsX == 380 && s.kTabPilotsX == 480 && s.kHintX == 590 && s.kHintY == 172 && s.kHeadY == 192 &&
+                   s.kListX == 380 && s.kListY == 214 && s.kListW == 560 && s.kListH == 330 && s.kRowStep == 22 && s.kListRows() == 15 &&
+                   s.kPaneX == 108 && s.kPaneTitleY == 282 && s.kPaneInfoY == 312 && s.kSeatY == 340 && s.kSeatStep == 22 &&
+                   s.kSeatStatusX == 290 && s.kPaneNoteY == 432 && s.kPaneLoadoutY == 454,
+               "geometry defaults: session_layout");
+        expect(s.kTabRuleDy == 18 && s.kTabRuleH == 2 && s.kTabFlightsW == 79 && s.kTabPilotsW == 65 && s.kTabRule == 0xbfbe86, "geometry defaults: the tab rules");
+        expect(s.kColOffset[0] == 0 && s.kColOffset[1] == 160 && s.kColOffset[2] == 240 && s.kColOffset[3] == 325 && s.kColOffset[4] == 410 &&
+                   s.kColLimit[0] == 0 && s.kColLimit[1] == 78 && s.kColLimit[2] == 80 && s.kColLimit[3] == 80 && s.kColLimit[4] == 130,
+               "geometry defaults: the picker's columns");
+        expect(is(b.kTopBar, 0, 0, 1024, 50) && is(b.kBar, 0, 672, 1024, 46) && is(b.kHintStrip, 0, 718, 1024, 50) && is(b.kToolbar, 672, 576, 320, 40) &&
+                   is(b.kMap, 47, 79, 606, 550) && is(b.kFlights, 672, 174, 320, 142) && is(b.kLegs, 672, 316, 320, 260) &&
+                   is(b.kLegRowsBox, 672, 336, 320, 168) && is(b.kScrollRow, 672, 504, 320, 18) && is(b.kReasonBox, 676, 522, 312, 50) &&
+                   is(b.kLoadoutBox, 672, 618, 152, 24) && is(b.kChangesBox, 840, 618, 152, 24) && is(b.kModal, 272, 150, 480, 400) &&
+                   is(b.kChangesModal, 232, 150, 560, 400),
+               "geometry defaults: every Rect of the briefing");
+        expect(b.kTopBarH == 50 && b.kBarY == 672 && b.kBarH == 46 && b.kHintY == 718 && b.kHintH == 50 && b.kBarTextY == 694 && b.kBackX == 48 &&
+                   b.kRightX == 976 && b.kMissionX == 52 && b.kMissionY == 17 && b.kHintTextX == 512 && b.kHintTextY == 743 && b.kTabX == 680 &&
+                   b.kTabY == 74 && b.kTabStepX == 0 && b.kTabStepY == 20 && b.kTabW == 304 && b.kTabH == 20 && b.kTabTextDx == 0 && b.kTabTextDy == 2 &&
+                   b.kTabChars() == 38 && b.kToolY == 576 && b.kToolSize == 40 && b.kToolIcon == 32,
+               "geometry defaults: the frame and tabs");
+        expect(b.kToolX[0] == 672 && b.kToolX[1] == 716 && b.kToolX[2] == 760 && b.kToolX[3] == 804 && b.kToolX[4] == 848 && b.kToolX[5] == 892 &&
+                   b.kToolX[6] == 936,
+               "geometry defaults: the toolbar's icons");
+        expect(b.kColX == 672 && b.kColW == 320 && b.kPadX == 8 && b.kFlightHeadY == 178 && b.kFlightRuleY == 194 && b.kFlightY == 196 &&
+                   b.kFlightStep == 24 && b.kFlightTextDy == 4 && b.kFlightNameX == 700 && b.kFlightTakeoffX == 840 && b.kFlightTotX == 912 &&
+                   b.kFlightNameChars() == 16 && b.kFlightClickX == 680 && b.kPerfY == 296 && b.kPerfChars() == 38 && b.kFlightTimesX() == 836,
+               "geometry defaults: the flight table");
+        expect(b.kLegHeadY == 318 && b.kLegRuleY == 334 && b.kLegY == 336 && b.kLegStep == 24 && b.kLegTextDy == 4 && b.kLegNameX == 680 &&
+                   b.kLegSpeedX == 792 && b.kLegAltX == 840 && b.kLegArriveX == 908 && b.kLegNameChars() == 13 && b.kLegClickX == 680 &&
+                   b.kScrollY == 506 && b.kRangeX == 799 && g.kBarSpacing() == 3 && b.kScrollBarW == 16 && b.kReasonX == 680 && b.kReasonY == 524 &&
+                   b.kReasonStep == 16 && b.kReasonChars() == 37 && b.kRowInset == 4 && b.kRowGap == 2 && b.kSwatchW == 14 && b.kSwatchH == 4 &&
+                   b.kSwatchDy == 10 && b.kHintChars == 100,
+               "geometry defaults: the legs panel and the rows");
+        expect(b.kModalTitleX == 292 && b.kModalTitleY == 166 && b.kModalSubX == 732 && b.kModalFieldY == 212 && b.kModalFieldStep == 42 &&
+                   b.kModalLabelX == 292 && b.kModalInputX == 462 && b.kModalInputW == 130 && b.kModalInputH == 32 && b.kModalUnitX == 602 &&
+                   b.kModalEffectY == 348 && b.kModalEffectStep == 24 && b.kModalNoteY == 424 && b.kModalNoteStep == 18 && b.kModalButtonY == 486 &&
+                   b.kModalButton == 48 && b.kModalCloseX == 626 && b.kModalAcceptX == 684 && b.kModalLabelDy == 8 && b.kModalInputDy == 5 &&
+                   b.kModalSubDy == 10 && b.kModalCruiseDx == 24 && b.kModalCloseIcon == 24 && b.kModalAcceptIcon == 32 &&
+                   b.kModalTitleChars == 28 && b.kModalErrorChars == 27 && b.kModalApplyY == 330 && b.kModalTickDx == 24 && b.kModalErrorX == 402 &&
+                   b.kModalResetX == 292 && b.kModalLineY() == 502,
+               "geometry defaults: the edit popup");
+        expect(b.kChangesTitleX == 252 && b.kChangesTitleY == 166 && b.kChangesSubX == 772 && b.kChangesRowY == 208 && b.kChangesRowStep == 28 &&
+                   b.kChangesRowDy == 4 && b.kChangesTextX == 252 && b.kChangesUndoX == 728 && b.kChangesRowChars() == 58 && b.kChangesScrollY == 444 &&
+                   b.kChangesUpX == 252 && b.kChangesDownX == 760 && b.kChangesRangeX == 440 && b.kChangesCloseX == 724 && b.kChangesErrorX == 252 &&
+                   b.kChangesErrorChars() == 58,
+               "geometry defaults: the changes popup");
+        const auto& d = g.deco;
+        expect(d.kBack == 0x1b2026 && d.kPanel == 0x232a31 && d.kEdge == 0x4a5563 && d.kAmber == 0xe8b04a && d.kAmberFill == 0x3a2f18 &&
+                   d.kBarBack == 0x14181d && d.kGood == 0x9ad08a && d.kWarn == 0xe8b04a && d.kTab == 0x2a3038 && d.kTextSelected == 0x3008dc &&
+                   d.kTextRed == 0xf0a8a0 && d.kTextDefault == 0xb8c0c9 && d.kBlackBar == 0x050607 && d.kIssueFill == 0x3a1f1f &&
+                   d.kIssueEdge == 0xe5534b,
+               "geometry defaults: the deco palette");
+        expect(b.kMapFrame == 7 && d.kMapFrameColour == 0xc3c28a, "geometry defaults: the map frame (the colour is the baked frame's band, 195,194,138)");
+    }
+    {
+        // deco_no_backdrop: the briefing's fixed shapes are the stock Planning Map screen's to draw: no full-screen backdrop, no bar or strip redraw.
+        const LobbyGeometry g;
+        const std::vector<deco::Box> boxes = deco::brief_static_boxes(g);
+        bool none = !boxes.empty();
+        for (const deco::Box& bx : boxes) {
+            none &= bx.h < 600;
+            for (const LobbyGeometry::Rect& r : {g.brief.kTopBar, g.brief.kBar, g.brief.kHintStrip})
+                none &= !(bx.x == r.x && bx.y == r.y && bx.w == r.w && bx.h == r.h) && !(bx.has_fill && bx.fill == g.deco.kBlackBar);
+            none &= !(bx.has_fill && bx.fill == g.deco.kBack && bx.w * bx.h > 100000);
+        }
+        expect(none, "deco_no_backdrop: no full-screen backdrop and no top bar, button bar or hint strip redraw");
+    }
+    {
+        // deco_map_frame: Map 47,79,606,550 with MapFrame 7 is framed from x40..660 and y72..636, in MapFrameColour, around the map and over the baked frame.
+        const LobbyGeometry g;
+        const std::vector<deco::Box> fr = deco::map_frame(g.brief.kMap.x, g.brief.kMap.y, g.brief.kMap.w, g.brief.kMap.h, g.brief.kMapFrame, g.deco.kMapFrameColour);
+        const std::vector<deco::Segment> segs = deco::segments(fr);
+        int x0 = 99999, y0 = 99999, x1 = -99999, y1 = -99999;
+        bool colour = !segs.empty(), map_clear = true;
+        std::vector<uint8_t> covered(1024 * 768, 0);
+        for (const deco::Segment& sg : segs) {
+            colour &= sg.colour == g.deco.kMapFrameColour;
+            const int top = sg.y1 - sg.width + (sg.width + 1) / 2;  // the rows a segment covers
+            for (int row = top; row < top + sg.width; ++row)
+                for (int x = (std::min)(sg.x1, sg.x2); x < (std::max)(sg.x1, sg.x2); ++x) {
+                    covered[static_cast<size_t>(row) * 1024 + static_cast<size_t>(x)] = 1;
+                    x0 = (std::min)(x0, x);
+                    x1 = (std::max)(x1, x + 1);
+                    y0 = (std::min)(y0, row);
+                    y1 = (std::max)(y1, row + 1);
+                }
+        }
+        for (int y = g.brief.kMap.y; y < g.brief.kMap.y + g.brief.kMap.h; ++y)
+            for (int x = g.brief.kMap.x; x < g.brief.kMap.x + g.brief.kMap.w; ++x) map_clear &= covered[static_cast<size_t>(y) * 1024 + static_cast<size_t>(x)] == 0;
+        bool ring = true;  // every pixel between the map and the outer box is covered
+        for (int y = 72; y < 636; ++y)
+            for (int x = 40; x < 660; ++x) {
+                const bool in_map = x >= 47 && x < 653 && y >= 79 && y < 629;
+                ring &= in_map || covered[static_cast<size_t>(y) * 1024 + static_cast<size_t>(x)] == 1;
+            }
+        expect(colour && x0 == 40 && x1 == 660 && y0 == 72 && y1 == 636 && map_clear && ring && x0 <= 45 && x1 >= 586 && y0 <= 83 && y1 >= 624,
+               "deco_map_frame: the frame covers x40..660, y72..636 around the map, in MapFrameColour, and contains the baked frame x45..586, y83..624");
+        expect(deco::map_frame(47, 79, 606, 550, 0, 1).empty(), "deco_map_frame: MapFrame 0 draws no frame");
+    }
+}
+
 void lobby_splice_tests() {
     tprintf("lobby splice\n");
     using namespace LazyWorks::SF2Patch::hooks;
@@ -3430,8 +3791,10 @@ void lobby_splice_tests() {
 
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n\r\n#include \"MenuSetting.ini\"\r\n";
     const std::wstring dll = L"C:\\Games\\Strike Fighters 2 (x86)\\winmm.dll";
+    const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+    auto splice = [&](std::wstring& text, const std::wstring& d) { return splice_lobby_screen(text, d, prepared, nullptr, nullptr); };
     std::wstring s = sys;
-    expect(splice_lobby_screen(s, dll), "lobby screens spliced");
+    expect(splice(s, dll), "lobby screens spliced");
     expect(s.rfind(sys, 0) == 0, "stock text kept in front");
 
     // A section's text, from its header to the blank line that ends it.
@@ -3504,6 +3867,8 @@ void lobby_splice_tests() {
         // The picker: two tab buttons, five column headings, one TEXTLIST whose selection stays and which posts no events,
         // laid out from session_layout (the one place the positions live).
         namespace L = session_layout;
+        const LobbyGeometry geo0;
+        const auto& SL = geo0.session;
         bool picker_ok = true;
         for (const std::wstring& screen : {h, j}) {
             picker_ok &= has(screen, session_item::kTabFlights, L"MenuItemType=TEXTBUTTON") &&
@@ -3513,23 +3878,23 @@ void lobby_splice_tests() {
                          has(screen, session_item::kList, L"MenuItemType=TEXTLIST") &&
                          has(screen, session_item::kList, L"StickySelection=TRUE") &&
                          has(screen, session_item::kList, L"GenerateEventMessage=FALSE") &&
-                         has(screen, session_item::kList, L"Position=" + std::to_wstring(L::kListX) + L"," + std::to_wstring(L::kListY)) &&
-                         has(screen, session_item::kList, L"Width=" + std::to_wstring(L::kListW)) &&
-                         has(screen, session_item::kList, L"Height=" + std::to_wstring(L::kListH)) &&
+                         has(screen, session_item::kList, L"Position=" + std::to_wstring(SL.kListX) + L"," + std::to_wstring(SL.kListY)) &&
+                         has(screen, session_item::kList, L"Width=" + std::to_wstring(SL.kListW)) &&
+                         has(screen, session_item::kList, L"Height=" + std::to_wstring(SL.kListH)) &&
                          has(screen, session_item::kList, L"ScrollBarSetting=ScrollBarSetting");
             for (int col = 0; col < L::kColumns; ++col) {
                 wchar_t key[40];
-                swprintf_s(key, L"ColumnOffset[%02d]=%d", col + 1, L::kColOffset[col]);
+                swprintf_s(key, L"ColumnOffset[%02d]=%d", col + 1, SL.kColOffset[col]);
                 picker_ok &= has(screen, session_item::kList, key) && has(screen, session_item::kColHead + col, L"MenuItemType=TEXT");
-                swprintf_s(key, L"WidthLimit[%02d]=%d", col + 1, L::kColLimit[col]);
-                picker_ok &= has(screen, session_item::kList, key) == (L::kColLimit[col] != 0);
+                swprintf_s(key, L"WidthLimit[%02d]=%d", col + 1, SL.kColLimit[col]);
+                picker_ok &= has(screen, session_item::kList, key) == (SL.kColLimit[col] != 0);
             }
             picker_ok &= !has(screen, session_item::kList, L"ColumnOffset[06]=0");
         }
         expect(picker_ok, "host and join: Flights and Pilots tab buttons, five column headings and the TEXTLIST (sticky selection, no events, session_layout geometry)");
         // The seats pane's four rows (and their text items) lie inside the left column, clear of the list.
-        expect(L::kSeatY + L::kSeatStep * (session_item::kSeatRows - 1) < L::kPaneNoteY && L::kSeatStatusX < L::kListX &&
-                   L::kListY + L::kListH < 575 && session_item::row_of_button(session_item::kCount) == -1 &&
+        expect(SL.kSeatY + SL.kSeatStep * (session_item::kSeatRows - 1) < SL.kPaneNoteY && SL.kSeatStatusX < SL.kListX &&
+                   SL.kListY + SL.kListH < 575 && session_item::row_of_button(session_item::kCount) == -1 &&
                    session_item::kRowFirst == session_item::kPaneLoadout + 1,
                "the seats pane and the list do not overlap, and the seat rows follow the pane's items");
     }
@@ -3549,6 +3914,8 @@ void lobby_splice_tests() {
     {   // v2: one brief screen (boards 20 and 21).
         namespace BI = brief_item::v2;
         namespace BL = brief_layout::v2;
+        const LobbyGeometry geo1;
+        const auto& GB = geo1.brief;
         const std::wstring scr = kLobbyBriefScreen;
         size_t count = 0;
         for (size_t p = s.find(L"[" + scr + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + scr + L"]\r\n", p + 1)) ++count;
@@ -3595,8 +3962,8 @@ void lobby_splice_tests() {
             bool ok = true;
             for (int t = 0; t < 7; ++t) {
                 const auto& k = kTools[t];
-                const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kToolX[t] + (BL::kToolSize - 32) / 2) + L"," +
-                                              std::to_wstring(BL::kToolY + (BL::kToolSize - 32) / 2);
+                const std::wstring want_pos = L"Position=" + std::to_wstring(GB.kToolX[t] + (GB.kToolSize - 32) / 2) + L"," +
+                                              std::to_wstring(GB.kToolY + (GB.kToolSize - 32) / 2);
                 const std::wstring inc = L"#include \"" + std::wstring(k.file) + L"\"";
                 size_t incs = 0;
                 for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
@@ -3611,42 +3978,57 @@ void lobby_splice_tests() {
 
         // The layout: every region inside 1024x768, content between the top bar and the grey bar, no two regions meet.
         bool fits = true, apart = true;
-        const size_t n_regions = sizeof(BL::kRegions) / sizeof(BL::kRegions[0]);
+        struct Region {
+            const char* name;
+            BL::Rect r;
+        };
+        const std::vector<Region> regions = {{"tabs", {GB.kTabX, GB.kTabY, GB.kTabW, GB.kTabH + GB.kTabStepY * (BL::kTabs - 1)}}, {"toolbar", GB.kToolbar},
+                                             {"flights", GB.kFlights},    {"legs", GB.kLegs},             {"loadout", GB.kLoadoutBox},
+                                             {"changes", GB.kChangesBox}};
+        const std::vector<Region> leg_parts = {{"head", {GB.kLegs.x, GB.kLegs.y, GB.kLegs.w, GB.kLegRowsBox.y - GB.kLegs.y}}, {"rows", GB.kLegRowsBox}, {"scroll", GB.kScrollRow}, {"reason", GB.kReasonBox}};
+        const size_t n_regions = regions.size();
         for (size_t a = 0; a < n_regions; ++a) {
-            const BL::Rect& r = BL::kRegions[a].r;
-            fits &= r.x >= 0 && r.y >= BL::kTopBarH && r.w > 0 && r.h > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kBarY;
-            for (size_t b2 = a + 1; b2 < n_regions; ++b2) apart &= !BL::overlaps(r, BL::kRegions[b2].r);
-            apart &= !BL::overlaps(BL::kTopBar, r);
+            const BL::Rect& r = regions[a].r;
+            fits &= r.x >= 0 && r.y >= GB.kTopBarH && r.w > 0 && r.h > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= GB.kBarY;
+            for (size_t b2 = a + 1; b2 < n_regions; ++b2) apart &= !BL::overlaps(r, regions[b2].r);
+            apart &= !BL::overlaps(GB.kTopBar, r);
         }
-        for (const BL::Rect& r : {BL::kBar, BL::kHintStrip}) {
-            fits &= r.x >= 0 && r.w > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kScreenH && r.y >= BL::kBarY;
-            for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, BL::kRegions[a].r);
+        for (const BL::Rect& r : {GB.kBar, GB.kHintStrip}) {
+            fits &= r.x >= 0 && r.w > 0 && r.x + r.w <= BL::kScreenW && r.y + r.h <= BL::kScreenH && r.y >= GB.kBarY;
+            for (size_t a = 0; a < n_regions; ++a) apart &= !BL::overlaps(r, regions[a].r);
         }
-        apart &= !BL::overlaps(BL::kBar, BL::kHintStrip) && !BL::overlaps(BL::kTopBar, BL::kBar);
+        apart &= !BL::overlaps(GB.kBar, GB.kHintStrip) && !BL::overlaps(GB.kTopBar, GB.kBar);
+        // The map (with its frame) sits inside the screen between the bars and clear of everything in the right column.
+        const BL::Rect map_outer{GB.kMap.x - GB.kMapFrame, GB.kMap.y - GB.kMapFrame, GB.kMap.w + 2 * GB.kMapFrame, GB.kMap.h + 2 * GB.kMapFrame};
+        fits &= map_outer.x >= 0 && map_outer.y >= GB.kTopBarH && map_outer.x + map_outer.w <= BL::kScreenW && map_outer.y + map_outer.h <= GB.kBarY;
+        for (const Region& r : regions) apart &= !BL::overlaps(map_outer, r.r);
+        // The right column stays inside the stock pane (x 672..992, y 62..643).
+        const BL::Rect pane{672, 62, 320, 581};
+        for (const Region& r : regions) fits &= BL::inside(r.r, pane);
         // The legs panel's parts sit inside it and apart; the toolbar's seven buttons inside the toolbar and apart.
-        const size_t n_parts = sizeof(BL::kLegParts) / sizeof(BL::kLegParts[0]);
+        const size_t n_parts = leg_parts.size();
         for (size_t a = 0; a < n_parts; ++a) {
-            fits &= BL::inside(BL::kLegParts[a].r, BL::kLegs);
-            for (size_t b2 = a + 1; b2 < n_parts; ++b2) apart &= !BL::overlaps(BL::kLegParts[a].r, BL::kLegParts[b2].r);
+            fits &= BL::inside(leg_parts[a].r, GB.kLegs);
+            for (size_t b2 = a + 1; b2 < n_parts; ++b2) apart &= !BL::overlaps(leg_parts[a].r, leg_parts[b2].r);
         }
         for (int t = 0; t < 7; ++t) {
-            const BL::Rect tool{BL::kToolX[t], BL::kToolY, BL::kToolSize, BL::kToolSize};
-            fits &= BL::inside(tool, BL::kToolbar);
-            if (t) apart &= BL::kToolX[t] >= BL::kToolX[t - 1] + BL::kToolSize;
+            const BL::Rect tool{GB.kToolX[t], GB.kToolY, GB.kToolSize, GB.kToolSize};
+            fits &= BL::inside(tool, GB.kToolbar);
+            if (t) apart &= GB.kToolX[t] >= GB.kToolX[t - 1] + GB.kToolSize;
         }
-        fits &= BL::kLegY + BL::kLegStep * BL::kLegRows <= BL::kLegRowsBox.y + BL::kLegRowsBox.h &&
-                BL::kFlightY + BL::kFlightStep * BL::kFlightRows <= BL::kPerfY && BL::kPerfY + 20 <= BL::kFlights.y + BL::kFlights.h &&
-                BL::kTabX + BL::kTabStep * (BL::kTabs - 1) + BL::kTabW <= BL::kScreenW - BL::kTabX;
-        expect(fits && apart && BL::kMap.x + BL::kMap.w < BL::kLegs.x && BL::kMap.w == 660 && BL::kMap.h == 470 &&
-                   BL::kHintStrip.y == BL::kBar.y + BL::kBar.h && BL::kHintStrip.y + BL::kHintStrip.h == BL::kScreenH,
+        fits &= GB.kLegY + GB.kLegStep * BL::kLegRows <= GB.kLegRowsBox.y + GB.kLegRowsBox.h &&
+                GB.kFlightY + GB.kFlightStep * BL::kFlightRows <= GB.kPerfY && GB.kPerfY + 20 <= GB.kFlights.y + GB.kFlights.h &&
+                GB.kTabY + GB.kTabStepY * (BL::kTabs - 1) + GB.kTabH <= GB.kFlights.y && GB.kTabX + GB.kTabW <= pane.x + pane.w;
+        expect(fits && apart && GB.kMap.x + GB.kMap.w < GB.kLegs.x && GB.kMap.w == 606 && GB.kMap.h == 550 &&
+                   GB.kHintStrip.y == GB.kBar.y + GB.kBar.h && GB.kHintStrip.y + GB.kHintStrip.h == BL::kScreenH,
                "v2_layout_no_overlap: regions inside the screen between the bars, none touching, the map clear of the right column");
-        const BL::Rect modal = BL::kModal;
-        expect(modal.x >= 0 && modal.x + modal.w <= BL::kScreenW && modal.y >= BL::kTopBarH && modal.y + modal.h <= BL::kBarY && modal.w == 480 &&
+        const BL::Rect modal = GB.kModal;
+        expect(modal.x >= 0 && modal.x + modal.w <= BL::kScreenW && modal.y >= GB.kTopBarH && modal.y + modal.h <= GB.kBarY && modal.w == 480 &&
                    modal.x == 272 && modal.y == 150 &&
-                   BL::inside({BL::kModalCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
-                   BL::inside({BL::kModalAcceptX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, modal) &&
-                   BL::kModalCloseX + BL::kModalButton <= BL::kModalAcceptX &&
-                   BL::kModalNoteY + BL::kModalNoteLines * BL::kModalNoteStep <= BL::kModalButtonY,
+                   BL::inside({GB.kModalCloseX, GB.kModalButtonY, GB.kModalButton, GB.kModalButton}, modal) &&
+                   BL::inside({GB.kModalAcceptX, GB.kModalButtonY, GB.kModalButton, GB.kModalButton}, modal) &&
+                   GB.kModalCloseX + GB.kModalButton <= GB.kModalAcceptX &&
+                   GB.kModalNoteY + BL::kModalNoteLines * GB.kModalNoteStep <= GB.kModalButtonY,
                "board 21's edit box and its buttons lie inside the content area");
 
         {   // The edit popup: a POPUP_MENU screen of its own (recon §42.1), items relative to its Position.
@@ -3656,11 +4038,11 @@ void lobby_splice_tests() {
             for (size_t p = s.find(L"[" + pop + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + pop + L"]\r\n", p + 1)) ++pcount;
             const std::wstring ps = section(pop);
             auto at = [&](int n) { return item_name(pop, n); };
-            const std::wstring want_pos = L"Position=" + std::to_wstring(BL::kModal.x) + L"," + std::to_wstring(BL::kModal.y);
+            const std::wstring want_pos = L"Position=" + std::to_wstring(GB.kModal.x) + L"," + std::to_wstring(GB.kModal.y);
             bool ok = pcount == 1 && ps.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && ps.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
                       ps.find(want_pos + L"\r\n") != std::wstring::npos &&
-                      ps.find(L"Width=" + std::to_wstring(BL::kModal.w) + L"\r\n") != std::wstring::npos &&
-                      ps.find(L"Height=" + std::to_wstring(BL::kModal.h) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Width=" + std::to_wstring(GB.kModal.w) + L"\r\n") != std::wstring::npos &&
+                      ps.find(L"Height=" + std::to_wstring(GB.kModal.h) + L"\r\n") != std::wstring::npos &&
                       ps.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && ps.find(L"MouseAnimation=MouseAnimation\r\n") != std::wstring::npos &&
                       items(pop) == PI::kCount && ps.find(L"RememberMenu") == std::wstring::npos;
             // Its identifying EDIT, the other two fields, and the five buttons at their numbers.
@@ -3671,10 +4053,10 @@ void lobby_splice_tests() {
                   has(pop, PI::kApplyAlt, L"MenuItemType=TEXTBUTTON") && has(pop, PI::kTitle, L"MenuItemType=TEXT") &&
                   has(pop, PI::kError, L"MenuItemType=TEXT");
             // Positions are relative to the popup: the Speed input is the board's input minus the box's corner.
-            ok &= has(pop, PI::kSpeed, L"Position=" + std::to_wstring(BL::kModalInputX - BL::kModal.x) + L"," +
-                                            std::to_wstring(BL::kModalFieldY - BL::kModal.y + 5)) &&
-                  has(pop, PI::kAccept, L"Position=" + std::to_wstring(BL::kModalAcceptX - BL::kModal.x + (BL::kModalButton - 32) / 2) + L"," +
-                                             std::to_wstring(BL::kModalButtonY - BL::kModal.y + (BL::kModalButton - 32) / 2));
+            ok &= has(pop, PI::kSpeed, L"Position=" + std::to_wstring(GB.kModalInputX - GB.kModal.x) + L"," +
+                                            std::to_wstring(GB.kModalFieldY - GB.kModal.y + 5)) &&
+                  has(pop, PI::kAccept, L"Position=" + std::to_wstring(GB.kModalAcceptX - GB.kModal.x + (GB.kModalButton - 32) / 2) + L"," +
+                                             std::to_wstring(GB.kModalButtonY - GB.kModal.y + (GB.kModalButton - 32) / 2));
             for (const wchar_t* inc : {L"#include \"menu_close_button.ini\"", L"#include \"menu_accept_button.ini\""}) {
                 size_t incs = 0;
                 for (size_t q = s.find(inc); q != std::wstring::npos; q = s.find(inc, q + 1)) ++incs;
@@ -3701,7 +4083,7 @@ void lobby_splice_tests() {
             size_t ccount = 0;
             for (size_t p = s.find(L"[" + chg + L"]\r\n"); p != std::wstring::npos; p = s.find(L"[" + chg + L"]\r\n", p + 1)) ++ccount;
             const std::wstring cs = section(chg);
-            const BL::Rect cm = BL::kChangesModal;
+            const BL::Rect cm = GB.kChangesModal;
             bool ok = ccount == 1 && cs.find(L"MenuType=POPUP_MENU\r\n") != std::wstring::npos && cs.find(L"BackgroundImage=menuback1.tga\r\n") != std::wstring::npos &&
                       cs.find(L"Position=" + std::to_wstring(cm.x) + L"," + std::to_wstring(cm.y) + L"\r\n") != std::wstring::npos &&
                       cs.find(L"Width=" + std::to_wstring(cm.w) + L"\r\n") != std::wstring::npos &&
@@ -3716,8 +4098,8 @@ void lobby_splice_tests() {
                 ok &= has(chg, CI::row_item(r, CI::kText), L"MenuItemType=TEXT") && has(chg, CI::row_item(r, CI::kMuted), L"MenuItemType=TEXT") &&
                       has(chg, CI::row_item(r, CI::kUndo), L"MenuItemType=TEXTBUTTON") && section(item_name(chg, CI::row_item(r, CI::kUndo))).ends_with(L"Active=FALSE") &&
                       section(item_name(chg, CI::row_item(r, CI::kText)))
-                          .ends_with(L"TextPosition=" + std::to_wstring(BL::kChangesTextX - cm.x) + L"," +
-                                     std::to_wstring(BL::kChangesRowY + BL::kChangesRowStep * r + BL::kChangesRowDy - cm.y));
+                          .ends_with(L"TextPosition=" + std::to_wstring(GB.kChangesTextX - cm.x) + L"," +
+                                     std::to_wstring(GB.kChangesRowY + GB.kChangesRowStep * r + GB.kChangesRowDy - cm.y));
             }
             // Every number once, no item name shared with the brief or the edit popup, the CLOSE icons' sections still included once.
             std::set<std::wstring> cnames;
@@ -3735,10 +4117,10 @@ void lobby_splice_tests() {
             for (size_t q = s.find(L"#include \"menu_close_button.ini\""); q != std::wstring::npos; q = s.find(L"#include \"menu_close_button.ini\"", q + 1)) ++incs;
             ok &= incs == 1;
             // The box lies in the content area; the rows, the scroll line and the buttons stack without meeting.
-            ok &= cm.x >= 0 && cm.x + cm.w <= BL::kScreenW && cm.y >= BL::kTopBarH && cm.y + cm.h <= BL::kBarY &&
-                  BL::kChangesRowY + BL::kChangesRows * BL::kChangesRowStep <= BL::kChangesScrollY && BL::kChangesScrollY + 24 <= BL::kModalButtonY &&
-                  BL::inside({BL::kChangesCloseX, BL::kModalButtonY, BL::kModalButton, BL::kModalButton}, cm) &&
-                  BL::kChangesUndoX + 48 <= cm.x + cm.w && BL::kChangesRows == CI::kRows && BL::kChangesRowChars > 40;
+            ok &= cm.x >= 0 && cm.x + cm.w <= BL::kScreenW && cm.y >= GB.kTopBarH && cm.y + cm.h <= GB.kBarY &&
+                  GB.kChangesRowY + BL::kChangesRows * GB.kChangesRowStep <= GB.kChangesScrollY && GB.kChangesScrollY + 24 <= GB.kModalButtonY &&
+                  BL::inside({GB.kChangesCloseX, GB.kModalButtonY, GB.kModalButton, GB.kModalButton}, cm) &&
+                  GB.kChangesUndoX + 48 <= cm.x + cm.w && BL::kChangesRows == CI::kRows && GB.kChangesRowChars() > 40;
             expect(ok, "v2_splice_changes: the changes popup appears once, POPUP_MENU with its box, a TEXTLIST probe the edit popup lacks, rows of two texts and a hidden Undo, numbers unique and tiled, no shared names");
         }
 
@@ -3753,7 +4135,7 @@ void lobby_splice_tests() {
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
                    has(scr, BI::kScrollBar, L"MenuItemType=TEXTLIST") && has(scr, BI::kScrollBar, L"ScrollBarSetting=ScrollBarSetting") &&
-                   has(scr, BI::kScrollBar, L"Spacing=5") && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
+                   has(scr, BI::kScrollBar, L"Spacing=" + std::to_wstring(geo1.kBarSpacing())) && has(scr, BI::kSpare, L"MenuItemType=TEXT") && !has(scr, BI::kSpare, L"InfoTextStringID") &&
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
@@ -3766,9 +4148,9 @@ void lobby_splice_tests() {
             const size_t at = tp != std::wstring::npos ? tp + 13 : pp != std::wstring::npos ? pp + 11 : std::wstring::npos;
             int x = 0, y = 0;
             if (at == std::wstring::npos || n == BI::kMapNote || swscanf_s(item.c_str() + at, L"%d,%d", &x, &y) != 2 || x < 0) continue;
-            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= BL::kMap.x && x < BL::kMap.x + BL::kMap.w && y >= BL::kMap.y && y < BL::kMap.y + BL::kMap.h);
+            placed &= x < BL::kScreenW && y < BL::kScreenH && !(x >= map_outer.x && x < map_outer.x + map_outer.w && y >= map_outer.y && y < map_outer.y + map_outer.h);
         }
-        expect(placed, "no brief item but the map note starts inside the map's rectangle or outside 1024x768");
+        expect(placed, "no brief item but the map note starts inside the map's frame box or outside 1024x768");
 
         // v2_lobby_briefing_button: "Briefing..." opens the brief screen for the host and the pilots; the Brief button is gone.
         bool brief_only = true;
@@ -3796,13 +4178,13 @@ void lobby_splice_tests() {
     expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
     expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus 20000 characters of other MenuSystem.ini text fits the raised headroom");
     const std::wstring once = s;
-    expect(!splice_lobby_screen(s, dll) && s == once, "second splice refused");
+    expect(!splice(s, dll) && s == once, "second splice refused");
     std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
-    expect(!splice_lobby_screen(lower_case, dll), "an existing screen (any case) is left alone");
+    expect(!splice(lower_case, dll), "an existing screen (any case) is left alone");
     std::wstring t = sys;
-    expect(!splice_lobby_screen(t, L"winmm.dll") && t == sys, "relative path refused");
-    expect(!splice_lobby_screen(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
-    expect(!splice_lobby_screen(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
+    expect(!splice(t, L"winmm.dll") && t == sys, "relative path refused");
+    expect(!splice(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
+    expect(!splice(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
            "overlong path refused");
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
     // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
@@ -12982,13 +13364,6 @@ void brief_map_tests() {
         expect(none.empty(), "deco: an empty box has no rows");
         const auto sg = D::segments({D::framed(0, 0, 10, 4, 1, 2), D::outlined(0, 0, 4, 4, 3)});
         expect(sg.size() == 2 + 4 + 4 && sg[2].colour == 2 && sg.back().colour == 3, "deco: boxes in order, the outline over the fill");
-        std::vector<D::Box> bar;
-        D::bar(bar, 0, 0, 102, 10, 0.5f, 7);
-        expect(bar.size() == 2 && bar[1].w == 50 && bar[1].fill == 7, "deco: a bar fills the fraction of its inner width");
-        std::vector<D::Box> full;
-        D::bar(full, 0, 0, 102, 10, 3.0f, 7);
-        D::bar(full, 0, 0, 102, 10, 0.0f, 7);
-        expect(full[1].w == 100 && full.size() == 3, "deco: a bar clamps its fraction and an empty one has no fill");
     }
     {   // map v2: palette, dashes, leg colours, icons
         auto blueish = [](uint32_t c) { const uint32_t r = (c >> 16) & 0xff, g = (c >> 8) & 0xff, b = c & 0xff; return b > r && b > g; };
@@ -15215,7 +15590,7 @@ void seat_picker_tests() {
         size_t left = 99;
         const std::vector<SeatFlight> ff = friendly_flights(utf16_msn(many.c_str()), &left);
         expect(ff.size() == 1 && left == 3, "friendly_flights: friendly flights in sections past the 64th are counted as left out");
-        expect(session_layout::kListRows == 15, "the list shows kListH / kRowStep rows");
+        expect(LazyWorks::SF2Patch::hooks::LobbyGeometry{}.session.kListRows() == 15, "the list shows kListH / kRowStep rows");
     }
     expect(task_text("STRIKE") == "Strike" && task_text("sead") == "SEAD" && task_text("ARMED_RECON") == "Armed recon" && task_text("") == "" &&
                task_text("Bombing_Run") == "BOMBING RUN",
@@ -16235,7 +16610,8 @@ void brief_v2_state_tests() {
     tprintf("brief v2 state\n");
     namespace R = LazyWorks::SF2Patch::route;
     namespace B = LazyWorks::SF2Patch::brief;
-    namespace D = LazyWorks::SF2Patch::deco;
+    const LazyWorks::SF2Patch::hooks::LobbyGeometry geo_d;
+    const auto& D = geo_d.deco;
     // Board 20's OYSTER: Take-off, Depart, Marshal (hold 1:40), Waypoint 4, IP, Tiran (target), Waypoint 7.
     auto board_flight = []() {
         R::Flight f;
@@ -16426,7 +16802,7 @@ void brief_v2_state_tests() {
     }
     {  // v2_rows_named_by_start
         const R::Flight f = board_flight();
-        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1);
+        const std::vector<B::LegRowV2> rows = B::leg_rows(f, {}, 0, 0, 0, -1, D);
         const wchar_t* names[] = {L"Take-off", L"Depart", L"Marshal \u00B7 hold 1:40", L"Waypoint 4", L"IP", L"Tiran (target)", L"Waypoint 7"};
         bool ok = rows.size() == 7;
         for (size_t i = 0; ok && i < 7; ++i) ok = rows[i].name == names[i];
@@ -16435,9 +16811,9 @@ void brief_v2_state_tests() {
         R::Flight g = board_flight();
         g.wps[1].speed_tas = 100;
         g.wps[1].set_speed = true;
-        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1);
-        expect(sr[0].speed == B::detail::grouped(std::lround(R::ias_from_tas(100.0f, 3000.0f) * 1.94268f)) && sr[0].speed_colour == D::kAmber &&
-                   sr[1].speed_colour == D::kTextDefault && sr[6].speed == B::kDashW,
+        const std::vector<B::LegRowV2> sr = B::leg_rows(g, {}, 0, 0, 0, -1, D);
+        expect(sr[0].speed == B::detail::grouped(std::lround(R::ias_from_tas(100.0f, 3000.0f) * 1.94268f)) && sr[0].speed_colour == D.kAmber &&
+                   sr[1].speed_colour == D.kTextDefault && sr[6].speed == B::kDashW,
                "v2_rows_speed_is_the_leg_leaving: speed and amber from the next point; the last row has a dash");
     }
     {  // v2_rows_colours: per cell, as board 20 shows
@@ -16445,16 +16821,16 @@ void brief_v2_state_tests() {
         f.wps[5].set_speed = true;  // the leg leaving the IP
         f.wps[6].set_alt = true;
         const std::vector<R::Issue> issues = {{0, 3, R::Problem::Late, 52}, {1, 1, R::Problem::Late, 52}, {0, -1, R::Problem::OutsidePackage, 90}};
-        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6);
-        expect(rows[3].arrive_colour == D::kTextRed && rows[3].colour == D::kTextDefault && rows[3].issue, "v2_rows_colours: only the Arrive cell of an issue leg is red");
-        expect(rows[4].speed_colour == D::kAmber && rows[4].alt_colour == D::kTextDefault && rows[4].arrive_colour == D::kTextDefault, "v2_rows_colours: amber only on the cell set by hand");
-        expect(rows[6].selected && rows[6].colour == D::kTextSelected && rows[6].alt_colour == D::kTextSelected && rows[6].speed_colour == D::kTextSelected &&
-                   rows[6].arrive_colour == D::kTextSelected,
+        std::vector<B::LegRowV2> rows = B::leg_rows(f, issues, 0, 0, 0, 6, D);
+        expect(rows[3].arrive_colour == D.kTextRed && rows[3].colour == D.kTextDefault && rows[3].issue, "v2_rows_colours: only the Arrive cell of an issue leg is red");
+        expect(rows[4].speed_colour == D.kAmber && rows[4].alt_colour == D.kTextDefault && rows[4].arrive_colour == D.kTextDefault, "v2_rows_colours: amber only on the cell set by hand");
+        expect(rows[6].selected && rows[6].colour == D.kTextSelected && rows[6].alt_colour == D.kTextSelected && rows[6].speed_colour == D.kTextSelected &&
+                   rows[6].arrive_colour == D.kTextSelected,
                "v2_rows_colours: a selected row is blue all through, even with a set-by-hand cell");
-        expect(!rows[1].issue && rows[1].arrive_colour == D::kTextDefault, "v2_rows_colours: another flight's and flight-row issues do not colour it");
-        rows = B::leg_rows(f, issues, 0, 0, 0, 3);
-        expect(rows[3].selected && rows[3].arrive_colour == D::kTextSelected && rows[3].issue, "v2_rows_colours: selected wins over the red cell");
-        expect(D::kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D::kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
+        expect(!rows[1].issue && rows[1].arrive_colour == D.kTextDefault, "v2_rows_colours: another flight's and flight-row issues do not colour it");
+        rows = B::leg_rows(f, issues, 0, 0, 0, 3, D);
+        expect(rows[3].selected && rows[3].arrive_colour == D.kTextSelected && rows[3].issue, "v2_rows_colours: selected wins over the red cell");
+        expect(D.kTextSelected == ((48u << 16) | (8u << 8) | 220u) && D.kTextRed == ((240u << 16) | (168u << 8) | 160u), "v2_rows_colours: board values");
     }
     {  // v2_range_text
         expect(B::range_text(0, 7, 9) == std::wstring(L"1") + B::kRangeDash + L"7 of 9", "v2_range_text: first page");
@@ -16568,7 +16944,7 @@ void brief_v2_state_tests() {
             expect(d.point_gone(plan_of(2)), "v2_drag_end_hint: a shorter route lost the point");
         }
         expect(B::tool_summary(B::Tool::Move, f, 3, 1852.0f, 0) == "OYSTER moved Waypoint 4 (1.0 nm)", "v2_tool_summary_texts: moved");
-        expect(B::leg_rows(f, {}, 0, 0, 0, -1)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
+        expect(B::leg_rows(f, {}, 0, 0, 0, -1, D)[3].name == L"Waypoint 4", "v2_tool_summary_texts: numbering matches the leg rows");
     }
     {  // v2_ready_label
         expect(B::ready_label(false, false) == L"Ready", "v2_ready_label: a pilot not ready");
@@ -16914,6 +17290,8 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
+        lobby_ini_tests();
+        lobby_geometry_tests();
         lobby_brief_tests();
         brief_v2_state_tests();
         brief_modal_tests();
@@ -17000,6 +17378,8 @@ int main(int argc, char** argv) {
     client_logic_tests();
     gameplay_row_splice_tests();
     lobby_splice_tests();
+    lobby_ini_tests();
+    lobby_geometry_tests();
     lobby_logic_tests();
     session_lifecycle_tests();
     session_password_tests();

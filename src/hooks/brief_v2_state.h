@@ -15,6 +15,7 @@
 #include "hooks/brief_glyphs.h"
 #include "hooks/brief_map.h"
 #include "hooks/lobby_brief.h"
+#include "hooks/lobby_geometry.h"
 #include "hooks/route_check.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_plan.h"
@@ -374,7 +375,7 @@ inline std::wstring alt_cell(float metres, int unit) { return grouped(std::lroun
 
 /// <summary>The rows for every waypoint of a flight, named by the waypoint, with a colour per cell (see LegRowV2).</summary>
 inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<route::Issue>& issues, int flight, int unit, int clock_origin,
-                                      int selected_wp) {
+                                      int selected_wp, const hooks::LobbyGeometry::Deco& pal) {
     std::vector<LegRowV2> rows;
     for (size_t i = 0; i < f.wps.size(); ++i) {
         const route::Waypoint& w = f.wps[i];
@@ -390,11 +391,11 @@ inline std::vector<LegRowV2> leg_rows(const route::Flight& f, const std::vector<
         for (const route::Issue& is : issues) issue = issue || (is.flight == flight && is.wp == static_cast<int>(i));
         r.issue = issue;
         // A selected row is blue all through; else amber marks only a Speed or Alt set by hand and red only the Arrive of a leg with an issue.
-        auto cell = [&](uint32_t special) { return r.selected ? deco::kTextSelected : special; };
-        r.colour = cell(deco::kTextDefault);
-        r.speed_colour = cell(out && out->set_speed ? deco::kAmber : deco::kTextDefault);
-        r.alt_colour = cell(w.set_alt ? deco::kAmber : deco::kTextDefault);
-        r.arrive_colour = cell(issue ? deco::kTextRed : deco::kTextDefault);
+        auto cell = [&](uint32_t special) { return r.selected ? pal.kTextSelected : special; };
+        r.colour = cell(pal.kTextDefault);
+        r.speed_colour = cell(out && out->set_speed ? pal.kAmber : pal.kTextDefault);
+        r.alt_colour = cell(w.set_alt ? pal.kAmber : pal.kTextDefault);
+        r.arrive_colour = cell(issue ? pal.kTextRed : pal.kTextDefault);
         rows.push_back(std::move(r));
     }
     return rows;

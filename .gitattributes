@@ -1,1 +1,3 @@
 tacview/addon/LazySF2Patch/main.lua text eol=lf
+
+src/hooks/lobby/LazySF2Lobby.ini text eol=crlf
