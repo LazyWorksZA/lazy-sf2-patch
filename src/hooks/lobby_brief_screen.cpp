@@ -428,6 +428,7 @@ void render(const M::Who& who, bool have) {
     update_tools(who);
     update_ready_and_loadout(who);
     if (!have) {
+        g_map_tip.clear();
         render_none(boxes);
         return;
     }
@@ -656,6 +657,7 @@ void map_state(BriefMapState* s) {
     s->overview = false;
     s->issues = &g_issues;
     s->metric = g_unit != 0;
+    s->viewer = g_units_viewer;
     s->clock_origin = world_mission_clock();
     s->units = &g_units;
     g_pickable.clear();
@@ -1277,7 +1279,7 @@ void brief_screen_frame() {
         g_hover = hover;
         g_dirty = true;
     }
-    if (hover == 0 && brief_map_tip() != g_map_tip) g_dirty = true;
+    if (have && hover == 0 && brief_map_tip() != g_map_tip) g_dirty = true;
     sync_bar();
     if (g_dirty || now >= g_next) {
         g_next = now + 500;

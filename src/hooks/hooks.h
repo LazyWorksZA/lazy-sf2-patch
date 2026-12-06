@@ -190,6 +190,7 @@ struct BriefMapState {
     const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
     const std::vector<units::Icon>* units = nullptr;    // the stock map's unit icons (map_units.h); null draws none
     const std::vector<int>* pickable = nullptr;         // the flights a click on their square selects (every tab's); null: `flights`
+    int viewer = -1;                                    // the plan index of the viewer's flight (the target area icon's flight)
     bool metric = false;                                // the player's display unit is metric (the hover text)
     int clock_origin = -1;                              // the mission clock's origin for arrival times (see brief::clock_text)
     uint32_t serial = 0;

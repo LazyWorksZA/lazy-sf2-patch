@@ -172,6 +172,7 @@ tips::Strings g_tip_text;  // read from the game once per open (the first tip as
 bool g_tip_text_ready = false;
 bool g_metric = false;
 int g_clock_origin = -1;
+int g_viewer = -1;
 bool g_layers_told = false, g_slots_told = false;
 bool g_units_full_told = false;
 std::vector<int> g_editable;
@@ -992,6 +993,7 @@ void brief_map_frame(const BriefMapState& s) {
     g_selected_wp = s.selected_wp;
     g_overview = s.overview;
     g_metric = s.metric;
+    g_viewer = s.viewer;
     g_clock_origin = s.clock_origin;
     if (s.editable) g_editable = *s.editable;
     else g_editable.clear();
@@ -1078,8 +1080,8 @@ std::wstring brief_map_tip() {
     case units::Kind::FriendNaval:
     case units::Kind::EnemyNaval: return tips::one_line(tips::naval_tip(g_tip_text, ic.kind == units::Kind::FriendNaval));
     case units::Kind::TargetArea:
-        // The icon has no flight; the selected flight's target area stands in (the viewer's, in practice).
-        if (const route::Flight* f = plan_flight(g_selected); f && !f->target_area.empty())
+        // The icon has no flight of its own: it is the viewer's target.
+        if (const route::Flight* f = plan_flight(g_viewer); f && !f->target_area.empty())
             return tips::one_line(tips::target_tip(g_tip_text, picker::wide(f->target_area)));
         return L"";
     }
