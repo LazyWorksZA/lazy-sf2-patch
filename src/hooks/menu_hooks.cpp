@@ -474,8 +474,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         const bool from_file = splice_lobby_override(text, dll, wide, items);
         if (!from_file && !splice_lobby_screen(text, dll, lobby_ini_prepare(lobby_ini_default()), &items, &why)) {
             if (!refusal_logged) {
-                LOG("menu: MenuSystem.ini already defines a lobby screen, or the mod path is unusable (%ls); lobby not added",
-                    why.c_str());
+                LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
             }
             refusal_logged = true;
             return n;

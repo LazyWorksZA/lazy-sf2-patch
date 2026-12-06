@@ -3543,6 +3543,17 @@ void lobby_ini_tests() {
            "lobby_ini_missing_item_falls_back: a missing item rejects the override and names it");
     expect(!resolve_lobby_items(gone, it, &missing) && missing == L"LazyLobbyStatus", "resolve_lobby_items names the missing item");
 
+    // lobby_ini_missing_item_section: the MenuItem line stays, its section goes
+    std::wstring nosect = prepared;
+    const size_t nb = nosect.find(L"\r\n[LazyLobbyStatus]\r\n");
+    const size_t ne = nosect.find(L"\r\n\r\n", nb + 2);
+    expect(nb != std::wstring::npos && ne != std::wstring::npos, "the default has the status section");
+    nosect.erase(nb + 2, ne - nb);
+    t = sys;
+    why.clear();
+    expect(!splice_lobby_screen(t, dll, nosect, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
+           "lobby_ini_missing_item_section: a MenuItem line without its section rejects the override and names it");
+
     // lobby_ini_range_order
     const std::wstring swapped = swap_names(prepared, L"LazyHostRowLabel1Own", L"LazyHostRowLabel1Other");
     expect(!swapped.empty(), "the default has the seat row names");
@@ -3562,7 +3573,9 @@ void lobby_ini_tests() {
     std::wstring nosec = prepared;
     nosec.replace(nosec.find(L"[LazyChgClose]"), 14, L"[LazyChgClosed]");
     t = sys;
-    expect(splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a stray section header is harmless (only screens and named items matter)");
+    expect(!splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a renamed item section leaves its MenuItem line without one: refused");
+    t = sys;
+    expect(splice_lobby_screen(t, dll, prepared + L"[Unused]\r\nX=1\r\n", nullptr, nullptr), "a stray section nothing names is harmless");
     std::wstring noscreen = prepared;
     noscreen.replace(noscreen.find(L"[LazyLobbyBriefChanges]"), 23, L"[LazyLobbyBriefChangeX]");
     t = sys;

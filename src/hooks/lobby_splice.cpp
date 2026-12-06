@@ -490,6 +490,24 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
     LobbyItemNumbers found;
     std::wstring missing;
     if (!resolve_lobby_items(add, found, &missing)) return fail(L"item " + missing + L" is missing or out of order");
+    // A MenuItem line naming no section may break the game's loader.
+    for (const wchar_t* s : kScreens) {
+        size_t b = 0, e = 0;
+        section_range(add, s, b, e);
+        for (size_t p = add.find(L"MenuItem", b); p != std::wstring::npos && p < e; p = add.find(L"MenuItem", p + 8)) {
+            if (p > 0 && add[p - 1] != L'\n') continue;
+            int id = 0;
+            if (swscanf_s(add.c_str() + p, L"MenuItem%d=", &id) != 1) continue;
+            const size_t v = add.find(L'=', p) + 1;
+            size_t eol = add.find_first_of(L"\r\n", v);
+            if (eol == std::wstring::npos) eol = add.size();
+            const std::wstring name = add.substr(v, eol - v);
+            size_t sb = 0, se = 0;
+            if (name.empty() || !section_range(add, name, sb, se)) {
+                return fail(L"item " + name + L" of [" + std::wstring(s) + L"] has no section");
+            }
+        }
+    }
     if (add.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
     if (!text.empty() && text.back() != L'\n') text += L"\r\n";
     text += add;
