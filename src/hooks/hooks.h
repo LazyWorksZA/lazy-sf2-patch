@@ -178,6 +178,10 @@ void brief_deco_open();
 void brief_deco_set(const std::vector<deco::Box>& boxes);
 void brief_deco_close();
 bool brief_deco_active();
+/// <summary>brief_deco.cpp, menu thread: the gold rules under the host and join screens' Flights and Pilots tab labels (DSP line segments, like the stock
+/// Single Mission rule). Open when the screen opens, close on its exit; both are safe to repeat.</summary>
+void session_tab_rules_open();
+void session_tab_rules_close();
 
 /// <summary>brief_map.cpp: what the brief screen shows on its map each frame. `serial` changes whenever the screen read the plan again.</summary>
 struct BriefMapState {

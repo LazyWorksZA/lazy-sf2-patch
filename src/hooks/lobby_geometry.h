@@ -27,6 +27,9 @@ struct LobbyGeometry {
         int kPaneX = 108, kPaneTitleY = 282, kPaneInfoY = 312;
         int kSeatY = 340, kSeatStep = 22, kSeatStatusX = 290;
         int kPaneNoteY = 432, kPaneLoadoutY = 454;
+        /// <summary>The gold rule under each tab label: dy below the tab's y, height, widths, colour (0x00RRGGBB).</summary>
+        int kTabRuleDy = 18, kTabRuleH = 2, kTabFlightsW = 79, kTabPilotsW = 65;
+        uint32_t kTabRule = 0xbfbe86;
         /// <summary>Rows of the list visible at once.</summary>
         int kListRows() const { return kListH / kRowStep; }
     } session;

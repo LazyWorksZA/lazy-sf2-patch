@@ -74,6 +74,7 @@ constexpr int kHotspotSetEnabled = 0x10 / 4;  // SetEnabled(bool)
 constexpr int kEditSet = 0x18 / 4;  // EDIT SetText(text)
 constexpr int kEditGet = 0x1c / 4;  // EDIT GetText(buf, n)
 constexpr int kCmdGoTo = 3;         // go to the item's DestinationMenu
+constexpr int kCmdOpen = 2;         // open the item's DestinationMenu as a popup (the system-menu icon)
 constexpr int kCmdBack = 4;         // go back (the stock Cancel buttons post (4,0))
 constexpr int kCmdLeave = 0;        // leave the menus: (0,1) flies the selected mission
 constexpr DWORD kMmgStamp = 0x51d21faa, kMmgSize = 0x25000;  // Core\MissionManager.dll
@@ -506,9 +507,16 @@ void connect_frame() {
 void connect_click(int item) {
     if (g_joining && item != CN().kBack) return;
     // The item numbers come from the ini at run time, so the switch is over which item it is.
-    enum class Click { None, Back, Host, Join };
-    const Click which = item == CN().kBack ? Click::Back : item == CN().kHost ? Click::Host : item == CN().kJoin ? Click::Join : Click::None;
+    enum class Click { None, Back, Host, Join, SystemMenu };
+    const Click which = item == CN().kBack ? Click::Back : item == CN().kHost ? Click::Host : item == CN().kJoin ? Click::Join
+                        : item == CN().kSysMenu ? Click::SystemMenu : Click::None;
     switch (which) {
+        case Click::SystemMenu:
+            // The stock screens' own code does this for their icon: command 2 opens the item's DestinationMenu (SystemPopupMenu) as a popup.
+            take_address();
+            LOG("lobby: system menu");
+            post(kCmdOpen, item);
+            break;
         case Click::Back:
             take_address();
             if (g_joining) {
@@ -1059,7 +1067,7 @@ void host_briefing(int item) {
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
     // The item numbers come from the ini at run time, so the switch is over which item it is.
-    enum class Click { Seat, Leave, Action, Mission, HostBriefing, TabFlights, TabPilots };
+    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, TabFlights, TabPilots };
     const auto& ss = SS();
     const Click which = item == ss.kLeave          ? Click::Leave
                         : item == ss.kAction       ? Click::Action
@@ -1067,7 +1075,8 @@ void session_click(int item) {
                         : item == ss.kHostBriefing ? Click::HostBriefing
                         : item == ss.kTabFlights   ? Click::TabFlights
                         : item == ss.kTabPilots    ? Click::TabPilots
-                                                   : Click::Seat;
+                        : ss.row_of_button(item) >= 0 ? Click::Seat
+                                                   : Click::None;  // the system-menu icon (disabled here) and any unknown item
     switch (which) {
         case Click::Leave:
             LOG("lobby: %s", host ? "Close session" : "Leave");
@@ -1133,6 +1142,8 @@ void session_click(int item) {
         }
         case Click::Seat:
             take_seat_row(ss.row_of_button(item));
+            break;
+        case Click::None:
             break;
     }
 }
@@ -1298,6 +1309,9 @@ void init_session_screen() {
     }
     if (!g_pending_status.empty() && role != NetRole::None) set_status(g_pending_status.c_str());
     g_pending_status.clear();
+    // A popup route out would leave the session open without net_session_close: the icon stays disabled here.
+    if (SS().kSysMenu > 0) lobby_menu::set_enabled(SS().kSysMenu, false);
+    session_tab_rules_open();
     LOG("lobby: %s screen opened", host ? "host" : "join");
 }
 
@@ -1772,6 +1786,7 @@ extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
         return;
     }
     if (g_screen == Screen::Brief) brief_screen_close();
+    session_tab_rules_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;
     g_sys = nullptr;

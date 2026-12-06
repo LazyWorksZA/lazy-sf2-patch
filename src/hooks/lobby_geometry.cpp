@@ -141,6 +141,7 @@ void walk(G& g, V& v) {
     LG(v, s, kColOffset); LG(v, s, kColLimit);
     LG(v, s, kPaneX); LG(v, s, kPaneTitleY); LG(v, s, kPaneInfoY); LG(v, s, kSeatY); LG(v, s, kSeatStep); LG(v, s, kSeatStatusX);
     LG(v, s, kPaneNoteY); LG(v, s, kPaneLoadoutY);
+    LG(v, s, kTabRuleDy); LG(v, s, kTabRuleH); LG(v, s, kTabFlightsW); LG(v, s, kTabPilotsW); LG(v, s, kTabRule);
 
     v.prefix = L"";
     auto& b = g.brief;

@@ -251,6 +251,7 @@ void resolve_session(Resolver& r, const wchar_t* screen, bool host, LobbyItemNum
     r.get(screen, s.kPaneInfo, p + L"PaneInfo");
     r.get(screen, s.kPaneNote, p + L"PaneNote");
     r.get(screen, s.kPaneLoadout, p + L"PaneLoadout");
+    s.kSysMenu = screen_item_number(r.ini, screen, kLobbySystemMenuItem);
     Names rows;
     for (int i = 1; i <= session_item::kSeatRows; ++i) {
         const std::wstring k = std::to_wstring(i);
@@ -312,6 +313,7 @@ void resolve_brief(Resolver& r, LobbyItemNumbers::Brief& b) {
     r.get(s, b.kNext, p + L"Next");
     r.get(s, b.kZoomIn, p + L"ZoomIn");
     r.get(s, b.kZoomOut, p + L"ZoomOut");
+    b.kSysMenu = screen_item_number(r.ini, s, kLobbySystemMenuItem);
 }
 
 void resolve_popup(Resolver& r, LobbyItemNumbers::Popup& u) {
@@ -413,6 +415,7 @@ bool resolve_lobby_items(const std::wstring& ini, LobbyItemNumbers& out, std::ws
     rs.get(c, r.connect.kAddress, L"LazyLobbyAddress");
     rs.get(c, r.connect.kStatus, L"LazyLobbyStatus");
     rs.get(c, r.connect.kPassword, L"LazyLobbyPassword");
+    r.connect.kSysMenu = screen_item_number(ini, c, kLobbySystemMenuItem);
     resolve_session(rs, kLobbyHostScreen, true, r.host);
     resolve_session(rs, kLobbyJoinScreen, false, r.join);
     resolve_brief(rs, r.brief);
@@ -495,6 +498,18 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
         size_t b = 0, e = 0;
         if (!section_range(add, s, b, e)) return fail(L"the screen [" + std::wstring(s) + L"] is missing");
         set_key(add, b, e, L"MenuCodeDLL", menu_code_dll);
+    }
+    // The system-menu icon opens the stock SystemPopupMenu: without that section in the text being read, its MenuItem lines go.
+    if (low.find(L"[systempopupmenu]") == std::wstring::npos) {
+        for (const wchar_t* s : kScreens) {
+            const int n = screen_item_number(add, s, kLobbySystemMenuItem);
+            size_t b = 0, e = 0;
+            if (n <= 0 || !section_range(add, s, b, e)) continue;
+            wchar_t line[40];
+            swprintf_s(line, L"MenuItem%03d=", n);
+            const size_t at = add.find(std::wstring(line) + kLobbySystemMenuItem, b);
+            if (at != std::wstring::npos && at < e) add.erase(at, add.find(L'\n', at) + 1 - at);
+        }
     }
     LobbyItemNumbers found;
     std::wstring missing;

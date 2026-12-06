@@ -81,4 +81,46 @@ void brief_deco_close() {
 
 bool brief_deco_active() { return g_line != nullptr; }
 
+namespace {
+void* g_rule_dsp = nullptr;
+void* g_rule = nullptr;  // the tab rules' node
+}  // namespace
+
+void session_tab_rules_close() {
+    if (g_rule_dsp) {
+        if (g_rule) dsp::destroy_line(g_rule_dsp, &g_rule);
+        M::release_service(L"DSP", g_rule_dsp);
+    }
+    g_rule_dsp = g_rule = nullptr;
+}
+
+void session_tab_rules_open() {
+    session_tab_rules_close();
+    if (!dsp::available()) return;
+    g_rule_dsp = M::service(L"DSP");
+    if (!dsp::is_service(g_rule_dsp)) {
+        if (g_rule_dsp) M::release_service(L"DSP", g_rule_dsp);
+        g_rule_dsp = nullptr;
+        return;
+    }
+    g_rule = dsp::create_line(g_rule_dsp);
+    if (!g_rule) {
+        LOG("lobby: the tab rules' line node could not be created; the tabs keep no rule");
+        session_tab_rules_close();
+        return;
+    }
+    dsp::line_to_back(g_rule);
+    const LobbyGeometry::Session& s = lobby_geometry().session;
+    std::vector<deco::Segment> segs;
+    deco::fill_rows(segs, s.kTabFlightsX, s.kTabY + s.kTabRuleDy, s.kTabFlightsW, s.kTabRuleH, s.kTabRule);
+    deco::fill_rows(segs, s.kTabPilotsX, s.kTabY + s.kTabRuleDy, s.kTabPilotsW, s.kTabRuleH, s.kTabRule);
+    add(g_rule, segs);
+    dsp::line_visible(g_rule, true);
+    static bool told = false;
+    if (!told) {
+        told = true;
+        LOG("lobby: gold rules under the Flights and Pilots tabs (%d segments)", static_cast<int>(segs.size()));
+    }
+}
+
 }  // namespace LazyWorks::SF2Patch::hooks

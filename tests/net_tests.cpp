@@ -3525,6 +3525,22 @@ void lobby_ini_tests() {
     expect(got.brief.kNewWp == BI::kNewWp && got.host.kHostBriefing == session_item::kHostBriefing, "the splice returns the item numbers");
     std::wstring bare = sys;
     expect(splice_lobby_screen(bare, dll, prepared, nullptr, nullptr), "a null items and why are fine");
+    {  // lobby_system_menu_conditional: the icon is the last item of the four full screens, and only with [SystemPopupMenu] to open
+        std::wstring with = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n", without = sys;
+        LobbyItemNumbers w, wo;
+        expect(splice_lobby_screen(with, dll, prepared, &w, nullptr) && splice_lobby_screen(without, dll, prepared, &wo, nullptr),
+               "lobby_system_menu_conditional: both splice");
+        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
+               "the four full screens list the icon with the popup section, and none without it");
+        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kHostBriefing + 1 &&
+                   w.join.kSysMenu == session_item::kReadyOn + 1 && w.brief.kSysMenu == BI::kCount + 1,
+               "the icon is last on each screen, so no other number moves");
+        expect(wo.connect.kSysMenu == 0 && wo.host.kSysMenu == 0 && wo.join.kSysMenu == 0 && wo.brief.kSysMenu == 0 &&
+                   wo.brief.kNewWp == BI::kNewWp && wo.connect.kBack == lobby_item::kBack,
+               "without the popup section the icon is 0 and the other numbers are unchanged");
+        LobbyItemNumbers d;
+        expect(resolve_lobby_items(prepared, d, nullptr) && d.connect.kSysMenu == lobby_item::kCount + 1, "the default ini resolves the icon as an optional item");
+    }
     std::wstring nokey = prepared;  // a screen without a MenuCodeDLL line gets one
     for (size_t p = nokey.find(L"MenuCodeDLL="); p != std::wstring::npos; p = nokey.find(L"MenuCodeDLL=", p)) nokey.erase(p, nokey.find(L"\r\n", p) + 2 - p);
     std::wstring added = sys;
@@ -3643,6 +3659,7 @@ void lobby_geometry_tests() {
                    s.kPaneX == 108 && s.kPaneTitleY == 282 && s.kPaneInfoY == 312 && s.kSeatY == 340 && s.kSeatStep == 22 &&
                    s.kSeatStatusX == 290 && s.kPaneNoteY == 432 && s.kPaneLoadoutY == 454,
                "geometry defaults: session_layout");
+        expect(s.kTabRuleDy == 18 && s.kTabRuleH == 2 && s.kTabFlightsW == 79 && s.kTabPilotsW == 65 && s.kTabRule == 0xbfbe86, "geometry defaults: the tab rules");
         expect(s.kColOffset[0] == 0 && s.kColOffset[1] == 160 && s.kColOffset[2] == 240 && s.kColOffset[3] == 325 && s.kColOffset[4] == 410 &&
                    s.kColLimit[0] == 0 && s.kColLimit[1] == 78 && s.kColLimit[2] == 80 && s.kColLimit[3] == 80 && s.kColLimit[4] == 130,
                "geometry defaults: the picker's columns");

@@ -22,6 +22,8 @@ inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
 /// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
+/// <summary>The system-menu icon: the last item of the four full screens, dropped when MenuSystem.ini has no [SystemPopupMenu].</summary>
+inline constexpr wchar_t kLobbySystemMenuItem[] = L"LazyLobbySystemMenu";
 
 /// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
 /// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
@@ -315,11 +317,13 @@ bool splice_main_screen_button(std::wstring& text);
 struct LobbyItemNumbers {
     struct Connect {
         int kBack = 0, kHost = 0, kJoin = 0, kCallsign = 0, kAddress = 0, kStatus = 0, kPassword = 0;
+        int kSysMenu = 0;  // the system-menu icon (optional: 0 when the ini or the splice left it out)
     } connect;
     struct Session {
         int kLeave = 0, kAction = 0, kMissionButton = 0, kHeader = 0, kSummary = 0, kTabFlights = 0, kTabPilots = 0, kListHint = 0;
         int kColHead = 0, kList = 0, kStatus = 0, kYouFly = 0, kPaneTitle = 0, kPaneInfo = 0, kPaneNote = 0, kPaneLoadout = 0;
         int kRowFirst = 0, kHostBriefing = 0, kReadyLabel = 0, kReadyOn = 0;
+        int kSysMenu = 0;
         int row_label(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + colour; }
         int row_button(int r) const { return kRowFirst + session_item::kRowItems * r + 3; }
         int row_status(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + 4 + colour; }
@@ -336,6 +340,7 @@ struct LobbyItemNumbers {
         int kFlightHead = 0, kPerf = 0, kLegHead = 0, kLeg = 0, kScrollBar = 0, kSpare = 0, kRange = 0, kReason = 0, kLoadout = 0, kChanges = 0;
         int kHint = 0, kMapNote = 0, kProbe = 0, kToHost = 0, kToJoin = 0;
         int kNewWp = 0, kTrash = 0, kEdit = 0, kPrev = 0, kNext = 0, kZoomIn = 0, kZoomOut = 0;
+        int kSysMenu = 0;
         int flight_item(int r, int what) const { return kFlight + brief_item::v2::kFlightItems * r + what; }
         int leg_item(int r, int what) const { return kLeg + brief_item::v2::kLegItems * r + what; }
     } brief;

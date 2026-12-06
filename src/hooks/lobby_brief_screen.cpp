@@ -1207,6 +1207,7 @@ void brief_screen_open() {
     }
     lobby_briefing_opened();  // the roster shows "In briefing"; the host and join screens' init closes it again
     brief_deco_open();
+    if (BR().kSysMenu > 0) M::set_enabled(BR().kSysMenu, false);  // a popup route out would skip leaving the session
     g_units.clear();
     g_units_read = false;
     g_units_axis_told = false;
@@ -1222,6 +1223,7 @@ void brief_screen_activate(bool on_top) {
     if (!on_top) brief_map_drop_scrolls();
     if (on_top) {
         // Back from the popup: the menu system restored the items' enabled flags, so the toolbar is set again, and the plan is read afresh.
+        if (BR().kSysMenu > 0) M::set_enabled(BR().kSysMenu, false);
         for (ToolSlot& s : g_tools) s.on = -1;
         g_loadout_on = -1;
         g_dirty = true;
