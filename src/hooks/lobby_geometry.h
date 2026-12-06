@@ -1,7 +1,6 @@
 #pragma once
 // The lobby screens' pixel layout and colours, read at run time from the [LazySF2LobbyLayout] section of the lobby ini (see
-// src/hooks/lobby/LazySF2Lobby.ini). Defaults are the values of session_layout, brief_layout::v2 and the deco palette (lobby_splice.h,
-// brief_deco.h), under the same names. Pure text parsing, unit tested.
+// src/hooks/lobby/LazySF2Lobby.ini). The defaults here are the built-in layout (the one in LazySF2Lobby.ini). Pure text parsing, unit tested.
 #include <cstdint>
 #include <string>
 #include <vector>

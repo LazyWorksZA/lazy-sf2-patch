@@ -12,16 +12,6 @@ namespace LazyWorks::SF2Patch::deco {
 
 using Segment = briefmap::Segment;
 
-/// <summary>Board palette (0x00RRGGBB).</summary>
-inline constexpr uint32_t kBack = 0x1b2026, kPanel = 0x232a31, kEdge = 0x4a5563, kAmber = 0xe8b04a, kAmberFill = 0x3a2f18,
-                          kBarBack = 0x14181d, kGood = 0x9ad08a, kWarn = 0xe8b04a, kTab = 0x2a3038;
-
-/// <summary>Row text colours: the game's selected colour (48,8,220), a red for rows with an issue and the default grey.</summary>
-inline constexpr uint32_t kTextSelected = 0x3008dc, kTextRed = 0xf0a8a0, kTextDefault = 0xb8c0c9;
-
-/// <summary>Board 20: the black top bar and hint strip, and the issue row (fill and outline).</summary>
-inline constexpr uint32_t kBlackBar = 0x050607, kIssueFill = 0x3a1f1f, kIssueEdge = 0xe5534b;
-
 /// <summary>A box: filled, outlined, or both (the outline is drawn over the fill).</summary>
 struct Box {
     int x = 0, y = 0, w = 0, h = 0;
@@ -61,14 +51,6 @@ inline std::vector<Segment> segments(const std::vector<Box>& boxes) {
         if (b.has_edge) edge_lines(out, b.x, b.y, b.w, b.h, b.edge);
     }
     return out;
-}
-
-/// <summary>A bar: its track (colours `track` and `edge`) and the part `fraction` (0..1, clamped) of it filled.</summary>
-inline void bar(std::vector<Box>& out, int x, int y, int w, int h, float fraction, uint32_t colour, uint32_t track, uint32_t edge) {
-    out.push_back(framed(x, y, w, h, track, edge));
-    const float f = (std::max)(0.0f, (std::min)(1.0f, fraction));
-    const int inner = static_cast<int>((w - 2) * f);
-    if (inner > 0) out.push_back(filled(x + 1, y + 1, inner, h - 2, colour));
 }
 
 }  // namespace LazyWorks::SF2Patch::deco
