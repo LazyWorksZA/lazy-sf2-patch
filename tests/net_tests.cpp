@@ -15946,6 +15946,20 @@ void map_units_tests() {
     expect(U::relation(1, 4, 7, 4) == 2, "units_relation: neutral involved");
     expect(U::relation(1 | 8, 1, 7, 4) == 1, "units_relation: bits outside the mask are ignored");
     {
+        U::Scene s = scene2();
+        expect(U::lines_up_with_plan(s, 2), "units_lines_up: same size");
+        expect(!U::lines_up_with_plan(s, 3), "units_lines_up: fewer records than the plan");
+        U::Flight filler = flight(2, 0, 0);
+        filler.flags = 0x1400;
+        s.flights.push_back(filler);
+        U::Flight help = flight(1, 0, 0);
+        help.flags = 0x1000000;
+        s.flights.push_back(help);
+        expect(U::lines_up_with_plan(s, 2), "units_lines_up: parked fillers and the help flight after the plan");
+        s.flights.push_back(flight(2, 0, 0));
+        expect(!U::lines_up_with_plan(s, 2), "units_lines_up: a real flight after the plan");
+    }
+    {
         const std::vector<U::Icon> v = U::unit_icons(scene2());
         expect(has(v, K::FriendAir, 50000, 60000, 1), "units_own_side_real_position: other flight at its position");
         expect(has(v, K::FriendAir, 1000, 2000, 0), "units_own_side_real_position: the viewer");

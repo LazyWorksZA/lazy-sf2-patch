@@ -101,6 +101,15 @@ inline void nudge(const std::vector<Icon>& placed, double d, double& x, double& 
 
 }  // namespace detail
 
+/// <summary>True when the mission's list starts with the plan's flights: at least <paramref name="plan_flights"/> records, and every record
+/// after them a parked filler or the help flight (they are added after load, never saved). See lazy-sf2-recon: recon-notes §24.4.</summary>
+inline bool lines_up_with_plan(const Scene& s, size_t plan_flights) {
+    if (s.flights.size() < plan_flights) return false;
+    for (size_t i = plan_flights; i < s.flights.size(); ++i)
+        if ((s.flights[i].flags & 0x1001000) == 0) return false;
+    return true;
+}
+
 /// <summary>The icons the stock map draws for the viewer's flight, in stock add order: naval, viewer, target area, other flights.</summary>
 inline std::vector<Icon> unit_icons(const Scene& s, double base_offset_m = 6000.0) {
     std::vector<Icon> out;

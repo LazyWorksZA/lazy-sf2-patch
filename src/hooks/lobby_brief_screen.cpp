@@ -236,7 +236,7 @@ void refresh_units(const M::Who& who) {
         }
         return;
     }
-    if (scene.flights.size() != g_plan.flights.size()) {  // the MSN's list and the brief's plan must line up, or the viewer could be an enemy
+    if (!units::lines_up_with_plan(scene, g_plan.flights.size())) {  // the MSN's list and the brief's plan must line up, or the viewer could be an enemy
         g_units.clear();
         g_units_read = false;
         g_units_retry_at = now + 1000;
