@@ -336,6 +336,7 @@ int g_bar_rows = -1;      // the rows the scroll bar's list holds (one per point
 int g_bar_top = 0;        // the bar's top row as we last pushed or read it
 bool g_bar_logged = false;  // "scroll bar moves the legs list" is logged once per session
 bool g_wheel_logged = false;  // "wheel scrolls the legs list" is logged once per brief session
+std::wstring g_map_tip;     // the map's hover text shown on the hint strip: a change redraws it at once
 int g_hover = 0;            // the item with a game tooltip under the pointer as last seen: a change redraws the hint at once
 bool g_tip_logged = false;  // the tooltip-over-hint line is logged once per brief session
 
@@ -533,7 +534,8 @@ void render(const M::Who& who, bool have) {
         g_tip_logged = true;
         LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
     }
-    txt(I::kHint, tip != 0 ? std::wstring() : picker::fit(hint, L::kHintChars));
+    g_map_tip = tip != 0 ? std::wstring() : brief_map_tip();
+    txt(I::kHint, tip != 0 ? std::wstring() : picker::fit(g_map_tip.empty() ? hint : g_map_tip, L::kHintChars));
     brief_deco_set(boxes);
 }
 
@@ -653,6 +655,8 @@ void map_state(BriefMapState* s) {
     s->selected_wp = g_st.wp;
     s->overview = false;
     s->issues = &g_issues;
+    s->metric = g_unit != 0;
+    s->clock_origin = world_mission_clock();
     s->units = &g_units;
     g_pickable.clear();
     for (const brief::Group& g : g_groups) g_pickable.insert(g_pickable.end(), g.flights.begin(), g.flights.end());
@@ -1273,6 +1277,7 @@ void brief_screen_frame() {
         g_hover = hover;
         g_dirty = true;
     }
+    if (hover == 0 && brief_map_tip() != g_map_tip) g_dirty = true;
     sync_bar();
     if (g_dirty || now >= g_next) {
         g_next = now + 500;

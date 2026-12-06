@@ -16213,6 +16213,7 @@ void map_tips_tests() {
         expect(T::waypoint_tip(en, f, 0, false, L"") == V({L"Waypoint 1", L"TAXI", L"10000 ft", L"Loiter Time: 5:00"}),
                "tips_wp: no speed, no timing, the route's own command name");
     }
+    expect(T::one_line({L"A", L"B", L"C"}) == L"A \u00B7 B \u00B7 C" && T::one_line({L"A"}) == L"A" && T::one_line({}).empty(), "tips_one_line");
     expect(T::mission_index("strike") == 4 && T::mission_index("TRANSPORT") == 12 && T::mission_index("BOGUS") == -1, "tips_index: mission");
     expect(T::command_index(R::Cmd::Takeoff) == 5 && T::command_index(R::Cmd::Marshal) == 3 && T::command_index(R::Cmd::Other) == -1,
            "tips_index: command");

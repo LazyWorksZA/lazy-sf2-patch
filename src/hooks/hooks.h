@@ -190,6 +190,8 @@ struct BriefMapState {
     const std::vector<route::Issue>* issues = nullptr;  // the plan checks: a leg into a waypoint with an issue is drawn red
     const std::vector<units::Icon>* units = nullptr;    // the stock map's unit icons (map_units.h); null draws none
     const std::vector<int>* pickable = nullptr;         // the flights a click on their square selects (every tab's); null: `flights`
+    bool metric = false;                                // the player's display unit is metric (the hover text)
+    int clock_origin = -1;                              // the mission clock's origin for arrival times (see brief::clock_text)
     uint32_t serial = 0;
 };
 /// <summary>What the map saw the pilot do: a click on a waypoint or on a route, a drag dropped, or a wheel notch with the cursor outside the map
@@ -207,6 +209,8 @@ void brief_map_frame(const BriefMapState& state);
 /// <summary>brief_map.cpp: destroys every node (the screen's Exit and the lobby session's end; off the menu thread it only asks).</summary>
 void brief_map_close();
 void brief_map_zoom_step(int delta);
+/// <summary>brief_map.cpp, menu thread: the hover text of the unit or waypoint under the pointer as one line; empty when none (or a press, drag or pan).</summary>
+std::wstring brief_map_tip();
 /// <summary>brief_map.cpp, menu thread: a menu event of the brief screen (the left button: click, drag, pan; the wheel zooms).</summary>
 void brief_map_event(const int* ev);
 /// <summary>brief_map.cpp, menu thread: the next click or dropped drag, oldest first; false when none.</summary>

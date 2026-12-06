@@ -167,6 +167,13 @@ inline std::vector<std::wstring> flight_tip(const Strings& s, const route::Fligh
     return out;
 }
 
+/// <summary>The parts joined for the hint strip with " | ".</summary>
+inline std::wstring one_line(const std::vector<std::wstring>& lines) {
+    std::wstring out;
+    for (const std::wstring& l : lines) out += (out.empty() ? L"" : L" \u00B7 ") + l;
+    return out;
+}
+
 inline std::vector<std::wstring> naval_tip(const Strings& s, bool friendly) { return {friendly ? s.friendly_naval : s.enemy_naval}; }
 
 inline std::vector<std::wstring> target_tip(const Strings& s, const std::wstring& area) { return {detail::with(s.target_area, area)}; }

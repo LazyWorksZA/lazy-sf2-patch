@@ -21,6 +21,8 @@
 #include "hooks/lobby_brief.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/map_tips.h"
+#include "hooks/mission_content.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -166,6 +168,10 @@ std::vector<units::Icon> g_units;
 IconNode g_slot_sq[kSlots], g_sel_sq, g_sel_frame, g_hov_sq[kHoverKinds], g_hov_frame;
 std::vector<B::Px> g_unit_px;  // parallel to g_units: the spread screen position; an icon not drawn sits far off, so it is never hit
 int g_hover_icon = -1;
+tips::Strings g_tip_text;  // read from the game once per open (the first tip asked)
+bool g_tip_text_ready = false;
+bool g_metric = false;
+int g_clock_origin = -1;
 bool g_layers_told = false, g_slots_told = false;
 bool g_units_full_told = false;
 std::vector<int> g_editable;
@@ -724,6 +730,7 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
     g_units.clear();
     g_unit_px.clear();
     g_hover_icon = -1;
+    g_tip_text_ready = false;
     g_layers_told = g_slots_told = false;
     g_notches = 0;
     g_key = Key{};
@@ -984,6 +991,8 @@ void brief_map_frame(const BriefMapState& s) {
     if (g_selected == g_keep_view_for) g_keep_view_for = -1;
     g_selected_wp = s.selected_wp;
     g_overview = s.overview;
+    g_metric = s.metric;
+    g_clock_origin = s.clock_origin;
     if (s.editable) g_editable = *s.editable;
     else g_editable.clear();
     if (g_drag.active) {
@@ -1031,6 +1040,50 @@ void brief_map_frame(const BriefMapState& s) {
     if (k == g_key) return;
     g_key = k;
     apply();
+}
+
+std::wstring brief_map_tip() {
+    if (!g_open || !g_ok || !g_inp || g_press.on || g_drag.active || g_panning) return L"";
+    B::Px p;
+    if (!cursor(&p) || !in_rect(p)) return L"";
+    if (!g_tip_text_ready) {
+        g_tip_text_ready = true;
+        int found = 0, total = 0;
+        g_tip_text = tips::from_game([&](const wchar_t* file, const wchar_t* key) -> const wchar_t* {
+            ++total;
+            const wchar_t* t = game_text(file, key);
+            if (t && *t) ++found;
+            return t;
+        });
+        LOG("map tips: %d of %d texts from the game, the rest in English", found, total);
+    }
+    const auto plan_flight = [](int f) -> const route::Flight* {
+        return f >= 0 && static_cast<size_t>(f) < g_plan.flights.size() ? &g_plan.flights[static_cast<size_t>(f)] : nullptr;
+    };
+    if (!g_overview && g_selected >= 0 && std::find(g_flights.begin(), g_flights.end(), g_selected) != g_flights.end()) {
+        const std::vector<int> only_selected{g_selected};
+        if (const auto wp = B::pick_waypoint(g_plan, only_selected, g_theatre, g_view, p, kPickWp)) {
+            if (const route::Flight* f = plan_flight(wp->flight))
+                return tips::one_line(tips::waypoint_tip(g_tip_text, *f, wp->wp, g_metric, brief::clock_text(route::arrival(*f, wp->wp), g_clock_origin)));
+        }
+    }
+    if (g_hover_icon < 0 || static_cast<size_t>(g_hover_icon) >= g_units.size()) return L"";
+    const units::Icon& ic = g_units[static_cast<size_t>(g_hover_icon)];
+    switch (ic.kind) {
+    case units::Kind::FriendAir:
+    case units::Kind::EnemyAir:
+        if (const route::Flight* f = plan_flight(ic.flight))
+            return tips::one_line(tips::flight_tip(g_tip_text, *f, ic.kind == units::Kind::FriendAir, aircraft_full_name(f->type)));
+        return L"";
+    case units::Kind::FriendNaval:
+    case units::Kind::EnemyNaval: return tips::one_line(tips::naval_tip(g_tip_text, ic.kind == units::Kind::FriendNaval));
+    case units::Kind::TargetArea:
+        // The icon has no flight; the selected flight's target area stands in (the viewer's, in practice).
+        if (const route::Flight* f = plan_flight(g_selected); f && !f->target_area.empty())
+            return tips::one_line(tips::target_tip(g_tip_text, picker::wide(f->target_area)));
+        return L"";
+    }
+    return L"";
 }
 
 void brief_map_event(const int* ev) {
