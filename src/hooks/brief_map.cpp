@@ -48,7 +48,7 @@ constexpr const wchar_t* kIconFile[kIconKinds] = {L"WaypointIcon.tga", L"Waypoin
 constexpr wchar_t kHighlightFile[] = L"HighlightIcon.tga";
 constexpr int kIconSize[kIconKinds] = {16, 16, 22};
 constexpr int kFrameSize = 34;  // the selection frame (HighlightIcon.tga) around a flight's square
-constexpr int kRingRadius = 11, kRingSegments = 16;  // the green ring around the selected (or dragged) waypoint, drawn as lines
+constexpr uint32_t kSelGreen = 0x0040d040;
 // The stock Planning Map's unit icons (24-bit BMPs, no alpha: they draw as squares, as on the stock map) and the target area TGA.
 constexpr int kUnitKinds = 5, kUnitPoolAir = 64, kUnitPoolNaval = 16;
 constexpr int kUnitAirSize = 32, kTargetAreaSize = 64, kPickUnit = kUnitAirSize / 2;
@@ -154,7 +154,6 @@ void* g_line = nullptr;
 void* g_slot_line[kSlots] = {};  // slot k's line node, created before slot k's square
 void* g_sel_line = nullptr;        // the selected flight's route, in front of the listed slots
 void* g_hov_line = nullptr;        // a hovered listed flight's route, in front of the selected one
-void* g_ring_line = nullptr;  // over the waypoint icons: the selected waypoint's green ring
 TextNode g_text[kPool];
 IconNode g_icon[kIconKinds][kIconPool];
 bool g_icons_ok = false;
@@ -265,7 +264,6 @@ std::vector<void**> all_lines() {
     for (void*& l : g_slot_line) v.push_back(&l);
     v.push_back(&g_sel_line);
     v.push_back(&g_hov_line);
-    v.push_back(&g_ring_line);
     return v;
 }
 
@@ -663,16 +661,7 @@ void apply() {
                 text_colour = kAmber;
             }
             put_marker(kMarker, colour, text, text_colour, p, kind);
-            if (is_drag || static_cast<int>(i) == g_selected_wp) {
-                for (int seg = 0; seg < kRingSegments; ++seg) {
-                    const double a0 = 6.283185307179586 * seg / kRingSegments, a1 = 6.283185307179586 * (seg + 1) / kRingSegments;
-                    B::detail::Pt a{p.x + kRingRadius * std::cos(a0), p.y + kRingRadius * std::sin(a0)};
-                    B::detail::Pt b{p.x + kRingRadius * std::cos(a1), p.y + kRingRadius * std::sin(a1)};
-                    if (B::detail::clip(a, b, g_rect.l, g_rect.t, g_rect.r, g_rect.b))
-                        dsp::line_add(g_ring_line, {static_cast<int>(std::lround(a.x)), static_cast<int>(std::lround(a.y)), static_cast<int>(std::lround(b.x)),
-                                                    static_cast<int>(std::lround(b.y)), 2, dsp::line_colour(B::kLegGreen)});
-                }
-            }
+            if (is_drag || static_cast<int>(i) == g_selected_wp) put_marker(kMarker, kSelGreen, std::wstring(), kLabelColour, p, -1);
         }
     }
     if (dragging) {  // where the point was
@@ -834,10 +823,6 @@ void brief_map_open(int rect_x, int rect_y, int rect_w, int rect_h, int note_ite
                 n = IconNode{};
             }
         LOG("brief map: the stock waypoint icons could not be loaded; glyph markers are used");
-    }
-    if (!make_line(&g_ring_line)) {
-        fail("the waypoint ring line node could not be created", L"The map could not be drawn.");
-        return;
     }
 
     dsp::TextStyle style{};
