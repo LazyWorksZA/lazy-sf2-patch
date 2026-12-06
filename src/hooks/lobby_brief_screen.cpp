@@ -321,17 +321,6 @@ bool plan_frozen() {
     return world_lobby_roster(&m, &rtt) && (m.launch_seq & net::kLaunchFlying) != 0;
 }
 
-/// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is
-/// over it); the numbers are the ini's.</summary>
-bool has_info_text(int item) {
-    const auto& b = BR();
-    if (item == b.kBack || item == b.kReady || item == b.kScrollBar || item == b.kLoadout || item == b.kChanges) return true;
-    if (item >= b.kTab && item < b.kTab + I::kTabs) return true;
-    if (item >= b.kFlight && item < b.kFlightHead) return (item - b.kFlight) % I::kFlightItems == I::kFlBtn;
-    if (item >= b.kLeg && item < b.kScrollBar) return (item - b.kLeg) % I::kLegItems == I::kLgBtn;
-    return item >= b.kNewWp && item <= b.kZoomOut;
-}
-
 /// <summary>Enables or disables each toolbar button by its rule; the game is only called when a value changes.</summary>
 void update_tools(const M::Who& who) {
     const bool can = brief::can_edit(who.host, who.you, who.seats, g_st.flight);
@@ -546,7 +535,7 @@ void render(const M::Who& who, bool have) {
     std::wstring hint = brief::strip_hint(g_note, GetTickCount64() < g_note_until, !who.host && who.ready, g_ready_since, g_edits);
     if (hint.empty()) hint = L"Click a flight or a waypoint to show it on the map.";
     // The game draws an item's info text on the bottom line over this strip: blank ours while the pointer is on such an item.
-    const int tip = M::hovered_item_where(has_info_text, I::kCount);
+    const int tip = M::hovered_item_where(brief_has_info_text, I::kCount);
     if (tip != 0 && !g_tip_logged) {
         g_tip_logged = true;
         LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
@@ -1293,7 +1282,7 @@ void brief_screen_frame() {
     const ULONGLONG now = GetTickCount64();
     static M::Who who;
     static bool have = false;
-    const int hover = M::hovered_item_where(has_info_text, I::kCount);
+    const int hover = M::hovered_item_where(brief_has_info_text, I::kCount);
     if (hover != g_hover) {
         g_hover = hover;
         g_dirty = true;

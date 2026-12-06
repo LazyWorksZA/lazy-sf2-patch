@@ -1711,8 +1711,8 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
         LOG("lobby: popup init: MNU service again=%p brief's=%p, asked kind %d", again, g_mnu, static_cast<int>(asked));
         // Identified by the request (same sys as the live brief), not by the service pointer: live 2026-12-05 `again != g_mnu` rejected every popup.
         if (asked != PopupKind::None) {
-            const bool confirmed = asked == PopupKind::Edit ? item_iface(brief_item::popup::kSpeed, kIfaceEdit) != nullptr
-                                                           : list_of(brief_item::changes::kProbe) != nullptr;
+            const bool confirmed = asked == PopupKind::Edit ? item_iface(lobby_items().popup.kSpeed, kIfaceEdit) != nullptr
+                                                           : list_of(lobby_items().changes.kProbe) != nullptr;
             LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
                 confirmed ? "resolves" : "does not resolve");
             g_popup_kind = asked;

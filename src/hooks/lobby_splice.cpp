@@ -460,6 +460,15 @@ bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out) {
     return !out.empty();
 }
 
+bool brief_has_info_text(int item) {
+    const auto& b = lobby_items().brief;
+    if (item == b.kBack || item == b.kReady || item == b.kScrollBar || item == b.kLoadout || item == b.kChanges) return true;
+    if (item >= b.kTab && item < b.kTab + brief_item::v2::kTabs) return true;
+    if (item >= b.kFlight && item < b.kFlightHead) return (item - b.kFlight) % brief_item::v2::kFlightItems == brief_item::v2::kFlBtn;
+    if (item >= b.kLeg && item < b.kScrollBar) return (item - b.kLeg) % brief_item::v2::kLegItems == brief_item::v2::kLgBtn;
+    return item >= b.kNewWp && item <= b.kZoomOut;
+}
+
 const LobbyItemNumbers& lobby_items() { return items_store(); }
 void set_lobby_items(const LobbyItemNumbers& items) { items_store() = items; }
 

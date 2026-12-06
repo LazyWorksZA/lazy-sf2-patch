@@ -348,14 +348,6 @@ inline constexpr Range kGroups[] = {
     {kMapNote, 1},    {kProbe, 1},         {kToHost, 1},                          {kToJoin, 1},     {kNewWp, 7},
 };
 
-/// <summary>Whether the splice gave the item an InfoTextStringID (the game then draws that text on the bottom line while the pointer is over it).</summary>
-inline constexpr bool has_info_text(int item) {
-    if (item == kBack || item == kReady || item == kScrollBar || item == kLoadout || item == kChanges) return true;
-    if (item >= kTab && item < kTab + kTabs) return true;
-    if (item >= kFlight && item < kFlightHead) return (item - kFlight) % kFlightItems == kFlBtn;
-    if (item >= kLeg && item < kScrollBar) return (item - kLeg) % kLegItems == kLgBtn;
-    return item >= kNewWp && item <= kZoomOut;
-}
 }  // namespace v2
 
 /// <summary>The edit popup's MenuItemNNN numbers (board 21). A popup is a screen of its own: its numbers start at 1 and are looked up on
@@ -481,6 +473,10 @@ std::wstring lobby_ini_default();
 /// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
 const LobbyItemNumbers& lobby_items();
 void set_lobby_items(const LobbyItemNumbers& items);
+
+/// <summary>Whether the brief screen's item (by lobby_items()) has an InfoTextStringID: the game then draws that text on the bottom
+/// line while the pointer is over it.</summary>
+bool brief_has_info_text(int item);
 
 /// <summary>
 /// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor
