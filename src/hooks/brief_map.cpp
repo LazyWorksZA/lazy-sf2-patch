@@ -888,7 +888,12 @@ void brief_map_event(const int* ev) {
                 }
             }
             if (g_press.kind == Press::Kind::None) {
-                const int fi = B::pick_unit(g_units_shown, g_flights, g_theatre, g_view, p, kPickUnit);
+                std::vector<B::Px> at;
+                for (const units::Icon& ic : g_units_shown) at.push_back(B::to_screen(g_theatre, g_view, static_cast<float>(ic.x), static_cast<float>(ic.y)));
+                const int hit = B::hit_icon(B::layer_order(g_units_shown, g_flights, g_selected, -1), at, p, kPickUnit);
+                const int fi = hit >= 0 && g_units_shown[static_cast<size_t>(hit)].kind == units::Kind::FriendAir && in_list_of(g_flights, g_units_shown[static_cast<size_t>(hit)].flight)
+                                   ? g_units_shown[static_cast<size_t>(hit)].flight
+                                   : -1;
                 if (fi >= 0) {
                     g_press.kind = Press::Kind::Route;
                     g_press.flight = fi;

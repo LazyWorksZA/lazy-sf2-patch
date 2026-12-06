@@ -12943,17 +12943,6 @@ void brief_map_tests() {
                    M::movable(wp(R::Cmd::Initial, 0, 0)) && M::movable(wp(R::Cmd::Marshal, 0, 0)),
                "brief map: which commands move");
     }
-    {   // units_pick: the friendly-air icon under the cursor
-        namespace U = LazyWorks::SF2Patch::units;
-        const M::Px at = M::to_screen(th, v, 500000, 500000);
-        std::vector<U::Icon> ic = {{U::Kind::FriendAir, 500000, 500000, 2}, {U::Kind::FriendAir, 500000, 500000, 5}};
-        expect(M::pick_unit(ic, {2, 5}, th, v, at, 16) == 5, "units_pick: the topmost (last) icon wins");
-        expect(M::pick_unit(ic, {2}, th, v, at, 16) == 2, "units_pick: only listed flights");
-        std::vector<U::Icon> en = {{U::Kind::EnemyAir, 500000, 500000, 3}};
-        expect(M::pick_unit(en, {3}, th, v, at, 16) == -1, "units_pick: enemy icons are not picked");
-        expect(M::pick_unit(ic, {2, 5}, th, v, M::Px{at.x + 17, at.y}, 16) == -1, "units_pick: 17 px away misses");
-        expect(M::pick_unit(ic, {2, 5}, th, v, M::Px{at.x + 15, at.y - 15}, 16) == 5, "units_pick: 15 px away hits");
-    }
     {   // picking, moving, dimming, and the flat shapes
         R::Plan pp;
         pp.flights.resize(2);
@@ -16118,6 +16107,41 @@ void map_units_tests() {
         U::Scene s = scene2();
         s.viewer = -1;
         expect(U::unit_icons(s).empty(), "units_no_viewer: nothing");
+    }
+    {   // units_spread, units_layers, units_hit: the pure icon rules
+        namespace M = LazyWorks::SF2Patch::briefmap;
+        std::vector<M::Px> at = {{100, 100}, {100, 100}, {100, 100}};
+        M::spread_px(at, {true, true, true}, 32);
+        expect(at[0].x == 100 && at[0].y == 100 && at[1].x == 132 && at[1].y == 100 && at[2].x == 132 && at[2].y == 68, "units_spread: three stacked icons fan out E then NE");
+        std::vector<M::Px> nb = {{100, 100}, {100, 100}};
+        M::spread_px(nb, {false, true}, 32);
+        expect(nb[0].x == 100 && nb[0].y == 100 && nb[1].x == 100 && nb[1].y == 100, "units_spread: a non-blocking icon neither moves nor blocks");
+        std::vector<M::Px> apart = {{100, 100}, {200, 100}};
+        M::spread_px(apart, {true, true}, 32);
+        expect(apart[0].x == 100 && apart[1].x == 200 && apart[1].y == 100, "units_spread: icons 100 px apart stay");
+
+        const std::vector<U::Icon> ic = {{U::Kind::TargetArea, 0, 0, -1}, {U::Kind::EnemyAir, 0, 0, 5}, {U::Kind::FriendAir, 0, 0, 2},
+                                         {U::Kind::FriendAir, 0, 0, 0},   {U::Kind::FriendAir, 0, 0, 1}, {U::Kind::FriendNaval, 0, 0, -1}};
+        auto lo = M::layer_order(ic, {0, 1, 2}, 1, -1);
+        expect(lo.size() == 6 && lo[0].icon == 0 && lo[0].band == M::Band::Target && lo[1].icon == 1 && lo[1].band == M::Band::Background &&
+                   lo[2].icon == 5 && lo[2].band == M::Band::Background && lo[3].icon == 3 && lo[3].band == M::Band::Listed && lo[3].slot == 0 &&
+                   lo[4].icon == 2 && lo[4].band == M::Band::Listed && lo[4].slot == 2 && lo[5].icon == 4 && lo[5].band == M::Band::Selected,
+               "units_layers: target, background, listed by slot, selected");
+        lo = M::layer_order(ic, {0, 1, 2}, 1, 1);
+        expect(lo.size() == 6 && lo[5].icon == 1 && lo[5].band == M::Band::Hovered && lo[4].icon == 4 && lo[4].band == M::Band::Selected &&
+                   std::none_of(lo.begin(), lo.end(), [](const M::Layer& l) { return l.icon == 1 && l.band == M::Band::Background; }),
+               "units_layers: the hovered icon is last and leaves its band");
+        lo = M::layer_order(ic, {0, 1, 2}, 1, 4);
+        expect(lo.size() == 6 && lo[5].icon == 4 && lo[5].band == M::Band::Selected &&
+                   std::none_of(lo.begin(), lo.end(), [](const M::Layer& l) { return l.band == M::Band::Hovered; }),
+               "units_layers: the selected icon stays Selected when hovered");
+
+        const std::vector<M::Px> pos = {{50, 50}, {100, 100}, {110, 100}};
+        const std::vector<M::Layer> ord = {{0, M::Band::Target, -1}, {1, M::Band::Background, -1}, {2, M::Band::Background, -1}};
+        expect(M::hit_icon(ord, pos, M::Px{105, 100}, 16) == 2, "units_hit: the later icon in order wins");
+        expect(M::hit_icon(ord, pos, M::Px{100 - 17, 100}, 16) == -1, "units_hit: 17 px away misses");
+        expect(M::hit_icon(ord, pos, M::Px{100 - 16, 100 + 16}, 16) == 1, "units_hit: 16 px away hits");
+        expect(M::hit_icon(ord, pos, M::Px{50, 50}, 16) == -1, "units_hit: a target area is ignored");
     }
 }
 
