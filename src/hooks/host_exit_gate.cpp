@@ -20,6 +20,22 @@ constexpr size_t kRvaExitFlight = 0x2c60;
 using ExitFlight_t = void(__stdcall*)(int command, int flags, void* ctx);
 ExitFlight_t o_exit = nullptr;
 HMODULE g_base = nullptr;
+
+/// <summary>The target still carries MinHook's JMP rel32 (readable: false when the image is gone).</summary>
+bool hook_present(const BYTE* target) {
+    __try {
+        return *target == 0xE9;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool still_flight_engine(HMODULE base) {
+    HMODULE h = nullptr;
+    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                              reinterpret_cast<LPCWSTR>(base), &h) &&
+           h == base;
+}
 SRWLOCK g_lock = SRWLOCK_INIT;
 EscGate g_gate;  // the game thread only
 
@@ -41,10 +57,11 @@ void host_exit_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"FlightEngine.dll");
     if (!m) return;
     auto* target = static_cast<const BYTE*>(at_rva(m, kRvaExitFlight));
-    if (m == g_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
+    if (m == g_base && hook_present(target)) return;  // hooked (MinHook writes a JMP rel32)
     AcquireSRWLockExclusive(&g_lock);
     static HMODULE bad = nullptr;
-    if (!(m == g_base && *target == 0xE9) && m != bad) {
+    if (!(m == g_base && hook_present(target)) && m != bad) {
+        if (g_base && g_base != m && still_flight_engine(g_base)) (void)MH_RemoveHook(at_rva(g_base, kRvaExitFlight));  // the old image's entry
         if (!is_expected_build(m, kFeStamp, kFeSize, "FlightEngine.dll")) {
             bad = m;
             g_base = nullptr;

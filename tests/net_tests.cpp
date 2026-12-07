@@ -10699,7 +10699,7 @@ void jet_frame_tests() {
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
                static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 48,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47 and WorldEnd 48 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -11672,6 +11672,9 @@ void world_end_applies_tests() {
     expect(!cl::world_end_applies(0x12345679u, 7, 0x12345678u, 7, false), "world_end_applies_other_mission: not ours");
     expect(!cl::world_end_applies(0x12345678u, 8, 0x12345678u, 7, false), "world_end_applies_other_launch: not ours");
     expect(!cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, true), "world_end_applies_already_ended: only once");
+    expect(cl::rewelcome_remote_again(cl::HandBack::SessionLost, true) && !cl::rewelcome_remote_again(cl::HandBack::WorldEnd, true) &&
+               !cl::rewelcome_remote_again(cl::HandBack::None, true) && !cl::rewelcome_remote_again(cl::HandBack::SessionLost, false),
+           "rewelcome_remote_again: only a loss-caused hand-back is undone by a Welcome into the same flight");
     expect(cl::hand_back_retry_due(true, true, true, false, 12.0, 12.0) && !cl::hand_back_retry_due(true, true, true, false, 11.9, 12.0) &&
                !cl::hand_back_retry_due(false, true, true, false, 20.0, 0) && !cl::hand_back_retry_due(true, false, true, false, 20.0, 0) &&
                !cl::hand_back_retry_due(true, true, false, false, 20.0, 0) && !cl::hand_back_retry_due(true, true, true, true, 20.0, 0),

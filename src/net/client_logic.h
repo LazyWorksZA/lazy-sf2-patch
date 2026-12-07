@@ -264,4 +264,10 @@ constexpr bool hand_back_retry_due(bool pending, bool flying, bool remote, bool 
     return pending && flying && remote && !ended && now >= next_try;
 }
 
+/// <summary>How a client's world was handed back to its own AI.</summary>
+enum class HandBack { None, SessionLost, WorldEnd };
+/// <summary>A Welcome into the same flight after a hand-back caused by a lost session puts the world remote again (the
+/// host is still flying and resyncs us); a hand-back by the host's WorldEnd stays final for that flight.</summary>
+constexpr bool rewelcome_remote_again(HandBack kind, bool ended) { return ended && kind == HandBack::SessionLost; }
+
 }  // namespace LazyWorks::SF2Patch::net::client_logic
