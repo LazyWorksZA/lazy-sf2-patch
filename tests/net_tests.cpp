@@ -89,6 +89,7 @@
 #include "net/sealed_io.h"
 #include "net/client_core.h"
 #include "net/client_logic.h"
+#include "hooks/esc_gate.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
@@ -11677,6 +11678,16 @@ void world_end_applies_tests() {
            "session_end_no_hand_back: a new flight, a puppet or replay run, our leaving and the shutdown do not");
 }
 
+void esc_gate_tests() {
+    LazyWorks::SF2Patch::hooks::EscGate g;
+    expect(g.press(10.0, false) && g.press(10.1, false), "esc_gate_unarmed: passes");
+    expect(!g.press(20.0, true), "esc_gate_first: swallowed");
+    expect(g.press(22.9, true), "esc_gate_second_in_window: +2.9 s passes");
+    expect(!g.press(30.0, true), "esc_gate_after_pass: the next is a first again");
+    expect(!g.press(33.1, true) && g.press(34.0, true), "esc_gate_late_second: +3.1 s is a new first, the one after passes");
+    expect(!g.press(40.0, true) && !g.press(40.05, true) && g.press(41.0, true), "esc_gate_same_press: a doubled call 50 ms later is the same press");
+}
+
 void clock_ground_tests() {
     tprintf("mission clock and parked copies (handover tasks 1 and 2)\n");
     MissionClockMsg m{};
@@ -17484,6 +17495,7 @@ int main(int argc, char** argv) {
     clock_ground_tests();
     world_end_tests();
     world_end_applies_tests();
+    esc_gate_tests();
     seat_takeover_tests();
     handover_tests();
     bot_world_join_tests();
