@@ -5,6 +5,9 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **When the host leaves the flight, you fly on.** In a lobby session, when the host ends its flight, the pilots still flying now get their world back with their own AI, and a line on screen says so ("The host has left the flight. You fly on alone."). Before, they kept following a world that no longer moved. A pilot whose connection to the host is lost mid-flight (the host's game crashes, or the network drops; it takes about 5 seconds to notice) gets the same: the world goes back to the AI and the line says "The host is not answering. You fly on alone." **Protocol version 24:** every PC in a session needs this same build.
+- **The host's Esc asks twice.** While other pilots fly, the host's first Esc only shows "Pilots still flying: press Esc again to end the mission for everyone."; a second Esc within 3 seconds ends the host's flight. With nobody else flying, Esc works as before.
+
 ## 1.2.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
