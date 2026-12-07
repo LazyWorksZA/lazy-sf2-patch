@@ -2026,7 +2026,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v23") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v24") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -10643,7 +10643,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 47,
+               kWorldTypeLast == 48,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -10697,7 +10697,7 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 47,
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 48,
            "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
     StateMsg s{};
     s.client_id = 3;
@@ -11645,6 +11645,23 @@ void damage_tests() {
            "loopback: the host's damage reaches the client on each change (reliable), and its flares");
     expect(sent && sv.res.damage_rx == 1 && sv.res.last_rx_level == 4 && sv.res.cm_rx == 1,
            "loopback: the client's damage and chaff reach the host");
+}
+
+void world_end_tests() {
+    tprintf("WorldEnd message (host exit task 1)\n");
+    WorldEndMsg m{};
+    m.mission_id = 0x12345678u;
+    m.launch_seq = 7;
+    m.reason = 1;
+    uint8_t b[32];
+    const size_t n = encode(m, b, sizeof(b));
+    WorldEndMsg r{};
+    expect(n == 13 && peek_world_type(b, n) == 48 && decode(b, n, r) == Status::Ok && r.mission_id == 0x12345678u &&
+               r.launch_seq == 7 && r.reason == 1,
+           "world_end_roundtrip: 13 bytes, type 48, the fields survive");
+    WorldEndMsg s{};
+    expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
+    expect(kWorldTypeLast == 48 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48, the last");
 }
 
 void clock_ground_tests() {
@@ -14276,7 +14293,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 47 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 48 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -17346,7 +17363,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 23 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 24 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -17452,6 +17469,7 @@ int main(int argc, char** argv) {
     stores_tests();
     damage_tests();
     clock_ground_tests();
+    world_end_tests();
     seat_takeover_tests();
     handover_tests();
     bot_world_join_tests();

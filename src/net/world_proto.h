@@ -45,8 +45,9 @@ enum class WorldType : uint8_t {
     AircraftLoadout = 46, // the stores of one aircraft of the mission, reliable, on the lobby's fetch connections: a pilot's
                           // edit to the host, the host's table to every pilot, answering its status (v18)
     RouteEdit = 47,       // a flight lead's route edit (whole flight states), same paths as AircraftLoadout (v22)
+    WorldEnd = 48,        // host to clients, reliable: the host's flight ended, take the world back (v24)
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 47;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 48;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -1167,6 +1168,19 @@ struct MissionClockMsg {
 static_assert(sizeof(MissionClockMsg) == 20);  // 4:2 peer, 6:2 seq, 8:4 owner ms, 12:4 clock, 16:4 second clock
 size_t encode(const MissionClockMsg& m, uint8_t* out, size_t cap);
 Status decode(const uint8_t* data, size_t len, MissionClockMsg& out);
+
+#pragma pack(push, 1)
+/// <summary>The host's flight ended: its clients take their world back. reason 1 = the host left the flight.</summary>
+struct WorldEndMsg {
+    Header h;
+    uint32_t mission_id;
+    uint32_t launch_seq;
+    uint8_t reason;
+};
+#pragma pack(pop)
+static_assert(sizeof(WorldEndMsg) == 13);  // 4:4 mission, 8:4 launch, 12:1 reason
+size_t encode(const WorldEndMsg& m, uint8_t* out, size_t cap);
+Status decode(const uint8_t* data, size_t len, WorldEndMsg& out);
 inline uint32_t clock_to_wire(float s) { return s > 0.0f ? static_cast<uint32_t>(static_cast<double>(s) * 1000.0 + 0.5) : 0; }
 
 /// <summary>Corrections smaller than this are left to drift (the clocks run at the same game rate).</summary>

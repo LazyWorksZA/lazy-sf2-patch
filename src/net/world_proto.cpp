@@ -441,6 +441,8 @@ Status decode(const uint8_t* d, size_t n, SeatStateMsg& out) {
 }
 size_t encode(const MissionClockMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::MissionClock, o, c); }
 Status decode(const uint8_t* d, size_t n, MissionClockMsg& out) { return decode_fixed(d, n, WorldType::MissionClock, out); }
+size_t encode(const WorldEndMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::WorldEnd, o, c); }
+Status decode(const uint8_t* d, size_t n, WorldEndMsg& out) { return decode_fixed(d, n, WorldType::WorldEnd, out); }
 size_t encode(const DamageStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::DamageState, o, c); }
 Status decode(const uint8_t* d, size_t n, DamageStateMsg& out) {
     DamageStateMsg m;
