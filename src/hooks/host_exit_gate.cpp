@@ -39,17 +39,22 @@ void __stdcall h_exit(int command, int flags, void* ctx) {
 
 void host_exit_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"FlightEngine.dll");
-    if (!m || m == g_base) return;
+    if (!m) return;
+    auto* target = static_cast<const BYTE*>(at_rva(m, kRvaExitFlight));
+    if (m == g_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
     AcquireSRWLockExclusive(&g_lock);
     static HMODULE bad = nullptr;
-    if (m != g_base && m != bad) {
+    if (!(m == g_base && *target == 0xE9) && m != bad) {
         if (!is_expected_build(m, kFeStamp, kFeSize, "FlightEngine.dll")) {
             bad = m;
+            g_base = nullptr;
             LOG("host exit: FlightEngine.dll not hooked (build); the host's Esc ends the flight at once");
         } else {
-            void* target = at_rva(m, kRvaExitFlight);
-            (void)MH_RemoveHook(target);  // an entry left by an earlier image at this base
-            if (create_and_enable(target, reinterpret_cast<void*>(&h_exit), reinterpret_cast<void**>(&o_exit),
+            if (g_base) LOG("host exit: FlightEngine.dll was reloaded%s; hooking the Esc callback again", m == g_base ? " at the same base" : "");
+            g_base = nullptr;
+            void* t = at_rva(m, kRvaExitFlight);
+            (void)MH_RemoveHook(t);  // an entry left by an earlier image at this base
+            if (create_and_enable(t, reinterpret_cast<void*>(&h_exit), reinterpret_cast<void**>(&o_exit),
                                   "FlightEngine EXIT_FLIGHT callback"))
                 g_base = m;
         }
