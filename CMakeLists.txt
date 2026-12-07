@@ -129,6 +129,8 @@ add_library(lazysf2 SHARED
     src/hooks/stores_sync.cpp
     src/hooks/damage_sync.cpp
     src/hooks/mission_clock.cpp
+    src/hooks/flight_msg.cpp
+    src/hooks/host_exit_gate.cpp
     src/hooks/remote_ground.cpp
     src/hooks/seat_takeover.cpp
     src/hooks/handover.cpp

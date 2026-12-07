@@ -244,4 +244,30 @@ private:
     int resets_ = 0, steps_ = 0, pongs_ = 0;
 };
 
+/// <summary>A WorldEnd takes effect only for the flight we fly (same mission, same launch) and only once. A client
+/// with no launch number of its own (flying_launch 0) passes the message's.</summary>
+constexpr bool world_end_applies(uint32_t msg_mission, uint32_t msg_launch, uint32_t flying_mission, uint32_t flying_launch,
+                                 bool already_ended) {
+    return !already_ended && msg_mission == flying_mission && msg_launch == flying_launch;
+}
+
+
+/// <summary>Why a client's session ended, for whether its world is handed back to its own AI.</summary>
+enum class SessionEnd { Disconnected, HostBye, PlayerChanged, PuppetOrReplay, Left, Shutdown };
+/// <summary>A lost or ended session hands the world back (the host is gone); a new flight, a puppet or replay run, our
+/// own leaving and the DLL unload do not.</summary>
+constexpr bool session_end_hands_back(SessionEnd why) { return why == SessionEnd::Disconnected || why == SessionEnd::HostBye; }
+
+/// <summary>A failed hand-back is tried again while it is wanted (pending), the flight runs, the world is still remote
+/// and not ended, at most every 2 s.</summary>
+constexpr bool hand_back_retry_due(bool pending, bool flying, bool remote, bool ended, double now, double next_try) {
+    return pending && flying && remote && !ended && now >= next_try;
+}
+
+/// <summary>How a client's world was handed back to its own AI.</summary>
+enum class HandBack { None, SessionLost, WorldEnd };
+/// <summary>A Welcome into the same flight after a hand-back caused by a lost session puts the world remote again (the
+/// host is still flying and resyncs us); a hand-back by the host's WorldEnd stays final for that flight.</summary>
+constexpr bool rewelcome_remote_again(HandBack kind, bool ended) { return ended && kind == HandBack::SessionLost; }
+
 }  // namespace LazyWorks::SF2Patch::net::client_logic

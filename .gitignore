@@ -39,3 +39,5 @@ installer/Releases/
 installer/publish-meta/
 installer/**/bin/
 installer/**/obj/
+
+__pycache__/

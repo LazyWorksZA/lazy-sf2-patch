@@ -89,6 +89,7 @@
 #include "net/sealed_io.h"
 #include "net/client_core.h"
 #include "net/client_logic.h"
+#include "hooks/esc_gate.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
@@ -2026,7 +2027,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v23") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v24") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -10643,7 +10644,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 47,
+               kWorldTypeLast == 48,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -10697,8 +10698,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 47,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45 the last)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 48,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47 and WorldEnd 48 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -11645,6 +11646,53 @@ void damage_tests() {
            "loopback: the host's damage reaches the client on each change (reliable), and its flares");
     expect(sent && sv.res.damage_rx == 1 && sv.res.last_rx_level == 4 && sv.res.cm_rx == 1,
            "loopback: the client's damage and chaff reach the host");
+}
+
+void world_end_tests() {
+    tprintf("WorldEnd message (host exit task 1)\n");
+    WorldEndMsg m{};
+    m.mission_id = 0x12345678u;
+    m.launch_seq = 7;
+    m.reason = 1;
+    uint8_t b[32];
+    const size_t n = encode(m, b, sizeof(b));
+    WorldEndMsg r{};
+    expect(n == 13 && peek_world_type(b, n) == 48 && decode(b, n, r) == Status::Ok && r.mission_id == 0x12345678u &&
+               r.launch_seq == 7 && r.reason == 1,
+           "world_end_roundtrip: 13 bytes, type 48, the fields survive");
+    WorldEndMsg s{};
+    expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
+    expect(kWorldTypeLast == 48 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48, the last");
+}
+
+void world_end_applies_tests() {
+    namespace cl = LazyWorks::SF2Patch::net::client_logic;
+    tprintf("WorldEnd decision (host exit task 3)%c", 10);
+    expect(cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, false), "world_end_applies_match: same mission and launch applies");
+    expect(!cl::world_end_applies(0x12345679u, 7, 0x12345678u, 7, false), "world_end_applies_other_mission: not ours");
+    expect(!cl::world_end_applies(0x12345678u, 8, 0x12345678u, 7, false), "world_end_applies_other_launch: not ours");
+    expect(!cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, true), "world_end_applies_already_ended: only once");
+    expect(cl::rewelcome_remote_again(cl::HandBack::SessionLost, true) && !cl::rewelcome_remote_again(cl::HandBack::WorldEnd, true) &&
+               !cl::rewelcome_remote_again(cl::HandBack::None, true) && !cl::rewelcome_remote_again(cl::HandBack::SessionLost, false),
+           "rewelcome_remote_again: only a loss-caused hand-back is undone by a Welcome into the same flight");
+    expect(cl::hand_back_retry_due(true, true, true, false, 12.0, 12.0) && !cl::hand_back_retry_due(true, true, true, false, 11.9, 12.0) &&
+               !cl::hand_back_retry_due(false, true, true, false, 20.0, 0) && !cl::hand_back_retry_due(true, false, true, false, 20.0, 0) &&
+               !cl::hand_back_retry_due(true, true, false, false, 20.0, 0) && !cl::hand_back_retry_due(true, true, true, true, 20.0, 0),
+           "hand_back_retry_due: pending, flying, remote, not ended and the 2 s are up");
+    expect(cl::session_end_hands_back(cl::SessionEnd::Disconnected) && cl::session_end_hands_back(cl::SessionEnd::HostBye), "session_end_hands_back: a lost session or the host's Bye hands back");
+    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) && !cl::session_end_hands_back(cl::SessionEnd::PuppetOrReplay) &&
+               !cl::session_end_hands_back(cl::SessionEnd::Left) && !cl::session_end_hands_back(cl::SessionEnd::Shutdown),
+           "session_end_no_hand_back: a new flight, a puppet or replay run, our leaving and the shutdown do not");
+}
+
+void esc_gate_tests() {
+    LazyWorks::SF2Patch::hooks::EscGate g;
+    expect(g.press(10.0, false) && g.press(10.1, false), "esc_gate_unarmed: passes");
+    expect(!g.press(20.0, true), "esc_gate_first: swallowed");
+    expect(g.press(22.9, true), "esc_gate_second_in_window: +2.9 s passes");
+    expect(!g.press(30.0, true), "esc_gate_after_pass: the next is a first again");
+    expect(!g.press(33.1, true) && g.press(34.0, true), "esc_gate_late_second: +3.1 s is a new first, the one after passes");
+    expect(!g.press(40.0, true) && !g.press(40.05, true) && g.press(41.0, true), "esc_gate_same_press: a doubled call 50 ms later is the same press");
 }
 
 void clock_ground_tests() {
@@ -14276,7 +14324,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 47 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 48 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -17346,7 +17394,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 23 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 24 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -17452,6 +17500,9 @@ int main(int argc, char** argv) {
     stores_tests();
     damage_tests();
     clock_ground_tests();
+    world_end_tests();
+    world_end_applies_tests();
+    esc_gate_tests();
     seat_takeover_tests();
     handover_tests();
     bot_world_join_tests();

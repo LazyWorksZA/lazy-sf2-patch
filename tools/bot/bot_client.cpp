@@ -262,6 +262,11 @@ struct Runner {
                 say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there", static_cast<unsigned>(ss.seat),
                     seat_pos[0], seat_pos[1], seat_pos[2]);
             }
+        } else if (wt == static_cast<uint8_t>(WorldType::WorldEnd)) {
+            WorldEndMsg we{};
+            if (decode(data, len, we) == Status::Ok)
+                say("bot: the host ended its flight (WorldEnd): mission 0x%08x, launch %u, reason %u", static_cast<unsigned>(we.mission_id),
+                    static_cast<unsigned>(we.launch_seq), static_cast<unsigned>(we.reason));
         } else {
             ++res.world_other;
         }

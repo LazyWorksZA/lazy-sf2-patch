@@ -269,6 +269,8 @@ void lobby_loadout_event_enter(void* self);
 void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
+/// <summary>host_exit_gate.cpp: FlightEngine.dll's EXIT_FLIGHT callback, for the host's two-press Esc.</summary>
+void host_exit_on_modules_loaded();
 /// <summary>menu_hooks.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the text
 /// service the game last used; menu thread only. Null before the game used it, or when the key is unknown.</summary>
 const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
@@ -286,6 +288,8 @@ void lobby_hangar_enter(void* self);
 void lobby_hangar_leave();
 /// <summary>Menu thread: the menus start again (MenuSystem.ini read), as after a flight.</summary>
 void lobby_menus_entered();
+/// <summary>lobby_screen.cpp: the Launch number this client last followed into a flight (0: none).</summary>
+uint32_t lobby_flown_launch();
 /// <summary>lobby_screen.cpp, menu thread, with a lobby screen open: makes theatre the next flight's terrain (TER slot
 /// 9, as the New page and the Briefing do), which mounts its cat. False when not possible here.</summary>
 bool lobby_select_theatre(const std::string& theatre);
@@ -741,6 +745,10 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
 bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send);
 /// <summary>Client in a world join, game thread: applies one WorldStates or WorldEvents message to the remote copies.</summary>
 void world_client_apply(const uint8_t* data, size_t len, double host_now);
+/// <summary>world_sync.cpp: the client's session ended (the host is gone) while its flight runs: hands the world back, once. Game thread.</summary>
+void world_client_session_lost(const char* why);
+/// <summary>world_sync.cpp: once per game step on a joined client: retries a hand-back that failed.</summary>
+void world_client_hand_back_tick();
 /// <summary>
 /// The aircraft in a seat (a seat byte: member of a flight), for a peer's avatar in a shared world (its seat, from
 /// the host: the Welcome or PeerInfo). Null outside a shared world, for kNoSeat, or when that member does not exist.

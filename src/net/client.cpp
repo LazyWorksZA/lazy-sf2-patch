@@ -558,6 +558,9 @@ void handle_state(const ClientEvent& e, double wall) {
 void handle_end(const ClientEvent& e, double wall) {
     const auto why = static_cast<net::ClientEnd>(e.reason);
     if (why == net::ClientEnd::Refused) g_blocked = true;
+    // Our own Bye (a new flight, a puppet or replay run) comes back as Left: that world is not lost.
+    if (cl::session_end_hands_back(why == net::ClientEnd::Left ? cl::SessionEnd::Left : cl::SessionEnd::Disconnected))
+        world_client_session_lost("disconnected");
     end_session("disconnected");
     g_disconnected = true;
     // A session we left ourselves may start again at once (a new player); anything else waits kRetrySeconds.
@@ -610,6 +613,7 @@ void pump(void* player, double wall) {
                                 static_cast<unsigned>(b.reason), net::bye_reason_name(b.reason));
                         g_retry_quiet = true;
                     }
+                    if (cl::session_end_hands_back(cl::SessionEnd::HostBye)) world_client_session_lost("the host said Bye");
                     end_session("the host said Bye");
                     g_leaving = true;  // the core disconnects by itself
                     break;
@@ -820,6 +824,7 @@ void pump_world() {
 void on_clock(float /*dt*/) {
     if (!g_running.load(std::memory_order_relaxed)) return;
     const double wall = ClientCore::wall_now();
+    world_client_hand_back_tick();
     // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
     // first, so only aircraft that still exist get their flags written.
     if (sim_player_change_epoch() != g_epoch) {

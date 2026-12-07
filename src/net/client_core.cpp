@@ -373,6 +373,7 @@ void ClientCore::run() {
         MissionClockMsg mcm;
         SeatStateMsg ssm;
         HandoverDoneMsg hdm;
+        WorldEndMsg wem;
         CountermeasureMsg cmm;
         ConsumablesMsg com;
         const bool ok =
@@ -402,7 +403,9 @@ void ClientCore::run() {
                         (wt == static_cast<uint8_t>(WorldType::SeatState) && channel == kChannelReliable &&
                          decode(data, len, ssm) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::HandoverDone) && channel == kChannelReliable &&
-                         decode(data, len, hdm) == Status::Ok);
+                         decode(data, len, hdm) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::WorldEnd) && channel == kChannelReliable &&
+                         decode(data, len, wem) == Status::Ok);
         if (!ok) return drop(n_format_);
         if (!welcomed || len > sizeof(WorldPacket::data)) return drop(n_state_);
         // Reliable world messages (events, jet states) are never dropped: they share the events ring.
