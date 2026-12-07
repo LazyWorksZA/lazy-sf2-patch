@@ -286,6 +286,8 @@ void lobby_hangar_enter(void* self);
 void lobby_hangar_leave();
 /// <summary>Menu thread: the menus start again (MenuSystem.ini read), as after a flight.</summary>
 void lobby_menus_entered();
+/// <summary>lobby_screen.cpp: the Launch number this client last followed into a flight (0: none).</summary>
+uint32_t lobby_flown_launch();
 /// <summary>lobby_screen.cpp, menu thread, with a lobby screen open: makes theatre the next flight's terrain (TER slot
 /// 9, as the New page and the Briefing do), which mounts its cat. False when not possible here.</summary>
 bool lobby_select_theatre(const std::string& theatre);

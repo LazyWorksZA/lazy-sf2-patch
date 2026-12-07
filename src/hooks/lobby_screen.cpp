@@ -1653,6 +1653,8 @@ void lobby_menus_entered() {
     }
 }
 
+uint32_t lobby_flown_launch() { return g_flown; }
+
 bool lobby_hangar_event(void* self, const int* ev) {
     if (!self || !ev) return false;
     void* mnu = *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4);  // the menu-code base class keeps MNU there

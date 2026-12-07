@@ -244,4 +244,11 @@ private:
     int resets_ = 0, steps_ = 0, pongs_ = 0;
 };
 
+/// <summary>A WorldEnd takes effect only for the flight we fly (same mission, same launch) and only once. A client
+/// with no launch number of its own (flying_launch 0) passes the message's.</summary>
+constexpr bool world_end_applies(uint32_t msg_mission, uint32_t msg_launch, uint32_t flying_mission, uint32_t flying_launch,
+                                 bool already_ended) {
+    return !already_ended && msg_mission == flying_mission && msg_launch == flying_launch;
+}
+
 }  // namespace LazyWorks::SF2Patch::net::client_logic

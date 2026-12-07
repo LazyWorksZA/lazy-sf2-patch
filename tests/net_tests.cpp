@@ -11664,6 +11664,15 @@ void world_end_tests() {
     expect(kWorldTypeLast == 48 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48, the last");
 }
 
+void world_end_applies_tests() {
+    namespace cl = LazyWorks::SF2Patch::net::client_logic;
+    tprintf("WorldEnd decision (host exit task 3)%c", 10);
+    expect(cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, false), "world_end_applies_match: same mission and launch applies");
+    expect(!cl::world_end_applies(0x12345679u, 7, 0x12345678u, 7, false), "world_end_applies_other_mission: not ours");
+    expect(!cl::world_end_applies(0x12345678u, 8, 0x12345678u, 7, false), "world_end_applies_other_launch: not ours");
+    expect(!cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, true), "world_end_applies_already_ended: only once");
+}
+
 void clock_ground_tests() {
     tprintf("mission clock and parked copies (handover tasks 1 and 2)\n");
     MissionClockMsg m{};
@@ -17470,6 +17479,7 @@ int main(int argc, char** argv) {
     damage_tests();
     clock_ground_tests();
     world_end_tests();
+    world_end_applies_tests();
     seat_takeover_tests();
     handover_tests();
     bot_world_join_tests();

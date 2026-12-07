@@ -25,6 +25,7 @@
 #include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "hooks/flight_msg.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/gen_filter.h"
@@ -37,6 +38,7 @@
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
 #include "log.h"
+#include "net/client_logic.h"
 #include "net/mission_fetch.h"
 #include "net/world_proto.h"
 #include "net/world_stream_logic.h"
@@ -119,6 +121,7 @@ bool g_join = false;              // LAZYSF2_WORLD_JOIN=1 (with LAZYSF2_CONNECT)
 bool g_seat_from_env = false;     // LAZYSF2_WORLD_SEAT was given: it wins over the host's seat
 uint32_t g_tag = 0;               // join: this launch's world tag (the host keys our seat by it)
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
+bool g_world_ended = false;       // join: the host's WorldEnd for this flight arrived; its stream is dropped
 uint32_t g_flying_id = 0;         // join: the mission id of the flight under way (0: not the host's)
 int g_host_seat = 0;              // join: the member the host flies
 net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
@@ -1571,6 +1574,7 @@ int __fastcall h_Start(void* msn) {
     if (!resolve(&c, "mission start") || c.msn != msn) return o_Start(msn);
     if (g_join) {
         g_flying_id = g_load_path == a.msn_path ? g_fetched_id : 0;
+        g_world_ended = false;
     }
     const bool seeded = call_seed(c.rnd, a.seed);
     // -1 makes the start read the density through the getter, where it is recorded (Save) or forced (Load).
@@ -2961,6 +2965,34 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         }
     }
     if (!g_join || g_flying_id == 0) return;
+    const uint8_t wt_in = net::peek_world_type(data, len);
+    if (wt_in == static_cast<uint8_t>(net::WorldType::WorldEnd)) {
+        net::WorldEndMsg we;
+        if (net::decode(data, len, we) != net::Status::Ok) return;
+        // No launch number of its own (a plain connect): the mission alone decides.
+        const uint32_t launch = lobby_flown_launch();
+        if (net::client_logic::world_end_applies(we.mission_id, we.launch_seq, g_flying_id, launch ? launch : we.launch_seq,
+                                                 g_world_ended)) {
+            g_world_ended = true;
+            const int n = world_set_remote_all(false);
+            LOG("world: join: the host left the flight; the world is ours again (%d objects handed back)", n);
+            flight_message(L"The host has left the flight. You fly on alone.");
+        }
+        return;
+    }
+    if (g_world_ended && (wt_in == static_cast<uint8_t>(net::WorldType::WorldStates) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::WorldEvents) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::MissionClock) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::SeatState) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::WorldSnapshot))) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG("world: join: the host's flight has ended; its stream is dropped");
+        }
+        return;
+    }
+
     seat_state_retry();
     if (!g_cs) g_cs = new (std::nothrow) ClientStream;
     if (!g_cs) return;
@@ -4266,6 +4298,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
     gen_inventory_start();  // once per game run, on a worker: the shared-content generator needs every PC's
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
+    g_world_ended = false;
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_host_seat = 0;
@@ -4319,6 +4352,7 @@ void world_session_end() {
     g_tag = 0;
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
+    g_world_ended = false;
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_content_id = 0;
