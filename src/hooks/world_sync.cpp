@@ -121,6 +121,7 @@ bool g_join = false;              // LAZYSF2_WORLD_JOIN=1 (with LAZYSF2_CONNECT)
 bool g_seat_from_env = false;     // LAZYSF2_WORLD_SEAT was given: it wins over the host's seat
 uint32_t g_tag = 0;               // join: this launch's world tag (the host keys our seat by it)
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
+double g_last_world_wall = 0;     // join: wall seconds of the last host world message for this flight (0: none yet)
 bool g_world_ended = false;       // join: the host's WorldEnd for this flight arrived; its stream is dropped
 uint32_t g_flying_id = 0;         // join: the mission id of the flight under way (0: not the host's)
 int g_host_seat = 0;              // join: the member the host flies
@@ -1575,6 +1576,8 @@ int __fastcall h_Start(void* msn) {
     if (g_join) {
         g_flying_id = g_load_path == a.msn_path ? g_fetched_id : 0;
         g_world_ended = false;
+    g_last_world_wall = 0;
+        g_last_world_wall = 0;
     }
     const bool seeded = call_seed(c.rnd, a.seed);
     // -1 makes the start read the density through the getter, where it is recorded (Save) or forced (Load).
@@ -2953,7 +2956,25 @@ bool write_i16(BYTE* p, int16_t v) {
     }
 }
 
+/// <summary>Our world is ours again: the host's flight is over or it went silent. Game thread.</summary>
+void hand_world_back(const char* reason, const wchar_t* text) {
+    g_world_ended = true;
+    const int n = world_set_remote_all(false);
+    LOG("world: join: %s; the world is ours again (%d objects handed back)", reason, n);
+    flight_message(text);
+}
+
+double wall_seconds() { return static_cast<double>(GetTickCount64()) / 1000.0; }
+
 }  // namespace
+
+void world_client_silence_tick() {
+    if (!g_join || g_flying_id == 0 || g_world_ended || !client_welcomed() || !g_remote_on.load(std::memory_order_acquire)) return;
+    const double now = wall_seconds();
+    if (g_last_world_wall == 0) g_last_world_wall = now;  // counting starts when the world turns remote
+    if (net::client_logic::world_silence_ends(now, g_last_world_wall, true, g_world_ended))
+        hand_world_back("no world traffic from the host for 20 s", L"The host is not answering. You fly on alone.");
+}
 
 void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     if (g_join && net::peek_world_type(data, len) == static_cast<uint8_t>(net::WorldType::WorldKeyTable)) {
@@ -2973,10 +2994,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         const uint32_t launch = lobby_flown_launch();
         if (net::client_logic::world_end_applies(we.mission_id, we.launch_seq, g_flying_id, launch ? launch : we.launch_seq,
                                                  g_world_ended)) {
-            g_world_ended = true;
-            const int n = world_set_remote_all(false);
-            LOG("world: join: the host left the flight; the world is ours again (%d objects handed back)", n);
-            flight_message(L"The host has left the flight. You fly on alone.");
+            hand_world_back("the host left the flight", L"The host has left the flight. You fly on alone.");
         }
         return;
     }
@@ -2993,6 +3011,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         return;
     }
 
+    g_last_world_wall = wall_seconds();
     seat_state_retry();
     if (!g_cs) g_cs = new (std::nothrow) ClientStream;
     if (!g_cs) return;
@@ -4299,6 +4318,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
     g_world_ended = false;
+    g_last_world_wall = 0;
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_host_seat = 0;
@@ -4353,6 +4373,7 @@ void world_session_end() {
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
     g_world_ended = false;
+    g_last_world_wall = 0;
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_content_id = 0;

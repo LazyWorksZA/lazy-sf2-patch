@@ -251,4 +251,10 @@ constexpr bool world_end_applies(uint32_t msg_mission, uint32_t msg_launch, uint
     return !already_ended && msg_mission == flying_mission && msg_launch == flying_launch;
 }
 
+/// <summary>The host's world stream has been quiet for limit seconds (wall) on a welcomed client whose world is not
+/// handed back yet.</summary>
+constexpr bool world_silence_ends(double wall_now, double last_world_wall, bool welcomed, bool ended, double limit = 20.0) {
+    return welcomed && !ended && wall_now - last_world_wall > limit;
+}
+
 }  // namespace LazyWorks::SF2Patch::net::client_logic
