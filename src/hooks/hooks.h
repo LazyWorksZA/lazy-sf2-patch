@@ -747,6 +747,8 @@ bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send);
 void world_client_apply(const uint8_t* data, size_t len, double host_now);
 /// <summary>world_sync.cpp: the client's session ended (the host is gone) while its flight runs: hands the world back, once. Game thread.</summary>
 void world_client_session_lost(const char* why);
+/// <summary>world_sync.cpp: once per game step on a joined client: retries a hand-back that failed.</summary>
+void world_client_hand_back_tick();
 /// <summary>
 /// The aircraft in a seat (a seat byte: member of a flight), for a peer's avatar in a shared world (its seat, from
 /// the host: the Welcome or PeerInfo). Null outside a shared world, for kNoSeat, or when that member does not exist.

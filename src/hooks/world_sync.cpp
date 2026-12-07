@@ -123,6 +123,9 @@ uint32_t g_tag = 0;               // join: this launch's world tag (the host key
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
 bool g_world_ended = false;       // join: the host's WorldEnd for this flight arrived; its stream is dropped
 bool g_end_drop_logged = false, g_end_ignored_logged = false, g_hand_fail_logged = false;  // once per flight
+bool g_hand_pending = false;       // a wanted hand-back failed: the game step tries again
+std::string g_hand_reason;           // ... and why it was wanted
+const wchar_t* g_hand_text = L"";
 double g_hand_next_try = 0;        // wall seconds: a failed hand-back is retried at most every 2 s
 uint32_t g_flying_id = 0;         // join: the mission id of the flight under way (0: not the host's)
 int g_host_seat = 0;              // join: the member the host flies
@@ -1560,6 +1563,8 @@ void reset_world_end() {
     g_world_ended = false;
     g_end_drop_logged = g_end_ignored_logged = g_hand_fail_logged = false;
     g_hand_next_try = 0;
+    g_hand_pending = false;
+    g_hand_reason.clear();
 }
 
 int __fastcall h_Start(void* msn) {
@@ -2962,8 +2967,12 @@ bool write_i16(BYTE* p, int16_t v) {
 }
 
 /// <summary>Our world is ours again: the host's flight is over or the session is gone. Only a success marks the world
-/// ended and tells the player; a failure is logged once per flight and retried later (at most every 2 s). Game thread.</summary>
+/// ended and tells the player. A failure is logged once per flight and kept pending: the game step retries it every
+/// 2 s while the flight runs and the world is remote. Game thread.</summary>
 void hand_world_back(const char* reason, const wchar_t* text) {
+    g_hand_pending = true;
+    g_hand_reason = reason;
+    g_hand_text = text;
     const double now = static_cast<double>(GetTickCount64()) / 1000.0;
     if (now < g_hand_next_try) return;
     g_hand_next_try = now + 2.0;
@@ -2971,16 +2980,29 @@ void hand_world_back(const char* reason, const wchar_t* text) {
     if (n < 0) {
         if (!g_hand_fail_logged) {
             g_hand_fail_logged = true;
-            LOG("world: join: %s, but handing the world back failed; it stays remote and is tried again", reason);
+            LOG("world: join: %s, but handing the world back failed; trying again every 2 s", reason);
         }
         return;
     }
+    g_hand_pending = false;
     g_world_ended = true;
     LOG("world: join: %s; the world is ours again (%d objects handed back)", reason, n);
     flight_message(text);
 }
 
 }  // namespace
+
+void world_client_hand_back_tick() {
+    if (!g_hand_pending) return;
+    const bool remote = g_remote_on.load(std::memory_order_acquire);
+    if (!g_join || g_flying_id == 0 || g_world_ended || !remote) {  // the flight is over or the world is ours already
+        g_hand_pending = false;
+        return;
+    }
+    const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+    if (net::client_logic::hand_back_retry_due(g_hand_pending, true, remote, g_world_ended, now, g_hand_next_try))
+        hand_world_back(g_hand_reason.c_str(), g_hand_text);  // copies: hand_world_back assigns its own arguments
+}
 
 void world_client_session_lost(const char* why) {
     if (!g_join || g_flying_id == 0 || g_world_ended || !g_remote_on.load(std::memory_order_acquire)) return;

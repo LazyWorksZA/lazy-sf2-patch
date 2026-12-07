@@ -258,4 +258,10 @@ enum class SessionEnd { Disconnected, HostBye, PlayerChanged, PuppetOrReplay, Le
 /// own leaving and the DLL unload do not.</summary>
 constexpr bool session_end_hands_back(SessionEnd why) { return why == SessionEnd::Disconnected || why == SessionEnd::HostBye; }
 
+/// <summary>A failed hand-back is tried again while it is wanted (pending), the flight runs, the world is still remote
+/// and not ended, at most every 2 s.</summary>
+constexpr bool hand_back_retry_due(bool pending, bool flying, bool remote, bool ended, double now, double next_try) {
+    return pending && flying && remote && !ended && now >= next_try;
+}
+
 }  // namespace LazyWorks::SF2Patch::net::client_logic
