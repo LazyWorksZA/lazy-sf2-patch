@@ -29,13 +29,6 @@ bool hook_present(const BYTE* target) {
         return false;
     }
 }
-
-bool still_flight_engine(HMODULE base) {
-    HMODULE h = nullptr;
-    return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                              reinterpret_cast<LPCWSTR>(base), &h) &&
-           h == base;
-}
 SRWLOCK g_lock = SRWLOCK_INIT;
 EscGate g_gate;  // the game thread only
 
@@ -61,7 +54,8 @@ void host_exit_on_modules_loaded() {
     AcquireSRWLockExclusive(&g_lock);
     static HMODULE bad = nullptr;
     if (!(m == g_base && hook_present(target)) && m != bad) {
-        if (g_base && g_base != m && still_flight_engine(g_base)) (void)MH_RemoveHook(at_rva(g_base, kRvaExitFlight));  // the old image's entry
+        // A different base: the old image is gone, and nothing is ever written to its address (another DLL may sit there);
+        // only our record is dropped.
         if (!is_expected_build(m, kFeStamp, kFeSize, "FlightEngine.dll")) {
             bad = m;
             g_base = nullptr;
