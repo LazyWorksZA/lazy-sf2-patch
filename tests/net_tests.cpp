@@ -16361,8 +16361,16 @@ void map_units_tests() {
         expect(find(U::unit_icons(d), 1) == nullptr, "units_filters: count 0");
         U::Scene e = scene2();
         e.flights[1].base = 0;
-        e.bases.push_back({true, 0x4, 9, 9});
-        expect(find(U::unit_icons(e), 1) == nullptr, "units_filters: base flag bit 2 hides the flight");
+        e.bases.push_back({true, 0x2, 9, 9});
+        expect(find(U::unit_icons(e), 1) == nullptr, "units_filters: base flag 0x2 hides the flight");
+        U::Scene e14 = scene2();
+        e14.flights[1].base = 0;
+        e14.bases.push_back({true, 0x14, 9, 9});
+        expect(find(U::unit_icons(e14), 1) != nullptr, "units_filters: base flags 0x14 after a flight keep the flight");
+        U::Scene e1c = scene2();
+        e1c.flights[1].base = 0;
+        e1c.bases.push_back({true, 0x1c, 9, 9});
+        expect(find(U::unit_icons(e1c), 1) != nullptr, "units_filters: base flags 0x1c after a flight keep the flight");
         U::Scene g = scene2();
         g.flights[0].flags = 0x1000;
         g.flights[0].type = -1;
@@ -16481,7 +16489,7 @@ void map_units_tests() {
         expect(has(U::unit_icons(t), K::FriendAir, 50000, 60000, 1), "units_same_side_bad_base: drawn at its real position");
         U::Scene w = scene2();
         w.flights[0].base = 0;
-        w.bases.push_back({true, 0x4, 9, 9});
+        w.bases.push_back({true, 0x2, 9, 9});
         expect(find(U::unit_icons(w), 0) != nullptr, "units_viewer_base_flag: the viewer is not hidden");
     }
     {
