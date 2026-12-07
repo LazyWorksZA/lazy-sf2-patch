@@ -1637,6 +1637,20 @@ void lobby_menus_entered() {
     g_closed = g_launches;
     host_lobby_launch(g_launches);
     LOG("lobby: the host is back in the menus after Launch %u; late joins closed", g_launches);
+    if (host_has_clients()) {  // tell the clients the flight is over, so they take their world back
+        net::HostCore::LobbyView v;
+        const bool have = host_lobby_view(&v);
+        net::WorldEndMsg m{};
+        m.mission_id = have ? v.mission_id : 0;  // the mission published for this Launch: the host cannot change it from the flight
+        m.launch_seq = g_launches;
+        m.reason = 1;
+        uint8_t buf[sizeof(net::WorldEndMsg)];
+        const size_t n = net::encode(m, buf, sizeof(buf));
+        if (n && host_world_send_all(buf, n, true))
+            LOG("lobby: the host left the flight; WorldEnd sent to %d client(s)", have ? static_cast<int>(v.clients) : -1);
+        else
+            LOG("lobby: the host left the flight; WorldEnd could not be sent to every client");
+    }
 }
 
 bool lobby_hangar_event(void* self, const int* ev) {
