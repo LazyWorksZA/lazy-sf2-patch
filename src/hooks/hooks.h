@@ -743,8 +743,8 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
 bool world_host_snapshot(int slot, uint32_t mission_id, WorldSendToFn send);
 /// <summary>Client in a world join, game thread: applies one WorldStates or WorldEvents message to the remote copies.</summary>
 void world_client_apply(const uint8_t* data, size_t len, double host_now);
-/// <summary>world_sync.cpp: once per game step on a joined client: hands the world back when the host's stream has been silent for 20 s.</summary>
-void world_client_silence_tick();
+/// <summary>world_sync.cpp: the client's session ended (the host is gone) while its flight runs: hands the world back, once. Game thread.</summary>
+void world_client_session_lost(const char* why);
 /// <summary>
 /// The aircraft in a seat (a seat byte: member of a flight), for a peer's avatar in a shared world (its seat, from
 /// the host: the Welcome or PeerInfo). Null outside a shared world, for kNoSeat, or when that member does not exist.

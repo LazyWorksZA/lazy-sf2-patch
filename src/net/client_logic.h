@@ -251,10 +251,11 @@ constexpr bool world_end_applies(uint32_t msg_mission, uint32_t msg_launch, uint
     return !already_ended && msg_mission == flying_mission && msg_launch == flying_launch;
 }
 
-/// <summary>The host's world stream has been quiet for limit seconds (wall) on a welcomed client whose world is not
-/// handed back yet.</summary>
-constexpr bool world_silence_ends(double wall_now, double last_world_wall, bool welcomed, bool ended, double limit = 20.0) {
-    return welcomed && !ended && wall_now - last_world_wall > limit;
-}
+
+/// <summary>Why a client's session ended, for whether its world is handed back to its own AI.</summary>
+enum class SessionEnd { Disconnected, HostBye, PlayerChanged, PuppetOrReplay, Left, Shutdown };
+/// <summary>A lost or ended session hands the world back (the host is gone); a new flight, a puppet or replay run, our
+/// own leaving and the DLL unload do not.</summary>
+constexpr bool session_end_hands_back(SessionEnd why) { return why == SessionEnd::Disconnected || why == SessionEnd::HostBye; }
 
 }  // namespace LazyWorks::SF2Patch::net::client_logic

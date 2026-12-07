@@ -11671,10 +11671,10 @@ void world_end_applies_tests() {
     expect(!cl::world_end_applies(0x12345679u, 7, 0x12345678u, 7, false), "world_end_applies_other_mission: not ours");
     expect(!cl::world_end_applies(0x12345678u, 8, 0x12345678u, 7, false), "world_end_applies_other_launch: not ours");
     expect(!cl::world_end_applies(0x12345678u, 7, 0x12345678u, 7, true), "world_end_applies_already_ended: only once");
-    expect(!cl::world_silence_ends(119.9, 100.0, true, false), "world_silence_19_9: 19.9 s is still waiting");
-    expect(cl::world_silence_ends(120.1, 100.0, true, false), "world_silence_20_1: 20.1 s ends it");
-    expect(!cl::world_silence_ends(500.0, 100.0, true, true), "world_silence_ended: already handed back");
-    expect(!cl::world_silence_ends(500.0, 100.0, false, false), "world_silence_not_welcomed: nothing to judge");
+    expect(cl::session_end_hands_back(cl::SessionEnd::Disconnected) && cl::session_end_hands_back(cl::SessionEnd::HostBye), "session_end_hands_back: a lost session or the host's Bye hands back");
+    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) && !cl::session_end_hands_back(cl::SessionEnd::PuppetOrReplay) &&
+               !cl::session_end_hands_back(cl::SessionEnd::Left) && !cl::session_end_hands_back(cl::SessionEnd::Shutdown),
+           "session_end_no_hand_back: a new flight, a puppet or replay run, our leaving and the shutdown do not");
 }
 
 void clock_ground_tests() {

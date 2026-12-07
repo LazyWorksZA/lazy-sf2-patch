@@ -121,8 +121,9 @@ bool g_join = false;              // LAZYSF2_WORLD_JOIN=1 (with LAZYSF2_CONNECT)
 bool g_seat_from_env = false;     // LAZYSF2_WORLD_SEAT was given: it wins over the host's seat
 uint32_t g_tag = 0;               // join: this launch's world tag (the host keys our seat by it)
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
-double g_last_world_wall = 0;     // join: wall seconds of the last host world message for this flight (0: none yet)
 bool g_world_ended = false;       // join: the host's WorldEnd for this flight arrived; its stream is dropped
+bool g_end_drop_logged = false, g_end_ignored_logged = false, g_hand_fail_logged = false;  // once per flight
+double g_hand_next_try = 0;        // wall seconds: a failed hand-back is retried at most every 2 s
 uint32_t g_flying_id = 0;         // join: the mission id of the flight under way (0: not the host's)
 int g_host_seat = 0;              // join: the member the host flies
 net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
@@ -1555,7 +1556,14 @@ void publish_mission(const Armed& a) {
     if (host_lobby_on()) route_host_published(id, msn);
 }
 
+void reset_world_end() {
+    g_world_ended = false;
+    g_end_drop_logged = g_end_ignored_logged = g_hand_fail_logged = false;
+    g_hand_next_try = 0;
+}
+
 int __fastcall h_Start(void* msn) {
+    if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
@@ -1575,9 +1583,6 @@ int __fastcall h_Start(void* msn) {
     if (!resolve(&c, "mission start") || c.msn != msn) return o_Start(msn);
     if (g_join) {
         g_flying_id = g_load_path == a.msn_path ? g_fetched_id : 0;
-        g_world_ended = false;
-    g_last_world_wall = 0;
-        g_last_world_wall = 0;
     }
     const bool seeded = call_seed(c.rnd, a.seed);
     // -1 makes the start read the density through the getter, where it is recorded (Save) or forced (Load).
@@ -2956,24 +2961,31 @@ bool write_i16(BYTE* p, int16_t v) {
     }
 }
 
-/// <summary>Our world is ours again: the host's flight is over or it went silent. Game thread.</summary>
+/// <summary>Our world is ours again: the host's flight is over or the session is gone. Only a success marks the world
+/// ended and tells the player; a failure is logged once per flight and retried later (at most every 2 s). Game thread.</summary>
 void hand_world_back(const char* reason, const wchar_t* text) {
-    g_world_ended = true;
+    const double now = static_cast<double>(GetTickCount64()) / 1000.0;
+    if (now < g_hand_next_try) return;
+    g_hand_next_try = now + 2.0;
     const int n = world_set_remote_all(false);
+    if (n < 0) {
+        if (!g_hand_fail_logged) {
+            g_hand_fail_logged = true;
+            LOG("world: join: %s, but handing the world back failed; it stays remote and is tried again", reason);
+        }
+        return;
+    }
+    g_world_ended = true;
     LOG("world: join: %s; the world is ours again (%d objects handed back)", reason, n);
     flight_message(text);
 }
 
-double wall_seconds() { return static_cast<double>(GetTickCount64()) / 1000.0; }
-
 }  // namespace
 
-void world_client_silence_tick() {
-    if (!g_join || g_flying_id == 0 || g_world_ended || !client_welcomed() || !g_remote_on.load(std::memory_order_acquire)) return;
-    const double now = wall_seconds();
-    if (g_last_world_wall == 0) g_last_world_wall = now;  // counting starts when the world turns remote
-    if (net::client_logic::world_silence_ends(now, g_last_world_wall, true, g_world_ended))
-        hand_world_back("no world traffic from the host for 20 s", L"The host is not answering. You fly on alone.");
+void world_client_session_lost(const char* why) {
+    if (!g_join || g_flying_id == 0 || g_world_ended || !g_remote_on.load(std::memory_order_acquire)) return;
+    const std::string reason = std::string("the session ended (") + why + ")";
+    hand_world_back(reason.c_str(), L"The host is not answering. You fly on alone.");
 }
 
 void world_client_apply(const uint8_t* data, size_t len, double host_now) {
@@ -2992,9 +3004,15 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         if (net::decode(data, len, we) != net::Status::Ok) return;
         // No launch number of its own (a plain connect): the mission alone decides.
         const uint32_t launch = lobby_flown_launch();
-        if (net::client_logic::world_end_applies(we.mission_id, we.launch_seq, g_flying_id, launch ? launch : we.launch_seq,
-                                                 g_world_ended)) {
+        const uint32_t flying_launch = launch ? launch : we.launch_seq;
+        if (net::client_logic::world_end_applies(we.mission_id, we.launch_seq, g_flying_id, flying_launch, g_world_ended)) {
             hand_world_back("the host left the flight", L"The host has left the flight. You fly on alone.");
+        } else if (!g_end_ignored_logged) {
+            g_end_ignored_logged = true;
+            LOG("world: join: a WorldEnd was ignored (%s): message mission 0x%08lx launch %u, ours 0x%08lx launch %u",
+                g_world_ended ? "already ended" : we.mission_id != g_flying_id ? "other mission" : "other launch",
+                static_cast<unsigned long>(we.mission_id), static_cast<unsigned>(we.launch_seq),
+                static_cast<unsigned long>(g_flying_id), static_cast<unsigned>(flying_launch));
         }
         return;
     }
@@ -3003,15 +3021,13 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
                           wt_in == static_cast<uint8_t>(net::WorldType::MissionClock) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::SeatState) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::WorldSnapshot))) {
-        static bool logged = false;
-        if (!logged) {
-            logged = true;
+        if (!g_end_drop_logged) {
+            g_end_drop_logged = true;
             LOG("world: join: the host's flight has ended; its stream is dropped");
         }
         return;
     }
 
-    g_last_world_wall = wall_seconds();
     seat_state_retry();
     if (!g_cs) g_cs = new (std::nothrow) ClientStream;
     if (!g_cs) return;
@@ -4317,8 +4333,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
     gen_inventory_start();  // once per game run, on a worker: the shared-content generator needs every PC's
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
-    g_world_ended = false;
-    g_last_world_wall = 0;
+    reset_world_end();
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_host_seat = 0;
@@ -4372,8 +4387,7 @@ void world_session_end() {
     g_tag = 0;
     g_load_path.clear();
     g_fetched_id = g_flying_id = 0;
-    g_world_ended = false;
-    g_last_world_wall = 0;
+    reset_world_end();
     g_fetched_flights.clear();
     g_fetched_flights_id = 0;
     g_content_id = 0;
