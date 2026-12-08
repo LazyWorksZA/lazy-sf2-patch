@@ -84,7 +84,6 @@ void pilot_twist_on_modules_loaded();
 void pilot_twist_apply_setting();
 
 /// <summary>
-/// <summary>
 /// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
 /// are loaded, enabled only while the setting is on. Module watch callback.
 /// </summary>

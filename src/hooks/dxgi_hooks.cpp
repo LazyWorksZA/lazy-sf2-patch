@@ -346,6 +346,7 @@ ULONG STDMETHODCALLTYPE h_SwapRelease(IUnknown* self) {
         forget_released(self);
     } else if (refs == 1 && self == g_kept.load() && !g_kept_parked.exchange(true)) {
         forget_swapchain(self);  // only our reference is left
+        hud_clip_device_gone();
         LOG("dxgi: game released the flip chain; kept until the next request");
     }
     return refs;

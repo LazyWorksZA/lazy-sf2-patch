@@ -768,11 +768,11 @@ void __fastcall h_Select(void* self, void* edx, int arg) {
                 if (n++ >= 6) break;
                 like += (like.empty() ? L"" : L", ") + nm;
             }
-            LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"; hud-like parts: %ls); clip off for this cockpit",
-                r.ini_name, like.c_str());
+            const std::wstring parts = like.empty() ? L"" : L"; hud-like parts: " + like;
+            LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"%ls); clip off for this cockpit", r.ini_name, parts.c_str());
         }
     } else {
-        LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"; hud-like parts: ); clip off for this cockpit%s", r.ini_name,
+        LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"); clip off for this cockpit%s", r.ini_name,
             r.status == 2 ? " (data unreadable)" : "");
     }
     ensure_device_hooks();
@@ -836,7 +836,7 @@ void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
         g_frame.glass_known = false;
         if (!g_logged_unseen) {
             g_logged_unseen = true;
-            LOG("hud clip: glass never drawn yet; not clipping");
+            LOG("hud clip: waiting for the first glass draw; not clipping yet");
         }
     }
     g_frame.cockpit_shown = shown > 0;
@@ -929,6 +929,7 @@ void set_enabled_locked(bool on) {
         reset_frame_state();
         g_glass_material = nullptr;
         g_cockpit_model = nullptr;
+        g_glass_seen = g_logged_unseen = false;
     }
     LOG("hud clip: hooks %s: %s", on ? "enabled" : "disabled", MH_StatusToString(s));
 }
