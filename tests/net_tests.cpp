@@ -15550,6 +15550,14 @@ void friendly_flight_seat_tests() {
 void seat_picker_tests() {
     tprintf("seat picker\n");
     using namespace LazyWorks::SF2Patch::hooks;
+    {  // wide: UTF-8 names keep their letters; a stray Latin-1 byte is kept as itself
+        expect(picker::wide("Gross D\xc3\xb6lln Airbase") == L"Gross D\u00f6lln Airbase", "wide: a UTF-8 two-byte letter becomes one letter");
+        expect(picker::wide("B\xc3\xbc" "ckeburg \xc2\xb7 x") == L"B\u00fc" L"ckeburg \u00b7 x", "wide: two-byte letters");
+        expect(picker::wide("K\xf6ln") == L"K\u00f6ln", "wide: a Latin-1 byte is taken as Latin-1");
+        expect(picker::wide("\xe2\x86\x92") == L"\u2192", "wide: a three-byte letter");
+        expect(picker::wide("a\xc3") == L"a\u00c3", "wide: a cut sequence at the end is taken as Latin-1");
+        expect(picker::wide("STRIKE 12") == L"STRIKE 12", "wide: ASCII unchanged");
+    }
     {  // parse_flight_facts: AircraftType, MissionType, BaseArea, Loadout and StartTime of the friendly flights
         const std::vector<uint8_t> msn = utf16_msn(
             "[AircraftMission001]\r\nName=OYSTER\r\nAircraftType=A-4B\r\nSize=2\r\nAlignment=FRIENDLY\r\nMissionType=STRIKE\r\n"
