@@ -3647,8 +3647,7 @@ void lobby_ini_tests() {
         int anims = 0;
         for (size_t p = pop.find(L"Animation="); p != std::wstring::npos; p = pop.find(L"Animation=", p + 1)) {
             const size_t v = pop.find(L'=', p) + 1;
-            const std::wstring val = pop.substr(v, pop.find(L"
-", v) - v);
+            const std::wstring val = pop.substr(v, pop.find(L"\r\n", v) - v);
             ++anims;
             ok &= val == L"MouseAnimation" || val.rfind(L"Close", 0) == 0 || val.rfind(L"Accept", 0) == 0;
         }
@@ -3678,10 +3677,7 @@ void lobby_ini_tests() {
                "lobby_override_with_popups_refused: an ini that still holds a popup is refused");
         t = sys;
         why.clear();
-        expect(!splice_lobby_screen(t, dll, prepared + L"
-[LazyChgTitle]
-X=1
-", nullptr, &why) && why.find(L"LazyChgTitle") != std::wstring::npos && t == sys,
+        expect(!splice_lobby_screen(t, dll, prepared + L"\r\n[LazyChgTitle]\r\nX=1\r\n", nullptr, &why) && why.find(L"LazyChgTitle") != std::wstring::npos && t == sys,
                "lobby_override_with_popup_item_refused: an ini that defines any popup section is refused");
     }
 }

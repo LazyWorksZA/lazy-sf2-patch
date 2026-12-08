@@ -504,8 +504,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
         // Any section the built-in popups define would make mod_screen refuse its whole splice (the Head Tracking popup with it).
         const std::wstring popups = lobby_popups_ini();
         for (size_t p = popups.find(L'['); p != std::wstring::npos; p = popups.find(L'[', p + 1)) {
-            if (p > 0 && popups[p - 1] != L'
-') continue;
+            if (p > 0 && popups[p - 1] != L'\n') continue;
             const size_t e = popups.find(L']', p);
             if (e == std::wstring::npos) break;
             const std::wstring name = popups.substr(p + 1, e - p - 1);
