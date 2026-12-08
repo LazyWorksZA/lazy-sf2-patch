@@ -50,8 +50,6 @@ constexpr size_t kScrNumberMap = 0x70;       // screen: int[]: item number k-1 -
 constexpr size_t kScrItemCount = 0x470;      // screen: item-array count
 constexpr int kScrNumberMapMax = (0x46c - 0x70) / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
-constexpr int kMnuSetPending = 0x30 / 4;   // SetPendingDestination(name): the screen the next (2, -1) command opens (recon §42.1)
-constexpr int kCmdOpenOver = 2;            // open a screen over the current one (the lower one is kept, frozen)
 constexpr int kCmdPop = 1;                 // close the top screen
 constexpr int kMnuIni = 0x5c / 4;       // void* Ini(which)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
@@ -100,7 +98,6 @@ using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, voi
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
-using SetPending_t = void(__fastcall*)(void* mnu, void* edx, const wchar_t* name);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
 using SetEnabledFn = void(__fastcall*)(void* iface, void* edx, int enabled);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
@@ -1715,6 +1712,7 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
         ++g_stray_over_brief;
         return;
     }
+    g_stray_over_brief = 0;
     g_sys = sys;
     g_mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &g_mnu);
@@ -1747,6 +1745,7 @@ void LazyWorks::SF2Patch::hooks::lobby_exit_menu_code() {
     if (g_screen == Screen::Brief) brief_screen_close();
     session_tab_rules_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
+    g_stray_over_brief = 0;
     g_mnu = nullptr;
     g_sys = nullptr;
     LOG("lobby: screen closed");
