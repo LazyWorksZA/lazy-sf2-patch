@@ -10,9 +10,14 @@ struct Popup {
     virtual void opened() = 0;
     virtual void clicked(int item) = 0;
     virtual void closed() = 0;
+    /// <summary>Called once per frame while this is the open popup.</summary>
+    virtual void frame() {}
+    /// <summary>Every menu event, before Esc and the click are read.</summary>
+    virtual void event(const int* /*ev*/) {}
 };
 
-/// <summary>Registers a popup at startup; `ini_text` holds the [section] and its item sections.</summary>
+/// <summary>Registers a popup at startup; `ini_text` holds the [section] and its item sections.
+/// A null `ini_text` means the sections are in the text of an earlier entry (one text, two popups).</summary>
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p);
 
 /// <summary>True once any popup is registered (MenuSystem.ini reads then need the splice).</summary>
