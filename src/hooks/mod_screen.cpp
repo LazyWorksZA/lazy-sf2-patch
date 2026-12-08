@@ -100,7 +100,7 @@ public:
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !g_live || !ev) return;
         g_live->event(ev);
-        if (!g_mnu || !g_live) return;  // the popup may have closed itself
+        if (!g_mnu || !g_live || g_closing) return;  // the popup may have closed itself
         if (is_esc(ev)) {
             close();
             return;
