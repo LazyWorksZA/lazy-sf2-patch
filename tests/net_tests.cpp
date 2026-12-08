@@ -1612,6 +1612,12 @@ void focus_logic_tests() {
     expect(parse_choice_setting(L"1.5", 2) == -1 && parse_choice_setting(L"on", 2) == -1 && parse_choice_setting(L"1x", 2) == -1,
            "setting: not a whole number -> stock");
 
+    // HudClip parsing: default On; only a plain 0 turns it off.
+    using LazyWorks::SF2Patch::config::parse_default_on_setting;
+    expect(parse_default_on_setting(nullptr) == 1 && parse_default_on_setting(L"") == 1, "HudClip: missing -> On");
+    expect(parse_default_on_setting(L"0") == 0 && parse_default_on_setting(L"1") == 1, "HudClip: 0 -> Off, 1 -> On");
+    expect(parse_default_on_setting(L"7") == 1 && parse_default_on_setting(L"on") == 1, "HudClip: invalid -> On");
+
     // Period estimate: 1/8 weight, clamped to 30..240 Hz, hitches ignored.
     expect(h::pace_update_period(16667, 16667) == 16667, "pace: steady 60 Hz stays");
     expect(h::pace_update_period(16000, 24000) == 17000, "pace: one slow frame moves 1/8 of the way");
@@ -2823,7 +2829,7 @@ void gameplay_row_splice_tests() {
     const int id = LazyWorks::SF2Patch::hooks::splice_gameplay_row(t);
     expect(id == 33, "row takes the next free Gameplay MenuItem ID");
     auto has = [&](const wchar_t* needle) { return t.find(needle) != std::wstring::npos; };
-    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\n"
+    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\nMenuItem036=HudClipText\r\n"
                L"Position=550,180\r\n"),
            "row items appended after the last Gameplay item, ids unique");
     expect(has(L"[TacviewRecordingList]\r\nMenuItemType=LIST\r\nPosition=200,400\r\nWidth=240\r\nHeight=22\r\n"
@@ -2838,6 +2844,14 @@ void gameplay_row_splice_tests() {
                has(L"[OtherOptionsButton]\r\nMenuItemType=TEXTBUTTON\r\nTextPosition=\r\nActive=FALSE\r\n") &&
                has(L"Position=550,180\r\nWidth=450\r\nHeight=460\r\n"),
            "Other tab, Other page and Gameplay geometry stay stock");
+    expect(has(L"MenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\n"
+               L"MenuItem036=HudClipText\r\n") &&
+               has(L"[HudClipList]\r\nMenuItemType=LIST\r\nPosition=200,435\r\n") &&
+               has(L"InfoTextStringID=TXT_LAZY_HUD_CLIP_INFO\r\n"),
+           "gameplay splice adds HUD Clip row: list at 200,435, ids returned+2 and +3");
+    expect(has(L"[HudClipText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
+               L"TextStringID=TXT_LAZY_HUD_CLIP\r\nTextPosition=0,438\r\n"),
+           "HUD Clip text at 0,438");
     const std::wstring once = t;
     expect(LazyWorks::SF2Patch::hooks::splice_gameplay_row(t) == 0 && t == once, "second splice is refused, text unchanged");
     std::wstring bad = L"[OptionsScreen]\r\n";

@@ -58,6 +58,12 @@ void set_tacview_recording(bool on);  // the Options page, on Exit
 /// </summary>
 int tacview_recording_peek();
 
+/// <summary>Options.ini [OtherOptions] HudClip (0 or 1, default 1 = on), loaded with the other settings.</summary>
+bool hud_clip();
+void set_hud_clip(bool on);  // the Options page, on Exit
+/// <summary>For any thread, never loads: -1 = not loaded yet, 0 = off, 1 = on.</summary>
+int hud_clip_peek();
+
 /// <summary>Options.ini [OtherOptions] BackgroundMode: what the game does when its window loses focus.</summary>
 enum class BackgroundMode : int {
     Pause = 0,                // stock: the game pauses (also when the key is missing or invalid)
