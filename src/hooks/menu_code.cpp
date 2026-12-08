@@ -1,4 +1,4 @@
-// The menu-code exports of the proxy. Every screen of the mod (the lobby screens, their popups and the popups of
+// The menu-code exports of the proxy. Every screen of the mod (the lobby screens and the popups of
 // mod_screen) names this DLL as its MenuCodeDLL, so the menu system calls these two for all of them.
 // See lazy-sf2-recon: recon-notes §42.1.
 #include <vector>

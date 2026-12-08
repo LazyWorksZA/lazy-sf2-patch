@@ -3644,6 +3644,16 @@ void lobby_ini_tests() {
             ok &= mine.count(pop.substr(v, pop.find(L"\r\n", v) - v)) == 1;
         }
         ok &= items > 0 && texts > 0;
+        int anims = 0;
+        for (size_t p = pop.find(L"Animation="); p != std::wstring::npos; p = pop.find(L"Animation=", p + 1)) {
+            const size_t v = pop.find(L'=', p) + 1;
+            const std::wstring val = pop.substr(v, pop.find(L"
+", v) - v);
+            ++anims;
+            ok &= val == L"MouseAnimation" || val.rfind(L"Close", 0) == 0 || val.rfind(L"Accept", 0) == 0;
+        }
+        ok &= anims > 0 && pop.find(L"#include \"menu_close_button.ini\"") != std::wstring::npos &&
+              pop.find(L"#include \"menu_accept_button.ini\"") != std::wstring::npos;
         ok &= pop.find(L"MenuCodeDLL") == std::wstring::npos;
         expect(ok, "lobby_popups_ini_self_contained: every item and Lazy text setting is defined in the popups text, and none of its sections is in the lobby ini");
 
@@ -3666,6 +3676,13 @@ void lobby_ini_tests() {
         why.clear();
         expect(!splice_lobby_screen(t, dll, with_popup, nullptr, &why) && why.find(L"LazyLobbyBriefPopup") != std::wstring::npos && t == sys,
                "lobby_override_with_popups_refused: an ini that still holds a popup is refused");
+        t = sys;
+        why.clear();
+        expect(!splice_lobby_screen(t, dll, prepared + L"
+[LazyChgTitle]
+X=1
+", nullptr, &why) && why.find(L"LazyChgTitle") != std::wstring::npos && t == sys,
+               "lobby_override_with_popup_item_refused: an ini that defines any popup section is refused");
     }
 }
 

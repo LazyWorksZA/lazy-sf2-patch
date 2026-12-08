@@ -500,9 +500,18 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
     }
     if (lobby_ini.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
     const std::wstring low_ini = lower(lobby_ini);
-    for (const wchar_t* s : {kLobbyBriefPopup, kLobbyBriefChanges}) {
-        if (low_ini.find(L"[" + lower(s) + L"]") != std::wstring::npos) {
-            return fail(L"the briefing popups are built in now; remove [" + std::wstring(s) + L"] and its items from the file");
+    {
+        // Any section the built-in popups define would make mod_screen refuse its whole splice (the Head Tracking popup with it).
+        const std::wstring popups = lobby_popups_ini();
+        for (size_t p = popups.find(L'['); p != std::wstring::npos; p = popups.find(L'[', p + 1)) {
+            if (p > 0 && popups[p - 1] != L'
+') continue;
+            const size_t e = popups.find(L']', p);
+            if (e == std::wstring::npos) break;
+            const std::wstring name = popups.substr(p + 1, e - p - 1);
+            if (low_ini.find(L"[" + lower(name.c_str()) + L"]") != std::wstring::npos) {
+                return fail(L"the briefing popups are built in now; remove [" + name + L"] and the other popup sections from the file");
+            }
         }
     }
     std::wstring add = lobby_ini;

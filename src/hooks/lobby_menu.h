@@ -21,8 +21,8 @@ bool set_enabled(int item, bool enabled);
 /// <summary>Shows or hides an item of any type (the item object's SetActive, slot 3; recon §42.2): a hidden item is not drawn, updated or
 /// hit-tested. A TEXT item needs a non-empty text to hide. False if MenuSystem is not the analysed build.</summary>
 bool set_active(int item, bool active);
-/// <summary>Opens the screen `name` over the open one: MenuSystem slot 0x30 (SetPendingDestination) and the (2, -1) command; the lower
-/// screen is frozen until it closes (recon §42.1). The popup exists a frame later. False if MenuSystem is not the analysed build.</summary>
+/// <summary>Opens the named popup through mod_screen over the open screen. False when mod_screen refuses (a popup already open, a
+/// request pending, or the popups not in MenuSystem.ini).</summary>
 bool open_popup(const wchar_t* name);
 /// <summary>Closes the popup (the (1, 0) command). The lower screen reads what the popup left in its Activate(1). No-op if none is open.</summary>
 void close_popup();
