@@ -18,7 +18,7 @@ The mod adds these items to Options > Control:
 
 ![Head Tracking window](docs/images/head-tracking-popup.jpg)
 
-With a head tracker, you lean forward to zoom in and lean back to zoom out. This window sets how far the view zooms. Each FOV value is the horizontal angle that you see on the screen.
+With a head tracker, you lean forward to zoom in and lean back to zoom out. This window sets how far the view zooms. Each FOV value is the horizontal angle that you see on the screen. This is true when Aspect Ratio in Options > Graphics matches your monitor. Set it before you change the FOV values.
 
 | Field | Range | What it does |
 |---|---|---|
@@ -35,7 +35,7 @@ Min FOV must not be more than Default FOV. Default FOV must not be more than Max
 To set the values:
 
 1. Type the new values.
-2. To go back to the values of the stock game, click **Stock values**.
+2. To fill the FOV fields with the stock values, click **Stock values**. This sets Min, Default and Max FOV, FOV follow speed and Dead zone. It does not change Pilot Twist angle or Pilot Twist lean.
 3. Click **Accept**. If a value is not correct, a red message shows the problem and the window stays open.
 4. To discard your changes, click **Cancel** or push Esc.
 

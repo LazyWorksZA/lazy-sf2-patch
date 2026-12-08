@@ -138,8 +138,14 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
             LOG("config: [ControlOptions] HeadFovMin/HeadFovDefault/HeadFovMax not all set -> cockpit view stock");
         } else {
             hf::Settings s{*mn, *df, *mx, sp.value_or(60), dz.value_or(0)};
-            if (!sp || s.speed < 0 || s.speed > 600) s.speed = 60;
-            if (!dz || s.dead_zone < 0 || s.dead_zone > 20) s.dead_zone = 0;
+            if (!sp || s.speed < 0 || s.speed > 600) {
+                LOG("config: [ControlOptions] HeadFovSpeed missing or invalid -> 60");
+                s.speed = 60;
+            }
+            if (!dz || s.dead_zone < 0 || s.dead_zone > 20) {
+                LOG("config: [ControlOptions] HeadFovDeadZone missing or invalid -> 0");
+                s.dead_zone = 0;
+            }
             if (!hf::valid(s)) {
                 g_head_fov = 0;
                 LOG("config: HeadFov min %d default %d max %d invalid -> cockpit view stock", s.min_deg, s.default_deg, s.max_deg);
@@ -149,7 +155,7 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
                     s.dead_zone);
             }
         }
-        g_aspect = read_number(path, L"GraphicsOptions", L"AspectRatio", 4.0 / 3.0, 0.5, 10.0, "");
+        g_aspect = read_number(path, L"GraphicsOptions", L"AspectRatio", 4.0 / 3.0, 0.5, 10.0, "x");
     }
 
     wchar_t bg[32] = {};
@@ -218,6 +224,17 @@ void set_head_fov(const hooks::head_fov::Settings& s) {
     ensure_loaded();
     if (!hooks::head_fov::valid(s)) return;
     if (g_head_fov.exchange(pack(s)) != pack(s)) g_head_dirty = true;
+}
+
+void refresh_aspect_ratio() {
+    ensure_loaded();
+    const std::wstring path = options_ini_path();
+    wchar_t text[64] = {};
+    const bool present = !path.empty() && GetPrivateProfileStringW(L"GraphicsOptions", L"AspectRatio", L"", text,
+                                                                    static_cast<DWORD>(std::size(text)), path.c_str()) > 0;
+    const double v = parse_number_setting(present ? text : nullptr, 4.0 / 3.0, 0.5, 10.0).value;
+    const double old = g_aspect.exchange(v);
+    if (v != old) LOG("config: [GraphicsOptions] AspectRatio changed -> %.4f x", v);
 }
 
 double aspect_ratio() {

@@ -55,6 +55,7 @@ Popup* g_live = nullptr;     // the open popup
 void* g_sys = nullptr;
 void* g_mnu = nullptr;
 bool g_closing = false;
+bool g_spliced = false;      // the last MenuSystem.ini read took our sections
 int g_build = 0;             // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
 
 bool build_ok() {
@@ -143,6 +144,7 @@ bool splice_menu_system(std::wstring& text, bool wide) {
     if (g_entries.empty()) return false;
     static bool refusal_logged = false;  // MenuSystem.ini is read on every return to the menus
     auto refuse = [&](const std::wstring& why) {
+        g_spliced = false;
         if (!refusal_logged) LOG("mod screen: popups not added: %ls", why.c_str());
         refusal_logged = true;
         return false;
@@ -164,6 +166,7 @@ bool splice_menu_system(std::wstring& text, bool wide) {
     std::wstring t = text;
     if (!splice_popups(t, all, dll, &why)) return refuse(why);
     text = std::move(t);
+    g_spliced = true;
     static bool logged = false;
     if (!logged) LOG("mod screen: %zu popup screen(s) added to MenuSystem.ini", g_entries.size());
     logged = true;
@@ -182,6 +185,12 @@ bool open(void* mnu, const wchar_t* section) {
     bool known = false;
     for (const Entry& e : g_entries) known = known || _wcsicmp(e.section.c_str(), section) == 0;
     if (!known) return false;
+    if (!g_spliced) {
+        static bool unspliced_logged = false;
+        if (!unspliced_logged) LOG("mod screen: popup %ls is not in MenuSystem.ini; it does not open", section);
+        unspliced_logged = true;
+        return false;
+    }
     HMODULE m = GetModuleHandleW(L"MenuSystem.dll");
     if (!m || *static_cast<void**>(mnu) != at_rva(m, kMnuVtableRva)) {
         LOG("mod screen: the menu service is not as expected; popup %ls does not open", section);

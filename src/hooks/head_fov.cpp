@@ -101,6 +101,7 @@ void apply_to_flight(void* vmg) {
         LOG("head fov: settings not set; cockpit view stock");
         return;
     }
+    config::refresh_aspect_ratio();
     const double aspect = config::aspect_ratio();
     const hf::Definition d = hf::definition(*s, aspect);
     if (!write_definition(def, d)) {
@@ -176,15 +177,14 @@ bool install_hooks(HMODULE vm) {
 void head_fov_on_modules_loaded() {
     HMODULE vm = GetModuleHandleW(L"ViewManager.dll");
     if (!vm) return;
-    const auto* entry = static_cast<const BYTE*>(at_rva(vm, kLoadRva));
-    if (vm == g_view_dll && *entry == 0xE9) return;  // fast path (racy read, rechecked below)
-
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         if (vm == g_bad_base) break;
-        const bool reloaded_here = vm == g_view_dll && *entry != 0xE9;  // freed and loaded again at the same base
-        if (vm == g_view_dll && !reloaded_here) break;
         const bool build_ok = is_expected_build(vm, kViewTimestamp, kViewImageSize, "ViewManager.dll");
+        // Hooked already: the entry still holds our jump. Else the image was freed and loaded again at the same base.
+        const auto* entry = static_cast<const BYTE*>(at_rva(vm, kLoadRva));
+        const bool reloaded_here = vm == g_view_dll && build_ok && *entry != 0xE9;
+        if (vm == g_view_dll && !reloaded_here) break;
         if (g_view_dll) {
             // MinHook restores the original bytes on removal: only while the old image is still this verified DLL.
             if (build_ok && still_loaded(g_view_dll)) remove_hooks(g_view_dll);

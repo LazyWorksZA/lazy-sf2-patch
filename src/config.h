@@ -62,6 +62,8 @@ std::optional<hooks::head_fov::Settings> head_fov();
 void set_head_fov(const hooks::head_fov::Settings& s);  // the Head Tracking popup, Accept
 /// <summary>Options.ini [GraphicsOptions] AspectRatio (the game's own camera aspect), default 4/3.</summary>
 double aspect_ratio();
+/// <summary>Reads AspectRatio from Options.ini again (the player may change it in Options); logs a change.</summary>
+void refresh_aspect_ratio();
 void set_pilot_twist_angle(double deg);  // the Head Tracking popup, Accept; live
 void set_pilot_twist_lean(double cm);
 /// <summary>Set by the setters above; the Controls page writes Options.ini on Exit and then clears it.</summary>
