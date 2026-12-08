@@ -49,6 +49,8 @@ std::vector<Entry> g_entries;  // filled at startup, read on the menu thread
 
 // Menu thread only.
 std::wstring g_pending;      // set by open(), taken by InitMenuCode
+ULONGLONG g_pending_at = 0;  // GetTickCount64 when it was set; a request nobody took goes stale
+constexpr ULONGLONG kPendingStaleMs = 2000;
 Popup* g_live = nullptr;     // the open popup
 void* g_sys = nullptr;
 void* g_mnu = nullptr;
@@ -89,9 +91,7 @@ class Handler {
 public:
     virtual void frame() {}
     virtual void activate(int /*on_top*/) {}
-    virtual void refresh(int item) {
-        if (g_live && item > 0) g_live->clicked(item);
-    }
+    virtual void refresh(int /*item*/) {}  // clicks come from handle_event only, or each would count twice
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !g_live || !ev) return;
         if (is_esc(ev)) {
@@ -127,7 +127,7 @@ void pin_this_module() {
 }  // namespace
 
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p) {
-    if (!section || !ini_text || !p) return;
+    if (!section || !ini_text || !*ini_text || !p) return;
     g_entries.push_back({section, ini_text, p});
 }
 
@@ -165,7 +165,14 @@ bool splice_menu_system(std::wstring& text, bool wide) {
 }
 
 bool open(void* mnu, const wchar_t* section) {
-    if (!mnu || !section || !*section || !g_pending.empty() || g_live || !build_ok()) return false;
+    if (!mnu || !section || !*section || g_live || !build_ok()) return false;
+    if (!g_pending.empty()) {
+        if (GetTickCount64() - g_pending_at < kPendingStaleMs) return false;
+        static bool stale_logged = false;
+        if (!stale_logged) LOG("mod screen: a popup request was never taken; replaced by the new one");
+        stale_logged = true;
+        g_pending.clear();
+    }
     bool known = false;
     for (const Entry& e : g_entries) known = known || _wcsicmp(e.section.c_str(), section) == 0;
     if (!known) return false;
@@ -175,6 +182,7 @@ bool open(void* mnu, const wchar_t* section) {
         return false;
     }
     g_pending = section;
+    g_pending_at = GetTickCount64();
     reinterpret_cast<SetPending_t>(vtable_slot(mnu, kMnuSetPending))(mnu, nullptr, section);
     reinterpret_cast<PostCommand_t>(vtable_slot(mnu, kMnuPostCommand))(mnu, nullptr, kCmdOpenOver, -1, kCmdArg);
     LOG("mod screen: opening popup %ls", section);
@@ -233,8 +241,14 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     if (!service_ok || !popup) {
         LOG("mod screen: a screen of ours opened without a usable request (%ls); closing it", asked.empty() ? L"none" : asked.c_str());
         if (mnu) {
-            // No handler to close it: pop it so the screen below comes back.
-            reinterpret_cast<PostCommand_t>(vtable_slot(mnu, kMnuPostCommand))(mnu, nullptr, kCmdPop, 0, kCmdArg);
+            // No handler to close it: pop it so the screen below comes back, but only through a service we recognise.
+            if (service_ok) {
+                reinterpret_cast<PostCommand_t>(vtable_slot(mnu, kMnuPostCommand))(mnu, nullptr, kCmdPop, 0, kCmdArg);
+            } else {
+                static bool unknown_logged = false;
+                if (!unknown_logged) LOG("mod screen: the menu service is not as expected; not posting a pop");
+                unknown_logged = true;
+            }
             reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &mnu);
         }
         return;
