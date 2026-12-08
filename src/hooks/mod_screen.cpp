@@ -140,6 +140,8 @@ bool recently_active() { return g_live || (g_closed_at && GetTickCount64() - g_c
 
 bool has_popups() { return !g_entries.empty(); }
 
+void splice_not_delivered() { g_spliced = false; }
+
 bool splice_menu_system(std::wstring& text, bool wide) {
     if (g_entries.empty()) return false;
     static bool refusal_logged = false;  // MenuSystem.ini is read on every return to the menus

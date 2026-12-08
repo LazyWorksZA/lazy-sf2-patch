@@ -360,7 +360,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     bool menu_system = false;
     if (!untrack(handle, &menu_system)) return n;  // not ours, or already spliced
     if (menu_system) {
-        if (n <= 0 || static_cast<unsigned>(n) >= bytes) return n;
+        if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
+            mod_screen::splice_not_delivered();
+            return n;
+        }
         const bool wide_ms = n >= 2 && static_cast<unsigned char>(buf[0]) == 0xFF && static_cast<unsigned char>(buf[1]) == 0xFE;
         std::wstring ms;
         if (wide_ms) {
@@ -372,6 +375,7 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
         const size_t need_ms = wide_ms ? 2 + ms.size() * 2 : ms.size();
         if (need_ms + 2 > bytes) {  // keep room for a 2-byte terminator
             LOG("menu: no room to add the mod's popups to MenuSystem.ini (%u bytes)", bytes);
+            mod_screen::splice_not_delivered();
             return n;
         }
         if (wide_ms) {

@@ -20,6 +20,8 @@ bool has_popups();
 
 /// <summary>Splices the registered popups into a MenuSystem.ini text; false (text untouched) if refused. Logs once.</summary>
 bool splice_menu_system(std::wstring& text, bool wide);
+/// <summary>Records that the spliced text never reached the game, so open() refuses.</summary>
+void splice_not_delivered();
 
 /// <summary>Opens the popup over the current screen; `mnu` is that screen's MNU service pointer. False if refused.</summary>
 bool open(void* mnu, const wchar_t* section);
