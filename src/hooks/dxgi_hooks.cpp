@@ -332,7 +332,10 @@ bool forget_swapchain(IUnknown* self) {
 }
 
 void forget_released(IUnknown* self) {
-    if (forget_swapchain(self)) LOG("dxgi: game released the swap chain; forgetting it");
+    if (forget_swapchain(self)) {
+        LOG("dxgi: game released the swap chain; forgetting it");
+        hud_clip_device_gone();
+    }
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
     if (g_factory.compare_exchange_strong(f, nullptr)) LOG("dxgi: game released the factory; forgetting it");
 }
@@ -343,6 +346,7 @@ ULONG STDMETHODCALLTYPE h_SwapRelease(IUnknown* self) {
         forget_released(self);
     } else if (refs == 1 && self == g_kept.load() && !g_kept_parked.exchange(true)) {
         forget_swapchain(self);  // only our reference is left
+        hud_clip_device_gone();
         LOG("dxgi: game released the flip chain; kept until the next request");
     }
     return refs;
@@ -548,6 +552,14 @@ HRESULT WINAPI h_CreateDXGIFactory(REFIID riid, void** out) {
 }
 
 }  // namespace
+
+ID3D10Device* dxgi_game_device() {
+    IDXGISwapChain* sc = g_swapchain.load();
+    ID3D10Device* device = nullptr;
+    if (!sc || FAILED(sc->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) || !device) return nullptr;
+    device->Release();
+    return device;
+}
 
 bool dxgi_is_exclusive() {
     BOOL exclusive = FALSE;

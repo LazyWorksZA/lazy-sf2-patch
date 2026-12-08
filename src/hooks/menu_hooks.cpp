@@ -66,6 +66,7 @@ constexpr wchar_t kHintText[] = L"Select fullscreen, or a borderless window for 
 
 std::atomic<int> g_list_id{0};       // control ID assigned to our list (0 = not injected)
 std::atomic<int> g_mouse_list_id{0}; // Controls page: Mouse Pointer list ID (0 = not injected)
+std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 constexpr int kMaxTracked = 8;
@@ -347,9 +348,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     g_list_id = list_id;
     g_mouse_list_id = mouse_id;
     g_tac_list_id = tac_id;
+    g_hud_list_id = tac_id ? tac_id + 2 : 0;
     LOG("menu: added Display Mode as MenuItem%03d, Mouse Pointer and Pilot Twist as Controls MenuItem%03d and %03d, "
-        "Tacview Recording as Gameplay MenuItem%03d (%d -> %zu bytes)",
-        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, n, need);
+        "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d (%d -> %zu bytes)",
+        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, n, need);
     return static_cast<int>(need);
 }
 
@@ -488,6 +490,7 @@ void __fastcall h_Exit(void* self, void* edx) {
     o_Exit(self, edx);
     aircraft_track_reevaluate();  // leaving an Options page: no aircraft exist; apply a changed Tacview setting
     pilot_twist_apply_setting();
+    hud_clip_apply_setting();
 }
 
 // --- Controls sub-menu: Mouse Pointer. Options.ini [ControlOptions] MouseMode: 1 = match the Windows cursor
@@ -589,6 +592,7 @@ void __fastcall h_CtlExit(void* self, void* edx) {
     o_CtlExit(self, edx);
     aircraft_track_reevaluate();  // as in h_Exit
     pilot_twist_apply_setting();  // in the menus: no view update is running
+    hud_clip_apply_setting();
 }
 
 // --- Gameplay sub-menu: Tacview Recording. Options.ini [OtherOptions] TacviewRecording: 0 = Off (default), 1 = On.
@@ -599,6 +603,7 @@ Method_t o_GplRefresh = nullptr;
 Method_t o_GplChanged = nullptr;
 Method_t o_GplExit = nullptr;
 int g_tac_selected = 0;     // list index (UI thread)
+int g_clip_selected = 1;    // HUD Clip list index (UI thread): 0 = Off, 1 = On
 bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only then
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
@@ -613,14 +618,25 @@ void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
                                                                                       L"TacviewRecording", 0)
                       : 0;
     g_tac_selected = v == 1 ? 1 : 0;
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        add(clip, nullptr, L"Off", 0);
+        add(clip, nullptr, L"On", 1);
+    }
+    const int c = ini ? reinterpret_cast<IniReadInt_t>(at_rva(g_opts, kIniReadIntRva))(ini, nullptr, L"OtherOptions",
+                                                                                      L"HudClip", 1)
+                      : 1;
+    g_clip_selected = c == 0 ? 0 : 1;
     g_tac_ready = true;
-    LOG("menu: Gameplay page opened, TacviewRecording=%d", v);
+    LOG("menu: Gameplay page opened, TacviewRecording=%d HudClip=%d", v, c);
 }
 
 void __fastcall h_GplRefresh(void* self, void* edx) {
     o_GplRefresh(self, edx);
     if (void* list = list_by_id(self, g_tac_list_id.load())) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_tac_selected);
+    }
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        reinterpret_cast<SetSel_t>(vtable_slot(clip, kListSetSel))(clip, nullptr, g_clip_selected);
     }
 }
 
@@ -629,6 +645,10 @@ void __fastcall h_GplChanged(void* self, void* edx) {
     if (void* list = list_by_id(self, g_tac_list_id.load())) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
         if (sel == 0 || sel == 1) g_tac_selected = sel;
+    }
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        const int sel = reinterpret_cast<GetSel_t>(vtable_slot(clip, kListGetSel))(clip, nullptr);
+        if (sel == 0 || sel == 1) g_clip_selected = sel;
     }
 }
 
@@ -642,10 +662,19 @@ void __fastcall h_GplExit(void* self, void* edx) {
         }
         if ((on ? 1 : 0) != config::tacview_recording_peek()) LOG("menu: Tacview Recording set to %s", on ? "On" : "Off");
         config::set_tacview_recording(on);
+
+        const bool clip_on = g_clip_selected == 1;
+        if (void* ini = options_ini()) {
+            reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva))(ini, nullptr, L"OtherOptions", L"HudClip",
+                                                                              clip_on ? 1 : 0);
+        }
+        if ((clip_on ? 1 : 0) != config::hud_clip_peek()) LOG("menu: HUD Clip set to %s", clip_on ? "On" : "Off");
+        config::set_hud_clip(clip_on);
     }
     o_GplExit(self, edx);
     aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
     pilot_twist_apply_setting();
+    hud_clip_apply_setting();
 }
 
 SRWLOCK g_opts_lock = SRWLOCK_INIT;
@@ -661,6 +690,8 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kHintKey) == 0) return kHintText;
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
+    if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
+    if (wcscmp(key, kHudClipInfoKey) == 0) return L"Show HUD symbols and the gunsight only on the HUD glass.";
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";
     // ~70 characters, like the longer stock hints; one line.

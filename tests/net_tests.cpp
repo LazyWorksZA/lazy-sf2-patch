@@ -34,6 +34,7 @@
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
+#include "hooks/hud_clip_logic.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include <miniz.h>
@@ -1612,6 +1613,12 @@ void focus_logic_tests() {
     expect(parse_choice_setting(L"1.5", 2) == -1 && parse_choice_setting(L"on", 2) == -1 && parse_choice_setting(L"1x", 2) == -1,
            "setting: not a whole number -> stock");
 
+    // HudClip parsing: default On; only a plain 0 turns it off.
+    using LazyWorks::SF2Patch::config::parse_default_on_setting;
+    expect(parse_default_on_setting(nullptr) == 1 && parse_default_on_setting(L"") == 1, "HudClip: missing -> On");
+    expect(parse_default_on_setting(L"0") == 0 && parse_default_on_setting(L"1") == 1, "HudClip: 0 -> Off, 1 -> On");
+    expect(parse_default_on_setting(L"7") == 1 && parse_default_on_setting(L"on") == 1, "HudClip: invalid -> On");
+
     // Period estimate: 1/8 weight, clamped to 30..240 Hz, hitches ignored.
     expect(h::pace_update_period(16667, 16667) == 16667, "pace: steady 60 Hz stays");
     expect(h::pace_update_period(16000, 24000) == 17000, "pace: one slow frame moves 1/8 of the way");
@@ -2823,7 +2830,7 @@ void gameplay_row_splice_tests() {
     const int id = LazyWorks::SF2Patch::hooks::splice_gameplay_row(t);
     expect(id == 33, "row takes the next free Gameplay MenuItem ID");
     auto has = [&](const wchar_t* needle) { return t.find(needle) != std::wstring::npos; };
-    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\n"
+    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\nMenuItem036=HudClipText\r\n"
                L"Position=550,180\r\n"),
            "row items appended after the last Gameplay item, ids unique");
     expect(has(L"[TacviewRecordingList]\r\nMenuItemType=LIST\r\nPosition=200,400\r\nWidth=240\r\nHeight=22\r\n"
@@ -2838,6 +2845,14 @@ void gameplay_row_splice_tests() {
                has(L"[OtherOptionsButton]\r\nMenuItemType=TEXTBUTTON\r\nTextPosition=\r\nActive=FALSE\r\n") &&
                has(L"Position=550,180\r\nWidth=450\r\nHeight=460\r\n"),
            "Other tab, Other page and Gameplay geometry stay stock");
+    expect(has(L"MenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\n"
+               L"MenuItem036=HudClipText\r\n") &&
+               has(L"[HudClipList]\r\nMenuItemType=LIST\r\nPosition=200,435\r\n") &&
+               has(L"InfoTextStringID=TXT_LAZY_HUD_CLIP_INFO\r\n"),
+           "gameplay splice adds HUD Clip row: list at 200,435, ids returned+2 and +3");
+    expect(has(L"[HudClipText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
+               L"TextStringID=TXT_LAZY_HUD_CLIP\r\nTextPosition=0,438\r\n"),
+           "HUD Clip text at 0,438");
     const std::wstring once = t;
     expect(LazyWorks::SF2Patch::hooks::splice_gameplay_row(t) == 0 && t == once, "second splice is refused, text unchanged");
     std::wstring bad = L"[OptionsScreen]\r\n";
@@ -3996,6 +4011,38 @@ void pilot_twist_tests() {
            "head hold: at the seat limit the full twist applies");
 }
 
+void hud_clip_logic_tests() {
+    namespace hc = LazyWorks::SF2Patch::hooks;
+    std::printf("hud clip logic\n");
+    const hc::HudClipFrame all{true, true, true, true, true, true};
+    expect(hc::hud_clip_should_apply(all), "hud clip applies only with everything on: all on");
+    { auto f = all; f.setting_on = false; expect(!hc::hud_clip_should_apply(f), "hud clip: setting off"); }
+    { auto f = all; f.d3d10 = false; expect(!hc::hud_clip_should_apply(f), "hud clip: not d3d10"); }
+    { auto f = all; f.glass_known = false; expect(!hc::hud_clip_should_apply(f), "hud clip: glass unknown"); }
+    { auto f = all; f.cockpit_pass_ran = false; expect(!hc::hud_clip_should_apply(f), "hud clip: no cockpit pass"); }
+    { auto f = all; f.cockpit_shown = false; expect(!hc::hud_clip_should_apply(f), "hud clip: cockpit hidden"); }
+    { auto f = all; f.mask_drawn = false; expect(hc::hud_clip_should_apply(f), "hud clip: glass culled still clips"); }
+    const hc::TargetDesc mask{2560, 1440, 1, 28};
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 1, 28}, mask), "hud clip target sizes: equal");
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 4, 28}, mask), "hud clip target sizes: multisampled");
+    expect(!hc::hud_clip_targets_compatible({1920, 1080, 1, 28}, mask), "hud clip target sizes: different size");
+    expect(!hc::hud_clip_targets_compatible({0, 1440, 1, 28}, mask), "hud clip target sizes: width 0");
+    using R = hc::GlassRule;
+    const auto pick = [&](std::vector<std::wstring> n, const wchar_t* ini, int idx, R rule, const char* what) {
+        const hc::GlassPick g = hc::hud_glass_pick(n, ini);
+        expect(g.index == idx && g.rule == rule, what);
+    };
+    pick({L"HudGlass", L"Canopy"}, L"HUD Glass", 0, R::IniLoose, "hud glass pick: loose ini name");
+    pick({L"newhudglass", L"HUDReflector", L"HUDBase", L"HUDCap"}, L"HUD", 0, R::NameSearch, "hud glass pick: name search");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"HUD_glass", 0, R::IniExact, "hud glass pick: exact");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"", 0, R::NameSearch, "hud glass pick: no ini, skips parts");
+    pick({L"HUD_Base_Reflect", L"HUD_Glass"}, L"", 1, R::NameSearch, "hud glass pick: base skipped");
+    pick({L"Hudglass", L"hudGlass_back1", L"hudglass_back2", L"hudglass_side"}, L"hudglass", 0, R::IniExact, "hud glass pick: exact ignores case");
+    pick({L"Canopy", L"Seat"}, L"", -1, R::None, "hud glass pick: none");
+    pick({L"Glass_HUD_Front", L"HUDglass"}, L"X", 1, R::NameSearch, "hud glass pick: shortest key");
+    expect(hc::hud_name_key(L"HUD Glass-x_Y") == L"hudglassxy", "hud name key");
+}
+
 void pilot_twist_settings_tests() {
     using LazyWorks::SF2Patch::config::parse_number_setting;
     std::printf("pilot twist settings\n");
@@ -4111,6 +4158,7 @@ int main() {
     pilot_twist_tests();
     probe_snapshot_tests();
     pilot_twist_settings_tests();
+    hud_clip_logic_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

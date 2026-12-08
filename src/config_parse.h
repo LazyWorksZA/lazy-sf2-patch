@@ -41,4 +41,9 @@ inline int parse_choice_setting(const wchar_t* text, int max_value) {
     return static_cast<int>(s.value);
 }
 
+/// <summary>
+/// Parses an on-by-default 0/1 setting: 1 unless the text is a plain 0. Missing, invalid or out-of-range text gives 1.
+/// </summary>
+inline int parse_default_on_setting(const wchar_t* text) { return parse_choice_setting(text, 1) == 0 ? 0 : 1; }
+
 }  // namespace LazyWorks::SF2Patch::config

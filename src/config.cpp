@@ -20,6 +20,7 @@ std::atomic<DisplayMode> g_display{DisplayMode::Fullscreen};
 std::atomic<int> g_monitor{0};
 std::atomic<MouseMode> g_mouse{MouseMode::Cursor};
 std::atomic<int> g_tacview{-1};  // -1 = not loaded yet
+std::atomic<int> g_hud_clip{-1};  // -1 = not loaded yet
 std::atomic<int> g_pilot_twist{-1};  // -1 = not loaded yet
 std::atomic<double> g_twist_angle{kPilotTwistAngleDefault};
 std::atomic<double> g_twist_lean{kPilotTwistLeanDefault};
@@ -86,6 +87,12 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
 
     g_tacview = read_int(path, L"OtherOptions", L"TacviewRecording", 0) == 1 ? 1 : 0;
 
+    wchar_t clip[32] = {};
+    const bool clip_present = !path.empty() && GetPrivateProfileStringW(L"OtherOptions", L"HudClip", L"", clip,
+                                                                        static_cast<DWORD>(std::size(clip)), path.c_str()) > 0;
+    g_hud_clip = parse_default_on_setting(clip_present ? clip : nullptr);
+    if (parse_choice_setting(clip_present ? clip : nullptr, 1) < 0) LOG("config: HudClip missing or invalid, using On");
+
     const int twist = read_int(path, L"ControlOptions", L"PilotTwist", 0);
     g_pilot_twist = twist == 1 ? 1 : 0;
     LOG("config: [ControlOptions] PilotTwist=%d -> %s", twist, twist == 1 ? "on" : "off (stock)");
@@ -138,6 +145,18 @@ void set_tacview_recording(bool on) {
 }
 
 int tacview_recording_peek() { return g_tacview.load(); }
+
+bool hud_clip() {
+    ensure_loaded();
+    return g_hud_clip.load() == 1;
+}
+
+void set_hud_clip(bool on) {
+    ensure_loaded();
+    if (g_hud_clip.exchange(on ? 1 : 0) != (on ? 1 : 0)) LOG("config: HUD Clip -> %s", on ? "on" : "off");
+}
+
+int hud_clip_peek() { return g_hud_clip.load(); }
 
 int pilot_twist_peek() { return g_pilot_twist.load(); }
 
