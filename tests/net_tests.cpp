@@ -4027,6 +4027,20 @@ void hud_clip_logic_tests() {
     expect(hc::hud_clip_targets_compatible({2560, 1440, 4, 28}, mask), "hud clip target sizes: multisampled");
     expect(!hc::hud_clip_targets_compatible({1920, 1080, 1, 28}, mask), "hud clip target sizes: different size");
     expect(!hc::hud_clip_targets_compatible({0, 1440, 1, 28}, mask), "hud clip target sizes: width 0");
+    using R = hc::GlassRule;
+    const auto pick = [&](std::vector<std::wstring> n, const wchar_t* ini, int idx, R rule, const char* what) {
+        const hc::GlassPick g = hc::hud_glass_pick(n, ini);
+        expect(g.index == idx && g.rule == rule, what);
+    };
+    pick({L"HudGlass", L"Canopy"}, L"HUD Glass", 0, R::IniLoose, "hud glass pick: loose ini name");
+    pick({L"newhudglass", L"HUDReflector", L"HUDBase", L"HUDCap"}, L"HUD", 0, R::NameSearch, "hud glass pick: name search");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"HUD_glass", 0, R::IniExact, "hud glass pick: exact");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"", 0, R::NameSearch, "hud glass pick: no ini, skips parts");
+    pick({L"HUD_Base_Reflect", L"HUD_Glass"}, L"", 1, R::NameSearch, "hud glass pick: base skipped");
+    pick({L"Hudglass", L"hudGlass_back1", L"hudglass_back2", L"hudglass_side"}, L"hudglass", 0, R::IniExact, "hud glass pick: exact ignores case");
+    pick({L"Canopy", L"Seat"}, L"", -1, R::None, "hud glass pick: none");
+    pick({L"Glass_HUD_Front", L"HUDglass"}, L"X", 1, R::NameSearch, "hud glass pick: shortest key");
+    expect(hc::hud_name_key(L"HUD Glass-x_Y") == L"hudglassxy", "hud name key");
 }
 
 void pilot_twist_settings_tests() {

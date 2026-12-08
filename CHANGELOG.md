@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **HUD symbols and the gunsight pipper now stay on the HUD glass in the cockpit view.** They show only where the glass is visible from the pilot's eye, so they no longer drift off the glass when the head moves, and canopy frames in front of the glass hide them. Nothing changes with the cockpit hidden or in outside views. Options > Gameplay has a new row, "HUD Clip" (on by default). A cockpit whose HUD node names no part of its model keeps the stock HUD.
+- **HUD symbols and the gunsight pipper now stay on the HUD glass in the cockpit view.** They show only where the glass is visible from the pilot's eye, so they no longer drift off the glass when the head moves, and canopy frames in front of the glass hide them. Nothing changes with the cockpit hidden or in outside views. Options > Gameplay has a new row, "HUD Clip" (on by default). If a cockpit's HUD node name does not match its model, the mod looks for the glass by name (a part called like "HUD glass"); a cockpit with no such part keeps the stock HUD.
 
 ## 1.1.6 (2026-12-02)
 

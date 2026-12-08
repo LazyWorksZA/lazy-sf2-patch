@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 #include "config.h"
 #include "hooks/hook_util.h"
@@ -79,6 +80,8 @@ std::atomic<bool> g_enabled{false};   // hooks enabled (the setting is on)
 // Game-thread state (the detours all run on the render/game thread); atomics only where the setting thread reads.
 std::atomic<void*> g_glass_material{nullptr};  // M, or null: no HUD glass known for the current cockpit
 void* g_cockpit_model = nullptr;
+bool g_glass_seen = false;  // the glass mesh was drawn at least once in this cockpit
+bool g_logged_unseen = false;
 std::atomic<bool> g_glass_pending{false};  // set exactly around the glass mesh's draw
 HudClipFrame g_frame{};                    // per-frame decision inputs, for the mask and clip stages
 bool g_logged_glass_draw = false, g_logged_bracket = false, g_logged_no_draw = false;  // once per cockpit
@@ -88,46 +91,82 @@ void* g_frame_mesh_list[8] = {};
 
 struct GlassRead {
     void* model;
-    void* material;
-    wchar_t name[64];
-    int status;  // 0 glass found, 1 no HUD glass node, 2 unreadable
+    void* material;       // material of the game's own node, if its index is valid
+    wchar_t ini_name[64];  // NodeName of the first HUD instrument
+    bool has_instrument;
+    int node_count;
+    int status;  // 0 read, 2 unreadable
 };
+
+constexpr int kMaxNodes = 4096;
 
 // No C++ objects in the SEH functions below (MSVC: __try cannot unwind them).
 void read_glass(const void* aircraft, GlassRead* out) {
     out->model = nullptr;
     out->material = nullptr;
-    out->name[0] = L'\0';
-    out->status = 1;
+    out->ini_name[0] = L'\0';
+    out->has_instrument = false;
+    out->node_count = 0;
+    out->status = 0;
     __try {
         const BYTE* a = static_cast<const BYTE*>(aircraft);
         const BYTE* model = *reinterpret_cast<const BYTE* const*>(a + kAcCockpitModel);
         const BYTE* entry = *reinterpret_cast<const BYTE* const*>(a + kAcCockpitEntry);
         out->model = const_cast<BYTE*>(model);
-        if (!model || !entry) return;
-        const int count = *reinterpret_cast<const int*>(entry + kEntryInstrCount);
-        const BYTE* array = *reinterpret_cast<const BYTE* const*>(entry + kEntryInstrArray);
+        if (!model) return;
         const int nodes = *reinterpret_cast<const int*>(model + kModelNodeCount);
         const BYTE* const* list = *reinterpret_cast<const BYTE* const* const*>(model + kModelNodeList);
-        if (!array || !list || count <= 0 || count > 256) return;
+        out->node_count = list && nodes > 0 && nodes <= kMaxNodes ? nodes : 0;
+        if (!entry) return;
+        const int count = *reinterpret_cast<const int*>(entry + kEntryInstrCount);
+        const BYTE* array = *reinterpret_cast<const BYTE* const*>(entry + kEntryInstrArray);
+        if (!array || count <= 0 || count > 256) return;
         for (int i = 0; i < count; ++i) {
             const BYTE* ins = array + static_cast<size_t>(i) * kInstrStride;
             if (*reinterpret_cast<const int*>(ins + kInstrType) != kInstrTypeHud) continue;
-            const int idx = *reinterpret_cast<const int*>(ins + kInstrNode);
-            if (idx < 0 || idx >= nodes || !list[idx]) continue;
-            void* material = *reinterpret_cast<void* const*>(list[idx] + kNodeMaterial);
-            if (!material) continue;
             const wchar_t* w = reinterpret_cast<const wchar_t*>(ins + kInstrName);
             int k = 0;
-            for (; k < 63 && w[k]; ++k) out->name[k] = w[k];
-            out->name[k] = L'\0';
-            out->material = material;
-            out->status = 0;
+            for (; k < 63 && w[k]; ++k) out->ini_name[k] = w[k];
+            out->ini_name[k] = L'\0';
+            out->has_instrument = true;
+            const int idx = *reinterpret_cast<const int*>(ins + kInstrNode);
+            if (out->node_count > 0 && idx >= 0 && idx < nodes && list[idx])
+                out->material = *reinterpret_cast<void* const*>(list[idx] + kNodeMaterial);
             return;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         out->material = nullptr;
         out->status = 2;
+    }
+}
+
+// Copies each node's name (at most 63 wchar plus NUL; empty when unset) into buf (64 per node).
+bool read_node_names(const void* model, int count, wchar_t* buf) {
+    __try {
+        const BYTE* const* list = *reinterpret_cast<const BYTE* const* const*>(static_cast<const BYTE*>(model) + kModelNodeList);
+        for (int i = 0; i < count; ++i) {
+            wchar_t* dst = buf + static_cast<size_t>(i) * 64;
+            dst[0] = L'\0';
+            if (!list[i]) continue;
+            const wchar_t* w = *reinterpret_cast<const wchar_t* const*>(list[i]);
+            if (!w) continue;
+            int k = 0;
+            for (; k < 63 && w[k]; ++k) dst[k] = w[k];
+            dst[k] = L'\0';
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The material of node idx; null if unreadable.
+void* read_node_material(const void* model, int idx) {
+    __try {
+        const BYTE* const* list = *reinterpret_cast<const BYTE* const* const*>(static_cast<const BYTE*>(model) + kModelNodeList);
+        return list[idx] ? *reinterpret_cast<void* const*>(list[idx] + kNodeMaterial) : nullptr;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
     }
 }
 
@@ -176,8 +215,7 @@ void note_mesh(void* mesh) {
     ++g_frame_meshes;
 }
 
-// Per-frame state only: what a disabled setting drops. The captured glass material stays, so a re-enable works without a
-// new SelectCockpit.
+// Per-frame state only.
 void reset_frame_state() {
     g_glass_pending = false;
     g_frame = {};
@@ -188,6 +226,7 @@ void reset_cockpit_state() {
     g_glass_material = nullptr;
     g_cockpit_model = nullptr;
     g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = g_logged_no_mask = g_logged_skip = g_clipped_cockpit = false;
+    g_glass_seen = g_logged_unseen = false;
     reset_frame_state();
 }
 
@@ -245,11 +284,12 @@ unsigned g_logged_clip_n = 0, g_logged_incompat_n = 0;
 bool g_logged_not_simple = false;
 int g_hud_depth = 0;
 
-// True the first time this width/height/samples is seen in the list (and records it).
+// True the first time this width/height/samples is seen in the list (and records it); false when the list is full.
 bool first_time(TargetDesc* list, unsigned& n, const TargetDesc& d) {
     for (unsigned i = 0; i < n; ++i)
         if (list[i].width == d.width && list[i].height == d.height && list[i].samples == d.samples) return false;
-    if (n < 8) list[n++] = d;
+    if (n >= 8) return false;
+    list[n++] = d;
     return true;
 }
 bool g_clip_active = false;              // this bracket copied the target: the exit restores
@@ -690,17 +730,50 @@ void clip_end() {
 
 void ensure_device_hooks();
 
+// Wide name list of the cockpit model's nodes, in node order.
+std::vector<std::wstring> node_names(const void* model, int count) {
+    std::vector<std::wstring> names;
+    std::vector<wchar_t> buf(static_cast<size_t>(count) * 64);
+    if (!read_node_names(model, count, buf.data())) return names;
+    names.reserve(count);
+    for (int i = 0; i < count; ++i) names.emplace_back(buf.data() + static_cast<size_t>(i) * 64);
+    return names;
+}
+
 void __fastcall h_Select(void* self, void* edx, int arg) {
     o_Select(self, edx, arg);
     GlassRead r;
     read_glass(self, &r);
     reset_cockpit_state();
     g_cockpit_model = r.model;
-    if (r.status == 0) {
+    const std::wstring ini = r.ini_name;
+    if (r.material) {
         g_glass_material = r.material;
-        LOG("hud clip: cockpit glass node \"%ls\" material 0x%p", r.name, r.material);
+        LOG("hud clip: cockpit glass \"%ls\" found by ini name (ini NodeName \"%ls\")", r.ini_name, r.ini_name);
+    } else if (r.status == 0 && r.model && r.node_count > 0) {
+        const std::vector<std::wstring> names = node_names(r.model, r.node_count);
+        const GlassPick pick = hud_glass_pick(names, ini);
+        void* material = pick.index >= 0 ? read_node_material(r.model, pick.index) : nullptr;
+        if (material) {
+            g_glass_material = material;
+            LOG("hud clip: cockpit glass \"%ls\" found by %s (ini NodeName \"%ls\")", names[pick.index].c_str(),
+                pick.rule == GlassRule::IniExact ? "ini name" : pick.rule == GlassRule::IniLoose ? "loose ini name" : "name search",
+                r.ini_name);
+        } else {
+            std::wstring like;
+            unsigned n = 0;
+            for (const std::wstring& nm : names) {
+                const std::wstring k = hud_name_key(nm);
+                if (k.find(L"hud") == std::wstring::npos && k.find(L"glass") == std::wstring::npos) continue;
+                if (n++ >= 6) break;
+                like += (like.empty() ? L"" : L", ") + nm;
+            }
+            LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"; hud-like parts: %ls); clip off for this cockpit",
+                r.ini_name, like.c_str());
+        }
     } else {
-        LOG("hud clip: cockpit has no HUD glass node; clip off for this cockpit%s", r.status == 2 ? " (data unreadable)" : "");
+        LOG("hud clip: cockpit has no HUD glass (ini NodeName \"%ls\"; hud-like parts: ); clip off for this cockpit%s", r.ini_name,
+            r.status == 2 ? " (data unreadable)" : "");
     }
     ensure_device_hooks();
 }
@@ -725,6 +798,7 @@ void __fastcall h_Funnel(void* renderer, void* edx, float* pos, float* rot) {
         return;
     }
     g_frame.cockpit_pass_ran = true;
+    g_glass_seen = true;
     note_mesh(mesh);
     const bool before = g_glass_pending.exchange(true, std::memory_order_relaxed);
     o_Funnel(renderer, edx, pos, rot);
@@ -758,6 +832,13 @@ void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
     g_frame.setting_on = g_enabled.load(std::memory_order_relaxed);
     g_frame.d3d10 = g_dev_di != nullptr;
     g_frame.glass_known = g_glass_material.load(std::memory_order_relaxed) != nullptr;
+    if (g_frame.glass_known && !g_glass_seen) {
+        g_frame.glass_known = false;
+        if (!g_logged_unseen) {
+            g_logged_unseen = true;
+            LOG("hud clip: glass never drawn yet; not clipping");
+        }
+    }
     g_frame.cockpit_shown = shown > 0;
     if (!g_logged_bracket) {
         g_logged_bracket = true;
@@ -844,7 +925,11 @@ void set_enabled_locked(bool on) {
     }
     const MH_STATUS s = MH_ApplyQueued();
     if (s == MH_OK) g_enabled = on;
-    if (!on) reset_frame_state();
+    if (!on) {
+        reset_frame_state();
+        g_glass_material = nullptr;
+        g_cockpit_model = nullptr;
+    }
     LOG("hud clip: hooks %s: %s", on ? "enabled" : "disabled", MH_StatusToString(s));
 }
 
@@ -943,6 +1028,12 @@ void hud_clip_apply_setting() {
     set_enabled_locked(on);
     ReleaseSRWLockExclusive(&g_lock);
     if (!on) release_mask_all();  // game (render) thread: the detours are off, nothing else touches the mask objects
+}
+
+void hud_clip_device_gone() {
+    if (g_dev) LOG("hud clip: the game released its swap chain; mask objects released");
+    release_mask_all();
+    g_fail_dev = nullptr;
 }
 
 void hud_clip_probe_request() {
