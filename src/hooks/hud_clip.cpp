@@ -1,5 +1,6 @@
 // HUD Clip (Options > Gameplay, default On): finds the cockpit's HUD glass and the D3D10 draw of its mesh, repeats that
-// draw into a mask render target (the visible glass), and brackets the HUD draw. The clip itself is added later.
+// draw into a mask render target (the visible glass), and brackets the HUD draw: the bound target is copied before it and the copy is drawn back
+// wherever the mask has no glass.
 // Hooks (all at fixed RVAs, stamp-checked): AircraftObject SelectCockpit, the HUD draw; GraphicsEngineDX10 cockpit
 // model draw and the mesh draw funnel; then ID3D10Device::DrawIndexed/Draw through the function pointers found in
 // the game device's vtable. See lazy-sf2-recon: recon-notes §44.
@@ -219,10 +220,48 @@ void release_mask_targets() {
     g_mask_desc = {};
 }
 
+// --- Restore pass objects (HUD copy, shaders and states of the restore draw) ---
+
+ID3D10Texture2D* g_copy_tex = nullptr;  // single-sample copy of the bound render target taken at the HUD bracket entry
+ID3D10ShaderResourceView* g_copy_srv = nullptr;
+ID3D10VertexShader* g_vs_full_obj = nullptr;
+ID3D10PixelShader* g_ps_restore_obj = nullptr;
+ID3D10RasterizerState* g_restore_rs = nullptr;
+ID3D10DepthStencilState* g_restore_ds = nullptr;
+struct CopyKey {
+    UINT width, height, tex_format, view_format;
+    bool operator==(const CopyKey& o) const {
+        return width == o.width && height == o.height && tex_format == o.tex_format && view_format == o.view_format;
+    }
+};
+CopyKey g_copy_key{};
+CopyKey g_copy_fail_key{};
+bool g_copy_failed = false;
+bool g_restore_failed = false;           // the shaders or states could not be created for g_dev
+TargetDesc g_logged_clip{};              // last size logged as clipping
+TargetDesc g_logged_incompat{};          // last incompatible render target logged
+bool g_clip_active = false;              // this bracket copied the target: the exit restores
+ID3D10RenderTargetView* g_clip_rtv = nullptr;  // the bound target at entry (reference held until the exit)
+
+void release_copy() {
+    release(g_copy_srv);
+    release(g_copy_tex);
+    g_copy_key = {};
+    g_copy_failed = false;
+}
+
 void release_mask_all() {
     release_mask_targets();
     release(g_mask_ps);
     release(g_mask_ds);
+    release_copy();
+    release(g_vs_full_obj);
+    release(g_ps_restore_obj);
+    release(g_restore_rs);
+    release(g_restore_ds);
+    g_restore_failed = false;
+    release(g_clip_rtv);
+    g_clip_active = false;
     g_dev = nullptr;
 }
 
@@ -260,10 +299,19 @@ bool ensure_mask(ID3D10Device* dev, ID3D10DepthStencilView* dsv) {
     release_mask_targets();
     DXGI_FORMAT fmt = DXGI_FORMAT_R8_UNORM;
     UINT levels = 0;
-    if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels)) || levels == 0) {
+    if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels)) || levels == 0 ||
+        levels <= dd.SampleDesc.Quality) {
         fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
         levels = 0;
         if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels))) levels = 0;
+    }
+    if (fmt == DXGI_FORMAT_R8_UNORM && want.samples > 1) {
+        UINT support = 0;
+        if (FAILED(dev->CheckFormatSupport(fmt, &support)) || !(support & D3D10_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE)) {
+            fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+            levels = 0;
+            if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels))) levels = 0;
+        }
     }
     bool ok = levels > dd.SampleDesc.Quality;
     D3D10_TEXTURE2D_DESC td = {};
@@ -406,6 +454,197 @@ void write_probe_mask() {
     else LOG("hud clip probe: could not write %ls", path.c_str());
 }
 
+bool ensure_restore_objects(ID3D10Device* dev) {
+    if (g_vs_full_obj && g_ps_restore_obj && g_restore_rs && g_restore_ds) return true;
+    if (g_restore_failed) return false;
+    bool ok = true;
+    if (!g_vs_full_obj) ok = SUCCEEDED(dev->CreateVertexShader(g_vs_full, sizeof(g_vs_full), &g_vs_full_obj));
+    if (ok && !g_ps_restore_obj) ok = SUCCEEDED(dev->CreatePixelShader(g_ps_restore, sizeof(g_ps_restore), &g_ps_restore_obj));
+    if (ok && !g_restore_rs) {
+        D3D10_RASTERIZER_DESC rd = {};
+        rd.FillMode = D3D10_FILL_SOLID;
+        rd.CullMode = D3D10_CULL_NONE;
+        rd.DepthClipEnable = TRUE;
+        ok = SUCCEEDED(dev->CreateRasterizerState(&rd, &g_restore_rs));
+    }
+    if (ok && !g_restore_ds) {
+        D3D10_DEPTH_STENCIL_DESC ds = {};
+        ds.DepthEnable = FALSE;
+        ds.DepthWriteMask = D3D10_DEPTH_WRITE_MASK_ZERO;
+        ds.DepthFunc = D3D10_COMPARISON_ALWAYS;
+        ok = SUCCEEDED(dev->CreateDepthStencilState(&ds, &g_restore_ds));
+    }
+    if (!ok) {
+        g_restore_failed = true;
+        LOG("hud clip: could not create the restore pass objects; not clipping");
+    }
+    return ok;
+}
+
+// The single-sample copy texture for a render target of this description; re-created only when it changes.
+bool ensure_copy(ID3D10Device* dev, const D3D10_TEXTURE2D_DESC& rt, DXGI_FORMAT view_format) {
+    const CopyKey key{rt.Width, rt.Height, static_cast<UINT>(rt.Format), static_cast<UINT>(view_format)};
+    if (g_copy_tex && g_copy_key == key) return true;
+    if (g_copy_failed && g_copy_fail_key == key) return false;
+    release(g_copy_srv);
+    release(g_copy_tex);
+    D3D10_TEXTURE2D_DESC td = {};
+    td.Width = rt.Width;
+    td.Height = rt.Height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = rt.Format;
+    td.SampleDesc = {1, 0};
+    td.Usage = D3D10_USAGE_DEFAULT;
+    td.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+    D3D10_SHADER_RESOURCE_VIEW_DESC sd = {};
+    sd.Format = view_format;
+    sd.ViewDimension = D3D10_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels = 1;
+    if (SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &g_copy_tex)) &&
+        SUCCEEDED(dev->CreateShaderResourceView(g_copy_tex, &sd, &g_copy_srv))) {
+        g_copy_key = key;
+        g_copy_failed = false;
+        return true;
+    }
+    release(g_copy_srv);
+    release(g_copy_tex);
+    g_copy_key = {};
+    g_copy_failed = true;
+    g_copy_fail_key = key;
+    LOG("hud clip: could not create the HUD copy for %ux%u (format %u); not clipping", rt.Width, rt.Height, rt.Format);
+    return false;
+}
+
+// HUD bracket entry: when the frame is clipped and the bound target fits the mask, copies the target. Sets g_clip_active.
+void clip_begin() {
+    g_clip_active = false;
+    if (!hud_clip_should_apply(g_frame) || !g_dev || !g_mask_tex || !g_resolve_srv || g_mask_desc.width == 0) return;
+    ID3D10RenderTargetView* rtv = nullptr;
+    g_dev->OMGetRenderTargets(1, &rtv, nullptr);
+    if (!rtv) return;
+    D3D10_RENDER_TARGET_VIEW_DESC vd = {};
+    rtv->GetDesc(&vd);
+    ID3D10Resource* res = nullptr;
+    rtv->GetResource(&res);
+    ID3D10Texture2D* tex = nullptr;
+    if (res) res->QueryInterface(__uuidof(ID3D10Texture2D), reinterpret_cast<void**>(&tex));
+    release(res);
+    bool copied = false;
+    if (tex) {
+        D3D10_TEXTURE2D_DESC td = {};
+        tex->GetDesc(&td);
+        const bool simple = td.MipLevels == 1 && td.ArraySize == 1 &&
+                            (vd.ViewDimension == D3D10_RTV_DIMENSION_TEXTURE2D || vd.ViewDimension == D3D10_RTV_DIMENSION_TEXTURE2DMS);
+        const TargetDesc rt{td.Width, td.Height, td.SampleDesc.Count, static_cast<int>(td.Format)};
+        if (!simple || !hud_clip_targets_compatible(rt, g_mask_desc)) {
+            if (g_logged_incompat.width != rt.width || g_logged_incompat.height != rt.height ||
+                g_logged_incompat.samples != rt.samples) {
+                g_logged_incompat = rt;
+                LOG("hud clip: render target %ux%u/%u does not match mask %ux%u; not clipping", rt.width, rt.height,
+                    rt.samples, g_mask_desc.width, g_mask_desc.height);
+            }
+        } else if (ensure_restore_objects(g_dev) && ensure_copy(g_dev, td, vd.Format)) {
+            if (td.SampleDesc.Count > 1) g_dev->ResolveSubresource(g_copy_tex, 0, tex, 0, vd.Format);
+            else g_dev->CopyResource(g_copy_tex, tex);
+            copied = true;
+            if (g_logged_clip.width != rt.width || g_logged_clip.height != rt.height || g_logged_clip.samples != rt.samples) {
+                g_logged_clip = rt;
+                LOG("hud clip: clipping HUD on %ux%u target (%u samples)", rt.width, rt.height, rt.samples);
+            }
+        }
+    }
+    release(tex);
+    if (copied) {
+        g_clip_rtv = rtv;
+        g_clip_active = true;
+    } else {
+        rtv->Release();
+    }
+}
+
+// HUD bracket exit: draws the copy back where the glass mask is not set, then puts every state back.
+void clip_end() {
+    if (!g_clip_active) return;
+    g_clip_active = false;
+    ID3D10Device* const dev = g_dev;
+    ID3D10RenderTargetView* const rtv = g_clip_rtv;
+    g_clip_rtv = nullptr;
+    if (!dev || !rtv || !g_copy_srv || !g_resolve_srv || !g_vs_full_obj || !g_ps_restore_obj) {
+        if (rtv) rtv->Release();
+        return;
+    }
+    ID3D10RenderTargetView* rtvs[D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D10DepthStencilView* dsv = nullptr;
+    dev->OMGetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
+    ID3D10DepthStencilState* ds = nullptr;
+    ID3D10BlendState* bs = nullptr;
+    ID3D10RasterizerState* rs = nullptr;
+    UINT stencil_ref = 0, sample_mask = 0;
+    FLOAT factor[4] = {};
+    dev->OMGetDepthStencilState(&ds, &stencil_ref);
+    dev->OMGetBlendState(&bs, factor, &sample_mask);
+    dev->RSGetState(&rs);
+    UINT nvp = D3D10_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D10_VIEWPORT vps[D3D10_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE] = {};
+    dev->RSGetViewports(&nvp, vps);
+    ID3D10InputLayout* layout = nullptr;
+    D3D10_PRIMITIVE_TOPOLOGY topology = D3D10_PRIMITIVE_TOPOLOGY_UNDEFINED;
+    dev->IAGetInputLayout(&layout);
+    dev->IAGetPrimitiveTopology(&topology);
+    ID3D10VertexShader* vs = nullptr;
+    ID3D10GeometryShader* gs = nullptr;
+    ID3D10PixelShader* ps = nullptr;
+    dev->VSGetShader(&vs);
+    dev->GSGetShader(&gs);
+    dev->PSGetShader(&ps);
+    ID3D10ShaderResourceView* old_srv[2] = {};
+    dev->PSGetShaderResources(0, 2, old_srv);
+
+    const D3D10_VIEWPORT vp{0, 0, g_mask_desc.width, g_mask_desc.height, 0.0f, 1.0f};
+    ID3D10ShaderResourceView* srv[2] = {g_copy_srv, g_resolve_srv};
+    const FLOAT none[4] = {};
+    dev->OMSetRenderTargets(1, &rtv, nullptr);
+    dev->RSSetViewports(1, &vp);
+    dev->RSSetState(g_restore_rs);
+    dev->OMSetDepthStencilState(g_restore_ds, 0);
+    dev->OMSetBlendState(nullptr, none, 0xffffffffu);
+    dev->IASetInputLayout(nullptr);
+    dev->IASetPrimitiveTopology(D3D10_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    dev->VSSetShader(g_vs_full_obj);
+    dev->GSSetShader(nullptr);
+    dev->PSSetShader(g_ps_restore_obj);
+    dev->PSSetShaderResources(0, 2, srv);
+    dev->Draw(3, 0);
+
+    dev->PSSetShaderResources(0, 2, old_srv);
+    dev->PSSetShader(ps);
+    dev->GSSetShader(gs);
+    dev->VSSetShader(vs);
+    dev->IASetPrimitiveTopology(topology);
+    dev->IASetInputLayout(layout);
+    dev->RSSetViewports(nvp, vps);
+    dev->RSSetState(rs);
+    dev->OMSetBlendState(bs, factor, sample_mask);
+    dev->OMSetDepthStencilState(ds, stencil_ref);
+    dev->OMSetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
+    for (ID3D10ShaderResourceView* v : old_srv) {
+        if (v) v->Release();
+    }
+    release(ps);
+    release(gs);
+    release(vs);
+    release(layout);
+    release(rs);
+    release(bs);
+    release(ds);
+    release(dsv);
+    for (ID3D10RenderTargetView* r : rtvs) {
+        if (r) r->Release();
+    }
+    rtv->Release();
+}
+
 void ensure_device_hooks();
 
 void __fastcall h_Select(void* self, void* edx, int arg) {
@@ -479,9 +718,9 @@ void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
     const bool probe = g_probe_request.exchange(false);
     if (probe || hud_clip_should_apply(g_frame)) resolve_mask();
     if (probe) write_probe_mask();
-    // Task 5: clip begins here when hud_clip_should_apply(g_frame).
+    clip_begin();
     o_HudDraw(self, edx, rot, f, i);
-    // Task 5: clip ends here.
+    clip_end();
     if (g_frame.mask_drawn) clear_mask();
     if (g_frame_meshes > 0) {
         if (g_frame_draws > 0 && !g_logged_glass_draw) {
