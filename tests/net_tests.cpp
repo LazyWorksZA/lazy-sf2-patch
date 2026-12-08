@@ -25,6 +25,7 @@
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
 #include "acmi/terrain_texture.h"
+#include "hooks/mod_screen_logic.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -4175,7 +4176,30 @@ static void object_type_tests() {
            "types: storage category");
 }
 
+void mod_screen_splice_tests() {
+    std::printf("mod screen splice\n");
+    using LazyWorks::SF2Patch::hooks::mod_screen::splice_popups;
+    const std::wstring base = L"[MainMenu]\r\nMenuType=SCREEN\r\n";
+    const std::wstring popup =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\n\r\n[LazyTestA]\r\nMenuItemType=TEXT\r\n";
+    const std::wstring dll = L"C:\\x\\winmm.dll";
+    std::wstring t = base, why;
+    expect(splice_popups(t, popup, dll, &why), "popup spliced");
+    const size_t sec = t.find(L"[LazyTestPopup]"), key = t.find(L"MenuCodeDLL=C:\\x\\winmm.dll"), next = t.find(L"[LazyTestA]");
+    expect(t.rfind(base, 0) == 0 && sec != std::wstring::npos && key > sec && key < next, "MenuCodeDLL set inside the popup section");
+    expect(t.find(L"MenuCodeDLL", next) == std::wstring::npos, "item section gets no MenuCodeDLL");
+    const std::wstring once = t;
+    expect(!splice_popups(t, popup, dll, &why) && t == once && !why.empty(), "same popup twice is refused");
+    std::wstring t2 = base;
+    const std::wstring missing =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\nMenuItem002=Missing\r\n\r\n[LazyTestA]\r\nX=1\r\n";
+    expect(!splice_popups(t2, missing, dll, &why) && t2 == base, "item naming a missing section is refused");
+    expect(!splice_popups(t2, popup, L"C:\\a;b", &why) && t2 == base, "path with a semicolon is refused");
+    expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
+}
+
 int main() {
+    mod_screen_splice_tests();
     object_type_tests();
     std::printf("protocol_selftest\n");
     const char* why = nullptr;

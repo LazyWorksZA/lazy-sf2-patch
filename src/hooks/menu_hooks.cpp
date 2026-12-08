@@ -14,6 +14,7 @@
 #include "monitors.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "log.h"
 
@@ -70,27 +71,37 @@ std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 constexpr int kMaxTracked = 8;
-std::atomic<int> g_tracked[kMaxTracked] = {};  // open handles of OptionsScreen.ini (+1, 0 = free)
+std::atomic<int> g_tracked[kMaxTracked] = {};  // open handles of OptionsScreen.ini or MenuSystem.ini (+1, 0 = free)
+std::atomic<bool> g_tracked_menu_system[kMaxTracked] = {};  // which of them is MenuSystem.ini
 
-bool ends_with_options_screen_ini(const wchar_t* name) {
+bool ends_with_ini(const wchar_t* name, const wchar_t* file) {
     if (!name) return false;
-    constexpr wchar_t kName[] = L"OptionsScreen.ini";
+    const wchar_t* kName = file;
     const size_t n = wcslen(name), k = wcslen(kName);
     if (n < k || _wcsicmp(name + n - k, kName) != 0) return false;
     return n == k || name[n - k - 1] == L'\\' || name[n - k - 1] == L'/';
 }
 
-void track(int handle) {
-    for (auto& t : g_tracked) {
+void track(int handle, bool menu_system) {
+    for (int i = 0; i < kMaxTracked; ++i) {
         int expected = 0;
-        if (t.compare_exchange_strong(expected, handle + 1)) return;
+        if (g_tracked[i].compare_exchange_strong(expected, -1)) {  // -1: being filled
+            g_tracked_menu_system[i] = menu_system;
+            g_tracked[i] = handle + 1;
+            return;
+        }
     }
 }
 
-bool untrack(int handle) {
-    for (auto& t : g_tracked) {
+bool untrack(int handle, bool* menu_system = nullptr) {
+    for (int i = 0; i < kMaxTracked; ++i) {
+        if (g_tracked[i].load() != handle + 1) continue;
+        const bool ms = g_tracked_menu_system[i].load();
         int expected = handle + 1;
-        if (t.compare_exchange_strong(expected, 0)) return true;
+        if (g_tracked[i].compare_exchange_strong(expected, 0)) {
+            if (menu_system) *menu_system = ms;
+            return true;
+        }
     }
     return false;
 }
@@ -298,9 +309,11 @@ FileRead_t o_FileRead = nullptr;
 
 int __fastcall h_FileOpen(void* svc, void* edx, const wchar_t* name, int mode) {
     int h = o_FileOpen(svc, edx, name, mode);
-    if (h != -1 && ends_with_options_screen_ini(name)) {
+    if (h != -1 && ends_with_ini(name, L"OptionsScreen.ini")) {
         LOG("menu: opened %ls (mode %d) as handle %d", name, mode, h);
-        track(h);
+        track(h, false);
+    } else if (h != -1 && mod_screen::has_popups() && ends_with_ini(name, L"MenuSystem.ini")) {
+        track(h, true);
     }
     return h;
 }
@@ -312,7 +325,30 @@ void __fastcall h_FileClose(void* svc, void* edx, int handle) {
 
 int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned bytes) {
     int n = o_FileRead(svc, edx, handle, buf, bytes);
-    if (!untrack(handle)) return n;  // not ours, or already spliced
+    bool menu_system = false;
+    if (!untrack(handle, &menu_system)) return n;  // not ours, or already spliced
+    if (menu_system) {
+        if (n <= 0 || static_cast<unsigned>(n) >= bytes) return n;
+        const bool wide_ms = n >= 2 && static_cast<unsigned char>(buf[0]) == 0xFF && static_cast<unsigned char>(buf[1]) == 0xFE;
+        std::wstring ms;
+        if (wide_ms) {
+            ms.assign(reinterpret_cast<const wchar_t*>(buf + 2), (n - 2) / 2);
+        } else {
+            for (int i = 0; i < n; ++i) ms += static_cast<wchar_t>(static_cast<unsigned char>(buf[i]));
+        }
+        if (!mod_screen::splice_menu_system(ms, wide_ms)) return n;
+        const size_t need_ms = wide_ms ? 2 + ms.size() * 2 : ms.size();
+        if (need_ms + 2 > bytes) {  // keep room for a 2-byte terminator
+            LOG("menu: no room to add the mod's popups to MenuSystem.ini (%u bytes)", bytes);
+            return n;
+        }
+        if (wide_ms) {
+            memcpy(buf + 2, ms.data(), ms.size() * 2);
+        } else {
+            for (size_t i = 0; i < ms.size(); ++i) buf[i] = static_cast<char>(ms[i]);
+        }
+        return static_cast<int>(need_ms);
+    }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: OptionsScreen.ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
         return n;
