@@ -66,6 +66,7 @@ constexpr wchar_t kHintText[] = L"Select fullscreen, or a borderless window for 
 
 std::atomic<int> g_list_id{0};       // control ID assigned to our list (0 = not injected)
 std::atomic<int> g_mouse_list_id{0}; // Controls page: Mouse Pointer list ID (0 = not injected)
+std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 constexpr int kMaxTracked = 8;
@@ -347,6 +348,7 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     g_list_id = list_id;
     g_mouse_list_id = mouse_id;
     g_tac_list_id = tac_id;
+    g_hud_list_id = tac_id ? tac_id + 2 : 0;
     LOG("menu: added Display Mode as MenuItem%03d, Mouse Pointer and Pilot Twist as Controls MenuItem%03d and %03d, "
         "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d (%d -> %zu bytes)",
         list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, n, need);
@@ -614,7 +616,7 @@ void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
                                                                                       L"TacviewRecording", 0)
                       : 0;
     g_tac_selected = v == 1 ? 1 : 0;
-    if (void* clip = list_by_id(self, g_tac_list_id.load() + 2)) {
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
         add(clip, nullptr, L"Off", 0);
         add(clip, nullptr, L"On", 1);
     }
@@ -631,7 +633,7 @@ void __fastcall h_GplRefresh(void* self, void* edx) {
     if (void* list = list_by_id(self, g_tac_list_id.load())) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_tac_selected);
     }
-    if (void* clip = list_by_id(self, g_tac_list_id.load() + 2)) {
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
         reinterpret_cast<SetSel_t>(vtable_slot(clip, kListSetSel))(clip, nullptr, g_clip_selected);
     }
 }
@@ -642,7 +644,7 @@ void __fastcall h_GplChanged(void* self, void* edx) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
         if (sel == 0 || sel == 1) g_tac_selected = sel;
     }
-    if (void* clip = list_by_id(self, g_tac_list_id.load() + 2)) {
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(clip, kListGetSel))(clip, nullptr);
         if (sel == 0 || sel == 1) g_clip_selected = sel;
     }
