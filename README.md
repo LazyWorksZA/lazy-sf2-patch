@@ -28,7 +28,7 @@ The reverse-engineering notes are kept in a separate private repository.
 
 ## Quick start
 
-**Players:** download `Lazy-SF2-Patch-<version>.msi` from the [Releases](../../releases) page and run it. See [`INSTALL.md`](INSTALL.md).
+**Players:** download `Lazy-SF2-Patch-<version>.msi` from the [Releases](../../releases) page and run it. See [`INSTALL.md`](INSTALL.md), and [`MANUAL.md`](MANUAL.md) for the settings.
 
 Every release file is built by GitHub Actions from the tagged commit, never on a developer's machine. To confirm that a download came from this repository's code:
 

@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Head tracking: zoom on lean, set in a new window.** Options > Control has a new button, "Head Tracking...". In its window you set the narrowest, rest and widest view (Min, Default and Max FOV, in degrees on the screen), how fast the view follows (0 = at once, with no lag), and a dead zone. Leaning forward zooms in to Min FOV, leaning back zooms out to Max FOV. The stock limit that kept wide screens to 90 degrees is gone. The same window sets the Pilot Twist angle and lean. "Stock values" gives the stock game's view.
+- **A manual with screenshots**, `MANUAL.md`, shows every setting the mod adds.
 - **HUD symbols and the gunsight pipper now stay on the HUD glass in the cockpit view.** They show only where the glass is visible from the pilot's eye, so they no longer drift off the glass when the head moves, and canopy frames in front of the glass hide them. Nothing changes with the cockpit hidden or in outside views. Options > Gameplay has a new row, "HUD Clip" (on by default). If a cockpit's HUD node name does not match its model, the mod looks for the glass by name (a part called like "HUD glass"); a cockpit with no such part keeps the stock HUD.
 
 ## 1.1.6 (2026-12-02)
