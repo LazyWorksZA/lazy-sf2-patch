@@ -83,6 +83,10 @@ void pilot_twist_on_modules_loaded();
 /// </summary>
 void pilot_twist_apply_setting();
 
+/// Head tracking cockpit FOV (head_fov.cpp): once ViewManager.dll is loaded, hooks the view list load and the view's
+/// FOV update. Both pass through unless the HeadFov settings are set. Maybe under the loader lock.
+void head_fov_on_modules_loaded();
+
 /// <summary>
 /// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
 /// are loaded, enabled only while the setting is on. Module watch callback.
