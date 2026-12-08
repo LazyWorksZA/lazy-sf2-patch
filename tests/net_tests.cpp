@@ -33,6 +33,7 @@
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
 #include "acmi/terrain_texture.h"
+#include "hooks/mod_screen_logic.h"
 #include "net/traffic_line.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/pilot_head_logic.h"
@@ -73,6 +74,9 @@
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/pilot_twist_math.h"
+#include "hooks/hud_clip_logic.h"
+#include "hooks/head_fov_logic.h"
+#include "hooks/head_tracking_fields.h"
 #include "hooks/briefing_seat_logic.h"
 #include "config_parse.h"
 #include "bot_client.h"
@@ -2140,6 +2144,12 @@ void focus_logic_tests() {
     expect(parse_choice_setting(L"1.5", 2) == -1 && parse_choice_setting(L"on", 2) == -1 && parse_choice_setting(L"1x", 2) == -1,
            "setting: not a whole number -> stock");
 
+    // HudClip parsing: default On; only a plain 0 turns it off.
+    using LazyWorks::SF2Patch::config::parse_default_on_setting;
+    expect(parse_default_on_setting(nullptr) == 1 && parse_default_on_setting(L"") == 1, "HudClip: missing -> On");
+    expect(parse_default_on_setting(L"0") == 0 && parse_default_on_setting(L"1") == 1, "HudClip: 0 -> Off, 1 -> On");
+    expect(parse_default_on_setting(L"7") == 1 && parse_default_on_setting(L"on") == 1, "HudClip: invalid -> On");
+
     // Period estimate: 1/8 weight, clamped to 30..240 Hz, hitches ignored.
     expect(h::pace_update_period(16667, 16667) == 16667, "pace: steady 60 Hz stays");
     expect(h::pace_update_period(16000, 24000) == 17000, "pace: one slow frame moves 1/8 of the way");
@@ -3372,7 +3382,7 @@ void gameplay_row_splice_tests() {
     const int id = LazyWorks::SF2Patch::hooks::splice_gameplay_row(t);
     expect(id == 33, "row takes the next free Gameplay MenuItem ID");
     auto has = [&](const wchar_t* needle) { return t.find(needle) != std::wstring::npos; };
-    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\n"
+    expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\nMenuItem036=HudClipText\r\n"
                L"Position=550,180\r\n"),
            "row items appended after the last Gameplay item, ids unique");
     expect(has(L"[TacviewRecordingList]\r\nMenuItemType=LIST\r\nPosition=200,400\r\nWidth=240\r\nHeight=22\r\n"
@@ -3387,6 +3397,14 @@ void gameplay_row_splice_tests() {
                has(L"[OtherOptionsButton]\r\nMenuItemType=TEXTBUTTON\r\nTextPosition=\r\nActive=FALSE\r\n") &&
                has(L"Position=550,180\r\nWidth=450\r\nHeight=460\r\n"),
            "Other tab, Other page and Gameplay geometry stay stock");
+    expect(has(L"MenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\n"
+               L"MenuItem036=HudClipText\r\n") &&
+               has(L"[HudClipList]\r\nMenuItemType=LIST\r\nPosition=200,435\r\n") &&
+               has(L"InfoTextStringID=TXT_LAZY_HUD_CLIP_INFO\r\n"),
+           "gameplay splice adds HUD Clip row: list at 200,435, ids returned+2 and +3");
+    expect(has(L"[HudClipText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
+               L"TextStringID=TXT_LAZY_HUD_CLIP\r\nTextPosition=0,438\r\n"),
+           "HUD Clip text at 0,438");
     const std::wstring once = t;
     expect(LazyWorks::SF2Patch::hooks::splice_gameplay_row(t) == 0 && t == once, "second splice is refused, text unchanged");
     std::wstring bad = L"[OptionsScreen]\r\n";
@@ -9471,6 +9489,122 @@ void pilot_twist_tests() {
            "head hold: a yaw past the widened seat limit gets no extra twist");
     expect(close_to(pt::twist_delta(100.0f * d, 1.0f, -100.0f * d, 100.0f * d, true), pt::kMaxTwist, 1e-6),
            "head hold: at the seat limit the full twist applies");
+}
+
+void head_tracking_fields_tests() {
+    namespace ht = LazyWorks::SF2Patch::hooks::head_tracking;
+    std::printf("head tracking fields\n");
+    ht::Parsed p{};
+    std::wstring why;
+    const auto run = [&](ht::Fields f) { why.clear(); return ht::parse(f, p, why); };
+    expect(run({L"20", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20 && p.fov.default_deg == 75 &&
+               p.fov.max_deg == 106 && p.fov.speed == 0 && p.fov.dead_zone == 0 && p.angle == 30 && p.lean == 4,
+           "head tracking fields: valid values");
+    expect(run({L" 20 ", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20, "head tracking fields: trimmed");
+    expect(!run({L"", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: empty min");
+    expect(!run({L"2x", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: non-numeric min");
+    expect(!run({L"-5", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: negative min");
+    expect(!run({L"80", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must not be above Default FOV.",
+           "head tracking fields: min above default");
+    expect(!run({L"20", L"110", L"106", L"0", L"0", L"30", L"4"}) && why == L"Default FOV must not be above Max FOV.",
+           "head tracking fields: default above max");
+    expect(!run({L"20", L"75", L"106", L"700", L"0", L"30", L"4"}) && why == L"FOV follow speed must be from 0 to 600.",
+           "head tracking fields: speed");
+    expect(!run({L"20", L"75", L"106", L"0", L"21", L"30", L"4"}) && why == L"Dead zone must be from 0 to 20.",
+           "head tracking fields: dead zone");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"46", L"4"}) && why == L"Pilot Twist angle must be from 0 to 45.",
+           "head tracking fields: angle");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"30", L"7"}) && why == L"Pilot Twist lean must be from 0 to 6.",
+           "head tracking fields: lean");
+    const ht::Fields f = ht::format({20, 75, 106, 0, 5}, 30, 4);
+    expect(run(f) && p.fov.min_deg == 20 && p.fov.default_deg == 75 && p.fov.max_deg == 106 && p.fov.dead_zone == 5 &&
+               p.angle == 30 && p.lean == 4,
+           "head tracking fields: format round trip");
+}
+
+void head_fov_tests() {
+    namespace hf = LazyWorks::SF2Patch::hooks::head_fov;
+    std::printf("head fov\n");
+    const double w = 16 / 9.0;
+    const auto approx = [](double a, double b, double tol = 0.01) { return std::fabs(a - b) <= tol; };
+    expect(approx(hf::game_to_screen(60, w), 75.178), "head fov: game 60 to screen");
+    expect(approx(hf::game_to_screen(15, w), 19.912), "head fov: game 15 to screen");
+    expect(approx(hf::screen_to_game(75, w), 59.840), "head fov: screen 75 to game");
+    expect(approx(hf::screen_to_game(106, w), 89.729), "head fov: screen 106 to game");
+    expect(approx(hf::screen_to_game(75, 4 / 3.0), 75), "head fov: 4:3 identity to game");
+    expect(approx(hf::game_to_screen(70, 1.25), 70), "head fov: narrow identity to screen");
+    expect(hf::valid({20, 75, 106, 0, 0}), "head fov valid: ok");
+    expect(hf::valid({20, 75, 106, 0, 20}), "head fov valid: dead zone 20");
+    expect(!hf::valid({9, 75, 106, 0, 0}), "head fov valid: min too low");
+    expect(!hf::valid({20, 75, 151, 0, 0}), "head fov valid: max too high");
+    expect(!hf::valid({80, 75, 106, 0, 0}), "head fov valid: min above default");
+    expect(!hf::valid({20, 110, 106, 0, 0}), "head fov valid: default above max");
+    expect(!hf::valid({20, 75, 106, 601, 0}), "head fov valid: speed too high");
+    expect(!hf::valid({20, 75, 106, -1, 0}), "head fov valid: speed negative");
+    expect(!hf::valid({20, 75, 106, 0, 21}), "head fov valid: dead zone too high");
+    expect(!hf::valid({20, 75, 106, 0, -1}), "head fov valid: dead zone negative");
+    expect(!hf::valid({0, 0, 0, 0, 0}), "head fov valid: all zero");
+    const hf::Definition d = hf::definition({20, 75, 106, 0, 0}, w);
+    expect(approx(d.fov, 59.840, 0.05) && approx(d.min, 15.067) && approx(d.max, 119.639, 0.05) && d.rate == hf::kInstantRate,
+           "head fov definition: 16:9");
+    const hf::Definition n = hf::definition({20, 75, 106, 0, 0}, 4 / 3.0);
+    expect(approx(n.max, 106) && approx(n.fov, 75) && approx(n.min, 20), "head fov definition: 4:3");
+    expect(hf::definition({20, 75, 106, 60, 0}, w).rate == 60.0f, "head fov definition: speed 60");
+    const hf::Definition r{60.0f, 15.0f, 119.6388f, 10000.0f};
+    const float um = 89.7291f;
+    const auto rm = [&](float t, int dz, double want, const char* what) {
+        expect(approx(hf::remap_target(t, r, um, dz), want, 0.001), what);
+    };
+    rm(119.6388f, 3, 89.7291, "head fov remap dz3: full forward");
+    rm(89.8194f, 3, 74.4048, "head fov remap dz3: half forward");
+    rm(61.1928f, 3, 60.0, "head fov remap dz3: inside dead zone");
+    rm(37.5f, 3, 38.1959, "head fov remap dz3: half back");
+    rm(15.0f, 3, 15.0, "head fov remap dz3: full back");
+    rm(60.0f, 3, 60.0, "head fov remap dz3: centre");
+    rm(89.8194f, 0, 74.8646, "head fov remap dz0: half forward");
+    rm(61.1928f, 0, 60.5946, "head fov remap dz0: small forward");
+    rm(37.5f, 0, 37.5, "head fov remap dz0: half back");
+    const hf::Settings s169 = hf::stock_settings(w);
+    expect(s169.min_deg == 20 && s169.default_deg == 75 && s169.max_deg == 106 && s169.speed == 60 && s169.dead_zone == 0,
+           "head fov stock settings: 16:9");
+    const hf::Settings s43 = hf::stock_settings(4 / 3.0);
+    expect(s43.min_deg == 15 && s43.default_deg == 60 && s43.max_deg == 120 && s43.speed == 60 && s43.dead_zone == 0,
+           "head fov stock settings: 4:3");
+}
+
+void hud_clip_logic_tests() {
+    namespace hc = LazyWorks::SF2Patch::hooks;
+    std::printf("hud clip logic\n");
+    const hc::HudClipFrame all{true, true, true, true, true, true};
+    expect(hc::hud_clip_should_apply(all), "hud clip applies only with everything on: all on");
+    { auto f = all; f.setting_on = false; expect(!hc::hud_clip_should_apply(f), "hud clip: setting off"); }
+    { auto f = all; f.d3d10 = false; expect(!hc::hud_clip_should_apply(f), "hud clip: not d3d10"); }
+    { auto f = all; f.glass_known = false; expect(!hc::hud_clip_should_apply(f), "hud clip: glass unknown"); }
+    { auto f = all; f.cockpit_pass_ran = false; expect(!hc::hud_clip_should_apply(f), "hud clip: no cockpit pass"); }
+    { auto f = all; f.cockpit_shown = false; expect(!hc::hud_clip_should_apply(f), "hud clip: cockpit hidden"); }
+    { auto f = all; f.mask_drawn = false; expect(hc::hud_clip_should_apply(f), "hud clip: glass culled still clips"); }
+    const hc::TargetDesc mask{2560, 1440, 1, 28};
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 1, 28}, mask), "hud clip target sizes: equal");
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 4, 28}, mask), "hud clip target sizes: multisampled");
+    expect(!hc::hud_clip_targets_compatible({1920, 1080, 1, 28}, mask), "hud clip target sizes: different size");
+    expect(!hc::hud_clip_targets_compatible({0, 1440, 1, 28}, mask), "hud clip target sizes: width 0");
+    using R = hc::GlassRule;
+    const auto pick = [&](std::vector<std::wstring> n, const wchar_t* ini, int idx, R rule, const char* what) {
+        const hc::GlassPick g = hc::hud_glass_pick(n, ini);
+        expect(g.index == idx && g.rule == rule, what);
+    };
+    pick({L"HudGlass", L"Canopy"}, L"HUD Glass", 0, R::IniLoose, "hud glass pick: loose ini name");
+    pick({L"newhudglass", L"HUDReflector", L"HUDBase", L"HUDCap"}, L"HUD", 0, R::NameSearch, "hud glass pick: name search");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"HUD_glass", 0, R::IniExact, "hud glass pick: exact");
+    pick({L"HUD_glass", L"HUD_glass_braces", L"HUD_glass_pins", L"HUD_glass_top"}, L"", 0, R::NameSearch, "hud glass pick: no ini, skips parts");
+    pick({L"HUD_Base_Reflect", L"HUD_Glass"}, L"", 1, R::NameSearch, "hud glass pick: base skipped");
+    pick({L"Hudglass", L"hudGlass_back1", L"hudglass_back2", L"hudglass_side"}, L"hudglass", 0, R::IniExact, "hud glass pick: exact ignores case");
+    pick({L"Canopy", L"Seat"}, L"", -1, R::None, "hud glass pick: none");
+    pick({L"Glass_HUD_Front", L"HUDglass"}, L"X", 1, R::NameSearch, "hud glass pick: shortest key");
+    expect(hc::hud_name_key(L"HUD Glass-x_Y") == L"hudglassxy", "hud name key");
 }
 
 void pilot_twist_settings_tests() {
@@ -17312,8 +17446,31 @@ void lobby_brief_tests() {
     expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
 }
 
+void mod_screen_splice_tests() {
+    std::printf("mod screen splice\n");
+    using LazyWorks::SF2Patch::hooks::mod_screen::splice_popups;
+    const std::wstring base = L"[MainMenu]\r\nMenuType=SCREEN\r\n";
+    const std::wstring popup =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\n\r\n[LazyTestA]\r\nMenuItemType=TEXT\r\n";
+    const std::wstring dll = L"C:\\x\\winmm.dll";
+    std::wstring t = base, why;
+    expect(splice_popups(t, popup, dll, &why), "popup spliced");
+    const size_t sec = t.find(L"[LazyTestPopup]"), key = t.find(L"MenuCodeDLL=C:\\x\\winmm.dll"), next = t.find(L"[LazyTestA]");
+    expect(t.rfind(base, 0) == 0 && sec != std::wstring::npos && key > sec && key < next, "MenuCodeDLL set inside the popup section");
+    expect(t.find(L"MenuCodeDLL", next) == std::wstring::npos, "item section gets no MenuCodeDLL");
+    const std::wstring once = t;
+    expect(!splice_popups(t, popup, dll, &why) && t == once && !why.empty(), "same popup twice is refused");
+    std::wstring t2 = base;
+    const std::wstring missing =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\nMenuItem002=Missing\r\n\r\n[LazyTestA]\r\nX=1\r\n";
+    expect(!splice_popups(t2, missing, dll, &why) && t2 == base, "item naming a missing section is refused");
+    expect(!splice_popups(t2, popup, L"C:\\a;b", &why) && t2 == base, "path with a semicolon is refused");
+    expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    mod_screen_splice_tests();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();
@@ -17489,6 +17646,9 @@ int main(int argc, char** argv) {
     world_avatar_tests();
     world_snapshot_tests();
     pilot_twist_settings_tests();
+    hud_clip_logic_tests();
+    head_fov_tests();
+    head_tracking_fields_tests();
     jet_census_tests();
     jet_controls_tests();
     jet_anim_tests();

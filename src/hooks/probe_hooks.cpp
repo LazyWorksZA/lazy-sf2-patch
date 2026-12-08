@@ -387,11 +387,13 @@ bool game_in_front() {
     return fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
 }
 
+// Ctrl+Shift hotkeys, game in front: D snapshot, P puppet, M missile, R recorder, T/Y replay, J/K jump, W/H pilot twist,
+// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg).
 DWORD WINAPI hotkey_thread(LPVOID) {
     bool was_down = false, puppet_was_down = false, missile_was_down = false, rec_was_down = false,
          replay_was_down = false, rate_was_down = false, jump_was_down = false, nudge_was_down = false,
          twist_was_down = false, hold_was_down = false, destroy_was_down = false, place_was_down = false,
-         lock_was_down = false, ai_lock_was_down = false, handover_was_down = false;
+         lock_was_down = false, ai_lock_was_down = false, handover_was_down = false, mask_was_down = false;
     for (;;) {
         Sleep(50);
         const bool mods = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
@@ -441,6 +443,9 @@ DWORD WINAPI hotkey_thread(LPVOID) {
         const bool ai_lock_down = mods && (GetAsyncKeyState('I') & 0x8000);
         if (ai_lock_down && !ai_lock_was_down) lock_probe_request(3);
         ai_lock_was_down = ai_lock_down;
+        const bool mask_down = mods && (GetAsyncKeyState('G') & 0x8000);
+        if (mask_down && !mask_was_down) hud_clip_probe_request();
+        mask_was_down = mask_down;
     }
 }
 

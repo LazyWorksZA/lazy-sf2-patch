@@ -22,7 +22,9 @@ void notify() {
     input_on_modules_loaded();  // keyboard Windows key always; mouse only in Cursor mode
     sound_on_modules_loaded();  // DirectSoundCreate8 pass-through; buffers are changed only with BackgroundMode 2
     pilot_twist_on_modules_loaded();  // hooks created disabled; enabled only while Pilot Twist is on
-    menu_on_modules_loaded();
+    head_fov_on_modules_loaded();  // hooks pass through unless the HeadFov settings are set
+    hud_clip_on_modules_loaded();  // hooks created disabled; enabled only while HUD Clip is on
+    menu_on_modules_loaded();  // the Display Mode option is offered in every mode
     lobby_flow_on_modules_loaded();  // HangarScreen.dll: its Fly goes back to the lobby while the lobby's Hangar is up
     briefing_seat_on_modules_loaded();  // SingleMission.dll: the Loadout screen's Fly button in a lobby session
     loadout_on_modules_loaded();  // SingleMission.dll: the Loadout screen's exit sends the aircraft the pilot edited

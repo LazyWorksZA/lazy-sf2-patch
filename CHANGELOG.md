@@ -5,9 +5,9 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-## 1.2.0-alpha
+## 1.3.0-alpha
 
-**Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.1.x, uninstall this version first: Windows blocks a downgrade.
+**Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
 
 ### Known issues
 
@@ -58,8 +58,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 ### Fixed
 
 - **Briefing map:** after the first flight of a game session, the briefing map again shows every flight, not only your own.
-- **Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.** The game makes a new device at every screen change, and OBS kept the old one alive, so Windows refused the new flip-model swap chain; the mod now retires the old chain through OBS first.
-- **Borderless with anti-aliasing no longer shows a frozen picture in flight.** The game renders to a multisampled buffer that the mod resolves into the flip-model swap chain, so anti-aliasing works in Borderless.
 
 ### Developer tools (off unless enabled)
 
@@ -109,6 +107,22 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
 - **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
 et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+
+## 1.2.0 (2026-12-08)
+
+- **Head tracking: zoom on lean, set in a new window.** Options > Control has a new button, "Head Tracking...". In its window you set the narrowest, rest and widest view (Min, Default and Max FOV, in degrees on the screen), how fast the view follows (0 = at once, with no lag), and a dead zone. Leaning forward zooms in to Min FOV, leaning back zooms out to Max FOV. The stock limit that kept wide screens to 90 degrees is gone. The same window sets the Pilot Twist angle and lean. "Stock values" fills in the stock FOV values, speed and dead zone. It leaves the Pilot Twist fields as they are.
+- **A manual with screenshots**, `MANUAL.md`, shows every setting the mod adds.
+- **HUD symbols and the gunsight pipper now stay on the HUD glass in the cockpit view.** They show only where the glass is visible from the pilot's eye, so they no longer drift off the glass when the head moves, and canopy frames in front of the glass hide them. Nothing changes with the cockpit hidden or in outside views. Options > Gameplay has a new row, "HUD Clip" (on by default). If a cockpit's HUD node name does not match its model, the mod looks for the glass by name (a part called like "HUD glass"); a cockpit with no such part keeps the stock HUD.
+- **Testers of the 1.2.0 alphas:** this release installs over a 1.2.0 alpha and has no multiplayer. The multiplayer test builds continue as 1.3.0 alphas.
+
+## 1.1.6 (2026-12-02)
+
+- **Borderless no longer freezes on the menu picture when a flight starts while OBS Game Capture or a similar overlay is hooked into the game.** The game makes a new device at every screen change, and OBS kept the old one alive, so Windows refused the new flip-model swap chain; the mod now retires the old chain through OBS first.
+
+## 1.1.5 (2026-12-02)
+
+- **Borderless with anti-aliasing no longer shows a frozen picture in flight.** The game renders to a multisampled buffer that the mod resolves into the flip-model swap chain, so anti-aliasing works in Borderless.
+
 ## 1.1.4 (2026-12-02)
 
 - **Borderless no longer hangs while creating or saving a campaign or mission.** The game's swap chain now uses the flip model in Borderless (with the system DXGI), so Present no longer waits for the desktop compositor to hand out the window's surface.

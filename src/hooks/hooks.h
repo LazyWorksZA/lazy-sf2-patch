@@ -21,6 +21,8 @@
 #include "net/route_table.h"
 #include "net/world_proto.h"
 
+struct ID3D10Device;
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>Strips WS_EX_TOPMOST from the game window at creation and keeps it non-topmost (Borderless).</summary>
@@ -36,6 +38,8 @@ void request_display_mode_apply();
 void dxgi_apply_display_mode();
 /// <summary>True if the swap chain is in exclusive fullscreen (diagnostics).</summary>
 bool dxgi_is_exclusive();
+/// <summary>The game's ID3D10Device (from the swap chain), or nullptr. Not reference-counted: valid while the swap chain lives. Any thread.</summary>
+ID3D10Device* dxgi_game_device();
 /// <summary>The game swap chain's last Present result (S_OK before any; D3D9 fallback: always S_OK). Any thread.</summary>
 long dxgi_last_present_result();
 /// <summary>
@@ -91,6 +95,22 @@ void pilot_twist_on_modules_loaded();
 /// game window creation and when an Options page is left. Idempotent.
 /// </summary>
 void pilot_twist_apply_setting();
+
+/// Head tracking cockpit FOV (head_fov.cpp): once ViewManager.dll is loaded, hooks the view list load and the view's
+/// FOV update. Both pass through unless the HeadFov settings are set. Maybe under the loader lock.
+void head_fov_on_modules_loaded();
+
+/// <summary>
+/// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
+/// are loaded, enabled only while the setting is on. Module watch callback.
+/// </summary>
+void hud_clip_on_modules_loaded();
+/// <summary>Enables or disables the HUD Clip hooks to match config::hud_clip(). Game thread, not under the loader lock. Idempotent.</summary>
+void hud_clip_apply_setting();
+/// <summary>Releases the glass mask and HUD copy objects (the game released its swap chain). Game thread.</summary>
+void hud_clip_device_gone();
+/// <summary>Developer (probe hotkey thread, Ctrl+Shift+G): asks for the glass mask to be written as hudmask-N.jpg to the probe folder at the next HUD draw.</summary>
+void hud_clip_probe_request();
 /// <summary>
 /// Developer (probe hotkey thread, Ctrl+Shift+W): turns the twist on or off for this session without touching the
 /// setting; the view hooks follow at once.
@@ -108,6 +128,13 @@ void pilot_twist_dev_cycle_hold();
 /// DisplayMode). Call from DllMain.
 /// </summary>
 bool install_menu_hooks();
+
+/// Registers the Head Tracking popup with the mod screen layer (head_tracking_popup.cpp); call before MenuSystem.ini is read.
+void install_head_tracking_popup();
+/// The popup's button and field hint texts by key, or nullptr.
+const wchar_t* head_tracking_text(const wchar_t* key);
+/// Opens the popup from the Controls page object `page`. False if refused.
+bool head_tracking_open(void* page);
 /// <summary>Hooks OptionsScreen.dll once it is loaded.</summary>
 void menu_on_modules_loaded();
 /// <summary>
@@ -115,6 +142,9 @@ void menu_on_modules_loaded();
 /// loaded yet, an unexpected build, an unknown path). Decides once and logs it. Menu thread.
 /// </summary>
 std::wstring lobby_menu_code_path();
+/// <summary>InitMenuCode and ExitMenuCode of the lobby screens and their popups; see menu_code.cpp.</summary>
+void lobby_init_menu_code(void* sys, void** handler);
+void lobby_exit_menu_code();
 /// <summary>menu_hooks.cpp: the Hangar's hidden back-to-lobby item number in this lobby session's Hangar (0: none).</summary>
 int lobby_hangar_return_item();
 /// <summary>loadout_sync.cpp: hooks SingleMission.dll's Loadout screen exit, so an aircraft the pilot edited there is sent. Module

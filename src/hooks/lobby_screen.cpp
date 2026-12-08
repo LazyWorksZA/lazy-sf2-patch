@@ -1,5 +1,5 @@
 // Multiplayer lobby screens (connect, host, join): this DLL is their menu code (MenuCodeDLL in the spliced
-// MenuSystem.ini), so the menu system calls InitMenuCode/ExitMenuCode here and drives our handler like a stock
+// MenuSystem.ini), so the menu system calls InitMenuCode/ExitMenuCode (menu_code.cpp routes them here) and drives our handler like a stock
 // screen's. The last address is kept in Options.ini [OtherOptions] LobbyAddress, through the game's own Options.ini
 // object. See lazy-sf2-recon: recon-notes §28.
 #include <windows.h>
@@ -1726,8 +1726,7 @@ std::wstring lobby_menu_code_path() {
 
 using namespace LazyWorks::SF2Patch::hooks;
 
-/// <summary>Menu-code entry point: the menu system calls it on the lobby screen's first frame.</summary>
-extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** handler) {
+void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler) {
     if (handler) *handler = nullptr;
     if (!sys || !handler) return;
     if (g_screen == Screen::Brief && g_mnu && g_sys == sys && !g_popup_live) {
@@ -1788,8 +1787,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
     *handler = &g_handler;
 }
 
-/// <summary>Menu-code exit: the menu system calls it when the lobby screen closes, before it frees the DLL reference.</summary>
-extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
+void LazyWorks::SF2Patch::hooks::lobby_exit_menu_code() {
     if (g_popup_live) {  // the popup closed: the brief under it lives on
         g_popup_live = false;
         g_popup_closing = false;

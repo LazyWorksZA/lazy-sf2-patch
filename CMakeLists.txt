@@ -59,6 +59,33 @@ ${LAZYSF2_LOBBY_BODY};
 file(COPY_FILE "${LAZYSF2_LOBBY_HEADER}.tmp" "${LAZYSF2_LOBBY_HEADER}" ONLY_IF_DIFFERENT)
 file(REMOVE "${LAZYSF2_LOBBY_HEADER}.tmp")
 
+# HUD Clip shaders (src/hooks/hud_clip.hlsl) are compiled to byte-code headers in the build dir with fxc (Windows SDK).
+set(LAZYSF2_HLSL "${CMAKE_SOURCE_DIR}/src/hooks/hud_clip.hlsl")
+set(_lz_pf86 "$ENV{ProgramFiles\(x86\)}")
+file(GLOB _lz_sdk_fxc "${_lz_pf86}/Windows Kits/10/bin/*/x86/fxc.exe")
+list(REVERSE _lz_sdk_fxc)
+set(_lz_fxc_dirs "")
+foreach(_lz_f IN LISTS _lz_sdk_fxc)
+    get_filename_component(_lz_d "${_lz_f}" DIRECTORY)
+    list(APPEND _lz_fxc_dirs "${_lz_d}")
+endforeach()
+find_program(LAZYSF2_FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}x86" "$ENV{WindowsSdkDir}bin/x86" ${_lz_fxc_dirs})
+if(NOT LAZYSF2_FXC)
+    message(FATAL_ERROR "fxc.exe (Windows SDK shader compiler) not found. Install the Windows 10/11 SDK, or build from the VS developer shell (build.ps1).")
+endif()
+set(LAZYSF2_SHADER_HEADERS "")
+function(lazysf2_fxc_header out entry profile var)
+    add_custom_command(OUTPUT "${out}"
+        COMMAND "${LAZYSF2_FXC}" /nologo /O3 /E ${entry} /T ${profile} /Vn ${var} /Fh "${out}" "${LAZYSF2_HLSL}"
+        DEPENDS "${LAZYSF2_HLSL}"
+        COMMENT "fxc ${entry} (${profile})"
+        VERBATIM)
+    set(LAZYSF2_SHADER_HEADERS ${LAZYSF2_SHADER_HEADERS} "${out}" PARENT_SCOPE)
+endfunction()
+lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_vs_full.h" VsFull vs_4_0 g_vs_full)
+lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_mask.h" PsMask ps_4_0 g_ps_mask)
+lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsRestore ps_4_0 g_ps_restore)
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
@@ -73,7 +100,12 @@ add_library(lazysf2 SHARED
     src/hooks/input_hooks.cpp
     src/hooks/pilot_twist.cpp
     src/hooks/pilot_head.cpp
+    src/hooks/head_fov.cpp
+    src/hooks/hud_clip.cpp
     src/hooks/menu_hooks.cpp
+    src/hooks/mod_screen.cpp
+    src/hooks/menu_code.cpp
+    src/hooks/head_tracking_popup.cpp
     src/hooks/focus_hooks.cpp
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
@@ -151,6 +183,7 @@ add_library(lazysf2 SHARED
     src/net/stream_format.cpp
     src/net/stream_record.cpp
     src/net/enet_winmm_shim.cpp
+    ${LAZYSF2_SHADER_HEADERS}
 )
 set_target_properties(lazysf2 PROPERTIES OUTPUT_NAME winmm)
 target_compile_features(lazysf2 PRIVATE cxx_std_20)

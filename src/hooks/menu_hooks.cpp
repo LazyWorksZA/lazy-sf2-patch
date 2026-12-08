@@ -5,6 +5,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <algorithm>
@@ -18,6 +19,7 @@
 #include "hooks/hooks.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "log.h"
 
@@ -40,6 +42,7 @@ constexpr DWORD kCtlInitRva = 0x3500;     // Controls page Init
 constexpr DWORD kCtlExitRva = 0x1f40;     // Controls page Exit
 constexpr DWORD kCtlRefreshRva = 0x1fa0;  // Controls page Refresh
 constexpr DWORD kCtlChangedRva = 0x2010;  // Controls page Changed
+constexpr DWORD kCtlClickRva = 0x3990;    // Controls page click (vtable slot 5, item number)
 // Gameplay sub-menu class (vtable +0x1e934). Its methods use fixed control IDs 1..15 and 23..32, so our higher IDs
 // are left alone.
 constexpr DWORD kGplInitRva = 0x4540;     // Gameplay page Init
@@ -70,6 +73,7 @@ constexpr wchar_t kHintText[] = L"Select fullscreen, or a borderless window for 
 
 std::atomic<int> g_list_id{0};       // control ID assigned to our list (0 = not injected)
 std::atomic<int> g_mouse_list_id{0}; // Controls page: Mouse Pointer list ID (0 = not injected)
+std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 std::atomic<bool> g_lobby_spliced{false};  // the last MenuSystem.ini read got the lobby screen
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
@@ -187,6 +191,24 @@ void shift_rows(std::wstring& text, const std::vector<std::wstring>& names) {
     LOG("menu: moved %d Graphics page positions down one row", moved);
 }
 
+// Moves the stock Customize button from y=434 to y=444, only when its TextPosition is exactly 362,434.
+void move_customize_button(std::wstring& text) {
+    const size_t sec = text.find(L"[CustomizeButton]");
+    if (sec != std::wstring::npos) {
+        size_t end = text.find(L"\n[", sec);
+        if (end == std::wstring::npos) end = text.size();
+        constexpr wchar_t kOld[] = L"\nTextPosition=362,434";
+        const size_t len = wcslen(kOld);
+        const size_t at = text.find(kOld, sec);
+        if (at != std::wstring::npos && at < end &&
+            (at + len >= text.size() || text[at + len] == L'\r' || text[at + len] == L'\n')) {
+            text.replace(at + 1, len - 1, L"TextPosition=362,444");
+            return;
+        }
+    }
+    LOG("menu: Customize button not where expected; not moved");
+}
+
 // Controls page: "Mouse Pointer" and "Pilot Twist" rows in the free slots below Keyboard Map (y=320), styled like it.
 // Nothing moves. Returns the Mouse Pointer list's control ID (Pilot Twist's list is that + 2), or 0 if the page isn't
 // as expected.
@@ -209,11 +231,12 @@ int splice_controls(std::wstring& text) {
     if (max_id <= 0 || max_id > 997) return 0;
     const int id = max_id + 1;
 
-    wchar_t items[192];
+    wchar_t items[256];
     swprintf_s(items,
                L"MenuItem%03d=MouseModeList\r\nMenuItem%03d=MouseModeText\r\n"
-               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n",
-               id, id + 1, id + 2, id + 3);
+               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n"
+               L"MenuItem%03d=HeadTrackingButton\r\n",
+               id, id + 1, id + 2, id + 3, id + 4);
     text.insert(end, items);
     if (!text.empty() && text.back() != L'\n') text += L"\r\n";
     text +=
@@ -248,7 +271,18 @@ int splice_controls(std::wstring& text) {
         L"MenuItemType=TEXT\r\n"
         L"TextSetting=MediumTextLeft\r\n"
         L"TextStringID=Pilot Twist\r\n"
-        L"TextPosition=0,403\r\n";
+        L"TextPosition=0,403\r\n"
+        L"\r\n"
+        L"[HeadTrackingButton]\r\n"
+        L"MenuItemType=TEXTBUTTON\r\n"
+        L"TextSetting=LargerTextCenter\r\n"
+        L"ButtonSetting=MenuButtonSetting\r\n"
+        L"TextStringID=Head Tracking...\r\n"
+        L"TextPosition=120,444\r\n"
+        L"GenerateEventMessage=TRUE\r\n"
+        L"InfoTextSetting=InfoTextSetting\r\n"
+        L"InfoTextStringID=TXT_LAZY_HEAD_TRACKING_INFO\r\n";
+    move_customize_button(text);
     return id;
 }
 
@@ -432,6 +466,60 @@ bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wid
     return false;
 }
 
+// MenuSystem.ini: adds the lobby screens to `text`; false (text untouched) if they are not added, logged once.
+bool splice_lobby_into(std::wstring& text, bool wide) {
+    lobby_menus_entered();
+    const std::wstring dll = lobby_menu_code_path();
+    if (dll.empty()) return false;
+    static bool refusal_logged = false;  // menu thread; MenuSystem.ini is read on every return to the menus
+    // An 8-bit file can't carry a non-ASCII path: the truncated MenuCodeDLL would give a screen with no way out.
+    if (!wide && std::any_of(dll.begin(), dll.end(), [](wchar_t ch) { return ch > 0x7f; })) {
+        if (!refusal_logged) LOG("menu: MenuSystem.ini is 8-bit and the mod path is not ASCII; lobby not added");
+        refusal_logged = true;
+        return false;
+    }
+    LobbyItemNumbers items;
+    std::wstring why;
+    std::wstring used_ini;
+    const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
+    if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
+    if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why)) {
+        if (!refusal_logged) {
+            LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
+        }
+        refusal_logged = true;
+        return false;
+    }
+    set_lobby_items(items);
+    set_lobby_geometry_from(used_ini);
+    static int last_source = -1;  // menu thread
+    if (last_source != (from_file ? 1 : 0)) {
+        last_source = from_file ? 1 : 0;
+        LOG("menu: lobby layout from %s", from_file ? "the mod Menu folder" : "the built-in default");
+    }
+    return true;
+}
+
+// MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
+int splice_menu_system_file(char* buf, int n, unsigned bytes) {
+    g_lobby_spliced = false;
+    bool wide = false;
+    std::wstring text = decode_ini(buf, n, wide);
+    const bool lobby = splice_lobby_into(text, wide);
+    const bool popups = mod_screen::has_popups() && mod_screen::splice_menu_system(text, wide);
+    if (!lobby && !popups) return n;
+    const size_t need = encode_ini(text, wide, buf, bytes);
+    if (!need) {
+        LOG("menu: no room to add the mod's screens to MenuSystem.ini (%u bytes)", bytes);
+        if (popups) mod_screen::splice_not_delivered();
+        return n;
+    }
+    g_lobby_spliced = lobby;
+    LOG("menu: MenuSystem.ini %d -> %zu bytes (lobby screens %s, mod popups %s)", n, need, lobby ? "added" : "not added",
+        popups ? "added" : "not added");
+    return static_cast<int>(need);
+}
+
 // MenuSystem.ini: add the lobby screen. MAINSCREEN.INI (read after it): show the Multiplayer button, only while the
 // MenuSystem.ini the menus are running on carries the screen.
 int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
@@ -477,46 +565,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
             kind == MenuFile::Hangar ? (host ? " (Fly reads Done)" : " (Fly reads Ready)") : " (Cancel returns to the lobby)");
         return static_cast<int>(need);
     }
-    if (kind == MenuFile::MenuSystem) {
-        g_lobby_spliced = false;
-        lobby_menus_entered();
-        const std::wstring dll = lobby_menu_code_path();
-        if (dll.empty()) return n;
-        static bool refusal_logged = false;  // menu thread; MenuSystem.ini is read on every return to the menus
-        // An 8-bit file can't carry a non-ASCII path: the truncated MenuCodeDLL would give a screen with no way out.
-        if (!wide && std::any_of(dll.begin(), dll.end(), [](wchar_t ch) { return ch > 0x7f; })) {
-            if (!refusal_logged) LOG("menu: MenuSystem.ini is 8-bit and the mod path is not ASCII; lobby not added");
-            refusal_logged = true;
-            return n;
-        }
-        LobbyItemNumbers items;
-        std::wstring why;
-        std::wstring used_ini;
-        const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
-        if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
-        if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why)) {
-            if (!refusal_logged) {
-                LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
-            }
-            refusal_logged = true;
-            return n;
-        }
-        set_lobby_items(items);
-        set_lobby_geometry_from(used_ini);
-        static int last_source = -1;  // menu thread
-        if (last_source != (from_file ? 1 : 0)) {
-            last_source = from_file ? 1 : 0;
-            LOG("menu: lobby layout from %s", from_file ? "the mod Menu folder" : "the built-in default");
-        }
-        const size_t need = encode_ini(text, wide, buf, bytes);
-        if (!need) {
-            LOG("menu: no room to add the lobby screen to MenuSystem.ini (%u bytes)", bytes);
-            return n;
-        }
-        g_lobby_spliced = true;
-        LOG("menu: added the lobby screen to MenuSystem.ini (%d -> %zu bytes)", n, need);
-        return static_cast<int>(need);
-    }
+    if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
     if (!g_lobby_spliced.load()) {
         LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
         return n;
@@ -540,7 +589,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     if (kind == MenuFile::None) return n;  // not ours, or already spliced
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: menu ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
-        if (kind == MenuFile::MenuSystem) g_lobby_spliced = false;
+        if (kind == MenuFile::MenuSystem) {
+            g_lobby_spliced = false;
+            mod_screen::splice_not_delivered();
+        }
         return n;
     }
     if (kind != MenuFile::Options) return splice_lobby_file(kind, buf, n, bytes);
@@ -563,9 +615,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     g_list_id = list_id;
     g_mouse_list_id = mouse_id;
     g_tac_list_id = tac_id;
+    g_hud_list_id = tac_id ? tac_id + 2 : 0;
     LOG("menu: added Display Mode as MenuItem%03d, Mouse Pointer and Pilot Twist as Controls MenuItem%03d and %03d, "
-        "Tacview Recording as Gameplay MenuItem%03d (%d -> %zu bytes)",
-        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, n, need);
+        "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d (%d -> %zu bytes)",
+        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, n, need);
     return static_cast<int>(need);
 }
 
@@ -704,6 +757,7 @@ void __fastcall h_Exit(void* self, void* edx) {
     o_Exit(self, edx);
     aircraft_track_reevaluate();  // leaving an Options page: no aircraft exist; apply a changed Tacview setting
     pilot_twist_apply_setting();
+    hud_clip_apply_setting();
 }
 
 // --- Controls sub-menu: Mouse Pointer. Options.ini [ControlOptions] MouseMode: 1 = match the Windows cursor
@@ -714,6 +768,8 @@ Init_t o_CtlInit = nullptr;
 Method_t o_CtlRefresh = nullptr;
 Method_t o_CtlChanged = nullptr;
 Method_t o_CtlExit = nullptr;
+using Click_t = void(__fastcall*)(void* page, void* edx, int item);
+Click_t o_CtlClick = nullptr;
 int g_mouse_selected = 0;  // list index (UI thread)
 int g_twist_selected = 0;  // list index (UI thread)
 bool g_twist_ready = false;  // Init filled the Pilot Twist list for this page instance; Exit writes only then
@@ -780,7 +836,39 @@ void __fastcall h_CtlChanged(void* self, void* edx) {
     }
 }
 
+void __fastcall h_CtlClick(void* self, void* edx, int item) {
+    const int mouse_id = g_mouse_list_id.load();
+    if (mouse_id && item == mouse_id + 4) {
+        if (mod_screen::recently_active()) return;
+        if (head_tracking_open(self)) return;
+    }
+    o_CtlClick(self, edx, item);
+}
+
+void write_head_tracking(void* ini) {
+    const auto write = reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva));
+    const auto fov = config::head_fov();
+    if (fov) {
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMin", fov->min_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDefault", fov->default_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMax", fov->max_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovSpeed", fov->speed);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDeadZone", fov->dead_zone);
+    }
+    const int angle = static_cast<int>(std::lround(config::pilot_twist_angle_peek()));
+    const int lean = static_cast<int>(std::lround(config::pilot_twist_lean_peek()));
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistAngle", angle);
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistLean", lean);
+    LOG("menu: saved head tracking settings (twist angle %d, lean %d%ls)", angle, lean, fov ? L", FOV" : L"");
+}
+
 void __fastcall h_CtlExit(void* self, void* edx) {
+    if (g_mouse_list_id.load() && config::head_tracking_dirty()) {
+        if (void* ini = options_ini()) {
+            write_head_tracking(ini);
+            config::clear_head_tracking_dirty();
+        }
+    }
     if (g_mouse_list_id.load()) {
         const auto mode = g_mouse_selected == 1 ? config::MouseMode::Stock : config::MouseMode::Cursor;
         if (void* ini = options_ini()) {
@@ -805,6 +893,7 @@ void __fastcall h_CtlExit(void* self, void* edx) {
     o_CtlExit(self, edx);
     aircraft_track_reevaluate();  // as in h_Exit
     pilot_twist_apply_setting();  // in the menus: no view update is running
+    hud_clip_apply_setting();
 }
 
 // --- Gameplay sub-menu: Tacview Recording. Options.ini [OtherOptions] TacviewRecording: 0 = Off (default), 1 = On.
@@ -815,6 +904,7 @@ Method_t o_GplRefresh = nullptr;
 Method_t o_GplChanged = nullptr;
 Method_t o_GplExit = nullptr;
 int g_tac_selected = 0;     // list index (UI thread)
+int g_clip_selected = 1;    // HUD Clip list index (UI thread): 0 = Off, 1 = On
 bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only then
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
@@ -829,14 +919,25 @@ void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
                                                                                       L"TacviewRecording", 0)
                       : 0;
     g_tac_selected = v == 1 ? 1 : 0;
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        add(clip, nullptr, L"Off", 0);
+        add(clip, nullptr, L"On", 1);
+    }
+    const int c = ini ? reinterpret_cast<IniReadInt_t>(at_rva(g_opts, kIniReadIntRva))(ini, nullptr, L"OtherOptions",
+                                                                                      L"HudClip", 1)
+                      : 1;
+    g_clip_selected = c == 0 ? 0 : 1;
     g_tac_ready = true;
-    LOG("menu: Gameplay page opened, TacviewRecording=%d", v);
+    LOG("menu: Gameplay page opened, TacviewRecording=%d HudClip=%d", v, c);
 }
 
 void __fastcall h_GplRefresh(void* self, void* edx) {
     o_GplRefresh(self, edx);
     if (void* list = list_by_id(self, g_tac_list_id.load())) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_tac_selected);
+    }
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        reinterpret_cast<SetSel_t>(vtable_slot(clip, kListSetSel))(clip, nullptr, g_clip_selected);
     }
 }
 
@@ -845,6 +946,10 @@ void __fastcall h_GplChanged(void* self, void* edx) {
     if (void* list = list_by_id(self, g_tac_list_id.load())) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
         if (sel == 0 || sel == 1) g_tac_selected = sel;
+    }
+    if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
+        const int sel = reinterpret_cast<GetSel_t>(vtable_slot(clip, kListGetSel))(clip, nullptr);
+        if (sel == 0 || sel == 1) g_clip_selected = sel;
     }
 }
 
@@ -858,10 +963,19 @@ void __fastcall h_GplExit(void* self, void* edx) {
         }
         if ((on ? 1 : 0) != config::tacview_recording_peek()) LOG("menu: Tacview Recording set to %s", on ? "On" : "Off");
         config::set_tacview_recording(on);
+
+        const bool clip_on = g_clip_selected == 1;
+        if (void* ini = options_ini()) {
+            reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva))(ini, nullptr, L"OtherOptions", L"HudClip",
+                                                                              clip_on ? 1 : 0);
+        }
+        if ((clip_on ? 1 : 0) != config::hud_clip_peek()) LOG("menu: HUD Clip set to %s", clip_on ? "On" : "Off");
+        config::set_hud_clip(clip_on);
     }
     o_GplExit(self, edx);
     aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
     pilot_twist_apply_setting();
+    hud_clip_apply_setting();
 }
 
 SRWLOCK g_opts_lock = SRWLOCK_INIT;
@@ -877,6 +991,9 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kHintKey) == 0) return kHintText;
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
+    if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
+    if (wcscmp(key, kHudClipInfoKey) == 0) return L"Show HUD symbols and the gunsight only on the HUD glass.";
+    if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     // The host's Done button on the brief shares the Ready button's items: its tooltip is the hangar Done one.
     if (wcscmp(key, L"TXT_LAZY_BRIEF_READY_INFO") == 0 && net_session_role() == NetRole::Host) return lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO");
@@ -938,6 +1055,8 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_CtlChanged), "OptionsScreen Controls Changed");
     create_and_enable(at_rva(opts, kCtlExitRva), reinterpret_cast<void*>(&h_CtlExit),
                       reinterpret_cast<void**>(&o_CtlExit), "OptionsScreen Controls Exit");
+    create_and_enable(at_rva(opts, kCtlClickRva), reinterpret_cast<void*>(&h_CtlClick),
+                      reinterpret_cast<void**>(&o_CtlClick), "OptionsScreen Controls Click");
     create_and_enable(at_rva(opts, kGplInitRva), reinterpret_cast<void*>(&h_GplInit),
                       reinterpret_cast<void**>(&o_GplInit), "OptionsScreen Gameplay Init");
     create_and_enable(at_rva(opts, kGplRefreshRva), reinterpret_cast<void*>(&h_GplRefresh),
@@ -948,10 +1067,10 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_GplExit), "OptionsScreen Gameplay Exit");
 }
 
-// Removes the 12 OptionsScreen hooks at this base; entries that don't exist are fine.
+// Removes the 13 OptionsScreen hooks at this base; entries that don't exist are fine.
 void remove_options_hooks(HMODULE base) {
     for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kCtlInitRva, kCtlRefreshRva,
-                      kCtlChangedRva, kCtlExitRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
+                      kCtlChangedRva, kCtlExitRva, kCtlClickRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -1022,6 +1141,7 @@ bool install_menu_hooks() {
     ok &= MH_CreateHook(at_rva(exe, kFileReadRva), reinterpret_cast<void*>(&h_FileRead),
                         reinterpret_cast<void**>(&o_FileRead)) == MH_OK;
     LOG("menu: file service hooks %s", ok ? "created" : "FAILED");
+    install_head_tracking_popup();
     return ok;
 }
 
