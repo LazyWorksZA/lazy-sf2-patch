@@ -19,11 +19,11 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 
 - **Start it** (owner's OK first): Actions, Release, Run workflow (inputs `base` = `X.Y.0`, `stage` = alpha, beta or rc, from `release-X.Y`, never `master`), or
   ```powershell
-  gh workflow run Release -f base=1.2.0 -f stage=alpha --ref release-1.2
+  gh workflow run Release -f base=1.3.0 -f stage=alpha --ref release-1.3
   ```
-- **Version** is `<base>-<stage>.<run number>`, for example `1.2.0-alpha.12`. The workflow builds that commit, then creates and pushes the tag `v<version>` on it (a push by `GITHUB_TOKEN` starts no second run) and publishes a GitHub pre-release, never "Latest".
+- **Version** is `<base>-<stage>.<run number>`, for example `1.3.0-alpha.12`. The workflow builds that commit, then creates and pushes the tag `v<version>` on it (a push by `GITHUB_TOKEN` starts no second run) and publishes a GitHub pre-release, never "Latest".
 - **MSI number.** The MSI's internal ProductVersion is hidden from players (Apps shows the Velopack version) but Windows Installer needs it to sort: a pre-release of `X.Y.0` gets `X.(Y-1).(block+run number)`, with block 10000 for alpha, 20000 for beta and 30000 for rc (runs below 10000), so alpha < beta < rc whatever the run numbers, and every pre-release is newer than any `X.(Y-1).z` release and older than the final `X.Y.0`. Bases with Y = 0 or Z > 0 fail with a message. The workflow passes it as `build-installer.ps1 -MsiVersion`. Final releases pass none (it stays X.Y.Z.0).
-- **Changelog heading.** All pre-release changes of a version go under one heading, `## X.Y.Z-<stage>` (for example `## 1.2.0-alpha`, no number, no date). The workflow takes a pre-release's notes from it, and a final release's from `## X.Y.Z (date)`. The match is on the whole version token, so `1.2.0` never finds `1.2.0-alpha`. When the final release is cut, fold the pre-release headings into `## X.Y.Z (YYYY-MM-DD)`.
+- **Changelog heading.** All pre-release changes of a version go under one heading, `## X.Y.Z-<stage>` (for example `## 1.3.0-alpha`, no number, no date). The workflow takes a pre-release's notes from it, and a final release's from `## X.Y.Z (date)`. The match is on the whole version token, so `1.3.0` never finds `1.3.0-alpha`. When the final release is cut, fold the pre-release headings into `## X.Y.Z (YYYY-MM-DD)`.
 - **Patch releases** of the production version come from `master` by final tag push (for example `v1.1.4`), as in step 5 below.
 
 ## Checklist

@@ -101,7 +101,7 @@ Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format 
 
 - **Branches, without pull requests.**
   - **`master` holds released versions only:** the code of the latest production release and its patch releases. Pre-release work never lands on it.
-  - **The next version collects on `release-X.Y`** (now `release-1.2`). Its pre-releases (alpha, beta, rc) are built from that branch, and the final release merges it into `master` (see `cut-release`).
+  - **The next version collects on `release-X.Y`** (now `release-1.3`). Its pre-releases (alpha, beta, rc) are built from that branch, and the final release merges it into `master` (see `cut-release`).
   - **New features** for the next version: branch off `release-X.Y`, and merge back into it.
   - **Fixes for the production version:** branch off `master`. Merge the fix into `master` (for a patch release) and also into `release-X.Y`, so the next version keeps it.
   - Do each piece of work on its own branch and commit there. **Never commit to `master` or a release branch directly.** Merge and push **only when the user explicitly says so**. Don't open pull requests.
