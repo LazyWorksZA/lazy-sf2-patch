@@ -37,6 +37,7 @@
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/head_fov_logic.h"
+#include "hooks/head_tracking_fields.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include <miniz.h>
@@ -4013,6 +4014,40 @@ void pilot_twist_tests() {
            "head hold: at the seat limit the full twist applies");
 }
 
+void head_tracking_fields_tests() {
+    namespace ht = LazyWorks::SF2Patch::hooks::head_tracking;
+    std::printf("head tracking fields\n");
+    ht::Parsed p{};
+    std::wstring why;
+    const auto run = [&](ht::Fields f) { why.clear(); return ht::parse(f, p, why); };
+    expect(run({L"20", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20 && p.fov.default_deg == 75 &&
+               p.fov.max_deg == 106 && p.fov.speed == 0 && p.fov.dead_zone == 0 && p.angle == 30 && p.lean == 4,
+           "head tracking fields: valid values");
+    expect(run({L" 20 ", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20, "head tracking fields: trimmed");
+    expect(!run({L"", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: empty min");
+    expect(!run({L"2x", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: non-numeric min");
+    expect(!run({L"-5", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: negative min");
+    expect(!run({L"80", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must not be above Default FOV.",
+           "head tracking fields: min above default");
+    expect(!run({L"20", L"110", L"106", L"0", L"0", L"30", L"4"}) && why == L"Default FOV must not be above Max FOV.",
+           "head tracking fields: default above max");
+    expect(!run({L"20", L"75", L"106", L"700", L"0", L"30", L"4"}) && why == L"FOV follow speed must be from 0 to 600.",
+           "head tracking fields: speed");
+    expect(!run({L"20", L"75", L"106", L"0", L"21", L"30", L"4"}) && why == L"Dead zone must be from 0 to 20.",
+           "head tracking fields: dead zone");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"46", L"4"}) && why == L"Pilot Twist angle must be from 0 to 45.",
+           "head tracking fields: angle");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"30", L"7"}) && why == L"Pilot Twist lean must be from 0 to 6.",
+           "head tracking fields: lean");
+    const ht::Fields f = ht::format({20, 75, 106, 0, 5}, 30, 4);
+    expect(run(f) && p.fov.min_deg == 20 && p.fov.default_deg == 75 && p.fov.max_deg == 106 && p.fov.dead_zone == 5 &&
+               p.angle == 30 && p.lean == 4,
+           "head tracking fields: format round trip");
+}
+
 void head_fov_tests() {
     namespace hf = LazyWorks::SF2Patch::hooks::head_fov;
     std::printf("head fov\n");
@@ -4235,6 +4270,7 @@ int main() {
     pilot_twist_settings_tests();
     hud_clip_logic_tests();
     head_fov_tests();
+    head_tracking_fields_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

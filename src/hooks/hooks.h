@@ -115,6 +115,13 @@ void pilot_twist_dev_cycle_hold();
 /// DisplayMode). Call from DllMain.
 /// </summary>
 bool install_menu_hooks();
+
+/// Registers the Head Tracking popup with the mod screen layer (head_tracking_popup.cpp); call before MenuSystem.ini is read.
+void install_head_tracking_popup();
+/// The popup's button and field hint texts by key, or nullptr.
+const wchar_t* head_tracking_text(const wchar_t* key);
+/// Opens the popup from the Controls page object `page`. False if refused.
+bool head_tracking_open(void* page);
 /// <summary>Hooks OptionsScreen.dll once it is loaded.</summary>
 void menu_on_modules_loaded();
 

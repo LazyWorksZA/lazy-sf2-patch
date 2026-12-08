@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <algorithm>
@@ -37,6 +38,7 @@ constexpr DWORD kCtlInitRva = 0x3500;     // Controls page Init
 constexpr DWORD kCtlExitRva = 0x1f40;     // Controls page Exit
 constexpr DWORD kCtlRefreshRva = 0x1fa0;  // Controls page Refresh
 constexpr DWORD kCtlChangedRva = 0x2010;  // Controls page Changed
+constexpr DWORD kCtlClickRva = 0x3990;    // Controls page click (vtable slot 5, item number)
 // Gameplay sub-menu class (vtable +0x1e934). Its methods use fixed control IDs 1..15 and 23..32, so our higher IDs
 // are left alone.
 constexpr DWORD kGplInitRva = 0x4540;     // Gameplay page Init
@@ -178,11 +180,12 @@ int splice_controls(std::wstring& text) {
     if (max_id <= 0 || max_id > 997) return 0;
     const int id = max_id + 1;
 
-    wchar_t items[192];
+    wchar_t items[256];
     swprintf_s(items,
                L"MenuItem%03d=MouseModeList\r\nMenuItem%03d=MouseModeText\r\n"
-               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n",
-               id, id + 1, id + 2, id + 3);
+               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n"
+               L"MenuItem%03d=HeadTrackingButton\r\n",
+               id, id + 1, id + 2, id + 3, id + 4);
     text.insert(end, items);
     if (!text.empty() && text.back() != L'\n') text += L"\r\n";
     text +=
@@ -217,7 +220,17 @@ int splice_controls(std::wstring& text) {
         L"MenuItemType=TEXT\r\n"
         L"TextSetting=MediumTextLeft\r\n"
         L"TextStringID=Pilot Twist\r\n"
-        L"TextPosition=0,403\r\n";
+        L"TextPosition=0,403\r\n"
+        L"\r\n"
+        L"[HeadTrackingButton]\r\n"
+        L"MenuItemType=TEXTBUTTON\r\n"
+        L"TextSetting=LargerTextCenter\r\n"
+        L"ButtonSetting=MenuButtonSetting\r\n"
+        L"TextStringID=Head Tracking...\r\n"
+        L"TextPosition=120,434\r\n"
+        L"GenerateEventMessage=TRUE\r\n"
+        L"InfoTextSetting=InfoTextSetting\r\n"
+        L"InfoTextStringID=TXT_LAZY_HEAD_TRACKING_INFO\r\n";
     return id;
 }
 
@@ -537,6 +550,8 @@ Init_t o_CtlInit = nullptr;
 Method_t o_CtlRefresh = nullptr;
 Method_t o_CtlChanged = nullptr;
 Method_t o_CtlExit = nullptr;
+using Click_t = void(__fastcall*)(void* page, void* edx, int item);
+Click_t o_CtlClick = nullptr;
 int g_mouse_selected = 0;  // list index (UI thread)
 int g_twist_selected = 0;  // list index (UI thread)
 bool g_twist_ready = false;  // Init filled the Pilot Twist list for this page instance; Exit writes only then
@@ -603,7 +618,36 @@ void __fastcall h_CtlChanged(void* self, void* edx) {
     }
 }
 
+void __fastcall h_CtlClick(void* self, void* edx, int item) {
+    const int mouse_id = g_mouse_list_id.load();
+    if (mouse_id && item == mouse_id + 4 && head_tracking_open(self)) return;
+    o_CtlClick(self, edx, item);
+}
+
+void write_head_tracking(void* ini) {
+    const auto write = reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva));
+    const auto fov = config::head_fov();
+    if (fov) {
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMin", fov->min_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDefault", fov->default_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMax", fov->max_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovSpeed", fov->speed);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDeadZone", fov->dead_zone);
+    }
+    const int angle = static_cast<int>(std::lround(config::pilot_twist_angle_peek()));
+    const int lean = static_cast<int>(std::lround(config::pilot_twist_lean_peek()));
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistAngle", angle);
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistLean", lean);
+    LOG("menu: saved head tracking settings (twist angle %d, lean %d%ls)", angle, lean, fov ? L", FOV" : L"");
+}
+
 void __fastcall h_CtlExit(void* self, void* edx) {
+    if (g_mouse_list_id.load() && config::head_tracking_dirty()) {
+        if (void* ini = options_ini()) {
+            write_head_tracking(ini);
+            config::clear_head_tracking_dirty();
+        }
+    }
     if (g_mouse_list_id.load()) {
         const auto mode = g_mouse_selected == 1 ? config::MouseMode::Stock : config::MouseMode::Cursor;
         if (void* ini = options_ini()) {
@@ -728,6 +772,7 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
     if (wcscmp(key, kHudClipInfoKey) == 0) return L"Show HUD symbols and the gunsight only on the HUD glass.";
+    if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";
     // ~70 characters, like the longer stock hints; one line.
@@ -779,6 +824,8 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_CtlChanged), "OptionsScreen Controls Changed");
     create_and_enable(at_rva(opts, kCtlExitRva), reinterpret_cast<void*>(&h_CtlExit),
                       reinterpret_cast<void**>(&o_CtlExit), "OptionsScreen Controls Exit");
+    create_and_enable(at_rva(opts, kCtlClickRva), reinterpret_cast<void*>(&h_CtlClick),
+                      reinterpret_cast<void**>(&o_CtlClick), "OptionsScreen Controls Click");
     create_and_enable(at_rva(opts, kGplInitRva), reinterpret_cast<void*>(&h_GplInit),
                       reinterpret_cast<void**>(&o_GplInit), "OptionsScreen Gameplay Init");
     create_and_enable(at_rva(opts, kGplRefreshRva), reinterpret_cast<void*>(&h_GplRefresh),
@@ -789,10 +836,10 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_GplExit), "OptionsScreen Gameplay Exit");
 }
 
-// Removes the 12 OptionsScreen hooks at this base; entries that don't exist are fine.
+// Removes the 13 OptionsScreen hooks at this base; entries that don't exist are fine.
 void remove_options_hooks(HMODULE base) {
     for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kCtlInitRva, kCtlRefreshRva,
-                      kCtlChangedRva, kCtlExitRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
+                      kCtlChangedRva, kCtlExitRva, kCtlClickRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -841,6 +888,7 @@ bool install_menu_hooks() {
     ok &= MH_CreateHook(at_rva(exe, kFileReadRva), reinterpret_cast<void*>(&h_FileRead),
                         reinterpret_cast<void**>(&o_FileRead)) == MH_OK;
     LOG("menu: file service hooks %s", ok ? "created" : "FAILED");
+    install_head_tracking_popup();
     return ok;
 }
 
