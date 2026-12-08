@@ -8,6 +8,8 @@
 
 #include "hooks/aircraft_side.h"
 
+struct ID3D10Device;
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>Strips WS_EX_TOPMOST from the game window at creation and keeps it non-topmost (Borderless).</summary>
@@ -23,6 +25,8 @@ void request_display_mode_apply();
 void dxgi_apply_display_mode();
 /// <summary>True if the swap chain is in exclusive fullscreen (diagnostics).</summary>
 bool dxgi_is_exclusive();
+/// <summary>The game's ID3D10Device (from the swap chain), or nullptr. Not reference-counted: valid while the swap chain lives. Any thread.</summary>
+ID3D10Device* dxgi_game_device();
 /// <summary>The game swap chain's last Present result (S_OK before any; D3D9 fallback: always S_OK). Any thread.</summary>
 long dxgi_last_present_result();
 /// <summary>
@@ -85,6 +89,8 @@ void pilot_twist_apply_setting();
 void hud_clip_on_modules_loaded();
 /// <summary>Enables or disables the HUD Clip hooks to match config::hud_clip(). Game thread, not under the loader lock. Idempotent.</summary>
 void hud_clip_apply_setting();
+/// <summary>Developer (probe hotkey thread, Ctrl+Shift+G): asks for the glass mask to be written as hudmask-N.jpg to the probe folder at the next HUD draw.</summary>
+void hud_clip_probe_request();
 /// <summary>
 /// Developer (probe hotkey thread, Ctrl+Shift+W): turns the twist on or off for this session without touching the
 /// setting; the view hooks follow at once.

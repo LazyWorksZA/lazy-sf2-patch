@@ -549,6 +549,14 @@ HRESULT WINAPI h_CreateDXGIFactory(REFIID riid, void** out) {
 
 }  // namespace
 
+ID3D10Device* dxgi_game_device() {
+    IDXGISwapChain* sc = g_swapchain.load();
+    ID3D10Device* device = nullptr;
+    if (!sc || FAILED(sc->GetDevice(__uuidof(ID3D10Device), reinterpret_cast<void**>(&device))) || !device) return nullptr;
+    device->Release();
+    return device;
+}
+
 bool dxgi_is_exclusive() {
     BOOL exclusive = FALSE;
     if (IDXGISwapChain* sc = g_swapchain.load()) sc->GetFullscreenState(&exclusive, nullptr);

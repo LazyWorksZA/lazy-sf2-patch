@@ -1,20 +1,27 @@
-// HUD Clip (Options > Gameplay, default On): finds the cockpit's HUD glass and the D3D10 draw of its mesh, and brackets
-// the HUD draw. This stage only observes and logs; the mask and the clip are added later in this file.
+// HUD Clip (Options > Gameplay, default On): finds the cockpit's HUD glass and the D3D10 draw of its mesh, repeats that
+// draw into a mask render target (the visible glass), and brackets the HUD draw. The clip itself is added later.
 // Hooks (all at fixed RVAs, stamp-checked): AircraftObject SelectCockpit, the HUD draw; GraphicsEngineDX10 cockpit
 // model draw and the mesh draw funnel; then ID3D10Device::DrawIndexed/Draw through the function pointers found in
 // the game device's vtable. See lazy-sf2-recon: recon-notes §44.
 #include <windows.h>
 
+#include <d3d10.h>
+
 #include <MinHook.h>
 
 #include <atomic>
 #include <cstdint>
+#include <string>
 
 #include "config.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/hud_clip_logic.h"
+#include "hooks/wic_jpeg.h"
 #include "log.h"
+#include "hud_clip_ps_mask.h"
+#include "hud_clip_ps_restore.h"
+#include "hud_clip_vs_full.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -73,7 +80,7 @@ std::atomic<void*> g_glass_material{nullptr};  // M, or null: no HUD glass known
 void* g_cockpit_model = nullptr;
 std::atomic<bool> g_glass_pending{false};  // set exactly around the glass mesh's draw
 HudClipFrame g_frame{};                    // per-frame decision inputs, for the mask and clip stages
-bool g_logged_glass_draw = false, g_logged_bracket = false;  // once per cockpit
+bool g_logged_glass_draw = false, g_logged_bracket = false, g_logged_no_draw = false;  // once per cockpit
 unsigned g_frame_draws = 0, g_frame_indices = 0, g_frame_meshes = 0;
 void* g_frame_mesh_list[8] = {};
 
@@ -167,13 +174,236 @@ void note_mesh(void* mesh) {
     ++g_frame_meshes;
 }
 
+// Per-frame state only: what a disabled setting drops. The captured glass material stays, so a re-enable works without a
+// new SelectCockpit.
+void reset_frame_state() {
+    g_glass_pending = false;
+    g_frame = {};
+    g_frame_draws = g_frame_indices = g_frame_meshes = 0;
+}
+
 void reset_cockpit_state() {
     g_glass_material = nullptr;
     g_cockpit_model = nullptr;
-    g_glass_pending = false;
-    g_frame = {};
-    g_logged_glass_draw = g_logged_bracket = false;
-    g_frame_draws = g_frame_indices = g_frame_meshes = 0;
+    g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = false;
+    reset_frame_state();
+}
+
+// --- Glass mask (render thread only: every D3D object is created and released inside the detours) ---
+
+ID3D10Device* g_dev = nullptr;  // the device the objects below belong to; not reference-counted
+ID3D10Texture2D* g_mask_tex = nullptr;     // R8_UNORM (or RGBA8), the game's depth buffer size and sample count
+ID3D10RenderTargetView* g_mask_rtv = nullptr;
+ID3D10Texture2D* g_resolve_tex = nullptr;  // single-sample copy of the mask
+ID3D10ShaderResourceView* g_resolve_srv = nullptr;
+ID3D10PixelShader* g_mask_ps = nullptr;
+ID3D10DepthStencilState* g_mask_ds = nullptr;
+TargetDesc g_mask_desc{};
+DXGI_FORMAT g_mask_format = DXGI_FORMAT_UNKNOWN;
+UINT g_mask_quality = 0;
+TargetDesc g_fail_desc{};  // a size that failed to create: not retried until the size changes
+ID3D10Device* g_fail_dev = nullptr;
+std::atomic<bool> g_probe_request{false};
+
+template <class T>
+void release(T*& p) {
+    if (p) p->Release();
+    p = nullptr;
+}
+
+void release_mask_targets() {
+    release(g_mask_rtv);
+    release(g_mask_tex);
+    release(g_resolve_srv);
+    release(g_resolve_tex);
+    g_mask_desc = {};
+}
+
+void release_mask_all() {
+    release_mask_targets();
+    release(g_mask_ps);
+    release(g_mask_ds);
+    g_dev = nullptr;
+}
+
+void clear_mask() {
+    if (!g_dev || !g_mask_rtv) return;
+    const FLOAT zero[4] = {0, 0, 0, 0};
+    g_dev->ClearRenderTargetView(g_mask_rtv, zero);
+}
+
+// The mask objects for dev and the bound depth buffer's size; creates or re-creates them as needed.
+bool ensure_mask(ID3D10Device* dev, ID3D10DepthStencilView* dsv) {
+    if (g_dev && g_dev != dev) release_mask_all();
+    if (!g_dev) {
+        g_dev = dev;
+        ID3D10Device* const swap_dev = dxgi_game_device();
+        if (swap_dev && swap_dev != dev) LOG("hud clip: the draw device %p is not the swap chain device %p", static_cast<void*>(dev), static_cast<void*>(swap_dev));
+    }
+    ID3D10Resource* res = nullptr;
+    dsv->GetResource(&res);
+    ID3D10Texture2D* depth = nullptr;
+    if (res) res->QueryInterface(__uuidof(ID3D10Texture2D), reinterpret_cast<void**>(&depth));
+    release(res);
+    if (!depth) return false;
+    D3D10_TEXTURE2D_DESC dd = {};
+    depth->GetDesc(&dd);
+    release(depth);
+    const TargetDesc want{dd.Width, dd.Height, dd.SampleDesc.Count, 0};
+    if (g_mask_tex && g_mask_desc.width == want.width && g_mask_desc.height == want.height &&
+        g_mask_desc.samples == want.samples && g_mask_quality == dd.SampleDesc.Quality)
+        return true;
+    if (g_fail_dev == dev && g_fail_desc.width == want.width && g_fail_desc.height == want.height &&
+        g_fail_desc.samples == want.samples)
+        return false;
+
+    release_mask_targets();
+    DXGI_FORMAT fmt = DXGI_FORMAT_R8_UNORM;
+    UINT levels = 0;
+    if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels)) || levels == 0) {
+        fmt = DXGI_FORMAT_R8G8B8A8_UNORM;
+        levels = 0;
+        if (FAILED(dev->CheckMultisampleQualityLevels(fmt, want.samples, &levels))) levels = 0;
+    }
+    bool ok = levels > dd.SampleDesc.Quality;
+    D3D10_TEXTURE2D_DESC td = {};
+    td.Width = dd.Width;
+    td.Height = dd.Height;
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = fmt;
+    td.SampleDesc = dd.SampleDesc;
+    td.Usage = D3D10_USAGE_DEFAULT;
+    td.BindFlags = D3D10_BIND_RENDER_TARGET;
+    ok = ok && SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &g_mask_tex)) &&
+         SUCCEEDED(dev->CreateRenderTargetView(g_mask_tex, nullptr, &g_mask_rtv));
+    td.SampleDesc = {1, 0};
+    td.BindFlags = D3D10_BIND_SHADER_RESOURCE;
+    ok = ok && SUCCEEDED(dev->CreateTexture2D(&td, nullptr, &g_resolve_tex)) &&
+         SUCCEEDED(dev->CreateShaderResourceView(g_resolve_tex, nullptr, &g_resolve_srv));
+    if (ok && !g_mask_ps) ok = SUCCEEDED(dev->CreatePixelShader(g_ps_mask, sizeof(g_ps_mask), &g_mask_ps));
+    if (ok && !g_mask_ds) {
+        D3D10_DEPTH_STENCIL_DESC ds = {};
+        ds.DepthEnable = TRUE;
+        ds.DepthWriteMask = D3D10_DEPTH_WRITE_MASK_ZERO;
+        ds.DepthFunc = D3D10_COMPARISON_LESS_EQUAL;
+        ds.StencilEnable = FALSE;
+        ok = SUCCEEDED(dev->CreateDepthStencilState(&ds, &g_mask_ds));
+    }
+    if (!ok) {
+        release_mask_targets();
+        g_fail_dev = dev;
+        g_fail_desc = want;
+        LOG("hud clip: could not create the glass mask for %ux%u, %u samples; clip off", want.width, want.height, want.samples);
+        return false;
+    }
+    g_mask_desc = want;
+    g_mask_desc.format = static_cast<int>(fmt);
+    g_mask_format = fmt;
+    g_mask_quality = dd.SampleDesc.Quality;
+    clear_mask();
+    LOG("hud clip: glass mask %ux%u, %u samples, %s created", want.width, want.height, want.samples,
+        fmt == DXGI_FORMAT_R8_UNORM ? "R8_UNORM" : "R8G8B8A8_UNORM (R8 not multisampled here)");
+    return true;
+}
+
+// Repeats the glass draw (redraw) into the mask, with the game's vertex stage, buffers and depth buffer, and puts back
+// every state it changed.
+template <class Redraw>
+void draw_mask(void* devp, Redraw redraw) {
+    ID3D10Device* const dev = static_cast<ID3D10Device*>(devp);
+    ID3D10RenderTargetView* rtvs[D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
+    ID3D10DepthStencilView* dsv = nullptr;
+    dev->OMGetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, &dsv);
+    if (dsv && ensure_mask(dev, dsv)) {
+        ID3D10PixelShader* ps = nullptr;
+        ID3D10DepthStencilState* ds = nullptr;
+        ID3D10BlendState* bs = nullptr;
+        UINT stencil_ref = 0, sample_mask = 0;
+        FLOAT factor[4] = {};
+        dev->PSGetShader(&ps);
+        dev->OMGetDepthStencilState(&ds, &stencil_ref);
+        dev->OMGetBlendState(&bs, factor, &sample_mask);
+        const FLOAT none[4] = {};
+        dev->OMSetRenderTargets(1, &g_mask_rtv, dsv);
+        dev->PSSetShader(g_mask_ps);
+        dev->OMSetDepthStencilState(g_mask_ds, 0);
+        dev->OMSetBlendState(nullptr, none, 0xffffffffu);
+        redraw();
+        dev->OMSetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
+        dev->PSSetShader(ps);
+        dev->OMSetDepthStencilState(ds, stencil_ref);
+        dev->OMSetBlendState(bs, factor, sample_mask);
+        release(ps);
+        release(ds);
+        release(bs);
+        g_frame.mask_drawn = true;
+    }
+    for (ID3D10RenderTargetView* rtv : rtvs) {
+        if (rtv) rtv->Release();
+    }
+    release(dsv);
+}
+
+void resolve_mask() {
+    if (!g_dev || !g_mask_tex || !g_resolve_tex) return;
+    if (g_mask_desc.samples > 1) g_dev->ResolveSubresource(g_resolve_tex, 0, g_mask_tex, 0, g_mask_format);
+    else g_dev->CopyResource(g_resolve_tex, g_mask_tex);
+}
+
+// Probe: the resolved mask as a grey JPEG in the probe folder.
+void write_probe_mask() {
+    const wchar_t* dir = probe_output_dir();
+    if (!dir || !g_dev || !g_resolve_tex) {
+        LOG("hud clip probe: no mask to write yet (no glass draw seen)");
+        return;
+    }
+    D3D10_TEXTURE2D_DESC d = {};
+    g_resolve_tex->GetDesc(&d);
+    d.Usage = D3D10_USAGE_STAGING;
+    d.BindFlags = 0;
+    d.CPUAccessFlags = D3D10_CPU_ACCESS_READ;
+    ID3D10Texture2D* staging = nullptr;
+    if (FAILED(g_dev->CreateTexture2D(&d, nullptr, &staging))) {
+        LOG("hud clip probe: could not create the staging texture");
+        return;
+    }
+    g_dev->CopyResource(staging, g_resolve_tex);
+    D3D10_MAPPED_TEXTURE2D m = {};
+    acmi::RGBImage img;
+    unsigned long long lit = 0;
+    if (SUCCEEDED(staging->Map(0, D3D10_MAP_READ, 0, &m))) {
+        img.w = static_cast<int>(d.Width);
+        img.h = static_cast<int>(d.Height);
+        const size_t bpp = d.Format == DXGI_FORMAT_R8_UNORM ? 1 : 4;
+        img.px.resize(static_cast<size_t>(d.Width) * d.Height * 3);
+        for (UINT y = 0; y < d.Height; ++y) {
+            const BYTE* row = static_cast<const BYTE*>(m.pData) + static_cast<size_t>(y) * m.RowPitch;
+            uint8_t* out = img.px.data() + static_cast<size_t>(y) * d.Width * 3;
+            for (UINT x = 0; x < d.Width; ++x) {
+                const uint8_t v = row[x * bpp];
+                out[x * 3] = out[x * 3 + 1] = out[x * 3 + 2] = v;
+                if (v >= 128) ++lit;
+            }
+        }
+        staging->Unmap(0);
+    }
+    release(staging);
+    if (img.px.empty()) {
+        LOG("hud clip probe: could not read the mask back");
+        return;
+    }
+    std::wstring path;
+    for (unsigned n = 1; n < 10000; ++n) {
+        path = std::wstring(dir) + L"\\hudmask-" + std::to_wstring(n) + L".jpg";
+        if (GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) break;
+    }
+    const HRESULT com = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    const bool ok = write_jpeg_wic(img, path, 0.9f);
+    if (SUCCEEDED(com)) CoUninitialize();
+    const unsigned pct = static_cast<unsigned>(lit * 100 / (static_cast<unsigned long long>(img.w) * img.h));
+    if (ok) LOG("hud clip probe: mask written %ls (%dx%d, %u%% glass)", path.c_str(), img.w, img.h, pct);
+    else LOG("hud clip probe: could not write %ls", path.c_str());
 }
 
 void ensure_device_hooks();
@@ -220,16 +450,20 @@ void __fastcall h_Funnel(void* renderer, void* edx, float* pos, float* rot) {
 }
 
 void __stdcall h_DrawIndexed(void* dev, UINT index_count, UINT start_index, INT base_vertex) {
+    o_DrawIndexed(dev, index_count, start_index, base_vertex);
     if (g_glass_pending.load(std::memory_order_relaxed)) {
         ++g_frame_draws;
         g_frame_indices += index_count;
+        draw_mask(dev, [&] { o_DrawIndexed(dev, index_count, start_index, base_vertex); });
     }
-    o_DrawIndexed(dev, index_count, start_index, base_vertex);
 }
 
 void __stdcall h_Draw(void* dev, UINT vertex_count, UINT start_vertex) {
-    if (g_glass_pending.load(std::memory_order_relaxed)) ++g_frame_draws;
     o_Draw(dev, vertex_count, start_vertex);
+    if (g_glass_pending.load(std::memory_order_relaxed)) {
+        ++g_frame_draws;
+        draw_mask(dev, [&] { o_Draw(dev, vertex_count, start_vertex); });
+    }
 }
 
 void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
@@ -242,13 +476,22 @@ void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
         g_logged_bracket = true;
         LOG("hud clip: HUD draw bracket reached (cockpit shown %d, cockpit pass %d)", shown, g_frame.cockpit_pass_ran ? 1 : 0);
     }
+    const bool probe = g_probe_request.exchange(false);
+    if (probe || hud_clip_should_apply(g_frame)) resolve_mask();
+    if (probe) write_probe_mask();
     // Task 5: clip begins here when hud_clip_should_apply(g_frame).
     o_HudDraw(self, edx, rot, f, i);
     // Task 5: clip ends here.
-    if (!g_logged_glass_draw && g_frame_meshes > 0) {
-        g_logged_glass_draw = true;
-        LOG("hud clip: glass draw seen (%u draw calls, %u distinct meshes this frame, DrawIndexed %u indices)", g_frame_draws,
-            g_frame_meshes, g_frame_indices);
+    if (g_frame.mask_drawn) clear_mask();
+    if (g_frame_meshes > 0) {
+        if (g_frame_draws > 0 && !g_logged_glass_draw) {
+            g_logged_glass_draw = true;
+            LOG("hud clip: glass draw seen (%u draw calls, %u distinct meshes this frame, DrawIndexed %u indices)", g_frame_draws,
+                g_frame_meshes, g_frame_indices);
+        } else if (g_frame_draws == 0 && !g_logged_no_draw) {
+            g_logged_no_draw = true;
+            LOG("hud clip: glass mesh matched but no D3D draw");
+        }
     }
     g_frame.cockpit_pass_ran = false;
     g_frame.mask_drawn = false;
@@ -313,7 +556,7 @@ void set_enabled_locked(bool on) {
     }
     const MH_STATUS s = MH_ApplyQueued();
     if (s == MH_OK) g_enabled = on;
-    if (!on) reset_cockpit_state();
+    if (!on) reset_frame_state();
     LOG("hud clip: hooks %s: %s", on ? "enabled" : "disabled", MH_StatusToString(s));
 }
 
@@ -378,6 +621,10 @@ void hud_clip_on_modules_loaded() {
                     remove_module_hooks();
                 g_created = false;
                 g_enabled = false;
+                if (g_dev_di) {  // the device functions live outside the reloaded images: always unhook them
+                    MH_RemoveHook(g_dev_di);
+                    MH_RemoveHook(g_dev_draw);
+                }
                 g_dev_di = g_dev_draw = nullptr;
             }
             reset_cockpit_state();
@@ -404,8 +651,15 @@ void hud_clip_on_modules_loaded() {
 // Game thread, never under the loader lock: at game window creation and whenever an Options page is left. Idempotent.
 void hud_clip_apply_setting() {
     AcquireSRWLockExclusive(&g_lock);
-    set_enabled_locked(config::hud_clip());
+    const bool on = config::hud_clip();
+    set_enabled_locked(on);
     ReleaseSRWLockExclusive(&g_lock);
+    if (!on) release_mask_all();  // game (render) thread: the detours are off, nothing else touches the mask objects
+}
+
+void hud_clip_probe_request() {
+    g_probe_request = true;
+    LOG("hud clip probe: mask dump requested");
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
