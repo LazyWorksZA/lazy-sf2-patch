@@ -78,6 +78,13 @@ void pilot_twist_on_modules_loaded();
 /// game window creation and when an Options page is left. Idempotent.
 /// </summary>
 void pilot_twist_apply_setting();
+
+/// <summary>
+/// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
+/// are loaded, enabled only while the setting is on. Module watch callback.</summary>
+void hud_clip_on_modules_loaded();
+/// <summary>Enables or disables the HUD Clip hooks to match config::hud_clip(). Game thread, not under the loader lock. Idempotent.</summary>
+void hud_clip_apply_setting();
 /// <summary>
 /// Developer (probe hotkey thread, Ctrl+Shift+W): turns the twist on or off for this session without touching the
 /// setting; the view hooks follow at once.
