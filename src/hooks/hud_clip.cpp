@@ -82,6 +82,7 @@ void* g_cockpit_model = nullptr;
 std::atomic<bool> g_glass_pending{false};  // set exactly around the glass mesh's draw
 HudClipFrame g_frame{};                    // per-frame decision inputs, for the mask and clip stages
 bool g_logged_glass_draw = false, g_logged_bracket = false, g_logged_no_draw = false;  // once per cockpit
+bool g_logged_no_mask = false;  // once per cockpit
 unsigned g_frame_draws = 0, g_frame_indices = 0, g_frame_meshes = 0;
 void* g_frame_mesh_list[8] = {};
 
@@ -186,7 +187,7 @@ void reset_frame_state() {
 void reset_cockpit_state() {
     g_glass_material = nullptr;
     g_cockpit_model = nullptr;
-    g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = false;
+    g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = g_logged_no_mask = false;
     reset_frame_state();
 }
 
@@ -238,8 +239,19 @@ CopyKey g_copy_key{};
 CopyKey g_copy_fail_key{};
 bool g_copy_failed = false;
 bool g_restore_failed = false;           // the shaders or states could not be created for g_dev
-TargetDesc g_logged_clip{};              // last size logged as clipping
-TargetDesc g_logged_incompat{};          // last incompatible render target logged
+TargetDesc g_logged_clip[8] = {};        // targets already logged as clipping / incompatible (each logs once per process)
+TargetDesc g_logged_incompat[8] = {};
+unsigned g_logged_clip_n = 0, g_logged_incompat_n = 0;
+bool g_logged_not_simple = false;
+int g_hud_depth = 0;
+
+// True the first time this width/height/samples is seen in the list (and records it).
+bool first_time(TargetDesc* list, unsigned& n, const TargetDesc& d) {
+    for (unsigned i = 0; i < n; ++i)
+        if (list[i].width == d.width && list[i].height == d.height && list[i].samples == d.samples) return false;
+    if (n < 8) list[n++] = d;
+    return true;
+}
 bool g_clip_active = false;              // this bracket copied the target: the exit restores
 ID3D10RenderTargetView* g_clip_rtv = nullptr;  // the bound target at entry (reference held until the exit)
 
@@ -519,7 +531,15 @@ bool ensure_copy(ID3D10Device* dev, const D3D10_TEXTURE2D_DESC& rt, DXGI_FORMAT 
 // HUD bracket entry: when the frame is clipped and the bound target fits the mask, copies the target. Sets g_clip_active.
 void clip_begin() {
     g_clip_active = false;
+    release(g_clip_rtv);
     if (!hud_clip_should_apply(g_frame) || !g_dev || !g_mask_tex || !g_resolve_srv || g_mask_desc.width == 0) return;
+    if (g_frame_meshes > 0 && !g_frame.mask_drawn) {
+        if (!g_logged_no_mask) {
+            g_logged_no_mask = true;
+            LOG("hud clip: glass matched but mask not drawn this frame; not clipping");
+        }
+        return;
+    }
     ID3D10RenderTargetView* rtv = nullptr;
     g_dev->OMGetRenderTargets(1, &rtv, nullptr);
     if (!rtv) return;
@@ -537,10 +557,13 @@ void clip_begin() {
         const bool simple = td.MipLevels == 1 && td.ArraySize == 1 &&
                             (vd.ViewDimension == D3D10_RTV_DIMENSION_TEXTURE2D || vd.ViewDimension == D3D10_RTV_DIMENSION_TEXTURE2DMS);
         const TargetDesc rt{td.Width, td.Height, td.SampleDesc.Count, static_cast<int>(td.Format)};
-        if (!simple || !hud_clip_targets_compatible(rt, g_mask_desc)) {
-            if (g_logged_incompat.width != rt.width || g_logged_incompat.height != rt.height ||
-                g_logged_incompat.samples != rt.samples) {
-                g_logged_incompat = rt;
+        if (!simple) {
+            if (!g_logged_not_simple) {
+                g_logged_not_simple = true;
+                LOG("hud clip: render target view is not a simple 2D target; not clipping");
+            }
+        } else if (!hud_clip_targets_compatible(rt, g_mask_desc)) {
+            if (first_time(g_logged_incompat, g_logged_incompat_n, rt)) {
                 LOG("hud clip: render target %ux%u/%u does not match mask %ux%u; not clipping", rt.width, rt.height,
                     rt.samples, g_mask_desc.width, g_mask_desc.height);
             }
@@ -548,8 +571,7 @@ void clip_begin() {
             if (td.SampleDesc.Count > 1) g_dev->ResolveSubresource(g_copy_tex, 0, tex, 0, vd.Format);
             else g_dev->CopyResource(g_copy_tex, tex);
             copied = true;
-            if (g_logged_clip.width != rt.width || g_logged_clip.height != rt.height || g_logged_clip.samples != rt.samples) {
-                g_logged_clip = rt;
+            if (first_time(g_logged_clip, g_logged_clip_n, rt)) {
                 LOG("hud clip: clipping HUD on %ux%u target (%u samples)", rt.width, rt.height, rt.samples);
             }
         }
@@ -706,6 +728,11 @@ void __stdcall h_Draw(void* dev, UINT vertex_count, UINT start_vertex) {
 }
 
 void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
+    if (g_hud_depth > 0) {  // nested call: neither copies nor restores
+        o_HudDraw(self, edx, rot, f, i);
+        return;
+    }
+    ++g_hud_depth;
     const int shown = g_flight ? read_cockpit_shown(g_flight) : -1;
     g_frame.setting_on = g_enabled.load(std::memory_order_relaxed);
     g_frame.d3d10 = g_dev_di != nullptr;
@@ -735,6 +762,7 @@ void __fastcall h_HudDraw(void* self, void* edx, float* rot, float f, int i) {
     g_frame.cockpit_pass_ran = false;
     g_frame.mask_drawn = false;
     g_frame_draws = g_frame_indices = g_frame_meshes = 0;
+    --g_hud_depth;
 }
 
 // --- Install ---
