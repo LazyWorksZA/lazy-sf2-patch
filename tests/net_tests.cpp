@@ -28,6 +28,7 @@
 #include "acmi/airfields.h"
 #include "tacview_addon_lua.h"
 #include "acmi/ini.h"
+#include "text_codec.h"
 #include "acmi/acmi_zip.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
@@ -15622,10 +15623,48 @@ void friendly_flight_seat_tests() {
 }
 
 // The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
+void text_codec_tests() {
+    tprintf("text codec\n");
+    namespace text = LazyWorks::SF2Patch::text;
+    {  // utf8_to_wide
+        expect(text::utf8_to_wide("D\xc3\xb6lln") == L"D\u00f6lln", "utf8_to_wide: a two-byte letter");
+        const std::wstring pair = text::utf8_to_wide("\xf0\x9f\x98\x80");
+        expect(pair.size() == 2 && pair[0] == 0xD83D && pair[1] == 0xDE00, "utf8_to_wide: four bytes become a surrogate pair");
+        expect(text::utf8_to_wide("\xc0\xaf") == L"\u00c0\u00af", "utf8_to_wide: an overlong sequence is taken as Latin-1");
+        expect(text::utf8_to_wide("\xed\xa0\x80") == L"\u00ed\u00a0\u0080", "utf8_to_wide: a surrogate in UTF-8 is taken as Latin-1");
+    }
+    {  // wide_to_utf8
+        expect(text::wide_to_utf8(L"D\u00f6lln") == "D\xc3\xb6lln", "wide_to_utf8: a letter above ASCII");
+        const std::wstring pair = {static_cast<wchar_t>(0xD83D), static_cast<wchar_t>(0xDE00)};
+        expect(text::wide_to_utf8(pair) == "\xf0\x9f\x98\x80", "wide_to_utf8: a surrogate pair is one four-byte sequence");
+        expect(text::wide_to_utf8(std::wstring(1, static_cast<wchar_t>(0xD800))) == "\xef\xbf\xbd", "wide_to_utf8: a lone surrogate is U+FFFD");
+        const std::wstring round = L"Gross D\u00f6lln \u00b7 \u2192";
+        expect(text::utf8_to_wide(text::wide_to_utf8(round)) == round, "text: UTF-16 to UTF-8 and back is the same text");
+    }
+    {  // cp1252_to_utf8
+        expect(text::cp1252_to_utf8("\x80") == "\xe2\x82\xac", "cp1252_to_utf8: 0x80 is the euro sign");
+        expect(text::cp1252_to_utf8("K\xf6ln") == "K\xc3\xb6ln", "cp1252_to_utf8: a Latin-1 letter");
+    }
+    {  // a Windows-1252 ini to the screen's text
+        const std::string ini = "[Airfield]\r\nName=Gross D\xf6lln Airbase\r\n";
+        const LazyWorks::SF2Patch::acmi::Ini parsed = LazyWorks::SF2Patch::acmi::parse_ini(reinterpret_cast<const uint8_t*>(ini.data()), ini.size());
+        const std::string* v = parsed.get("airfield", "name");
+        expect(v && LazyWorks::SF2Patch::hooks::picker::wide(*v) == L"Gross D\u00f6lln Airbase", "text: an accented ini value reaches the screen");
+    }
+}
+
 // The lobby's seat picker: the mission file's flight facts, the 64-flight roster, and what the lists and the seats pane show.
 void seat_picker_tests() {
     tprintf("seat picker\n");
     using namespace LazyWorks::SF2Patch::hooks;
+    {  // wide: UTF-8 names keep their letters; a stray Latin-1 byte is kept as itself
+        expect(picker::wide("Gross D\xc3\xb6lln Airbase") == L"Gross D\u00f6lln Airbase", "wide: a UTF-8 two-byte letter becomes one letter");
+        expect(picker::wide("B\xc3\xbc" "ckeburg \xc2\xb7 x") == L"B\u00fc" L"ckeburg \u00b7 x", "wide: two-byte letters");
+        expect(picker::wide("K\xf6ln") == L"K\u00f6ln", "wide: a Latin-1 byte is taken as Latin-1");
+        expect(picker::wide("\xe2\x86\x92") == L"\u2192", "wide: a three-byte letter");
+        expect(picker::wide("a\xc3") == L"a\u00c3", "wide: a cut sequence at the end is taken as Latin-1");
+        expect(picker::wide("STRIKE 12") == L"STRIKE 12", "wide: ASCII unchanged");
+    }
     {  // parse_flight_facts: AircraftType, MissionType, BaseArea, Loadout and StartTime of the friendly flights
         const std::vector<uint8_t> msn = utf16_msn(
             "[AircraftMission001]\r\nName=OYSTER\r\nAircraftType=A-4B\r\nSize=2\r\nAlignment=FRIENDLY\r\nMissionType=STRIKE\r\n"
@@ -17733,6 +17772,7 @@ int main(int argc, char** argv) {
     sixteen_pilot_tests();
     friendly_flight_seat_tests();
     seat_picker_tests();
+    text_codec_tests();
     full_session_fetch_tests();
     player_epoch_tests();
 

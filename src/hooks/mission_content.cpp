@@ -17,6 +17,7 @@
 #include "hooks/hooks.h"
 #include "hooks/mission_content.h"
 #include "log.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -111,7 +112,7 @@ uint32_t hash_object(const std::wstring& folder, const std::string& name, const 
                      acmi::Ini* main_out = nullptr, std::vector<std::pair<std::string, std::vector<uint8_t>>>* named = nullptr,
                      bool aircraft = false) {
     std::vector<uint8_t> bytes;
-    if (!read_content_file(folder + L"\\" + widen_ansi(name) + L".ini", &bytes)) return 0;
+    if (!read_content_file(folder + L"\\" + text::utf8_to_wide(name) + L".ini", &bytes)) return 0;
     const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
     uint32_t h;
     if (aircraft) {
@@ -126,7 +127,7 @@ uint32_t hash_object(const std::wstring& folder, const std::string& name, const 
             for (const auto& k : keys) wanted = wanted || kv.first == k;
             if (!wanted || !content_name_ok(kv.second)) continue;
             std::vector<uint8_t> f;
-            const bool have = read_content_file(folder + L"\\" + widen_ansi(kv.second), &f);
+            const bool have = read_content_file(folder + L"\\" + text::utf8_to_wide(kv.second), &f);
             if (aircraft && have) {
                 const std::string c = canonical_aircraft_ini(
                     acmi::parse_ini(f.data(), f.size()), kv.first == "aircraftdatafile" ? AircraftIniKind::Data : AircraftIniKind::Other);
@@ -144,22 +145,22 @@ uint32_t hash_object(const std::wstring& folder, const std::string& name, const 
 // The theatre's main ini and the files the sim reads from its [Terrain] section (tile and height data, targets,
 // target types, movement, nations); maps, bitmaps and briefing text are left out.
 uint32_t hash_theatre(const std::string& map, std::vector<std::string>* ground) {
-    const std::wstring folder = L"Terrains\\" + widen_ansi(map);
+    const std::wstring folder = L"Terrains\\" + text::utf8_to_wide(map);
     std::vector<uint8_t> bytes;
-    if (!read_content_file(folder + L"\\" + widen_ansi(map) + L".ini", &bytes)) return 0;
+    if (!read_content_file(folder + L"\\" + text::utf8_to_wide(map) + L".ini", &bytes)) return 0;
     uint32_t h = add_file(kSeed, map + ".ini", bytes);
     const acmi::Ini th = acmi::parse_ini(bytes.data(), bytes.size());
     for (const char* key : {"DataFile", "TargetFile", "MovementFile", "NationsFile"}) {
         const std::string* f = th.get("Terrain", key);
         if (!f || !content_name_ok(*f)) continue;
         std::vector<uint8_t> b;
-        h = add_file(h, *f, read_content_file(folder + L"\\" + widen_ansi(*f), &b) ? b : std::vector<uint8_t>{});
+        h = add_file(h, *f, read_content_file(folder + L"\\" + text::utf8_to_wide(*f), &b) ? b : std::vector<uint8_t>{});
     }
     const std::string* targets = th.get("Terrain", "TargetFile");
     const std::string types = acmi::types_file_name(th, targets ? *targets : std::string());
     if (content_name_ok(types)) {
         std::vector<uint8_t> tf;
-        const bool have = read_content_file(folder + L"\\" + widen_ansi(types), &tf);
+        const bool have = read_content_file(folder + L"\\" + text::utf8_to_wide(types), &tf);
         h = add_file(h, types, have ? tf : std::vector<uint8_t>{});
         if (have && ground) *ground = theatre_ground_objects(acmi::parse_ini(tf.data(), tf.size()));
     }
@@ -238,10 +239,10 @@ std::wstring aircraft_full_name(const std::string& type) {
     if (const auto it = cache.find(type); it != cache.end()) return it->second;
     std::wstring name;
     std::vector<uint8_t> bytes;
-    const std::wstring t = widen_ansi(type);
+    const std::wstring t = text::utf8_to_wide(type);
     if (read_content_file(L"Objects\\Aircraft\\" + t + L"\\" + t + L".ini", &bytes)) {
         const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
-        if (const std::string* v = ini.get("aircraftdata", "aircraftfullname")) name = widen_ansi(*v);
+        if (const std::string* v = ini.get("aircraftdata", "aircraftfullname")) name = text::utf8_to_wide(*v);
     }
     return cache.emplace(type, name).first->second;
 }
@@ -265,10 +266,10 @@ uint32_t content_entry_hash(char kind, const std::string& name, const char** sou
     if (!content_name_ok(name)) return 0;
     switch (kind) {
         case 'T': return hash_theatre(name, nullptr);
-        case 'A': return hash_object(L"Objects\\Aircraft\\" + widen_ansi(name), name, kAircraftFiles, nullptr, nullptr, true);
+        case 'A': return hash_object(L"Objects\\Aircraft\\" + text::utf8_to_wide(name), name, kAircraftFiles, nullptr, nullptr, true);
         case 'W': return hash_weapon(name);
         case 'P': return ground_pool_hash();
-        case 'G': return hash_object(L"Objects\\GroundObject\\" + widen_ansi(name), name, {});
+        case 'G': return hash_object(L"Objects\\GroundObject\\" + text::utf8_to_wide(name), name, {});
         default: return 0;
     }
 }
@@ -297,7 +298,7 @@ std::vector<ContentEntry> mission_content(const std::vector<uint8_t>& msn, const
     for (const auto& [type, loadout] : uses.aircraft) {
         acmi::Ini main;
         std::vector<std::pair<std::string, std::vector<uint8_t>>> named;
-        const uint32_t h = hash_object(L"Objects\\Aircraft\\" + widen_ansi(type), type, kAircraftFiles, &main, &named, true);
+        const uint32_t h = hash_object(L"Objects\\Aircraft\\" + text::utf8_to_wide(type), type, kAircraftFiles, &main, &named, true);
         if (!have('A', type)) out.push_back({'A', type, h});
         for (const auto& [key, bytes] : named) {
             if (key != "loadoutfile") continue;

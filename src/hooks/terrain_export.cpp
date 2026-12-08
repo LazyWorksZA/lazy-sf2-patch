@@ -26,6 +26,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/wic_jpeg.h"
 #include "tacview_addon_lua.h"
+#include "text_codec.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -161,12 +162,6 @@ int copy_texture_entries(const BYTE* tex, int count, TextureEntry* out) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 1;
     }
-}
-
-std::string narrow(const wchar_t* s, size_t max_chars) {
-    std::string r;
-    for (; *s && r.size() < max_chars; ++s) r += (*s >= 0x20 && *s < 0x7f) ? static_cast<char>(*s) : '?';
-    return r;
 }
 
 std::atomic<unsigned> g_logged{0};
@@ -324,15 +319,6 @@ bool write_atomic(const std::wstring& path, Body body) {
     return ok;
 }
 
-std::wstring widen_utf8(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) return {};
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), &w[0], n);
-    return w;
-}
-
 /// <summary>Creates dir (and its parents). Logs and returns false on failure.</summary>
 bool make_dir(const std::wstring& dir, const std::string& id) {
     const int made = SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
@@ -393,21 +379,12 @@ bool read_targets(const Job& job, acmi::Ini& out) {
     return true;
 }
 
-std::string narrow_utf8(const std::wstring& w) {
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    if (n <= 0) return {};
-    std::string s(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), &s[0], n, nullptr, nullptr);
-    return s;
-}
-
 /// <summary>Export thread: the theatre's airfields from its targets ini.</summary>
 std::vector<acmi::Airfield> read_airfields(const Job& job, const acmi::Ini& targets, const acmi::Ini& types) {
     const TextureCapture& t = *job.texture;
     const acmi::AirfieldLoader loader = [&](const std::string& name) {
         std::vector<uint8_t> file;
-        if (!read_game_file(t.folder + L"\\" + widen_utf8(name), file)) file.clear();
+        if (!read_game_file(t.folder + L"\\" + text::utf8_to_wide(name), file)) file.clear();
         return file;
     };
     return acmi::airfields_from(targets, loader, &types);
@@ -419,8 +396,8 @@ acmi::Ini read_types(const Job& job) {
     std::vector<uint8_t> bytes;
     acmi::Ini theatre;
     if (read_game_file(t.folder + L"\\" + t.theatre_ini, bytes)) theatre = acmi::parse_ini(bytes.data(), bytes.size());
-    const std::string types_name = acmi::types_file_name(theatre, narrow_utf8(t.targets_ini));
-    if (!types_name.empty() && read_game_file(t.folder + L"\\" + widen_utf8(types_name), bytes))
+    const std::string types_name = acmi::types_file_name(theatre, text::wide_to_utf8(t.targets_ini));
+    if (!types_name.empty() && read_game_file(t.folder + L"\\" + text::utf8_to_wide(types_name), bytes))
         return acmi::parse_ini(bytes.data(), bytes.size());
     LOG("tacview terrain: %s: could not read the types ini; structures are named by type id, live types included",
         job.id.c_str());
@@ -499,7 +476,7 @@ bool decode_texture(const TextureCapture& t, const acmi::Ini& list, size_t k, st
     char section[16];
     std::snprintf(section, sizeof(section), "Texture%03zu", k + 1);
     const std::string* file = list.get(section, "Filename");
-    return file && !file->empty() && read_game_file(t.folder + L"\\" + widen_utf8(*file), bytes) &&
+    return file && !file->empty() && read_game_file(t.folder + L"\\" + text::utf8_to_wide(*file), bytes) &&
            acmi::decode_image(bytes.data(), bytes.size(), full);
 }
 
@@ -840,7 +817,7 @@ void remove_pre_rename_in(const std::wstring& dir, std::initializer_list<const c
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            const std::string name = narrow_utf8(fd.cFileName);
+            const std::string name = text::wide_to_utf8(fd.cFileName);
             for (const char* ext : exts)
                 if (acmi::is_pre_rename_file(name, ext)) {
                     found.push_back(fd.cFileName);
@@ -1003,7 +980,7 @@ static bool capture_impl(TerrainInfo& out, bool basics_only) {
         note(2, "tacview terrain: the theatre has no name; no Theater= for this recording");
         return false;
     }
-    out.full_name = narrow(raw.full, 100);
+    out.full_name = text::wide_to_utf8(std::wstring_view(raw.full, wcsnlen(raw.full, 100)));
     out.w = raw.w;
     out.h = raw.h;
     out.spacing = raw.spacing;

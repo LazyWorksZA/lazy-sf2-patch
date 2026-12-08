@@ -10,30 +10,13 @@
 #include <vector>
 
 #include "hooks/route_plan.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::route {
 
 namespace text_detail {
 
-inline std::wstring widen(const std::string& utf8) {
-    std::wstring w;
-    w.reserve(utf8.size());
-    for (size_t i = 0; i < utf8.size();) {
-        const unsigned char c = static_cast<unsigned char>(utf8[i]);
-        size_t len = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
-        if (i + len > utf8.size()) len = 1;
-        uint32_t cp = len == 1 ? c : c & (0xFFu >> (len + 1));
-        for (size_t j = 1; j < len; ++j) cp = (cp << 6) | (static_cast<unsigned char>(utf8[i + j]) & 0x3F);
-        if (cp >= 0x10000) {
-            cp -= 0x10000;
-            w.push_back(static_cast<wchar_t>(0xD800 + (cp >> 10)));
-            w.push_back(static_cast<wchar_t>(0xDC00 + (cp & 0x3FF)));
-        } else
-            w.push_back(static_cast<wchar_t>(cp));
-        i += len;
-    }
-    return w;
-}
+inline std::wstring widen(const std::string& utf8) { return text::utf8_to_wide(utf8); }
 
 inline std::string fmt(const char* f, double a, double b = 0, double c = 0) {
     char buf[96];

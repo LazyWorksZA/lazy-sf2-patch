@@ -14,6 +14,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/mission_content.h"
 #include "log.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::perf {
 namespace {
@@ -168,16 +169,16 @@ std::string read_power(const acmi::Ini& d, Aircraft* a, std::map<int, Station>* 
 
 TypeData load_type(const std::string& type) {
     TypeData td;
-    const std::wstring folder = L"Objects\\Aircraft\\" + hooks::widen_ansi(type) + L"\\";
+    const std::wstring folder = L"Objects\\Aircraft\\" + text::utf8_to_wide(type) + L"\\";
     std::string data_name = type + "_DATA.INI";
     acmi::Ini main;
-    if (read_ini(folder + hooks::widen_ansi(type) + L".ini", &main)) {
+    if (read_ini(folder + text::utf8_to_wide(type) + L".ini", &main)) {
         if (const std::string* n = main.get("AircraftData", "AircraftDataFile"); n && hooks::content_name_ok(*n)) data_name = *n;
     } else {
         LOG("perf: %s: main ini not found, trying %s", type.c_str(), data_name.c_str());
     }
     acmi::Ini data;
-    if (!read_ini(folder + hooks::widen_ansi(data_name), &data)) {
+    if (!read_ini(folder + text::utf8_to_wide(data_name), &data)) {
         LOG("perf: %s: data ini %s not found; no performance card", type.c_str(), data_name.c_str());
         return td;
     }

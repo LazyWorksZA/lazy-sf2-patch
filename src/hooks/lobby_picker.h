@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "net/world_proto.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks::picker {
 
@@ -19,7 +20,8 @@ inline constexpr size_t kPaneChars = 36, kLabelChars = 24, kTitleChars = 24;
 
 enum class Tab { Flights, Pilots };
 
-inline std::wstring wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }  // ASCII only, as every field here is
+/// <summary>UTF-8 (what the ini parser and the wire give) to UTF-16; a byte that is not valid UTF-8 is taken as Latin-1.</summary>
+inline std::wstring wide(const std::string& s) { return text::utf8_to_wide(s); }
 
 /// <summary>A cell's text cut to n characters (the last one a dot when something was cut).</summary>
 inline std::wstring fit(const std::wstring& s, size_t n) {

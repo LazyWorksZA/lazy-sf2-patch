@@ -34,7 +34,7 @@ struct TextureCapture {
 
 struct TerrainInfo {
     std::string id;         // the Tacview terrain id, also the Theater= value
-    std::string full_name;  // TerrainFullName, narrowed to ASCII
+    std::string full_name;  // TerrainFullName, UTF-8
     int w = 0, h = 0;
     double spacing = 0;
     bool has_geo = false;  // the theatre's ini names a real-world point (its centre)
