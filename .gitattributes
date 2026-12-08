@@ -1,5 +1,6 @@
 tacview/addon/LazySF2Patch/main.lua text eol=lf
 
 src/hooks/lobby/LazySF2Lobby.ini text eol=crlf
+src/hooks/lobby/LazySF2LobbyPopups.ini text eol=crlf
 docs/images/*.jpg filter=lfs diff=lfs merge=lfs -text
 docs/images/*.png filter=lfs diff=lfs merge=lfs -text

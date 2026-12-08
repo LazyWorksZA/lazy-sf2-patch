@@ -1,6 +1,7 @@
 #include "hooks/lobby_splice.h"
 
 #include "lobby_ini.h"
+#include "lobby_popups_ini.h"
 
 #include <cwchar>
 #include <cstdint>
@@ -178,15 +179,19 @@ int splice_hangar_for_lobby(std::wstring& text, bool host) {
     return id;
 }
 
-std::wstring lobby_ini_default() {
+static std::wstring widen_crlf(const char* text) {
     std::wstring out;
-    for (const char* c = kLobbyIniDefault; *c; ++c) {
+    for (const char* c = text; *c; ++c) {
         if (*c == '\r') continue;  // the generated header's line ends may be either; the text is CRLF
         if (*c == '\n') out += L'\r';
         out += static_cast<wchar_t>(static_cast<unsigned char>(*c));
     }
     return out;
 }
+
+std::wstring lobby_ini_default() { return widen_crlf(kLobbyIniDefault); }
+
+std::wstring lobby_popups_ini() { return lobby_ini_prepare(widen_crlf(kLobbyPopupsIniDefault)); }
 
 static LobbyItemNumbers& items_store() {
     static LobbyItemNumbers v = [] {
@@ -419,10 +424,12 @@ bool resolve_lobby_items(const std::wstring& ini, LobbyItemNumbers& out, std::ws
     resolve_session(rs, kLobbyHostScreen, true, r.host);
     resolve_session(rs, kLobbyJoinScreen, false, r.join);
     resolve_brief(rs, r.brief);
-    resolve_popup(rs, r.popup);
-    resolve_changes(rs, r.changes);
-    if (!rs.ok) {
-        if (missing) *missing = rs.missing;
+    const std::wstring popups = lobby_popups_ini();
+    Resolver ps{popups};
+    resolve_popup(ps, r.popup);
+    resolve_changes(ps, r.changes);
+    if (!rs.ok || !ps.ok) {
+        if (missing) *missing = rs.ok ? ps.missing : rs.missing;
         return false;
     }
     out = r;
@@ -481,7 +488,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
         if (why) *why = reason;
         return false;
     };
-    static const wchar_t* const kScreens[] = {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges};
+    static const wchar_t* const kScreens[] = {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen};
     const std::wstring low = lower(text);
     for (const wchar_t* s : kScreens) {
         if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return fail(L"MenuSystem.ini already defines [" + std::wstring(s) + L"]");
@@ -492,6 +499,12 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
         return fail(L"the mod path is unusable in an ini value");
     }
     if (lobby_ini.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
+    const std::wstring low_ini = lower(lobby_ini);
+    for (const wchar_t* s : {kLobbyBriefPopup, kLobbyBriefChanges}) {
+        if (low_ini.find(L"[" + lower(s) + L"]") != std::wstring::npos) {
+            return fail(L"the briefing popups are built in now; remove [" + std::wstring(s) + L"] and its items from the file");
+        }
+    }
     std::wstring add = lobby_ini;
     if (!add.empty() && add.back() != L'\n') add += L"\r\n";
     for (const wchar_t* s : kScreens) {

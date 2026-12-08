@@ -3534,13 +3534,13 @@ void lobby_ini_tests() {
     std::wstring other = prepared;
     for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
         other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
-    expect(count(other, L"MenuCodeDLL=X\r\n") == 6, "the override carries its own MenuCodeDLL in all six screens");
+    expect(count(other, L"MenuCodeDLL=X\r\n") == 4, "the override carries its own MenuCodeDLL in all four screens");
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
     std::wstring s = sys, why;
     LobbyItemNumbers got;
     expect(splice_lobby_screen(s, dll, other, &got, &why), "lobby_ini_forces_menu_code: the override splices");
-    expect(count(s, L"MenuCodeDLL=" + dll + L"\r\n") == 6 && s.find(L"MenuCodeDLL=X") == std::wstring::npos,
-           "the spliced text has the mod's menu code in each of the six screens and none of the override's");
+    expect(count(s, L"MenuCodeDLL=" + dll + L"\r\n") == 4 && s.find(L"MenuCodeDLL=X") == std::wstring::npos,
+           "the spliced text has the mod's menu code in each of the four screens and none of the override's");
     expect(got.brief.kNewWp == BI::kNewWp && got.host.kHostBriefing == session_item::kHostBriefing, "the splice returns the item numbers");
     std::wstring bare = sys;
     expect(splice_lobby_screen(bare, dll, prepared, nullptr, nullptr), "a null items and why are fine");
@@ -3563,7 +3563,7 @@ void lobby_ini_tests() {
     std::wstring nokey = prepared;  // a screen without a MenuCodeDLL line gets one
     for (size_t p = nokey.find(L"MenuCodeDLL="); p != std::wstring::npos; p = nokey.find(L"MenuCodeDLL=", p)) nokey.erase(p, nokey.find(L"\r\n", p) + 2 - p);
     std::wstring added = sys;
-    expect(splice_lobby_screen(added, dll, nokey, nullptr, nullptr) && count(added, L"MenuCodeDLL=" + dll + L"\r\n") == 6, "a missing MenuCodeDLL line is added");
+    expect(splice_lobby_screen(added, dll, nokey, nullptr, nullptr) && count(added, L"MenuCodeDLL=" + dll + L"\r\n") == 4, "a missing MenuCodeDLL line is added");
 
     // lobby_ini_missing_item_falls_back
     std::wstring gone = prepared;
@@ -3607,16 +3607,63 @@ void lobby_ini_tests() {
            "lobby_ini_over_budget: text over the budget is refused");
     // a section missing
     std::wstring nosec = prepared;
-    nosec.replace(nosec.find(L"[LazyChgClose]"), 14, L"[LazyChgClosed]");
+    nosec.replace(nosec.find(L"[LazyBriefV2Back]"), 17, L"[LazyBriefV2Backx]");
     t = sys;
     expect(!splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a renamed item section leaves its MenuItem line without one: refused");
     t = sys;
     expect(splice_lobby_screen(t, dll, prepared + L"[Unused]\r\nX=1\r\n", nullptr, nullptr), "a stray section nothing names is harmless");
     std::wstring noscreen = prepared;
-    noscreen.replace(noscreen.find(L"[LazyLobbyBriefChanges]"), 23, L"[LazyLobbyBriefChangeX]");
+    noscreen.replace(noscreen.find(L"[LazyLobbyBriefScreen]"), 22, L"[LazyLobbyBriefScreeX]");
     t = sys;
     why.clear();
-    expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefChanges") != std::wstring::npos, "a missing screen section is named");
+    expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefScreen") != std::wstring::npos, "a missing screen section is named");
+
+    {   // The briefing popups: a built-in text of their own.
+        const std::wstring pop = lobby_popups_ini();
+        auto defined = [](const std::wstring& text) {
+            std::set<std::wstring> v;
+            for (size_t p = text.find(L"\n["); p != std::wstring::npos; p = text.find(L"\n[", p + 1)) {
+                const size_t e = text.find(L']', p);
+                if (e != std::wstring::npos) v.insert(text.substr(p + 2, e - p - 2));
+            }
+            if (!text.empty() && text[0] == L'[') v.insert(text.substr(1, text.find(L']') - 1));
+            return v;
+        };
+        const std::set<std::wstring> mine = defined(pop), lobby = defined(prepared);
+        bool ok = !mine.empty() && mine.count(L"LazyLobbyBriefPopup") && mine.count(L"LazyLobbyBriefChanges");
+        for (const std::wstring& n : mine) ok &= lobby.count(n) == 0;
+        for (size_t p = pop.find(L"\nMenuItem"); p != std::wstring::npos; p = pop.find(L"\nMenuItem", p + 1)) {
+            const size_t v = pop.find(L'=', p) + 1;
+            if (!iswdigit(pop[p + 9])) continue;
+            ok &= mine.count(pop.substr(v, pop.find(L"\r\n", v) - v)) == 1;
+        }
+        for (size_t p = pop.find(L"TextSetting=Lazy"); p != std::wstring::npos; p = pop.find(L"TextSetting=Lazy", p + 1)) {
+            const size_t v = p + 12;
+            ok &= mine.count(pop.substr(v, pop.find(L"\r\n", v) - v)) == 1;
+        }
+        ok &= pop.find(L"MenuCodeDLL") == std::wstring::npos;
+        expect(ok, "lobby_popups_ini_self_contained: every item and Lazy text setting is defined in the popups text, and none of its sections is in the lobby ini");
+
+        LobbyItemNumbers pit;
+        std::wstring pmissing;
+        expect(resolve_lobby_items(prepared, pit, &pmissing) && pit.popup.kSpeed == brief_item::popup::kSpeed && pit.changes.kProbe == brief_item::changes::kProbe,
+               "lobby_popups_items_resolve: the popup item numbers come from the popups text");
+
+        std::wstring pt = L"[MainMenu]\r\nMenuType=SCREEN\r\n", pwhy;
+        expect(mod_screen::splice_popups(pt, pop, L"C:\\x\\winmm.dll", &pwhy), "lobby_popups_splice: the popups text splices");
+        auto carries = [&](const wchar_t* name) {
+            const size_t b = pt.find(std::wstring(L"[") + name + L"]\r\n");
+            const size_t e = pt.find(L"\r\n[", b + 2);
+            return b != std::wstring::npos && pt.substr(b, e - b).find(L"MenuCodeDLL=C:\\x\\winmm.dll") != std::wstring::npos;
+        };
+        expect(carries(L"LazyLobbyBriefPopup") && carries(L"LazyLobbyBriefChanges"), "lobby_popups_splice: both popups carry MenuCodeDLL");
+
+        t = sys;
+        const std::wstring with_popup = prepared + L"\r\n[LazyLobbyBriefPopup]\r\nMenuType=POPUP_MENU\r\n";
+        why.clear();
+        expect(!splice_lobby_screen(t, dll, with_popup, nullptr, &why) && why.find(L"LazyLobbyBriefPopup") != std::wstring::npos && t == sys,
+               "lobby_override_with_popups_refused: an ini that still holds a popup is refused");
+    }
 }
 
 // The lobby geometry: [LazySF2LobbyLayout] of the lobby ini, read at run time (defaults = the compiled constants).
@@ -3815,6 +3862,12 @@ void lobby_splice_tests() {
     std::wstring s = sys;
     expect(splice(s, dll), "lobby screens spliced");
     expect(s.rfind(sys, 0) == 0, "stock text kept in front");
+    {   // The briefing popups are not in the lobby splice: mod_screen splices them, and the checks below read them in the spliced text.
+        std::wstring pwhy;
+        expect(s.find(L"[LazyLobbyBriefPopup]") == std::wstring::npos && s.find(L"[LazyLobbyBriefChanges]") == std::wstring::npos,
+               "lobby_popups_not_in_lobby_splice: the lobby splice carries no briefing popup");
+        expect(LazyWorks::SF2Patch::hooks::mod_screen::splice_popups(s, lobby_popups_ini(), dll, &pwhy), "the built-in popups spliced as mod_screen does");
+    }
 
     // A section's text, from its header to the blank line that ends it.
     auto section = [&](const std::wstring& name) {
@@ -3822,6 +3875,13 @@ void lobby_splice_tests() {
         if (b == std::wstring::npos) return std::wstring();
         const size_t e = s.find(L"\r\n\r\n", b + 2);
         return s.substr(b + 2, (e == std::wstring::npos ? s.size() : e) - b - 2);
+    };
+    // A section up to the next header: mod_screen adds its MenuCodeDLL line after the section's trailing blank line.
+    auto section_full = [&](const std::wstring& name) {
+        const size_t b = s.find(L"\r\n[" + name + L"]\r\n");
+        if (b == std::wstring::npos) return std::wstring();
+        const size_t e = s.find(L"\r\n[", b + 2);
+        return s.substr(b + 2, (e == std::wstring::npos ? s.size() : e + 2) - b - 2);
     };
     auto item_name = [&](const std::wstring& screen, int n) {
         wchar_t key[24];
@@ -4062,7 +4122,7 @@ void lobby_splice_tests() {
                       ps.find(want_pos + L"\r\n") != std::wstring::npos &&
                       ps.find(L"Width=" + std::to_wstring(GB.kModal.w) + L"\r\n") != std::wstring::npos &&
                       ps.find(L"Height=" + std::to_wstring(GB.kModal.h) + L"\r\n") != std::wstring::npos &&
-                      ps.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && ps.find(L"MouseAnimation=MouseAnimation\r\n") != std::wstring::npos &&
+                      section_full(pop).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && ps.find(L"MouseAnimation=MouseAnimation\r\n") != std::wstring::npos &&
                       items(pop) == PI::kCount && ps.find(L"RememberMenu") == std::wstring::npos;
             // Its identifying EDIT, the other two fields, and the five buttons at their numbers.
             for (int e : {PI::kSpeed, PI::kAlt, PI::kHold, PI::kTakeoff, PI::kTot}) ok &= has(pop, e, L"MenuItemType=EDIT");
@@ -4107,7 +4167,7 @@ void lobby_splice_tests() {
                       cs.find(L"Position=" + std::to_wstring(cm.x) + L"," + std::to_wstring(cm.y) + L"\r\n") != std::wstring::npos &&
                       cs.find(L"Width=" + std::to_wstring(cm.w) + L"\r\n") != std::wstring::npos &&
                       cs.find(L"Height=" + std::to_wstring(cm.h) + L"\r\n") != std::wstring::npos &&
-                      cs.find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(chg) == CI::kCount && cs.find(L"RememberMenu") == std::wstring::npos;
+                      section_full(chg).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(chg) == CI::kCount && cs.find(L"RememberMenu") == std::wstring::npos;
             // The unique item that tells the two popups apart: a TEXTLIST here, and not one in the edit popup (whose EDIT is not an EDIT here).
             ok &= has(chg, CI::kProbe, L"MenuItemType=TEXTLIST") && !has(kLobbyBriefPopup, CI::kProbe, L"MenuItemType=TEXTLIST") &&
                   !has(chg, PI::kSpeed, L"MenuItemType=EDIT") && has(chg, CI::kClose, L"MenuItemType=HOTSPOT") &&

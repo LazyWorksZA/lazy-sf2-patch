@@ -371,7 +371,7 @@ bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
 
 /// <summary>
 /// Appends the lobby's screens (from `lobby_ini`, prepared text: see lobby_ini_prepare) to MenuSystem.ini text, with
-/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the six screens, and returns their item numbers in `items`
+/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the four screens, and returns their item numbers in `items`
 /// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
 /// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
 /// </summary>
@@ -383,6 +383,10 @@ inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
 
 /// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
 std::wstring lobby_ini_default();
+
+/// <summary>The briefing's Edit and Changes popups (src/hooks/lobby/LazySF2LobbyPopups.ini) embedded in the DLL, prepared text with CRLF,
+/// ready for mod_screen::register_popup. MenuCodeDLL is set by mod_screen.</summary>
+std::wstring lobby_popups_ini();
 
 /// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
 const LobbyItemNumbers& lobby_items();
