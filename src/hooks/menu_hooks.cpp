@@ -158,6 +158,24 @@ void shift_rows(std::wstring& text, const std::vector<std::wstring>& names) {
     LOG("menu: moved %d Graphics page positions down one row", moved);
 }
 
+// Moves the stock Customize button from y=434 to y=458, only when its TextPosition is exactly 362,434.
+void move_customize_button(std::wstring& text) {
+    const size_t sec = text.find(L"[CustomizeButton]");
+    if (sec != std::wstring::npos) {
+        size_t end = text.find(L"\n[", sec);
+        if (end == std::wstring::npos) end = text.size();
+        constexpr wchar_t kOld[] = L"\nTextPosition=362,434";
+        const size_t len = wcslen(kOld);
+        const size_t at = text.find(kOld, sec);
+        if (at != std::wstring::npos && at < end &&
+            (at + len >= text.size() || text[at + len] == L'\r' || text[at + len] == L'\n')) {
+            text.replace(at + 1, len - 1, L"TextPosition=362,458");
+            return;
+        }
+    }
+    LOG("menu: Customize button not where expected; not moved");
+}
+
 // Controls page: "Mouse Pointer" and "Pilot Twist" rows in the free slots below Keyboard Map (y=320), styled like it.
 // Nothing moves. Returns the Mouse Pointer list's control ID (Pilot Twist's list is that + 2), or 0 if the page isn't
 // as expected.
@@ -227,10 +245,11 @@ int splice_controls(std::wstring& text) {
         L"TextSetting=LargerTextCenter\r\n"
         L"ButtonSetting=MenuButtonSetting\r\n"
         L"TextStringID=Head Tracking...\r\n"
-        L"TextPosition=120,434\r\n"
+        L"TextPosition=120,458\r\n"
         L"GenerateEventMessage=TRUE\r\n"
         L"InfoTextSetting=InfoTextSetting\r\n"
         L"InfoTextStringID=TXT_LAZY_HEAD_TRACKING_INFO\r\n";
+    move_customize_button(text);
     return id;
 }
 
