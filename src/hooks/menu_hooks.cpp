@@ -158,7 +158,7 @@ void shift_rows(std::wstring& text, const std::vector<std::wstring>& names) {
     LOG("menu: moved %d Graphics page positions down one row", moved);
 }
 
-// Moves the stock Customize button from y=434 to y=458, only when its TextPosition is exactly 362,434.
+// Moves the stock Customize button from y=434 to y=444, only when its TextPosition is exactly 362,434.
 void move_customize_button(std::wstring& text) {
     const size_t sec = text.find(L"[CustomizeButton]");
     if (sec != std::wstring::npos) {
@@ -169,7 +169,7 @@ void move_customize_button(std::wstring& text) {
         const size_t at = text.find(kOld, sec);
         if (at != std::wstring::npos && at < end &&
             (at + len >= text.size() || text[at + len] == L'\r' || text[at + len] == L'\n')) {
-            text.replace(at + 1, len - 1, L"TextPosition=362,458");
+            text.replace(at + 1, len - 1, L"TextPosition=362,444");
             return;
         }
     }
@@ -245,7 +245,7 @@ int splice_controls(std::wstring& text) {
         L"TextSetting=LargerTextCenter\r\n"
         L"ButtonSetting=MenuButtonSetting\r\n"
         L"TextStringID=Head Tracking...\r\n"
-        L"TextPosition=120,458\r\n"
+        L"TextPosition=120,444\r\n"
         L"GenerateEventMessage=TRUE\r\n"
         L"InfoTextSetting=InfoTextSetting\r\n"
         L"InfoTextStringID=TXT_LAZY_HEAD_TRACKING_INFO\r\n";

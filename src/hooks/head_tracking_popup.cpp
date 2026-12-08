@@ -41,10 +41,14 @@ constexpr const wchar_t* kHints[kRows] = {
     L"Extra turn when you look far behind (0 to 45 degrees).",
     L"Lean when you look far behind (0 to 6 cm)."};
 
-void add_text(std::wstring& ini, int n, const wchar_t* setting, const wchar_t* str, int x, int y) {
-    wchar_t buf[256];
-    swprintf_s(buf, L"[LazyHtItem%02d]\nMenuItemType=TEXT\nTextSetting=%ls\nTextStringID=%ls\nTextPosition=%d,%d\n\n", n,
-               setting, str, x, y);
+/// Adds a TEXT item. Width and Height size its text box; without them long lines are cut off.
+void add_text(std::wstring& ini, int n, const wchar_t* setting, const wchar_t* str, int x, int y, int width,
+              int height = 24) {
+    wchar_t buf[320];
+    swprintf_s(buf,
+               L"[LazyHtItem%02d]\nMenuItemType=TEXT\nTextSetting=%ls\nTextStringID=%ls\nTextPosition=%d,%d\n"
+               L"Width=%d\nHeight=%d\n\n",
+               n, setting, str, x, y, width, height);
     ini += buf;
 }
 
@@ -90,14 +94,14 @@ std::wstring build_ini() {
     add_font(ini, L"LazyHtText", 16, false, L"230,232,235");
     add_font(ini, L"LazyHtMuted", 16, false, L"184,192,201");
     add_font(ini, L"LazyHtWarn", 16, false, L"240,168,160");
-    add_text(ini, 1, L"LazyHtTitle", L"HEAD TRACKING", 20, 20);
-    add_text(ini, 2, L"LazyHtMuted", L"Lean forward to zoom in, back to zoom out.", 20, 55);
+    add_text(ini, 1, L"LazyHtTitle", L"HEAD TRACKING", 20, 20, 460, 32);
+    add_text(ini, 2, L"LazyHtMuted", L"Lean forward to zoom in, back to zoom out.", 20, 55, 460);
     for (int r = 0; r < kRows; ++r) {
-        add_text(ini, kLabel0 + r, L"LazyHtText", kLabels[r], 20, kRowY[r]);
+        add_text(ini, kLabel0 + r, L"LazyHtText", kLabels[r], 20, kRowY[r], 200);
         add_edit(ini, kEdit0 + r, kHintKeys[r], kRowY[r]);
-        add_text(ini, kUnit0 + r, L"LazyHtMuted", kUnits[r], 310, kRowY[r]);
+        add_text(ini, kUnit0 + r, L"LazyHtMuted", kUnits[r], 310, kRowY[r], 170);
     }
-    add_text(ini, kMessage, L"LazyHtWarn", L"-", 20, 370);
+    add_text(ini, kMessage, L"LazyHtWarn", L"-", 20, 370, 460);
     add_button(ini, kStock, L"Stock values", 90, 410);
     add_button(ini, kAccept, L"Accept", 300, 410);
     add_button(ini, kCancel, L"Cancel", 420, 410);
