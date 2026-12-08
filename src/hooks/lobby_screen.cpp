@@ -22,7 +22,7 @@
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
-#include "hooks/popup_request.h"
+#include "hooks/mod_screen.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -50,8 +50,6 @@ constexpr size_t kScrNumberMap = 0x70;       // screen: int[]: item number k-1 -
 constexpr size_t kScrItemCount = 0x470;      // screen: item-array count
 constexpr int kScrNumberMapMax = (0x46c - 0x70) / 4;
 constexpr int kMnuPostCommand = 0x24 / 4;  // PostCommand(cmd, a, b)
-constexpr int kMnuSetPending = 0x30 / 4;   // SetPendingDestination(name): the screen the next (2, -1) command opens (recon §42.1)
-constexpr int kCmdOpenOver = 2;            // open a screen over the current one (the lower one is kept, frozen)
 constexpr int kCmdPop = 1;                 // close the top screen
 constexpr int kMnuIni = 0x5c / 4;       // void* Ini(which)
 constexpr int kMnuGetItem = 0x50 / 4;      // int GetItem(item, type, void** iface)
@@ -100,7 +98,6 @@ using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, voi
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
 using GetItem_t = int(__fastcall*)(void* mnu, void* edx, int item, int type, void** iface);
-using SetPending_t = void(__fastcall*)(void* mnu, void* edx, const wchar_t* name);
 using SetText_t = void(__fastcall*)(void* iface, void* edx, const wchar_t* text);
 using SetEnabledFn = void(__fastcall*)(void* iface, void* edx, int enabled);
 using GetText_t = void(__fastcall*)(void* iface, void* edx, wchar_t* buf, size_t n);
@@ -130,10 +127,7 @@ Screen g_screen = Screen::Connect;
 /// <summary>The item numbers of the open screen, from the lobby ini (the host and join screens may differ).</summary>
 const LobbyItemNumbers::Connect& CN() { return lobby_items().connect; }
 const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_items().host : lobby_items().join; }
-PopupRequest g_popup_request;              // the popup open_popup asked for, until its InitMenuCode takes it
-PopupKind g_popup_kind = PopupKind::None;  // which of the brief's popups is live
-bool g_popup_closing = false;  // a pop is posted for the live popup and its ExitMenuCode has not run: a second pop would end the brief under it (live 2026-12-05)
-bool g_popup_live = false;  // the brief's popup is the top screen: its InitMenuCode ran and its ExitMenuCode has not (they share this DLL and its state)
+int g_stray_over_brief = 0;  // screens opened over the live brief that are not popups of the mod, until their ExitMenuCode ran
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
@@ -1220,37 +1214,23 @@ public:
 };
 LobbyHandler g_handler;
 
-/// <summary>Posts the live popup's pop once; further calls do nothing until its ExitMenuCode ran.</summary>
-void close_popup_screen() {
-    if (!g_mnu || !g_popup_live || g_popup_closing) return;
-    g_popup_closing = true;
-    post(kCmdPop, 0);
-}
+namespace ms = mod_screen;
 
-/// <summary>The brief's popup is a second live screen on this DLL, so it gets a handler of its own (the brief's stays as it is).</summary>
-class PopupHandler {
-public:
-    virtual void frame() {
-        if (!g_mnu) return;
-        if (g_popup_kind == PopupKind::Changes) brief_changes_frame();
-        else brief_popup_frame();
-    }
-    virtual void activate(int /*on_top*/) {}
-    virtual void refresh(int /*item*/) {}
-    virtual void handle_event(const int* ev) {
-        if (!g_mnu || !ev) return;
-        if (g_popup_kind == PopupKind::Edit) brief_popup_event(ev);
-        if (is_esc(ev)) {  // Esc is the same as CLOSE
-            close_popup_screen();
-            return;
-        }
-        const int item = clicked_item(ev);
-        if (item <= 0) return;
-        if (g_popup_kind == PopupKind::Changes) brief_changes_click(item);
-        else brief_popup_click(item);
-    }
+struct EditPopup : ms::Popup {
+    void opened() override { brief_popup_open(); }
+    void clicked(int item) override { brief_popup_click(item); }
+    void closed() override { brief_popup_close(); }
+    void frame() override { brief_popup_frame(); }
+    void event(const int* ev) override { brief_popup_event(ev); }
 };
-PopupHandler g_popup_handler;
+struct ChangesPopup : ms::Popup {
+    void opened() override { brief_changes_open(); }
+    void clicked(int item) override { brief_changes_click(item); }
+    void closed() override { brief_changes_close(); }
+    void frame() override { brief_changes_frame(); }
+};
+EditPopup g_edit_popup;
+ChangesPopup g_changes_popup;
 
 /// <summary>Which lobby screen is open: only the connect screen has an EDIT field; the host and join screens share
 /// their items, so the session's role tells them apart (none: the join screen's wording).</summary>
@@ -1394,22 +1374,11 @@ bool set_active(int item, bool active) {
 }
 
 bool open_popup(const wchar_t* name) {
-    static int state = 0;  // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
     if (!g_mnu || !name || !*name) return false;
-    if (state == 0) {
-        HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-        state = mnu_dll && is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll") ? 1 : -1;
-        LOG(state > 0 ? "lobby: popups open through MenuSystem slot 0x30 and the (2, -1) command, close with (1, 0)"
-                      : "lobby: MenuSystem is not the analysed build; the briefing's popup does not open");
-    }
-    if (state < 0) return false;
-    g_popup_request.request(name);
-    reinterpret_cast<SetPending_t>(vtable_slot(g_mnu, kMnuSetPending))(g_mnu, nullptr, name);
-    hooks::post(kCmdOpenOver, -1);
-    return true;
+    return ms::open(g_mnu, name);
 }
 
-void close_popup() { close_popup_screen(); }
+void close_popup() { ms::close(); }
 
 int pointer_item() {
     return g_mnu ? reinterpret_cast<ItemUnderPointer_t>(vtable_slot(g_mnu, kMnuItemUnderPointer))(g_mnu, nullptr) : 0;
@@ -1722,6 +1691,12 @@ std::wstring lobby_menu_code_path() {
     return path;
 }
 
+void install_lobby_popups() {
+    static const std::wstring ini = lobby_popups_ini();
+    ms::register_popup(kLobbyBriefPopup, ini.c_str(), &g_edit_popup);
+    ms::register_popup(kLobbyBriefChanges, nullptr, &g_changes_popup);
+}
+
 }  // namespace LazyWorks::SF2Patch::hooks
 
 using namespace LazyWorks::SF2Patch::hooks;
@@ -1729,40 +1704,15 @@ using namespace LazyWorks::SF2Patch::hooks;
 void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler) {
     if (handler) *handler = nullptr;
     if (!sys || !handler) return;
-    if (g_screen == Screen::Brief && g_mnu && g_sys == sys && !g_popup_live) {
-        // A second screen of ours over the live brief (its popup): the brief's state and service stay as they are. See lazy-sf2-recon: recon-notes §42.1.
-        void* again = nullptr;
-        reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &again);
-        if (again) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &again);
-        g_popup_live = true;
-        g_popup_closing = false;
-        // The kind is what the brief asked for; the probe items only confirm it (they are logged, not trusted: live 2026-12-05 the changes
-        // probe did not resolve at Init, so the popup was taken for a stray screen).
-        const PopupKind asked = g_popup_request.take();
-        LOG("lobby: popup init: MNU service again=%p brief's=%p, asked kind %d", again, g_mnu, static_cast<int>(asked));
-        // Identified by the request (same sys as the live brief), not by the service pointer: live 2026-12-05 `again != g_mnu` rejected every popup.
-        if (asked != PopupKind::None) {
-            const bool confirmed = asked == PopupKind::Edit ? item_iface(lobby_items().popup.kSpeed, kIfaceEdit) != nullptr
-                                                           : list_of(lobby_items().changes.kProbe) != nullptr;
-            LOG("lobby: the briefing's %s popup opened (its probe item %s at Init)", asked == PopupKind::Edit ? "edit" : "changes",
-                confirmed ? "resolves" : "does not resolve");
-            g_popup_kind = asked;
-            if (asked == PopupKind::Edit) brief_popup_open();
-            else brief_changes_open();
-            *handler = &g_popup_handler;
-        } else {
-            LOG("lobby: a second screen opened over the brief that is not its popup; closing it");
-            post(kCmdPop, 0);  // no handler to close it: pop it so the brief comes back
-            g_popup_kind = PopupKind::None;
-            g_popup_request.clear();
-            brief_popup_refused();
-        }
+    if (g_screen == Screen::Brief && g_mnu && g_sys == sys) {
+        // Not a popup of the mod (those go to mod_screen): close it, the brief under it lives on. See lazy-sf2-recon: recon-notes §42.1.
+        LOG("lobby: a screen opened over the brief that is not a popup of the mod; closing it");
+        post(kCmdPop, 0);
+        brief_popup_refused();
+        ++g_stray_over_brief;
         return;
     }
-    g_popup_request.clear();  // a fresh screen: no popup request or popup state survives from an earlier one
-    g_popup_live = false;
-    g_popup_closing = false;
-    g_popup_kind = PopupKind::None;
+    g_stray_over_brief = 0;
     g_sys = sys;
     g_mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &g_mnu);
@@ -1788,21 +1738,14 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
 }
 
 void LazyWorks::SF2Patch::hooks::lobby_exit_menu_code() {
-    if (g_popup_live) {  // the popup closed: the brief under it lives on
-        g_popup_live = false;
-        g_popup_closing = false;
-        if (g_popup_kind == PopupKind::Changes) brief_changes_close();
-        else if (g_popup_kind == PopupKind::Edit) brief_popup_close();
-        else {  // a popup we did not recognise was closed at once: nothing stays marked as open
-            brief_popup_close();
-            brief_changes_close();
-        }
-        g_popup_kind = PopupKind::None;
+    if (g_stray_over_brief > 0) {
+        --g_stray_over_brief;
         return;
     }
     if (g_screen == Screen::Brief) brief_screen_close();
     session_tab_rules_close();
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
+    g_stray_over_brief = 0;
     g_mnu = nullptr;
     g_sys = nullptr;
     LOG("lobby: screen closed");

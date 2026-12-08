@@ -1142,6 +1142,7 @@ bool install_menu_hooks() {
                         reinterpret_cast<void**>(&o_FileRead)) == MH_OK;
     LOG("menu: file service hooks %s", ok ? "created" : "FAILED");
     install_head_tracking_popup();
+    install_lobby_popups();
     return ok;
 }
 

@@ -54,6 +54,8 @@ constexpr ULONGLONG kPendingStaleMs = 2000;
 Popup* g_live = nullptr;     // the open popup
 void* g_sys = nullptr;
 void* g_mnu = nullptr;
+void* g_open_mnu = nullptr;  // the opener's menu service, for a screen below that holds the system's one
+bool g_mnu_owned = false;    // g_mnu came from GetService, so exit releases it
 bool g_closing = false;
 bool g_spliced = false;      // the last MenuSystem.ini read took our sections
 int g_build = 0;             // 0 = unchecked, 1 = MenuSystem is the analysed build, -1 = refused
@@ -90,11 +92,15 @@ int clicked_item(const int* ev) {
 /// 3 handle_event(event*)). The signatures must match: thiscall pops the arguments.</summary>
 class Handler {
 public:
-    virtual void frame() {}
+    virtual void frame() {
+        if (g_mnu && g_live) g_live->frame();
+    }
     virtual void activate(int /*on_top*/) {}
     virtual void refresh(int /*item*/) {}  // clicks come from handle_event only, or each would count twice
     virtual void handle_event(const int* ev) {
         if (!g_mnu || !g_live || !ev) return;
+        g_live->event(ev);
+        if (!g_mnu || !g_live || g_closing) return;  // the popup may have closed itself
         if (is_esc(ev)) {
             close();
             return;
@@ -128,8 +134,8 @@ void pin_this_module() {
 }  // namespace
 
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p) {
-    if (!section || !ini_text || !*ini_text || !p) return;
-    g_entries.push_back({section, ini_text, p});
+    if (!section || !p) return;
+    g_entries.push_back({section, ini_text ? ini_text : L"", p});
 }
 
 namespace {
@@ -161,6 +167,7 @@ bool splice_menu_system(std::wstring& text, bool wide) {
         return refuse(L"MenuSystem.ini is 8-bit and the mod path is not ASCII");
     std::wstring all;
     for (const Entry& e : g_entries) {
+        if (e.ini.empty()) continue;
         all += e.ini;
         if (all.back() != L'\n') all += L"\r\n";
     }
@@ -199,6 +206,7 @@ bool open(void* mnu, const wchar_t* section) {
         return false;
     }
     g_pending = section;
+    g_open_mnu = mnu;
     g_pending_at = GetTickCount64();
     reinterpret_cast<SetPending_t>(vtable_slot(mnu, kMnuSetPending))(mnu, nullptr, section);
     reinterpret_cast<PostCommand_t>(vtable_slot(mnu, kMnuPostCommand))(mnu, nullptr, kCmdOpenOver, -1, kCmdArg);
@@ -253,6 +261,15 @@ void LazyWorks::SF2Patch::hooks::mod_screen::init_menu_code(void* sys, void** ha
     asked.swap(g_pending);
     void* mnu = nullptr;
     reinterpret_cast<Service_t>(vtable_slot(sys, kSysGetService))(sys, nullptr, L"MNU", &mnu);
+    void* const opener = g_open_mnu;
+    g_open_mnu = nullptr;
+    const bool owned = mnu != nullptr;
+    if (!mnu && opener) {
+        mnu = opener;
+        static bool borrowed_logged = false;
+        if (!borrowed_logged) LOG("mod screen: the menu service is held by the screen below; the popup uses the one it was opened with");
+        borrowed_logged = true;
+    }
     HMODULE m = GetModuleHandleW(L"MenuSystem.dll");
     const bool service_ok = mnu && m && *static_cast<void**>(mnu) == at_rva(m, kMnuVtableRva);
     Popup* popup = nullptr;
@@ -269,13 +286,14 @@ void LazyWorks::SF2Patch::hooks::mod_screen::init_menu_code(void* sys, void** ha
                 if (!unknown_logged) LOG("mod screen: the menu service is not as expected; not posting a pop");
                 unknown_logged = true;
             }
-            reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &mnu);
+            if (owned) reinterpret_cast<Service_t>(vtable_slot(sys, kSysReleaseService))(sys, nullptr, L"MNU", &mnu);
         }
         return;
     }
     pin_this_module();
     g_sys = sys;
     g_mnu = mnu;
+    g_mnu_owned = owned;
     g_live = popup;
     g_closing = false;
     LOG("mod screen: popup %ls opened", asked.c_str());
@@ -288,7 +306,9 @@ void LazyWorks::SF2Patch::hooks::mod_screen::exit_menu_code() {
     g_live = nullptr;
     g_closed_at = GetTickCount64();
     g_closing = false;
-    if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
+    if (g_sys && g_mnu && g_mnu_owned)
+        reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
+    g_mnu_owned = false;
     g_mnu = nullptr;
     g_sys = nullptr;
 }
