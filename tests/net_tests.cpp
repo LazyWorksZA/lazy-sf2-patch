@@ -25,6 +25,7 @@
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
 #include "acmi/terrain_texture.h"
+#include "hooks/mod_screen_logic.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
@@ -35,6 +36,8 @@
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
+#include "hooks/head_fov_logic.h"
+#include "hooks/head_tracking_fields.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include <miniz.h>
@@ -4011,6 +4014,90 @@ void pilot_twist_tests() {
            "head hold: at the seat limit the full twist applies");
 }
 
+void head_tracking_fields_tests() {
+    namespace ht = LazyWorks::SF2Patch::hooks::head_tracking;
+    std::printf("head tracking fields\n");
+    ht::Parsed p{};
+    std::wstring why;
+    const auto run = [&](ht::Fields f) { why.clear(); return ht::parse(f, p, why); };
+    expect(run({L"20", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20 && p.fov.default_deg == 75 &&
+               p.fov.max_deg == 106 && p.fov.speed == 0 && p.fov.dead_zone == 0 && p.angle == 30 && p.lean == 4,
+           "head tracking fields: valid values");
+    expect(run({L" 20 ", L"75", L"106", L"0", L"0", L"30", L"4"}) && p.fov.min_deg == 20, "head tracking fields: trimmed");
+    expect(!run({L"", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: empty min");
+    expect(!run({L"2x", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: non-numeric min");
+    expect(!run({L"-5", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must be a whole number from 10 to 150.",
+           "head tracking fields: negative min");
+    expect(!run({L"80", L"75", L"106", L"0", L"0", L"30", L"4"}) && why == L"Min FOV must not be above Default FOV.",
+           "head tracking fields: min above default");
+    expect(!run({L"20", L"110", L"106", L"0", L"0", L"30", L"4"}) && why == L"Default FOV must not be above Max FOV.",
+           "head tracking fields: default above max");
+    expect(!run({L"20", L"75", L"106", L"700", L"0", L"30", L"4"}) && why == L"FOV follow speed must be from 0 to 600.",
+           "head tracking fields: speed");
+    expect(!run({L"20", L"75", L"106", L"0", L"21", L"30", L"4"}) && why == L"Dead zone must be from 0 to 20.",
+           "head tracking fields: dead zone");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"46", L"4"}) && why == L"Pilot Twist angle must be from 0 to 45.",
+           "head tracking fields: angle");
+    expect(!run({L"20", L"75", L"106", L"0", L"0", L"30", L"7"}) && why == L"Pilot Twist lean must be from 0 to 6.",
+           "head tracking fields: lean");
+    const ht::Fields f = ht::format({20, 75, 106, 0, 5}, 30, 4);
+    expect(run(f) && p.fov.min_deg == 20 && p.fov.default_deg == 75 && p.fov.max_deg == 106 && p.fov.dead_zone == 5 &&
+               p.angle == 30 && p.lean == 4,
+           "head tracking fields: format round trip");
+}
+
+void head_fov_tests() {
+    namespace hf = LazyWorks::SF2Patch::hooks::head_fov;
+    std::printf("head fov\n");
+    const double w = 16 / 9.0;
+    const auto approx = [](double a, double b, double tol = 0.01) { return std::fabs(a - b) <= tol; };
+    expect(approx(hf::game_to_screen(60, w), 75.178), "head fov: game 60 to screen");
+    expect(approx(hf::game_to_screen(15, w), 19.912), "head fov: game 15 to screen");
+    expect(approx(hf::screen_to_game(75, w), 59.840), "head fov: screen 75 to game");
+    expect(approx(hf::screen_to_game(106, w), 89.729), "head fov: screen 106 to game");
+    expect(approx(hf::screen_to_game(75, 4 / 3.0), 75), "head fov: 4:3 identity to game");
+    expect(approx(hf::game_to_screen(70, 1.25), 70), "head fov: narrow identity to screen");
+    expect(hf::valid({20, 75, 106, 0, 0}), "head fov valid: ok");
+    expect(hf::valid({20, 75, 106, 0, 20}), "head fov valid: dead zone 20");
+    expect(!hf::valid({9, 75, 106, 0, 0}), "head fov valid: min too low");
+    expect(!hf::valid({20, 75, 151, 0, 0}), "head fov valid: max too high");
+    expect(!hf::valid({80, 75, 106, 0, 0}), "head fov valid: min above default");
+    expect(!hf::valid({20, 110, 106, 0, 0}), "head fov valid: default above max");
+    expect(!hf::valid({20, 75, 106, 601, 0}), "head fov valid: speed too high");
+    expect(!hf::valid({20, 75, 106, -1, 0}), "head fov valid: speed negative");
+    expect(!hf::valid({20, 75, 106, 0, 21}), "head fov valid: dead zone too high");
+    expect(!hf::valid({20, 75, 106, 0, -1}), "head fov valid: dead zone negative");
+    expect(!hf::valid({0, 0, 0, 0, 0}), "head fov valid: all zero");
+    const hf::Definition d = hf::definition({20, 75, 106, 0, 0}, w);
+    expect(approx(d.fov, 59.840, 0.05) && approx(d.min, 15.067) && approx(d.max, 119.639, 0.05) && d.rate == hf::kInstantRate,
+           "head fov definition: 16:9");
+    const hf::Definition n = hf::definition({20, 75, 106, 0, 0}, 4 / 3.0);
+    expect(approx(n.max, 106) && approx(n.fov, 75) && approx(n.min, 20), "head fov definition: 4:3");
+    expect(hf::definition({20, 75, 106, 60, 0}, w).rate == 60.0f, "head fov definition: speed 60");
+    const hf::Definition r{60.0f, 15.0f, 119.6388f, 10000.0f};
+    const float um = 89.7291f;
+    const auto rm = [&](float t, int dz, double want, const char* what) {
+        expect(approx(hf::remap_target(t, r, um, dz), want, 0.001), what);
+    };
+    rm(119.6388f, 3, 89.7291, "head fov remap dz3: full forward");
+    rm(89.8194f, 3, 74.4048, "head fov remap dz3: half forward");
+    rm(61.1928f, 3, 60.0, "head fov remap dz3: inside dead zone");
+    rm(37.5f, 3, 38.1959, "head fov remap dz3: half back");
+    rm(15.0f, 3, 15.0, "head fov remap dz3: full back");
+    rm(60.0f, 3, 60.0, "head fov remap dz3: centre");
+    rm(89.8194f, 0, 74.8646, "head fov remap dz0: half forward");
+    rm(61.1928f, 0, 60.5946, "head fov remap dz0: small forward");
+    rm(37.5f, 0, 37.5, "head fov remap dz0: half back");
+    const hf::Settings s169 = hf::stock_settings(w);
+    expect(s169.min_deg == 20 && s169.default_deg == 75 && s169.max_deg == 106 && s169.speed == 60 && s169.dead_zone == 0,
+           "head fov stock settings: 16:9");
+    const hf::Settings s43 = hf::stock_settings(4 / 3.0);
+    expect(s43.min_deg == 15 && s43.default_deg == 60 && s43.max_deg == 120 && s43.speed == 60 && s43.dead_zone == 0,
+           "head fov stock settings: 4:3");
+}
+
 void hud_clip_logic_tests() {
     namespace hc = LazyWorks::SF2Patch::hooks;
     std::printf("hud clip logic\n");
@@ -4124,7 +4211,30 @@ static void object_type_tests() {
            "types: storage category");
 }
 
+void mod_screen_splice_tests() {
+    std::printf("mod screen splice\n");
+    using LazyWorks::SF2Patch::hooks::mod_screen::splice_popups;
+    const std::wstring base = L"[MainMenu]\r\nMenuType=SCREEN\r\n";
+    const std::wstring popup =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\n\r\n[LazyTestA]\r\nMenuItemType=TEXT\r\n";
+    const std::wstring dll = L"C:\\x\\winmm.dll";
+    std::wstring t = base, why;
+    expect(splice_popups(t, popup, dll, &why), "popup spliced");
+    const size_t sec = t.find(L"[LazyTestPopup]"), key = t.find(L"MenuCodeDLL=C:\\x\\winmm.dll"), next = t.find(L"[LazyTestA]");
+    expect(t.rfind(base, 0) == 0 && sec != std::wstring::npos && key > sec && key < next, "MenuCodeDLL set inside the popup section");
+    expect(t.find(L"MenuCodeDLL", next) == std::wstring::npos, "item section gets no MenuCodeDLL");
+    const std::wstring once = t;
+    expect(!splice_popups(t, popup, dll, &why) && t == once && !why.empty(), "same popup twice is refused");
+    std::wstring t2 = base;
+    const std::wstring missing =
+        L"[LazyTestPopup]\r\nMenuType=POPUP_MENU\r\nMenuItem001=LazyTestA\r\nMenuItem002=Missing\r\n\r\n[LazyTestA]\r\nX=1\r\n";
+    expect(!splice_popups(t2, missing, dll, &why) && t2 == base, "item naming a missing section is refused");
+    expect(!splice_popups(t2, popup, L"C:\\a;b", &why) && t2 == base, "path with a semicolon is refused");
+    expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
+}
+
 int main() {
+    mod_screen_splice_tests();
     object_type_tests();
     std::printf("protocol_selftest\n");
     const char* why = nullptr;
@@ -4159,6 +4269,8 @@ int main() {
     probe_snapshot_tests();
     pilot_twist_settings_tests();
     hud_clip_logic_tests();
+    head_fov_tests();
+    head_tracking_fields_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;

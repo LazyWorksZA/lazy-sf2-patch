@@ -4,7 +4,10 @@
 // Options menu (rows added by the mod). They are read once on first use and can then change while
 // the game runs. None of these may be first called from DllMain or under the loader lock (finding
 // Saved Games uses the shell); hooks check them when they are called, not when they are installed.
+#include <optional>
 #include <string>
+
+#include "hooks/head_fov_logic.h"
 
 namespace LazyWorks::SF2Patch::config {
 
@@ -49,6 +52,23 @@ constexpr double kPilotTwistLeanDefault = 4.0, kPilotTwistLeanMax = 6.0;      //
 double pilot_twist_angle_peek();
 /// <summary>The sideways lean in cm. Never loads: the default until the settings are loaded (any thread).</summary>
 double pilot_twist_lean_peek();
+
+/// <summary>
+/// Options.ini [ControlOptions] HeadFovMin/HeadFovDefault/HeadFovMax (screen degrees), HeadFovSpeed (missing or invalid
+/// = 60) and HeadFovDeadZone (missing or invalid = 0). Empty when a FOV key is missing or the set is invalid: the
+/// cockpit view stays stock. Loads on first use; any thread but not the loader lock.
+/// </summary>
+std::optional<hooks::head_fov::Settings> head_fov();
+void set_head_fov(const hooks::head_fov::Settings& s);  // the Head Tracking popup, Accept
+/// <summary>Options.ini [GraphicsOptions] AspectRatio (the game's own camera aspect), default 4/3.</summary>
+double aspect_ratio();
+/// <summary>Reads AspectRatio from Options.ini again (the player may change it in Options); logs a change.</summary>
+void refresh_aspect_ratio();
+void set_pilot_twist_angle(double deg);  // the Head Tracking popup, Accept; live
+void set_pilot_twist_lean(double cm);
+/// <summary>Set by the setters above; the Controls page writes Options.ini on Exit and then clears it.</summary>
+bool head_tracking_dirty();
+void clear_head_tracking_dirty();
 
 /// <summary>Options.ini [OtherOptions] TacviewRecording (0 or 1, default 0 = off), loaded with the other settings.</summary>
 void set_tacview_recording(bool on);  // the Options page, on Exit

@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cmath>
 #include <cstring>
 #include <cwchar>
 #include <algorithm>
@@ -14,6 +15,7 @@
 #include "monitors.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "log.h"
 
@@ -36,6 +38,7 @@ constexpr DWORD kCtlInitRva = 0x3500;     // Controls page Init
 constexpr DWORD kCtlExitRva = 0x1f40;     // Controls page Exit
 constexpr DWORD kCtlRefreshRva = 0x1fa0;  // Controls page Refresh
 constexpr DWORD kCtlChangedRva = 0x2010;  // Controls page Changed
+constexpr DWORD kCtlClickRva = 0x3990;    // Controls page click (vtable slot 5, item number)
 // Gameplay sub-menu class (vtable +0x1e934). Its methods use fixed control IDs 1..15 and 23..32, so our higher IDs
 // are left alone.
 constexpr DWORD kGplInitRva = 0x4540;     // Gameplay page Init
@@ -70,27 +73,37 @@ std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 constexpr int kMaxTracked = 8;
-std::atomic<int> g_tracked[kMaxTracked] = {};  // open handles of OptionsScreen.ini (+1, 0 = free)
+std::atomic<int> g_tracked[kMaxTracked] = {};  // open handles of OptionsScreen.ini or MenuSystem.ini (+1, 0 = free)
+std::atomic<bool> g_tracked_menu_system[kMaxTracked] = {};  // which of them is MenuSystem.ini
 
-bool ends_with_options_screen_ini(const wchar_t* name) {
+bool ends_with_ini(const wchar_t* name, const wchar_t* file) {
     if (!name) return false;
-    constexpr wchar_t kName[] = L"OptionsScreen.ini";
+    const wchar_t* kName = file;
     const size_t n = wcslen(name), k = wcslen(kName);
     if (n < k || _wcsicmp(name + n - k, kName) != 0) return false;
     return n == k || name[n - k - 1] == L'\\' || name[n - k - 1] == L'/';
 }
 
-void track(int handle) {
-    for (auto& t : g_tracked) {
+void track(int handle, bool menu_system) {
+    for (int i = 0; i < kMaxTracked; ++i) {
         int expected = 0;
-        if (t.compare_exchange_strong(expected, handle + 1)) return;
+        if (g_tracked[i].compare_exchange_strong(expected, -1)) {  // -1: being filled
+            g_tracked_menu_system[i] = menu_system;
+            g_tracked[i] = handle + 1;
+            return;
+        }
     }
 }
 
-bool untrack(int handle) {
-    for (auto& t : g_tracked) {
+bool untrack(int handle, bool* menu_system = nullptr) {
+    for (int i = 0; i < kMaxTracked; ++i) {
+        if (g_tracked[i].load() != handle + 1) continue;
+        const bool ms = g_tracked_menu_system[i].load();
         int expected = handle + 1;
-        if (t.compare_exchange_strong(expected, 0)) return true;
+        if (g_tracked[i].compare_exchange_strong(expected, 0)) {
+            if (menu_system) *menu_system = ms;
+            return true;
+        }
     }
     return false;
 }
@@ -145,6 +158,24 @@ void shift_rows(std::wstring& text, const std::vector<std::wstring>& names) {
     LOG("menu: moved %d Graphics page positions down one row", moved);
 }
 
+// Moves the stock Customize button from y=434 to y=444, only when its TextPosition is exactly 362,434.
+void move_customize_button(std::wstring& text) {
+    const size_t sec = text.find(L"[CustomizeButton]");
+    if (sec != std::wstring::npos) {
+        size_t end = text.find(L"\n[", sec);
+        if (end == std::wstring::npos) end = text.size();
+        constexpr wchar_t kOld[] = L"\nTextPosition=362,434";
+        const size_t len = wcslen(kOld);
+        const size_t at = text.find(kOld, sec);
+        if (at != std::wstring::npos && at < end &&
+            (at + len >= text.size() || text[at + len] == L'\r' || text[at + len] == L'\n')) {
+            text.replace(at + 1, len - 1, L"TextPosition=362,444");
+            return;
+        }
+    }
+    LOG("menu: Customize button not where expected; not moved");
+}
+
 // Controls page: "Mouse Pointer" and "Pilot Twist" rows in the free slots below Keyboard Map (y=320), styled like it.
 // Nothing moves. Returns the Mouse Pointer list's control ID (Pilot Twist's list is that + 2), or 0 if the page isn't
 // as expected.
@@ -167,11 +198,12 @@ int splice_controls(std::wstring& text) {
     if (max_id <= 0 || max_id > 997) return 0;
     const int id = max_id + 1;
 
-    wchar_t items[192];
+    wchar_t items[256];
     swprintf_s(items,
                L"MenuItem%03d=MouseModeList\r\nMenuItem%03d=MouseModeText\r\n"
-               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n",
-               id, id + 1, id + 2, id + 3);
+               L"MenuItem%03d=PilotTwistList\r\nMenuItem%03d=PilotTwistText\r\n"
+               L"MenuItem%03d=HeadTrackingButton\r\n",
+               id, id + 1, id + 2, id + 3, id + 4);
     text.insert(end, items);
     if (!text.empty() && text.back() != L'\n') text += L"\r\n";
     text +=
@@ -206,7 +238,18 @@ int splice_controls(std::wstring& text) {
         L"MenuItemType=TEXT\r\n"
         L"TextSetting=MediumTextLeft\r\n"
         L"TextStringID=Pilot Twist\r\n"
-        L"TextPosition=0,403\r\n";
+        L"TextPosition=0,403\r\n"
+        L"\r\n"
+        L"[HeadTrackingButton]\r\n"
+        L"MenuItemType=TEXTBUTTON\r\n"
+        L"TextSetting=LargerTextCenter\r\n"
+        L"ButtonSetting=MenuButtonSetting\r\n"
+        L"TextStringID=Head Tracking...\r\n"
+        L"TextPosition=120,444\r\n"
+        L"GenerateEventMessage=TRUE\r\n"
+        L"InfoTextSetting=InfoTextSetting\r\n"
+        L"InfoTextStringID=TXT_LAZY_HEAD_TRACKING_INFO\r\n";
+    move_customize_button(text);
     return id;
 }
 
@@ -298,9 +341,11 @@ FileRead_t o_FileRead = nullptr;
 
 int __fastcall h_FileOpen(void* svc, void* edx, const wchar_t* name, int mode) {
     int h = o_FileOpen(svc, edx, name, mode);
-    if (h != -1 && ends_with_options_screen_ini(name)) {
+    if (h != -1 && ends_with_ini(name, L"OptionsScreen.ini")) {
         LOG("menu: opened %ls (mode %d) as handle %d", name, mode, h);
-        track(h);
+        track(h, false);
+    } else if (h != -1 && mod_screen::has_popups() && ends_with_ini(name, L"MenuSystem.ini")) {
+        track(h, true);
     }
     return h;
 }
@@ -312,7 +357,34 @@ void __fastcall h_FileClose(void* svc, void* edx, int handle) {
 
 int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned bytes) {
     int n = o_FileRead(svc, edx, handle, buf, bytes);
-    if (!untrack(handle)) return n;  // not ours, or already spliced
+    bool menu_system = false;
+    if (!untrack(handle, &menu_system)) return n;  // not ours, or already spliced
+    if (menu_system) {
+        if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
+            mod_screen::splice_not_delivered();
+            return n;
+        }
+        const bool wide_ms = n >= 2 && static_cast<unsigned char>(buf[0]) == 0xFF && static_cast<unsigned char>(buf[1]) == 0xFE;
+        std::wstring ms;
+        if (wide_ms) {
+            ms.assign(reinterpret_cast<const wchar_t*>(buf + 2), (n - 2) / 2);
+        } else {
+            for (int i = 0; i < n; ++i) ms += static_cast<wchar_t>(static_cast<unsigned char>(buf[i]));
+        }
+        if (!mod_screen::splice_menu_system(ms, wide_ms)) return n;
+        const size_t need_ms = wide_ms ? 2 + ms.size() * 2 : ms.size();
+        if (need_ms + 2 > bytes) {  // keep room for a 2-byte terminator
+            LOG("menu: no room to add the mod's popups to MenuSystem.ini (%u bytes)", bytes);
+            mod_screen::splice_not_delivered();
+            return n;
+        }
+        if (wide_ms) {
+            memcpy(buf + 2, ms.data(), ms.size() * 2);
+        } else {
+            for (size_t i = 0; i < ms.size(); ++i) buf[i] = static_cast<char>(ms[i]);
+        }
+        return static_cast<int>(need_ms);
+    }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: OptionsScreen.ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
         return n;
@@ -501,6 +573,8 @@ Init_t o_CtlInit = nullptr;
 Method_t o_CtlRefresh = nullptr;
 Method_t o_CtlChanged = nullptr;
 Method_t o_CtlExit = nullptr;
+using Click_t = void(__fastcall*)(void* page, void* edx, int item);
+Click_t o_CtlClick = nullptr;
 int g_mouse_selected = 0;  // list index (UI thread)
 int g_twist_selected = 0;  // list index (UI thread)
 bool g_twist_ready = false;  // Init filled the Pilot Twist list for this page instance; Exit writes only then
@@ -567,7 +641,39 @@ void __fastcall h_CtlChanged(void* self, void* edx) {
     }
 }
 
+void __fastcall h_CtlClick(void* self, void* edx, int item) {
+    const int mouse_id = g_mouse_list_id.load();
+    if (mouse_id && item == mouse_id + 4) {
+        if (mod_screen::recently_active()) return;
+        if (head_tracking_open(self)) return;
+    }
+    o_CtlClick(self, edx, item);
+}
+
+void write_head_tracking(void* ini) {
+    const auto write = reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva));
+    const auto fov = config::head_fov();
+    if (fov) {
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMin", fov->min_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDefault", fov->default_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovMax", fov->max_deg);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovSpeed", fov->speed);
+        write(ini, nullptr, L"ControlOptions", L"HeadFovDeadZone", fov->dead_zone);
+    }
+    const int angle = static_cast<int>(std::lround(config::pilot_twist_angle_peek()));
+    const int lean = static_cast<int>(std::lround(config::pilot_twist_lean_peek()));
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistAngle", angle);
+    write(ini, nullptr, L"ControlOptions", L"PilotTwistLean", lean);
+    LOG("menu: saved head tracking settings (twist angle %d, lean %d%ls)", angle, lean, fov ? L", FOV" : L"");
+}
+
 void __fastcall h_CtlExit(void* self, void* edx) {
+    if (g_mouse_list_id.load() && config::head_tracking_dirty()) {
+        if (void* ini = options_ini()) {
+            write_head_tracking(ini);
+            config::clear_head_tracking_dirty();
+        }
+    }
     if (g_mouse_list_id.load()) {
         const auto mode = g_mouse_selected == 1 ? config::MouseMode::Stock : config::MouseMode::Cursor;
         if (void* ini = options_ini()) {
@@ -692,6 +798,7 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
     if (wcscmp(key, kHudClipInfoKey) == 0) return L"Show HUD symbols and the gunsight only on the HUD glass.";
+    if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";
     // ~70 characters, like the longer stock hints; one line.
@@ -743,6 +850,8 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_CtlChanged), "OptionsScreen Controls Changed");
     create_and_enable(at_rva(opts, kCtlExitRva), reinterpret_cast<void*>(&h_CtlExit),
                       reinterpret_cast<void**>(&o_CtlExit), "OptionsScreen Controls Exit");
+    create_and_enable(at_rva(opts, kCtlClickRva), reinterpret_cast<void*>(&h_CtlClick),
+                      reinterpret_cast<void**>(&o_CtlClick), "OptionsScreen Controls Click");
     create_and_enable(at_rva(opts, kGplInitRva), reinterpret_cast<void*>(&h_GplInit),
                       reinterpret_cast<void**>(&o_GplInit), "OptionsScreen Gameplay Init");
     create_and_enable(at_rva(opts, kGplRefreshRva), reinterpret_cast<void*>(&h_GplRefresh),
@@ -753,10 +862,10 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_GplExit), "OptionsScreen Gameplay Exit");
 }
 
-// Removes the 12 OptionsScreen hooks at this base; entries that don't exist are fine.
+// Removes the 13 OptionsScreen hooks at this base; entries that don't exist are fine.
 void remove_options_hooks(HMODULE base) {
     for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kCtlInitRva, kCtlRefreshRva,
-                      kCtlChangedRva, kCtlExitRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
+                      kCtlChangedRva, kCtlExitRva, kCtlClickRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -805,6 +914,7 @@ bool install_menu_hooks() {
     ok &= MH_CreateHook(at_rva(exe, kFileReadRva), reinterpret_cast<void*>(&h_FileRead),
                         reinterpret_cast<void**>(&o_FileRead)) == MH_OK;
     LOG("menu: file service hooks %s", ok ? "created" : "FAILED");
+    install_head_tracking_popup();
     return ok;
 }
 

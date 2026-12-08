@@ -5,7 +5,10 @@
 #include <knownfolders.h>
 #include <shlobj.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <iterator>
 #include <string>
 
@@ -25,6 +28,31 @@ std::atomic<int> g_pilot_twist{-1};  // -1 = not loaded yet
 std::atomic<double> g_twist_angle{kPilotTwistAngleDefault};
 std::atomic<double> g_twist_lean{kPilotTwistLeanDefault};
 std::atomic<BackgroundMode> g_background{BackgroundMode::Pause};
+// The head FOV settings packed 12 bits each (min, default, max, speed, dead zone); 0 = not set (stock).
+std::atomic<uint64_t> g_head_fov{0};
+std::atomic<double> g_aspect{4.0 / 3.0};
+std::atomic<bool> g_head_dirty{false};
+
+uint64_t pack(const hooks::head_fov::Settings& s) {
+    return static_cast<uint64_t>(s.min_deg) | static_cast<uint64_t>(s.default_deg) << 12 | static_cast<uint64_t>(s.max_deg) << 24 |
+           static_cast<uint64_t>(s.speed) << 36 | static_cast<uint64_t>(s.dead_zone) << 48;
+}
+
+hooks::head_fov::Settings unpack(uint64_t v) {
+    return {static_cast<int>(v & 0xfff), static_cast<int>(v >> 12 & 0xfff), static_cast<int>(v >> 24 & 0xfff),
+            static_cast<int>(v >> 36 & 0xfff), static_cast<int>(v >> 48 & 0xfff)};
+}
+
+// A whole-number key; nullopt when missing or not an integer.
+std::optional<int> read_whole(const std::wstring& path, const wchar_t* key) {
+    wchar_t text[64] = {};
+    if (path.empty() || GetPrivateProfileStringW(L"ControlOptions", key, L"", text, static_cast<DWORD>(std::size(text)),
+                                                  path.c_str()) == 0)
+        return std::nullopt;
+    const NumberSetting s = parse_number_setting(text, -1.0, -1.0, 100000.0);
+    if (s.defaulted || s.clamped || s.value != std::floor(s.value)) return std::nullopt;
+    return static_cast<int>(s.value);
+}
 
 // Saved Games\ThirdWire\<exe name>, e.g. ...\StrikeFighters2 (the game's own per-user folder), or empty.
 std::wstring game_data_path() {
@@ -101,6 +129,35 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
     g_twist_lean = read_number(path, L"ControlOptions", L"PilotTwistLean", kPilotTwistLeanDefault, 0.0,
                                kPilotTwistLeanMax, "cm");
 
+    {
+        namespace hf = hooks::head_fov;
+        const auto mn = read_whole(path, L"HeadFovMin"), df = read_whole(path, L"HeadFovDefault"), mx = read_whole(path, L"HeadFovMax");
+        const auto sp = read_whole(path, L"HeadFovSpeed"), dz = read_whole(path, L"HeadFovDeadZone");
+        if (!mn || !df || !mx) {
+            g_head_fov = 0;
+            LOG("config: [ControlOptions] HeadFovMin/HeadFovDefault/HeadFovMax not all set -> cockpit view stock");
+        } else {
+            hf::Settings s{*mn, *df, *mx, sp.value_or(60), dz.value_or(0)};
+            if (!sp || s.speed < 0 || s.speed > 600) {
+                LOG("config: [ControlOptions] HeadFovSpeed missing or invalid -> 60");
+                s.speed = 60;
+            }
+            if (!dz || s.dead_zone < 0 || s.dead_zone > 20) {
+                LOG("config: [ControlOptions] HeadFovDeadZone missing or invalid -> 0");
+                s.dead_zone = 0;
+            }
+            if (!hf::valid(s)) {
+                g_head_fov = 0;
+                LOG("config: HeadFov min %d default %d max %d invalid -> cockpit view stock", s.min_deg, s.default_deg, s.max_deg);
+            } else {
+                g_head_fov = pack(s);
+                LOG("config: HeadFov min %d default %d max %d speed %d dead zone %d", s.min_deg, s.default_deg, s.max_deg, s.speed,
+                    s.dead_zone);
+            }
+        }
+        g_aspect = read_number(path, L"GraphicsOptions", L"AspectRatio", 4.0 / 3.0, 0.5, 10.0, "x");
+    }
+
     wchar_t bg[32] = {};
     const bool bg_present = !path.empty() && GetPrivateProfileStringW(L"OtherOptions", L"BackgroundMode", L"", bg,
                                                                       static_cast<DWORD>(std::size(bg)), path.c_str()) > 0;
@@ -155,6 +212,51 @@ void set_hud_clip(bool on) {
     ensure_loaded();
     if (g_hud_clip.exchange(on ? 1 : 0) != (on ? 1 : 0)) LOG("config: HUD Clip -> %s", on ? "on" : "off");
 }
+
+std::optional<hooks::head_fov::Settings> head_fov() {
+    ensure_loaded();
+    const uint64_t v = g_head_fov.load();
+    if (!v) return std::nullopt;
+    return unpack(v);
+}
+
+void set_head_fov(const hooks::head_fov::Settings& s) {
+    ensure_loaded();
+    if (!hooks::head_fov::valid(s)) return;
+    if (g_head_fov.exchange(pack(s)) != pack(s)) g_head_dirty = true;
+}
+
+void refresh_aspect_ratio() {
+    ensure_loaded();
+    const std::wstring path = options_ini_path();
+    wchar_t text[64] = {};
+    const bool present = !path.empty() && GetPrivateProfileStringW(L"GraphicsOptions", L"AspectRatio", L"", text,
+                                                                    static_cast<DWORD>(std::size(text)), path.c_str()) > 0;
+    const double v = parse_number_setting(present ? text : nullptr, 4.0 / 3.0, 0.5, 10.0).value;
+    const double old = g_aspect.exchange(v);
+    if (v != old) LOG("config: [GraphicsOptions] AspectRatio changed -> %.4f x", v);
+}
+
+double aspect_ratio() {
+    ensure_loaded();
+    return g_aspect.load();
+}
+
+void set_pilot_twist_angle(double deg) {
+    ensure_loaded();
+    g_twist_angle = std::clamp(deg, 0.0, kPilotTwistAngleMax);
+    g_head_dirty = true;
+}
+
+void set_pilot_twist_lean(double cm) {
+    ensure_loaded();
+    g_twist_lean = std::clamp(cm, 0.0, kPilotTwistLeanMax);
+    g_head_dirty = true;
+}
+
+bool head_tracking_dirty() { return g_head_dirty.load(); }
+
+void clear_head_tracking_dirty() { g_head_dirty = false; }
 
 int hud_clip_peek() { return g_hud_clip.load(); }
 

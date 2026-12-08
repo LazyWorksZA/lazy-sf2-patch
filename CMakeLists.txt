@@ -76,8 +76,11 @@ add_library(lazysf2 SHARED
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp
     src/hooks/pilot_twist.cpp
+    src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
     src/hooks/menu_hooks.cpp
+    src/hooks/mod_screen.cpp
+    src/hooks/head_tracking_popup.cpp
     src/hooks/focus_hooks.cpp
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
