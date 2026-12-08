@@ -332,7 +332,10 @@ bool forget_swapchain(IUnknown* self) {
 }
 
 void forget_released(IUnknown* self) {
-    if (forget_swapchain(self)) LOG("dxgi: game released the swap chain; forgetting it");
+    if (forget_swapchain(self)) {
+        LOG("dxgi: game released the swap chain; forgetting it");
+        hud_clip_device_gone();
+    }
     IDXGIFactory* f = static_cast<IDXGIFactory*>(self);
     if (g_factory.compare_exchange_strong(f, nullptr)) LOG("dxgi: game released the factory; forgetting it");
 }

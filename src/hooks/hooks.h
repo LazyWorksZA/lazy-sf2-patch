@@ -84,11 +84,15 @@ void pilot_twist_on_modules_loaded();
 void pilot_twist_apply_setting();
 
 /// <summary>
+/// <summary>
 /// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
-/// are loaded, enabled only while the setting is on. Module watch callback.</summary>
+/// are loaded, enabled only while the setting is on. Module watch callback.
+/// </summary>
 void hud_clip_on_modules_loaded();
 /// <summary>Enables or disables the HUD Clip hooks to match config::hud_clip(). Game thread, not under the loader lock. Idempotent.</summary>
 void hud_clip_apply_setting();
+/// <summary>Releases the glass mask and HUD copy objects (the game released its swap chain). Game thread.</summary>
+void hud_clip_device_gone();
 /// <summary>Developer (probe hotkey thread, Ctrl+Shift+G): asks for the glass mask to be written as hudmask-N.jpg to the probe folder at the next HUD draw.</summary>
 void hud_clip_probe_request();
 /// <summary>
