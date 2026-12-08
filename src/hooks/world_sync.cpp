@@ -289,6 +289,8 @@ bool write_density(HMODULE sm, int v) {
     }
 }
 
+/// <summary>A game wide string as ASCII. Theatre and aircraft names are ASCII by protocol (content_name_ok, printable_name), so a
+/// non-ASCII name is deliberately made invalid here (each such character becomes '?').</summary>
 void narrow(const wchar_t* w, char* out, size_t cap) {
     size_t k = 0;
     for (; k + 1 < cap && w[k]; ++k) out[k] = (w[k] >= 0x20 && w[k] < 0x7f) ? static_cast<char>(w[k]) : '?';

@@ -164,12 +164,6 @@ int copy_texture_entries(const BYTE* tex, int count, TextureEntry* out) {
     }
 }
 
-std::string narrow(const wchar_t* s, size_t max_chars) {
-    std::string r;
-    for (; *s && r.size() < max_chars; ++s) r += (*s >= 0x20 && *s < 0x7f) ? static_cast<char>(*s) : '?';
-    return r;
-}
-
 std::atomic<unsigned> g_logged{0};
 void log_once(unsigned bit, const char* msg) {
     if (!(g_logged.fetch_or(1u << bit) & (1u << bit))) LOG("%s", msg);
@@ -986,7 +980,7 @@ static bool capture_impl(TerrainInfo& out, bool basics_only) {
         note(2, "tacview terrain: the theatre has no name; no Theater= for this recording");
         return false;
     }
-    out.full_name = narrow(raw.full, 100);
+    out.full_name = text::wide_to_utf8(std::wstring_view(raw.full, wcsnlen(raw.full, 100)));
     out.w = raw.w;
     out.h = raw.h;
     out.spacing = raw.spacing;

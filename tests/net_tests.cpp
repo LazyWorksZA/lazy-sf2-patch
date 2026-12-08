@@ -15547,7 +15547,6 @@ void friendly_flight_seat_tests() {
 }
 
 // The player-epoch rules: a death alone is no "change" (a network session survives it); a new player is.
-// The lobby's seat picker: the mission file's flight facts, the 64-flight roster, and what the lists and the seats pane show.
 void text_codec_tests() {
     tprintf("text codec\n");
     namespace text = LazyWorks::SF2Patch::text;
@@ -15578,6 +15577,7 @@ void text_codec_tests() {
     }
 }
 
+// The lobby's seat picker: the mission file's flight facts, the 64-flight roster, and what the lists and the seats pane show.
 void seat_picker_tests() {
     tprintf("seat picker\n");
     using namespace LazyWorks::SF2Patch::hooks;

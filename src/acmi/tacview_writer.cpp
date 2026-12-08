@@ -14,7 +14,13 @@ constexpr size_t kFlushBytes = 32 * 1024;
 constexpr DWORD kFlushIdleMs = 200;
 constexpr DWORD kPollMs = 20;
 
-std::string narrow(const std::wstring& w) { return text::wide_to_utf8(w); }
+/// <summary>UTF-8 for a log line, control characters as '?'.</summary>
+std::string narrow(const std::wstring& w) {
+    std::string r = text::wide_to_utf8(w);
+    for (char& c : r)
+        if (static_cast<unsigned char>(c) < 0x20) c = '?';
+    return r;
+}
 }  // namespace
 
 TacviewWriter::TacviewWriter(uint32_t ring_slots) {
