@@ -34,6 +34,7 @@
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
+#include "hooks/hud_clip_logic.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include <miniz.h>
@@ -4010,6 +4011,24 @@ void pilot_twist_tests() {
            "head hold: at the seat limit the full twist applies");
 }
 
+void hud_clip_logic_tests() {
+    namespace hc = LazyWorks::SF2Patch::hooks;
+    std::printf("hud clip logic\n");
+    const hc::HudClipFrame all{true, true, true, true, true, true};
+    expect(hc::hud_clip_should_apply(all), "hud clip applies only with everything on: all on");
+    { auto f = all; f.setting_on = false; expect(!hc::hud_clip_should_apply(f), "hud clip: setting off"); }
+    { auto f = all; f.d3d10 = false; expect(!hc::hud_clip_should_apply(f), "hud clip: not d3d10"); }
+    { auto f = all; f.glass_known = false; expect(!hc::hud_clip_should_apply(f), "hud clip: glass unknown"); }
+    { auto f = all; f.cockpit_pass_ran = false; expect(!hc::hud_clip_should_apply(f), "hud clip: no cockpit pass"); }
+    { auto f = all; f.cockpit_shown = false; expect(!hc::hud_clip_should_apply(f), "hud clip: cockpit hidden"); }
+    { auto f = all; f.mask_drawn = false; expect(hc::hud_clip_should_apply(f), "hud clip: glass culled still clips"); }
+    const hc::TargetDesc mask{2560, 1440, 1, 28};
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 1, 28}, mask), "hud clip target sizes: equal");
+    expect(hc::hud_clip_targets_compatible({2560, 1440, 4, 28}, mask), "hud clip target sizes: multisampled");
+    expect(!hc::hud_clip_targets_compatible({1920, 1080, 1, 28}, mask), "hud clip target sizes: different size");
+    expect(!hc::hud_clip_targets_compatible({0, 1440, 1, 28}, mask), "hud clip target sizes: width 0");
+}
+
 void pilot_twist_settings_tests() {
     using LazyWorks::SF2Patch::config::parse_number_setting;
     std::printf("pilot twist settings\n");
@@ -4125,6 +4144,7 @@ int main() {
     pilot_twist_tests();
     probe_snapshot_tests();
     pilot_twist_settings_tests();
+    hud_clip_logic_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
