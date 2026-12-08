@@ -14,7 +14,8 @@ namespace LazyWorks::SF2Patch::hooks {
 
 inline void* vtable_slot(void* com_object, int slot) { return (*static_cast<void***>(com_object))[slot]; }
 
-/// <summary>Text in the game's ANSI code page (theatre names, our ASCII wire strings) as UTF-16.</summary>
+/// <summary>Narrow text in the system ANSI code page as UTF-16: only for a string read from the game's memory or a Windows ANSI
+/// API, or our own ASCII messages. UTF-8 text (from acmi::parse_ini, the wire) goes through text::utf8_to_wide.</summary>
 inline std::wstring widen_ansi(const char* s) {
     if (!s || !*s) return {};
     const int n = MultiByteToWideChar(CP_ACP, 0, s, -1, nullptr, 0);

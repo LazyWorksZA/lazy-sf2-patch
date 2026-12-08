@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "net/world_proto.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks::picker {
 
@@ -20,37 +21,7 @@ inline constexpr size_t kPaneChars = 36, kLabelChars = 24, kTitleChars = 24;
 enum class Tab { Flights, Pilots };
 
 /// <summary>UTF-8 (what the ini parser and the wire give) to UTF-16; a byte that is not valid UTF-8 is taken as Latin-1.</summary>
-inline std::wstring wide(const std::string& s) {
-    std::wstring w;
-    w.reserve(s.size());
-    for (size_t i = 0; i < s.size();) {
-        const auto b = [&](size_t k) { return static_cast<unsigned char>(s[k]); };
-        const unsigned c = b(i);
-        const size_t len = c < 0x80 ? 1 : (c & 0xE0) == 0xC0 ? 2 : (c & 0xF0) == 0xE0 ? 3 : (c & 0xF8) == 0xF0 ? 4 : 0;
-        bool ok = len > 0 && i + len <= s.size();
-        for (size_t j = 1; ok && j < len; ++j) ok = (b(i + j) & 0xC0) == 0x80;
-        uint32_t cp = c;
-        if (ok && len > 1) {
-            cp = c & (0x7Fu >> len);
-            for (size_t j = 1; j < len; ++j) cp = (cp << 6) | (b(i + j) & 0x3Fu);
-            static constexpr uint32_t kMin[5] = {0, 0, 0x80, 0x800, 0x10000};
-            ok = cp >= kMin[len] && cp <= 0x10FFFF && (cp < 0xD800 || cp > 0xDFFF);
-        }
-        if (!ok) {
-            w += static_cast<wchar_t>(c);
-            ++i;
-            continue;
-        }
-        if (cp >= 0x10000) {
-            w += static_cast<wchar_t>(0xD800 + ((cp - 0x10000) >> 10));
-            w += static_cast<wchar_t>(0xDC00 + ((cp - 0x10000) & 0x3FF));
-        } else {
-            w += static_cast<wchar_t>(cp);
-        }
-        i += len;
-    }
-    return w;
-}
+inline std::wstring wide(const std::string& s) { return text::utf8_to_wide(s); }
 
 /// <summary>A cell's text cut to n characters (the last one a dot when something was cut).</summary>
 inline std::wstring fit(const std::wstring& s, size_t n) {

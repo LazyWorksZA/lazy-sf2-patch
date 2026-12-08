@@ -24,6 +24,7 @@
 #include "hooks/mission_content.h"
 #include "hooks/popup_request.h"
 #include "log.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -258,7 +259,7 @@ bool select_terrain(const std::string& theatre) {
     if (!ter) return false;
     bool ok = *static_cast<void**>(ter) == at_rva(te, kTerVtableRva);
     if (ok) {
-        const std::wstring w = widen_ansi(theatre);
+        const std::wstring w = text::utf8_to_wide(theatre);
         using Select_t = bool(__fastcall*)(void*, void*, const wchar_t*);
         ok = reinterpret_cast<Select_t>(vtable_slot(ter, kTerSelect))(ter, nullptr, w.c_str());
     }
@@ -283,7 +284,7 @@ bool load_host_mission(uint32_t want_id = 0, bool* not_yet = nullptr) {
     if (r != 0) {
         LOG("lobby: Briefing: %s", r == 1 ? "no mission from the host yet" : r == 2 ? "theatre not installed" : "unusable mission");
         set_status(r == 1 ? L"The host has not shared a mission yet."
-                   : r == 2 ? (L"This mission's theatre (" + widen_ansi(theatre) + L") is not installed.").c_str()
+                   : r == 2 ? (L"This mission's theatre (" + text::utf8_to_wide(theatre) + L") is not installed.").c_str()
                             : L"The host's mission cannot be used.");
         return false;
     }
@@ -354,7 +355,7 @@ std::wstring active_callsign() {
         // A plain file name in PilotData only.
         if (file && !file->empty() && file->size() < 64 && file->find_first_of("\\/:") == std::string::npos &&
             file->find("..") == std::string::npos &&
-            read_small_file(data + L"\\PilotData\\" + widen_ansi(*file), &bytes))
+            read_small_file(data + L"\\PilotData\\" + text::utf8_to_wide(*file), &bytes))
             callsign = plt_callsign(bytes.data(), bytes.size());
     }
     if (callsign.empty()) {
@@ -539,7 +540,7 @@ void connect_click(int item) {
 
 // --- The host and join screens (L4): roster, seats, Ready. ---
 
-std::wstring widen(const char* s) { return widen_ansi(s); }
+std::wstring widen(const char* s) { return text::utf8_to_wide(s); }
 
 namespace P = picker;
 
@@ -823,7 +824,7 @@ void show_host_warning(uint32_t mission_id) {
     if (text == g_lacking_shown) return;
     const bool cleared = text.empty();
     g_lacking_shown = text;
-    set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : widen_ansi(text.c_str()).c_str());
+    set_status(cleared ? L"Waiting for players. Set up the mission when you are ready." : text::utf8_to_wide(text.c_str()).c_str());
 }
 
 int g_join_ready_shown = -1;  // join screen: what its Ready texts show (-1 unknown): the label, or the blue tick over it, as the briefing's
@@ -984,8 +985,8 @@ std::string mission_lacks(uint32_t mission_id) {
 std::wstring mission_lacks_text(const std::string& lacks) {
     if (!lacks.empty() && lacks[0] == '\x01') return L"Checking the host's mission against your game files...";
     if (!lacks.empty() && lacks[0] == '\x02')
-        return L"The host's mission could not be checked here (" + widen_ansi(lacks.substr(1)) + L"); asking again.";
-    return L"The host's mission uses content you lack or have otherwise - " + widen_ansi(lacks) + L".";
+        return L"The host's mission could not be checked here (" + text::utf8_to_wide(lacks.substr(1)) + L"); asking again.";
+    return L"The host's mission uses content you lack or have otherwise - " + text::utf8_to_wide(lacks) + L".";
 }
 
 /// <summary>Client: Ready for the host's current mission, if this pilot has a seat in it. Returns nullptr, or why

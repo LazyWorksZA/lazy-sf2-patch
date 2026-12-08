@@ -38,6 +38,7 @@
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
 #include "log.h"
+#include "text_codec.h"
 #include "net/client_logic.h"
 #include "net/mission_fetch.h"
 #include "net/world_proto.h"
@@ -985,7 +986,7 @@ bool page_theatre(void* page, char* out, size_t cap) {
 // Whether this PC has the theatre: its ini in the game's or the user's Terrains folder (loose, or in a cat).
 bool theatre_installed(const std::string& theatre) {
     if (theatre.empty()) return false;
-    const std::wstring t = widen_ansi(theatre);
+    const std::wstring t = text::utf8_to_wide(theatre);
     std::vector<uint8_t> bytes;
     wchar_t exe[MAX_PATH] = {};
     const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);

@@ -3,6 +3,8 @@
 
 #include <cstdlib>
 
+#include "text_codec.h"
+
 namespace LazyWorks::SF2Patch::acmi {
 
 std::string to_lower_ascii(std::string_view s) {
@@ -29,10 +31,6 @@ const std::string* Ini::get(std::string_view section, std::string_view key) cons
 }
 
 namespace {
-
-constexpr uint16_t kCp1252High[32] = {
-    0x20ac, 0x81,   0x201a, 0x192,  0x201e, 0x2026, 0x2020, 0x2021, 0x2c6,  0x2030, 0x160,  0x2039, 0x152,  0x8d,   0x17d,  0x8f,
-    0x90,   0x2018, 0x2019, 0x201c, 0x201d, 0x2022, 0x2013, 0x2014, 0x2dc,  0x2122, 0x161,  0x203a, 0x153,  0x9d,   0x17e,  0x178};
 
 /// <summary>True when every byte of d is ASCII or part of well-formed UTF-8, and there is at least one multi-byte sequence.</summary>
 bool is_multibyte_utf8(const uint8_t* d, size_t n) {
@@ -74,7 +72,7 @@ std::string decode_text(const uint8_t* d, size_t n) {
         if (d[i] < 0x80 || utf8)
             t += static_cast<char>(d[i]);
         else
-            acmi::append_utf8_cp(t, d[i] < 0xa0 ? kCp1252High[d[i] - 0x80] : d[i]);
+            acmi::append_utf8_cp(t, d[i] < 0xa0 ? text::detail::kCp1252High[d[i] - 0x80] : d[i]);
     }
     return t;
 }

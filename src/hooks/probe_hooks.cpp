@@ -23,6 +23,7 @@
 #include "hooks/terrain_export.h"
 #include "hooks/world_walk.h"
 #include "log.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 
@@ -53,14 +54,7 @@ bool write_file(const std::wstring& path, const void* data, size_t n, DWORD* err
     return ok;
 }
 
-std::string to_utf8(const wchar_t* s) {
-    const int n = WideCharToMultiByte(CP_UTF8, 0, s, -1, nullptr, 0, nullptr, nullptr);
-    if (n <= 1) return {};
-    std::string out(static_cast<size_t>(n), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, s, -1, out.data(), n, nullptr, nullptr);
-    out.resize(static_cast<size_t>(n) - 1);
-    return out;
-}
+std::string to_utf8(const wchar_t* s) { return text::wide_to_utf8(s); }
 
 std::wstring fmt(const wchar_t* format, ...) {
     wchar_t buf[64];

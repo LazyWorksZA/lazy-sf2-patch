@@ -1,6 +1,7 @@
 #include "acmi/tacview_writer.h"
 
 #include "acmi/acmi_zip.h"
+#include "text_codec.h"
 
 #include <cstdio>
 #include <cstring>
@@ -13,11 +14,7 @@ constexpr size_t kFlushBytes = 32 * 1024;
 constexpr DWORD kFlushIdleMs = 200;
 constexpr DWORD kPollMs = 20;
 
-std::string narrow(const std::wstring& w) {
-    std::string r;
-    for (wchar_t c : w) r += (c >= 0x20 && c < 0x7f) ? static_cast<char>(c) : '?';
-    return r;
-}
+std::string narrow(const std::wstring& w) { return text::wide_to_utf8(w); }
 }  // namespace
 
 TacviewWriter::TacviewWriter(uint32_t ring_slots) {

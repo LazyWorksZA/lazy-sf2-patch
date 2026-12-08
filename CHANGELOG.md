@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- Multiplayer lobby: place names with accented letters (for example Gross Dölln, Nörvenich, Bückeburg) show those letters again, instead of dropping them or showing "?".
+- Multiplayer lobby: place names with accented letters (for example Gross Dölln, Nörvenich, Bückeburg) show those letters again, instead of dropping them or showing "?", and aircraft or terrain names with accented letters from add-ons are found and shown correctly in the lobby.
 
 ## 1.3.0-alpha
 
