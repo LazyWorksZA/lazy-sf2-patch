@@ -82,7 +82,7 @@ void* g_cockpit_model = nullptr;
 std::atomic<bool> g_glass_pending{false};  // set exactly around the glass mesh's draw
 HudClipFrame g_frame{};                    // per-frame decision inputs, for the mask and clip stages
 bool g_logged_glass_draw = false, g_logged_bracket = false, g_logged_no_draw = false;  // once per cockpit
-bool g_logged_no_mask = false;  // once per cockpit
+bool g_logged_no_mask = false, g_logged_skip = false, g_clipped_cockpit = false;  // once per cockpit
 unsigned g_frame_draws = 0, g_frame_indices = 0, g_frame_meshes = 0;
 void* g_frame_mesh_list[8] = {};
 
@@ -187,7 +187,7 @@ void reset_frame_state() {
 void reset_cockpit_state() {
     g_glass_material = nullptr;
     g_cockpit_model = nullptr;
-    g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = g_logged_no_mask = false;
+    g_logged_glass_draw = g_logged_bracket = g_logged_no_draw = g_logged_no_mask = g_logged_skip = g_clipped_cockpit = false;
     reset_frame_state();
 }
 
@@ -528,11 +528,24 @@ bool ensure_copy(ID3D10Device* dev, const D3D10_TEXTURE2D_DESC& rt, DXGI_FORMAT 
     return false;
 }
 
+// The first skipped bracket of a cockpit that has not clipped yet: one line with the guard values (-1 = not evaluated).
+void log_skip(int rtv, int tex, const void* dsv) {
+    if (g_logged_skip || g_clipped_cockpit) return;
+    g_logged_skip = true;
+    LOG("hud clip: not clipping: should_apply=%d (setting %d d3d10 %d glass %d pass %d shown %d) dev %d mask %d resolve_srv %d mask_w %u rtv %d tex %d dsv %d",
+        hud_clip_should_apply(g_frame) ? 1 : 0, g_frame.setting_on, g_frame.d3d10, g_frame.glass_known, g_frame.cockpit_pass_ran,
+        g_frame.cockpit_shown, g_dev != nullptr, g_mask_tex != nullptr, g_resolve_srv != nullptr, g_mask_desc.width, rtv, tex,
+        dsv ? 1 : 0);
+}
+
 // HUD bracket entry: when the frame is clipped and the bound target fits the mask, copies the target. Sets g_clip_active.
 void clip_begin() {
     g_clip_active = false;
     release(g_clip_rtv);
-    if (!hud_clip_should_apply(g_frame) || !g_dev || !g_mask_tex || !g_resolve_srv || g_mask_desc.width == 0) return;
+    if (!hud_clip_should_apply(g_frame) || !g_dev || !g_mask_tex || !g_resolve_srv || g_mask_desc.width == 0) {
+        log_skip(-1, -1, nullptr);
+        return;
+    }
     if (g_frame_meshes > 0 && !g_frame.mask_drawn) {
         if (!g_logged_no_mask) {
             g_logged_no_mask = true;
@@ -541,8 +554,14 @@ void clip_begin() {
         return;
     }
     ID3D10RenderTargetView* rtv = nullptr;
-    g_dev->OMGetRenderTargets(1, &rtv, nullptr);
-    if (!rtv) return;
+    ID3D10DepthStencilView* dsv = nullptr;
+    g_dev->OMGetRenderTargets(1, &rtv, &dsv);
+    if (!rtv) {
+        log_skip(0, -1, dsv);
+        release(dsv);
+        return;
+    }
+    release(dsv);
     D3D10_RENDER_TARGET_VIEW_DESC vd = {};
     rtv->GetDesc(&vd);
     ID3D10Resource* res = nullptr;
@@ -576,8 +595,10 @@ void clip_begin() {
             }
         }
     }
+    if (!tex) log_skip(1, 0, nullptr);
     release(tex);
     if (copied) {
+        g_clipped_cockpit = true;
         g_clip_rtv = rtv;
         g_clip_active = true;
     } else {
