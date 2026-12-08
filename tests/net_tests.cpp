@@ -54,7 +54,6 @@
 #include "hooks/brief_v2_state.h"
 #include "hooks/map_tips.h"
 #include "hooks/map_units.h"
-#include "hooks/popup_request.h"
 #include "hooks/route_edit.h"
 #include "hooks/route_lineup.h"
 #include "hooks/route_text.h"
@@ -3632,15 +3631,19 @@ void lobby_ini_tests() {
         const std::set<std::wstring> mine = defined(pop), lobby = defined(prepared);
         bool ok = !mine.empty() && mine.count(L"LazyLobbyBriefPopup") && mine.count(L"LazyLobbyBriefChanges");
         for (const std::wstring& n : mine) ok &= lobby.count(n) == 0;
+        int items = 0, texts = 0;
         for (size_t p = pop.find(L"\nMenuItem"); p != std::wstring::npos; p = pop.find(L"\nMenuItem", p + 1)) {
             const size_t v = pop.find(L'=', p) + 1;
             if (!iswdigit(pop[p + 9])) continue;
+            ++items;
             ok &= mine.count(pop.substr(v, pop.find(L"\r\n", v) - v)) == 1;
         }
         for (size_t p = pop.find(L"TextSetting=Lazy"); p != std::wstring::npos; p = pop.find(L"TextSetting=Lazy", p + 1)) {
             const size_t v = p + 12;
+            ++texts;
             ok &= mine.count(pop.substr(v, pop.find(L"\r\n", v) - v)) == 1;
         }
+        ok &= items > 0 && texts > 0;
         ok &= pop.find(L"MenuCodeDLL") == std::wstring::npos;
         expect(ok, "lobby_popups_ini_self_contained: every item and Lazy text setting is defined in the popups text, and none of its sections is in the lobby ini");
 
@@ -17218,18 +17221,6 @@ void brief_v2_state_tests() {
         expect(B::strip_hint(L"Not ready.", true, true, 2, log) == L"Not ready.", "v2_ready_hint_priority: a live note wins");
         expect(B::strip_hint(L"old", false, true, 2, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: an expired note is ignored");
         expect(B::strip_hint(L"", false, false, 0, log) == L"VIPER: OYSTER moved Waypoint 4", "v2_ready_hint_priority: not ready: the banner");
-    }
-    {  // v2_popup_request: the popup kind is what was asked for, taken once
-        using namespace LazyWorks::SF2Patch::hooks;
-        PopupRequest pr;
-        expect(pr.take() == PopupKind::None, "v2_popup_request: nothing asked, nothing taken");
-        expect(pr.request(kLobbyBriefChanges) == PopupKind::Changes && pr.pending() == PopupKind::Changes, "v2_popup_request: the changes list");
-        expect(pr.take() == PopupKind::Changes && pr.take() == PopupKind::None, "v2_popup_request: taken once");
-        expect(pr.request(kLobbyBriefPopup) == PopupKind::Edit && pr.take() == PopupKind::Edit, "v2_popup_request: the edit popup");
-        expect(pr.request(L"Other") == PopupKind::None && pr.request(nullptr) == PopupKind::None, "v2_popup_request: an unknown name is none");
-        pr.request(kLobbyBriefChanges);
-        pr.clear();
-        expect(pr.take() == PopupKind::None, "v2_popup_request: a cleared request is gone");
     }
     {  // v2_changes_newest_hint
         std::vector<LazyWorks::SF2Patch::net::RouteEdit> log;

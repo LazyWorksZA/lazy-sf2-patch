@@ -131,6 +131,7 @@ bool install_menu_hooks();
 
 /// Registers the Head Tracking popup with the mod screen layer (head_tracking_popup.cpp); call before MenuSystem.ini is read.
 void install_head_tracking_popup();
+void install_lobby_popups();
 /// The popup's button and field hint texts by key, or nullptr.
 const wchar_t* head_tracking_text(const wchar_t* key);
 /// Opens the popup from the Controls page object `page`. False if refused.
