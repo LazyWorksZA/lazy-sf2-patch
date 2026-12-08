@@ -131,6 +131,12 @@ void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p) {
     g_entries.push_back({section, ini_text, p});
 }
 
+namespace {
+ULONGLONG g_closed_at = 0;
+}
+
+bool recently_active() { return g_live || (g_closed_at && GetTickCount64() - g_closed_at < 500); }
+
 bool has_popups() { return !g_entries.empty(); }
 
 bool splice_menu_system(std::wstring& text, bool wide) {
@@ -267,6 +273,7 @@ extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** han
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
     if (g_live) g_live->closed();
     g_live = nullptr;
+    g_closed_at = GetTickCount64();
     g_closing = false;
     if (g_sys && g_mnu) reinterpret_cast<Service_t>(vtable_slot(g_sys, kSysReleaseService))(g_sys, nullptr, L"MNU", &g_mnu);
     g_mnu = nullptr;

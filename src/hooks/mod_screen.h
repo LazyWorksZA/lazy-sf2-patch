@@ -27,6 +27,9 @@ bool open(void* mnu, const wchar_t* section);
 /// <summary>Posts the pop once for the open popup.</summary>
 void close();
 
+/// True while a popup is open and for 500 ms after it closed (a click that outlives it must not reach the screen below).
+bool recently_active();
+
 bool edit_get(int item, std::wstring& out);
 bool edit_set(int item, const std::wstring& text);
 bool text_set(int item, const std::wstring& text);

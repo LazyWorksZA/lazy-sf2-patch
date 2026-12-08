@@ -620,7 +620,10 @@ void __fastcall h_CtlChanged(void* self, void* edx) {
 
 void __fastcall h_CtlClick(void* self, void* edx, int item) {
     const int mouse_id = g_mouse_list_id.load();
-    if (mouse_id && item == mouse_id + 4 && head_tracking_open(self)) return;
+    if (mouse_id && item == mouse_id + 4) {
+        if (mod_screen::recently_active()) return;
+        if (head_tracking_open(self)) return;
+    }
     o_CtlClick(self, edx, item);
 }
 

@@ -61,7 +61,7 @@ void add_edit(std::wstring& ini, int n, const wchar_t* hint, int y) {
 void add_button(std::wstring& ini, int n, const wchar_t* str, int x, int y) {
     wchar_t buf[320];
     swprintf_s(buf,
-               L"[LazyHtItem%02d]\nMenuItemType=TEXTBUTTON\nDestinationMenu=\nGenerateEventMessage=TRUE\n"
+               L"[LazyHtItem%02d]\nMenuItemType=TEXTBUTTON\nDestinationMenu=\n"
                L"TextSetting=MediumTextLeft\nButtonSetting=MenuButtonSetting\nTextStringID=%ls\nTextPosition=%d,%d\n\n",
                n, str, x, y);
     ini += buf;
