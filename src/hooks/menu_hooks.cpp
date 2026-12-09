@@ -339,6 +339,7 @@ std::wstring splice(const std::wstring& text, int& list_id) {
 // (menu thread), so it sits under a mutex.
 constexpr int kPaneWindowH = 460;  // [GraphicsOptionsSubMenu] Height
 constexpr int kPaneBarX = 434, kPaneBarW = 16;
+constexpr int kPaneGap = 8;  // free space between the rows and the bar
 constexpr int kPaneBarRowStep = 24;  // MediumTextLeft with Spacing 3 (measured in the spike)
 constexpr int kBarIface = 14;        // TEXTLIST interface type
 constexpr int kBarClear = 0x14 / 4;
@@ -454,8 +455,8 @@ PaneState splice_graphics_pane(std::wstring& out) {
             std::wstring name = line.substr(eq + 1);
             while (!name.empty() && (name.back() == L'\r' || name.back() == L' ')) name.pop_back();
             for (const pane::Item& it : items) {
-                if (it.id != id || it.kind != pane::Kind::List || it.x + it.w <= kPaneBarX) continue;
-                set_section_value(out, name, L"Width", std::to_wstring(pane::narrowed_width(it.x, it.w, kPaneBarX)));
+                if (it.id != id || it.kind != pane::Kind::List || it.x + it.w <= kPaneBarX - kPaneGap) continue;
+                set_section_value(out, name, L"Width", std::to_wstring(pane::narrowed_width(it.x, it.w, kPaneBarX - kPaneGap)));
             }
         }
         end = section_end();
@@ -673,6 +674,7 @@ void fill_pane_bar_and_tests(void* self) {
         } else {
             LOG("options pane: scroll bar item %d not found", bar_id);
         }
+        if (bar) options_pane_open(self, bar_id, lines);
     }
     LOG("options pane: Graphics, %zu lines, %d fit, overflow %s", lines.size(), pane::fit_count(lines, kPaneWindowH),
         top > 0 ? "yes" : "no");
@@ -725,6 +727,7 @@ constexpr int kPageDisplayWidth = 0x10;
 constexpr int kPageDisplayHeight = 0x14;
 
 void __fastcall h_Exit(void* self, void* edx) {
+    options_pane_close();
     // Write before the stock Exit (which saves the stock keys and tears the page down).
     if (g_list_id.load()) {
         const int screen = g_screen_numbers.empty() ? 0 : g_screen_numbers[g_screen_selected];
@@ -1031,6 +1034,7 @@ void hook_text_service() {
 }
 
 void hook_options_screen(HMODULE opts) {
+    options_pane_install_frame_hook();
     create_and_enable(at_rva(opts, kGfxInitRva), reinterpret_cast<void*>(&h_Init), reinterpret_cast<void**>(&o_Init),
                       "OptionsScreen Graphics Init");
     create_and_enable(at_rva(opts, kGfxRefreshRva), reinterpret_cast<void*>(&h_Refresh),

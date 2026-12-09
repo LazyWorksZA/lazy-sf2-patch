@@ -4160,7 +4160,9 @@ void options_pane_tests() {
         const auto lines = pn::lines_of(items);
         const bool one = lines.size() == 1 && lines[0].h == 22 && lines[0].ids.size() == 2 &&
                          std::find(lines[0].ids.begin(), lines[0].ids.end(), 1) != lines[0].ids.end() &&
-                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 2) != lines[0].ids.end();
+                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 2) != lines[0].ids.end() &&
+                         lines[0].kinds.size() == 2 && lines[0].kinds[0] == pn::Kind::List &&
+                         lines[0].kinds[1] == pn::Kind::Text;
         expect(items.size() == 2 && items[0].kind == pn::Kind::List && items[0].w == 240 &&
                    items[1].kind == pn::Kind::Text && items[1].y == 0 && items[1].h == 0 && one,
                "pane items from ini");

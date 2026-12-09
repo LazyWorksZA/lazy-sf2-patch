@@ -22,6 +22,7 @@ struct Line {
     int y;
     int h;
     std::vector<int> ids;
+    std::vector<Kind> kinds;  // parallel to ids
 };
 
 struct LineState {
@@ -123,8 +124,9 @@ inline std::vector<Line> lines_of(std::vector<Item> items) {
     std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b) { return a.y < b.y; });
     std::vector<Line> lines;
     for (const Item& it : items) {
-        if (lines.empty() || it.y > lines.back().y + 10) lines.push_back({it.y, 22, {}});
+        if (lines.empty() || it.y > lines.back().y + 10) lines.push_back({it.y, 22, {}, {}});
         lines.back().ids.push_back(it.id);
+        lines.back().kinds.push_back(it.kind);
         lines.back().h = (std::max)(lines.back().h, it.h);
     }
     return lines;

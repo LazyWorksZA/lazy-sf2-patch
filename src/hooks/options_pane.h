@@ -22,4 +22,16 @@ bool pane_menu_ok();
 /// <summary>The Graphics page layout computed at splice time (menu_hooks.cpp). bar_id is 0 when the rows fit. Returns false when no layout is known.</summary>
 bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines);
 
+/// <summary>Starts driving the open Graphics page: applies the layout at top 0 at once. Menu thread. A different page pointer replaces any earlier state.</summary>
+void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines);
+
+/// <summary>Drops the page pointer and all state. Menu thread; first thing in the page's Exit.</summary>
+void options_pane_close();
+
+/// <summary>Moves the bar's top row by `lines` (clamped); the next frame applies it. Menu thread.</summary>
+void options_pane_scroll_by(int lines);
+
+/// <summary>Hooks MenuSystem's screen update (+0xc050) on this image of MenuSystem.dll, once per image. Menu thread.</summary>
+void options_pane_install_frame_hook();
+
 }  // namespace LazyWorks::SF2Patch::hooks

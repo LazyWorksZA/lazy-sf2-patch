@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "hooks/hook_util.h"
+#include "hooks/hooks.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -11,6 +12,10 @@ namespace {
 constexpr DWORD kMnuStamp = 0x51d21fc1, kMnuSize = 0x41000;
 constexpr DWORD kRectDropdownCopyRva = 0x10130;  // ListField dropdown component: copy the item rect (this = item+0x77c)
 constexpr int kMenuGetItem = 0x28 / 4;           // int GetItem(int id, int type, Control** out)
+constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update, once per frame (recon-notes §42.1)
+constexpr int kBarIface = 14;                    // TEXTLIST interface type
+constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
+constexpr int kWindowH = 460;                    // [GraphicsOptionsSubMenu] Height
 
 template <class T>
 T& fld(void* obj, int off) { return *reinterpret_cast<T*>(static_cast<BYTE*>(obj) + off); }
@@ -117,5 +122,114 @@ void* pane_item_object(void* page, int id) {
 bool pane_list_open(void* item) { return item && fld<int>(item, 0x48) != 0; }
 
 bool pane_menu_ok() { return menu_system() != nullptr; }
+
+namespace {
+
+// Menu thread only.
+struct PaneDriver {
+    void* page = nullptr;
+    int bar_id = 0;
+    std::vector<pane::Line> lines;
+    std::vector<int> applied_dy;  // per line, from the built position
+    int applied_top = -1;         // -1: nothing applied yet
+} g_drv;
+
+using BarGet_t = int(__fastcall*)(void*, void*);
+using BarSet_t = void(__fastcall*)(void*, void*, int);
+
+void* bar_object() {
+    if (!g_drv.page) return nullptr;
+    void* menu = fld<void*>(g_drv.page, 4);
+    if (!menu) return nullptr;
+    void* bar = nullptr;
+    using GetItem_t = int(__fastcall*)(void*, void*, int, int, void**);
+    reinterpret_cast<GetItem_t>(vtable_slot(menu, kMenuGetItem))(menu, nullptr, g_drv.bar_id, kBarIface, &bar);
+    return bar;
+}
+
+bool any_list_open() {
+    for (const pane::Line& l : g_drv.lines) {
+        for (size_t k = 0; k < l.ids.size(); ++k) {
+            if (l.kinds[k] != pane::Kind::List) continue;
+            if (pane_list_open(pane_item_object(g_drv.page, l.ids[k]))) return true;
+        }
+    }
+    return false;
+}
+
+void apply_top(int top) {
+    const std::vector<pane::LineState> st = pane::layout(g_drv.lines, top, kWindowH);
+    for (size_t i = 0; i < g_drv.lines.size() && i < st.size(); ++i) {
+        const pane::Line& l = g_drv.lines[i];
+        const int delta = st[i].dy - g_drv.applied_dy[i];
+        for (size_t k = 0; k < l.ids.size(); ++k) {
+            void* item = pane_item_object(g_drv.page, l.ids[k]);
+            if (!item) continue;
+            if (delta) pane_move_item(item, l.kinds[k], delta);
+            pane_set_item_active(item, st[i].shown);
+        }
+        g_drv.applied_dy[i] = st[i].dy;
+    }
+    g_drv.applied_top = top;
+}
+
+void pane_frame() {
+    if (!g_drv.page || !pane_menu_ok()) return;
+    void* bar = bar_object();
+    if (!bar) return;
+    const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
+    if (top < 0 || top == g_drv.applied_top) return;
+    if (any_list_open()) return;
+    apply_top(top);
+    if (probe_output_dir()) LOG("options pane: top %d", top);
+}
+
+using ScreenUpdate_t = void(__fastcall*)(void*, void*, int);
+ScreenUpdate_t o_ScreenUpdate = nullptr;
+HMODULE g_frame_base = nullptr;
+
+void __fastcall h_ScreenUpdate(void* self, void* edx, int a) {
+    o_ScreenUpdate(self, edx, a);
+    if (g_drv.page) pane_frame();
+}
+
+}  // namespace
+
+void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines) {
+    g_drv = PaneDriver{};
+    if (!page || !bar_id || lines.empty() || !pane_menu_ok()) return;
+    g_drv.page = page;
+    g_drv.bar_id = bar_id;
+    g_drv.applied_dy.assign(lines.size(), 0);
+    g_drv.lines = std::move(lines);
+    apply_top(0);
+}
+
+void options_pane_close() { g_drv = PaneDriver{}; }
+
+void options_pane_scroll_by(int lines) {
+    if (!g_drv.page || !pane_menu_ok()) return;
+    void* bar = bar_object();
+    if (!bar) return;
+    const int cur = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
+    const int want = (std::clamp)(cur + lines, 0, pane::max_top(g_drv.lines, kWindowH));
+    if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
+}
+
+void options_pane_install_frame_hook() {
+    HMODULE mnu = GetModuleHandleW(L"MenuSystem.dll");
+    if (!mnu || !pane_menu_ok()) return;
+    void* target = at_rva(mnu, kScreenUpdateRva);
+    if (mnu == g_frame_base && *static_cast<const BYTE*>(target) == 0xE9) return;  // MinHook's JMP rel32: still hooked
+    if (g_frame_base == mnu) {
+        MH_STATUS s = MH_RemoveHook(target);  // a fresh image at the same base: drop the stale entry
+        (void)s;
+    }
+    g_frame_base = mnu;
+    if (!create_and_enable(target, reinterpret_cast<void*>(&h_ScreenUpdate), reinterpret_cast<void**>(&o_ScreenUpdate),
+                           "MenuSystem screen update (options pane)")) {
+        LOG("options pane: screen update hook failed; the Graphics bar will not scroll the page");
+    }
+}
 
 }  // namespace LazyWorks::SF2Patch::hooks
