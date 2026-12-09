@@ -31,6 +31,7 @@ void notify() {
     aircraft_track_on_modules_loaded();  // hooks only if the probe or Tacview Recording needs it
     weapon_track_on_modules_loaded();  // MissileObject.dll: same rule as the aircraft tracker
     tacview_recorder_on_modules_loaded();  // registers a step callback once; nothing runs unless tracking is on
+    device_bindings_on_modules_loaded();  // ControlMap.dll: a stand-in's axes count as unbound; once
     probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
     host_exit_on_modules_loaded();  // FlightEngine.dll: the lobby host's Esc asks twice while pilots fly
     world_on_modules_loaded();  // developer world tooling; does nothing unless LAZYSF2_WORLD_SAVE/LOAD is set
