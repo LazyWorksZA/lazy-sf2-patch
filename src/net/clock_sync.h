@@ -220,4 +220,55 @@ private:
     double out_ = 0, last_wall_ = 0;
 };
 
+/// <summary>
+/// Host time locked to the local simulation clock: sim_t + an offset that follows the wall-based estimate slowly, so
+/// readings advance exactly with the simulation steps (stamps match positions, however the game bunches its steps
+/// within a frame) while drift and clock corrections still come through. The output never goes backwards while sim_t
+/// advances. A gap to the estimate over ClockSync::kJump re-anchors at once (counted in steps()).
+/// </summary>
+class SimHostClock {
+public:
+    static constexpr double kTau = 2.0;       // seconds of sim time over which the offset follows the estimate
+    static constexpr double kMaxSlew = 0.05;  // at most this fraction of the sim time elapsed, per read
+
+    /// <param name="estimate">The wall-based host time (HostClock::read).</param>
+    double read(double sim_t, double estimate) {
+        if (!started_) {
+            started_ = true;
+            offset_ = estimate - sim_t;
+        } else {
+            const double d = sim_t - last_sim_;
+            if (d == 0.0) return last_out_;
+            if (d < 0.0) {
+                offset_ = estimate - sim_t;
+                ++steps_;
+            } else {
+                const double gap = estimate - (sim_t + offset_);
+                if (std::fabs(gap) > ClockSync::kJump) {
+                    offset_ = estimate - sim_t;
+                    ++steps_;
+                } else {
+                    double delta = gap * (d / kTau < 1.0 ? d / kTau : 1.0);
+                    const double lim = kMaxSlew * d;
+                    delta = delta > lim ? lim : (delta < -lim ? -lim : delta);
+                    offset_ += delta;
+                }
+            }
+        }
+        last_sim_ = sim_t;
+        last_out_ = sim_t + offset_;
+        return last_out_;
+    }
+
+    /// <summary>The next read takes the estimate as it is.</summary>
+    void reset() { started_ = false; }
+    /// <summary>Jumps taken (gap over ClockSync::kJump, or the sim clock going back).</summary>
+    int steps() const { return steps_; }
+
+private:
+    bool started_ = false;
+    int steps_ = 0;
+    double offset_ = 0, last_sim_ = 0, last_out_ = 0;
+};
+
 }  // namespace LazyWorks::SF2Patch::net

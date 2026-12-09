@@ -101,6 +101,7 @@ bool g_snap_ok = false;
 bool g_hold = true;
 double g_now = 0;       // host time at the player's latest step
 net::HostClock g_hclock;
+net::SimHostClock g_sclock;  // host time locked to the simulation clock (stamps match the positions they carry)
 cl::ClockWatch g_watch;
 
 
@@ -254,8 +255,16 @@ void refresh_clock(double wall) {
         g_hold = true;
         return;
     }
-    g_now = g_hclock.read(wall, g_snap);
+    const double est = g_hclock.read(wall, g_snap);
+    const int sim_steps = g_sclock.steps();
+    g_now = g_sclock.read(sim_game_time(), est);
     const unsigned ev = g_watch.update(g_snap, g_hclock, wall);
+    if (ev & cl::ClockWatch::kReset) {
+        g_sclock.reset();
+        g_now = g_sclock.read(sim_game_time(), est);
+    }
+    if (g_sclock.steps() != sim_steps)
+        LOG("net: client: sim-locked host clock re-anchored (gap over %.0f ms)", net::ClockSync::kJump * 1000);
     g_hold = g_snap.on_hold(wall) || (!g_snap.have_pong() && !g_watch.synced());
     if (ev & cl::ClockWatch::kReset) {
         reset_jets();
@@ -426,6 +435,7 @@ void handle_welcome(void* player, const ClientEvent& e, double wall) {
         g_have_host_state = false;
         g_watch.clear();
         g_hclock = net::HostClock{};
+        g_sclock = net::SimHostClock{};
         g_tx = g_tx_fail = g_tx_held = 0;
         g_next_report = wall + 1.0;
         g_checked_gen = g_aircraft_generation.load(std::memory_order_acquire);
@@ -888,7 +898,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     const double wall = ClientCore::wall_now();
     for (int i = 0; i < kSources; ++i) {
         if (!avatar_is(g_rm[i].h, aircraft)) continue;
-        const double now = g_snap_ok ? g_hclock.read(wall, g_snap) : g_now;
+        const double now = g_snap_ok ? g_sclock.read(sim_game_time(), g_hclock.read(wall, g_snap)) : g_now;
         avatar_step(i, now, wall);
     }
 }

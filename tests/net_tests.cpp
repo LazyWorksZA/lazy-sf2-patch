@@ -6547,6 +6547,131 @@ void remote_jet_tests() {
     }
 }
 
+// SimHostClock: the game runs 120 Hz sim steps in bursts, one burst per rendered frame; a wall-based host time read at a
+// step therefore jitters by a frame against the position the step carries.
+namespace {
+struct FrameBurst {  // 40 fps frames, wall = f * 0.025 + jitter (fixed LCG, +-4 ms); each runs the sim steps due by then
+    uint32_t lcg = 12345;
+    double jitter() {
+        lcg = lcg * 1664525u + 1013904223u;
+        return ((lcg >> 8) % 8001) * 1e-6 - 0.004;
+    }
+    /// fn(sim_t, host time at the frame's wall instant) for every step in [0, seconds).
+    template <class F> void run(double seconds, F&& fn) {
+        long step = 0;
+        for (int f = 1; f * 0.025 < seconds; ++f) {
+            const double wall = f * 0.025 + jitter();
+            while (step / 120.0 <= wall && step / 120.0 < seconds) {
+                fn(step / 120.0, wall + 10.0);
+                ++step;
+            }
+        }
+    }
+};
+}  // namespace
+
+// The offset starts from one wall-based reading (up to a frame off) and closes on the estimate with tau 2 s: 10 s settles
+// it to under 1 ms (after 3 s a few ms are left: 3.5 ms spread, 0.83 m of jitter measured).
+constexpr double kSettle = 10.0;
+void sim_host_clock_tests() {
+    tprintf("sim-locked host clock\n");
+    {  // 1 and 2: stamps vary with the sim steps only; never backwards
+        FrameBurst m;
+        SimHostClock c;
+        double lo = 1e9, hi = -1e9, rlo = 1e9, rhi = -1e9, prev = -1e9;
+        bool mono = true;
+        m.run(kSettle + 10.0 + 10.0, [&](double sim, double est) {
+            const double r = c.read(sim, est);
+            if (r < prev) mono = false;
+            prev = r;
+            if (sim >= kSettle && sim < kSettle + 10.0) {
+                lo = (std::min)(lo, r - sim);
+                hi = (std::max)(hi, r - sim);
+                rlo = (std::min)(rlo, est - sim);
+                rhi = (std::max)(rhi, est - sim);
+            }
+        });
+        tprintf("    read - sim spread %.3f ms; raw estimate - sim spread %.3f ms\n", (hi - lo) * 1e3, (rhi - rlo) * 1e3);
+        expect(rhi - rlo > 0.015, "the model: the wall-based estimate against the sim clock varies by over 15 ms");
+        expect(hi - lo < 0.001, "SimHostClock: read - sim_t varies by under 1 ms across steps over 10 s (after settling)");
+        expect(mono && c.steps() == 0, "SimHostClock: the reading never goes backwards, no jump taken");
+    }
+    {  // 3, 4
+        SimHostClock c;
+        double sim = 0, est = 10.0;
+        for (int i = 0; i < 600; ++i, sim += 1.0 / 120, est += 1.0 / 120) c.read(sim, est);
+        const double a = c.read(sim, est);
+        expect(c.read(sim, est) == a && c.read(sim, est + 0.01) == a, "the same sim time read again returns the same value");
+        sim += 1.0 / 120;
+        est += 1.0 / 120 + 0.5;
+        const double r = c.read(sim, est);
+        expect(std::fabs(r - est) < 1e-9 && c.steps() == 1, "an estimate jump of +0.5 s is followed at once (one step)");
+        sim -= 1.0;  // the sim clock goes back
+        const double b = c.read(sim, est);
+        expect(std::fabs(b - est) < 1e-9 && c.steps() == 2, "the sim clock going back re-anchors on the estimate");
+        c.reset();
+        expect(std::fabs(c.read(5.0, 99.0) - 99.0) < 1e-12, "after reset() the next read is the estimate as it is");
+    }
+    {  // 5
+        SimHostClock c;
+        double sim = 0, est = 10.0, r = 0;
+        for (int i = 0; i < 12 * 120; ++i, sim += 1.0 / 120) {
+            est = sim + 10.0 + 0.001 * sim;
+            r = c.read(sim, est);
+        }
+        tprintf("    drift: offset error after 12 s %.3f ms\n", std::fabs(r - est) * 1e3);
+        expect(std::fabs(r - est) < 0.003 && c.steps() == 0, "a drift of 1 ms per second is followed within 3 ms");
+    }
+    {  // 6: the repro, with the receiver
+        constexpr double kV = 250.0, kRun = kSettle + 15.0;
+        double dev[2] = {0, 0};
+        for (int cs = 0; cs < 2; ++cs) {
+            FrameBurst m;
+            SimHostClock c;
+            struct Msg {
+                double arrive;
+                StateMsg s;
+            };
+            std::vector<Msg> msgs;
+            long n = 0;
+            uint32_t seq = 0;
+            m.run(kRun, [&](double sim, double est) {
+                const double sim_stamp = c.read(sim, est);  // read at every step, as the game does
+                if (n++ % 6 != 0) return;
+                StateMsg s{};
+                s.seq = ++seq;
+                s.game_time = cs == 0 ? est : sim_stamp;
+                s.pos[0] = kV * sim;
+                s.vel[0] = static_cast<float>(kV);
+                msgs.push_back({est + 0.08, s});
+            });
+            RemoteJet jet;
+            std::vector<double> err;
+            size_t next = 0;
+            for (double t = 10.1; t < 10.0 + kRun - 0.5; t += 1.0 / 120) {
+                while (next < msgs.size() && msgs[next].arrive <= t) {
+                    jet.push(msgs[next].s, msgs[next].arrive);
+                    ++next;
+                }
+                RemoteJet::Kin k{};
+                const RemoteJet::Out o = jet.shown(t, &k);
+                if (o == RemoteJet::Out::None || o == RemoteJet::Out::Coast) continue;
+                if (t >= 10.0 + kSettle) err.push_back(k.p[0] - kV * (t - 10.0));
+            }
+            std::vector<double> sorted = err;
+            std::sort(sorted.begin(), sorted.end());
+            const double med = sorted.empty() ? 0.0 : sorted[sorted.size() / 2];
+            double worst = 0;
+            for (double e : err) worst = (std::max)(worst, std::fabs(e - med));
+            dev[cs] = worst;
+            tprintf("    jitter repro, %s stamps: median offset %.2f m, max along-track deviation %.3f m (%zu steps)\n",
+                    cs == 0 ? "raw wall-based" : "SimHostClock", med, worst, err.size());
+        }
+        expect(dev[0] > 2.0, "the bug: stamping with the wall-based estimate, the jet jitters by over 2 m along its path");
+        expect(dev[1] < 0.3, "stamping with SimHostClock, the jitter is under 0.3 m");
+    }
+}
+
 namespace {
 
 // --- ClientCore (the client's network thread) against HostCore, a fake host game thread, or a raw ENet host ---
@@ -18545,6 +18670,10 @@ int main(int argc, char** argv) {
         lobby_fetch_under_latency();
         return finish();
     }
+    if (argc > 1 && std::strcmp(argv[1], "simclock") == 0) {  // the sim-locked host clock alone
+        sim_host_clock_tests();
+        return finish();
+    }
     mod_screen_splice_tests();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
@@ -18662,6 +18791,7 @@ int main(int argc, char** argv) {
     structure_tests();
     placement_tests();
     remote_jet_tests();
+    sim_host_clock_tests();
     remote_avatar_tests();
     client_logic_tests();
     gameplay_row_splice_tests();
