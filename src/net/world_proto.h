@@ -117,7 +117,7 @@ struct SeatPlan {
 
 /// <summary>A friendly flight whose first members are lobby seats: its index, callsign (the mission's Name), size and
 /// the facts the lobby shows of it (the saved mission's AircraftType, MissionType, BaseArea, Loadout and StartTime;
-/// printable ASCII, empty when the file has none). Every PC holds the same file, so these never travel on the wire.</summary>
+/// UTF-8, empty when the file has none). Every PC holds the same file, so these never travel on the wire.</summary>
 struct SeatFlight {
     int index = 0;
     char callsign[12] = {};

@@ -5,8 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- Multiplayer lobby: place names with accented letters (for example Gross Dölln, Nörvenich, Bückeburg) show those letters again, instead of dropping them or showing "?". An aircraft's full name with accented letters also shows correctly. Add-on aircraft and terrain folders must still have plain ASCII names.
-
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
@@ -59,6 +57,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Accented place names:** the lobby and briefing show place names with accented letters (for example Gross Dölln, Nörvenich, Fürstenfeldbruck) as written, instead of dropping the letters or showing "?". An aircraft's full name with accented letters also shows correctly. Add-on aircraft and terrain folders must still have plain ASCII names.
 - **Briefing map:** after the first flight of a game session, the briefing map again shows every flight, not only your own.
 
 ### Developer tools (off unless enabled)
