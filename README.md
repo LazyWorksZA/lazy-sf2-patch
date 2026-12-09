@@ -5,12 +5,14 @@ These are quality-of-life mods for **Strike Fighters 2**, the merged install wit
 - **Display Mode and Screen** in the game's own **Options → Graphics**: Borderless or stock exclusive Fullscreen, on the monitor of your choice.
 - **Mouse Pointer** in **Options → Controls**. The game normally builds its own pointer from raw mouse movement, so it never quite lines up with Windows' pointer and feels off (and wanders over remote desktop). "Match Windows cursor", the default, puts the game's pointer exactly on Windows' pointer.
 - **Tacview Recording** in **Options → Gameplay** (default Off). Every flight, single-player included, is recorded to a compact Tacview file (`.zip.acmi`, which Tacview opens directly): aircraft, weapons, ground units, ships, flares, chaff, tracers and explosions. Buildings and bridges are recorded too, with their destruction. Each theatre's terrain, ground texture and airfields are exported for Tacview, and a small Tacview add-on, which the installer turns on, shows the right theatre for each recording (if Tacview's Add-ons menu shows **Lazy SF2 Patch** off, turn it on there). See [`INSTALL.md`](INSTALL.md).
-- **Fixes:** Alt-Tab back into Fullscreen works again (a stock bug), display scaling other than 100% no longer breaks the picture, the Windows key works in Borderless, and lock/unlock recovers.
-- **Pilot Twist** in **Options → Controls** (default Off): looking far to the side or behind turns the cockpit view a little further and leans you toward that side.
-- **Installer:** a normal MSI wizard (license and third-party notices included) that copies one DLL into the game folder and turns on the Tacview add-on. No app, window or shortcut is left behind. Uninstall it from *Installed apps*.
-- **Later: multiplayer.** The long-term goal is to bring multiplayer back. See `docs/SF2 Network Layer — Claude Code Brief.md`.
+- **HUD Clip** in **Options → Gameplay** (default On): in the cockpit view, HUD symbols and the gunsight pipper stay on the HUD glass when your head moves, and canopy frames in front of the glass hide them.
+- **Head Tracking…** in **Options → Controls** opens a window for the cockpit view: zoom when you lean in or back (narrowest, rest and widest field of view, how fast the view follows, a dead zone), without the stock 90-degree limit on wide screens. The same window sets **Pilot Twist** (default Off): looking far to the side or behind turns the view a little further and leans you toward that side.
+- **Fixes:** Alt-Tab back into Fullscreen works again (a stock bug), display scaling other than 100% no longer breaks the picture, the Windows key works in Borderless, and lock/unlock recovers. Borderless also works with anti-aliasing and with OBS Game Capture, and does not hang while a campaign or mission is created or saved.
+- **Background mode** (Borderless only, set by hand in `Options.ini`, `[OtherOptions] BackgroundMode`): `1` keeps the game running when its window loses focus, `2` also keeps the sound. `0`, the default, pauses as stock.
+- **Installer:** a normal MSI wizard (license and third-party notices included) that copies one DLL into the game folder and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
+- **Coming: multiplayer.** Co-op single missions over the network, with a lobby, a shared briefing and seats in any friendly flight. It is in test as the 1.3.0 alphas (pre-releases on the [Releases](../../releases) page). See `docs/SF2 Network Layer — Claude Code Brief.md`.
 
-> **Status:** the borderless brief is done, and Tacview recording is in. Multiplayer is in progress (developer-only so far).
+> **Status:** 1.2.0 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
 
 This project is not affiliated with or endorsed by Third Wire Productions. It contains no ThirdWire code or game data, and you need your own copy of the game.
 
@@ -73,11 +75,24 @@ The release notes also list each file's SHA-256.
 - Pilot Twist: the cockpit view twists further and leans a little when looking far to the side or behind.
 - Developer tools: automatic probe world snapshot a few seconds into each flight.
 
+**Done (v1.1.1 – v1.1.6)**
+
+- Tacview: rockets as rockets, radar and weapon lock lines, better shapes for ground objects, accented airfield names; the add-on as its own download.
+- The game can keep running in the background (`BackgroundMode`).
+- The installer finds more installs and lets you choose the game folder.
+- Borderless: no hang when saving, anti-aliasing works, OBS Game Capture works.
+
+**Done (v1.2.0)**
+
+- HUD Clip: HUD symbols stay on the HUD glass in the cockpit view.
+- Head Tracking window: zoom on lean, field-of-view limits, speed and dead zone, and the Pilot Twist settings.
+- [`MANUAL.md`](MANUAL.md), with screenshots of every setting.
+
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
 
 Multiplayer comes in this order:
 
-1. **Co-op single missions** (in progress). Now: two players flying together. Then: both games running the same mission world, then weapons and damage, then sessions with our own multiplayer screens (encrypted, compressed traffic), then a public release.
+1. **Co-op single missions** (in alpha test as 1.3.0). Done: a shared mission world with weapons and damage; encrypted, password-protected sessions of up to 16 pilots; a lobby with seats in any friendly flight; a shared briefing where each flight lead edits the route; shared loadouts. Next: two-PC testing, then the 1.3.0 release.
 2. Co-op campaigns.
 3. PvP dogfights.
 
@@ -90,7 +105,6 @@ Multiplayer comes in this order:
 
 Smaller items:
 
-- A "Head Tracking…" button in Options that opens a settings popup (twist and lean amounts), replacing the single on/off row.
 - Toe brakes: use rudder pedals' toe-brake axes for the wheel brakes (the game only has a toggle key), later with differential braking for steering on the ground.
 - Device-aware bindings: controls stay bound to the right device when a HOTAS or stick is unplugged at start-up.
 - Ramp starts, using the airfields' parking spots.
@@ -101,7 +115,6 @@ Smaller items:
 - Rear-view mirror performance: the mirror re-renders the whole world every frame; make it optional or update it less often.
 - Tacview: sharp ground everywhere at low level. The add-on streams the game's own ground tiles at native resolution around the camera (prototype works: about 0.16 ms a tile, no extra load time).
 - Tacview: draw whole aerodromes (taxiways, aprons and ramps), not just runways.
-- Tacview: non-ASCII aerodrome names show as "?"; check the IcelandNA theatre.
 
 **Developer tools**
 
