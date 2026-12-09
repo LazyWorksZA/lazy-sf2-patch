@@ -34,6 +34,7 @@ void notify() {
     device_bindings_on_modules_loaded();  // ControlMap.dll: a stand-in's axes count as unbound; once
     probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
     host_exit_on_modules_loaded();  // FlightEngine.dll: the lobby host's Esc asks twice while pilots fly
+    host_difficulty_on_modules_loaded();  // FlightEngine.dll: a pilot's own difficulty comes back at the flight unload
     world_on_modules_loaded();  // developer world tooling; does nothing unless LAZYSF2_WORLD_SAVE/LOAD is set
 }
 

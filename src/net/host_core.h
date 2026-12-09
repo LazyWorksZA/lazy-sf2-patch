@@ -162,6 +162,8 @@ public:
     void set_lobby_host_briefing(bool briefing);
     /// <summary>Game thread: the mission summary (three ASCII lines) every roster carries.</summary>
     void set_lobby_info(const char* const lines[3]);
+    /// <summary>Menu thread: the host's difficulty every roster carries (v25): whether pilots use it, Simulation, the ten keys.</summary>
+    void set_lobby_difficulty(bool pilots_use, const uint8_t block[11]);
     /// <summary>Game thread: the Launch count (with kLaunchFlying while the host flies it).</summary>
     void set_lobby_launch(uint32_t launch_seq);
     struct LobbyView {
@@ -323,6 +325,8 @@ private:
     uint32_t content_hash_ = 0;          // set before start()
     LobbyBook book_;                     // under mission_mx_
     char summary_[3][40] = {};           // under mission_mx_
+    uint8_t difficulty_flags_ = 0;       // under mission_mx_
+    uint8_t difficulty_[11] = {};        // under mission_mx_
     LobbyFlight flights_[kLobbyFlights] = {};  // under mission_mx_: the lobby's flights with seats
     size_t flight_count_ = 0;                  // under mission_mx_
     int host_seat_now() const;                 // the seat byte the host flies, mission_mx_ held

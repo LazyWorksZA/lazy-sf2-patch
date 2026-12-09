@@ -45,6 +45,7 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/host_difficulty.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
 #include "hooks/route_plan.h"
@@ -2034,7 +2035,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v24") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v25") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -3503,6 +3504,10 @@ void lobby_ini_tests() {
     same(it.host.kHostBriefing, session_item::kHostBriefing);
     same(it.join.kReadyLabel, session_item::kReadyLabel);
     same(it.join.kReadyOn, session_item::kReadyOn);
+    same(it.join.kDiffLine, session_item::kDiffLine);
+    same(it.host.kDiffButton, session_item::kDiffButton);
+    same(it.host.kDiffLabel, session_item::kDiffLabel);
+    same(it.host.kDiffOn, session_item::kDiffOn);
     namespace BI = brief_item::v2;
     const LobbyItemNumbers::Brief& b = it.brief;
     same(b.kBack, BI::kBack); same(b.kReady, BI::kReady); same(b.kReadyLabel, BI::kReadyLabel); same(b.kReadyOn, BI::kReadyOn);
@@ -3554,8 +3559,8 @@ void lobby_ini_tests() {
                "lobby_system_menu_conditional: both splice");
         expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
                "the four full screens list the icon with the popup section, and none without it");
-        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kHostBriefing + 1 &&
-                   w.join.kSysMenu == session_item::kReadyOn + 1 && w.brief.kSysMenu == BI::kCount + 1,
+        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kDiffOn + 1 &&
+                   w.join.kSysMenu == session_item::kDiffLine + 1 && w.brief.kSysMenu == BI::kCount + 1,
                "the icon is last on each screen, so no other number moves");
         expect(wo.connect.kSysMenu == 0 && wo.host.kSysMenu == 0 && wo.join.kSysMenu == 0 && wo.brief.kSysMenu == 0 &&
                    wo.brief.kNewWp == BI::kNewWp && wo.connect.kBack == lobby_item::kBack,
@@ -3926,8 +3931,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kReadyOn,
-           "contiguous item counts: connect 16, join 53 (with its Ready label and tick), host 53");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kDiffOn && items(j) == session_item::kDiffLine,
+           "contiguous item counts: connect 16, join 55 (with its Ready label and tick and the difficulty line), host 56 (with the difficulty toggle)");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -4006,6 +4011,8 @@ void lobby_splice_tests() {
     expect(has(h, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_LAUNCH") &&
                has(j, session_item::kAction, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(j, session_item::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
                has(j, session_item::kReadyOn, L"TextSetting=LazyBriefReadyOn") &&
+               has(h, session_item::kDiffButton, L"MenuItemType=TEXTBUTTON") && has(h, session_item::kDiffLabel, L"TextStringID=TXT_LAZY_LOBBY_DIFF") &&
+               has(h, session_item::kDiffOn, L"TextSetting=LazyBriefReadyOn") && has(j, session_item::kDiffLine, L"MenuItemType=TEXT") &&
                has(h, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_CLOSE") &&
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
@@ -15715,9 +15722,9 @@ void seat_picker_tests() {
         uint8_t out[sizeof(LobbyRosterMsg) + 8];
         const size_t n = encode(r, out, sizeof(out));
         LobbyRosterMsg back{};
-        expect(n == 635 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
+        expect(n == 647 && sizeof(LobbyFlight) == 3 && n + kSealOverhead <= kEnetMaxPacket && decode(out, n, back) == Status::Ok &&
                    back.flight_count == 64 && back.flights[63].index == 63 && back.flights[63].seats == 4,
-               "roster_lists_64_flights: 635 bytes (629 before v22, 677 with 16 flights), sealed 659 of 1024, decoded intact");
+               "roster_lists_64_flights: 647 bytes (635 before v25, 629 before v22), sealed 671 of 1024, decoded intact");
         LobbyRosterMsg bad = r;
         bad.flights[5].index = static_cast<uint8_t>(kSeatFlights);
         expect(decode(out, encode(bad, out, sizeof(out)), back) == Status::BadType, "roster: a flight index past 63 is refused");
@@ -17560,6 +17567,79 @@ void lobby_brief_tests() {
     expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
 }
 
+void host_difficulty_tests() {
+    namespace hd = LazyWorks::SF2Patch::hooks::hostdiff;
+    {
+        LobbyRosterMsg r{}, back{};
+        r.difficulty_flags = 1;
+        r.difficulty[0] = 2;
+        const uint8_t vals[10] = {0, 1, 2, 0, 1, 2, 0, 1, 2, 0};
+        std::memcpy(r.difficulty + 1, vals, 10);
+        uint8_t out[sizeof(LobbyRosterMsg) + 8];
+        const size_t n = encode(r, out, sizeof(out));
+        expect(n > 0 && decode(out, n, back) == Status::Ok && back.difficulty_flags == 1 && back.difficulty[0] == 2 &&
+                   std::memcmp(back.difficulty + 1, vals, 10) == 0,
+               "roster: v25 difficulty fields round-trip");
+    }
+    {
+        hd::Block b;
+        b.v[7] = 3;
+        int bad = 99;
+        expect(!hd::valid(b, &bad) && bad == 7, "hostdiff: a value of 3 in a key is refused with its index");
+        hd::Block s;
+        s.simulation = 4;
+        bad = 99;
+        expect(!hd::valid(s, &bad) && bad == -1, "hostdiff: Simulation 4 is refused with index -1");
+        hd::Block ok;
+        ok.simulation = 3;
+        bad = 99;
+        expect(hd::valid(ok, &bad) && bad == 99, "hostdiff: a Custom block with values 0..2 is valid and leaves bad_index alone");
+    }
+    expect(std::wstring(hd::preset_name(0)) == L"Easy" && std::wstring(hd::preset_name(1)) == L"Normal" &&
+               std::wstring(hd::preset_name(2)) == L"Hard" && std::wstring(hd::preset_name(3)) == L"Custom" && !hd::preset_name(4) &&
+               hd::pilot_line(true, 0) == L"Difficulty: host's (Easy)" && hd::pilot_line(true, 1) == L"Difficulty: host's (Normal)" &&
+               hd::pilot_line(true, 2) == L"Difficulty: host's (Hard)" && hd::pilot_line(true, 3) == L"Difficulty: host's (Custom)" &&
+               hd::pilot_line(false, 1) == L"Difficulty: each pilot's own",
+           "hostdiff: preset names and pilot lines");
+    {
+        hd::Swap sw;
+        hd::Block own, host, got;
+        own.simulation = 1;
+        own.v[2] = 2;
+        host.simulation = 0;
+        expect(!sw.active() && !sw.restore(&got), "hostdiff: nothing to restore before an apply");
+        expect(sw.apply(own, host) && sw.active() && sw.restore(&got) && got.simulation == 1 && got.v[2] == 2 && !sw.active() &&
+                   !sw.restore(&got),
+               "hostdiff: restore gives the own values once");
+    }
+    {
+        hd::Swap sw;
+        hd::Block a, b, host, got;
+        a.simulation = 1;
+        b.simulation = 2;
+        expect(sw.apply(a, host) && !sw.apply(b, host) && sw.restore(&got) && got.simulation == 1,
+               "hostdiff: apply while active keeps the first own values");
+    }
+    {
+        bool valid = true;
+        expect(hd::parse_host_flag(L"1", &valid) && valid && !hd::parse_host_flag(L"0", &valid) && valid,
+               "hostdiff: LobbyHostDifficulty 1 is On and 0 is Off");
+        expect(hd::parse_host_flag(L"", &valid) && !valid && hd::parse_host_flag(nullptr, &valid) && !valid &&
+                   hd::parse_host_flag(L"2", &valid) && !valid && hd::parse_host_flag(L"on", &valid) && !valid && hd::parse_host_flag(L"10", &valid) && !valid,
+               "hostdiff: a missing or invalid LobbyHostDifficulty is On, flagged invalid");
+        uint8_t v = 9;
+        expect(hd::parse_value(L"2", 2, &v) && v == 2 && hd::parse_value(L"0", 2, &v) && v == 0 && hd::parse_value(L"3", 3, &v) && v == 3,
+               "hostdiff: parse_value takes 0..max");
+        v = 9;
+        expect(!hd::parse_value(L"", 2, &v) && !hd::parse_value(nullptr, 2, &v) && !hd::parse_value(L"3", 2, &v) && !hd::parse_value(L"-1", 2, &v) &&
+                   !hd::parse_value(L"1x", 2, &v) && !hd::parse_value(L"99999999999", 2, &v) && v == 9,
+               "hostdiff: parse_value refuses missing, out of range and non-numbers and leaves the value");
+        expect(hd::toggle_text(false, true) == L"Pilots use my difficulty" && hd::toggle_text(true, true) == L"Pilots use my difficulty \u2713" &&
+                   hd::toggle_text(true, false) == L"[Pilots use my difficulty]",
+               "hostdiff: the toggle text, with the tick or brackets");
+    }
+}
+
 void mod_screen_splice_tests() {
     std::printf("mod screen splice\n");
     using LazyWorks::SF2Patch::hooks::mod_screen::splice_popups;
@@ -18199,7 +18279,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 24 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 25 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -18320,6 +18400,7 @@ int main(int argc, char** argv) {
     text_codec_tests();
     full_session_fetch_tests();
     player_epoch_tests();
+    host_difficulty_tests();
     device_slots_tests();
     joy_proxy_tests();
     device_hotplug_tests();

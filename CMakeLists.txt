@@ -137,6 +137,8 @@ add_library(lazysf2 SHARED
     src/hooks/lobby_splice.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/lobby_screen.cpp
+    src/hooks/opt_ini.cpp
+    src/hooks/host_difficulty.cpp
     src/hooks/lobby_brief_screen.cpp
     src/hooks/brief_map.cpp
     src/hooks/brief_deco.cpp

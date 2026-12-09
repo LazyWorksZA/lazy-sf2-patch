@@ -678,6 +678,7 @@ void fill_screen_list(void* list) {
 }
 
 void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_Init(self, edx, a, b);
     void* list = our_list(self);
     if (!list) {
@@ -755,6 +756,7 @@ void __fastcall h_Exit(void* self, void* edx) {
         if (changed) request_display_mode_apply();  // applied on the window thread once this page has closed
     }
     o_Exit(self, edx);
+    host_difficulty_host_refresh();
     aircraft_track_reevaluate();  // leaving an Options page: no aircraft exist; apply a changed Tacview setting
     pilot_twist_apply_setting();
     hud_clip_apply_setting();
@@ -790,6 +792,7 @@ void* twist_list(void* self) {
 }
 
 void __fastcall h_CtlInit(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_CtlInit(self, edx, a, b);
     void* list = list_by_id(self, g_mouse_list_id.load());
     if (!list) return;
@@ -891,6 +894,7 @@ void __fastcall h_CtlExit(void* self, void* edx) {
         config::set_pilot_twist(on);  // logs a change
     }
     o_CtlExit(self, edx);
+    host_difficulty_host_refresh();
     aircraft_track_reevaluate();  // as in h_Exit
     pilot_twist_apply_setting();  // in the menus: no view update is running
     hud_clip_apply_setting();
@@ -908,6 +912,7 @@ int g_clip_selected = 1;    // HUD Clip list index (UI thread): 0 = Off, 1 = On
 bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only then
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_GplInit(self, edx, a, b);
     void* list = list_by_id(self, g_tac_list_id.load());
     if (!list) return;
@@ -973,6 +978,7 @@ void __fastcall h_GplExit(void* self, void* edx) {
         config::set_hud_clip(clip_on);
     }
     o_GplExit(self, edx);
+    host_difficulty_host_refresh();  // the host's difficulty keys were just saved
     aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
     pilot_twist_apply_setting();
     hud_clip_apply_setting();

@@ -31,6 +31,9 @@ void usage() {
         "            [--world-event destroyed|awake|asleep,A|G,SLOT,MEMBER,SECONDS ...] [--jet none|ab|guns|ab+guns]\n"
         "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
+        "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
+        "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
+        "            [--duration SECONDS] [--log FILE]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
@@ -50,6 +53,11 @@ void usage() {
         "--world-join client with the lobby's tag for --duration (default 30 s) flying --script (orbit unless given), then leaves. --content is the host's\n"
         "build check (its lazysf2.log: \"lobby: build check 0x...\"); another value is kept out. Exit code 0 ok\n"
         "(the flight's code if it flew), 2 refused or stopped, 3 no roster within 15 s.\n"
+        "--serve-lobby hosts a lobby for --mission, as the game's host does: pilots join, pick seats and press Ready; 3 s\n"
+        "after at least one pilot is there and every pilot is Ready it launches, then serves the flight as --serve\n"
+        "(--duration counts from the launch; default until Ctrl+C). The host difficulty roster carries is --difficulty\n"
+        "(Simulation 0 Easy..3 Custom, then the ten keys 0..2; default all Hard = 2) and --pilots-use (default 1). The bot\n"
+        "host takes the last seat of the last friendly flight. Exit code 2 if no launch within 10 minutes.\n"
         "Client exit code 0 ok, 1 bad arguments, 2 cannot connect (bad address, refused), 3 no ENet connection within\n"
         "4 s, or no Welcome within 60 s of the Hello, 4 the host closed the connection or went silent for 4 s.\n"
         "Serve defaults: bind 127.0.0.1, BOTHOST, F-4E, orbit, until Ctrl+C. The jet's States go out at 20 Hz. Without\n"
@@ -199,6 +207,7 @@ int run_lobby(const std::string& spec, uint32_t content, int seat, LazyWorks::SF
     uint32_t ready_for = 0, flown = 0, shown_id = 0xffffffffu;
     int shown_seat = -2, shown_count = -1;
     uint32_t shown_launch = 0xffffffffu;
+    std::string shown_diff;
     bool asked = false, kept_out = false;
     int code = 0;
     const ULONGLONG give_up = GetTickCount64() + 600000;  // ten minutes in the lobby at most
@@ -225,7 +234,15 @@ int run_lobby(const std::string& spec, uint32_t content, int seat, LazyWorks::SF
                 kept_out = true;
             }
             const int you = r.your_seat == net::kNoSeat ? -1 : r.your_seat;
-            if (r.mission_id != shown_id || you != shown_seat || r.count != shown_count || r.launch_seq != shown_launch) {
+            static const char* const kSim[] = {"Easy", "Normal", "Hard", "Custom"};
+            char diff[96];
+            if (r.difficulty_flags & 1)
+                std::snprintf(diff, sizeof(diff), "host's %s (pilots use)", kSim[r.difficulty[0] & 3]);
+            else
+                std::snprintf(diff, sizeof(diff), "each pilot's own");
+            if (r.mission_id != shown_id || you != shown_seat || r.count != shown_count || r.launch_seq != shown_launch ||
+                shown_diff != diff) {
+                shown_diff = diff;
                 shown_id = r.mission_id;
                 shown_seat = you;
                 shown_count = r.count;
@@ -239,10 +256,10 @@ int run_lobby(const std::string& spec, uint32_t content, int seat, LazyWorks::SF
                                   (row.flags & net::kLobbyRowHost) ? " (host)" : (row.flags & net::kLobbyRowReady) ? " (ready)" : "");
                     rows += one;
                 }
-                std::snprintf(b, sizeof(b), "bot lobby: mission 0x%08x, %u seats, our seat #%d, launch %u%s, ping %u ms: %s",
+                std::snprintf(b, sizeof(b), "bot lobby: mission 0x%08x, %u seats, our seat #%d, launch %u%s, ping %u ms, difficulty: %s: %s",
                               static_cast<unsigned>(r.mission_id), static_cast<unsigned>(r.members), you + 1,
                               static_cast<unsigned>(r.launch_seq & ~net::kLaunchFlying),
-                              (r.launch_seq & net::kLaunchFlying) ? " (flying)" : "", static_cast<unsigned>(rtt), rows.c_str());
+                              (r.launch_seq & net::kLaunchFlying) ? " (flying)" : "", static_cast<unsigned>(rtt), diff, rows.c_str());
                 log_line(b);
             }
             if (seat > 0 && !asked && r.members > 0 && r.result != net::kLobbyContent) {
@@ -346,6 +363,7 @@ int main(int argc, char** argv) {
     std::string fetch_spec, fetch_out, mission_path, password, lobby_spec;
     uint32_t lobby_content = 0;
     int lobby_seat = 0;
+    bool serve_lobby = false, content_given = false, slobby_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto val = [&]() -> const char* { return i + 1 < argc ? argv[++i] : nullptr; };
@@ -356,7 +374,7 @@ int main(int argc, char** argv) {
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
                                                  "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--clock",
-                                                 "--password", "--lobby", "--content", "--seat"};
+                                                 "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
         if (needs_value && i + 1 >= argc) {
@@ -384,6 +402,23 @@ int main(int argc, char** argv) {
             ok = to_double(v, &port) && port >= 1 && port <= 65535 && port == std::floor(port);
             scfg.port = static_cast<uint16_t>(port);
             serve = true;
+        } else if (a == "--serve-lobby" && (v = val())) {
+            double port = 0;
+            ok = to_double(v, &port) && port >= 1 && port <= 65535 && port == std::floor(port);
+            scfg.port = static_cast<uint16_t>(port);
+            serve = serve_lobby = scfg.lobby = true;
+        } else if (a == "--difficulty" && (v = val())) {
+            double d[11];
+            ok = to_doubles(v, d, 11);
+            for (int k = 0; ok && k < 11; ++k) {
+                ok = d[k] == std::floor(d[k]) && d[k] >= 0 && d[k] <= (k == 0 ? 3 : 2);
+                scfg.difficulty[k] = static_cast<uint8_t>(d[k]);
+            }
+            slobby_only = true;
+        } else if (a == "--pilots-use" && (v = val())) {
+            ok = (std::strcmp(v, "0") == 0 || std::strcmp(v, "1") == 0);
+            scfg.pilots_use = v[0] == '1';
+            slobby_only = true;
         } else if (a == "--bind" && (v = val())) {
             scfg.bind = v;
             serve_only = true;
@@ -525,6 +560,7 @@ int main(int argc, char** argv) {
             char* end = nullptr;
             lobby_content = static_cast<uint32_t>(std::strtoul(v, &end, 16));
             ok = end && end != v && !*end;
+            content_given = true;
         } else if (a == "--seat" && (v = val())) {
             lobby_seat = std::atoi(v);
             ok = lobby_seat >= 1 && lobby_seat <= 255;
@@ -540,6 +576,16 @@ int main(int argc, char** argv) {
     if (serve ? client_only : serve_only) {
         std::printf(serve ? "--host, --rate, --loss, --jitter, --offset, --log-remote and --drop are client options\n"
                           : "--bind, --start, --record and --pause-* need --serve\n");
+        usage();
+        return 1;
+    }
+    if (slobby_only && !serve_lobby) {
+        std::printf("--difficulty and --pilots-use need --serve-lobby\n");
+        usage();
+        return 1;
+    }
+    if (serve_lobby && (!content_given || mission_path.empty())) {
+        std::printf("--serve-lobby needs --content and --mission\n");
         usage();
         return 1;
     }
@@ -600,6 +646,10 @@ int main(int argc, char** argv) {
             std::printf("cannot read or pack %s and its sidecar\n", mission_path.c_str());
             return 1;
         }
+        scfg.seat_flights = LazyWorks::SF2Patch::net::lobby_flights(LazyWorks::SF2Patch::net::friendly_flights(msn));
+        scfg.content = lobby_content;
+        const size_t slash = mission_path.find_last_of("\\/");
+        scfg.mission_name = slash == std::string::npos ? mission_path : mission_path.substr(slash + 1);
     }
     if (serve) {
         code = bot::run_serve(scfg).code;

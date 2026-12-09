@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/host_difficulty.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
@@ -23,6 +24,7 @@
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
 #include "hooks/mod_screen.h"
+#include "hooks/opt_ini.h"
 #include "log.h"
 #include "text_codec.h"
 
@@ -30,13 +32,6 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kExeTimestamp = 0x51d22110, kExeImageSize = 0x62000;
-constexpr DWORD kOptObjectRva = 0x3ce28;     // the OPT service object (shared Options.ini)
-constexpr DWORD kOptVtableRva = 0x31c1c;
-constexpr DWORD kIniGetStringRva = 0x11d20;  // ini GetString(section, key, default, out, size, mode)
-constexpr DWORD kIniSetStringRva = 0x117d0;  // ini SetString(section, key, value)
-constexpr int kOptAcquire = 0x08 / 4;        // bool Acquire(ini** out)
-constexpr int kOptRelease = 0x0c / 4;        // void Release(ini** p)
-constexpr int kOptReleaseSave = 0x10 / 4;    // int Release(ini** p), writing Options.ini first
 
 constexpr DWORD kMnuTimestamp = 0x51d21fc1, kMnuImageSize = 0x41000;  // Core\MenuSystem.dll
 constexpr DWORD kMnuVtableRva = 0x30274;
@@ -88,13 +83,6 @@ constexpr int kCmdArg = 10;         // third PostCommand argument, as the stock 
 constexpr wchar_t kAddressSection[] = L"OtherOptions";
 constexpr wchar_t kAddressKey[] = L"LobbyAddress";
 
-using Acquire_t = int(__fastcall*)(void* opt, void* edx, void** out);
-using Release_t = void(__fastcall*)(void* opt, void* edx, void** p);
-using ReleaseSave_t = int(__fastcall*)(void* opt, void* edx, void** p);
-using IniGetString_t = void(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key,
-                                         const wchar_t* def, wchar_t* out, size_t n, int mode);
-using IniSetString_t = int(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key,
-                                        const wchar_t* value);
 using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, void** p);
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
@@ -131,43 +119,23 @@ const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_
 int g_stray_over_brief = 0;  // screens opened over the live brief that are not popups of the mod, until their ExitMenuCode ran
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
-/// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
-void* opt_object() {
-    static int state = 0;  // 0 = unchecked, 1 = ok, -1 = not usable
-    HMODULE exe = GetModuleHandleW(nullptr);
-    if (state == 0) {
-        state = is_expected_build(exe, kExeTimestamp, kExeImageSize, "StrikeFighters2.exe") ? 1 : -1;
-        if (state == 1 && *static_cast<void**>(at_rva(exe, kOptObjectRva)) != at_rva(exe, kOptVtableRva)) {
-            LOG("lobby: Options.ini service not as expected; the address is not saved");
-            state = -1;
-        }
-    }
-    return state == 1 ? at_rva(exe, kOptObjectRva) : nullptr;
-}
-
 /// <summary>Reads a string from the game's Options.ini object; false if it is not available.</summary>
 bool read_option(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
     out[0] = L'\0';
-    void* opt = opt_object();
-    if (!opt) return false;
-    void* ini = nullptr;
-    if (!reinterpret_cast<Acquire_t>(vtable_slot(opt, kOptAcquire))(opt, nullptr, &ini) || !ini) return false;
-    HMODULE exe = GetModuleHandleW(nullptr);
-    reinterpret_cast<IniGetString_t>(at_rva(exe, kIniGetStringRva))(ini, nullptr, section, key, L"", out, n, 0);
-    reinterpret_cast<Release_t>(vtable_slot(opt, kOptRelease))(opt, nullptr, &ini);
+    opt::Tree t;
+    if (!t.ok()) return false;
+    t.get(section, key, out, n);
     return true;
 }
 
 /// <summary>Writes a string to the game's Options.ini object, and the game writes the file.</summary>
 bool write_option(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
-    void* opt = opt_object();
-    if (!opt) return false;
-    void* ini = nullptr;
-    if (!reinterpret_cast<Acquire_t>(vtable_slot(opt, kOptAcquire))(opt, nullptr, &ini) || !ini) return false;
-    HMODULE exe = GetModuleHandleW(nullptr);
-    const int set = reinterpret_cast<IniSetString_t>(at_rva(exe, kIniSetStringRva))(ini, nullptr, section, key, value);
-    reinterpret_cast<ReleaseSave_t>(vtable_slot(opt, kOptReleaseSave))(opt, nullptr, &ini);
-    return set != 0;
+    host_difficulty_restore("lobby address");  // the saving release would write the host's values to the file
+    opt::Tree t;
+    if (!t.ok()) return false;
+    const bool set = t.set(section, key, value);
+    t.save_on_close();
+    return set;
 }
 
 void* item_iface(int item, int type) {
@@ -426,6 +394,7 @@ void start_host() {
     }
     LOG("lobby: hosting as \"%s\" on port %u", cs.c_str(), static_cast<unsigned>(kLobbyPort));
     reset_session_state();
+    host_difficulty_host_refresh();  // the first roster already carries the host's difficulty
     post(kCmdGoTo, CN().kHost);
 }
 
@@ -558,6 +527,7 @@ struct Roster {
     uint64_t age_ms = 0;
     std::wstring host_callsign;
     std::wstring summary[3];
+    std::wstring difficulty_line;  // join: the host's difficulty line for the newest roster
     size_t count = 0;
     net::LobbyRow rows[net::kLobbyRows] = {};
     size_t flight_count = 0;
@@ -592,6 +562,8 @@ Roster read_roster(bool host) {
     } else {
         net::LobbyRosterMsg m;
         if (!world_lobby_roster(&m, &r.rtt_ms, &r.age_ms)) return r;
+        host_difficulty_note_roster(m);
+        r.difficulty_line = hostdiff::pilot_line((m.difficulty_flags & 1) != 0, m.difficulty[0]);
         r.have = true;
         r.members = m.members;
         r.you = m.your_seat == net::kNoSeat ? -1 : m.your_seat;
@@ -777,6 +749,7 @@ void show_roster(const Roster& r) {
              : !g_model.named        ? L"Waiting for the host's mission file..."
              : g_tab == P::Tab::Flights ? L"Pick a flight, then a free seat on the left."
                                         : L"Click a pilot to open their flight.");
+    if (!host) set_text(SS().kDiffLine, r.difficulty_line.c_str());
     const std::wstring players = std::to_wstring(r.clients) + (r.clients == 1 ? L" player joined" : L" players joined");
     if (host) {
         uint16_t port = 0;
@@ -831,8 +804,30 @@ void show_join_ready() {
     set_text(SS().kReadyOn, brief::ready_label(false, g_ready).c_str());
 }
 
+int g_host_diff_shown = -1;  // host screen: what the toggle shows (-1 unknown)
+
+/// <summary>Host screen: the toggle reads like the join screen's Ready: the label, or the blue tick text over it when On.</summary>
+void show_host_diff() {
+    const int now = host_difficulty_host_flag() ? 1 : 0;
+    if (g_host_diff_shown == now) return;
+    g_host_diff_shown = now;
+    set_text(SS().kDiffLabel, now ? L"" : hostdiff::toggle_text(false, brief::kFontHasGlyphs).c_str());
+    set_text(SS().kDiffOn, now ? hostdiff::toggle_text(true, brief::kFontHasGlyphs).c_str() : L"");
+}
+
+/// <summary>Host screen: flips "Pilots use my difficulty", writes it to Options.ini and tells the lobby host.</summary>
+void toggle_host_diff() {
+    const bool on = !host_difficulty_host_flag();
+    if (!write_option(hostdiff::kHostFlagSection, hostdiff::kHostFlagKey, on ? L"1" : L"0"))
+        LOG("lobby: pilots use my difficulty: Options.ini not available; kept for this session only");
+    host_difficulty_host_set_flag(on);
+    LOG("lobby: pilots use my difficulty: %s", on ? "On" : "Off");
+    show_host_diff();
+}
+
 void session_frame() {
     if (g_screen == Screen::Join) show_join_ready();
+    if (g_screen == Screen::Host) show_host_diff();
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
     if (g_screen == Screen::Host) {
@@ -917,6 +912,7 @@ void session_frame() {
                     g_ready_mission = 0;
                     world_lobby_ready(false, 0);
                     set_status(L"Launching...");
+                    host_difficulty_apply_for_flight();
                     post(kCmdLeave, 1);
                     return;
                 }
@@ -1062,12 +1058,13 @@ void host_briefing(int item) {
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
     // The item numbers come from the ini at run time, so the switch is over which item it is.
-    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, TabFlights, TabPilots };
+    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, HostDifficulty, TabFlights, TabPilots };
     const auto& ss = SS();
     const Click which = item == ss.kLeave          ? Click::Leave
                         : item == ss.kAction       ? Click::Action
                         : item == ss.kMissionButton ? Click::Mission
                         : item == ss.kHostBriefing ? Click::HostBriefing
+                        : host && item == ss.kDiffButton ? Click::HostDifficulty
                         : item == ss.kTabFlights   ? Click::TabFlights
                         : item == ss.kTabPilots    ? Click::TabPilots
                         : ss.row_of_button(item) >= 0 ? Click::Seat
@@ -1124,6 +1121,9 @@ void session_click(int item) {
             break;
         case Click::HostBriefing:
             if (host) host_briefing(item);
+            break;
+        case Click::HostDifficulty:
+            toggle_host_diff();
             break;
         case Click::TabFlights:
         case Click::TabPilots: {
@@ -1264,6 +1264,9 @@ void init_connect_screen() {
 
 void init_session_screen() {
     g_join_ready_shown = -1;
+    g_host_diff_shown = -1;
+    if (g_screen == Screen::Host) host_difficulty_host_refresh();
+    else set_text(SS().kDiffLine, L"");  // blank until the first roster
     const bool host = g_screen == Screen::Host;
     const NetRole role = net_session_role();
     g_next_roster = 0;
@@ -1726,6 +1729,7 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
     }
     pin_this_module();
     guard_fly(g_mnu);  // before any session
+    host_difficulty_restore("lobby screen");  // a flight that never started leaves the host's values in the tree
     lobby_debrief_closed();
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {

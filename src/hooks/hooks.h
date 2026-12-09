@@ -328,6 +328,24 @@ void lobby_loadout_event_leave();
 void lobby_flow_on_modules_loaded();
 /// <summary>host_exit_gate.cpp: FlightEngine.dll's EXIT_FLIGHT callback, for the host's two-press Esc.</summary>
 void host_exit_on_modules_loaded();
+/// <summary>host_difficulty.cpp: FlightEngine.dll's flight unload, where the pilot's own difficulty comes back.</summary>
+void host_difficulty_on_modules_loaded();
+/// <summary>host_difficulty.cpp, client, menu thread, every roster: keeps the newest flag and block.</summary>
+void host_difficulty_note_roster(const net::LobbyRosterMsg& m);
+/// <summary>host_difficulty.cpp, client, menu thread: when the newest roster says pilots use the host's difficulty and the
+/// block is valid, puts the host's ten values in the in-memory Options.ini (the pilot's own are kept for the restore).</summary>
+void host_difficulty_apply_for_flight();
+/// <summary>host_difficulty.cpp: puts the pilot's own values back if a swap is active (no-op and no log otherwise). where is
+/// one of: flight unload, options, lobby address, lobby screen, session end, exit. Off the menu thread the restore waits for
+/// the next call on it (except "exit").</summary>
+void host_difficulty_restore(const char* where);
+/// <summary>host_difficulty.cpp, host, menu thread: reads the toggle, Simulation and the ten keys from the Options.ini tree, keeps
+/// them and hands them to the lobby host. Called when hosting starts and after an Options page is left; never per frame.</summary>
+void host_difficulty_host_refresh();
+/// <summary>host_difficulty.cpp: the cached toggle (On when missing or invalid).</summary>
+bool host_difficulty_host_flag();
+/// <summary>host_difficulty.cpp, host, menu thread: the toggle was flipped and written; caches it and hands it to the lobby host.</summary>
+void host_difficulty_host_set_flag(bool on);
 /// <summary>menu_hooks.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the text
 /// service the game last used; menu thread only. Null before the game used it, or when the key is unknown.</summary>
 const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
@@ -694,6 +712,9 @@ bool host_mission_lacks(uint32_t mission_id, HostMissionReport* out);
 uint8_t host_lobby_seat(int want_seat);
 void host_lobby_info(const char* const lines[3]);
 void host_lobby_launch(uint32_t launch_seq);
+/// <summary>Menu thread: the host's difficulty for every roster (whether pilots use it, Simulation, the ten keys). No-op unless
+/// hosting.</summary>
+void host_lobby_difficulty(bool pilots_use, const uint8_t block[11]);
 /// <summary>Hosting a lobby: the host has a briefing screen open (its roster row says so).</summary>
 void host_lobby_briefing(bool briefing);
 /// <summary>Game thread, at the flight's start: the hosting lobby's seat for the host among the mission's seats (seat

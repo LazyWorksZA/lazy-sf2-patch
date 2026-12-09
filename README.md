@@ -92,7 +92,7 @@ The release notes also list each file's SHA-256.
 
 Multiplayer comes in this order:
 
-1. **Co-op single missions** (in alpha test as 1.3.0). Done: a shared mission world with weapons and damage; encrypted, password-protected sessions of up to 16 pilots; a lobby with seats in any friendly flight; a shared briefing where each flight lead edits the route; shared loadouts. Next: two-PC testing, then the 1.3.0 release.
+1. **Co-op single missions** (in alpha test as 1.3.0). Done: a shared mission world with weapons and damage; encrypted, password-protected sessions of up to 16 pilots; a lobby with seats in any friendly flight; a shared briefing where each flight lead edits the route; shared loadouts; the host's difficulty for every pilot. Next: two-PC testing, then the 1.3.0 release.
 2. Co-op campaigns.
 3. PvP dogfights.
 
