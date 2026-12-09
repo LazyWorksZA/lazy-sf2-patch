@@ -6667,8 +6667,66 @@ void sim_host_clock_tests() {
             tprintf("    jitter repro, %s stamps: median offset %.2f m, max along-track deviation %.3f m (%zu steps)\n",
                     cs == 0 ? "raw wall-based" : "SimHostClock", med, worst, err.size());
         }
-        expect(dev[0] > 2.0, "the bug: stamping with the wall-based estimate, the jet jitters by over 2 m along its path");
+        expect(dev[0] > 1.5 && dev[0] > 10.0 * dev[1],
+               "the bug: stamping with the wall-based estimate, the jet jitters by over 1.5 m along its path, over 10 x SimHostClock's");
         expect(dev[1] < 0.3, "stamping with SimHostClock, the jitter is under 0.3 m");
+    }
+    {  // (i) a host pause: the sim keeps stepping
+        SimHostClock c;
+        double sim = 0, est = 10.0, prev = -1e9;
+        bool mono = true;
+        auto rd = [&](bool held) {
+            const double r = c.read(sim, est, held);
+            if (r < prev) mono = false;
+            prev = r;
+            return r;
+        };
+        for (int i = 0; i < 600; ++i, sim += 1.0 / 120, est += 1.0 / 120) rd(false);
+        const double frozen_est = est;
+        for (int i = 0; i < 360; ++i, sim += 1.0 / 120) rd(true);  // 3 s
+        est = frozen_est + 1.0 / 120;
+        const double r = rd(false);
+        expect(mono && c.steps() == 0 && std::fabs(r - est) < 0.001,
+               "host hold of 3 s: the output never decreases, no step, and it equals the estimate at the next read after");
+    }
+    {  // (ii) a negative estimate jump without reset()
+        SimHostClock c;
+        double sim = 0, est = 10.0, prev = -1e9;
+        bool mono = true;
+        for (int i = 0; i < 1200; ++i, sim += 1.0 / 120, est += 1.0 / 120) {
+            if (i == 600) est -= 0.5;
+            const double r = c.read(sim, est);
+            if (r < prev) mono = false;
+            prev = r;
+        }
+        expect(mono, "an estimate jump of -0.5 s: the output never decreases");
+    }
+    {  // (iii) a slow sim, 0.9 x real time
+        SimHostClock c;
+        double worst_lag = 0;
+        for (int i = 0; i < 20 * 120; ++i) {
+            const double real = i / 120.0;
+            const double r = c.read(0.9 * real, 10.0 + real);
+            if (real >= 5.0) worst_lag = (std::max)(worst_lag, 10.0 + real - r);
+        }
+        tprintf("    slow sim: %d jump(s), worst lag after 5 s %.1f ms\n", c.steps(), worst_lag * 1e3);
+        expect(c.steps() <= 1 && worst_lag < 0.06, "a sim at 0.9 x real time for 20 s: at most 1 jump, lag under 60 ms after 5 s");
+    }
+    {  // (iv) a one-off 300 ms hitch
+        SimHostClock c;
+        double sim = 0, est = 10.0, prev = -1e9, r = 0;
+        bool mono = true;
+        for (int i = 0; i < 600; ++i, sim += 1.0 / 120, est += 1.0 / 120) c.read(sim, est);
+        sim -= 0.3;  // the sim loses 300 ms against the estimate
+        double t_close = -1;
+        for (int i = 0; i < 360; ++i, sim += 1.0 / 120, est += 1.0 / 120) {
+            r = c.read(sim, est);
+            if (r < prev) mono = false;
+            prev = r;
+            if (t_close < 0 && std::fabs(est - r) < 0.01) t_close = i / 120.0;
+        }
+        tprintf("    hitch: within 10 ms after %.2f s\n", t_close);
+        expect(mono && t_close >= 0 && t_close < 1.5, "a 300 ms hitch: the output catches up within 10 ms in 1.5 s, never decreasing");
     }
 }
 

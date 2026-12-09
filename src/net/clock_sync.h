@@ -223,23 +223,42 @@ private:
 /// <summary>
 /// Host time locked to the local simulation clock: sim_t + an offset that follows the wall-based estimate slowly, so
 /// readings advance exactly with the simulation steps (stamps match positions, however the game bunches its steps
-/// within a frame) while drift and clock corrections still come through. The output never goes backwards while sim_t
-/// advances. A gap to the estimate over ClockSync::kJump re-anchors at once (counted in steps()).
+/// within a frame) while drift and clock corrections still come through. The output never goes backwards, except
+/// when reset() is called or the sim clock itself goes back: a negative gap holds the output until sim_t + offset
+/// passes it. A gap over ClockSync::kJump re-anchors at once (counted in steps()). A sim that runs behind the estimate
+/// by more than kCatchUp closes the gap faster. While the host's clock is held (a pause) the offset does not move and
+/// the output holds; the first read after it re-anchors silently on the estimate.
 /// </summary>
 class SimHostClock {
 public:
     static constexpr double kTau = 2.0;       // seconds of sim time over which the offset follows the estimate
     static constexpr double kMaxSlew = 0.05;  // at most this fraction of the sim time elapsed, per read
+    static constexpr double kCatchUp = 0.03;  // a sim behind the estimate by more than this closes the gap faster:
+    static constexpr double kCatchTau = 0.25;
+    static constexpr double kCatchSlew = 0.5;
 
     /// <param name="estimate">The wall-based host time (HostClock::read).</param>
-    double read(double sim_t, double estimate) {
+    /// <param name="held">True while the host's clock is frozen (HostClock::held()).</param>
+    double read(double sim_t, double estimate, bool held = false) {
         if (!started_) {
             started_ = true;
+            held_ = held;
             offset_ = estimate - sim_t;
+            last_out_ = estimate;
         } else {
             const double d = sim_t - last_sim_;
-            if (d == 0.0) return last_out_;
-            if (d < 0.0) {
+            if (held) {
+                held_ = true;
+                last_sim_ = sim_t;
+                if (estimate > last_out_) last_out_ = estimate;
+                return last_out_;
+            }
+            if (held_) {  // the pause is over: re-anchor without a step
+                held_ = false;
+                offset_ = estimate - sim_t;
+            } else if (d == 0.0) {
+                return last_out_;
+            } else if (d < 0.0) {
                 offset_ = estimate - sim_t;
                 ++steps_;
             } else {
@@ -248,15 +267,18 @@ public:
                     offset_ = estimate - sim_t;
                     ++steps_;
                 } else {
-                    double delta = gap * (d / kTau < 1.0 ? d / kTau : 1.0);
-                    const double lim = kMaxSlew * d;
+                    const bool catch_up = gap > kCatchUp;
+                    const double tau = catch_up ? kCatchTau : kTau;
+                    double delta = gap * (d / tau < 1.0 ? d / tau : 1.0);
+                    const double lim = (catch_up ? kCatchSlew : kMaxSlew) * d;
                     delta = delta > lim ? lim : (delta < -lim ? -lim : delta);
                     offset_ += delta;
                 }
             }
         }
         last_sim_ = sim_t;
-        last_out_ = sim_t + offset_;
+        const double out = sim_t + offset_;
+        if (out > last_out_) last_out_ = out;
         return last_out_;
     }
 
@@ -266,7 +288,7 @@ public:
     int steps() const { return steps_; }
 
 private:
-    bool started_ = false;
+    bool started_ = false, held_ = false;
     int steps_ = 0;
     double offset_ = 0, last_sim_ = 0, last_out_ = 0;
 };

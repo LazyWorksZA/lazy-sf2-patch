@@ -248,6 +248,18 @@ void reset_jets() {
     g_tick.reset();
 }
 
+/// <summary>
+/// Host time for a game step: the sim-locked clock while the player's jet steps the simulation (or the pass hook runs the
+/// clock); otherwise the wall-based estimate, and the sim-locked clock starts again when the sim steps next.
+/// </summary>
+double sim_host_now(double est) {
+    if (!sim_clock_on_pass() && sim_live_player_object() == nullptr) {
+        g_sclock.reset();
+        return est;
+    }
+    return g_sclock.read(sim_game_time(), est, g_hclock.held());
+}
+
 /// <summary>Reads the shared clock for this step, and logs and acts on its changes.</summary>
 void refresh_clock(double wall) {
     g_snap_ok = g_core->clock_snapshot(&g_snap);
@@ -256,15 +268,26 @@ void refresh_clock(double wall) {
         return;
     }
     const double est = g_hclock.read(wall, g_snap);
-    const int sim_steps = g_sclock.steps();
-    g_now = g_sclock.read(sim_game_time(), est);
+    g_now = sim_host_now(est);
     const unsigned ev = g_watch.update(g_snap, g_hclock, wall);
     if (ev & cl::ClockWatch::kReset) {
         g_sclock.reset();
-        g_now = g_sclock.read(sim_game_time(), est);
+        g_now = sim_host_now(est);
     }
-    if (g_sclock.steps() != sim_steps)
-        LOG("net: client: sim-locked host clock re-anchored (gap over %.0f ms)", net::ClockSync::kJump * 1000);
+    {  // rare: a re-anchor of the sim-locked clock, logged at most every 10 s with the count (not with a clock reset)
+        static int seen = 0, pending = 0;
+        static double last_log = -1e9;
+        const int n = g_sclock.steps();
+        if (n < seen) seen = n;
+        if (!(ev & cl::ClockWatch::kReset)) pending += n - seen;
+        seen = n;
+        if (pending > 0 && wall - last_log >= 10.0) {
+            LOG("net: client: sim-locked host clock re-anchored %d time(s) (gap over %.0f ms)", pending,
+                net::ClockSync::kJump * 1000);
+            pending = 0;
+            last_log = wall;
+        }
+    }
     g_hold = g_snap.on_hold(wall) || (!g_snap.have_pong() && !g_watch.synced());
     if (ev & cl::ClockWatch::kReset) {
         reset_jets();
@@ -542,9 +565,9 @@ void handle_state(const ClientEvent& e, double wall) {
     const int id = f.peer;
     Remote& r = g_rm[id];
     if (!r.known) return;  // the core passes only announced ids; this is the game side's own guard
-    // Its arrival in host time; never after this step's time (the HostClock may lag the raw estimate while it slews).
-    double t_rx = g_snap.now(e.wall_rx);
-    if (t_rx > g_now) t_rx = g_now;
+    // Its arrival in host time: this step's time, in the base the receivers' shown() times use (the drain runs in the
+    // player's step).
+    const double t_rx = g_now;
     uint8_t rb[net::kMaxMessage];
     const net::StateMsg s = net::state_from_frame(f, r.frame_seq.extend(f.seq), t_rx);
     if (world_client_tag()) world_frame_apply(f, r.h.obj);  // shared world only; kept while the peer has no avatar here
@@ -898,7 +921,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     const double wall = ClientCore::wall_now();
     for (int i = 0; i < kSources; ++i) {
         if (!avatar_is(g_rm[i].h, aircraft)) continue;
-        const double now = g_snap_ok ? g_sclock.read(sim_game_time(), g_hclock.read(wall, g_snap)) : g_now;
+        const double now = g_snap_ok ? sim_host_now(g_hclock.read(wall, g_snap)) : g_now;
         avatar_step(i, now, wall);
     }
 }
