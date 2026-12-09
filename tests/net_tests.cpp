@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -78,6 +79,8 @@
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
 #include "hooks/briefing_seat_logic.h"
+#include "hooks/device_slots.h"
+#include "hooks/joy_proxy.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include "bot_serve.h"
@@ -17579,6 +17582,540 @@ void mod_screen_splice_tests() {
     expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
 }
 
+void device_slots_tests() {
+    using namespace LazyWorks::SF2Patch::hooks::devslots;
+    namespace acmi = LazyWorks::SF2Patch::acmi;
+    std::printf("device slots\n");
+    const auto S = [](const char* product, const char* name, const char* guid, Shape sh = {}) {
+        return Seen{product, name, guid, sh};
+    };
+    const auto R = [](const char* product, const char* name, const char* guid) {
+        Record r;
+        r.product = product;
+        r.name = name;
+        r.guid = guid;
+        r.shape_known = true;
+        return r;
+    };
+    const auto ini_of = [](const std::string& t) {
+        return acmi::parse_ini(reinterpret_cast<const uint8_t*>(t.data()), t.size());
+    };
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")},
+                              {S("pedals", "pedals [1]", "{G2}"), S("stick", "stick [1]", "{G1}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0 && !p.records_changed,
+               "slots: a known device keeps its slot by GUID even when listed second");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")},
+                              {S("pedals", "pedals [1]", "{G2}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == -1 && p.slots[1].seen == 0,
+               "slots: a missing device keeps its slot as a stand-in");
+    }
+    {
+        Plan a = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [1]", "{G9}")});
+        Plan b = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [3]", "{G9}")});
+        expect(a.slots.size() == 1 && a.slots[0].seen == 0 && a.slots[0].record.guid == "{G9}" && a.records_changed &&
+                   b.slots.size() == 1 && b.slots[0].seen == 0 && b.slots[0].record.name == "Saitek X52 [1]",
+               "slots: a GUID change falls back to the full name, then the product");
+    }
+    {
+        Plan p = assign_slots({R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")},
+                              {S("pedals", "P [2]", "{G2}"), S("pedals", "P [1]", "{G7}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0,
+               "slots: two identical devices are claimed once each");
+    }
+    {
+        // Windows renumbered the JoystickIDs: the GUIDs still pair each device with its slot, and the names stay.
+        Plan p = assign_slots({R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")},
+                              {S("pedals", "P [1]", "{G2}"), S("pedals", "P [2]", "{G1}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0 && p.slots[0].record.name == "P [1]" &&
+                   p.slots[1].record.name == "P [2]" && !p.records_changed,
+               "slots: two identical sticks keep their recorded names when the JoystickIDs swap");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}")}, {S("stick", "stick [2]", "{G1}")});
+        expect(p.slots.size() == 1 && p.slots[0].seen == 0 && p.slots[0].record.name == "stick [1]" && !p.records_changed,
+               "slots: a matched record keeps its name when the device reports a new one");
+    }
+    {
+        std::vector<Seen> many;
+        for (size_t i = 0; i < kMaxSlots + 2; ++i) many.push_back(S("stick", "stick", ("{G" + std::to_string(i) + "}").c_str()));
+        Plan p = assign_slots({}, many);
+        expect(p.slots.size() == kMaxSlots && p.dropped.size() == 2 && p.dropped[0] == static_cast<int>(kMaxSlots),
+               "slots: devices beyond the slot limit are reported as dropped");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}")},
+                              {S("stick", "stick [1]", "{G1}"), S("throttle", "throttle [1]", "{G3}")});
+        expect(p.slots.size() == 2 && p.slots[1].record.product == "throttle" && p.records_changed,
+               "slots: a new device is appended");
+    }
+    {
+        const auto recs = records_from_map(ini_of(
+            "[DeviceName]\r\nJOYSTICK01=Saitek Pro Flight Rudder Pedals [2]\r\nJOYSTICK02=Stick [1]\r\n"));
+        Shape sh;
+        sh.axes = 0x3;
+        sh.buttons = 12;
+        sh.povs = 1;
+        bool ok = recs.size() == 2 && recs[0].product == "Saitek Pro Flight Rudder Pedals" &&
+                  recs[0].name == "Saitek Pro Flight Rudder Pedals [2]" && !recs[0].shape_known &&
+                  recs[0].shape.axes == 0x377 && recs[0].shape.buttons == 32 && recs[0].shape.povs == 4;
+        if (ok) {
+            Plan p = assign_slots(recs, {S("Stick", "Stick [1]", "{G5}", sh)});
+            ok = p.slots.size() == 2 && p.slots[1].seen == 0 && p.slots[1].record.shape.buttons == 12 &&
+                 p.slots[1].record.shape_known && p.slots[1].record.guid == "{G5}" && p.records_changed &&
+                 p.slots[0].seen == -1 && p.slots[0].record.shape.buttons == 32;
+        }
+        expect(ok, "slots: a map-only device keeps its slot with a full shape");
+    }
+    {
+        Record a = R("Th\xc3\xbcrmaster", "Th\xc3\xbcrmaster [1]", "{AAAAAAAA-0000-0000-0000-000000000001}");
+        a.shape.axes = 0x307;
+        a.shape.buttons = 24;
+        a.shape.povs = 1;
+        Record b = R("Plain", "Plain [2]", "");
+        b.shape_known = false;
+        const std::string text = format_records({a, b});
+        int skipped = -1;
+        const auto back = parse_records(ini_of(text), &skipped);
+        expect(skipped == 0 && back.size() == 2 && back[0].product == a.product && back[0].name == a.name &&
+                   back[0].guid == a.guid && back[0].shape_known && back[0].shape.axes == 0x307 &&
+                   back[0].shape.buttons == 24 && back[0].shape.povs == 1 && back[1].product == "Plain" &&
+                   back[1].name == "Plain [2]" && back[1].guid.empty() && !back[1].shape_known,
+               "slots: records round-trip through devices.ini");
+    }
+    {
+        int skipped = 0;
+        const auto recs = parse_records(
+            ini_of("[Device001]\r\nName=Bad [1]\r\nAxes=zz\r\n\r\n[Device002]\r\nProduct=Good\r\nName=Good [1]\r\n"),
+            &skipped);
+        expect(recs.size() == 1 && skipped == 1 && recs[0].product == "Good", "slots: a bad record is skipped");
+    }
+    expect(product_of("A [12]") == "A" && product_of("A [x]") == "A [x]" && product_of("A") == "A",
+           "slots: product_of strips only a trailing bracket number");
+}
+
+namespace {
+
+/// A scripted real device for the proxy tests.
+class FakeJoy final : public IDirectInputDevice8W {
+public:
+    std::vector<std::string> calls;
+    LONG refs = 1;
+    DIJOYSTATE state{};
+    HRESULT state_hr = DI_OK;
+    HRESULT poll_hr = DI_OK;
+    int state_fail_count = 0;
+    std::vector<std::pair<LONG, LONG>> ranges;
+    std::vector<DWORD> deadzones, saturations;
+    HWND coop_hwnd = nullptr;
+    DWORD coop_flags = 0;
+    const DIDATAFORMAT* fmt = nullptr;
+
+    STDMETHOD(QueryInterface)(REFIID, LPVOID*) override { return E_NOINTERFACE; }
+    STDMETHOD_(ULONG, AddRef)() override { return static_cast<ULONG>(++refs); }
+    STDMETHOD_(ULONG, Release)() override { return static_cast<ULONG>(--refs); }
+    STDMETHOD(GetCapabilities)(LPDIDEVCAPS) override { return E_FAIL; }
+    STDMETHOD(EnumObjects)(LPDIENUMDEVICEOBJECTSCALLBACKW, LPVOID, DWORD) override { return DI_OK; }
+    STDMETHOD(GetProperty)(REFGUID, LPDIPROPHEADER) override { return E_FAIL; }
+    STDMETHOD(SetProperty)(REFGUID prop, LPCDIPROPHEADER hdr) override {
+        if (&prop == &DIPROP_RANGE) {
+            const auto* r = reinterpret_cast<const DIPROPRANGE*>(hdr);
+            calls.push_back("range");
+            ranges.emplace_back(r->lMin, r->lMax);
+        } else if (&prop == &DIPROP_DEADZONE) {
+            calls.push_back("deadzone");
+            deadzones.push_back(reinterpret_cast<const DIPROPDWORD*>(hdr)->dwData);
+        } else if (&prop == &DIPROP_SATURATION) {
+            calls.push_back("saturation");
+            saturations.push_back(reinterpret_cast<const DIPROPDWORD*>(hdr)->dwData);
+        }
+        return DI_OK;
+    }
+    STDMETHOD(Acquire)() override {
+        calls.push_back("acquire");
+        return DI_OK;
+    }
+    STDMETHOD(Unacquire)() override {
+        calls.push_back("unacquire");
+        return DI_OK;
+    }
+    STDMETHOD(GetDeviceState)(DWORD cb, LPVOID data) override {
+        if (state_fail_count > 0) {
+            --state_fail_count;
+            return DIERR_INPUTLOST;
+        }
+        if (FAILED(state_hr)) return state_hr;
+        std::memcpy(data, &state, cb < sizeof state ? cb : sizeof state);
+        return DI_OK;
+    }
+    STDMETHOD(GetDeviceData)(DWORD, LPDIDEVICEOBJECTDATA, LPDWORD, DWORD) override { return E_FAIL; }
+    STDMETHOD(SetDataFormat)(LPCDIDATAFORMAT f) override {
+        calls.push_back("format");
+        fmt = f;
+        return DI_OK;
+    }
+    STDMETHOD(SetEventNotification)(HANDLE) override { return E_FAIL; }
+    std::function<void()> on_coop;
+    STDMETHOD(SetCooperativeLevel)(HWND h, DWORD f) override {
+        if (on_coop) on_coop();
+        calls.push_back("coop");
+        coop_hwnd = h;
+        coop_flags = f;
+        return DI_OK;
+    }
+    STDMETHOD(GetObjectInfo)(LPDIDEVICEOBJECTINSTANCEW obj, DWORD, DWORD) override {
+        wcscpy_s(obj->tszName, L"Real");
+        return DI_OK;
+    }
+    bool info_ok = false;
+    GUID info_product{};
+    DWORD info_type = 0;
+    STDMETHOD(GetDeviceInfo)(LPDIDEVICEINSTANCEW info) override {
+        if (!info_ok) return E_FAIL;
+        info->guidProduct = info_product;
+        info->dwDevType = info_type;
+        return DI_OK;
+    }
+    STDMETHOD(RunControlPanel)(HWND, DWORD) override { return E_FAIL; }
+    STDMETHOD(Initialize)(HINSTANCE, DWORD, REFGUID) override { return E_FAIL; }
+    STDMETHOD(CreateEffect)(REFGUID, LPCDIEFFECT, LPDIRECTINPUTEFFECT*, LPUNKNOWN) override { return E_FAIL; }
+    STDMETHOD(EnumEffects)(LPDIENUMEFFECTSCALLBACKW, LPVOID, DWORD) override { return E_FAIL; }
+    STDMETHOD(GetEffectInfo)(LPDIEFFECTINFOW, REFGUID) override { return E_FAIL; }
+    STDMETHOD(GetForceFeedbackState)(LPDWORD) override { return E_FAIL; }
+    STDMETHOD(SendForceFeedbackCommand)(DWORD) override { return E_FAIL; }
+    STDMETHOD(EnumCreatedEffectObjects)(LPDIENUMCREATEDEFFECTOBJECTSCALLBACK, LPVOID, DWORD) override { return E_FAIL; }
+    STDMETHOD(Escape)(LPDIEFFESCAPE) override { return E_FAIL; }
+    STDMETHOD(Poll)() override { return poll_hr; }
+    STDMETHOD(SendDeviceData)(DWORD, LPCDIDEVICEOBJECTDATA, LPDWORD, DWORD) override { return E_FAIL; }
+    STDMETHOD(EnumEffectsInFile)(LPCWSTR, LPDIENUMEFFECTSINFILECALLBACK, LPVOID, DWORD) override { return E_FAIL; }
+    STDMETHOD(WriteEffectToFile)(LPCWSTR, DWORD, LPDIFILEEFFECT, DWORD) override { return E_FAIL; }
+    STDMETHOD(BuildActionMap)(LPDIACTIONFORMATW, LPCWSTR, DWORD) override { return E_FAIL; }
+    STDMETHOD(SetActionMap)(LPDIACTIONFORMATW, LPCWSTR, DWORD) override { return E_FAIL; }
+    STDMETHOD(GetImageInfo)(LPDIDEVICEIMAGEINFOHEADERW) override { return E_FAIL; }
+};
+
+BOOL CALLBACK collect_axes(LPCDIDEVICEOBJECTINSTANCEW obj, LPVOID ref) {
+    static_cast<std::vector<GUID>*>(ref)->push_back(obj->guidType);
+    return DIENUM_CONTINUE;
+}
+
+void set_range(LazyWorks::SF2Patch::hooks::JoyProxy* p, LONG lo, LONG hi) {
+    DIPROPRANGE r{};
+    r.diph.dwSize = sizeof r;
+    r.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    r.diph.dwHow = DIPH_DEVICE;
+    r.lMin = lo;
+    r.lMax = hi;
+    p->SetProperty(DIPROP_RANGE, &r.diph);
+}
+
+void set_dword(LazyWorks::SF2Patch::hooks::JoyProxy* p, REFGUID prop, DWORD v) {
+    DIPROPDWORD d{};
+    d.diph.dwSize = sizeof d;
+    d.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+    d.diph.dwHow = DIPH_DEVICE;
+    d.dwData = v;
+    p->SetProperty(prop, &d.diph);
+}
+
+}  // namespace
+
+void joy_proxy_tests() {
+    using LazyWorks::SF2Patch::hooks::JoyProxy;
+    using LazyWorks::SF2Patch::hooks::devslots::Shape;
+    std::printf("joy proxy\n");
+    constexpr GUID kProduct = {0x11223344, 0x5566, 0x7788, {1, 2, 3, 4, 5, 6, 7, 8}};
+    DIDATAFORMAT fmt{};
+    fmt.dwSize = sizeof fmt;
+    fmt.dwObjSize = sizeof(DIOBJECTDATAFORMAT);
+    fmt.dwDataSize = sizeof(DIJOYSTATE);
+
+    {
+        JoyProxy* p = JoyProxy::create(1, L"Stick", L"Stick [3]", kProduct, DI8DEVTYPE_JOYSTICK, Shape{0x3, 12, 1});
+        DIDEVICEINSTANCEW info{};
+        info.dwSize = sizeof info;
+        const bool info_ok = p->GetDeviceInfo(&info) == DI_OK && std::wstring(info.tszProductName) == L"Stick" &&
+                             std::wstring(info.tszInstanceName) == L"Stick [3]" &&
+                             IsEqualGUID(info.guidProduct, kProduct) && info.guidInstance.Data1 == 0x4C415A59 &&
+                             info.guidInstance.Data4[7] == 1;
+        DIPROPDWORD id{};
+        id.diph.dwSize = sizeof id;
+        id.diph.dwHeaderSize = sizeof(DIPROPHEADER);
+        id.diph.dwHow = DIPH_DEVICE;
+        const bool id_ok = p->GetProperty(DIPROP_JOYSTICKID, &id.diph) == DI_OK && id.dwData == 2;
+        DIDEVCAPS caps{};
+        caps.dwSize = sizeof caps;
+        const bool caps_ok = p->GetCapabilities(&caps) == DI_OK && caps.dwButtons == 12 && caps.dwPOVs == 1 &&
+                             caps.dwAxes == 2;
+        std::vector<GUID> axes;
+        p->EnumObjects(collect_axes, &axes, DIDFT_AXIS);
+        const bool axes_ok = axes.size() == 2 && axes[0].Data1 == 0xA36D02E0 && axes[1].Data1 == 0xA36D02E1;
+        expect(info_ok && id_ok && caps_ok && axes_ok, "proxy: a stand-in reports its recorded name, id and shape");
+        expect(p->Release() == 0, "proxy: Release frees an unattached proxy");
+    }
+    {
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        set_range(p, -10000, 10000);
+        DIJOYSTATE s;
+        std::memset(&s, 0x55, sizeof s);
+        const HRESULT hr = p->GetDeviceState(sizeof s, &s);
+        bool neutral = hr == DI_OK && s.lX == 0 && s.lY == 0 && s.lZ == 0 && s.lRx == 0 && s.lRy == 0 && s.lRz == 0 &&
+                       s.rglSlider[0] == 0 && s.rglSlider[1] == 0;
+        for (DWORD pov : s.rgdwPOV) neutral = neutral && pov == 0xFFFFFFFF;
+        for (BYTE b : s.rgbButtons) neutral = neutral && b == 0;
+        expect(neutral && p->Acquire() == DI_OK && p->Poll() == DI_OK && p->Unacquire() == DI_OK,
+               "proxy: a stand-in reads neutral");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        fake.state.lX = 1234;
+        fake.state.rgbButtons[3] = 0x80;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        p->SetCooperativeLevel(reinterpret_cast<HWND>(0x1234), 5);
+        set_range(p, -10000, 10000);
+        set_dword(p, DIPROP_DEADZONE, 0);
+        set_dword(p, DIPROP_SATURATION, 10000);
+        p->Acquire();
+        p->attach(&fake);
+        const bool order = fake.calls.size() == 6 && fake.calls[0] == "format" && fake.calls[1] == "coop" &&
+                           fake.calls[2] == "range" && fake.calls[3] == "deadzone" && fake.calls[4] == "saturation" &&
+                           fake.calls[5] == "acquire";
+        const bool values = fake.fmt == &fmt && fake.coop_hwnd == reinterpret_cast<HWND>(0x1234) &&
+                            fake.coop_flags == 5 && fake.ranges.size() == 1 && fake.ranges[0].first == -10000 &&
+                            fake.ranges[0].second == 10000 && fake.deadzones.size() == 1 && fake.deadzones[0] == 0 &&
+                            fake.saturations.size() == 1 && fake.saturations[0] == 10000;
+        DIJOYSTATE s{};
+        const bool state = p->GetDeviceState(sizeof s, &s) == DI_OK && s.lX == 1234 && s.rgbButtons[3] == 0x80;
+        expect(p->attached() && order && values && state, "proxy: attach replays the setup onto the real device");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        p->SetCooperativeLevel(reinterpret_cast<HWND>(0x1234), 5);
+        bool free_during_setup = false;
+        std::atomic<bool> read_done{false};
+        std::thread reader;
+        fake.on_coop = [&] {  // a game-thread read must not block while attach replays the setup
+            reader = std::thread([&] {
+                DIJOYSTATE s{};
+                p->GetDeviceState(sizeof s, &s);
+                read_done = true;
+            });
+            for (int i = 0; i < 200 && !read_done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            free_during_setup = read_done;
+        };
+        p->attach(&fake);
+        reader.join();
+        expect(free_during_setup && p->attached(), "proxy: attach does its setup without holding the lock");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        fake.state_hr = DIERR_INPUTLOST;
+        fake.poll_hr = DIERR_INPUTLOST;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        set_range(p, 0, 65535);
+        p->attach(&fake);
+        DIJOYSTATE s;
+        std::memset(&s, 0x55, sizeof s);
+        const bool ok = p->Poll() == DI_OK && p->GetDeviceState(sizeof s, &s) == DI_OK && s.lX == 32767 &&
+                        s.rgdwPOV[0] == 0xFFFFFFFF && s.rgbButtons[0] == 0;
+        expect(ok, "proxy: a failing real device reads as neutral, DI_OK");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        fake.state.lX = 9000;
+        fake.state.rgbButtons[0] = 0x80;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        set_range(p, -10000, 10000);
+        p->attach(&fake);
+        DIJOYSTATE s{};
+        p->GetDeviceState(sizeof s, &s);
+        const bool held = s.lX == 9000 && s.rgbButtons[0] == 0x80;
+        p->detach();
+        p->GetDeviceState(sizeof s, &s);
+        expect(held && !p->attached() && s.lX == 0 && s.rgbButtons[0] == 0 && fake.refs == 1,
+               "proxy: detach releases buttons and centres axes");
+        p->Release();
+    }
+    {
+        JoyProxy* p = JoyProxy::create(1, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{0x43, 4, 1});
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        const bool x = p->GetObjectInfo(&o, 0, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E0 &&
+                       o.dwOfs == 0 && std::wstring(o.tszName) == L"X Axis" && (o.dwType & DIDFT_ABSAXIS);
+        o = {};
+        o.dwSize = sizeof o;
+        const bool y = p->GetObjectInfo(&o, 4, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E1 &&
+                       std::wstring(o.tszName) == L"Y Axis";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool rz = p->GetObjectInfo(&o, 20, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E3 &&
+                        std::wstring(o.tszName) == L"Z Rotation";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool pov = p->GetObjectInfo(&o, 32, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02F2 &&
+                         std::wstring(o.tszName) == L"Hat Switch";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool btn = p->GetObjectInfo(&o, 48 + 3, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02F0 &&
+                         std::wstring(o.tszName) == L"Button 4" && (o.dwType & DIDFT_PSHBUTTON);
+        o = {};
+        o.dwSize = sizeof o;
+        const bool no_z = p->GetObjectInfo(&o, 8, DIPH_BYOFFSET) == DIERR_OBJECTNOTFOUND;
+        const bool no_btn = p->GetObjectInfo(&o, 48 + 4, DIPH_BYOFFSET) == DIERR_OBJECTNOTFOUND;
+        o.dwSize = 7;
+        const bool bad = p->GetObjectInfo(&o, 0, DIPH_BYOFFSET) == DIERR_INVALIDPARAM;
+        expect(x && y && rz && pov && btn && no_z && no_btn && bad,
+               "proxy: a stand-in answers GetObjectInfo for a recorded axis, button and POV");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        JoyProxy* p = JoyProxy::create(1, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{0x43, 4, 1});
+        p->attach(&fake);
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        expect(p->GetObjectInfo(&o, 8, DIPH_BYOFFSET) == DI_OK && std::wstring(o.tszName) == L"Real",
+               "proxy: an attached proxy forwards GetObjectInfo");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->attach(&fake);
+        const bool held = fake.refs == 2;
+        p->AddRef();
+        const bool first = p->Release() == 1 && fake.refs == 2;
+        const bool last = p->Release() == 0 && fake.refs == 1;
+        expect(held && first && last, "proxy: Release to zero frees the proxy and releases the real device once");
+    }
+    {
+        FakeJoy fake;
+        fake.state.lX = 777;
+        fake.state_fail_count = 1;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        p->Acquire();
+        p->attach(&fake);
+        fake.calls.clear();
+        DIJOYSTATE s{};
+        const bool ok = p->GetDeviceState(sizeof s, &s) == DI_OK && s.lX == 777 && fake.calls.size() == 1 &&
+                        fake.calls[0] == "acquire";
+        expect(ok, "proxy: a lost real device is re-acquired and read again");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        fake.info_ok = true;
+        fake.info_product = kProduct;
+        fake.info_type = 0x214;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick [1]", GUID{}, 0, Shape{});
+        DIDEVICEINSTANCEW before{};
+        before.dwSize = sizeof before;
+        p->GetDeviceInfo(&before);
+        p->attach(&fake);
+        DIDEVICEINSTANCEW after{};
+        after.dwSize = sizeof after;
+        p->GetDeviceInfo(&after);
+        expect(before.guidProduct.Data1 == 0 && before.dwDevType == 0 && IsEqualGUID(after.guidProduct, kProduct) &&
+                   after.dwDevType == 0x214 && std::wstring(after.tszInstanceName) == L"Stick [1]",
+               "proxy: attach gives a stand-in slot the real product GUID and type, and keeps the recorded name");
+        p->Release();
+    }
+    {
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        BYTE buf[40];
+        std::memset(buf, 0x55, sizeof buf);
+        bool zero = p->GetDeviceState(sizeof buf, buf) == DI_OK;
+        for (BYTE b : buf) zero = zero && b == 0;
+        expect(zero, "proxy: a read with a size other than 80 returns DI_OK and zeros");
+        p->Release();
+    }
+}
+
+void device_hotplug_tests() {
+    using namespace LazyWorks::SF2Patch::hooks::devslots;
+    using Kind = HotplugAction::Kind;
+    std::printf("device hotplug\n");
+    const auto S = [](const char* product, const char* name, const char* guid) {
+        return Seen{product, name, guid, {}};
+    };
+    const auto R = [](const char* product, const char* name, const char* guid) {
+        Record r;
+        r.product = product;
+        r.name = name;
+        r.guid = guid;
+        r.shape_known = true;
+        return r;
+    };
+    const std::vector<Record> recs = {R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")};
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, true}, {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].kind == Kind::Attach && d.actions[0].seen == 0 &&
+                   d.new_seen.empty(),
+               "hotplug: a device that appears attaches to its slot; one already attached is left alone");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true}, {S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].kind == Kind::Detach && d.actions[0].seen == -1,
+               "hotplug: a device that is gone detaches from its slot");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, false}, {}, false);
+        expect(d.actions.empty() && d.records == recs, "hotplug: a stand-in with nothing connected changes nothing");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true}, {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}")}, true);
+        expect(d.actions.size() == 2 && d.actions[0].kind == Kind::Reattach && d.actions[0].seen == 0 &&
+                   d.actions[1].kind == Kind::Reattach && d.actions[1].seen == 1,
+               "hotplug: after a removal a slot that stays attached is attached again");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true},
+                                           {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}"),
+                                            S("throttle", "throttle [1]", "{G3}")},
+                                           false);
+        expect(d.actions.empty() && d.new_seen.size() == 1 && d.new_seen[0] == 2 && d.records.size() == 2,
+               "hotplug: a device in no slot is reported and gets no slot this session");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, true}, {S("stick", "stick [1]", "{G9}"), S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].seen == 0 && d.records[0].guid == "{G9}" &&
+                   d.records != recs,
+               "hotplug: a stick that comes back with a new GUID matches by name and updates its record");
+    }
+    {
+        const std::vector<Record> twins = {R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")};
+        const HotplugDiff d = diff_hotplug(twins, {true, false}, {S("pedals", "P [1]", "{G1}")}, false);
+        const HotplugDiff e = diff_hotplug(twins, {false, false}, {S("pedals", "P [2]", "{G2}")}, false);
+        expect(d.actions.empty() && e.actions.size() == 1 && e.actions[0].slot == 1 && e.actions[0].kind == Kind::Attach,
+               "hotplug: two identical devices keep their own slots");
+    }
+    expect(hotplug_should_retry(true, false, 0, 0, true, false, 0) && hotplug_should_retry(true, false, 0, 0, true, false, 3) &&
+               !hotplug_should_retry(true, false, 0, 0, true, false, kHotplugMaxRetries),
+           "hotplug: an arrival with nothing attached is retried, 4 times at most");
+    expect(!hotplug_should_retry(true, false, 1, 0, true, true, 0) && !hotplug_should_retry(true, false, 0, 0, false, true, 0),
+           "hotplug: no retry once the slot is attached, or when no slot waits for a device");
+    expect(hotplug_should_retry(false, true, 0, 0, false, false, 0, true) && hotplug_should_retry(true, false, 0, 0, false, false, 3, true) &&
+               !hotplug_should_retry(false, true, 0, 0, false, false, kHotplugMaxRetries, true),
+           "hotplug: a failed check is retried whatever the event, 4 times at most");
+    expect(hotplug_should_retry(false, true, 0, 0, false, true, 1) && !hotplug_should_retry(false, true, 0, 1, true, true, 0) &&
+               !hotplug_should_retry(false, true, 0, 0, true, false, 0) && !hotplug_should_retry(false, false, 0, 0, true, true, 0),
+           "hotplug: a removal is retried until a slot detaches; no event, no retry");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     mod_screen_splice_tests();
@@ -17783,6 +18320,9 @@ int main(int argc, char** argv) {
     text_codec_tests();
     full_session_fetch_tests();
     player_epoch_tests();
+    device_slots_tests();
+    joy_proxy_tests();
+    device_hotplug_tests();
 
     return finish();
 }
