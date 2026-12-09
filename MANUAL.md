@@ -14,6 +14,8 @@ The mod adds these items to Options > Control:
 - **Pilot Twist.** When you look far to the side or behind, the view turns further and leans toward that side. This is the movement of a pilot who twists in the seat. The default is Off.
 - **Head Tracking...** opens the Head Tracking window (see below).
 
+The mod also keeps your controller bindings on the right device. There is no setting for this. The first time, it takes the order of your controllers from the control map. After that it remembers the order. If a controller is not connected when the game starts, its bindings stay in the map, but it sends no input. The keys for its axes still work. When you plug the controller in, it works at once, also during a flight. A controller that is new to the mod gets its place the next time you start the game. The mod does not change your control map. If you delete `%LOCALAPPDATA%\LazySF2Patch\devices.ini`, the mod takes the order from the control map again at the next start.
+
 ## Head Tracking window
 
 ![Head Tracking window](docs/images/head-tracking-popup.jpg)
