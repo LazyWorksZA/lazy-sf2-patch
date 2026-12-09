@@ -33,6 +33,7 @@ void notify() {
     tacview_recorder_on_modules_loaded();  // registers a step callback once; nothing runs unless tracking is on
     probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
     host_exit_on_modules_loaded();  // FlightEngine.dll: the lobby host's Esc asks twice while pilots fly
+    host_difficulty_on_modules_loaded();  // FlightEngine.dll: a pilot's own difficulty comes back at the flight unload
     world_on_modules_loaded();  // developer world tooling; does nothing unless LAZYSF2_WORLD_SAVE/LOAD is set
 }
 

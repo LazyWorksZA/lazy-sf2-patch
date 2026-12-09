@@ -157,6 +157,7 @@ bool net_session_join(const char* host, uint16_t port, const char* callsign, con
 }
 
 void net_session_close() {
+    host_difficulty_restore("session end");
     const NetRole role = g_role.exchange(NetRole::None);
     if (role == NetRole::None) return;
     if (role == NetRole::Host) host_session_stop();

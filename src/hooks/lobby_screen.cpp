@@ -23,6 +23,7 @@
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
 #include "hooks/mod_screen.h"
+#include "hooks/opt_ini.h"
 #include "log.h"
 #include "text_codec.h"
 
@@ -131,43 +132,23 @@ const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_
 int g_stray_over_brief = 0;  // screens opened over the live brief that are not popups of the mod, until their ExitMenuCode ran
 std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
 
-/// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
-void* opt_object() {
-    static int state = 0;  // 0 = unchecked, 1 = ok, -1 = not usable
-    HMODULE exe = GetModuleHandleW(nullptr);
-    if (state == 0) {
-        state = is_expected_build(exe, kExeTimestamp, kExeImageSize, "StrikeFighters2.exe") ? 1 : -1;
-        if (state == 1 && *static_cast<void**>(at_rva(exe, kOptObjectRva)) != at_rva(exe, kOptVtableRva)) {
-            LOG("lobby: Options.ini service not as expected; the address is not saved");
-            state = -1;
-        }
-    }
-    return state == 1 ? at_rva(exe, kOptObjectRva) : nullptr;
-}
-
 /// <summary>Reads a string from the game's Options.ini object; false if it is not available.</summary>
 bool read_option(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
     out[0] = L'\0';
-    void* opt = opt_object();
-    if (!opt) return false;
-    void* ini = nullptr;
-    if (!reinterpret_cast<Acquire_t>(vtable_slot(opt, kOptAcquire))(opt, nullptr, &ini) || !ini) return false;
-    HMODULE exe = GetModuleHandleW(nullptr);
-    reinterpret_cast<IniGetString_t>(at_rva(exe, kIniGetStringRva))(ini, nullptr, section, key, L"", out, n, 0);
-    reinterpret_cast<Release_t>(vtable_slot(opt, kOptRelease))(opt, nullptr, &ini);
+    opt::Tree t;
+    if (!t.ok()) return false;
+    t.get(section, key, out, n);
     return true;
 }
 
 /// <summary>Writes a string to the game's Options.ini object, and the game writes the file.</summary>
 bool write_option(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
-    void* opt = opt_object();
-    if (!opt) return false;
-    void* ini = nullptr;
-    if (!reinterpret_cast<Acquire_t>(vtable_slot(opt, kOptAcquire))(opt, nullptr, &ini) || !ini) return false;
-    HMODULE exe = GetModuleHandleW(nullptr);
-    const int set = reinterpret_cast<IniSetString_t>(at_rva(exe, kIniSetStringRva))(ini, nullptr, section, key, value);
-    reinterpret_cast<ReleaseSave_t>(vtable_slot(opt, kOptReleaseSave))(opt, nullptr, &ini);
-    return set != 0;
+    host_difficulty_restore("lobby address");  // the saving release would write the host's values to the file
+    opt::Tree t;
+    if (!t.ok()) return false;
+    const bool set = t.set(section, key, value);
+    t.save_on_close();
+    return set;
 }
 
 void* item_iface(int item, int type) {
@@ -592,6 +573,7 @@ Roster read_roster(bool host) {
     } else {
         net::LobbyRosterMsg m;
         if (!world_lobby_roster(&m, &r.rtt_ms, &r.age_ms)) return r;
+        host_difficulty_note_roster(m);
         r.have = true;
         r.members = m.members;
         r.you = m.your_seat == net::kNoSeat ? -1 : m.your_seat;
@@ -917,6 +899,7 @@ void session_frame() {
                     g_ready_mission = 0;
                     world_lobby_ready(false, 0);
                     set_status(L"Launching...");
+                    host_difficulty_apply_for_flight();
                     post(kCmdLeave, 1);
                     return;
                 }
@@ -1726,6 +1709,7 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
     }
     pin_this_module();
     guard_fly(g_mnu);  // before any session
+    host_difficulty_restore("lobby screen");  // a flight that never started leaves the host's values in the tree
     lobby_debrief_closed();
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {

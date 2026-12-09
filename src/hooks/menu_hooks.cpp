@@ -678,6 +678,7 @@ void fill_screen_list(void* list) {
 }
 
 void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_Init(self, edx, a, b);
     void* list = our_list(self);
     if (!list) {
@@ -790,6 +791,7 @@ void* twist_list(void* self) {
 }
 
 void __fastcall h_CtlInit(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_CtlInit(self, edx, a, b);
     void* list = list_by_id(self, g_mouse_list_id.load());
     if (!list) return;
@@ -908,6 +910,7 @@ int g_clip_selected = 1;    // HUD Clip list index (UI thread): 0 = Off, 1 = On
 bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only then
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
+    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_GplInit(self, edx, a, b);
     void* list = list_by_id(self, g_tac_list_id.load());
     if (!list) return;
