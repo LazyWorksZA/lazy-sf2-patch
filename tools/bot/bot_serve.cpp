@@ -453,6 +453,51 @@ struct Serve {
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
     }
 
+    // --serve-lobby: the roster is logged on every change; 3 s after every pilot is Ready the host launches.
+    std::string lobby_shown;
+    double lobby_all_ready_since = -1;
+    bool launched = false;
+    double launched_wall = 0;
+    void lobby_tick(double wall) {
+        if (launched) return;
+        const HostCore::LobbyView v = core.lobby_view();
+        std::string rows;
+        int pilots = 0, ready = 0;
+        for (size_t i = 0; i < v.count; ++i) {
+            const LobbyRow& r = v.rows[i];
+            const bool host = (r.flags & kLobbyRowHost) != 0, rd = (r.flags & kLobbyRowReady) != 0;
+            if (!r.callsign[0]) continue;
+            if (!host) {
+                ++pilots;
+                ready += rd ? 1 : 0;
+            }
+            char one[64];
+            std::snprintf(one, sizeof(one), "%s%s seat #%d%s", rows.empty() ? "" : ", ", r.callsign,
+                          r.seat == kNoSeat ? 0 : r.seat + 1, host ? " (host)" : rd ? " (ready)" : "");
+            rows += one;
+        }
+        if (rows != lobby_shown) {
+            lobby_shown = rows;
+            say("bot serve: lobby roster: %s", rows.c_str());
+        }
+        const bool all = pilots > 0 && ready == pilots;
+        if (!all) {
+            if (lobby_all_ready_since >= 0) say("bot serve: lobby: a pilot is not Ready any more; countdown cancelled");
+            lobby_all_ready_since = -1;
+            return;
+        }
+        if (lobby_all_ready_since < 0) {
+            lobby_all_ready_since = wall;
+            say("bot serve: lobby: %d pilot(s) Ready; launching in 3 s", pilots);
+            return;
+        }
+        if (wall - lobby_all_ready_since < 3.0) return;
+        launched = true;
+        launched_wall = wall;
+        core.set_lobby_launch(1u | kLaunchFlying);
+        say("bot serve: lobby: Launch 1 (flying)");
+    }
+
     template <typename... A>
     void say(const char* fmt, A... args) const {
         char line[320];
@@ -475,7 +520,8 @@ struct Serve {
         w.mission_id = core.mission_id();
         const int seat = core.seat_for(c.world_tag);
         w.seat = seat >= 0 ? static_cast<uint8_t>(seat) : kNoSeat;
-        w.host_seat = cfg.mission.empty() ? kNoSeat : static_cast<uint8_t>(cfg.host_member);
+        w.host_seat = cfg.lobby ? seat_wire(core.host_seat())
+                      : cfg.mission.empty() ? kNoSeat : static_cast<uint8_t>(cfg.host_member);
         if (res.jet_started) {  // the join position on the jet's wing; otherwise none (welcome_has_join is false)
             const Flight::Sample s = flight.sample();
             join_position(s.pos, s.ang[1], slot, w.spawn_pos);
@@ -868,7 +914,15 @@ ServeResult run_serve(const ServeConfig& cfg) {
     Serve& sv = *s;
     sv.peers.set_host(cfg.callsign.c_str(), cfg.aircraft.c_str());
     sv.core.set_host_time(sv.host_t);
-    if (!cfg.mission.empty()) {
+    if (cfg.lobby && cfg.mission.empty()) {
+        sv.say("bot serve: a lobby needs --mission");
+        res.code = 1;
+        return res;
+    }
+    if (cfg.lobby) {
+        sv.core.enable_lobby(cfg.content);
+        sv.core.lobby_host(cfg.callsign.c_str(), -1);
+    } else if (!cfg.mission.empty()) {
         sv.core.set_mission(cfg.mission, cfg.mission_id, cfg.mission_raw, SeatPlan{cfg.seat_members, cfg.host_member});
         sv.say("bot serve: serving mission 0x%08x (%zu bytes packed)", static_cast<unsigned>(cfg.mission_id),
                cfg.mission.size());
@@ -891,6 +945,30 @@ ServeResult run_serve(const ServeConfig& cfg) {
         res.code = 2;
         return res;
     }
+    if (cfg.lobby) {
+        // The host takes the last seat of the last friendly flight, so the first seats are the pilots'.
+        SeatPlan plan{};
+        if (!cfg.seat_flights.empty()) {
+            const SeatFlight& f = cfg.seat_flights.back();
+            plan.flight = f.index;
+            plan.members = f.members < kSeatMembers ? f.members : kSeatMembers;
+            plan.host_member = plan.members - 1;
+        }
+        sv.core.set_mission(cfg.mission, cfg.mission_id, cfg.mission_raw, plan, &cfg.seat_flights);
+        char l1[40], l2[40], l3[40];
+        std::snprintf(l1, sizeof(l1), "Bot lobby");
+        std::snprintf(l2, sizeof(l2), "%.39s", cfg.mission_name.c_str());
+        static const char* const kSim[] = {"Easy", "Normal", "Hard", "Custom"};
+        std::snprintf(l3, sizeof(l3), "Difficulty S=%s", kSim[cfg.difficulty[0] & 3]);
+        const char* const lines[3] = {l1, l2, l3};
+        sv.core.set_lobby_info(lines);
+        sv.core.set_lobby_difficulty(cfg.pilots_use, cfg.difficulty);
+        sv.say("bot serve: lobby for mission 0x%08x (%s), content 0x%08x, host seat #%d, %zu friendly flight(s); "
+               "difficulty %s, pilots %s",
+               static_cast<unsigned>(cfg.mission_id), cfg.mission_name.c_str(), static_cast<unsigned>(cfg.content),
+               sv.core.host_seat() + 1, cfg.seat_flights.size(), kSim[cfg.difficulty[0] & 3],
+               cfg.pilots_use ? "use it" : "use their own");
+    }
     if (cfg.port_out) cfg.port_out->store(sv.core.port(), std::memory_order_release);
     if (!cfg.record_dir.empty()) {
         const SessionInfoPayload si =
@@ -910,7 +988,15 @@ ServeResult run_serve(const ServeConfig& cfg) {
     for (;;) {
         const double wall = wall_now();
         if (cfg.cancel && cfg.cancel->load(std::memory_order_relaxed)) break;
-        if (cfg.duration > 0 && wall - t0 >= cfg.duration) break;
+        if (cfg.lobby && !sv.launched) {
+            if (wall - t0 >= 600.0) {
+                sv.say("bot serve: lobby: no launch in 10 minutes; giving up");
+                res.code = 2;
+                break;
+            }
+        } else if (cfg.duration > 0 && wall - (cfg.lobby ? sv.launched_wall : t0) >= cfg.duration) {
+            break;
+        }
         if (sv.res.jet_started && jet_wall0 < 0) jet_wall0 = wall;
         const bool pause_now = cfg.pause_for > 0 && jet_wall0 >= 0 && wall - jet_wall0 >= cfg.pause_at &&
                                wall - jet_wall0 < cfg.pause_at + cfg.pause_for;
@@ -945,6 +1031,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
             sv.out_q.pop_front();
         }
 
+        if (cfg.lobby) sv.lobby_tick(wall);
         if (!cfg.world.empty() || !cfg.world_events.empty()) sv.world_tick();
         if (cfg.jet != JetScript::None) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
@@ -992,6 +1079,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
     // that would outlive the Serve that owns its ring. Accepted for a developer tool.
     sv.rec.close(true);
     sv.res.host_time_end = sv.host_t;
+    sv.res.code = res.code;
     sv.say("bot serve: done: %u client(s), %u Welcome(s), %u refused, %u jet States sent, %u client States, %u paused steps",
            sv.res.clients, sv.res.welcomes, sv.res.refused, sv.res.jet_states, sv.res.client_states, sv.res.paused_steps);
     return sv.res;

@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "bot_core.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::bot {
 
@@ -86,6 +87,15 @@ struct ServeConfig {
     /// airborne 3 km ahead of the client at its altitude and heading, 200 m/s, 2,000 kg of fuel, one AIM-9J on
     /// station 1.</summary>
     bool seat_state = false;
+    /// <summary>--serve-lobby: hosts a lobby for cfg.mission first (the pilots pick seats and press Ready), launches
+    /// 3 s after every pilot is Ready (at least one), and serves the flight as without it; duration counts from the
+    /// launch. Gives up (code 2) after 10 minutes with no launch.</summary>
+    bool lobby = false;
+    uint32_t content = 0;                // the build check pilots must match
+    std::vector<net::SeatFlight> seat_flights;  // the mission's friendly flights (net::friendly_flights)
+    std::string mission_name;            // for the lobby's info lines
+    bool pilots_use = true;
+    uint8_t difficulty[11] = {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};  // host_difficulty.h block layout
 };
 
 struct ServeResult {

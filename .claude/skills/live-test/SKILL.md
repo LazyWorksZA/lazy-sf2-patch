@@ -56,6 +56,7 @@ Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not n
 - Client in a second game: `LAZYSF2_CONNECT=address:port` with the same `LAZYSF2_PASSWORD`, where the build supports it.
 - `lazysf2-bot` needs `--password TEXT` (or `LAZYSF2_PASSWORD` in its environment) in every mode from v5.
 - Synthetic peer: `build\Release\tools\lazysf2-bot.exe --host 127.0.0.1:7777 --script straight|orbit|breaks|climb [--duration S --loss P --jitter MS]`. Use `--serve`, `--script formation` and `--lag` where `lazysf2-bot` usage lists them.
+- Bot lobby host (one PC): `lazysf2-bot.exe --serve-lobby PORT --content HEX --mission world_NNN.msn [--world ...manifest.txt] [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1]` hosts a lobby on 127.0.0.1 that the game joins as a pilot; it launches 3 s after every pilot is Ready. `--lobby ADDR:PORT --content HEX` is the bot as a lobby pilot and logs the roster's difficulty.
 - Unit tests: `build\Release\tools\lazysf2-net-tests.exe` (loopback tests are sometimes flaky; rerun once before calling a failure).
 
 ## Report
