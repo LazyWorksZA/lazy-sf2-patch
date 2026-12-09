@@ -706,6 +706,42 @@ void HostCore::run() {
         std::snprintf(out, n, "%u.%u.%u.%u", a & 0xff, (a >> 8) & 0xff, (a >> 16) & 0xff, a >> 24);
         return out;
     };
+    // Why a connection was turned away or ended: one log line per address and reason per 10 s (a small table; the
+    // oldest entry is recycled).
+    struct WhyGate {
+        uint32_t ip = 0;
+        int reason = 0;
+        uint64_t at = 0;
+    } why_gate[32] = {};
+    auto why_ok = [&](uint32_t ip, int reason) {
+        const uint64_t t = now_ms();
+        WhyGate* oldest = &why_gate[0];
+        for (WhyGate& g : why_gate) {
+            if (g.at && g.ip == ip && g.reason == reason) {
+                if (t < g.at + 10000) return false;
+                g.at = t;
+                return true;
+            }
+            if (g.at < oldest->at) oldest = &g;
+        }
+        *oldest = {ip, reason, t};
+        return true;
+    };
+    // The first 24 lines of a host session are not held back (the table only thins out a flood).
+    uint32_t why_free = 24;
+    auto why_log = [&](uint32_t ip, int reason) {
+        const bool ok = why_ok(ip, reason);
+        if (why_free && (!ok)) {
+            --why_free;
+            return true;
+        }
+        return ok;
+    };
+    auto ip_of = [](uint32_t a, char* out, size_t n) {
+        std::snprintf(out, n, "%u.%u.%u.%u", a & 0xff, (a >> 8) & 0xff, (a >> 16) & 0xff, a >> 24);
+        return out;
+    };
+    uint32_t connects = 0;
     uint32_t next_gen = 1;
     uint64_t next_report = now_ms() + 1000;
     HostCounters reported{};
@@ -1284,6 +1320,13 @@ void HostCore::run() {
                 }
                 const uint32_t from_ip = ev.peer->address.host;
                 int slot = -1, oldest = -1;
+                {
+                    const uint32_t c = ++connects;
+                    if (c <= 12 || why_log(from_ip, 7)) {
+                        char ipc[24];
+                        say("net: connection #%u from %s:%u", c, ip_of(from_ip, ipc, sizeof(ipc)), static_cast<unsigned>(ev.peer->address.port));
+                    }
+                }
                 int same_ip_pending = 0, same_net_pending = 0;
                 for (int i = 0; i < kConns; ++i) {
                     if (!peers[i]) {
@@ -1306,6 +1349,13 @@ void HostCore::run() {
                 }
                 if ((same_ip_pending >= kMaxPendingPerAddress && !(auth_limits_.loopback_any && loopback_v4(from_ip))) ||
                     (!private_v4(from_ip) && same_net_pending >= kMaxPendingPerNet)) {
+                    const bool by_ip = same_ip_pending >= kMaxPendingPerAddress;
+                    if (why_log(from_ip, by_ip ? 1 : 2)) {
+                        say("net: connection from %s turned away: %s (same address pending %d of %d, same /24 pending %d of %d, "
+                            "free slot %d)",
+                            ip_of(from_ip, ip, sizeof(ip)), by_ip ? "too many unanswered connections from this address" : "too many unanswered connections from this /24",
+                            same_ip_pending, kMaxPendingPerAddress, same_net_pending, kMaxPendingPerNet, slot);
+                    }
                     enet_peer_disconnect_now(ev.peer, 0);
                     break;
                 }
@@ -1324,6 +1374,13 @@ void HostCore::run() {
                     const bool too_soon =
                         rec->at && rec->ip == net && t < rec->at + static_cast<uint64_t>(auth_limits_.evict_gap_ms);
                     if (oldest < 0 || too_soon) {  // no connection that may make room, or this network just made some
+                        if (why_log(from_ip, 3)) {
+                            say("net: connection from %s turned away: all %d slots taken, %s (same address pending %d, same /24 "
+                                "pending %d)",
+                                ip_of(from_ip, ip, sizeof(ip)), kConns,
+                                oldest < 0 ? "no unanswered connection of another address may make room yet" : "this /24 made room less than evict_gap ago",
+                                same_ip_pending, same_net_pending);
+                        }
                         enet_peer_disconnect_now(ev.peer, 0);
                         break;
                     }
@@ -1372,6 +1429,13 @@ void HostCore::run() {
                     e.slot = static_cast<uint8_t>(slot);
                     e.gen = gens[slot];
                     const bool known = connect_queued[slot];  // the game heard of it only with its first message
+                    if (why_log(ev.peer->address.host, 6)) {
+                        char ip[24];
+                        say("net: peer %d (%s) disconnected (event data %u, last heard %llu ms ago, authed %d, refused %d, hello %d)",
+                            slot + 1, ip_of(ev.peer->address.host, ip, sizeof(ip)), static_cast<unsigned>(ev.data),
+                            static_cast<unsigned long long>(now_ms() - last_rx[slot]), authed[slot] ? 1 : 0,
+                            auth_refused[slot] ? 1 : 0, hello_seen[slot] ? 1 : 0);
+                    }
                     free_slot(slot);
                     if (known) push_in(e, true);
                 }
@@ -1470,6 +1534,7 @@ void HostCore::run() {
             for (int i = 0; i < kConns; ++i)
                 if (peers[i])
                     tp[tn++] = {static_cast<unsigned>(i + 1), peers[i]->roundTripTime, static_cast<unsigned>(peers[i]->totalWaitingData)};
+            open_peers_.store(static_cast<int>(tn), std::memory_order_relaxed);
             char tline[256];
             if (traffic.tick(now, host->totalSentData, host->totalReceivedData, host->totalSentPackets,
                              n_sealed_.load(std::memory_order_relaxed), tp, tn, tline, sizeof(tline)))
@@ -1481,6 +1546,11 @@ void HostCore::run() {
             if (auth_deadline[i] && now >= auth_deadline[i]) refuse_auth(i, "no password answer in time");
             if (auth_refused[i] && now - refused_at[i] >= static_cast<uint64_t>(auth_limits_.grace_ms)) {
                 // Cut now rather than wait for ENet's own timeout: the slot is free for the next player at once.
+                if (why_log(peers[i]->address.host, 4)) {
+                    char ip[24];
+                    say("net: peer %d (%s) cut: refused %llu ms ago", i + 1, ip_of(peers[i]->address.host, ip, sizeof(ip)),
+                        static_cast<unsigned long long>(now - refused_at[i]));
+                }
                 enet_peer_disconnect_now(peers[i], 0);
                 peers[i]->data = nullptr;
                 free_slot(i);
@@ -1495,7 +1565,16 @@ void HostCore::run() {
             }
             const bool awaiting = hello_seen[i] && !welcomed;
             if (now - last_rx[i] >= (awaiting ? kAwaitWelcomeMs : kTimeoutMs)) {
-                enet_peer_disconnect_now(peers[i], 0);
+                if (why_log(peers[i]->address.host, 5)) {
+                    char ip[24];
+                    say("net: peer %d (%s) dropped: nothing heard for %llu ms (%s, authed %d, hello %d)", i + 1,
+                        ip_of(peers[i]->address.host, ip, sizeof(ip)), static_cast<unsigned long long>(now - last_rx[i]),
+                        awaiting ? "waiting for the Welcome" : "silent", authed[i] ? 1 : 0, hello_seen[i] ? 1 : 0);
+                }
+                // Reset, not disconnect_now: a silent remote has usually dropped this connection already (a lobby fetch
+                // that reset its end), and a stray DISCONNECT then stops its later connects from completing.
+                enet_peer_reset(peers[i]);
+                peers[i]->data = nullptr;
                 HostEvent e;
                 e.kind = HostEvent::Disconnect;
                 e.slot = static_cast<uint8_t>(i);

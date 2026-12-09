@@ -5,6 +5,7 @@
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
 #include <windows.h>
+#include <cwctype>
 
 #include <cmath>
 #include <cstring>
@@ -91,7 +92,8 @@ int weapon_id_by_name(const char* name) {
             const wchar_t* w = reinterpret_cast<const wchar_t*>(recs[i]);
             if (!w) continue;
             size_t k = 0;
-            while (name[k] && w[k] == static_cast<wchar_t>(static_cast<unsigned char>(name[k]))) ++k;
+            // Without regard to case: PCs spell one weapon with other capitals (MK82, Mk82).
+            while (name[k] && towupper(w[k]) == towupper(static_cast<wchar_t>(static_cast<unsigned char>(name[k])))) ++k;
             if (!name[k] && !w[k]) return i;
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {

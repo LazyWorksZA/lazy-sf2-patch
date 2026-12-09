@@ -2035,7 +2035,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v25") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v26") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -11634,6 +11634,8 @@ void stores_tests() {
            "consumables: 23 bytes, internal and external fuel in 4 kg steps, round trip");
     co.guns = 5;
     expect(decode(b, encode(co, b, sizeof(b)), cr) == Status::BadType, "consumables: at most 4 guns");
+    expect(weapon_name_hash("Mk82") == weapon_name_hash("MK82") && weapon_name_hash("mk82") == weapon_name_hash("MK82"),
+           "weapon name hashes ignore case (one weapon, other capitals on another PC)");
     expect(weapon_name_hash("AIM-9J") == weapon_name_hash("AIM-9J") && weapon_name_hash("AIM-9J") != weapon_name_hash("AIM-9L") &&
                weapon_name_hash("") != 0 && fuel_to_wire(-5.0f) == 0 && fuel_to_wire(1e9f) == 65535 &&
                fuel_from_wire(1000) == 4000.0f,
@@ -12838,6 +12840,347 @@ bool row_ready(HostCore& core, const char* callsign) {
     for (size_t i = 0; i < v.count; ++i)
         if (std::strcmp(v.rows[i].callsign, callsign) == 0) return (v.rows[i].flags & kLobbyRowReady) != 0;
     return false;
+}
+
+// A UDP relay on 127.0.0.1 that delays every datagram by delay_ms each way (and drops loss_pct percent), for one client
+// address. One thread, a timed queue. Used to give loopback tests a real round trip time.
+class DelayRelay {
+public:
+    DelayRelay(uint16_t host_port, int delay_ms, int loss_pct = 0, int jitter_ms = 0,
+               int blackout_ms = 0)
+        : host_port_(host_port), delay_ms_(delay_ms), loss_pct_(loss_pct), jitter_ms_(jitter_ms), blackout_ms_(blackout_ms) {}
+    ~DelayRelay() { stop(); }
+    bool start() {
+        WSADATA wd;
+        WSAStartup(MAKEWORD(2, 2), &wd);
+        front_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        back_ = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (front_ == INVALID_SOCKET || back_ == INVALID_SOCKET) return false;
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        if (bind(front_, reinterpret_cast<sockaddr*>(&a), sizeof(a)) != 0) return false;
+        int len = sizeof(a);
+        getsockname(front_, reinterpret_cast<sockaddr*>(&a), &len);
+        port_ = ntohs(a.sin_port);
+        sockaddr_in h = a;
+        h.sin_port = htons(host_port_);
+        sockaddr_in b = a;
+        b.sin_port = 0;
+        if (bind(back_, reinterpret_cast<sockaddr*>(&b), sizeof(b)) != 0) return false;
+        if (connect(back_, reinterpret_cast<sockaddr*>(&h), sizeof(h)) != 0) return false;
+        run_ = true;
+        th_ = std::thread([this] { loop(); });
+        return true;
+    }
+    void stop() {
+        if (run_.exchange(false) && th_.joinable()) th_.join();
+        if (front_ != INVALID_SOCKET) closesocket(front_);
+        if (back_ != INVALID_SOCKET) closesocket(back_);
+        front_ = back_ = INVALID_SOCKET;
+    }
+    uint16_t port() const { return port_; }
+    int forwarded() const { return forwarded_.load(); }
+    /// <summary>The ENet connect (2), verify (3) and disconnect (4, 5 is the unsequenced one in ENet: 5 = ping) commands seen,
+    /// as "ms dir cmd" lines, for the diagnosis (ENet header: peer id with flags, optional sent time, then the first command).</summary>
+    std::vector<std::string> take_trace() {
+        std::lock_guard<std::mutex> g(tr_mu_);
+        return trace_;
+    }
+
+private:
+    struct Item {
+        std::chrono::steady_clock::time_point due;
+        bool to_host;
+        std::vector<uint8_t> data;
+    };
+    void loop() {
+        std::vector<Item> q;
+        uint32_t rng = 12345u;
+        sockaddr_in client{};
+        bool have_client = false;
+        uint8_t buf[2048];
+        const auto t0 = std::chrono::steady_clock::now();
+        while (run_) {
+            fd_set fds;
+            FD_ZERO(&fds);
+            FD_SET(front_, &fds);
+            FD_SET(back_, &fds);
+            timeval tv{0, 1000};
+            select(0, &fds, nullptr, nullptr, &tv);
+            const auto now = std::chrono::steady_clock::now();
+            // Per datagram delay = base +- uniform jitter (fixed seed). Datagrams are not held back to keep their order, so
+            // a close pair may swap (reordering).
+            auto delay = [&] {
+                if (jitter_ms_ <= 0) return std::chrono::milliseconds(delay_ms_);
+                rng = rng * 1664525u + 1013904223u;
+                const int j = static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * jitter_ms_ + 1)) - jitter_ms_;
+                return std::chrono::milliseconds((std::max)(0, delay_ms_ + j));
+            };
+            // A Starlink-style outage: blackout_ms of total loss every 15 s, the first at 6.3 s (fixed offset).
+            auto dark = [&](std::chrono::steady_clock::time_point t) {
+                if (blackout_ms_ <= 0) return false;
+                const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t - t0).count() - 6300;
+                return ms >= 0 && ms % 15000 < blackout_ms_;
+            };
+            auto lose = [&] {
+                rng = rng * 1664525u + 1013904223u;
+                return loss_pct_ > 0 && static_cast<int>((rng >> 16) % 100u) < loss_pct_;
+            };
+            if (FD_ISSET(front_, &fds)) {
+                sockaddr_in from{};
+                int fl = sizeof(from);
+                const int n = recvfrom(front_, reinterpret_cast<char*>(buf), sizeof(buf), 0, reinterpret_cast<sockaddr*>(&from), &fl);
+                if (n > 0) {
+                    client = from;
+                    have_client = true;
+                    if (!dark(now) && !lose()) {
+                        note(true, buf, static_cast<size_t>(n), t0);
+                        q.push_back({now + delay(), true, {buf, buf + n}});
+                    }
+                }
+            }
+            if (FD_ISSET(back_, &fds)) {
+                const int n = recv(back_, reinterpret_cast<char*>(buf), sizeof(buf), 0);
+                if (n > 0 && !dark(now) && !lose()) {
+                    note(false, buf, static_cast<size_t>(n), t0);
+                    q.push_back({now + delay(), false, {buf, buf + n}});
+                }
+            }
+            for (size_t i = 0; i < q.size();) {
+                if (q[i].due <= now) {
+                    if (dark(now)) {
+                    } else if (q[i].to_host)
+                        send(back_, reinterpret_cast<const char*>(q[i].data.data()), static_cast<int>(q[i].data.size()), 0);
+                    else if (have_client)
+                        sendto(front_, reinterpret_cast<const char*>(q[i].data.data()), static_cast<int>(q[i].data.size()), 0,
+                               reinterpret_cast<const sockaddr*>(&client), sizeof(client));
+                    forwarded_.fetch_add(1);
+                    q.erase(q.begin() + static_cast<std::ptrdiff_t>(i));
+                } else {
+                    ++i;
+                }
+            }
+        }
+    }
+    void note(bool to_host, const uint8_t* d, size_t n, std::chrono::steady_clock::time_point t0) {
+        if (n < 3) return;
+        const size_t hdr = (d[0] & 0x80) ? 4 : 2;
+        if (n <= hdr) return;
+        const int cmd = d[hdr] & 0x0F;
+        if (cmd != 2 && cmd != 3 && cmd != 4 && cmd != 12) return;
+        char b[64];
+        std::snprintf(b, sizeof(b), "%lld %s %s", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now() - t0).count()),
+                      to_host ? "c>h" : "h>c", cmd == 2 ? "CONNECT" : cmd == 3 ? "VERIFY" : cmd == 4 ? "DISCONNECT" : "DISCONNECT_UNSEQ?");
+        std::lock_guard<std::mutex> g(tr_mu_);
+        trace_.push_back(b);
+    }
+    std::mutex tr_mu_;
+    std::vector<std::string> trace_;
+    uint16_t host_port_, port_ = 0;
+    int delay_ms_, loss_pct_, jitter_ms_, blackout_ms_;
+    SOCKET front_ = INVALID_SOCKET, back_ = INVALID_SOCKET;
+    std::atomic<bool> run_{false};
+    std::atomic<int> forwarded_{0};
+    std::thread th_;
+};
+
+namespace lat {
+std::mutex mu;
+std::vector<std::string> fetch_lines, host_lines;
+}  // namespace lat
+
+// Field report 2026-12-09: a lobby client at about 200 ms rtt loses the host after some seconds. Opt-in: set
+// LAZYSF2_LATENCY_TEST=1 (it is expected to fail until the fetch is fixed). Returns the number of problems found.
+struct LatOpts {
+    int delay_ms = 0, seconds = 40, loss_pct = 0, jitter_ms = 0;
+    bool report_lines = false;
+    bool field = false;  // a 6068-byte mission (7 chunks) and an inventory of 315 types
+    int blackout_ms = 0;  // every 15 s, the first at 6.3 s
+    int part = 3;         // with field: 1 = big mission only, 2 = inventory only, 3 = both
+};
+
+int lobby_fetch_run(const LatOpts& o) {
+    const int delay_ms = o.delay_ms, seconds = o.seconds, loss_pct = o.loss_pct;
+    const bool report_lines = o.report_lines;
+    using namespace std::chrono;
+    {
+        std::lock_guard<std::mutex> g(lat::mu);
+        lat::fetch_lines.clear();
+        lat::host_lines.clear();
+    }
+    const auto t0 = steady_clock::now();
+    auto stamp = [&] { return static_cast<int>(duration_cast<milliseconds>(steady_clock::now() - t0).count()); };
+    static auto* s_stamp = &stamp;
+    s_stamp = &stamp;
+    AuthLimits lim;
+    lim.loopback_any = false;
+    HostCore core;
+    core.set_auth_limits(lim);
+    core.enable_lobby(0x1234u);
+    core.start("127.0.0.1", 0, [](const char* l) {
+        std::lock_guard<std::mutex> g(lat::mu);
+        char b[300];
+        std::snprintf(b, sizeof(b), "%6d %s", (*s_stamp)(), l);
+        lat::host_lines.push_back(b);
+    }, test_key());
+    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(milliseconds(1));
+    if (core.state() != HostCore::State::Running) {
+        expect(false, "latency host runs");
+        return 1;
+    }
+    core.lobby_host("ALPHA", -1);
+    if (o.field && (o.part & 1)) {
+        std::vector<uint8_t> big(6068);
+        uint32_t x = 99u;
+        for (auto& b : big) {
+            x = x * 1664525u + 1013904223u;
+            b = static_cast<uint8_t>(x >> 24);
+        }
+        core.set_mission(std::move(big), 77, 49000, SeatPlan{4, 0});
+    } else {
+        core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0});
+    }
+    DelayRelay relay(core.port(), delay_ms, loss_pct, o.jitter_ms, o.blackout_ms);
+    if (!relay.start()) {
+        expect(false, "relay starts");
+        return 1;
+    }
+    MissionFetch f;
+    f.enable_lobby("BRAVO", 0x1234u);
+    f.start("127.0.0.1", relay.port(), 0x11u, test_auth(), [](const char* l) {
+        std::lock_guard<std::mutex> g(lat::mu);
+        char b[300];
+        std::snprintf(b, sizeof(b), "%6d %s", (*s_stamp)(), l);
+        lat::fetch_lines.push_back(b);
+    }, 1000);
+    if (o.field && (o.part & 2)) {
+        std::vector<InventoryEntry> inv(315);
+        for (size_t i = 0; i < inv.size(); ++i) {
+            inv[i].kind = i % 2 ? 'G' : 'A';
+            inv[i].hash = static_cast<uint32_t>(i + 1);
+            std::snprintf(inv[i].name, sizeof(inv[i].name), "TYPE%03zu", i);
+        }
+        f.set_inventory(inv);
+    }
+    std::vector<int> peer_timeline;
+    int max_peers = 0;
+    std::vector<uint8_t> packed;
+    MissionOfferMsg offer{};
+    bool got_mission = false;
+    int first_fail_ms = -1;
+    auto count = [&](const std::vector<std::string>& v, const char* s) {
+        int n = 0;
+        for (const auto& l : v) n += l.find(s) != std::string::npos;
+        return n;
+    };
+    int max_clients = 0;
+    for (int i = 0; i < seconds * 10; ++i) {
+        std::this_thread::sleep_for(milliseconds(100));
+        got_mission |= f.take(&packed, &offer);
+        max_clients = (std::max)(max_clients, core.lobby_view().clients);
+        max_peers = (std::max)(max_peers, core.open_peers());
+        if (i % 10 == 9) peer_timeline.push_back(core.open_peers());
+        if (first_fail_ms < 0) {
+            std::lock_guard<std::mutex> g(lat::mu);
+            if (count(lat::fetch_lines, "no answer") || count(lat::fetch_lines, "connection lost") ||
+                count(lat::fetch_lines, "has gone"))
+                first_fail_ms = stamp();
+        }
+    }
+    LobbyRosterMsg r{};
+    uint32_t rtt = 0;
+    const bool have_roster = f.roster(&r, &rtt);
+    f.stop();
+    std::lock_guard<std::mutex> g(lat::mu);
+    const int no_answer = count(lat::fetch_lines, "no answer"), lost = count(lat::fetch_lines, "connection lost"),
+              gone = count(lat::fetch_lines, "has gone"), rounds = count(lat::fetch_lines, "roster"),
+              refused = count(lat::host_lines, "refused"), unheard = count(lat::host_lines, "not heard of"),
+              pending = count(lat::host_lines, "pending");
+    tprintf("    delay %d ms each way, loss %d%%, %d s: roster lines %d, mission %d, roster %d (rtt %u), max clients %d, no-answer %d, lost %d, gone %d, "
+            "host refused %d, not-heard-of %d, pending %d, first failure at %d ms, datagrams %d, fetch lines %zu, host lines %zu\n",
+            delay_ms, loss_pct, seconds, rounds, got_mission, have_roster, rtt, max_clients, no_answer, lost, gone, refused, unheard, pending,
+            first_fail_ms, relay.forwarded(), lat::fetch_lines.size(), lat::host_lines.size());
+    {
+        std::string tl;
+        for (int v : peer_timeline) tl += std::to_string(v) + " ";
+        tprintf("    jitter +-%d ms, blackout %d ms, field mission+inventory %d; open_peers max %d, per second: %s\n", o.jitter_ms, o.blackout_ms, o.field, max_peers, tl.c_str());
+        int per_peer[8] = {};
+        for (const auto& l : lat::host_lines) {
+            const size_t k = l.find("sent to peer ");
+            if (k != std::string::npos) ++per_peer[(std::atoi(l.c_str() + k + 13)) & 7];
+        }
+        tprintf("    host 'mission sent to peer N' lines by N (0..7): %d %d %d %d %d %d %d %d\n", per_peer[0], per_peer[1], per_peer[2],
+                per_peer[3], per_peer[4], per_peer[5], per_peer[6], per_peer[7]);
+    }
+    {
+        const auto tr = relay.take_trace();
+        std::string t;
+        for (size_t i = 0; i < tr.size() && i < 40; ++i) t += tr[i] + "; ";
+        tprintf("    relay ENet commands (connect/verify/disconnect), %zu: %s\n", tr.size(), t.c_str());
+    }
+    if (report_lines) {
+        for (size_t i = 0; i < lat::fetch_lines.size() && i < 40; ++i) tprintf("    [fetch] %s\n", lat::fetch_lines[i].c_str());
+        for (size_t i = 0; i < lat::host_lines.size() && i < 40; ++i) tprintf("    [host] %s\n", lat::host_lines[i].c_str());
+    }
+    expect(got_mission && have_roster, "latency run: the mission and a roster arrive");
+    expect(no_answer == 0 && lost == 0 && gone == 0, "latency run: no 'no answer', 'connection lost' or 'host has gone'");
+    expect(unheard == 0, "latency run: the host drops no pilot");
+    return 0;
+}
+
+void lobby_fetch_under_latency() {
+    char env[8] = {};
+    GetEnvironmentVariableA("LAZYSF2_LATENCY_TEST", env, sizeof(env));
+    if (std::strcmp(env, "1") != 0) {
+        tprintf("lobby fetch under latency (LATENCY REPRO): skipped; set LAZYSF2_LATENCY_TEST=1\n");
+        return;
+    }
+    tprintf("lobby fetch under latency (LATENCY REPRO)\n");
+    char v[16] = {};
+    const bool round2 = GetEnvironmentVariableA("LAZYSF2_LATENCY_FIELD", v, sizeof(v)) != 0;
+    const bool split = round2 && std::atoi(v) == 2;
+    const int secs = GetEnvironmentVariableA("LAZYSF2_LATENCY_SECS", v, sizeof(v)) ? std::atoi(v) : 40;
+    if (!round2) {  // round 1: delay only, a 10-byte mission
+        tprintf("  control, relay with no delay\n");
+        lobby_fetch_run({0, 40, 0, 0, true, false});
+        tprintf("  100 ms each way (200 ms rtt)\n");
+        lobby_fetch_run({100, 40, 0, 0, true, false});
+        char extra[16] = {};
+        if (GetEnvironmentVariableA("LAZYSF2_LATENCY_EXTRA", extra, sizeof(extra))) {
+            char lossv[16] = {};
+            GetEnvironmentVariableA("LAZYSF2_LATENCY_LOSS", lossv, sizeof(lossv));
+            tprintf("  %s ms each way\n", extra);
+            lobby_fetch_run({std::atoi(extra), 40, std::atoi(lossv), 0, false, false});
+        }
+        return;
+    }
+    if (split) {  // round 3: one factor at a time (counts only)
+        tprintf("  jitter only, 10-byte mission, no inventory\n");
+        lobby_fetch_run({100, secs, 0, 30, false, false});
+        tprintf("  big mission + inventory, no jitter\n");
+        lobby_fetch_run({100, secs, 0, 0, true, true});
+        tprintf("  big mission only, jitter\n");
+        lobby_fetch_run({100, secs, 0, 30, false, true, 0, 1});
+        tprintf("  inventory only, jitter\n");
+        lobby_fetch_run({100, secs, 0, 30, false, true, 0, 2});
+        tprintf("  all three\n");
+        lobby_fetch_run({100, secs, 0, 30, true, true});
+        return;
+    }
+    // Round 2: the field's mission size (7 chunks), a 315-type inventory and 30 ms of jitter.
+    tprintf("  field control, no delay\n");
+    lobby_fetch_run({0, secs, 0, 0, true, true});
+    tprintf("  field: 100 ms +-30 ms, 0%% loss\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true});
+    tprintf("  field: 100 ms +-30 ms, 2%% loss\n");
+    lobby_fetch_run({100, secs, 2, 30, true, true});
+    tprintf("  field: 100 ms +-30 ms, 300 ms blackout every 15 s\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true, 300});
+    tprintf("  field: 100 ms +-30 ms, 1500 ms blackout every 15 s\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true, 1500});
 }
 
 void lobby_loopback_tests() {
@@ -18198,6 +18541,10 @@ void device_hotplug_tests() {
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
+        lobby_fetch_under_latency();
+        return finish();
+    }
     mod_screen_splice_tests();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
@@ -18279,7 +18626,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 25 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }
@@ -18399,6 +18746,7 @@ int main(int argc, char** argv) {
     seat_picker_tests();
     text_codec_tests();
     full_session_fetch_tests();
+    lobby_fetch_under_latency();
     player_epoch_tests();
     host_difficulty_tests();
     device_slots_tests();

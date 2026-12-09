@@ -141,6 +141,8 @@ public:
     /// <param name="flights">The mission's friendly flights (world_proto.h friendly_flights): with the lobby on, their
     /// seats are the lobby's (the host's own seat_of(seats.flight, seats.host_member)). Null or empty: the seats are
     /// members 0..seats.members-1 of the host's flight, as before v15.</param>
+    /// <summary>Any thread, for tests: the number of open connection slots, as the network thread last counted them.</summary>
+    int open_peers() const { return open_peers_.load(std::memory_order_relaxed); }
     void set_mission(std::vector<uint8_t> packed, uint32_t id, uint32_t raw, const SeatPlan& seats = {},
                      const std::vector<SeatFlight>* flights = nullptr);
     /// <summary>
@@ -285,6 +287,7 @@ private:
     AuthLimits auth_limits_{};
     std::atomic<State> state_{State::Idle};
     std::atomic<uint16_t> port_{0};
+    std::atomic<int> open_peers_{0};
     std::atomic<bool> stop_{false};
     std::atomic<bool> finished_{false};  // the network thread has cleaned up and is about to return
     std::atomic<double> host_time_{0.0};
