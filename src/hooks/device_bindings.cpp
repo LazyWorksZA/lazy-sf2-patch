@@ -25,6 +25,7 @@
 #include "hooks/hooks.h"
 #include "hooks/joy_proxy.h"
 #include "log.h"
+#include "text_codec.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -65,22 +66,6 @@ std::array<std::atomic<bool>, devslots::kMaxSlots> g_stand_in{};
 std::vector<devslots::Record> g_records;  // the slot records, in slot order
 bool g_have_records = false;
 bool g_save_failed_logged = false;
-
-std::string narrow(const std::wstring& w) {
-    if (w.empty()) return {};
-    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
-    std::string s(static_cast<size_t>(n > 0 ? n : 0), '\0');
-    if (n > 0) WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), n, nullptr, nullptr);
-    return s;
-}
-
-std::wstring widen(const std::string& s) {
-    if (s.empty()) return {};
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
-    std::wstring w(static_cast<size_t>(n > 0 ? n : 0), L'\0');
-    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
-    return w;
-}
 
 std::string guid_text(const GUID& g) {
     char b[48];
@@ -148,7 +133,7 @@ std::vector<devslots::Record> records_from_active_map() {
     const acmi::Ini options = acmi::parse_ini(bytes.data(), bytes.size());
     const std::string* map = options.get("controloptions", "controlmap");
     if (!map || map->empty() || map->find_first_of("\\/:") != std::string::npos) return {};
-    std::wstring file = data + L"\\Controls\\" + widen(*map);
+    std::wstring file = data + L"\\Controls\\" + text::utf8_to_wide(*map);
     bytes.clear();
     if (!read_file(file, &bytes) && !read_file(file + L".ini", &bytes)) return {};
     return devslots::records_from_map(acmi::parse_ini(bytes.data(), bytes.size()));
@@ -227,7 +212,7 @@ std::vector<Connected> enumerate_connected(IDirectInput8W* di, bool* enumerated 
             const std::string id = guid_text(f.instance);
             if (std::find(logged.begin(), logged.end(), id) == logged.end()) {
                 logged.push_back(id);
-                LOG("devices: %s cannot be opened; treated as not connected", narrow(f.product).c_str());
+                LOG("devices: %s cannot be opened; treated as not connected", text::wide_to_utf8(f.product).c_str());
             }
             continue;
         }
@@ -236,7 +221,7 @@ std::vector<Connected> enumerate_connected(IDirectInput8W* di, bool* enumerated 
         c.instance = f.instance;
         c.product_guid = f.product_guid;
         c.dev_type = f.dev_type;
-        c.seen.product = narrow(f.product);
+        c.seen.product = text::wide_to_utf8(f.product);
         c.seen.guid = guid_text(f.instance);
         DIPROPDWORD id{};
         id.diph.dwSize = sizeof id;
@@ -268,7 +253,7 @@ int apply_plan(const devslots::Plan& plan, std::vector<Connected>& connected, bo
         if (g_proxies[i].load()) continue;
         const devslots::Slot& s = plan.slots[i];
         const Connected* c = s.seen >= 0 ? &connected[static_cast<size_t>(s.seen)] : nullptr;
-        JoyProxy* proxy = JoyProxy::create(static_cast<int>(i), widen(s.record.product), widen(s.record.name),
+        JoyProxy* proxy = JoyProxy::create(static_cast<int>(i), text::utf8_to_wide(s.record.product), text::utf8_to_wide(s.record.name),
                                            c ? c->product_guid : GUID{}, c ? c->dev_type : kStandInType, s.record.shape);
         if (!proxy) return static_cast<int>(i);
         g_proxies[i] = proxy;
