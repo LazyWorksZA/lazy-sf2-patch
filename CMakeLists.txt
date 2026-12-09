@@ -75,6 +75,7 @@ add_library(lazysf2 SHARED
     src/hooks/window_hooks.cpp
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp
+    src/hooks/joy_proxy.cpp
     src/hooks/pilot_twist.cpp
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
@@ -148,6 +149,7 @@ add_executable(lazysf2-net-tests
     src/acmi/terrain_texture.cpp
     src/acmi/airfields.cpp
     src/acmi/ini.cpp
+    src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
