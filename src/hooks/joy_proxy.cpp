@@ -226,8 +226,17 @@ HRESULT JoyProxy::Unacquire() {
     return DI_OK;
 }
 
+namespace {
+bool lost(HRESULT hr) { return hr == DIERR_INPUTLOST || hr == DIERR_NOTACQUIRED || hr == DIERR_OTHERAPPHASPRIO; }
+}  // namespace
+
 HRESULT JoyProxy::Poll() {
-    with_real([](IDirectInputDevice8W* r) { return r->Poll(); });
+    AcquireSRWLockShared(&lock_);
+    if (real_) {
+        HRESULT hr = real_->Poll();
+        if (lost(hr) && acquired_ && SUCCEEDED(real_->Acquire())) real_->Poll();
+    }
+    ReleaseSRWLockShared(&lock_);
     return DI_OK;
 }
 
@@ -235,9 +244,10 @@ HRESULT JoyProxy::GetDeviceState(DWORD cb, LPVOID data) {
     if (!data) return DIERR_INVALIDPARAM;
     AcquireSRWLockShared(&lock_);
     HRESULT hr = real_ ? real_->GetDeviceState(cb, data) : DIERR_NOTACQUIRED;
+    if (lost(hr) && real_ && acquired_ && SUCCEEDED(real_->Acquire())) hr = real_->GetDeviceState(cb, data);
     if (FAILED(hr)) {
         std::memset(data, 0, cb);
-        if (cb == sizeof(DIJOYSTATE)) fill_neutral(static_cast<DIJOYSTATE*>(data));
+        if (cb == sizeof(DIJOYSTATE) && format_size_ == sizeof(DIJOYSTATE)) fill_neutral(static_cast<DIJOYSTATE*>(data));
     }
     ReleaseSRWLockShared(&lock_);
     return DI_OK;
@@ -252,6 +262,7 @@ HRESULT JoyProxy::GetDeviceData(DWORD cb, LPDIDEVICEOBJECTDATA data, LPDWORD cou
 HRESULT JoyProxy::SetDataFormat(LPCDIDATAFORMAT fmt) {
     AcquireSRWLockExclusive(&lock_);
     format_ = fmt;
+    format_size_ = fmt ? fmt->dwDataSize : 0;
     if (real_) real_->SetDataFormat(fmt);
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;

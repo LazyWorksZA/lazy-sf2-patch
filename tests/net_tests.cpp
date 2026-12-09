@@ -4339,6 +4339,7 @@ public:
     DIJOYSTATE state{};
     HRESULT state_hr = DI_OK;
     HRESULT poll_hr = DI_OK;
+    int state_fail_count = 0;
     std::vector<std::pair<LONG, LONG>> ranges;
     std::vector<DWORD> deadzones, saturations;
     HWND coop_hwnd = nullptr;
@@ -4374,6 +4375,10 @@ public:
         return DI_OK;
     }
     STDMETHOD(GetDeviceState)(DWORD cb, LPVOID data) override {
+        if (state_fail_count > 0) {
+            --state_fail_count;
+            return DIERR_INPUTLOST;
+        }
         if (FAILED(state_hr)) return state_hr;
         std::memcpy(data, &state, cb < sizeof state ? cb : sizeof state);
         return DI_OK;
@@ -4550,6 +4555,31 @@ void joy_proxy_tests() {
         const bool first = p->Release() == 1 && fake.refs == 2;
         const bool last = p->Release() == 0 && fake.refs == 1;
         expect(held && first && last, "proxy: Release to zero frees the proxy and releases the real device once");
+    }
+    {
+        FakeJoy fake;
+        fake.state.lX = 777;
+        fake.state_fail_count = 1;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        p->Acquire();
+        p->attach(&fake);
+        fake.calls.clear();
+        DIJOYSTATE s{};
+        const bool ok = p->GetDeviceState(sizeof s, &s) == DI_OK && s.lX == 777 && fake.calls.size() == 1 &&
+                        fake.calls[0] == "acquire";
+        expect(ok, "proxy: a lost real device is re-acquired and read again");
+        p->Release();
+    }
+    {
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        BYTE buf[40];
+        std::memset(buf, 0x55, sizeof buf);
+        bool zero = p->GetDeviceState(sizeof buf, buf) == DI_OK;
+        for (BYTE b : buf) zero = zero && b == 0;
+        expect(zero, "proxy: a read with a size other than 80 returns DI_OK and zeros");
+        p->Release();
     }
 }
 

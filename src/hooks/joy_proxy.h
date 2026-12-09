@@ -94,6 +94,7 @@ private:
     DWORD joystick_id_ = 0;
 
     LPCDIDATAFORMAT format_ = nullptr;
+    DWORD format_size_ = 0;  // the recorded format's dwDataSize
     bool coop_set_ = false;
     HWND coop_hwnd_ = nullptr;
     DWORD coop_flags_ = 0;
