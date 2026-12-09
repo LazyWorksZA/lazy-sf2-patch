@@ -116,4 +116,6 @@ void* pane_item_object(void* page, int id) {
 
 bool pane_list_open(void* item) { return item && fld<int>(item, 0x48) != 0; }
 
+bool pane_menu_ok() { return menu_system() != nullptr; }
+
 }  // namespace LazyWorks::SF2Patch::hooks

@@ -16,4 +16,10 @@ void* pane_item_object(void* page, int id);
 /// <summary>True when a LIST item's drop-down is open.</summary>
 bool pane_list_open(void* item);
 
+/// <summary>True when MenuSystem.dll is the expected build (the cached check the other pane_ functions use).</summary>
+bool pane_menu_ok();
+
+/// <summary>The Graphics page layout computed at splice time (menu_hooks.cpp). bar_id is 0 when the rows fit. Returns false when no layout is known.</summary>
+bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines);
+
 }  // namespace LazyWorks::SF2Patch::hooks
