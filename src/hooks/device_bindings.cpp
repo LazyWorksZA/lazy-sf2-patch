@@ -336,7 +336,47 @@ HRESULT STDMETHODCALLTYPE h_EnumDevices(IUnknown* self, DWORD dev_type, LPDIENUM
     return DI_OK;
 }
 
+// ControlMap.dll build and the per-command update. See lazy-sf2-recon: device-bindings recon 3.
+constexpr DWORD kControlMapTimestamp = 0x51d21fd1;
+constexpr DWORD kControlMapImageSize = 0x26000;
+constexpr DWORD kUpdateCommandRva = 0x46a0;
+constexpr size_t kCmdInvalid = 0x6c;  // int: 1 = the binding is unusable, the command keeps its default
+constexpr size_t kCmdBinding = 0x70;  // four ints: type, slot, code, flags
+constexpr int kBindJoyAxis = 4;
+constexpr int kBindPov = 6;
+
+using UpdateCommand_t = void(__fastcall*)(void* cmd, void* edx, float dt, int flag);
+UpdateCommand_t o_UpdateCommand = nullptr;
+
+std::atomic<bool> g_controlmap_hooked{false};
+
+void __fastcall h_UpdateCommand(void* cmd, void* edx, float dt, int flag) {
+    auto* base = static_cast<BYTE*>(cmd);
+    auto* invalid = reinterpret_cast<int*>(base + kCmdInvalid);
+    const auto* binding = reinterpret_cast<const int*>(base + kCmdBinding);
+    if (*invalid == 0 && (binding[0] == kBindJoyAxis || binding[0] == kBindPov) && device_bindings_is_stand_in(binding[1])) {
+        *invalid = 1;  // base value = default; the keyboard ramp on top is the original's
+        o_UpdateCommand(cmd, edx, dt, flag);
+        *invalid = 0;  // leave the validity the game computed
+        return;
+    }
+    o_UpdateCommand(cmd, edx, dt, flag);
+}
+
 }  // namespace
+
+void device_bindings_on_modules_loaded() {
+    if (g_controlmap_hooked.load()) return;
+    HMODULE cm = GetModuleHandleW(L"ControlMap.dll");
+    if (!cm || g_controlmap_hooked.exchange(true)) return;
+    if (!is_expected_build(cm, kControlMapTimestamp, kControlMapImageSize, "ControlMap.dll")) return;
+    if (!create_and_enable(at_rva(cm, kUpdateCommandRva), reinterpret_cast<void*>(&h_UpdateCommand),
+                           reinterpret_cast<void**>(&o_UpdateCommand), "ControlMap per-command update")) {
+        LOG("devices: the control update could not be hooked; a stand-in's axes stay at their neutral value in flight");
+        return;
+    }
+    LOG("devices: stand-in axes count as unbound in flight (ControlMap.dll+0x46a0)");
+}
 
 void device_bindings_hook_di(IUnknown* di) {
     if (!di || g_hooked.exchange(true)) return;

@@ -83,6 +83,11 @@ void device_bindings_hook_di(IUnknown* di);
 bool device_bindings_create(REFGUID guid, IUnknown** out);
 /// <summary>True while the slot (0-based) has no real device behind it. Lock-free; false for a slot out of range.</summary>
 bool device_bindings_is_stand_in(int slot);
+/// <summary>
+/// Stand-in axes in flight (device_bindings.cpp): hooks ControlMap.dll's per-command update once it is loaded, so an
+/// axis bound to a slot with no real device is treated as unbound and the keyboard keeps control. Once.
+/// </summary>
+void device_bindings_on_modules_loaded();
 
 /// <summary>
 /// Pilot Twist (pilot_twist.cpp): creates the ViewManager.dll inside-view hooks once it is loaded, and enables them
