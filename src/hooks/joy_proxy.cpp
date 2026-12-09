@@ -90,6 +90,12 @@ void JoyProxy::attach(IDirectInputDevice8W* real) {
     real->AddRef();
     if (real_) real_->Release();
     real_ = real;
+    DIDEVICEINSTANCEW info{};
+    info.dwSize = sizeof info;
+    if (SUCCEEDED(real->GetDeviceInfo(&info))) {  // a slot that began as a stand-in learns its product and type
+        product_guid_ = info.guidProduct;
+        dev_type_ = info.dwDevType;
+    }
     if (format_) real->SetDataFormat(format_);
     if (coop_set_) real->SetCooperativeLevel(coop_hwnd_, coop_flags_);
     for (const Prop& p : props_)
@@ -284,8 +290,10 @@ HRESULT JoyProxy::GetDeviceInfo(LPDIDEVICEINSTANCEW info) {
     std::memset(info, 0, size);
     info->dwSize = size;
     info->guidInstance = instance_guid_;
+    AcquireSRWLockShared(&lock_);  // attach may change the product GUID and type
     info->guidProduct = product_guid_;
     info->dwDevType = dev_type_;
+    ReleaseSRWLockShared(&lock_);
     wcsncpy_s(info->tszInstanceName, name_.c_str(), _TRUNCATE);
     wcsncpy_s(info->tszProductName, product_.c_str(), _TRUNCATE);
     return DI_OK;

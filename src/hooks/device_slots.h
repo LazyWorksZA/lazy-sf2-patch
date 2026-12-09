@@ -30,6 +30,7 @@ struct Record {
     std::string guid;
     Shape shape;
     bool shape_known = false;
+    bool operator==(const Record&) const = default;
 };
 
 /// <summary>A connected device.</summary>
@@ -127,6 +128,57 @@ inline Plan assign_slots(std::vector<Record> records, const std::vector<Seen>& c
         plan.records_changed = true;
     }
     return plan;
+}
+
+/// <summary>One change the hot-plug watcher makes to a slot's proxy.</summary>
+struct HotplugAction {
+    enum class Kind { Attach, Detach, Reattach };
+    size_t slot = 0;
+    Kind kind = Kind::Attach;
+    int seen = -1;  // index into the connected list; -1 for Detach
+};
+
+struct HotplugDiff {
+    std::vector<HotplugAction> actions;
+    std::vector<Record> records;  // the slot records after matching (the slots only; new devices are not added)
+    std::vector<int> new_seen;    // connected devices that belong to no slot
+};
+
+/// <summary>
+/// Compares the slots with the connected devices using the start-up matching rules. A slot whose device is back gets
+/// Attach, one whose device is gone gets Detach. With force_reattach (a removal was seen), a slot that stays attached is
+/// attached again, because its old device object may be dead.
+/// </summary>
+inline HotplugDiff diff_hotplug(const std::vector<Record>& records, const std::vector<bool>& attached,
+                                const std::vector<Seen>& connected, bool force_reattach) {
+    HotplugDiff diff;
+    const size_t n = records.size() < kMaxSlots ? records.size() : kMaxSlots;
+    Plan plan = assign_slots(records, connected);
+    for (size_t i = 0; i < plan.slots.size(); ++i) {
+        if (i >= n) {
+            diff.new_seen.push_back(plan.slots[i].seen);
+            continue;
+        }
+        const int seen = plan.slots[i].seen;
+        const bool was = i < attached.size() && attached[i];
+        diff.records.push_back(plan.slots[i].record);
+        if (seen >= 0 && !was) diff.actions.push_back({i, HotplugAction::Kind::Attach, seen});
+        else if (seen >= 0 && force_reattach) diff.actions.push_back({i, HotplugAction::Kind::Reattach, seen});
+        else if (seen < 0 && was) diff.actions.push_back({i, HotplugAction::Kind::Detach, -1});
+    }
+    return diff;
+}
+
+constexpr int kHotplugMaxRetries = 4;  // every 500 ms: 2 s
+
+/// <summary>
+/// Whether to look again after a debounced device event: an arrival that attached nothing while a slot has no device,
+/// or a removal that detached nothing while a slot has one, up to kHotplugMaxRetries times.
+/// </summary>
+inline bool hotplug_should_retry(bool arrival, bool removal, int attached, int detached, bool have_stand_in,
+                                 bool have_attached, int retries_done) {
+    if (retries_done >= kHotplugMaxRetries) return false;
+    return (arrival && have_stand_in && attached == 0) || (removal && have_attached && detached == 0);
 }
 
 /// <summary>Records from a control map's [DeviceName] JOYSTICKnn=name entries, in nn order; the shape is unknown.</summary>

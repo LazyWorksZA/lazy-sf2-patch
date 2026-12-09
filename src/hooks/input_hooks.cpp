@@ -189,6 +189,14 @@ HRESULT WINAPI h_DirectInput8Create(HINSTANCE inst, DWORD version, REFIID riid, 
     return hr;
 }
 
+}  // namespace
+
+HRESULT direct_input8_create_original(HINSTANCE inst, DWORD version, REFIID riid, LPVOID* out) {
+    return o_DirectInput8Create ? o_DirectInput8Create(inst, version, riid, out, nullptr) : E_FAIL;
+}
+
+namespace {
+
 WNDPROC g_orig_wndproc = nullptr;
 
 LRESULT CALLBACK cursor_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {

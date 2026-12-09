@@ -84,6 +84,13 @@ bool device_bindings_create(REFGUID guid, IUnknown** out);
 /// <summary>True while the slot (0-based) has no real device behind it. Lock-free; false for a slot out of range.</summary>
 bool device_bindings_is_stand_in(int slot);
 /// <summary>
+/// Stops the hot-plug watcher (device_bindings.cpp). At process exit (process_exit) it only signals; otherwise it waits
+/// up to 1 s. Call before MH_Uninitialize.
+/// </summary>
+void device_bindings_shutdown(bool process_exit);
+/// <summary>The game's own DirectInput8Create (input_hooks.cpp), bypassing the detour; E_FAIL when not hooked.</summary>
+HRESULT direct_input8_create_original(HINSTANCE inst, DWORD version, REFIID riid, LPVOID* out);
+/// <summary>
 /// Stand-in axes in flight (device_bindings.cpp): hooks ControlMap.dll's per-command update once it is loaded, so an
 /// axis bound to a slot with no real device is treated as unbound and the keyboard keeps control. Once.
 /// </summary>

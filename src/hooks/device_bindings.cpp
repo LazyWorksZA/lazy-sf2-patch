@@ -2,6 +2,7 @@
 // See lazy-sf2-recon: device-bindings recon notes.
 #include <windows.h>
 
+#include <dbt.h>
 #include <knownfolders.h>
 #include <shlobj.h>
 
@@ -10,6 +11,7 @@
 
 #include <MinHook.h>
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <mutex>
@@ -47,7 +49,17 @@ EnumDevices_t o_EnumDevices = nullptr;
 std::atomic<bool> g_hooked{false};
 thread_local bool t_own_call = false;  // the mod's own enumeration passes straight through
 
+/// <summary>Marks this thread's EnumDevices calls as the mod's own, also when an exception unwinds.</summary>
+struct OwnCall {
+    OwnCall() { t_own_call = true; }
+    ~OwnCall() { t_own_call = false; }
+    OwnCall(const OwnCall&) = delete;
+    OwnCall& operator=(const OwnCall&) = delete;
+};
+
 std::mutex g_mutex;  // serialises building and changing the slots
+bool g_slots_ready = false;  // the game is served by proxies; guarded by g_mutex
+bool g_build_failed_logged = false;
 std::array<std::atomic<JoyProxy*>, devslots::kMaxSlots> g_proxies{};  // each holds the mod's own reference
 std::array<std::atomic<bool>, devslots::kMaxSlots> g_stand_in{};
 std::vector<devslots::Record> g_records;  // the slot records, in slot order
@@ -192,13 +204,17 @@ void release_all(std::vector<Connected>& list) {
 
 /// <summary>
 /// Lists the attached game controllers, opened and read (full name, shape). A device that cannot be opened is left out.
-/// The caller releases the devices. Runs the real EnumDevices; safe to call from any thread with its own DirectInput object.
+/// The caller releases the devices. Runs the real EnumDevices; safe to call from any thread with its own DirectInput
+/// object. enumerated, when given, tells a failed enumeration from an empty list.
 /// </summary>
-std::vector<Connected> enumerate_connected(IDirectInput8W* di) {
+std::vector<Connected> enumerate_connected(IDirectInput8W* di, bool* enumerated = nullptr) {
     std::vector<EnumFound> found;
-    t_own_call = true;
-    const HRESULT hr = o_EnumDevices(di, kGameCtrlClass, &collect_cb, &found, DIEDFL_ATTACHEDONLY);
-    t_own_call = false;
+    HRESULT hr;
+    {
+        OwnCall own;
+        hr = o_EnumDevices(di, kGameCtrlClass, &collect_cb, &found, DIEDFL_ATTACHEDONLY);
+    }
+    if (enumerated) *enumerated = SUCCEEDED(hr);
     std::vector<Connected> out;
     if (FAILED(hr)) {
         LOG("devices: enumerating the game controllers failed (0x%08lx)", hr);
@@ -238,23 +254,25 @@ std::vector<Connected> enumerate_connected(IDirectInput8W* di) {
 
 /// <summary>
 /// Makes sure a proxy exists for every slot of the plan and attaches or detaches the real devices to match.
-/// The mod keeps its own reference on each proxy for the whole session. Caller holds g_mutex.
+/// The mod keeps its own reference on each proxy for the whole session. Every proxy is created before any device is
+/// attached, so a failure leaves the slots untouched. Returns -1, or the 0-based slot whose proxy could not be created.
+/// Caller holds g_mutex.
 /// </summary>
-void apply_plan(const devslots::Plan& plan, std::vector<Connected>& connected, bool log_each) {
+int apply_plan(const devslots::Plan& plan, std::vector<Connected>& connected, bool log_each) {
+    for (size_t i = 0; i < plan.slots.size(); ++i) {
+        if (g_proxies[i].load()) continue;
+        const devslots::Slot& s = plan.slots[i];
+        const Connected* c = s.seen >= 0 ? &connected[static_cast<size_t>(s.seen)] : nullptr;
+        JoyProxy* proxy = JoyProxy::create(static_cast<int>(i), widen(s.record.product), widen(s.record.name),
+                                           c ? c->product_guid : GUID{}, c ? c->dev_type : kStandInType, s.record.shape);
+        if (!proxy) return static_cast<int>(i);
+        g_proxies[i] = proxy;
+    }
     for (size_t i = 0; i < plan.slots.size(); ++i) {
         const devslots::Slot& s = plan.slots[i];
         const int n = static_cast<int>(i);
         const Connected* c = s.seen >= 0 ? &connected[static_cast<size_t>(s.seen)] : nullptr;
         JoyProxy* proxy = g_proxies[i].load();
-        if (!proxy) {
-            proxy = JoyProxy::create(n, widen(s.record.product), widen(s.record.name), c ? c->product_guid : GUID{},
-                                     c ? c->dev_type : kStandInType, s.record.shape);
-            if (!proxy) {
-                LOG("devices: slot %d %s: the proxy could not be created", n + 1, s.record.name.c_str());
-                continue;
-            }
-            g_proxies[i] = proxy;
-        }
         if (c) {
             proxy->attach(c->dev);
         } else if (proxy->attached()) {
@@ -263,6 +281,7 @@ void apply_plan(const devslots::Plan& plan, std::vector<Connected>& connected, b
         g_stand_in[i] = c == nullptr;
         if (log_each) LOG("devices: slot %d %s: %s", n + 1, s.record.name.c_str(), c ? "connected" : "not connected (stand-in)");
     }
+    return -1;
 }
 
 void save_records(const std::vector<devslots::Record>& records) {
@@ -306,11 +325,233 @@ int build_slots(IDirectInput8W* di) {
     for (const auto& s : plan.slots) g_records.push_back(s.record);
     if (plan.records_changed || (from_map && !plan.slots.empty())) save_records(g_records);
 
-    apply_plan(plan, connected, true);
+    const int failed = apply_plan(plan, connected, true);
     release_all(connected);
+    if (failed >= 0) {
+        // Serving fewer slots would shift the later ones in the game's callback loop: give the game its stock list.
+        for (auto& flag : g_stand_in) flag = false;
+        g_slots_ready = false;
+        if (!g_build_failed_logged) {
+            g_build_failed_logged = true;
+            LOG("devices: the proxy for slot %d could not be created; the game enumerates its controllers as stock", failed + 1);
+        }
+        return -1;
+    }
+    g_slots_ready = true;
     LOG("devices: %zu slots (%zu new) from %s", plan.slots.size(), plan.slots.size() > loaded ? plan.slots.size() - loaded : 0,
         source);
     return static_cast<int>(plan.slots.size());
+}
+
+struct HotplugResult {
+    int attached = 0;
+    int detached = 0;
+    bool have_stand_in = false;
+    bool have_attached = false;
+};
+
+/// <summary>
+/// Matches the connected devices to the slots and attaches or detaches proxies to follow them. Runs on the watcher
+/// thread with its own DirectInput object; never calls into the game. A device that belongs to no slot is logged once.
+/// </summary>
+HotplugResult attach_changes(IDirectInput8W* di, bool force_reattach, std::vector<std::string>* announced) {
+    HotplugResult res;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_slots_ready) return res;
+
+    bool enumerated = false;
+    std::vector<Connected> connected = enumerate_connected(di, &enumerated);
+    if (!enumerated) return res;  // keep the slots as they are
+    std::vector<devslots::Seen> seen;
+    seen.reserve(connected.size());
+    for (const Connected& c : connected) seen.push_back(c.seen);
+    std::vector<bool> attached(g_records.size(), false);
+    for (size_t i = 0; i < attached.size(); ++i) {
+        const JoyProxy* proxy = g_proxies[i].load();
+        attached[i] = proxy && proxy->attached();
+    }
+
+    const devslots::HotplugDiff diff = devslots::diff_hotplug(g_records, attached, seen, force_reattach);
+    for (const devslots::HotplugAction& a : diff.actions) {
+        JoyProxy* proxy = g_proxies[a.slot].load();
+        if (!proxy) continue;
+        const std::string& name = diff.records[a.slot].name;
+        if (a.kind == devslots::HotplugAction::Kind::Detach) {
+            proxy->detach();
+            g_stand_in[a.slot] = true;
+            ++res.detached;
+            LOG("devices: slot %zu %s: unplugged", a.slot + 1, name.c_str());
+        } else {
+            proxy->attach(connected[static_cast<size_t>(a.seen)].dev);
+            g_stand_in[a.slot] = false;
+            if (a.kind == devslots::HotplugAction::Kind::Attach) {
+                ++res.attached;
+                LOG("devices: slot %zu %s: plugged in", a.slot + 1, name.c_str());
+            }
+        }
+    }
+    if (diff.records != g_records) {
+        g_records = diff.records;
+        save_records(g_records);
+    }
+    for (int idx : diff.new_seen) {
+        const devslots::Seen& s = seen[static_cast<size_t>(idx)];
+        if (std::find(announced->begin(), announced->end(), s.guid) != announced->end()) continue;
+        announced->push_back(s.guid);
+        LOG("devices: %s is new; it gets a slot at the next start", s.name.c_str());
+    }
+    for (size_t i = 0; i < g_records.size(); ++i) {
+        const JoyProxy* proxy = g_proxies[i].load();
+        const bool has = proxy && proxy->attached();
+        res.have_attached |= has;
+        res.have_stand_in |= !has;
+    }
+    release_all(connected);
+    return res;
+}
+
+// --- The hot-plug watcher: one thread with a message-only window that listens for HID arrivals and removals.
+constexpr GUID kHidInterface = {0x4D1E55B2, 0xF16F, 0x11CF, {0x88, 0xCB, 0x00, 0x11, 0x11, 0x00, 0x00, 0x30}};
+constexpr UINT_PTR kTimerDebounce = 1;
+constexpr UINT_PTR kTimerRetry = 2;
+constexpr UINT kDebounceMs = 250;
+constexpr UINT kRetryMs = 500;
+
+struct Watcher {
+    HANDLE thread = nullptr;
+    HANDLE stop = nullptr;  // signalled to end the thread
+    HANDLE done = nullptr;  // signalled when the thread has cleaned up
+    // The rest is used by the watcher thread only.
+    HWND hwnd = nullptr;
+    IDirectInput8W* di = nullptr;
+    bool arrival = false;
+    bool removal = false;
+    bool force_reattach = false;
+    int retries = 0;
+    bool failed_logged = false;
+    std::vector<std::string> announced;
+};
+Watcher g_watcher;
+std::atomic<bool> g_watcher_started{false};
+
+void hotplug_pass() {
+    HotplugResult r;
+    try {
+        r = attach_changes(g_watcher.di, g_watcher.force_reattach, &g_watcher.announced);
+    } catch (...) {
+        if (!g_watcher.failed_logged) {
+            g_watcher.failed_logged = true;
+            LOG("devices: a hot-plug check failed; the slots are left as they are");
+        }
+    }
+    g_watcher.force_reattach = false;
+    if (devslots::hotplug_should_retry(g_watcher.arrival, g_watcher.removal, r.attached, r.detached, r.have_stand_in,
+                                       r.have_attached, g_watcher.retries)) {
+        ++g_watcher.retries;
+        SetTimer(g_watcher.hwnd, kTimerRetry, kRetryMs, nullptr);
+    } else {
+        g_watcher.arrival = g_watcher.removal = false;
+        g_watcher.retries = 0;
+    }
+}
+
+LRESULT CALLBACK watcher_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_DEVICECHANGE && (wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE)) {
+        if (wp == DBT_DEVICEARRIVAL) {
+            g_watcher.arrival = true;
+        } else {
+            g_watcher.removal = true;
+            g_watcher.force_reattach = true;
+        }
+        g_watcher.retries = 0;
+        KillTimer(hwnd, kTimerRetry);
+        SetTimer(hwnd, kTimerDebounce, kDebounceMs, nullptr);  // restarts a running debounce
+        return TRUE;
+    }
+    if (msg == WM_TIMER && (wp == kTimerDebounce || wp == kTimerRetry)) {
+        KillTimer(hwnd, wp);
+        hotplug_pass();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+DWORD WINAPI watcher_thread(LPVOID) {
+    const bool com = SUCCEEDED(CoInitializeEx(nullptr, COINIT_MULTITHREADED));
+    HINSTANCE inst = nullptr;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                       reinterpret_cast<LPCWSTR>(&watcher_proc), &inst);
+    const wchar_t* const cls = L"LazySF2PatchHotplug";
+    HDEVNOTIFY notify = nullptr;
+    bool class_ok = false;
+
+    const HRESULT hr = direct_input8_create_original(GetModuleHandleW(nullptr), DIRECTINPUT_VERSION, kIidDirectInput8W,
+                                                     reinterpret_cast<void**>(&g_watcher.di));
+    if (FAILED(hr) || !g_watcher.di) {
+        g_watcher.di = nullptr;
+        LOG("devices: the hot-plug watcher could not create its DirectInput object (0x%08lx); no hot-plug", hr);
+    } else {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = &watcher_proc;
+        wc.hInstance = inst;
+        wc.lpszClassName = cls;
+        class_ok = RegisterClassExW(&wc) != 0;
+        if (class_ok) g_watcher.hwnd = CreateWindowExW(0, cls, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, inst, nullptr);
+        if (g_watcher.hwnd) {
+            DEV_BROADCAST_DEVICEINTERFACE_W filter{};
+            filter.dbcc_size = sizeof filter;
+            filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
+            filter.dbcc_classguid = kHidInterface;
+            notify = RegisterDeviceNotificationW(g_watcher.hwnd, &filter, DEVICE_NOTIFY_WINDOW_HANDLE);
+        }
+        if (!notify) {
+            LOG("devices: the hot-plug watcher could not register for HID notifications (error %lu); no hot-plug",
+                GetLastError());
+        } else {
+            LOG("devices: hot-plug watcher running");
+            for (;;) {
+                const DWORD w = MsgWaitForMultipleObjects(1, &g_watcher.stop, FALSE, INFINITE, QS_ALLINPUT);
+                if (w != WAIT_OBJECT_0 + 1) break;  // stop signalled, or the wait failed
+                MSG m;
+                bool quit = false;
+                while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) {
+                    if (m.message == WM_QUIT) {
+                        quit = true;
+                        break;
+                    }
+                    TranslateMessage(&m);
+                    DispatchMessageW(&m);
+                }
+                if (quit) break;
+            }
+        }
+    }
+
+    if (notify) UnregisterDeviceNotification(notify);
+    if (g_watcher.hwnd) {
+        KillTimer(g_watcher.hwnd, kTimerDebounce);
+        KillTimer(g_watcher.hwnd, kTimerRetry);
+        DestroyWindow(g_watcher.hwnd);
+        g_watcher.hwnd = nullptr;
+    }
+    if (class_ok) UnregisterClassW(cls, inst);
+    if (g_watcher.di) {
+        g_watcher.di->Release();
+        g_watcher.di = nullptr;
+    }
+    if (com) CoUninitialize();
+    SetEvent(g_watcher.done);  // last: shutdown may return to the loader after this
+    return 0;
+}
+
+/// <summary>Starts the hot-plug watcher once, after the game's first enumeration built the slots.</summary>
+void start_watcher() {
+    if (g_watcher_started.exchange(true)) return;
+    g_watcher.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    g_watcher.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    if (g_watcher.stop && g_watcher.done) g_watcher.thread = CreateThread(nullptr, 0, &watcher_thread, nullptr, 0, nullptr);
+    if (!g_watcher.thread) LOG("devices: the hot-plug watcher could not be started (error %lu); no hot-plug", GetLastError());
 }
 
 HRESULT STDMETHODCALLTYPE h_EnumDevices(IUnknown* self, DWORD dev_type, LPDIENUMDEVICESCALLBACKW cb, LPVOID ref,
@@ -324,6 +565,7 @@ HRESULT STDMETHODCALLTYPE h_EnumDevices(IUnknown* self, DWORD dev_type, LPDIENUM
         LOG("devices: building the slots failed; the game enumerates its controllers as stock");
     }
     if (slots < 0) return o_EnumDevices(self, dev_type, cb, ref, flags);
+    start_watcher();
 
     for (int i = 0; i < slots; ++i) {
         JoyProxy* proxy = g_proxies[static_cast<size_t>(i)].load();
@@ -400,6 +642,14 @@ bool device_bindings_create(REFGUID guid, IUnknown** out) {
     proxy->AddRef();
     *out = static_cast<IDirectInputDevice8W*>(proxy);
     return true;
+}
+
+void device_bindings_shutdown(bool process_exit) {
+    if (!g_watcher.thread) return;
+    SetEvent(g_watcher.stop);
+    if (process_exit) return;  // the OS has already ended the thread
+    // Wait for the thread's cleanup, not for the thread itself: it cannot finish exiting while the loader lock is held.
+    if (WaitForSingleObject(g_watcher.done, 1000) != WAIT_OBJECT_0) LOG("devices: the hot-plug watcher did not stop in time");
 }
 
 bool device_bindings_is_stand_in(int slot) {

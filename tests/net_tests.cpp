@@ -4397,7 +4397,15 @@ public:
         return DI_OK;
     }
     STDMETHOD(GetObjectInfo)(LPDIDEVICEOBJECTINSTANCEW, DWORD, DWORD) override { return E_FAIL; }
-    STDMETHOD(GetDeviceInfo)(LPDIDEVICEINSTANCEW) override { return E_FAIL; }
+    bool info_ok = false;
+    GUID info_product{};
+    DWORD info_type = 0;
+    STDMETHOD(GetDeviceInfo)(LPDIDEVICEINSTANCEW info) override {
+        if (!info_ok) return E_FAIL;
+        info->guidProduct = info_product;
+        info->dwDevType = info_type;
+        return DI_OK;
+    }
     STDMETHOD(RunControlPanel)(HWND, DWORD) override { return E_FAIL; }
     STDMETHOD(Initialize)(HINSTANCE, DWORD, REFGUID) override { return E_FAIL; }
     STDMETHOD(CreateEffect)(REFGUID, LPCDIEFFECT, LPDIRECTINPUTEFFECT*, LPUNKNOWN) override { return E_FAIL; }
@@ -4572,6 +4580,24 @@ void joy_proxy_tests() {
         p->Release();
     }
     {
+        FakeJoy fake;
+        fake.info_ok = true;
+        fake.info_product = kProduct;
+        fake.info_type = 0x214;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick [1]", GUID{}, 0, Shape{});
+        DIDEVICEINSTANCEW before{};
+        before.dwSize = sizeof before;
+        p->GetDeviceInfo(&before);
+        p->attach(&fake);
+        DIDEVICEINSTANCEW after{};
+        after.dwSize = sizeof after;
+        p->GetDeviceInfo(&after);
+        expect(before.guidProduct.Data1 == 0 && before.dwDevType == 0 && IsEqualGUID(after.guidProduct, kProduct) &&
+                   after.dwDevType == 0x214 && std::wstring(after.tszInstanceName) == L"Stick [1]",
+               "proxy: attach gives a stand-in slot the real product GUID and type, and keeps the recorded name");
+        p->Release();
+    }
+    {
         JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
         p->SetDataFormat(&fmt);
         BYTE buf[40];
@@ -4581,6 +4607,74 @@ void joy_proxy_tests() {
         expect(zero, "proxy: a read with a size other than 80 returns DI_OK and zeros");
         p->Release();
     }
+}
+
+void device_hotplug_tests() {
+    using namespace LazyWorks::SF2Patch::hooks::devslots;
+    using Kind = HotplugAction::Kind;
+    std::printf("device hotplug\n");
+    const auto S = [](const char* product, const char* name, const char* guid) {
+        return Seen{product, name, guid, {}};
+    };
+    const auto R = [](const char* product, const char* name, const char* guid) {
+        Record r;
+        r.product = product;
+        r.name = name;
+        r.guid = guid;
+        r.shape_known = true;
+        return r;
+    };
+    const std::vector<Record> recs = {R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")};
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, true}, {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].kind == Kind::Attach && d.actions[0].seen == 0 &&
+                   d.new_seen.empty(),
+               "hotplug: a device that appears attaches to its slot; one already attached is left alone");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true}, {S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].kind == Kind::Detach && d.actions[0].seen == -1,
+               "hotplug: a device that is gone detaches from its slot");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, false}, {}, false);
+        expect(d.actions.empty() && d.records == recs, "hotplug: a stand-in with nothing connected changes nothing");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true}, {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}")}, true);
+        expect(d.actions.size() == 2 && d.actions[0].kind == Kind::Reattach && d.actions[0].seen == 0 &&
+                   d.actions[1].kind == Kind::Reattach && d.actions[1].seen == 1,
+               "hotplug: after a removal a slot that stays attached is attached again");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {true, true},
+                                           {S("stick", "stick [1]", "{G1}"), S("pedals", "pedals [1]", "{G2}"),
+                                            S("throttle", "throttle [1]", "{G3}")},
+                                           false);
+        expect(d.actions.empty() && d.new_seen.size() == 1 && d.new_seen[0] == 2 && d.records.size() == 2,
+               "hotplug: a device in no slot is reported and gets no slot this session");
+    }
+    {
+        const HotplugDiff d = diff_hotplug(recs, {false, true}, {S("stick", "stick [1]", "{G9}"), S("pedals", "pedals [1]", "{G2}")}, false);
+        expect(d.actions.size() == 1 && d.actions[0].slot == 0 && d.actions[0].seen == 0 && d.records[0].guid == "{G9}" &&
+                   d.records != recs,
+               "hotplug: a stick that comes back with a new GUID matches by name and updates its record");
+    }
+    {
+        const std::vector<Record> twins = {R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")};
+        const HotplugDiff d = diff_hotplug(twins, {true, false}, {S("pedals", "P [1]", "{G1}")}, false);
+        const HotplugDiff e = diff_hotplug(twins, {false, false}, {S("pedals", "P [2]", "{G2}")}, false);
+        expect(d.actions.empty() && e.actions.size() == 1 && e.actions[0].slot == 1 && e.actions[0].kind == Kind::Attach,
+               "hotplug: two identical devices keep their own slots");
+    }
+    expect(hotplug_should_retry(true, false, 0, 0, true, false, 0) && hotplug_should_retry(true, false, 0, 0, true, false, 3) &&
+               !hotplug_should_retry(true, false, 0, 0, true, false, kHotplugMaxRetries),
+           "hotplug: an arrival with nothing attached is retried, 4 times at most");
+    expect(!hotplug_should_retry(true, false, 1, 0, true, true, 0) && !hotplug_should_retry(true, false, 0, 0, false, true, 0),
+           "hotplug: no retry once the slot is attached, or when no slot waits for a device");
+    expect(hotplug_should_retry(false, true, 0, 0, false, true, 1) && !hotplug_should_retry(false, true, 0, 1, true, true, 0) &&
+               !hotplug_should_retry(false, true, 0, 0, true, false, 0) && !hotplug_should_retry(false, false, 0, 0, true, true, 0),
+           "hotplug: a removal is retried until a slot detaches; no event, no retry");
 }
 
 int main() {
@@ -4623,6 +4717,7 @@ int main() {
     head_tracking_fields_tests();
     device_slots_tests();
     joy_proxy_tests();
+    device_hotplug_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
