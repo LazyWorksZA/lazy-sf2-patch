@@ -18,6 +18,12 @@
   Screens are recognised by sampling the menus' tan text colour; each wait has a timeout, and on any
   failure 'run' stops the game it started (killing it if it won't close). start and run refuse to touch a game that is already running unless -Force. With -Shots DIR, each stage is saved there.
 
+  'goto -Screen <name>' clicks from the main menu to a screen (main, options, options-gameplay, options-graphics, options-sound,
+  options-controls, single-mission, instant-action, campaign, pilot-record); it first waits (up to 90 s) until the main menu is
+  showing, so it is safe right after 'start'. 'back -Screen options' clicks the Options Exit button. -Wait overrides the settle
+  waits (3 s after a main-menu click, 2 s after a tab click). Then the cursor parks at (300,600).
+  'wheel -Delta N [-X vx -Y vy]' moves the cursor to the virtual point (if given) and turns the mouse wheel N notches (positive = up).
+
 .EXAMPLE
   .\tools\test\sf2drive.ps1 start; .\tools\test\sf2drive.ps1 focus
   .\tools\test\sf2drive.ps1 shot -Out <scratch>\shot.png               # also writes shot-small.png
@@ -25,11 +31,15 @@
   .\tools\test\sf2drive.ps1 hold -Key numpad4 -Ms 2000 -Out <scratch>\held.png
   .\tools\test\sf2drive.ps1 run -Seconds 30 -Shots <scratch>\drive   # launch, fly a Strike mission 30 s, debrief, quit; prints the log lines
   .\tools\test\sf2drive.ps1 fly -Seconds 30                             # from the main menu, back to the main menu
+  .\tools\test\sf2drive.ps1 goto -Screen options-graphics; .\tools\test\sf2drive.ps1 wheel -Delta -3 -X 600 -Y 400
 #>
 param(
-    [ValidateSet('start', 'focus', 'shot', 'away', 'stop', 'click', 'key', 'hold', 'fly', 'run')] [string]$Action,
+    [ValidateSet('start', 'focus', 'shot', 'away', 'stop', 'click', 'key', 'hold', 'fly', 'run', 'goto', 'back', 'wheel')] [string]$Action,
     [double]$X = 0, [double]$Y = 0,
     [string]$Key = '',
+    [ValidateSet('main', 'options', 'options-gameplay', 'options-graphics', 'options-sound', 'options-controls', 'single-mission', 'instant-action', 'campaign', 'pilot-record')] [string]$Screen = 'main',
+    [int]$Delta = 0,   # wheel: notches, positive = up
+    [int]$Wait = -1,   # goto/back: seconds to settle after a click (default 3 after a menu click, 2 after a tab click)
     [int]$Ms = 1500,   # hold: how long the chord stays down
     [int]$Seconds = 90,
     [ValidateSet('Strike', 'CloseAirSupport', 'AirDefenseSuppression', 'ArmedRecon', 'AntiShipping', 'Recon')] [string]$MissionType = 'Strike',
@@ -117,6 +127,10 @@ function Send-Key([string]$name) {
     $keys = Get-Chord $name
     Press-Chord $keys; Start-Sleep -Milliseconds 80
     Release-Chord $keys; Start-Sleep -Milliseconds 120
+}
+function Move-Virtual([double]$vx, [double]$vy) {
+    $r = New-Object D+RECT; [void][D]::GetWindowRect((Get-GameWindow), [ref]$r)
+    [void][D]::SetCursorPos([int]($r.L + $vx * ($r.R - $r.L) / 1024), [int]($r.T + $vy * ($r.B - $r.T) / 768))
 }
 function Click-Virtual([double]$vx, [double]$vy) {
     $r = New-Object D+RECT; [void][D]::GetWindowRect((Get-GameWindow), [ref]$r)
@@ -220,6 +234,24 @@ function Fly-Mission([int]$secs, [string]$dir, [string]$type) {
     Click-Virtual 48 694    # Exit: back to the main menu
     Wait-Screen 'main' 40 $dir '9-back-at-main'
 }
+# Virtual click points (1024 x 768) per screen: the main-menu button, then an Options tab if any.
+$menuButton = @{ options = 790, 569; 'single-mission' = 790, 330; 'instant-action' = 790, 254; campaign = 790, 404; 'pilot-record' = 790, 513 }
+$optionsTab = @{ gameplay = 597; graphics = 711; sound = 824; controls = 938 }
+function Go-Screen([string]$name, [int]$wait) {
+    [void][D]::Focus((Get-GameWindow))
+    Wait-Screen 'main' 90 '' ''   # the main menu must be clickable; right after 'start' it is not for about 12 s
+    if ($name -ne 'main') {
+        $page = if ($name -like 'options-*') { $name.Substring(8) } else { '' }
+        $btn = if ($page) { $menuButton['options'] } else { $menuButton[$name] }
+        Click-Virtual $btn[0] $btn[1]
+        Start-Sleep -Seconds $(if ($wait -ge 0) { $wait } else { 3 })
+        if ($page) {
+            Click-Virtual $optionsTab[$page] 120
+            Start-Sleep -Seconds $(if ($wait -ge 0) { $wait } else { 2 })
+        }
+    }
+    Move-Virtual 300 600
+}
 function Stop-Game([int]$OnlyId = 0) {
     Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Where-Object { -not $OnlyId -or $_.Id -eq $OnlyId } | ForEach-Object {
         [void]$_.CloseMainWindow()
@@ -279,6 +311,22 @@ switch ($Action) {
         "hold: $Key for $Ms ms" + $(if ($Out) { ", shot: $Out, $small" } else { '' })
     }
     'stop' { Stop-Game }
+    'goto' { Go-Screen $Screen $Wait; "goto: $Screen" }
+    'back' {
+        if ($Screen -ne 'options') { throw "back: only -Screen options is supported" }
+        [void][D]::Focus((Get-GameWindow)); Click-Virtual 62 694
+        Start-Sleep -Seconds $(if ($Wait -ge 0) { $Wait } else { 3 }); Move-Virtual 300 600
+        'back: options'
+    }
+    'wheel' {
+        [void][D]::Focus((Get-GameWindow))
+        if ($PSBoundParameters.ContainsKey('X') -or $PSBoundParameters.ContainsKey('Y')) { Move-Virtual $X $Y; Start-Sleep -Milliseconds 150 }
+        $dir = [math]::Sign($Delta)
+        for ($i = 0; $i -lt [math]::Abs($Delta); $i++) {
+            [D]::mouse_event(0x0800, 0, 0, [BitConverter]::ToUInt32([BitConverter]::GetBytes([int]($dir * 120)), 0), [UIntPtr]::Zero); Start-Sleep -Milliseconds 80
+        }
+        "wheel: $Delta at ($X,$Y)"
+    }
     'fly' { Fly-Mission $Seconds $Shots $MissionType; 'fly: done, back at the main menu' }
     'run' {
         $ok = $false

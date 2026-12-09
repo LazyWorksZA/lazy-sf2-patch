@@ -27,6 +27,7 @@ Run `.\scripts\uninstall.ps1` when done unless the owner wants the mod left in p
 - `start`, `focus`, `stop`: launch, bring to front, close.
 - `run -Seconds N -Shots <dir>`: full Single Mission flight (Strike by default, `-MissionType`), prints the new `lazysf2.log` lines.
 - `fly -Seconds N`: main menu to cockpit and back.
+- `goto -Screen options-graphics` (also `main`, `options`, `options-gameplay|sound|controls`, `single-mission`, `instant-action`, `campaign`, `pilot-record`): from the main menu, click to a screen; waits for the main menu first, so it is safe right after `start`. `back -Screen options` leaves Options. `wheel -Delta N [-X vx -Y vy]`: N mouse-wheel notches (positive = up) at a virtual point (1024 x 768).
 - `shot -Out <png>`, `key -Key ctrl+shift+t`, `hold -Key numpad4 -Ms 2000 -Out <png>`, `click`, `away`.
 - Read the `-small.png` copy (1280 px wide) of each shot, not the full-size PNG.
 
