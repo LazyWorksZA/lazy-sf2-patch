@@ -5,6 +5,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+### Player features
+
+- **The host's difficulty for every pilot.** The lobby host screen has a new option, "Pilots use my difficulty", On by default. While it is On, each joined pilot flies with the host's ten difficulty values (flight model, weapon effectiveness, avionics, targeting, HUD display, landing, collision, blackout, ammo usage and fuel usage) from the host's Gameplay options. The enemy skill, the mission start, the cockpit view and the display units are not copied. A pilot's own `Options.ini` never changes: their own values come back after the flight, and before any Options page opens or `Options.ini` is saved. The join screen shows "Difficulty: host's (Normal)" with the host's preset, or "Difficulty: each pilot's own" when the host turned the option Off. The choice is kept in `Options.ini`, `[OtherOptions] LobbyHostDifficulty` (1 = On, 0 = Off; missing or invalid = On). Protocol version 25: every PC in a session needs this build. A `LazySF2Lobby.ini` you made for an older build is not used until it has the new `Diff` items.
+
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
