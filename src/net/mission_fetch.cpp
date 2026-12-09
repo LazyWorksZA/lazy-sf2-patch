@@ -455,7 +455,11 @@ void MissionFetch::run() {
         // Leave between asks: a waiting client holds no host slot (the host keeps its seat by tag while free).
         if (connected) {
             enet_peer_disconnect_later(peer, 0);  // _later: what is still queued (inventory chunks) goes first
-            for (int i = 0; i < 20; ++i) {
+            // Wait for the host's acknowledgement, so the host does not keep a stale connection: queued data goes
+            // first, so on a slow link (an inventory upload at 200 ms rtt) this takes several round trips.
+            const uint64_t wait_ms = (std::min<uint64_t>)(2000, 3ull * peer->roundTripTime + 500);
+            const uint64_t until_bye = ms_now() + wait_ms;
+            while (ms_now() < until_bye && !stop_.load()) {
                 ENetEvent ev;
                 const int r = enet_host_service(host, &ev, 10);
                 if (r > 0 && ev.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(ev.packet);

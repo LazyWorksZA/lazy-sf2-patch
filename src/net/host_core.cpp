@@ -1571,7 +1571,10 @@ void HostCore::run() {
                         ip_of(peers[i]->address.host, ip, sizeof(ip)), static_cast<unsigned long long>(now - last_rx[i]),
                         awaiting ? "waiting for the Welcome" : "silent", authed[i] ? 1 : 0, hello_seen[i] ? 1 : 0);
                 }
-                enet_peer_disconnect_now(peers[i], 0);
+                // Reset, not disconnect_now: a silent remote has usually dropped this connection already (a lobby fetch
+                // that reset its end), and a stray DISCONNECT then stops its later connects from completing.
+                enet_peer_reset(peers[i]);
+                peers[i]->data = nullptr;
                 HostEvent e;
                 e.kind = HostEvent::Disconnect;
                 e.slot = static_cast<uint8_t>(i);
