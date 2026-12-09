@@ -12879,6 +12879,12 @@ public:
     }
     uint16_t port() const { return port_; }
     int forwarded() const { return forwarded_.load(); }
+    /// <summary>The ENet connect (2), verify (3) and disconnect (4, 5 is the unsequenced one in ENet: 5 = ping) commands seen,
+    /// as "ms dir cmd" lines, for the diagnosis (ENet header: peer id with flags, optional sent time, then the first command).</summary>
+    std::vector<std::string> take_trace() {
+        std::lock_guard<std::mutex> g(tr_mu_);
+        return trace_;
+    }
 
 private:
     struct Item {
@@ -12926,12 +12932,18 @@ private:
                 if (n > 0) {
                     client = from;
                     have_client = true;
-                    if (!dark(now) && !lose()) q.push_back({now + delay(), true, {buf, buf + n}});
+                    if (!dark(now) && !lose()) {
+                        note(true, buf, static_cast<size_t>(n), t0);
+                        q.push_back({now + delay(), true, {buf, buf + n}});
+                    }
                 }
             }
             if (FD_ISSET(back_, &fds)) {
                 const int n = recv(back_, reinterpret_cast<char*>(buf), sizeof(buf), 0);
-                if (n > 0 && !dark(now) && !lose()) q.push_back({now + delay(), false, {buf, buf + n}});
+                if (n > 0 && !dark(now) && !lose()) {
+                    note(false, buf, static_cast<size_t>(n), t0);
+                    q.push_back({now + delay(), false, {buf, buf + n}});
+                }
             }
             for (size_t i = 0; i < q.size();) {
                 if (q[i].due <= now) {
@@ -12949,6 +12961,21 @@ private:
             }
         }
     }
+    void note(bool to_host, const uint8_t* d, size_t n, std::chrono::steady_clock::time_point t0) {
+        if (n < 3) return;
+        const size_t hdr = (d[0] & 0x80) ? 4 : 2;
+        if (n <= hdr) return;
+        const int cmd = d[hdr] & 0x0F;
+        if (cmd != 2 && cmd != 3 && cmd != 4 && cmd != 12) return;
+        char b[64];
+        std::snprintf(b, sizeof(b), "%lld %s %s", static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                    std::chrono::steady_clock::now() - t0).count()),
+                      to_host ? "c>h" : "h>c", cmd == 2 ? "CONNECT" : cmd == 3 ? "VERIFY" : cmd == 4 ? "DISCONNECT" : "DISCONNECT_UNSEQ?");
+        std::lock_guard<std::mutex> g(tr_mu_);
+        trace_.push_back(b);
+    }
+    std::mutex tr_mu_;
+    std::vector<std::string> trace_;
     uint16_t host_port_, port_ = 0;
     int delay_ms_, loss_pct_, jitter_ms_, blackout_ms_;
     SOCKET front_ = INVALID_SOCKET, back_ = INVALID_SOCKET;
@@ -12969,6 +12996,7 @@ struct LatOpts {
     bool report_lines = false;
     bool field = false;  // a 6068-byte mission (7 chunks) and an inventory of 315 types
     int blackout_ms = 0;  // every 15 s, the first at 6.3 s
+    int part = 3;         // with field: 1 = big mission only, 2 = inventory only, 3 = both
 };
 
 int lobby_fetch_run(const LatOpts& o) {
@@ -13002,7 +13030,7 @@ int lobby_fetch_run(const LatOpts& o) {
         return 1;
     }
     core.lobby_host("ALPHA", -1);
-    if (o.field) {
+    if (o.field && (o.part & 1)) {
         std::vector<uint8_t> big(6068);
         uint32_t x = 99u;
         for (auto& b : big) {
@@ -13026,7 +13054,7 @@ int lobby_fetch_run(const LatOpts& o) {
         std::snprintf(b, sizeof(b), "%6d %s", (*s_stamp)(), l);
         lat::fetch_lines.push_back(b);
     }, 1000);
-    if (o.field) {
+    if (o.field && (o.part & 2)) {
         std::vector<InventoryEntry> inv(315);
         for (size_t i = 0; i < inv.size(); ++i) {
             inv[i].kind = i % 2 ? 'G' : 'A';
@@ -13085,6 +13113,12 @@ int lobby_fetch_run(const LatOpts& o) {
         tprintf("    host 'mission sent to peer N' lines by N (0..7): %d %d %d %d %d %d %d %d\n", per_peer[0], per_peer[1], per_peer[2],
                 per_peer[3], per_peer[4], per_peer[5], per_peer[6], per_peer[7]);
     }
+    {
+        const auto tr = relay.take_trace();
+        std::string t;
+        for (size_t i = 0; i < tr.size() && i < 40; ++i) t += tr[i] + "; ";
+        tprintf("    relay ENet commands (connect/verify/disconnect), %zu: %s\n", tr.size(), t.c_str());
+    }
     if (report_lines) {
         for (size_t i = 0; i < lat::fetch_lines.size() && i < 40; ++i) tprintf("    [fetch] %s\n", lat::fetch_lines[i].c_str());
         for (size_t i = 0; i < lat::host_lines.size() && i < 40; ++i) tprintf("    [host] %s\n", lat::host_lines[i].c_str());
@@ -13105,6 +13139,7 @@ void lobby_fetch_under_latency() {
     tprintf("lobby fetch under latency (LATENCY REPRO)\n");
     char v[16] = {};
     const bool round2 = GetEnvironmentVariableA("LAZYSF2_LATENCY_FIELD", v, sizeof(v)) != 0;
+    const bool split = round2 && std::atoi(v) == 2;
     const int secs = GetEnvironmentVariableA("LAZYSF2_LATENCY_SECS", v, sizeof(v)) ? std::atoi(v) : 40;
     if (!round2) {  // round 1: delay only, a 10-byte mission
         tprintf("  control, relay with no delay\n");
@@ -13118,6 +13153,19 @@ void lobby_fetch_under_latency() {
             tprintf("  %s ms each way\n", extra);
             lobby_fetch_run({std::atoi(extra), 40, std::atoi(lossv), 0, false, false});
         }
+        return;
+    }
+    if (split) {  // round 3: one factor at a time (counts only)
+        tprintf("  jitter only, 10-byte mission, no inventory\n");
+        lobby_fetch_run({100, secs, 0, 30, false, false});
+        tprintf("  big mission + inventory, no jitter\n");
+        lobby_fetch_run({100, secs, 0, 0, true, true});
+        tprintf("  big mission only, jitter\n");
+        lobby_fetch_run({100, secs, 0, 30, false, true, 0, 1});
+        tprintf("  inventory only, jitter\n");
+        lobby_fetch_run({100, secs, 0, 30, false, true, 0, 2});
+        tprintf("  all three\n");
+        lobby_fetch_run({100, secs, 0, 30, true, true});
         return;
     }
     // Round 2: the field's mission size (7 chunks), a 315-type inventory and 30 ms of jitter.
