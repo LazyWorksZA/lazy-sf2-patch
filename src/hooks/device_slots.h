@@ -50,6 +50,7 @@ struct Slot {
 struct Plan {
     std::vector<Slot> slots;
     bool records_changed = false;
+    std::vector<int> dropped;  // connected devices left out because all kMaxSlots slots are taken
 };
 
 /// <summary>Strips a trailing " [digits]".</summary>
@@ -79,7 +80,8 @@ inline bool ieq(std::string_view a, std::string_view b) {
 /// <summary>
 /// Matches the remembered records to the connected devices, each device claimed at most once: GUID (case-insensitive),
 /// then full name, then product. Unclaimed devices are appended as new records. A matched record takes the device's
-/// guid, name and shape.
+/// guid and shape. Its name never changes: the name the game sees must stay stable, because the game's [DeviceName]
+/// remap matches on it; the device's current name is used for matching only.
 /// </summary>
 inline Plan assign_slots(std::vector<Record> records, const std::vector<Seen>& connected) {
     Plan plan;
@@ -109,14 +111,17 @@ inline Plan assign_slots(std::vector<Record> records, const std::vector<Seen>& c
         if (slot.seen < 0) continue;
         const Seen& s = connected[static_cast<size_t>(slot.seen)];
         Record& r = slot.record;
-        if (r.guid != s.guid || r.name != s.name || !r.shape_known || !(r.shape == s.shape)) plan.records_changed = true;
+        if (r.guid != s.guid || !r.shape_known || !(r.shape == s.shape)) plan.records_changed = true;
         r.guid = s.guid;
-        r.name = s.name;
         r.shape = s.shape;
         r.shape_known = true;
     }
-    for (size_t c = 0; c < connected.size() && plan.slots.size() < kMaxSlots; ++c) {
+    for (size_t c = 0; c < connected.size(); ++c) {
         if (claimed[c]) continue;
+        if (plan.slots.size() >= kMaxSlots) {
+            plan.dropped.push_back(static_cast<int>(c));
+            continue;
+        }
         Slot slot;
         slot.record.product = connected[c].product;
         slot.record.name = connected[c].name;

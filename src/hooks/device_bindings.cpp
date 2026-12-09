@@ -304,14 +304,15 @@ int build_slots(IDirectInput8W* di) {
     const char* source = "devices.ini";
     bool from_map = false;
     size_t loaded = 0;
+    int skipped = 0;
     if (!g_have_records) {
         std::vector<uint8_t> bytes;
         const std::wstring dir = state_path();
-        if (!dir.empty() && read_file(dir + L"\\devices.ini", &bytes)) {
-            int skipped = 0;
+        if (!dir.empty() && read_file(dir + L"\\devices.ini", &bytes))
             g_records = devslots::parse_records(acmi::parse_ini(bytes.data(), bytes.size()), &skipped);
-            if (skipped > 0) LOG("devices: %d unusable entries in devices.ini were skipped", skipped);
-        } else {
+        else
+            g_records.clear();
+        if (g_records.empty()) {  // missing, unreadable or corrupt: start from the control map like a first run
             g_records = records_from_active_map();
             source = "control map";
             from_map = true;
@@ -330,6 +331,15 @@ int build_slots(IDirectInput8W* di) {
     for (const auto& s : plan.slots) g_records.push_back(s.record);
     if (plan.records_changed || (from_map && !plan.slots.empty())) save_records(g_records);
 
+    for (const int c : plan.dropped) {
+        static std::vector<std::string> logged;  // once per device and session
+        const devslots::Seen& s = seen[static_cast<size_t>(c)];
+        const std::string id = s.guid.empty() ? s.name : s.guid;
+        if (std::find(logged.begin(), logged.end(), id) == logged.end()) {
+            logged.push_back(id);
+            LOG("devices: %s has no slot: at most %zu devices are served", s.name.c_str(), devslots::kMaxSlots);
+        }
+    }
     const int failed = apply_plan(plan, connected, true);
     release_all(connected);
     if (failed >= 0) {
@@ -343,8 +353,8 @@ int build_slots(IDirectInput8W* di) {
         return -1;
     }
     g_slots_ready = true;
-    LOG("devices: %zu slots (%zu new) from %s", plan.slots.size(), plan.slots.size() > loaded ? plan.slots.size() - loaded : 0,
-        source);
+    LOG("devices: %zu slots (%zu new) from %s (%d unusable devices.ini entries skipped)", plan.slots.size(),
+        plan.slots.size() > loaded ? plan.slots.size() - loaded : 0, source, skipped);
     return static_cast<int>(plan.slots.size());
 }
 
@@ -576,7 +586,11 @@ HRESULT STDMETHODCALLTYPE h_EnumDevices(IUnknown* self, DWORD dev_type, LPDIENUM
 
     int slots = -1;
     try {
-        slots = build_slots(static_cast<IDirectInput8W*>(self));
+        {
+            std::lock_guard<std::mutex> lock(g_mutex);  // built once: later enumerations serve the same proxies
+            if (g_slots_ready) slots = static_cast<int>(g_records.size());
+        }
+        if (slots < 0) slots = build_slots(static_cast<IDirectInput8W*>(self));
     } catch (...) {
         LOG("devices: building the slots failed; the game enumerates its controllers as stock");
     }

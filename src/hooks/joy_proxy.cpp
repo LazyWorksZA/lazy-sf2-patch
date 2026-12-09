@@ -86,22 +86,45 @@ HRESULT JoyProxy::with_real(F f) {
 
 void JoyProxy::attach(IDirectInputDevice8W* real) {
     if (!real) return;
-    AcquireSRWLockExclusive(&lock_);
     real->AddRef();
-    if (real_) real_->Release();
-    real_ = real;
     DIDEVICEINSTANCEW info{};
     info.dwSize = sizeof info;
-    if (SUCCEEDED(real->GetDeviceInfo(&info))) {  // a slot that began as a stand-in learns its product and type
-        product_guid_ = info.guidProduct;
-        dev_type_ = info.dwDevType;
+    const bool have_info = SUCCEEDED(real->GetDeviceInfo(&info));
+    // The replay calls into dinput8, which can wait on other threads that wait on the game thread (blocked in a read on
+    // this lock): do it on a copy of the recorded setup, outside the lock, and take the lock only to swap the pointer.
+    // A setup call that lands during the replay bumps setup_gen_ and the replay runs again.
+    for (int attempt = 0;; ++attempt) {
+        AcquireSRWLockShared(&lock_);
+        const uint32_t gen = setup_gen_;
+        LPCDIDATAFORMAT format = format_;
+        const bool coop_set = coop_set_;
+        HWND hwnd = coop_hwnd_;
+        const DWORD flags = coop_flags_;
+        const std::vector<Prop> props = props_;
+        const bool acquired = acquired_;
+        ReleaseSRWLockShared(&lock_);
+
+        if (format) real->SetDataFormat(format);
+        if (coop_set) real->SetCooperativeLevel(hwnd, flags);
+        for (const Prop& p : props)
+            real->SetProperty(*reinterpret_cast<const GUID*>(p.guid), reinterpret_cast<const DIPROPHEADER*>(p.bytes.data()));
+        if (acquired) real->Acquire();
+
+        AcquireSRWLockExclusive(&lock_);
+        if (setup_gen_ != gen && attempt < 3) {
+            ReleaseSRWLockExclusive(&lock_);
+            continue;
+        }
+        IDirectInputDevice8W* old = real_;
+        real_ = real;
+        if (have_info) {  // a slot that began as a stand-in learns its product and type
+            product_guid_ = info.guidProduct;
+            dev_type_ = info.dwDevType;
+        }
+        ReleaseSRWLockExclusive(&lock_);
+        if (old) old->Release();
+        return;
     }
-    if (format_) real->SetDataFormat(format_);
-    if (coop_set_) real->SetCooperativeLevel(coop_hwnd_, coop_flags_);
-    for (const Prop& p : props_)
-        real->SetProperty(*reinterpret_cast<const GUID*>(p.guid), reinterpret_cast<const DIPROPHEADER*>(p.bytes.data()));
-    if (acquired_) real->Acquire();
-    ReleaseSRWLockExclusive(&lock_);
 }
 
 void JoyProxy::detach() {
@@ -211,6 +234,7 @@ HRESULT JoyProxy::SetProperty(REFGUID prop, LPCDIPROPHEADER hdr) {
         *it = std::move(rec);
     else
         props_.push_back(std::move(rec));
+    ++setup_gen_;
     if (real_) real_->SetProperty(prop, hdr);
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;
@@ -219,6 +243,7 @@ HRESULT JoyProxy::SetProperty(REFGUID prop, LPCDIPROPHEADER hdr) {
 HRESULT JoyProxy::Acquire() {
     AcquireSRWLockExclusive(&lock_);
     acquired_ = true;
+    ++setup_gen_;
     if (real_) real_->Acquire();
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;
@@ -227,6 +252,7 @@ HRESULT JoyProxy::Acquire() {
 HRESULT JoyProxy::Unacquire() {
     AcquireSRWLockExclusive(&lock_);
     acquired_ = false;
+    ++setup_gen_;
     if (real_) real_->Unacquire();
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;
@@ -269,6 +295,7 @@ HRESULT JoyProxy::SetDataFormat(LPCDIDATAFORMAT fmt) {
     AcquireSRWLockExclusive(&lock_);
     format_ = fmt;
     format_size_ = fmt ? fmt->dwDataSize : 0;
+    ++setup_gen_;
     if (real_) real_->SetDataFormat(fmt);
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;
@@ -279,6 +306,7 @@ HRESULT JoyProxy::SetCooperativeLevel(HWND hwnd, DWORD flags) {
     coop_set_ = true;
     coop_hwnd_ = hwnd;
     coop_flags_ = flags;
+    ++setup_gen_;
     if (real_) real_->SetCooperativeLevel(hwnd, flags);
     ReleaseSRWLockExclusive(&lock_);
     return DI_OK;

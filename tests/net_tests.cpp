@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <limits>
 #include <thread>
 #include <vector>
@@ -4269,7 +4270,7 @@ void device_slots_tests() {
         Plan a = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [1]", "{G9}")});
         Plan b = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [3]", "{G9}")});
         expect(a.slots.size() == 1 && a.slots[0].seen == 0 && a.slots[0].record.guid == "{G9}" && a.records_changed &&
-                   b.slots.size() == 1 && b.slots[0].seen == 0 && b.slots[0].record.name == "Saitek X52 [3]",
+                   b.slots.size() == 1 && b.slots[0].seen == 0 && b.slots[0].record.name == "Saitek X52 [1]",
                "slots: a GUID change falls back to the full name, then the product");
     }
     {
@@ -4277,6 +4278,26 @@ void device_slots_tests() {
                               {S("pedals", "P [2]", "{G2}"), S("pedals", "P [1]", "{G7}")});
         expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0,
                "slots: two identical devices are claimed once each");
+    }
+    {
+        // Windows renumbered the JoystickIDs: the GUIDs still pair each device with its slot, and the names stay.
+        Plan p = assign_slots({R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")},
+                              {S("pedals", "P [1]", "{G2}"), S("pedals", "P [2]", "{G1}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0 && p.slots[0].record.name == "P [1]" &&
+                   p.slots[1].record.name == "P [2]" && !p.records_changed,
+               "slots: two identical sticks keep their recorded names when the JoystickIDs swap");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}")}, {S("stick", "stick [2]", "{G1}")});
+        expect(p.slots.size() == 1 && p.slots[0].seen == 0 && p.slots[0].record.name == "stick [1]" && !p.records_changed,
+               "slots: a matched record keeps its name when the device reports a new one");
+    }
+    {
+        std::vector<Seen> many;
+        for (size_t i = 0; i < kMaxSlots + 2; ++i) many.push_back(S("stick", "stick", ("{G" + std::to_string(i) + "}").c_str()));
+        Plan p = assign_slots({}, many);
+        expect(p.slots.size() == kMaxSlots && p.dropped.size() == 2 && p.dropped[0] == static_cast<int>(kMaxSlots),
+               "slots: devices beyond the slot limit are reported as dropped");
     }
     {
         Plan p = assign_slots({R("stick", "stick [1]", "{G1}")},
@@ -4390,7 +4411,9 @@ public:
         return DI_OK;
     }
     STDMETHOD(SetEventNotification)(HANDLE) override { return E_FAIL; }
+    std::function<void()> on_coop;
     STDMETHOD(SetCooperativeLevel)(HWND h, DWORD f) override {
+        if (on_coop) on_coop();
         calls.push_back("coop");
         coop_hwnd = h;
         coop_flags = f;
@@ -4520,6 +4543,28 @@ void joy_proxy_tests() {
         DIJOYSTATE s{};
         const bool state = p->GetDeviceState(sizeof s, &s) == DI_OK && s.lX == 1234 && s.rgbButtons[3] == 0x80;
         expect(p->attached() && order && values && state, "proxy: attach replays the setup onto the real device");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        JoyProxy* p = JoyProxy::create(0, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{});
+        p->SetDataFormat(&fmt);
+        p->SetCooperativeLevel(reinterpret_cast<HWND>(0x1234), 5);
+        bool free_during_setup = false;
+        std::atomic<bool> read_done{false};
+        std::thread reader;
+        fake.on_coop = [&] {  // a game-thread read must not block while attach replays the setup
+            reader = std::thread([&] {
+                DIJOYSTATE s{};
+                p->GetDeviceState(sizeof s, &s);
+                read_done = true;
+            });
+            for (int i = 0; i < 200 && !read_done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            free_during_setup = read_done;
+        };
+        p->attach(&fake);
+        reader.join();
+        expect(free_during_setup && p->attached(), "proxy: attach does its setup without holding the lock");
         p->Release();
     }
     {

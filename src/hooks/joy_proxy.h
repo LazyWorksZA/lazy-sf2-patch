@@ -27,7 +27,7 @@ public:
     static JoyProxy* create(int slot, const std::wstring& product, const std::wstring& name, const GUID& product_guid,
                             DWORD dev_type, devslots::Shape shape);
 
-    /// <summary>Takes a reference to real and replays the recorded setup onto it.</summary>
+    /// <summary>Takes a reference to real, replays the recorded setup onto it outside the lock, then swaps it in.</summary>
     void attach(IDirectInputDevice8W* real);
     /// <summary>Releases the real device; the proxy reads neutral again.</summary>
     void detach();
@@ -100,6 +100,7 @@ private:
     DWORD coop_flags_ = 0;
     std::vector<Prop> props_;
     bool acquired_ = false;
+    uint32_t setup_gen_ = 0;  // bumped by every recorded setup change; attach replays again when it moved
 };
 
 }  // namespace LazyWorks::SF2Patch::hooks
