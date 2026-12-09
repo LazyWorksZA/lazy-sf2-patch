@@ -38,6 +38,7 @@
 #include "hooks/hud_clip_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
+#include "hooks/device_slots.h"
 #include "config_parse.h"
 #include "bot_client.h"
 #include <miniz.h>
@@ -4233,6 +4234,100 @@ void mod_screen_splice_tests() {
     expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
 }
 
+void device_slots_tests() {
+    using namespace LazyWorks::SF2Patch::hooks::devslots;
+    namespace acmi = LazyWorks::SF2Patch::acmi;
+    std::printf("device slots\n");
+    const auto S = [](const char* product, const char* name, const char* guid, Shape sh = {}) {
+        return Seen{product, name, guid, sh};
+    };
+    const auto R = [](const char* product, const char* name, const char* guid) {
+        Record r;
+        r.product = product;
+        r.name = name;
+        r.guid = guid;
+        r.shape_known = true;
+        return r;
+    };
+    const auto ini_of = [](const std::string& t) {
+        return acmi::parse_ini(reinterpret_cast<const uint8_t*>(t.data()), t.size());
+    };
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")},
+                              {S("pedals", "pedals [1]", "{G2}"), S("stick", "stick [1]", "{G1}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0 && !p.records_changed,
+               "slots: a known device keeps its slot by GUID even when listed second");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}"), R("pedals", "pedals [1]", "{G2}")},
+                              {S("pedals", "pedals [1]", "{G2}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == -1 && p.slots[1].seen == 0,
+               "slots: a missing device keeps its slot as a stand-in");
+    }
+    {
+        Plan a = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [1]", "{G9}")});
+        Plan b = assign_slots({R("X52", "Saitek X52 [1]", "{G1}")}, {S("X52", "Saitek X52 [3]", "{G9}")});
+        expect(a.slots.size() == 1 && a.slots[0].seen == 0 && a.slots[0].record.guid == "{G9}" && a.records_changed &&
+                   b.slots.size() == 1 && b.slots[0].seen == 0 && b.slots[0].record.name == "Saitek X52 [3]",
+               "slots: a GUID change falls back to the full name, then the product");
+    }
+    {
+        Plan p = assign_slots({R("pedals", "P [1]", "{G1}"), R("pedals", "P [2]", "{G2}")},
+                              {S("pedals", "P [2]", "{G2}"), S("pedals", "P [1]", "{G7}")});
+        expect(p.slots.size() == 2 && p.slots[0].seen == 1 && p.slots[1].seen == 0,
+               "slots: two identical devices are claimed once each");
+    }
+    {
+        Plan p = assign_slots({R("stick", "stick [1]", "{G1}")},
+                              {S("stick", "stick [1]", "{G1}"), S("throttle", "throttle [1]", "{G3}")});
+        expect(p.slots.size() == 2 && p.slots[1].record.product == "throttle" && p.records_changed,
+               "slots: a new device is appended");
+    }
+    {
+        const auto recs = records_from_map(ini_of(
+            "[DeviceName]\r\nJOYSTICK01=Saitek Pro Flight Rudder Pedals [2]\r\nJOYSTICK02=Stick [1]\r\n"));
+        Shape sh;
+        sh.axes = 0x3;
+        sh.buttons = 12;
+        sh.povs = 1;
+        bool ok = recs.size() == 2 && recs[0].product == "Saitek Pro Flight Rudder Pedals" &&
+                  recs[0].name == "Saitek Pro Flight Rudder Pedals [2]" && !recs[0].shape_known &&
+                  recs[0].shape.axes == 0x377 && recs[0].shape.buttons == 32 && recs[0].shape.povs == 4;
+        if (ok) {
+            Plan p = assign_slots(recs, {S("Stick", "Stick [1]", "{G5}", sh)});
+            ok = p.slots.size() == 2 && p.slots[1].seen == 0 && p.slots[1].record.shape.buttons == 12 &&
+                 p.slots[1].record.shape_known && p.slots[1].record.guid == "{G5}" && p.records_changed &&
+                 p.slots[0].seen == -1 && p.slots[0].record.shape.buttons == 32;
+        }
+        expect(ok, "slots: a map-only device keeps its slot with a full shape");
+    }
+    {
+        Record a = R("Th\xc3\xbcrmaster", "Th\xc3\xbcrmaster [1]", "{AAAAAAAA-0000-0000-0000-000000000001}");
+        a.shape.axes = 0x307;
+        a.shape.buttons = 24;
+        a.shape.povs = 1;
+        Record b = R("Plain", "Plain [2]", "");
+        b.shape_known = false;
+        const std::string text = format_records({a, b});
+        int skipped = -1;
+        const auto back = parse_records(ini_of(text), &skipped);
+        expect(skipped == 0 && back.size() == 2 && back[0].product == a.product && back[0].name == a.name &&
+                   back[0].guid == a.guid && back[0].shape_known && back[0].shape.axes == 0x307 &&
+                   back[0].shape.buttons == 24 && back[0].shape.povs == 1 && back[1].product == "Plain" &&
+                   back[1].name == "Plain [2]" && back[1].guid.empty() && !back[1].shape_known,
+               "slots: records round-trip through devices.ini");
+    }
+    {
+        int skipped = 0;
+        const auto recs = parse_records(
+            ini_of("[Device001]\r\nName=Bad [1]\r\nAxes=zz\r\n\r\n[Device002]\r\nProduct=Good\r\nName=Good [1]\r\n"),
+            &skipped);
+        expect(recs.size() == 1 && skipped == 1 && recs[0].product == "Good", "slots: a bad record is skipped");
+    }
+    expect(product_of("A [12]") == "A" && product_of("A [x]") == "A [x]" && product_of("A") == "A",
+           "slots: product_of strips only a trailing bracket number");
+}
+
 int main() {
     mod_screen_splice_tests();
     object_type_tests();
@@ -4271,6 +4366,7 @@ int main() {
     hud_clip_logic_tests();
     head_fov_tests();
     head_tracking_fields_tests();
+    device_slots_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
