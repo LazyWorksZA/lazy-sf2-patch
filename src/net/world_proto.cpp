@@ -318,14 +318,20 @@ Status decode(const uint8_t* data, size_t len, RouteEdit& out) {
 }
 
 namespace {
-// Printable ASCII only, as the lobby's text is (the menu font); a UTF-8 or Latin-1 letter outside it becomes one '?'.
-void ascii_field(const std::string& in, char* out, size_t cap) {
+// UTF-8 as parse_ini gives it, cut at a whole character; a control character becomes '?'.
+void text_field(const std::string& in, char* out, size_t cap) {
     size_t k = 0;
-    for (const char ch : in) {
-        const unsigned char c = static_cast<unsigned char>(ch);
-        if (c >= 0x80 && c < 0xc0) continue;  // a UTF-8 continuation byte: part of the '?' before it
-        if (k + 1 >= cap) break;
-        out[k++] = c >= 0x20 && c < 0x7f ? static_cast<char>(c) : '?';
+    for (size_t i = 0; i < in.size();) {
+        const unsigned char c = static_cast<unsigned char>(in[i]);
+        size_t n = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 1;
+        if (i + n > in.size()) n = 1;
+        for (size_t j = 1; j < n; ++j)
+            if ((static_cast<unsigned char>(in[i + j]) & 0xc0) != 0x80) n = 1;
+        const bool bad = c < 0x20 || c == 0x7f || (n == 1 && c >= 0x80);
+        if (k + (bad ? 1 : n) + 1 > cap) break;
+        if (bad) out[k++] = '?';
+        else for (size_t j = 0; j < n; ++j) out[k++] = in[i + j];
+        i += n;
     }
     while (k > 0 && out[k - 1] == ' ') --k;
     out[k] = 0;
@@ -368,10 +374,10 @@ std::vector<SeatFlight> friendly_flights(const std::vector<uint8_t>& msn, size_t
             if (k + 1 < sizeof(f.callsign) && static_cast<unsigned char>(c) >= 0x20 && static_cast<unsigned char>(c) < 0x7f)
                 f.callsign[k++] = c;
         f.callsign[k] = 0;
-        ascii_field(type, f.aircraft, sizeof(f.aircraft));
-        ascii_field(task, f.task, sizeof(f.task));
-        ascii_field(base, f.base, sizeof(f.base));
-        ascii_field(loadout, f.loadout, sizeof(f.loadout));
+        text_field(type, f.aircraft, sizeof(f.aircraft));
+        text_field(task, f.task, sizeof(f.task));
+        text_field(base, f.base, sizeof(f.base));
+        text_field(loadout, f.loadout, sizeof(f.loadout));
         f.start = static_cast<int>(std::strtod(start.c_str(), nullptr));
         out.push_back(f);
     }

@@ -15677,8 +15677,16 @@ void seat_picker_tests() {
         expect(f.size() == 3 && std::strcmp(f[0].aircraft, "A-4B") == 0 && std::strcmp(f[0].task, "STRIKE") == 0 &&
                    std::strcmp(f[0].base, "D5 Airfield") == 0 && std::strcmp(f[0].loadout, "Strike") == 0 && f[0].start == 0,
                "parse_flight_facts: aircraft, task, base, loadout and start time of a friendly flight");
-        expect(std::strcmp(f[1].base, "K?ln-Wahn Airbase") == 0 && f[1].start == -221 && std::strcmp(f[1].task, "ESCORT") == 0,
-               "parse_flight_facts: a non-ASCII letter in a base name shows as '?', a negative start time is kept");
+        expect(std::strcmp(f[1].base, "K\xc3\xb6ln-Wahn Airbase") == 0 && f[1].start == -221 && std::strcmp(f[1].task, "ESCORT") == 0,
+               "parse_flight_facts: a Windows-1252 letter in a base name is kept as UTF-8, a negative start time is kept");
+        const std::vector<SeatFlight> g = friendly_flights(utf16_msn(
+            "[AircraftMission001]\r\nName=A\r\nAlignment=FRIENDLY\r\nBaseArea=F\xfcrstenfeldbruck Airbase\r\n"
+            "Loadout=\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\xfc\r\nMissionType=A\tB\r\n"));
+        expect(g.size() == 1 && std::strcmp(g[0].base, "F\xc3\xbcrstenfeldbruck Airbase") == 0 &&
+                   std::strlen(g[0].loadout) == 22 && std::strcmp(g[0].task, "A?B") == 0,
+               "parse_flight_facts: a long UTF-8 name is cut at a whole letter, a control character shows as '?'");
+        expect(picker::upper(picker::wide(g[0].base)) == L"F\u00dcRSTENFELDBRUCK AIRBASE",
+               "parse_flight_facts: a base heading upper-cases accented letters too");
         expect(f[2].index == 3 && f[2].aircraft[0] == 0 && f[2].task[0] == 0 && f[2].base[0] == 0 && f[2].start == 745 && f[2].members == 1,
                "parse_flight_facts: missing keys stay empty, the first value of a repeated key counts, the index skips the enemy flight");
     }

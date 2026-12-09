@@ -186,7 +186,7 @@ inline const wchar_t* const* column_heads(Tab t) {
 
 inline std::wstring upper(std::wstring s) {
     for (wchar_t& c : s)
-        if (c >= L'a' && c <= L'z') c = static_cast<wchar_t>(c - 32);
+        if ((c >= L'a' && c <= L'z') || (c >= 0xe0 && c <= 0xfe && c != 0xf7)) c = static_cast<wchar_t>(c - 32);
     return s;
 }
 
