@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.1 (2026-12-09)
+
 - **Control bindings stay on their own device.** In stock SF2, a stick that is missing or plugged into another port changes the numbers of the others, and the bindings land on the wrong stick or are lost. Now the mod keeps one slot per device and always gives the game the same order. The first run takes the order from the `[DeviceName]` list of your control map. After that the order is kept in `%LOCALAPPDATA%\LazySF2Patch\devices.ini`. A device that is missing at start keeps its slot and its bindings, but it sends no input. Its axes count as unbound, so the keys for throttle and the other axes still work. A device that the mod knows works as soon as you plug it in, also during a flight. A device that the mod has never seen gets a slot at the next start. The mod does not change the control map. It does not repair a map that is already wrong. There is no setting. Uninstall leaves `devices.ini`.
 
 ## 1.2.0 (2026-12-08)
