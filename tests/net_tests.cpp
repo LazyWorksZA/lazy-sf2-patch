@@ -37,6 +37,7 @@
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
+#include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
 #include "hooks/device_slots.h"
@@ -4101,6 +4102,74 @@ void head_fov_tests() {
            "head fov stock settings: 4:3");
 }
 
+void options_pane_tests() {
+    namespace pn = LazyWorks::SF2Patch::hooks::pane;
+    std::printf("options pane logic\n");
+    auto stock = [] {
+        std::vector<pn::Line> v;
+        for (int y : {0, 40, 80, 120, 160, 200, 250, 285, 320, 355, 390, 425}) v.push_back({y, 22, {}});
+        return v;
+    };
+    auto same = [](const std::vector<pn::LineState>& a, const std::vector<pn::LineState>& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].dy != b[i].dy || a[i].shown != b[i].shown) return false;
+        return true;
+    };
+    {
+        const auto l = stock();
+        const auto s = pn::layout(l, 0, 460);
+        bool all = true;
+        for (const auto& x : s) all = all && x.shown && x.dy == 0;
+        expect(pn::max_top(l, 460) == 0 && pn::fit_count(l, 460) == 12 && all, "pane no overflow");
+    }
+    {
+        auto l = stock();
+        l.push_back({460, 22, {}});
+        l.push_back({500, 22, {}});
+        const auto s = pn::layout(l, 2, 460);
+        expect(pn::max_top(l, 460) == 2 && !s[0].shown && !s[1].shown && s[2].shown && s[2].dy == -80 &&
+                   s[13].shown && s[13].dy == -80,
+               "pane overflow two lines");
+        auto big = l;
+        for (int i = 0; i < 4; ++i) big.push_back({540 + i * 35, 22, {}});
+        const int mt = pn::max_top(big, 460);
+        const auto g = pn::layout(big, 6, 460);
+        expect(mt == 6 && g[6].dy == -250 && !g[0].shown && !g[5].shown && g[6].shown && g.back().shown,
+               "pane mixed pitch");
+    }
+    {
+        auto l = stock();
+        l.push_back({460, 22, {}});
+        l.push_back({500, 22, {}});
+        expect(same(pn::layout(l, 99, 460), pn::layout(l, pn::max_top(l, 460), 460)) &&
+                   same(pn::layout(l, -3, 460), pn::layout(l, 0, 460)),
+               "pane top clamped");
+    }
+    {
+        std::vector<pn::Line> a{{0, 22, {}}, {438, 22, {}}}, b{{0, 22, {}}, {439, 22, {}}};
+        expect(pn::layout(a, 0, 460)[1].shown && !pn::layout(b, 0, 460)[1].shown, "pane edge");
+    }
+    {
+        const std::wstring ini =
+            L"[Page]\r\nMenuItem001=A\r\nMenuItem002=B\r\nMenuItem003=C\r\n\r\n"
+            L"[A]\r\nMenuItemType=LIST\r\nPosition=200,0\r\nWidth=240\r\nHeight=22\r\n\r\n"
+            L"[B]\r\nMenuItemType=TEXT\r\nTextPosition=0,3\r\n\r\n"
+            L"[C]\r\nMenuItemType=INACTIVE\r\nPosition=0,40\r\n";
+        const auto items = pn::items_from_ini(ini, L"Page");
+        const auto lines = pn::lines_of(items);
+        const bool one = lines.size() == 1 && lines[0].h == 22 && lines[0].ids.size() == 2 &&
+                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 1) != lines[0].ids.end() &&
+                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 2) != lines[0].ids.end();
+        expect(items.size() == 2 && items[0].kind == pn::Kind::List && items[0].w == 240 &&
+                   items[1].kind == pn::Kind::Text && items[1].y == 0 && items[1].h == 0 && one,
+               "pane items from ini");
+    }
+    expect(pn::narrowed_width(200, 240, 434) == 234 && pn::narrowed_width(350, 90, 434) == 84 &&
+               pn::narrowed_width(120, 90, 434) == 90 && pn::narrowed_width(500, 10, 434) == 0,
+           "pane narrow");
+}
+
 void hud_clip_logic_tests() {
     namespace hc = LazyWorks::SF2Patch::hooks;
     std::printf("hud clip logic\n");
@@ -4806,6 +4875,7 @@ int main() {
     probe_snapshot_tests();
     pilot_twist_settings_tests();
     hud_clip_logic_tests();
+    options_pane_tests();
     head_fov_tests();
     head_tracking_fields_tests();
     device_slots_tests();
