@@ -24,17 +24,18 @@ using NodeSetPos_t = void(__thiscall*)(void* node, int x, int y);
 using NodeSetClip_t = void(__thiscall*)(void* node, const int* rect);
 using NodeGetSize_t = void(__thiscall*)(void* node, int* w, int* h);
 
-/// <summary>MenuSystem.dll when it is the expected build, else null. Checked once; the module stays loaded while menus exist.</summary>
+/// <summary>The loaded MenuSystem.dll when it is the expected build, else null. MenuSystem is freed and loaded again around
+/// every flight, possibly at another base, so the build check is repeated whenever the base changes.</summary>
 HMODULE menu_system() {
-    static HMODULE mnu = nullptr;
-    static bool checked = false;
-    if (!checked) {
-        HMODULE m = GetModuleHandleW(L"MenuSystem.dll");
-        if (!m) return nullptr;
-        checked = true;
-        if (is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll")) mnu = m;
+    static HMODULE checked_base = nullptr;
+    static bool checked_ok = false;
+    HMODULE m = GetModuleHandleW(L"MenuSystem.dll");
+    if (!m) return nullptr;
+    if (m != checked_base) {
+        checked_base = m;
+        checked_ok = is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll");
     }
-    return mnu;
+    return checked_ok ? m : nullptr;
 }
 
 // TEXT item: node at +0x28 (text iface: +0x10 SetPosition, +0x40 SetClip), stored position +0x25c/+0x260, clip +0x264/+0x268.
@@ -217,14 +218,15 @@ void options_pane_scroll_by(int lines) {
 }
 
 void options_pane_install_frame_hook() {
-    HMODULE mnu = GetModuleHandleW(L"MenuSystem.dll");
-    if (!mnu || !pane_menu_ok()) return;
+    HMODULE mnu = menu_system();
+    if (!mnu) return;
     void* target = at_rva(mnu, kScreenUpdateRva);
     if (mnu == g_frame_base && *static_cast<const BYTE*>(target) == 0xE9) return;  // MinHook's JMP rel32: still hooked
-    if (g_frame_base == mnu) {
-        MH_STATUS s = MH_RemoveHook(target);  // a fresh image at the same base: drop the stale entry
-        (void)s;
-    }
+    // A previous image at this base may have left an entry in MinHook; remove it so MH_CreateHook doesn't fail with
+    // ALREADY_CREATED. Safe: mnu is a verified image, so the restored bytes are identical. An entry at an older,
+    // different base is left alone (its image is freed; writing there is not safe), as OptionsScreen does.
+    MH_STATUS s = MH_RemoveHook(target);
+    (void)s;  // MH_ERROR_NOT_CREATED is expected
     g_frame_base = mnu;
     if (!create_and_enable(target, reinterpret_cast<void*>(&h_ScreenUpdate), reinterpret_cast<void**>(&o_ScreenUpdate),
                            "MenuSystem screen update (options pane)")) {
