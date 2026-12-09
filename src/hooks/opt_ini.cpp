@@ -6,8 +6,6 @@
 namespace LazyWorks::SF2Patch::hooks::opt {
 namespace {
 
-constexpr DWORD kOptObjectRva = 0x3ce28;     // the OPT service object (shared Options.ini)
-constexpr DWORD kOptVtableRva = 0x31c1c;
 constexpr DWORD kIniGetStringRva = 0x11d20;  // ini GetString(section, key, default, out, size, mode)
 constexpr DWORD kIniSetStringRva = 0x117d0;  // ini SetString(section, key, value)
 constexpr int kOptAcquire = 0x08 / 4;        // bool Acquire(ini** out)
@@ -28,7 +26,7 @@ void* opt_object() {
     if (state == 0) {
         state = is_expected_build(exe, kExeTimestamp, kExeImageSize, "StrikeFighters2.exe") ? 1 : -1;
         if (state == 1 && *static_cast<void**>(at_rva(exe, kOptObjectRva)) != at_rva(exe, kOptVtableRva)) {
-            LOG("lobby: Options.ini service not as expected; the address is not saved");
+            LOG("lobby: Options.ini service not as expected; lobby options and host difficulty are off");
             state = -1;
         }
     }
@@ -56,9 +54,13 @@ void Tree::get(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t 
     reinterpret_cast<IniGetString_t>(at_rva(GetModuleHandleW(nullptr), kIniGetStringRva))(ini_, nullptr, section, key, L"", out, n, 0);
 }
 
+bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
+    if (!ini) return false;
+    return reinterpret_cast<IniSetString_t>(at_rva(GetModuleHandleW(nullptr), kIniSetStringRva))(ini, nullptr, section, key, value) != 0;
+}
+
 bool Tree::set(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
-    if (!ini_) return false;
-    return reinterpret_cast<IniSetString_t>(at_rva(GetModuleHandleW(nullptr), kIniSetStringRva))(ini_, nullptr, section, key, value) != 0;
+    return ini_set(ini_, section, key, value);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks::opt

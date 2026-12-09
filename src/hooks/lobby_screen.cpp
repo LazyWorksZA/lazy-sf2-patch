@@ -31,13 +31,6 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kExeTimestamp = 0x51d22110, kExeImageSize = 0x62000;
-constexpr DWORD kOptObjectRva = 0x3ce28;     // the OPT service object (shared Options.ini)
-constexpr DWORD kOptVtableRva = 0x31c1c;
-constexpr DWORD kIniGetStringRva = 0x11d20;  // ini GetString(section, key, default, out, size, mode)
-constexpr DWORD kIniSetStringRva = 0x117d0;  // ini SetString(section, key, value)
-constexpr int kOptAcquire = 0x08 / 4;        // bool Acquire(ini** out)
-constexpr int kOptRelease = 0x0c / 4;        // void Release(ini** p)
-constexpr int kOptReleaseSave = 0x10 / 4;    // int Release(ini** p), writing Options.ini first
 
 constexpr DWORD kMnuTimestamp = 0x51d21fc1, kMnuImageSize = 0x41000;  // Core\MenuSystem.dll
 constexpr DWORD kMnuVtableRva = 0x30274;
@@ -89,13 +82,6 @@ constexpr int kCmdArg = 10;         // third PostCommand argument, as the stock 
 constexpr wchar_t kAddressSection[] = L"OtherOptions";
 constexpr wchar_t kAddressKey[] = L"LobbyAddress";
 
-using Acquire_t = int(__fastcall*)(void* opt, void* edx, void** out);
-using Release_t = void(__fastcall*)(void* opt, void* edx, void** p);
-using ReleaseSave_t = int(__fastcall*)(void* opt, void* edx, void** p);
-using IniGetString_t = void(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key,
-                                         const wchar_t* def, wchar_t* out, size_t n, int mode);
-using IniSetString_t = int(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key,
-                                        const wchar_t* value);
 using Service_t = int(__fastcall*)(void* sys, void* edx, const wchar_t* tag, void** p);
 using ItemUnderPointer_t = int(__fastcall*)(void* mnu, void* edx);
 using PostCommand_t = void(__fastcall*)(void* mnu, void* edx, int cmd, int a, int b);
