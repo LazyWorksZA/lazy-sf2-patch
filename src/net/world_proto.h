@@ -230,6 +230,8 @@ struct LobbyRosterMsg {
     uint8_t route_epoch;      // v22: the generation of the host's route table
     uint8_t route_refusal;    // v22: why the host refused this pilot's newest route edit (a RouteResult, 0: none); sent once
     uint32_t route_refused_base;  // v22: the base_seq of that edit
+    uint8_t difficulty_flags;     // v25: bit 0 = pilots use the host's difficulty
+    uint8_t difficulty[11];       // v25: Simulation, then the ten keys in kDifficultyKeys order
 };
 /// <summary>"CALLSIGN 1-n" for a seat of these flights (the mission's); "#n" when its flight is not among them, "-" for
 /// kNoSeat.</summary>
@@ -262,7 +264,7 @@ struct MissionChunkHead {
 };
 #pragma pack(pop)
 static_assert(sizeof(LobbyStatusMsg) == 43 && sizeof(LobbyRow) == 18 && sizeof(LobbyFlight) == 3);
-static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 3 + 6);
+static_assert(sizeof(LobbyRosterMsg) == 436 + 1 + kLobbyFlights * 3 + 6 + 12);
 static_assert(sizeof(LobbyRosterMsg) + 24 <= 1000, "a sealed roster must fit one ENet packet (kEnetMaxPacket 1024)");
 static_assert(sizeof(InventoryEntry) == 48 && sizeof(LobbyInventoryMsg) == 880);
 static_assert(sizeof(MissionRequestMsg) == 12);  // 4:4 have id, 8:4 tag
