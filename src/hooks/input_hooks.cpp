@@ -161,6 +161,7 @@ void hook_device(IUnknown* dev) {
 }
 
 HRESULT STDMETHODCALLTYPE h_CreateDevice(IUnknown* self, REFGUID guid, IUnknown** out, LPUNKNOWN outer) {
+    if (device_bindings_create(guid, out)) return DI_OK;
     HRESULT hr = o_CreateDevice(self, guid, out, outer);
     if (SUCCEEDED(hr) && out && *out) {
         IUnknown* dev = *out;
@@ -183,6 +184,7 @@ HRESULT WINAPI h_DirectInput8Create(HINSTANCE inst, DWORD version, REFIID riid, 
     if (SUCCEEDED(hr) && out && *out && !g_di_hooked.exchange(true)) {
         create_and_enable(vtable_slot(*out, kDiCreateDevice), reinterpret_cast<void*>(&h_CreateDevice),
                           reinterpret_cast<void**>(&o_CreateDevice), "IDirectInput8::CreateDevice");
+        device_bindings_hook_di(static_cast<IUnknown*>(*out));
     }
     return hr;
 }

@@ -76,6 +76,7 @@ add_library(lazysf2 SHARED
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp
     src/hooks/joy_proxy.cpp
+    src/hooks/device_bindings.cpp
     src/hooks/pilot_twist.cpp
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp

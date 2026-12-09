@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <unknwn.h>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -71,6 +73,16 @@ void dxgi_on_modules_loaded();
 void input_on_modules_loaded();
 /// <summary>Re-applies keyboard and mouse cooperative levels after a live setting change. Window thread only.</summary>
 void input_apply_settings();
+
+/// <summary>
+/// Device slots (device_bindings.cpp): hooks IDirectInput8W::EnumDevices on the game's DirectInput object so the game
+/// sees one fixed joystick slot per remembered device. Once; called from the DirectInput8Create detour.
+/// </summary>
+void device_bindings_hook_di(IUnknown* di);
+/// <summary>For a slot GUID, hands out that slot's proxy (AddRef) and returns true; otherwise false.</summary>
+bool device_bindings_create(REFGUID guid, IUnknown** out);
+/// <summary>True while the slot (0-based) has no real device behind it. Lock-free; false for a slot out of range.</summary>
+bool device_bindings_is_stand_in(int slot);
 
 /// <summary>
 /// Pilot Twist (pilot_twist.cpp): creates the ViewManager.dll inside-view hooks once it is loaded, and enables them
