@@ -173,11 +173,12 @@ constexpr int kHotplugMaxRetries = 4;  // every 500 ms: 2 s
 
 /// <summary>
 /// Whether to look again after a debounced device event: an arrival that attached nothing while a slot has no device,
-/// or a removal that detached nothing while a slot has one, up to kHotplugMaxRetries times.
+/// or a removal that detached nothing while a slot has one, or a check that failed, up to kHotplugMaxRetries times.
 /// </summary>
 inline bool hotplug_should_retry(bool arrival, bool removal, int attached, int detached, bool have_stand_in,
-                                 bool have_attached, int retries_done) {
+                                 bool have_attached, int retries_done, bool failed = false) {
     if (retries_done >= kHotplugMaxRetries) return false;
+    if (failed) return true;  // the check itself did not run: look again whatever the event was
     return (arrival && have_stand_in && attached == 0) || (removal && have_attached && detached == 0);
 }
 

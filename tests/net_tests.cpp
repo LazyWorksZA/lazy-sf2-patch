@@ -4672,6 +4672,9 @@ void device_hotplug_tests() {
            "hotplug: an arrival with nothing attached is retried, 4 times at most");
     expect(!hotplug_should_retry(true, false, 1, 0, true, true, 0) && !hotplug_should_retry(true, false, 0, 0, false, true, 0),
            "hotplug: no retry once the slot is attached, or when no slot waits for a device");
+    expect(hotplug_should_retry(false, true, 0, 0, false, false, 0, true) && hotplug_should_retry(true, false, 0, 0, false, false, 3, true) &&
+               !hotplug_should_retry(false, true, 0, 0, false, false, kHotplugMaxRetries, true),
+           "hotplug: a failed check is retried whatever the event, 4 times at most");
     expect(hotplug_should_retry(false, true, 0, 0, false, true, 1) && !hotplug_should_retry(false, true, 0, 1, true, true, 0) &&
                !hotplug_should_retry(false, true, 0, 0, true, false, 0) && !hotplug_should_retry(false, false, 0, 0, true, true, 0),
            "hotplug: a removal is retried until a slot detaches; no event, no retry");

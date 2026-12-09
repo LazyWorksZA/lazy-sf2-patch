@@ -223,7 +223,12 @@ std::vector<Connected> enumerate_connected(IDirectInput8W* di, bool* enumerated 
     for (const EnumFound& f : found) {
         IDirectInputDevice8W* dev = nullptr;
         if (FAILED(di->CreateDevice(f.instance, &dev, nullptr)) || !dev) {
-            LOG("devices: %s cannot be opened; treated as not connected", narrow(f.product).c_str());
+            static std::vector<std::string> logged;  // callers hold g_mutex; once per device and session
+            const std::string id = guid_text(f.instance);
+            if (std::find(logged.begin(), logged.end(), id) == logged.end()) {
+                logged.push_back(id);
+                LOG("devices: %s cannot be opened; treated as not connected", narrow(f.product).c_str());
+            }
             continue;
         }
         Connected c;
@@ -344,6 +349,7 @@ int build_slots(IDirectInput8W* di) {
 }
 
 struct HotplugResult {
+    bool failed = false;  // the check did not run to the end; nothing was changed
     int attached = 0;
     int detached = 0;
     bool have_stand_in = false;
@@ -361,7 +367,10 @@ HotplugResult attach_changes(IDirectInput8W* di, bool force_reattach, std::vecto
 
     bool enumerated = false;
     std::vector<Connected> connected = enumerate_connected(di, &enumerated);
-    if (!enumerated) return res;  // keep the slots as they are
+    if (!enumerated) {  // keep the slots as they are
+        res.failed = true;
+        return res;
+    }
     std::vector<devslots::Seen> seen;
     seen.reserve(connected.size());
     for (const Connected& c : connected) seen.push_back(c.seen);
@@ -418,7 +427,7 @@ constexpr UINT kDebounceMs = 250;
 constexpr UINT kRetryMs = 500;
 
 struct Watcher {
-    HANDLE thread = nullptr;
+    bool running = false;  // the thread was started; its handle is closed at once
     HANDLE stop = nullptr;  // signalled to end the thread
     HANDLE done = nullptr;  // signalled when the thread has cleaned up
     // The rest is used by the watcher thread only.
@@ -439,18 +448,20 @@ void hotplug_pass() {
     try {
         r = attach_changes(g_watcher.di, g_watcher.force_reattach, &g_watcher.announced);
     } catch (...) {
+        r.failed = true;
         if (!g_watcher.failed_logged) {
             g_watcher.failed_logged = true;
             LOG("devices: a hot-plug check failed; the slots are left as they are");
         }
     }
-    g_watcher.force_reattach = false;
+    if (!r.failed) g_watcher.force_reattach = false;  // a failed check keeps the pending removal for the retry
     if (devslots::hotplug_should_retry(g_watcher.arrival, g_watcher.removal, r.attached, r.detached, r.have_stand_in,
-                                       r.have_attached, g_watcher.retries)) {
+                                       r.have_attached, g_watcher.retries, r.failed)) {
         ++g_watcher.retries;
         SetTimer(g_watcher.hwnd, kTimerRetry, kRetryMs, nullptr);
     } else {
         g_watcher.arrival = g_watcher.removal = false;
+        g_watcher.force_reattach = false;
         g_watcher.retries = 0;
     }
 }
@@ -550,8 +561,13 @@ void start_watcher() {
     if (g_watcher_started.exchange(true)) return;
     g_watcher.stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     g_watcher.done = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (g_watcher.stop && g_watcher.done) g_watcher.thread = CreateThread(nullptr, 0, &watcher_thread, nullptr, 0, nullptr);
-    if (!g_watcher.thread) LOG("devices: the hot-plug watcher could not be started (error %lu); no hot-plug", GetLastError());
+    if (g_watcher.stop && g_watcher.done) {
+        if (HANDLE t = CreateThread(nullptr, 0, &watcher_thread, nullptr, 0, nullptr)) {
+            CloseHandle(t);
+            g_watcher.running = true;
+        }
+    }
+    if (!g_watcher.running) LOG("devices: the hot-plug watcher could not be started (error %lu); no hot-plug", GetLastError());
 }
 
 HRESULT STDMETHODCALLTYPE h_EnumDevices(IUnknown* self, DWORD dev_type, LPDIENUMDEVICESCALLBACKW cb, LPVOID ref,
@@ -645,7 +661,7 @@ bool device_bindings_create(REFGUID guid, IUnknown** out) {
 }
 
 void device_bindings_shutdown(bool process_exit) {
-    if (!g_watcher.thread) return;
+    if (!g_watcher.running) return;
     SetEvent(g_watcher.stop);
     if (process_exit) return;  // the OS has already ended the thread
     // Wait for the thread's cleanup, not for the thread itself: it cannot finish exiting while the loader lock is held.
