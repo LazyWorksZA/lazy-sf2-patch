@@ -1,5 +1,5 @@
 // A joined pilot flies a lobby flight with the host's ten difficulty values: they go into the game's in-memory Options.ini for
-// the flight and the pilot's own go back afterwards. Nothing here saves the file. See lazy-sf2-recon: host-difficulty-recon.md.
+// the flight and the pilot's own go back afterwards. Nothing here saves the file. See lazy-sf2-recon: recon-notes §47.
 #include <windows.h>
 
 #include <MinHook.h>
@@ -70,8 +70,12 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
                 LOG("difficulty: own values could not be written into the save; the host's values stay in");
             }
         } else {
+            // The caller holds the acquired tree; the menu thread clears g_swap/g_active at its next restore point.
+            const bool wrote = p && *p && write_own(*p);
             static std::atomic<bool> logged{false};
-            if (!logged.exchange(true)) LOG("difficulty: Options.ini saved off the menu thread while the host's values are in");
+            if (!logged.exchange(true))
+                LOG("difficulty: Options.ini saved off the menu thread while the host's values are in; own values %s",
+                    wrote ? "written into the save" : "could not be written, the host's stay in the save");
         }
     }
     return o_save(opt, edx, p);
@@ -107,6 +111,7 @@ uint8_t g_host_block[11] = {};  // Simulation, then the ten keys, as the host's 
 }  // namespace
 
 void host_difficulty_host_refresh() {
+    if (!host_lobby_on()) return;  // single-player and joined pilots: nothing to hand over, and no log
     opt::Tree t;
     if (!t.ok()) return;
     wchar_t text[16] = {};

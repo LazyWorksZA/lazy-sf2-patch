@@ -231,7 +231,7 @@ struct LobbyRosterMsg {
     uint8_t route_refusal;    // v22: why the host refused this pilot's newest route edit (a RouteResult, 0: none); sent once
     uint32_t route_refused_base;  // v22: the base_seq of that edit
     uint8_t difficulty_flags;     // v25: bit 0 = pilots use the host's difficulty
-    uint8_t difficulty[11];       // v25: Simulation, then the ten keys in kDifficultyKeys order
+    uint8_t difficulty[11];       // v25: Simulation, then the ten keys in hostdiff::kKeys order
 };
 /// <summary>"CALLSIGN 1-n" for a seat of these flights (the mission's); "#n" when its flight is not among them, "-" for
 /// kNoSeat.</summary>
