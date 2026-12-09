@@ -12844,8 +12844,9 @@ bool row_ready(HostCore& core, const char* callsign) {
 // address. One thread, a timed queue. Used to give loopback tests a real round trip time.
 class DelayRelay {
 public:
-    DelayRelay(uint16_t host_port, int delay_ms, int loss_pct = 0)
-        : host_port_(host_port), delay_ms_(delay_ms), loss_pct_(loss_pct) {}
+    DelayRelay(uint16_t host_port, int delay_ms, int loss_pct = 0, int jitter_ms = 0,
+               int blackout_ms = 0)
+        : host_port_(host_port), delay_ms_(delay_ms), loss_pct_(loss_pct), jitter_ms_(jitter_ms), blackout_ms_(blackout_ms) {}
     ~DelayRelay() { stop(); }
     bool start() {
         WSADATA wd;
@@ -12891,6 +12892,7 @@ private:
         sockaddr_in client{};
         bool have_client = false;
         uint8_t buf[2048];
+        const auto t0 = std::chrono::steady_clock::now();
         while (run_) {
             fd_set fds;
             FD_ZERO(&fds);
@@ -12899,6 +12901,20 @@ private:
             timeval tv{0, 1000};
             select(0, &fds, nullptr, nullptr, &tv);
             const auto now = std::chrono::steady_clock::now();
+            // Per datagram delay = base +- uniform jitter (fixed seed). Datagrams are not held back to keep their order, so
+            // a close pair may swap (reordering).
+            auto delay = [&] {
+                if (jitter_ms_ <= 0) return std::chrono::milliseconds(delay_ms_);
+                rng = rng * 1664525u + 1013904223u;
+                const int j = static_cast<int>((rng >> 16) % static_cast<uint32_t>(2 * jitter_ms_ + 1)) - jitter_ms_;
+                return std::chrono::milliseconds((std::max)(0, delay_ms_ + j));
+            };
+            // A Starlink-style outage: blackout_ms of total loss every 15 s, the first at 6.3 s (fixed offset).
+            auto dark = [&](std::chrono::steady_clock::time_point t) {
+                if (blackout_ms_ <= 0) return false;
+                const long long ms = std::chrono::duration_cast<std::chrono::milliseconds>(t - t0).count() - 6300;
+                return ms >= 0 && ms % 15000 < blackout_ms_;
+            };
             auto lose = [&] {
                 rng = rng * 1664525u + 1013904223u;
                 return loss_pct_ > 0 && static_cast<int>((rng >> 16) % 100u) < loss_pct_;
@@ -12910,16 +12926,17 @@ private:
                 if (n > 0) {
                     client = from;
                     have_client = true;
-                    if (!lose()) q.push_back({now + std::chrono::milliseconds(delay_ms_), true, {buf, buf + n}});
+                    if (!dark(now) && !lose()) q.push_back({now + delay(), true, {buf, buf + n}});
                 }
             }
             if (FD_ISSET(back_, &fds)) {
                 const int n = recv(back_, reinterpret_cast<char*>(buf), sizeof(buf), 0);
-                if (n > 0 && !lose()) q.push_back({now + std::chrono::milliseconds(delay_ms_), false, {buf, buf + n}});
+                if (n > 0 && !dark(now) && !lose()) q.push_back({now + delay(), false, {buf, buf + n}});
             }
             for (size_t i = 0; i < q.size();) {
                 if (q[i].due <= now) {
-                    if (q[i].to_host)
+                    if (dark(now)) {
+                    } else if (q[i].to_host)
                         send(back_, reinterpret_cast<const char*>(q[i].data.data()), static_cast<int>(q[i].data.size()), 0);
                     else if (have_client)
                         sendto(front_, reinterpret_cast<const char*>(q[i].data.data()), static_cast<int>(q[i].data.size()), 0,
@@ -12933,7 +12950,7 @@ private:
         }
     }
     uint16_t host_port_, port_ = 0;
-    int delay_ms_, loss_pct_;
+    int delay_ms_, loss_pct_, jitter_ms_, blackout_ms_;
     SOCKET front_ = INVALID_SOCKET, back_ = INVALID_SOCKET;
     std::atomic<bool> run_{false};
     std::atomic<int> forwarded_{0};
@@ -12947,7 +12964,16 @@ std::vector<std::string> fetch_lines, host_lines;
 
 // Field report 2026-12-09: a lobby client at about 200 ms rtt loses the host after some seconds. Opt-in: set
 // LAZYSF2_LATENCY_TEST=1 (it is expected to fail until the fetch is fixed). Returns the number of problems found.
-int lobby_fetch_run(int delay_ms, int seconds, bool report_lines, int loss_pct = 0) {
+struct LatOpts {
+    int delay_ms = 0, seconds = 40, loss_pct = 0, jitter_ms = 0;
+    bool report_lines = false;
+    bool field = false;  // a 6068-byte mission (7 chunks) and an inventory of 315 types
+    int blackout_ms = 0;  // every 15 s, the first at 6.3 s
+};
+
+int lobby_fetch_run(const LatOpts& o) {
+    const int delay_ms = o.delay_ms, seconds = o.seconds, loss_pct = o.loss_pct;
+    const bool report_lines = o.report_lines;
     using namespace std::chrono;
     {
         std::lock_guard<std::mutex> g(lat::mu);
@@ -12976,8 +13002,18 @@ int lobby_fetch_run(int delay_ms, int seconds, bool report_lines, int loss_pct =
         return 1;
     }
     core.lobby_host("ALPHA", -1);
-    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0});
-    DelayRelay relay(core.port(), delay_ms, loss_pct);
+    if (o.field) {
+        std::vector<uint8_t> big(6068);
+        uint32_t x = 99u;
+        for (auto& b : big) {
+            x = x * 1664525u + 1013904223u;
+            b = static_cast<uint8_t>(x >> 24);
+        }
+        core.set_mission(std::move(big), 77, 49000, SeatPlan{4, 0});
+    } else {
+        core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 0});
+    }
+    DelayRelay relay(core.port(), delay_ms, loss_pct, o.jitter_ms, o.blackout_ms);
     if (!relay.start()) {
         expect(false, "relay starts");
         return 1;
@@ -12990,6 +13026,17 @@ int lobby_fetch_run(int delay_ms, int seconds, bool report_lines, int loss_pct =
         std::snprintf(b, sizeof(b), "%6d %s", (*s_stamp)(), l);
         lat::fetch_lines.push_back(b);
     }, 1000);
+    if (o.field) {
+        std::vector<InventoryEntry> inv(315);
+        for (size_t i = 0; i < inv.size(); ++i) {
+            inv[i].kind = i % 2 ? 'G' : 'A';
+            inv[i].hash = static_cast<uint32_t>(i + 1);
+            std::snprintf(inv[i].name, sizeof(inv[i].name), "TYPE%03zu", i);
+        }
+        f.set_inventory(inv);
+    }
+    std::vector<int> peer_timeline;
+    int max_peers = 0;
     std::vector<uint8_t> packed;
     MissionOfferMsg offer{};
     bool got_mission = false;
@@ -13004,6 +13051,8 @@ int lobby_fetch_run(int delay_ms, int seconds, bool report_lines, int loss_pct =
         std::this_thread::sleep_for(milliseconds(100));
         got_mission |= f.take(&packed, &offer);
         max_clients = (std::max)(max_clients, core.lobby_view().clients);
+        max_peers = (std::max)(max_peers, core.open_peers());
+        if (i % 10 == 9) peer_timeline.push_back(core.open_peers());
         if (first_fail_ms < 0) {
             std::lock_guard<std::mutex> g(lat::mu);
             if (count(lat::fetch_lines, "no answer") || count(lat::fetch_lines, "connection lost") ||
@@ -13024,6 +13073,18 @@ int lobby_fetch_run(int delay_ms, int seconds, bool report_lines, int loss_pct =
             "host refused %d, not-heard-of %d, pending %d, first failure at %d ms, datagrams %d, fetch lines %zu, host lines %zu\n",
             delay_ms, loss_pct, seconds, rounds, got_mission, have_roster, rtt, max_clients, no_answer, lost, gone, refused, unheard, pending,
             first_fail_ms, relay.forwarded(), lat::fetch_lines.size(), lat::host_lines.size());
+    {
+        std::string tl;
+        for (int v : peer_timeline) tl += std::to_string(v) + " ";
+        tprintf("    jitter +-%d ms, blackout %d ms, field mission+inventory %d; open_peers max %d, per second: %s\n", o.jitter_ms, o.blackout_ms, o.field, max_peers, tl.c_str());
+        int per_peer[8] = {};
+        for (const auto& l : lat::host_lines) {
+            const size_t k = l.find("sent to peer ");
+            if (k != std::string::npos) ++per_peer[(std::atoi(l.c_str() + k + 13)) & 7];
+        }
+        tprintf("    host 'mission sent to peer N' lines by N (0..7): %d %d %d %d %d %d %d %d\n", per_peer[0], per_peer[1], per_peer[2],
+                per_peer[3], per_peer[4], per_peer[5], per_peer[6], per_peer[7]);
+    }
     if (report_lines) {
         for (size_t i = 0; i < lat::fetch_lines.size() && i < 40; ++i) tprintf("    [fetch] %s\n", lat::fetch_lines[i].c_str());
         for (size_t i = 0; i < lat::host_lines.size() && i < 40; ++i) tprintf("    [host] %s\n", lat::host_lines[i].c_str());
@@ -13042,17 +13103,34 @@ void lobby_fetch_under_latency() {
         return;
     }
     tprintf("lobby fetch under latency (LATENCY REPRO)\n");
-    tprintf("  control, relay with no delay\n");
-    lobby_fetch_run(0, 40, true);
-    tprintf("  100 ms each way (200 ms rtt)\n");
-    lobby_fetch_run(100, 40, true);
-    char extra[16] = {};
-    if (GetEnvironmentVariableA("LAZYSF2_LATENCY_EXTRA", extra, sizeof(extra))) {
-        tprintf("  %s ms each way\n", extra);
-        char lossv[16] = {};
-        GetEnvironmentVariableA("LAZYSF2_LATENCY_LOSS", lossv, sizeof(lossv));
-        lobby_fetch_run(std::atoi(extra), 40, false, std::atoi(lossv));
+    char v[16] = {};
+    const bool round2 = GetEnvironmentVariableA("LAZYSF2_LATENCY_FIELD", v, sizeof(v)) != 0;
+    const int secs = GetEnvironmentVariableA("LAZYSF2_LATENCY_SECS", v, sizeof(v)) ? std::atoi(v) : 40;
+    if (!round2) {  // round 1: delay only, a 10-byte mission
+        tprintf("  control, relay with no delay\n");
+        lobby_fetch_run({0, 40, 0, 0, true, false});
+        tprintf("  100 ms each way (200 ms rtt)\n");
+        lobby_fetch_run({100, 40, 0, 0, true, false});
+        char extra[16] = {};
+        if (GetEnvironmentVariableA("LAZYSF2_LATENCY_EXTRA", extra, sizeof(extra))) {
+            char lossv[16] = {};
+            GetEnvironmentVariableA("LAZYSF2_LATENCY_LOSS", lossv, sizeof(lossv));
+            tprintf("  %s ms each way\n", extra);
+            lobby_fetch_run({std::atoi(extra), 40, std::atoi(lossv), 0, false, false});
+        }
+        return;
     }
+    // Round 2: the field's mission size (7 chunks), a 315-type inventory and 30 ms of jitter.
+    tprintf("  field control, no delay\n");
+    lobby_fetch_run({0, secs, 0, 0, true, true});
+    tprintf("  field: 100 ms +-30 ms, 0%% loss\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true});
+    tprintf("  field: 100 ms +-30 ms, 2%% loss\n");
+    lobby_fetch_run({100, secs, 2, 30, true, true});
+    tprintf("  field: 100 ms +-30 ms, 300 ms blackout every 15 s\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true, 300});
+    tprintf("  field: 100 ms +-30 ms, 1500 ms blackout every 15 s\n");
+    lobby_fetch_run({100, secs, 0, 30, true, true, 1500});
 }
 
 void lobby_loopback_tests() {

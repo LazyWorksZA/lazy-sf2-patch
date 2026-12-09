@@ -1470,6 +1470,7 @@ void HostCore::run() {
             for (int i = 0; i < kConns; ++i)
                 if (peers[i])
                     tp[tn++] = {static_cast<unsigned>(i + 1), peers[i]->roundTripTime, static_cast<unsigned>(peers[i]->totalWaitingData)};
+            open_peers_.store(static_cast<int>(tn), std::memory_order_relaxed);
             char tline[256];
             if (traffic.tick(now, host->totalSentData, host->totalReceivedData, host->totalSentPackets,
                              n_sealed_.load(std::memory_order_relaxed), tp, tn, tline, sizeof(tline)))
