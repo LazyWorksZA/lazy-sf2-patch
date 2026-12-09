@@ -377,16 +377,14 @@ bool set_section_value(std::wstring& text, const std::wstring& name, const std::
 
 /// Adds the Graphics scroll bar (and, with the probe, two test rows below the grid) to the spliced text, when the
 /// page's rows overflow its window. Without the probe and without overflow the text is left unchanged.
-void splice_graphics_pane(std::wstring& out) {
+PaneState splice_graphics_pane(std::wstring& out) {
     PaneState st;
     const wchar_t kPage[] = L"GraphicsOptionsSubMenu";
     const std::wstring header = std::wstring(L"[") + kPage + L"]";
     const size_t sec = out.find(header);
     const size_t body = sec == std::wstring::npos ? std::wstring::npos : out.find(L'\n', sec);
     if (body == std::wstring::npos) {
-        std::lock_guard<std::mutex> lock(g_pane_mutex);
-        g_pane = st;
-        return;
+        return st;
     }
     auto section_end = [&] {
         const size_t e = out.find(L"\n[", body + 1);
@@ -404,9 +402,7 @@ void splice_graphics_pane(std::wstring& out) {
         if (swscanf_s(out.c_str() + p, L"MenuItem%d=", &id) == 1 && id > max_id) max_id = id;
     }
     if (max_id <= 0 || max_id > 994) {
-        std::lock_guard<std::mutex> lock(g_pane_mutex);
-        g_pane = st;
-        return;
+        return st;
     }
 
     if (probe_output_dir()) {
@@ -475,8 +471,7 @@ void splice_graphics_pane(std::wstring& out) {
                    kPaneBarX, kPaneBarW, kPaneWindowH);
         out += bar;
     }
-    std::lock_guard<std::mutex> lock(g_pane_mutex);
-    g_pane = st;
+    return st;
 }
 
 using FileOpen_t = int(__fastcall*)(void*, void*, const wchar_t*, int);
@@ -532,6 +527,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
         }
         return static_cast<int>(need_ms);
     }
+    {
+        std::lock_guard<std::mutex> lock(g_pane_mutex);
+        g_pane = PaneState{};  // stale state must not outlive an unspliced read
+    }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: OptionsScreen.ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
         return n;
@@ -554,7 +553,7 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     }
     const int mouse_id = splice_controls(out);
     const int tac_id = splice_gameplay_row(out);
-    splice_graphics_pane(out);
+    PaneState pane_state = splice_graphics_pane(out);
     const size_t need = wide ? 2 + out.size() * 2 : out.size();
     if (need + 2 > bytes) {  // keep room for a 2-byte terminator
         LOG("menu: no room to add Display Mode (%zu of %u bytes)", need, bytes);
@@ -564,6 +563,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
         memcpy(buf + 2, out.data(), out.size() * 2);
     } else {
         for (size_t i = 0; i < out.size(); ++i) buf[i] = static_cast<char>(out[i]);
+    }
+    {
+        std::lock_guard<std::mutex> lock(g_pane_mutex);
+        g_pane = std::move(pane_state);
     }
     g_list_id = list_id;
     g_mouse_list_id = mouse_id;
