@@ -4419,7 +4419,10 @@ public:
         coop_flags = f;
         return DI_OK;
     }
-    STDMETHOD(GetObjectInfo)(LPDIDEVICEOBJECTINSTANCEW, DWORD, DWORD) override { return E_FAIL; }
+    STDMETHOD(GetObjectInfo)(LPDIDEVICEOBJECTINSTANCEW obj, DWORD, DWORD) override {
+        wcscpy_s(obj->tszName, L"Real");
+        return DI_OK;
+    }
     bool info_ok = false;
     GUID info_product{};
     DWORD info_type = 0;
@@ -4597,6 +4600,48 @@ void joy_proxy_tests() {
         p->GetDeviceState(sizeof s, &s);
         expect(held && !p->attached() && s.lX == 0 && s.rgbButtons[0] == 0 && fake.refs == 1,
                "proxy: detach releases buttons and centres axes");
+        p->Release();
+    }
+    {
+        JoyProxy* p = JoyProxy::create(1, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{0x43, 4, 1});
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        const bool x = p->GetObjectInfo(&o, 0, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E0 &&
+                       o.dwOfs == 0 && std::wstring(o.tszName) == L"X Axis" && (o.dwType & DIDFT_ABSAXIS);
+        o = {};
+        o.dwSize = sizeof o;
+        const bool y = p->GetObjectInfo(&o, 4, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E1 &&
+                       std::wstring(o.tszName) == L"Y Axis";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool rz = p->GetObjectInfo(&o, 20, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02E3 &&
+                        std::wstring(o.tszName) == L"Z Rotation";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool pov = p->GetObjectInfo(&o, 32, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02F2 &&
+                         std::wstring(o.tszName) == L"Hat Switch";
+        o = {};
+        o.dwSize = sizeof o;
+        const bool btn = p->GetObjectInfo(&o, 48 + 3, DIPH_BYOFFSET) == DI_OK && o.guidType.Data1 == 0xA36D02F0 &&
+                         std::wstring(o.tszName) == L"Button 4" && (o.dwType & DIDFT_PSHBUTTON);
+        o = {};
+        o.dwSize = sizeof o;
+        const bool no_z = p->GetObjectInfo(&o, 8, DIPH_BYOFFSET) == DIERR_OBJECTNOTFOUND;
+        const bool no_btn = p->GetObjectInfo(&o, 48 + 4, DIPH_BYOFFSET) == DIERR_OBJECTNOTFOUND;
+        o.dwSize = 7;
+        const bool bad = p->GetObjectInfo(&o, 0, DIPH_BYOFFSET) == DIERR_INVALIDPARAM;
+        expect(x && y && rz && pov && btn && no_z && no_btn && bad,
+               "proxy: a stand-in answers GetObjectInfo for a recorded axis, button and POV");
+        p->Release();
+    }
+    {
+        FakeJoy fake;
+        JoyProxy* p = JoyProxy::create(1, L"Stick", L"Stick", kProduct, DI8DEVTYPE_JOYSTICK, Shape{0x43, 4, 1});
+        p->attach(&fake);
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        expect(p->GetObjectInfo(&o, 8, DIPH_BYOFFSET) == DI_OK && std::wstring(o.tszName) == L"Real",
+               "proxy: an attached proxy forwards GetObjectInfo");
         p->Release();
     }
     {

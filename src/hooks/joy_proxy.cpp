@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <vector>
 
 namespace LazyWorks::SF2Patch::hooks {
 
@@ -22,6 +23,47 @@ constexpr GUID kAxisGuids[] = {
     {0xA36D02E4, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}},  // Slider
 };
 constexpr uint32_t kAxisBits[] = {0x1, 0x2, 0x4, 0x10, 0x20, 0x40, 0x100, 0x200};
+
+constexpr GUID kPovGuid = {0xA36D02F2, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr GUID kButtonGuid = {0xA36D02F0, 0xC9F3, 0x11CF, {0xBF, 0xC7, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}};
+constexpr DWORD kAxisOffsets[] = {0, 4, 8, 12, 16, 20, 24, 28};
+constexpr const wchar_t* kAxisNames[] = {L"X Axis",     L"Y Axis",     L"Z Axis", L"X Rotation",
+                                         L"Y Rotation", L"Z Rotation", L"Slider", L"Slider"};
+
+/// <summary>The controls a stand-in describes, in DIJOYSTATE offset order: axes, then POVs, then buttons.</summary>
+std::vector<DIDEVICEOBJECTINSTANCEW> describe_shape(const devslots::Shape& shape) {
+    std::vector<DIDEVICEOBJECTINSTANCEW> out;
+    DWORD instance = 0;
+    for (size_t i = 0; i < std::size(kAxisBits); ++i) {
+        if (!(shape.axes & kAxisBits[i])) continue;
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        o.guidType = kAxisGuids[i];
+        o.dwOfs = kAxisOffsets[i];
+        o.dwType = DIDFT_ABSAXIS | DIDFT_MAKEINSTANCE(instance++);
+        wcscpy_s(o.tszName, kAxisNames[i]);
+        out.push_back(o);
+    }
+    for (int n = 0; n < (std::min)(shape.povs, 4); ++n) {
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        o.guidType = kPovGuid;
+        o.dwOfs = 32 + 4 * static_cast<DWORD>(n);
+        o.dwType = DIDFT_POV | DIDFT_MAKEINSTANCE(static_cast<DWORD>(n));
+        wcscpy_s(o.tszName, L"Hat Switch");
+        out.push_back(o);
+    }
+    for (int n = 0; n < (std::min)(shape.buttons, 32); ++n) {
+        DIDEVICEOBJECTINSTANCEW o{};
+        o.dwSize = sizeof o;
+        o.guidType = kButtonGuid;
+        o.dwOfs = 48 + static_cast<DWORD>(n);
+        o.dwType = DIDFT_PSHBUTTON | DIDFT_MAKEINSTANCE(static_cast<DWORD>(n));
+        swprintf_s(o.tszName, L"Button %d", n + 1);
+        out.push_back(o);
+    }
+    return out;
+}
 
 uintptr_t prop_id(REFGUID g) { return reinterpret_cast<uintptr_t>(&g); }
 
@@ -196,15 +238,10 @@ HRESULT JoyProxy::EnumObjects(LPDIENUMDEVICEOBJECTSCALLBACKW cb, LPVOID ref, DWO
         real->Release();
         return SUCCEEDED(hr) ? hr : DI_OK;
     }
-    if (flags != DIDFT_ALL && !(flags & DIDFT_AXIS)) return DI_OK;
-    DWORD instance = 0;
-    for (size_t i = 0; i < std::size(kAxisBits); ++i) {
-        if (!(shape.axes & kAxisBits[i])) continue;
-        DIDEVICEOBJECTINSTANCEW obj{};
-        obj.dwSize = sizeof obj;
-        obj.guidType = kAxisGuids[i];
-        obj.dwType = DIDFT_AXIS | DIDFT_MAKEINSTANCE(instance++);
-        if (cb(&obj, ref) == DIENUM_STOP) break;
+    for (const auto& o : describe_shape(shape)) {
+        if (flags != DIDFT_ALL && !(flags & o.dwType & 0xFFu)) continue;
+        DIDEVICEOBJECTINSTANCEW copy = o;
+        if (cb(&copy, ref) == DIENUM_STOP) break;
     }
     return DI_OK;
 }
@@ -331,6 +368,23 @@ HRESULT JoyProxy::SetEventNotification(HANDLE ev) {
     return with_real([&](IDirectInputDevice8W* r) { return r->SetEventNotification(ev); });
 }
 HRESULT JoyProxy::GetObjectInfo(LPDIDEVICEOBJECTINSTANCEW obj, DWORD where, DWORD how) {
+    AcquireSRWLockShared(&lock_);
+    const bool attached = real_ != nullptr;
+    const devslots::Shape shape = shape_;
+    ReleaseSRWLockShared(&lock_);
+    if (!attached) {
+        if (!obj || (obj->dwSize != sizeof(DIDEVICEOBJECTINSTANCEW) && obj->dwSize != sizeof(DIDEVICEOBJECTINSTANCE_DX3W)))
+            return DIERR_INVALIDPARAM;
+        if (how != DIPH_BYOFFSET) return DIERR_OBJECTNOTFOUND;
+        for (const auto& o : describe_shape(shape)) {
+            if (o.dwOfs != where) continue;
+            const DWORD size = obj->dwSize;
+            std::memcpy(obj, &o, std::min<size_t>(size, sizeof o));
+            obj->dwSize = size;
+            return DI_OK;
+        }
+        return DIERR_OBJECTNOTFOUND;
+    }
     return with_real([&](IDirectInputDevice8W* r) { return r->GetObjectInfo(obj, where, how); });
 }
 HRESULT JoyProxy::RunControlPanel(HWND owner, DWORD flags) {
