@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "hooks/player_epoch.h"
+#include "log_history_logic.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
@@ -18539,6 +18540,41 @@ void device_hotplug_tests() {
            "hotplug: a removal is retried until a slot detaches; no event, no retry");
 }
 
+void log_history_tests() {
+    using namespace LazyWorks::SF2Patch::log;
+    std::printf("log history\n");
+    SYSTEMTIME st{};
+    st.wYear = 2026; st.wMonth = 1; st.wDay = 2; st.wHour = 3; st.wMinute = 4; st.wSecond = 5;
+    expect(history_name(st) == L"lazysf2-20260102-030405.log", "history name is zero padded");
+    st.wMonth = 12; st.wDay = 31; st.wHour = 23; st.wMinute = 59; st.wSecond = 59;
+    expect(history_name(st) == L"lazysf2-20261231-235959.log", "history name, two digit fields");
+
+    expect(to_prune({}).empty(), "prune: empty list");
+    std::vector<HistFile> f;
+    for (uint64_t i = 0; i < 12; ++i) f.push_back({L"a" + std::to_wstring(i), 1000, 100 + i});
+    auto p = to_prune(f);
+    std::sort(p.begin(), p.end());
+    expect(p == std::vector<size_t>({0, 1}), "prune: keeps the newest 10");
+    expect(to_prune(std::vector<HistFile>(f.begin() + 2, f.end())).empty(), "prune: exactly 10 kept");
+
+    std::vector<HistFile> g;  // 6 files of 10 MB: 5 fit in 50 MB
+    for (uint64_t i = 0; i < 6; ++i) g.push_back({L"g" + std::to_wstring(i), 10ull << 20, 500 + i});
+    p = to_prune(g);
+    expect(p == std::vector<size_t>({0}), "prune: 50 MB cap drops the oldest");
+
+    std::vector<HistFile> h = {{L"old", 1, 1}, {L"huge", 60ull << 20, 9}, {L"mid", 1, 5}};
+    p = to_prune(h);
+    std::sort(p.begin(), p.end());
+    expect(p == std::vector<size_t>({0, 2}), "prune: a huge newest file is kept alone");
+    std::vector<HistFile> k = {{L"big", 60ull << 20, 1}, {L"new", 5, 2}};
+    expect(to_prune(k) == std::vector<size_t>({0}), "prune: a huge older file goes");
+
+    std::vector<HistFile> t;  // 11 files, all the same write time: the lowest name is the oldest
+    for (int i = 0; i < 11; ++i) t.push_back({L"t" + std::to_wstring(100 + i), 10, 7});
+    expect(to_prune(t) == std::vector<size_t>({0}), "prune: ties are decided by name");
+    expect(to_prune(f, 3).size() == 9, "prune: custom keep");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -18652,6 +18688,7 @@ int main(int argc, char** argv) {
     acmi_ghost_tests();
     tracker_logic_tests();
     cursor_clip_tests();
+    log_history_tests();
     focus_logic_tests();
     focus_session_tests();
     flip_logic_tests();

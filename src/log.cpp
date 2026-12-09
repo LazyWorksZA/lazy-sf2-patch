@@ -1,12 +1,16 @@
 #include "log.h"
 
+#include "log_history_logic.h"
+
 #include <windows.h>
 
 #include <share.h>
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <string>
+#include <vector>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
@@ -15,6 +19,91 @@ namespace {
 
 CRITICAL_SECTION g_lock;
 FILE* g_file = nullptr;
+char g_history_note[512] = {};  // what the history step did, written as the first line(s) of the new log
+
+void note(const char* fmt, ...) {
+    const size_t used = std::strlen(g_history_note);
+    if (used + 1 >= sizeof(g_history_note)) return;
+    va_list args;
+    va_start(args, fmt);
+    std::vsnprintf(g_history_note + used, sizeof(g_history_note) - used, fmt, args);
+    va_end(args);
+}
+
+/// <summary>
+/// Copies the log about to be truncated to %LOCALAPPDATA%\LazySF2Patch\logs and prunes that folder. Plain kernel32
+/// only (loader lock); never throws and never stops the logger: the outcome goes to g_history_note.
+/// </summary>
+void keep_history(const wchar_t* current) {
+    WIN32_FILE_ATTRIBUTE_DATA info{};
+    if (!GetFileAttributesExW(current, GetFileExInfoStandard, &info)) return;  // no previous log
+    if (info.nFileSizeHigh == 0 && info.nFileSizeLow == 0) return;
+    wchar_t local[MAX_PATH] = {};
+    const DWORD ln = GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+    if (ln == 0 || ln >= MAX_PATH - 80) return;
+    const std::wstring base = std::wstring(local) + L"\\LazySF2Patch";
+    const std::wstring dir = base + L"\\logs";
+    CreateDirectoryW(base.c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    const DWORD a = GetFileAttributesW(dir.c_str());
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        note("log: history folder is not usable (attributes 0x%lx)\n", static_cast<unsigned long>(a));
+        return;
+    }
+
+    FILETIME lt{};
+    SYSTEMTIME st{};
+    if (!FileTimeToLocalFileTime(&info.ftLastWriteTime, &lt) || !FileTimeToSystemTime(&lt, &st)) {
+        note("log: history: bad last write time (error %lu)\n", static_cast<unsigned long>(GetLastError()));
+        return;
+    }
+    const std::wstring stem = history_name(st);  // lazysf2-YYYYMMDD-HHMMSS.log
+    std::wstring target;
+    for (int i = 1; i < 100; ++i) {
+        target = i == 1 ? stem : stem.substr(0, stem.size() - 4) + L"-" + std::to_wstring(i) + L".log";
+        if (GetFileAttributesW((dir + L"\\" + target).c_str()) == INVALID_FILE_ATTRIBUTES) break;
+        target.clear();
+    }
+    if (target.empty()) {
+        note("log: history: no free name for %ls\n", stem.c_str());
+    } else if (!CopyFileW(current, (dir + L"\\" + target).c_str(), TRUE)) {
+        note("log: history: could not keep the previous log (error %lu)\n", static_cast<unsigned long>(GetLastError()));
+    } else {
+        note("log: kept the previous log as %ls\n", target.c_str());
+    }
+
+    std::vector<HistFile> files;
+    WIN32_FIND_DATAW fd{};
+    HANDLE h = FindFirstFileW((dir + L"\\lazysf2-*.log").c_str(), &fd);
+    if (h != INVALID_HANDLE_VALUE) {
+        do {
+            if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            HistFile f;
+            f.name = fd.cFileName;
+            f.bytes = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
+            f.write_time = (static_cast<uint64_t>(fd.ftLastWriteTime.dwHighDateTime) << 32) | fd.ftLastWriteTime.dwLowDateTime;
+            files.push_back(std::move(f));
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    unsigned pruned = 0;
+    DWORD fail = 0;
+    for (size_t i : to_prune(files)) {
+        if (DeleteFileW((dir + L"\\" + files[i].name).c_str())) {
+            ++pruned;
+        } else {
+            fail = GetLastError();
+        }
+    }
+    if (pruned) note("log: pruned %u old logs\n", pruned);
+    if (fail) note("log: history: could not delete an old log (error %lu)\n", static_cast<unsigned long>(fail));
+}
+
+void flush_history_note() {
+    if (!g_file || !g_history_note[0]) return;
+    std::fputs(g_history_note, g_file);
+    std::fflush(g_file);
+}
 
 }  // namespace
 
@@ -41,8 +130,16 @@ void open() {
     if (!slash) return;
     wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"lazysf2.log");
 
+    // Writable folder or not, the previous log is the one at `path` unless the fallback one is what gets opened.
+    const DWORD pa = GetFileAttributesW(path);
+    const bool game_log_exists = pa != INVALID_FILE_ATTRIBUTES;
+    if (game_log_exists && !(pa & FILE_ATTRIBUTE_READONLY)) keep_history(path);  // a read-only one is not truncated
+
     g_file = _wfsopen(path, L"w", _SH_DENYNO);  // truncate on every start; readable while running
-    if (g_file) return;
+    if (g_file) {
+        flush_history_note();
+        return;
+    }
     // The game folder is not writable (an install under Program Files run without elevation, and no VirtualStore
     // copy): %LOCALAPPDATA%\LazySF2Patch\lazysf2.log instead. Plain kernel32 calls only: this runs under the loader lock.
     const DWORD err = GetLastError();
@@ -54,6 +151,7 @@ void open() {
     const DWORD a = GetFileAttributesW(dir.c_str());
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return;
     const std::wstring fallback = dir + L"\\lazysf2.log";
+    if (!game_log_exists) keep_history(fallback.c_str());
     g_file = _wfsopen(fallback.c_str(), L"w", _SH_DENYNO);
     if (!g_file) return;
     char why[512];
@@ -61,6 +159,7 @@ void open() {
                   static_cast<unsigned long>(err), log_path(fallback).c_str());
     std::fprintf(g_file, "%s\n", why);
     std::fflush(g_file);
+    flush_history_note();
 }
 
 void close() {
