@@ -2035,7 +2035,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v25") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v26") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -11634,6 +11634,8 @@ void stores_tests() {
            "consumables: 23 bytes, internal and external fuel in 4 kg steps, round trip");
     co.guns = 5;
     expect(decode(b, encode(co, b, sizeof(b)), cr) == Status::BadType, "consumables: at most 4 guns");
+    expect(weapon_name_hash("Mk82") == weapon_name_hash("MK82") && weapon_name_hash("mk82") == weapon_name_hash("MK82"),
+           "weapon name hashes ignore case (one weapon, other capitals on another PC)");
     expect(weapon_name_hash("AIM-9J") == weapon_name_hash("AIM-9J") && weapon_name_hash("AIM-9J") != weapon_name_hash("AIM-9L") &&
                weapon_name_hash("") != 0 && fuel_to_wire(-5.0f) == 0 && fuel_to_wire(1e9f) == 65535 &&
                fuel_from_wire(1000) == 4000.0f,
@@ -18624,7 +18626,7 @@ int main(int argc, char** argv) {
         expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                    decode(b, n, v1) == Status::BadVersion,
                "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 25 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+        expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                    sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
                "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
     }

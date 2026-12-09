@@ -11,6 +11,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Known issues
 
+- **Remote jets:** on the host, a client's jet can jitter in flight, and a parked or taxiing remote jet can show its wheels below the ground. Being investigated.
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
@@ -59,6 +60,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Remote pilots no longer drop out of the lobby.** On a link with a real-world ping (about 200 ms, for example Starlink), a joined pilot was dropped 5 to 10 seconds after joining ("The host has gone"). The lobby now closes each of its connections to the host properly, and the host no longer locks out a pilot whose earlier connection went quiet. The host log now says why it turns a connection away or drops one.
+- **Bombs and other stores show on every PC when the PCs spell the weapon with other capitals** (for example `MK82` from a weapon mod on one PC and the stock `Mk82` on another). Before, the other pilot saw no launch and an unknown weapon on the loadout. **Protocol version 26:** every PC in a session needs this build.
 - **Accented place names:** the lobby and briefing show place names with accented letters (for example Gross Dölln, Nörvenich, Fürstenfeldbruck) as written, instead of dropping the letters or showing "?". An aircraft's full name with accented letters also shows correctly. Add-on aircraft and terrain folders must still have plain ASCII names.
 - **Briefing map:** after the first flight of a game session, the briefing map again shows every flight, not only your own.
 

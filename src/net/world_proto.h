@@ -968,7 +968,10 @@ inline bool seq16_newer(uint16_t last, uint16_t seq) { return static_cast<int16_
 /// <summary>FNV-1a of an ASCII weapon name, folded to 16 bits; never 0.</summary>
 inline uint16_t weapon_name_hash(const char* s) {
     uint32_t h = 0x811C9DC5u;
-    for (; s && *s; ++s) h = (h ^ static_cast<uint8_t>(*s)) * 16777619u;
+    for (; s && *s; ++s) {  // a-z fold to A-Z: PCs spell one weapon with other capitals (MK82, Mk82)
+        const uint8_t c = static_cast<uint8_t>(*s);
+        h = (h ^ static_cast<uint8_t>(c >= 'a' && c <= 'z' ? c - 32 : c)) * 16777619u;
+    }
     const uint16_t f = static_cast<uint16_t>(h ^ (h >> 16));
     return f ? f : 1;
 }
