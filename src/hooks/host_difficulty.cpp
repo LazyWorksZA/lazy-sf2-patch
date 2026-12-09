@@ -66,6 +66,8 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
                 g_active.store(false);
                 g_deferred.store(nullptr);
                 LOG("difficulty: own values back (save)");
+            } else {
+                LOG("difficulty: own values could not be written into the save; the host's values stay in");
             }
         } else {
             static std::atomic<bool> logged{false};
@@ -99,7 +101,38 @@ void __fastcall h_unload(void* self, void* edx) {
     host_difficulty_restore("flight unload");
 }
 
+bool g_host_flag = true;  // the host's toggle as last read (menu thread)
+uint8_t g_host_block[11] = {};  // Simulation, then the ten keys, as the host's tree held them at the last read
+
 }  // namespace
+
+void host_difficulty_host_refresh() {
+    opt::Tree t;
+    if (!t.ok()) return;
+    wchar_t text[16] = {};
+    t.get(hd::kHostFlagSection, hd::kHostFlagKey, text, _countof(text));
+    bool valid = false;
+    g_host_flag = hd::parse_host_flag(text, &valid);
+    static bool logged = false;
+    if (!valid && !logged) {
+        logged = true;
+        LOG("lobby: %ls is %ls; pilots use the host's difficulty (On)", hd::kHostFlagKey, text[0] ? text : L"missing");
+    }
+    t.get(hd::kSection, L"Simulation", text, _countof(text));
+    if (!hd::parse_value(text, 3, &g_host_block[0])) g_host_block[0] = 3;  // unknown preset: the label says Custom
+    for (int i = 0; i < 10; ++i) {
+        t.get(hd::kSection, hd::kKeys[i], text, _countof(text));
+        if (!hd::parse_value(text, 2, &g_host_block[1 + i])) g_host_block[1 + i] = 0;  // a missing key reads as 0
+    }
+    host_lobby_difficulty(g_host_flag, g_host_block);
+}
+
+bool host_difficulty_host_flag() { return g_host_flag; }
+
+void host_difficulty_host_set_flag(bool on) {
+    g_host_flag = on;
+    host_lobby_difficulty(g_host_flag, g_host_block);
+}
 
 void host_difficulty_note_roster(const net::LobbyRosterMsg& m) {
     g_flag = (m.difficulty_flags & 1) != 0;

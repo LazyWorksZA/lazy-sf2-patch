@@ -1118,6 +1118,10 @@ void host_lobby_info(const char* const lines[3]) {
     if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_info(lines);
 }
 
+void host_lobby_difficulty(bool pilots_use, const uint8_t block[11]) {
+    if (g_running.load() && g_core && g_lobby_hash) g_core->set_lobby_difficulty(pilots_use, block);
+}
+
 int host_lobby_seat_in(const std::vector<int>& seats) {
     if (!g_running.load() || !g_core || !g_lobby_hash) return -2;
     return g_core->lobby_host_seat_in(seats);

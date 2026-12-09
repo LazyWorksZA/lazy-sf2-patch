@@ -3501,6 +3501,10 @@ void lobby_ini_tests() {
     same(it.host.kHostBriefing, session_item::kHostBriefing);
     same(it.join.kReadyLabel, session_item::kReadyLabel);
     same(it.join.kReadyOn, session_item::kReadyOn);
+    same(it.join.kDiffLine, session_item::kDiffLine);
+    same(it.host.kDiffButton, session_item::kDiffButton);
+    same(it.host.kDiffLabel, session_item::kDiffLabel);
+    same(it.host.kDiffOn, session_item::kDiffOn);
     namespace BI = brief_item::v2;
     const LobbyItemNumbers::Brief& b = it.brief;
     same(b.kBack, BI::kBack); same(b.kReady, BI::kReady); same(b.kReadyLabel, BI::kReadyLabel); same(b.kReadyOn, BI::kReadyOn);
@@ -3552,8 +3556,8 @@ void lobby_ini_tests() {
                "lobby_system_menu_conditional: both splice");
         expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
                "the four full screens list the icon with the popup section, and none without it");
-        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kHostBriefing + 1 &&
-                   w.join.kSysMenu == session_item::kReadyOn + 1 && w.brief.kSysMenu == BI::kCount + 1,
+        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kDiffOn + 1 &&
+                   w.join.kSysMenu == session_item::kDiffLine + 1 && w.brief.kSysMenu == BI::kCount + 1,
                "the icon is last on each screen, so no other number moves");
         expect(wo.connect.kSysMenu == 0 && wo.host.kSysMenu == 0 && wo.join.kSysMenu == 0 && wo.brief.kSysMenu == 0 &&
                    wo.brief.kNewWp == BI::kNewWp && wo.connect.kBack == lobby_item::kBack,
@@ -3924,8 +3928,8 @@ void lobby_splice_tests() {
                section(h).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos &&
                section(j).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos,
            "three screens, each with this DLL as menu code");
-    expect(items(c) == lobby_item::kCount && items(h) == session_item::kHostBriefing && items(j) == session_item::kReadyOn,
-           "contiguous item counts: connect 16, join 53 (with its Ready label and tick), host 53");
+    expect(items(c) == lobby_item::kCount && items(h) == session_item::kDiffOn && items(j) == session_item::kDiffLine,
+           "contiguous item counts: connect 16, join 55 (with its Ready label and tick and the difficulty line), host 56 (with the difficulty toggle)");
     expect(has(c, lobby_item::kBack, L"DestinationMenu=MainScreen") &&
                has(c, lobby_item::kHost, L"DestinationMenu=" + h) && has(c, lobby_item::kJoin, L"DestinationMenu=" + j),
            "connect: Back to the main menu, Host and Join to their screens");
@@ -4004,6 +4008,8 @@ void lobby_splice_tests() {
     expect(has(h, session_item::kAction, L"TextStringID=TXT_LAZY_LOBBY_LAUNCH") &&
                has(j, session_item::kAction, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(j, session_item::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
                has(j, session_item::kReadyOn, L"TextSetting=LazyBriefReadyOn") &&
+               has(h, session_item::kDiffButton, L"MenuItemType=TEXTBUTTON") && has(h, session_item::kDiffLabel, L"TextStringID=TXT_LAZY_LOBBY_DIFF") &&
+               has(h, session_item::kDiffOn, L"TextSetting=LazyBriefReadyOn") && has(j, session_item::kDiffLine, L"MenuItemType=TEXT") &&
                has(h, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_CLOSE") &&
                has(j, session_item::kLeave, L"TextStringID=TXT_LAZY_LOBBY_LEAVE"),
            "Launch/Close session on the host screen, Ready/Leave on the join screen");
@@ -17610,6 +17616,24 @@ void host_difficulty_tests() {
         b.simulation = 2;
         expect(sw.apply(a, host) && !sw.apply(b, host) && sw.restore(&got) && got.simulation == 1,
                "hostdiff: apply while active keeps the first own values");
+    }
+    {
+        bool valid = true;
+        expect(hd::parse_host_flag(L"1", &valid) && valid && !hd::parse_host_flag(L"0", &valid) && valid,
+               "hostdiff: LobbyHostDifficulty 1 is On and 0 is Off");
+        expect(hd::parse_host_flag(L"", &valid) && !valid && hd::parse_host_flag(nullptr, &valid) && !valid &&
+                   hd::parse_host_flag(L"2", &valid) && !valid && hd::parse_host_flag(L"on", &valid) && !valid && hd::parse_host_flag(L"10", &valid) && !valid,
+               "hostdiff: a missing or invalid LobbyHostDifficulty is On, flagged invalid");
+        uint8_t v = 9;
+        expect(hd::parse_value(L"2", 2, &v) && v == 2 && hd::parse_value(L"0", 2, &v) && v == 0 && hd::parse_value(L"3", 3, &v) && v == 3,
+               "hostdiff: parse_value takes 0..max");
+        v = 9;
+        expect(!hd::parse_value(L"", 2, &v) && !hd::parse_value(nullptr, 2, &v) && !hd::parse_value(L"3", 2, &v) && !hd::parse_value(L"-1", 2, &v) &&
+                   !hd::parse_value(L"1x", 2, &v) && !hd::parse_value(L"99999999999", 2, &v) && v == 9,
+               "hostdiff: parse_value refuses missing, out of range and non-numbers and leaves the value");
+        expect(hd::toggle_text(false, true) == L"Pilots use my difficulty" && hd::toggle_text(true, true) == L"Pilots use my difficulty \u2713" &&
+                   hd::toggle_text(true, false) == L"[Pilots use my difficulty]",
+               "hostdiff: the toggle text, with the tick or brackets");
     }
 }
 

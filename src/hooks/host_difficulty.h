@@ -44,6 +44,37 @@ inline std::wstring pilot_line(bool host_on, uint8_t simulation) {
     return std::wstring(L"Difficulty: host's (") + name + L")";
 }
 
+inline constexpr const wchar_t* kHostFlagSection = L"OtherOptions";
+inline constexpr const wchar_t* kHostFlagKey = L"LobbyHostDifficulty";
+
+/// <summary>The host's toggle from its Options.ini text: "0" = each pilot's own, "1" = the host's. Anything else (missing or
+/// invalid) is On; valid is false then.</summary>
+inline bool parse_host_flag(const wchar_t* text, bool* valid) {
+    const bool ok = text && (text[0] == L'0' || text[0] == L'1') && text[1] == L'\0';
+    if (valid) *valid = ok;
+    return ok ? text[0] == L'1' : true;
+}
+
+/// <summary>An Options.ini number 0..max_value; false (out untouched) when missing, not a plain number or too big.</summary>
+inline bool parse_value(const wchar_t* text, unsigned max_value, uint8_t* out) {
+    if (!text || !text[0] || !out) return false;
+    unsigned v = 0;
+    for (const wchar_t* c = text; *c; ++c) {
+        if (*c < L'0' || *c > L'9' || v > 255) return false;
+        v = v * 10 + static_cast<unsigned>(*c - L'0');
+    }
+    if (v > max_value) return false;
+    *out = static_cast<uint8_t>(v);
+    return true;
+}
+
+/// <summary>The toggle's text: the label, with the blue tick (or brackets, without the font's glyphs) when On.</summary>
+inline std::wstring toggle_text(bool on, bool font_has_glyphs) {
+    const std::wstring label = L"Pilots use my difficulty";
+    if (!on) return label;
+    return font_has_glyphs ? label + L" \u2713" : L"[" + label + L"]";
+}
+
 /// <summary>Keeps the pilot's own values while the host's are in the tree.</summary>
 class Swap {
 public:

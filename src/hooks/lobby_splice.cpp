@@ -267,9 +267,13 @@ void resolve_session(Resolver& r, const wchar_t* screen, bool host, LobbyItemNum
     r.get(screen, s.kRowFirst, rows);
     if (host) {
         r.get(screen, s.kHostBriefing, p + L"BriefingButton");
+        r.get(screen, s.kDiffButton, p + L"DiffButton");
+        r.get(screen, s.kDiffLabel, p + L"DiffLabel");
+        r.get(screen, s.kDiffOn, p + L"DiffOn");
     } else {
         r.get(screen, s.kReadyLabel, p + L"ReadyLabel");
         r.get(screen, s.kReadyOn, p + L"ReadyOn");
+        r.get(screen, s.kDiffLine, p + L"DiffLine");
     }
 }
 

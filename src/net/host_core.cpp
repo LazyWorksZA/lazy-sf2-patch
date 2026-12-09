@@ -307,6 +307,12 @@ void HostCore::set_lobby_info(const char* const lines[3]) {
     for (int i = 0; i < 3; ++i) set_str(summary_[i], lines[i]);
 }
 
+void HostCore::set_lobby_difficulty(bool pilots_use, const uint8_t block[11]) {
+    std::lock_guard<std::mutex> lock(mission_mx_);
+    difficulty_flags_ = pilots_use ? 1 : 0;
+    std::memcpy(difficulty_, block, sizeof(difficulty_));
+}
+
 void HostCore::set_lobby_launch(uint32_t launch_seq) {
     std::lock_guard<std::mutex> lock(mission_mx_);
     launch_seq_ = launch_seq;
@@ -388,6 +394,8 @@ size_t HostCore::lobby_answer(const LobbyStatusMsg& s, uint64_t from, uint8_t* o
     r.count = static_cast<uint8_t>(book_.rows(r.rows, s.tag));
     r.flight_count = static_cast<uint8_t>(flight_count_);
     std::memcpy(r.flights, flights_, sizeof(r.flights));
+    r.difficulty_flags = difficulty_flags_;
+    std::memcpy(r.difficulty, difficulty_, sizeof(r.difficulty));
     return encode(r, out, cap);
 }
 

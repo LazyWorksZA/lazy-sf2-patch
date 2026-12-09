@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/host_difficulty.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
@@ -393,6 +394,7 @@ void start_host() {
     }
     LOG("lobby: hosting as \"%s\" on port %u", cs.c_str(), static_cast<unsigned>(kLobbyPort));
     reset_session_state();
+    host_difficulty_host_refresh();  // the first roster already carries the host's difficulty
     post(kCmdGoTo, CN().kHost);
 }
 
@@ -525,6 +527,7 @@ struct Roster {
     uint64_t age_ms = 0;
     std::wstring host_callsign;
     std::wstring summary[3];
+    std::wstring difficulty_line;  // join: the host's difficulty line for the newest roster
     size_t count = 0;
     net::LobbyRow rows[net::kLobbyRows] = {};
     size_t flight_count = 0;
@@ -560,6 +563,7 @@ Roster read_roster(bool host) {
         net::LobbyRosterMsg m;
         if (!world_lobby_roster(&m, &r.rtt_ms, &r.age_ms)) return r;
         host_difficulty_note_roster(m);
+        r.difficulty_line = hostdiff::pilot_line((m.difficulty_flags & 1) != 0, m.difficulty[0]);
         r.have = true;
         r.members = m.members;
         r.you = m.your_seat == net::kNoSeat ? -1 : m.your_seat;
@@ -745,6 +749,7 @@ void show_roster(const Roster& r) {
              : !g_model.named        ? L"Waiting for the host's mission file..."
              : g_tab == P::Tab::Flights ? L"Pick a flight, then a free seat on the left."
                                         : L"Click a pilot to open their flight.");
+    if (!host) set_text(SS().kDiffLine, r.difficulty_line.c_str());
     const std::wstring players = std::to_wstring(r.clients) + (r.clients == 1 ? L" player joined" : L" players joined");
     if (host) {
         uint16_t port = 0;
@@ -799,8 +804,30 @@ void show_join_ready() {
     set_text(SS().kReadyOn, brief::ready_label(false, g_ready).c_str());
 }
 
+int g_host_diff_shown = -1;  // host screen: what the toggle shows (-1 unknown)
+
+/// <summary>Host screen: the toggle reads like the join screen's Ready: the label, or the blue tick text over it when On.</summary>
+void show_host_diff() {
+    const int now = host_difficulty_host_flag() ? 1 : 0;
+    if (g_host_diff_shown == now) return;
+    g_host_diff_shown = now;
+    set_text(SS().kDiffLabel, now ? L"" : hostdiff::toggle_text(false, brief::kFontHasGlyphs).c_str());
+    set_text(SS().kDiffOn, now ? hostdiff::toggle_text(true, brief::kFontHasGlyphs).c_str() : L"");
+}
+
+/// <summary>Host screen: flips "Pilots use my difficulty", writes it to Options.ini and tells the lobby host.</summary>
+void toggle_host_diff() {
+    const bool on = !host_difficulty_host_flag();
+    if (!write_option(hostdiff::kHostFlagSection, hostdiff::kHostFlagKey, on ? L"1" : L"0"))
+        LOG("lobby: pilots use my difficulty: Options.ini not available; kept for this session only");
+    host_difficulty_host_set_flag(on);
+    LOG("lobby: pilots use my difficulty: %s", on ? "On" : "Off");
+    show_host_diff();
+}
+
 void session_frame() {
     if (g_screen == Screen::Join) show_join_ready();
+    if (g_screen == Screen::Host) show_host_diff();
     if (std::string failed; g_screen == Screen::Join && world_take_seat_failure(&failed))
         set_status(widen_ansi(failed.c_str()).c_str());
     if (g_screen == Screen::Host) {
@@ -1031,12 +1058,13 @@ void host_briefing(int item) {
 void session_click(int item) {
     const bool host = g_screen == Screen::Host;
     // The item numbers come from the ini at run time, so the switch is over which item it is.
-    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, TabFlights, TabPilots };
+    enum class Click { None, Seat, Leave, Action, Mission, HostBriefing, HostDifficulty, TabFlights, TabPilots };
     const auto& ss = SS();
     const Click which = item == ss.kLeave          ? Click::Leave
                         : item == ss.kAction       ? Click::Action
                         : item == ss.kMissionButton ? Click::Mission
                         : item == ss.kHostBriefing ? Click::HostBriefing
+                        : host && item == ss.kDiffButton ? Click::HostDifficulty
                         : item == ss.kTabFlights   ? Click::TabFlights
                         : item == ss.kTabPilots    ? Click::TabPilots
                         : ss.row_of_button(item) >= 0 ? Click::Seat
@@ -1093,6 +1121,9 @@ void session_click(int item) {
             break;
         case Click::HostBriefing:
             if (host) host_briefing(item);
+            break;
+        case Click::HostDifficulty:
+            toggle_host_diff();
             break;
         case Click::TabFlights:
         case Click::TabPilots: {
@@ -1233,6 +1264,9 @@ void init_connect_screen() {
 
 void init_session_screen() {
     g_join_ready_shown = -1;
+    g_host_diff_shown = -1;
+    if (g_screen == Screen::Host) host_difficulty_host_refresh();
+    else set_text(SS().kDiffLine, L"");  // blank until the first roster
     const bool host = g_screen == Screen::Host;
     const NetRole role = net_session_role();
     g_next_roster = 0;

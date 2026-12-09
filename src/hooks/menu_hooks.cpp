@@ -756,6 +756,7 @@ void __fastcall h_Exit(void* self, void* edx) {
         if (changed) request_display_mode_apply();  // applied on the window thread once this page has closed
     }
     o_Exit(self, edx);
+    host_difficulty_host_refresh();
     aircraft_track_reevaluate();  // leaving an Options page: no aircraft exist; apply a changed Tacview setting
     pilot_twist_apply_setting();
     hud_clip_apply_setting();
@@ -893,6 +894,7 @@ void __fastcall h_CtlExit(void* self, void* edx) {
         config::set_pilot_twist(on);  // logs a change
     }
     o_CtlExit(self, edx);
+    host_difficulty_host_refresh();
     aircraft_track_reevaluate();  // as in h_Exit
     pilot_twist_apply_setting();  // in the menus: no view update is running
     hud_clip_apply_setting();
@@ -976,6 +978,7 @@ void __fastcall h_GplExit(void* self, void* edx) {
         config::set_hud_clip(clip_on);
     }
     o_GplExit(self, edx);
+    host_difficulty_host_refresh();  // the host's difficulty keys were just saved
     aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
     pilot_twist_apply_setting();
     hud_clip_apply_setting();

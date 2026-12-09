@@ -55,6 +55,9 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_LEAVE_INFO", L"Leave the session and return to the Multiplayer screen."},
     {L"TXT_LAZY_LOBBY_READY", L"Ready"},
     {L"TXT_LAZY_LOBBY_READY_INFO", L"Tell the host you are ready to fly."},
+    {L"TXT_LAZY_LOBBY_DIFF", L"Pilots use my difficulty"},
+    {L"TXT_LAZY_LOBBY_DIFF_BLANK", L"                                                "},
+    {L"TXT_LAZY_LOBBY_DIFF_INFO", L"On: every pilot flies with your difficulty settings. Off: each pilot keeps their own."},
     {L"TXT_LAZY_LOBBY_BRIEFING", L"Briefing..."},
     {L"TXT_LAZY_LOBBY_BRIEFING_INFO", L"Open the briefing: the routes, the timing and your loadout."},
     {L"TXT_LAZY_LOBBY_HOSTBRIEF_INFO", L"Open the briefing: the routes, the timing and the flights' loadouts."},
@@ -191,6 +194,8 @@ inline constexpr int row_of_button(int item) {
 inline constexpr int kCount = kRowFirst + kRowItems * kSeatRows - 1;
 inline constexpr int kHostBriefing = kCount + 1;  // the host screen only: Briefing... (the join screen's is kMissionButton)
 inline constexpr int kReadyLabel = kCount + 1, kReadyOn = kCount + 2;  // the join screen only: the Ready label and the blue tick over kAction
+inline constexpr int kDiffLine = kCount + 3;  // the join screen only: the host's difficulty line, after the Ready pair
+inline constexpr int kDiffButton = kCount + 2, kDiffLabel = kCount + 3, kDiffOn = kCount + 4;  // the host screen only, after kHostBriefing: the "Pilots use my difficulty" toggle (a blank button, the label, the blue tick text over it)
 /// <summary>The seat buttons' placeholder text: wide spaces, so the click area is a whole row.</summary>
 inline constexpr const wchar_t* kLobbyRowBlankKey = L"TXT_LAZY_LOBBY_ROW_BLANK";
 }  // namespace session_item
@@ -313,7 +318,7 @@ bool splice_main_screen_button(std::wstring& text);
 
 /// <summary>The lobby's MenuItemNNN numbers, resolved by item name from the lobby ini (the menu code addresses items by number).
 /// Field names are those of lobby_item, session_item and brief_item (the compiled defaults); a field is 0 until resolved. host and
-/// join share one struct: kHostBriefing is set on host only, kReadyLabel and kReadyOn on join only.</summary>
+/// join share one struct: kHostBriefing and the kDiff toggle items are set on host only, kReadyLabel, kReadyOn and kDiffLine on join only.</summary>
 struct LobbyItemNumbers {
     struct Connect {
         int kBack = 0, kHost = 0, kJoin = 0, kCallsign = 0, kAddress = 0, kStatus = 0, kPassword = 0;
@@ -323,6 +328,7 @@ struct LobbyItemNumbers {
         int kLeave = 0, kAction = 0, kMissionButton = 0, kHeader = 0, kSummary = 0, kTabFlights = 0, kTabPilots = 0, kListHint = 0;
         int kColHead = 0, kList = 0, kStatus = 0, kYouFly = 0, kPaneTitle = 0, kPaneInfo = 0, kPaneNote = 0, kPaneLoadout = 0;
         int kRowFirst = 0, kHostBriefing = 0, kReadyLabel = 0, kReadyOn = 0;
+        int kDiffButton = 0, kDiffLabel = 0, kDiffOn = 0, kDiffLine = 0;
         int kSysMenu = 0;
         int row_label(int r, int colour) const { return kRowFirst + session_item::kRowItems * r + colour; }
         int row_button(int r) const { return kRowFirst + session_item::kRowItems * r + 3; }
