@@ -11,7 +11,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Known issues
 
-- **Remote jets:** on the host, a client's jet can jitter in flight, and a parked or taxiing remote jet can show its wheels below the ground. Being investigated.
+- **Remote jets:** a parked or taxiing remote jet can show its wheels below the ground. Being investigated. (The jitter in flight is fixed, see Fixed.)
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
