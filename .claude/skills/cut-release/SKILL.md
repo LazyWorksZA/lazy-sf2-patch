@@ -26,6 +26,15 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 - **Changelog heading.** All pre-release changes of a version go under one heading, `## X.Y.Z-<stage>` (for example `## 1.3.0-alpha`, no number, no date). The workflow takes a pre-release's notes from it, and a final release's from `## X.Y.Z (date)`. The match is on the whole version token, so `1.3.0` never finds `1.3.0-alpha`. When the final release is cut, fold the pre-release headings into `## X.Y.Z (YYYY-MM-DD)`.
 - **Patch releases** of the production version come from `master` by final tag push (for example `v1.1.4`), as in step 5 below.
 
+### Alpha checklist
+
+1. The work is on its own branch off `release-X.Y`, reviewed (`review-task`), and its entries are under `## X.Y.Z-alpha` (Player features, Fixed or Known issues). A protocol bump is named in its entry ("**Protocol version N:** every PC in a session needs this build").
+2. `build\Release\tools\lazysf2-net-tests.exe` ends `ALL PASSED` on the branch head. A protocol bump also changes the tests that pin `kVersion`.
+3. With the owner's OK: `git switch release-X.Y; git pull --ff-only; git merge --no-ff <branch>; git push origin release-X.Y`, then `gh workflow run Release -f base=X.Y.0 -f stage=alpha --ref release-X.Y`.
+4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, `winmm.dll` and `SHA256SUMS.txt`, with the alpha notes.
+5. A fix that also concerns the production version goes to `master` as well (patch release), from a branch off `master`.
+6. Tell the owner the alpha number and whether every pilot needs it (a protocol bump: yes).
+
 ## Checklist
 
 1. **Release branch.** A minor release is `release-X.Y`. Check that every feature branch for it is merged and was reviewed first (`review-task`), and that every fix merged into `master` since the last release is in it too. A patch release is `master` itself, with its reviewed fix branches merged. `git status` is clean, no game files staged.
