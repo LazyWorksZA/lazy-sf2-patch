@@ -8,7 +8,7 @@
   focuses the taskbar so the game loses focus. 'shot' saves a full-size PNG of the game's monitor, plus <name>-small.png at 1280 px wide.
   'key' takes a key or a chord (shift+f5, ctrl+shift+t): modifiers go down in order, then the key, then release in reverse.
   'hold' holds a chord down for -Ms (default 1500) and, with -Out, takes the screenshot while it is held.
-  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace.
+  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace, equals, minus.
   This sends input to the desktop session, so use it only with the user's OK. When DxvkLogs is set,
   'start' turns on DXVK's log (written there) and HUD.
 
@@ -97,7 +97,7 @@ function Get-GameWindow {
     $p.Refresh(); return $p.MainWindowHandle
 }
 
-$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E
+$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E; equals = 0x0D; minus = 0x0C
            f1 = 0x3B; f2 = 0x3C; f3 = 0x3D; f4 = 0x3E; f5 = 0x3F; f6 = 0x40; f7 = 0x41; f8 = 0x42; f9 = 0x43; f10 = 0x44; f11 = 0x57; f12 = 0x58
            lshift = 0x2A; lctrl = 0x1D; lalt = 0x38; numpadperiod = 0x53; numpadminus = 0x4A; numpadplus = 0x4E
            '1' = 0x02; '2' = 0x03; '3' = 0x04; '4' = 0x05; '5' = 0x06; '6' = 0x07; '7' = 0x08; '8' = 0x09; '9' = 0x0A; '0' = 0x0B
