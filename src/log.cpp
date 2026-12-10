@@ -34,7 +34,7 @@ void note(const char* fmt, ...) {
 /// Copies the log about to be truncated to %LOCALAPPDATA%\LazySF2Patch\logs and prunes that folder. Plain kernel32
 /// only (loader lock); never throws and never stops the logger: the outcome goes to g_history_note.
 /// </summary>
-void keep_history(const wchar_t* current) {
+void keep_history_impl(const wchar_t* current) {
     WIN32_FILE_ATTRIBUTE_DATA info{};
     if (!GetFileAttributesExW(current, GetFileExInfoStandard, &info)) return;  // no previous log
     if (info.nFileSizeHigh == 0 && info.nFileSizeLow == 0) return;
@@ -78,6 +78,7 @@ void keep_history(const wchar_t* current) {
     if (h != INVALID_HANDLE_VALUE) {
         do {
             if (fd.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) continue;
+            if (!parse_history_name(fd.cFileName)) continue;  // only our own names are counted and pruned
             HistFile f;
             f.name = fd.cFileName;
             f.bytes = (static_cast<uint64_t>(fd.nFileSizeHigh) << 32) | fd.nFileSizeLow;
@@ -97,6 +98,22 @@ void keep_history(const wchar_t* current) {
     }
     if (pruned) note("log: pruned %u old logs\n", pruned);
     if (fail) note("log: history: could not delete an old log (error %lu)\n", static_cast<unsigned long>(fail));
+}
+
+void keep_history(const wchar_t* current) {
+    try {
+        keep_history_impl(current);
+    } catch (...) {
+        note("log: history: skipped after an exception\n");
+    }
+}
+
+bool can_write_existing(const wchar_t* path) {
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    CloseHandle(h);
+    return true;
 }
 
 void flush_history_note() {
@@ -130,10 +147,10 @@ void open() {
     if (!slash) return;
     wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"lazysf2.log");
 
-    // Writable folder or not, the previous log is the one at `path` unless the fallback one is what gets opened.
+    // Keep history only for the log this run will truncate: the game-folder one when it can be written.
     const DWORD pa = GetFileAttributesW(path);
-    const bool game_log_exists = pa != INVALID_FILE_ATTRIBUTES;
-    if (game_log_exists && !(pa & FILE_ATTRIBUTE_READONLY)) keep_history(path);  // a read-only one is not truncated
+    const bool game_log_kept = pa != INVALID_FILE_ATTRIBUTES && !(pa & FILE_ATTRIBUTE_READONLY) && can_write_existing(path);
+    if (game_log_kept) keep_history(path);
 
     g_file = _wfsopen(path, L"w", _SH_DENYNO);  // truncate on every start; readable while running
     if (g_file) {
@@ -151,7 +168,7 @@ void open() {
     const DWORD a = GetFileAttributesW(dir.c_str());
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return;
     const std::wstring fallback = dir + L"\\lazysf2.log";
-    if (!game_log_exists) keep_history(fallback.c_str());
+    keep_history(fallback.c_str());
     g_file = _wfsopen(fallback.c_str(), L"w", _SH_DENYNO);
     if (!g_file) return;
     char why[512];

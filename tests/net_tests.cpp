@@ -18572,6 +18572,18 @@ void log_history_tests() {
     std::vector<HistFile> t;  // 11 files, all the same write time: the lowest name is the oldest
     for (int i = 0; i < 11; ++i) t.push_back({L"t" + std::to_wstring(100 + i), 10, 7});
     expect(to_prune(t) == std::vector<size_t>({0}), "prune: ties are decided by name");
+    std::vector<HistFile> c = {{L"lazysf2-20260102-030405-2.log", 10, 7}, {L"lazysf2-20260102-030405.log", 10, 7},
+                               {L"lazysf2-20260102-030405-10.log", 10, 7}};
+    expect(to_prune(c, 2) == std::vector<size_t>({1}), "prune: a collision suffix ranks newer, -10 above -2");
+
+    expect(parse_history_name(L"lazysf2-20260102-030405.log") && parse_history_name(L"lazysf2-20260102-030405-2.log") &&
+               parse_history_name(L"lazysf2-20260102-030405-99.log"),
+           "history name shape: accepted");
+    expect(!parse_history_name(L"lazysf2-notes.log") && !parse_history_name(L"lazysf2-20260102-030405-1.log") &&
+               !parse_history_name(L"lazysf2-20260102-030405-x.log") && !parse_history_name(L"lazysf2-2026010a-030405.log") &&
+               !parse_history_name(L"lazysf2-20260102_030405.log") && !parse_history_name(L"lazysf2-20260102-030405.txt") &&
+               !parse_history_name(L"lazysf2-20260102-030405-2.log.bak") && !parse_history_name(L"lazysf2.log"),
+           "history name shape: rejected");
     expect(to_prune(f, 3).size() == 9, "prune: custom keep");
 }
 
