@@ -4179,6 +4179,12 @@ void options_pane_tests() {
         expect(w.step(-120) == 0 && w.step(-240) == 1 && w.step(-360) == 1 && w.step(-360) == 0 && w.step(-240) == -1 &&
                    w.step(-240) == 0,
                "pane wheel tracker running total");
+    {
+        pn::WheelTracker w2;
+        w2.step(-120);
+        w2.step(-12000);  // read elsewhere, not queued
+        expect(w2.step(-12000) == 0 && w2.step(-12120) == 1, "pane wheel tracker: a jump while not queued leaves no burst");
+    }
     }
     expect(pn::in_wheel_panel(550, 180) && pn::in_wheel_panel(1023, 639) && !pn::in_wheel_panel(549, 300) &&
                !pn::in_wheel_panel(1024, 300) && !pn::in_wheel_panel(700, 179) && !pn::in_wheel_panel(700, 640),

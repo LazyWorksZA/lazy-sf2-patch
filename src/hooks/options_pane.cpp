@@ -254,12 +254,12 @@ void pane_keys(bool shown) {
 }
 
 void pane_frame() {
+    const int wheel = g_wheel_pending.exchange(0);  // always taken, so stale lines never wait
     if (!g_drv.page || !pane_menu_ok()) return;
     void* bar = bar_object();
     if (!bar) return;
     const bool shown = page_shown();
     pane_keys(shown);
-    const int wheel = g_wheel_pending.exchange(0);
     if (shown && wheel != 0 && !any_list_open()) options_pane_scroll_by(wheel);
     if (!shown) {
         if (g_drv.bar_drawn) {
@@ -300,7 +300,10 @@ void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines) {
     g_drv.lines = std::move(lines);
 }
 
-void options_pane_close() { g_drv = PaneDriver{}; }
+void options_pane_close() {
+    g_drv = PaneDriver{};
+    g_wheel_pending = 0;
+}
 
 void options_pane_scroll_by(int lines) {
     if (!g_drv.page || !pane_menu_ok()) return;
@@ -311,12 +314,12 @@ void options_pane_scroll_by(int lines) {
     if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
 }
 
-void options_pane_mouse(int x, int y, int wheel_field) {
+void options_pane_mouse(int x, int y, int wheel_field, bool ours) {
     // Mouse read thread: touches no pane or menu state, only queues lines for pane_frame.
     static pane::WheelTracker tracker;
     const int lines = tracker.step(wheel_field);
-    if (probe_output_dir() && lines != 0) LOG("options pane: wheel field %d -> %d lines at (%d,%d)", wheel_field, lines, x, y);
-    if (lines != 0 && pane::in_wheel_panel(x, y)) g_wheel_pending += lines;
+    if (probe_output_dir() && ours && lines != 0) LOG("options pane: wheel field %d -> %d lines at (%d,%d)", wheel_field, lines, x, y);
+    if (ours && lines != 0 && pane::in_wheel_panel(x, y)) g_wheel_pending += lines;
 }
 
 void options_pane_install_frame_hook() {

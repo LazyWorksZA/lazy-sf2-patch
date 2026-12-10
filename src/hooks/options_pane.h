@@ -34,8 +34,8 @@ void options_pane_close();
 /// <summary>Moves the bar's top row by `lines` (clamped); the next frame applies it. Menu thread.</summary>
 void options_pane_scroll_by(int lines);
 
-/// <summary>Mouse read feed: (x, y) in the 1024x768 menu space, raw wheel field (a running total). Queues scroll lines when the cursor is over the panel; the frame driver applies them. Any thread.</summary>
-void options_pane_mouse(int x, int y, int wheel_field);
+/// <summary>Mouse read feed: (x, y) in the 1024x768 menu space, raw wheel field (a running total). Called on every read so the running total stays current; queues scroll lines only when `ours` and the cursor is over the panel; the frame driver applies them. Any thread.</summary>
+void options_pane_mouse(int x, int y, int wheel_field, bool ours);
 
 /// <summary>Hooks MenuSystem's screen update (+0xc050) on this image of MenuSystem.dll, once per image. Menu thread.</summary>
 void options_pane_install_frame_hook();

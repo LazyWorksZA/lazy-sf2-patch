@@ -266,11 +266,13 @@ int __fastcall h_MouseRead(int* state) {
         }
     }
     const int r = o_MouseRead(state);
-    if (ours) {
+    if (state && ours) {
         const int vw = virtual_extent(state[kStateLeft], state[kStateRight], kMenuVirtualWidth);
         const int vh = virtual_extent(state[kStateTop], state[kStateBottom], kMenuVirtualHeight);
         options_pane_mouse(pane::to_menu_space(state[kStateX], state[kStateLeft], vw, kMenuVirtualWidth),
-                           pane::to_menu_space(state[kStateY], state[kStateTop], vh, kMenuVirtualHeight), state[10]);
+                           pane::to_menu_space(state[kStateY], state[kStateTop], vh, kMenuVirtualHeight), state[10], true);
+    } else if (state) {
+        options_pane_mouse(0, 0, state[10], false);
     }
     return r;
 }
