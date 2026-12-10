@@ -4174,8 +4174,14 @@ void options_pane_tests() {
                pn::wheel_to_lines(240) == -2 && pn::wheel_to_lines(-360) == 3 && pn::wheel_to_lines(30) == -1 &&
                pn::wheel_to_lines(-1) == 1,
            "pane wheel lines");
-    expect(pn::in_wheel_panel(550, 180) && pn::in_wheel_panel(999, 639) && !pn::in_wheel_panel(549, 300) &&
-               !pn::in_wheel_panel(1000, 300) && !pn::in_wheel_panel(700, 179) && !pn::in_wheel_panel(700, 640),
+    {
+        pn::WheelTracker w;
+        expect(w.step(-120) == 0 && w.step(-240) == 1 && w.step(-360) == 1 && w.step(-360) == 0 && w.step(-240) == -1 &&
+                   w.step(-240) == 0,
+               "pane wheel tracker running total");
+    }
+    expect(pn::in_wheel_panel(550, 180) && pn::in_wheel_panel(1023, 639) && !pn::in_wheel_panel(549, 300) &&
+               !pn::in_wheel_panel(1024, 300) && !pn::in_wheel_panel(700, 179) && !pn::in_wheel_panel(700, 640),
            "pane wheel panel");
     expect(pn::to_menu_space(512, 0, 1024, 1024) == 512 && pn::to_menu_space(100, 0, 2048, 1024) == 50 &&
                pn::to_menu_space(10, 10, 1000, 1024) == 0 && pn::to_menu_space(5, 0, 0, 1024) == 0,

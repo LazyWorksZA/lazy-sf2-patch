@@ -167,17 +167,29 @@ inline int narrowed_width(int x, int w, int limit) {
     return (std::max)(0, (std::min)(w, limit - x));
 }
 
-/// Wheel units to scroll lines (positive result = toward the bottom). Assumes a per-read relative delta, 120 a notch,
-/// positive = wheel up. A partial notch still counts as one line. If live logs show other units, change only this.
-inline int wheel_to_lines(int raw) {
-    if (raw == 0) return 0;
-    int n = raw / 120;
-    if (n == 0) n = raw > 0 ? 1 : -1;
+/// Wheel field change to scroll lines (positive result = toward the bottom). 120 per notch; a field going down (negative)
+/// means wheel down. A partial notch still counts as one line. If live logs show other units, change only this.
+inline int wheel_to_lines(int delta) {
+    if (delta == 0) return 0;
+    int n = delta / 120;
+    if (n == 0) n = delta > 0 ? 1 : -1;
     return -n;
 }
 
-/// True when a point in the 1024x768 menu space is inside the Graphics page's row panel (x up to the scroll bar strip).
-inline bool in_wheel_panel(int mx, int my) { return mx >= 550 && mx < 1000 && my >= 180 && my < 640; }
+/// The game's wheel field is a running total. Remembers the last value and turns each read into lines; the first read gives 0.
+struct WheelTracker {
+    int last = 0;
+    bool have = false;
+    int step(int field) {
+        const int d = have ? field - last : 0;
+        last = field;
+        have = true;
+        return wheel_to_lines(d);
+    }
+};
+
+/// True when a point in the 1024x768 menu space is inside the Graphics page's row panel (including the scroll bar strip).
+inline bool in_wheel_panel(int mx, int my) { return mx >= 550 && mx < 1024 && my >= 180 && my < 640; }
 
 /// A virtual-space coordinate (range starts at lo, spans extent) in a menu space of menu_extent.
 inline int to_menu_space(int v, int lo, int extent, int menu_extent) {

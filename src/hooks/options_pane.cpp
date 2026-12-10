@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <atomic>
+
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "log.h"
@@ -221,6 +223,8 @@ void hide_bar_nodes(void* bar) {
                                                               &fld<int>(obj, kBarRectOff), 0);
 }
 
+std::atomic<int> g_wheel_pending{0};  // whole lines queued by the mouse read, taken by the menu thread
+
 bool key_pressed_edge(int vk, bool& prev) {
     const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
     const bool edge = down && !prev;
@@ -235,11 +239,11 @@ bool game_in_front() {
 }
 
 /// <summary>Up/Down one line, PageUp/PageDown a window, Home/End to the ends. Runs only while the page is shown, the game
-/// is in front and no list is open; key state is tracked either way so a held key does not fire late.</summary>
-void pane_keys() {
+/// is in front and no list is open; key state is tracked every frame so a held key does not fire late.</summary>
+void pane_keys(bool shown) {
     static bool prev[6] = {};
     static const int vks[6] = {VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
-    const bool active = game_in_front() && !any_list_open();
+    const bool active = shown && game_in_front() && !any_list_open();
     int delta = 0;
     const int page = (std::max)(1, pane::fit_count(g_drv.lines, kWindowH));
     const int amounts[6] = {-1, 1, -page, page, -100000, 100000};
@@ -253,7 +257,11 @@ void pane_frame() {
     if (!g_drv.page || !pane_menu_ok()) return;
     void* bar = bar_object();
     if (!bar) return;
-    if (!page_shown()) {
+    const bool shown = page_shown();
+    pane_keys(shown);
+    const int wheel = g_wheel_pending.exchange(0);
+    if (shown && wheel != 0 && !any_list_open()) options_pane_scroll_by(wheel);
+    if (!shown) {
         if (g_drv.bar_drawn) {
             hide_bar_nodes(bar);
             g_drv.bar_drawn = false;
@@ -261,7 +269,6 @@ void pane_frame() {
         return;
     }
     g_drv.bar_drawn = true;
-    pane_keys();
     const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
     if (top >= 0 && top != g_drv.applied_top && !any_list_open()) {
         apply_top(top);
@@ -284,6 +291,7 @@ void __fastcall h_ScreenUpdate(void* self, void* edx, int a) {
 
 void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines) {
     g_drv = PaneDriver{};
+    g_wheel_pending = 0;
     if (!page || !bar_id || lines.empty() || !pane_menu_ok()) return;
     g_drv.page = page;
     g_drv.bar_id = bar_id;
@@ -303,16 +311,12 @@ void options_pane_scroll_by(int lines) {
     if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
 }
 
-void options_pane_mouse(int x, int y, int wheel_delta) {
-    if (!g_drv.page || !pane_menu_ok()) return;
-    if (probe_output_dir()) {
-        static int last = 0;
-        if (wheel_delta != 0 && wheel_delta != last) LOG("options pane: wheel field %d at (%d,%d)", wheel_delta, x, y);
-        last = wheel_delta;
-    }
-    if (wheel_delta == 0 || !pane::in_wheel_panel(x, y)) return;
-    if (!page_shown() || !game_in_front() || any_list_open()) return;
-    options_pane_scroll_by(pane::wheel_to_lines(wheel_delta));
+void options_pane_mouse(int x, int y, int wheel_field) {
+    // Mouse read thread: touches no pane or menu state, only queues lines for pane_frame.
+    static pane::WheelTracker tracker;
+    const int lines = tracker.step(wheel_field);
+    if (probe_output_dir() && lines != 0) LOG("options pane: wheel field %d -> %d lines at (%d,%d)", wheel_field, lines, x, y);
+    if (lines != 0 && pane::in_wheel_panel(x, y)) g_wheel_pending += lines;
 }
 
 void options_pane_install_frame_hook() {
