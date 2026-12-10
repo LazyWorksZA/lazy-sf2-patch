@@ -1595,6 +1595,11 @@ void draw_range_logic_tests() {
                !dr::precheck(DrawRange::Far, false, 1e6f, cap, 10, focal, NAN), "draw range: bad fg_far -> stock result");
     expect(!dr::precheck(DrawRange::Max, false, -1.0f, cap, 10, focal, fg) && !dr::precheck(DrawRange::Max, false, NAN, cap, 10, focal, fg) &&
                dr::precheck(DrawRange::Max, true, NAN, cap, 10, focal, fg), "draw range: bad d2 -> stock result");
+    expect(dr::is_foreground_camera(0.45f, 12452.0f) && dr::is_foreground_camera(0.1f, 12452.0f) && dr::is_foreground_camera(0.32f, 12452.0f),
+           "draw range: foreground cameras");
+    expect(!dr::is_foreground_camera(0.01f, 250.0f) && !dr::is_foreground_camera(3000.0f, 80000.0f) && !dr::is_foreground_camera(0.45f, 500.0f) &&
+               !dr::is_foreground_camera(NAN, 12452.0f) && !dr::is_foreground_camera(0.45f, NAN),
+           "draw range: cockpit, background, short far, NaN are not foreground");
     expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
     expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");
     expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");

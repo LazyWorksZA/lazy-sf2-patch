@@ -10,6 +10,12 @@ namespace LazyWorks::SF2Patch::draw_range {
 /// <summary>Far mode: objects beyond the foreground far plane must cover at least this many pixels.</summary>
 constexpr float kFarMinPixels = 1.5f;
 
+/// <summary>True for the main or mirror foreground pass camera (near 0.05..1000, far beyond 1000); not the cockpit (near below 0.05) or background (near 1000 and up) camera.</summary>
+inline bool is_foreground_camera(float cam_near, float cam_far) {
+    if (!std::isfinite(cam_near) || !std::isfinite(cam_far)) return false;
+    return cam_near >= 0.05f && cam_near < 1000.0f && cam_far > 1000.0f;
+}
+
 /// <summary>True when the model's near edge (d - r) is at or past the foreground far plane. False for non-finite input or fg_far &lt;= 0.</summary>
 inline bool beyond_foreground(float d, float r, float fg_far) {
     if (!std::isfinite(d) || !std::isfinite(r) || !std::isfinite(fg_far) || fg_far <= 0.0f) return false;

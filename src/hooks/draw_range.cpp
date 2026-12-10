@@ -1,9 +1,10 @@
-// Draw Range, Hook B: the model pre-check lets far objects into the draw list (Far, Max), and the probe's EndScene
-// diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
+// Draw Range, Hook B: the model pre-check lets far objects into the draw list (Far, Max); EndScene learns the foreground
+// far plane from the foreground pass camera, and with the probe adds diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
 #include <windows.h>
 
 #include <MinHook.h>
 
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 
@@ -17,13 +18,11 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kGfxStamp = 0x51d9dbb5, kGfxSize = 0x8c000;
-constexpr DWORD kFlightStamp = 0x51d22073, kFlightSize = 0x34000;
 
 constexpr DWORD kPrecheckRva = 0x1d2a0;   // thiscall(model, float d2) -> int, RET 4
 constexpr DWORD kEndSceneRva = 0x10270;   // fastcall(engine), plain RET
 constexpr DWORD kCameraGlobal = 0x78a2c;  // current camera pointer
 constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
-constexpr DWORD kFgFar = 0x4f4, kBgFar = 0x4ec, kBgNear = 0x4f0;  // FlightEngine globals
 
 constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
@@ -39,7 +38,8 @@ EndScene_t o_EndScene = nullptr;
 
 SRWLOCK g_install_lock = SRWLOCK_INIT;
 HMODULE g_gfx = nullptr;     // image our (created) hooks belong to
-HMODULE g_flight = nullptr;
+std::atomic<float> g_fg_far{0.0f};  // far plane of the last foreground pass camera; 0 until one has run
+bool g_probe = false;  // probe diagnostics on
 HMODULE g_bad_gfx = nullptr;  // image already found unusable (checked once)
 
 template <typename T>
@@ -50,8 +50,8 @@ T read_at(const void* base, std::ptrdiff_t offset) {
 // Reads the draw range inputs for one model. False on a null camera or model, or any fault.
 bool read_inputs(void* model, float& r, float& size_cap2, float& focal_px, float& fg_far) {
     __try {
-        const HMODULE gfx = g_gfx, flight = g_flight;
-        if (!model || !gfx || !flight) return false;
+        const HMODULE gfx = g_gfx;
+        if (!model || !gfx) return false;
         const short lods = read_at<short>(model, kModelLodCount);
         if (lods < 1 || lods > 7) return false;  // the stock pre-check refuses these models
         void* cam = read_at<void*>(gfx, kCameraGlobal);
@@ -61,7 +61,7 @@ bool read_inputs(void* model, float& r, float& size_cap2, float& focal_px, float
         const float size_dist = slot(cam, r);
         size_cap2 = size_dist * size_dist;
         focal_px = read_at<float>(cam, kCamFocal);
-        fg_far = read_at<float>(flight, kFgFar);
+        fg_far = g_fg_far.load(std::memory_order_relaxed);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -77,75 +77,90 @@ int __fastcall h_Precheck(void* model, void* edx, float d2) {
     return draw_range::precheck(mode, stock != 0, d2, size_cap2, r, focal_px, fg_far) ? 1 : 0;
 }
 
-// Probe diagnostics.
+// Probe diagnostics (render thread only).
 struct CameraKind {
     bool seen = false;
-    float cam_near = 0, cam_far = 0, fog_start = 0, fog_end = 0, fg_far = 0, bg_far = 0, bg_near = 0;
+    float cam_near = 0, cam_far = 0, fog_start = 0, fog_end = 0;
 };
-CameraKind g_kinds[2];  // 0 = background (near >= 1000), 1 = foreground (near < 1); render thread only
+CameraKind g_kinds[3];  // 0 = background, 1 = foreground, 2 = cockpit
 ULONGLONG g_avg_since = 0, g_kinds_since = 0;
-double g_bg_ms = 0;
-int g_bg_frames = 0;
+LONGLONG g_last_bg = 0;
+double g_frame_ms = 0;
+int g_frames = 0;
 
-bool sample_camera(CameraKind& k, float& cam_near, int& list_count, void* engine) {
+// Reads the current camera. False on a null camera or a fault.
+bool read_camera(float& cam_near, float& cam_far, float& fog_start, float& fog_end) {
     __try {
-        const HMODULE gfx = g_gfx, flight = g_flight;
+        const HMODULE gfx = g_gfx;
+        if (!gfx) return false;
         void* cam = read_at<void*>(gfx, kCameraGlobal);
         if (!cam) return false;
         cam_near = read_at<float>(cam, kCamNear);
-        list_count = engine ? read_at<int>(engine, kEngineCount) : 0;
-        k.cam_near = cam_near;
-        k.cam_far = read_at<float>(cam, kCamFar);
-        k.fog_start = read_at<float>(gfx, kFogStart);
-        k.fog_end = read_at<float>(gfx, kFogEnd);
-        k.fg_far = read_at<float>(flight, kFgFar);
-        k.bg_far = read_at<float>(flight, kBgFar);
-        k.bg_near = read_at<float>(flight, kBgNear);
-        k.seen = true;
+        cam_far = read_at<float>(cam, kCamFar);
+        fog_start = read_at<float>(gfx, kFogStart);
+        fog_end = read_at<float>(gfx, kFogEnd);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-void report_kinds(ULONGLONG now) {
-    static const char* const names[2] = {"background", "foreground"};
-    for (int i = 0; i < 2; ++i) {
-        const CameraKind& k = g_kinds[i];
-        if (!k.seen) continue;
-        LOG("draw range probe: %s camera near %.3f far %.1f fog %.1f..%.1f; FlightEngine fg far %.1f bg far %.1f bg near %.1f",
-            names[i], k.cam_near, k.cam_far, k.fog_start, k.fog_end, k.fg_far, k.bg_far, k.bg_near);
-        g_kinds[i].seen = false;
+int engine_list_count(void* engine) {
+    __try {
+        return engine ? read_at<int>(engine, kEngineCount) : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
-    g_kinds_since = now;
 }
 
-void __fastcall h_EndScene(void* engine) {
-    CameraKind k;
-    float cam_near = 0;
-    int count = 0;
-    const bool ok = sample_camera(k, cam_near, count, engine);
-    const bool bg = ok && cam_near >= kBackgroundNear;
-    if (ok && (bg || cam_near < 1.0f)) g_kinds[bg ? 0 : 1] = k;
-    LARGE_INTEGER t0{}, t1{}, freq{};
-    if (bg) QueryPerformanceCounter(&t0);
-    o_EndScene(engine);
+void probe_frame(void* engine, float cam_near, float cam_far, float fog_start, float fog_end, bool foreground) {
+    const bool bg = cam_near >= kBackgroundNear;
+    const int kind = bg ? 0 : foreground ? 1 : cam_near < 0.05f ? 2 : -1;
+    if (kind >= 0) g_kinds[kind] = {true, cam_near, cam_far, fog_start, fog_end};
     const ULONGLONG now = GetTickCount64();
     if (bg) {
-        QueryPerformanceCounter(&t1);
+        LARGE_INTEGER t{}, freq{};
+        QueryPerformanceCounter(&t);
         QueryPerformanceFrequency(&freq);
-        g_bg_ms += 1000.0 * static_cast<double>(t1.QuadPart - t0.QuadPart) / static_cast<double>(freq.QuadPart);
-        ++g_bg_frames;
+        if (g_last_bg != 0) {
+            g_frame_ms += 1000.0 * static_cast<double>(t.QuadPart - g_last_bg) / static_cast<double>(freq.QuadPart);
+            ++g_frames;
+        }
+        g_last_bg = t.QuadPart;
         if (g_avg_since == 0) g_avg_since = now;
         if (now - g_avg_since >= 10000) {
-            LOG("draw range probe: bg EndScene avg %.3f ms over %d frames, list %d", g_bg_ms / g_bg_frames, g_bg_frames, count);
-            g_bg_ms = 0;
-            g_bg_frames = 0;
+            if (g_frames > 0) {
+                const double ms = g_frame_ms / g_frames;
+                LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d", ms, 1000.0 / ms, engine_list_count(engine));
+            }
+            g_frame_ms = 0;
+            g_frames = 0;
             g_avg_since = now;
         }
     }
     if (g_kinds_since == 0) g_kinds_since = now;
-    if (now - g_kinds_since >= 60000) report_kinds(now);
+    if (now - g_kinds_since >= 60000) {
+        static const char* const names[3] = {"background", "foreground", "cockpit"};
+        for (int i = 0; i < 3; ++i) {
+            const CameraKind& k = g_kinds[i];
+            if (!k.seen) continue;
+            LOG("draw range probe: %s camera near %.3f far %.1f fog %.1f..%.1f; foreground far kept %.1f", names[i], k.cam_near,
+                k.cam_far, k.fog_start, k.fog_end, g_fg_far.load());
+            g_kinds[i].seen = false;
+        }
+        g_kinds_since = now;
+    }
+}
+
+// Learns the foreground far plane from the camera of each foreground pass; the probe adds diagnostics.
+void __fastcall h_EndScene(void* engine) {
+    float cam_near = 0, cam_far = 0, fog_start = 0, fog_end = 0;
+    if (read_camera(cam_near, cam_far, fog_start, fog_end)) {
+        const bool foreground = draw_range::is_foreground_camera(cam_near, cam_far);
+        if (foreground && g_fg_far.exchange(cam_far) != cam_far) LOG("draw range: foreground far plane %.1f", cam_far);
+        if (g_probe) probe_frame(engine, cam_near, cam_far, fog_start, fog_end, foreground);
+    }
+    o_EndScene(engine);
 }
 
 void remove_hooks(HMODULE gfx) {
@@ -165,18 +180,18 @@ bool still_loaded(HMODULE base) {
 // Creates and enables the hooks together. False (and nothing left behind) if any step fails.
 bool install_hooks(HMODULE gfx) {
     remove_hooks(gfx);  // entries left by an earlier image at this base
-    const bool probe = probe_output_dir() != nullptr;
+    g_probe = probe_output_dir() != nullptr;
     MH_STATUS s = MH_CreateHook(at_rva(gfx, kPrecheckRva), reinterpret_cast<void*>(&h_Precheck), reinterpret_cast<void**>(&o_Precheck));
-    if (s == MH_OK && probe)
+    if (s == MH_OK)
         s = MH_CreateHook(at_rva(gfx, kEndSceneRva), reinterpret_cast<void*>(&h_EndScene), reinterpret_cast<void**>(&o_EndScene));
     if (s == MH_OK) {
         MH_STATUS q = MH_QueueEnableHook(at_rva(gfx, kPrecheckRva));
         (void)q;  // reported by MH_ApplyQueued
-        if (probe) q = MH_QueueEnableHook(at_rva(gfx, kEndSceneRva));
+        q = MH_QueueEnableHook(at_rva(gfx, kEndSceneRva));
         s = MH_ApplyQueued();
     }
-    LOG("draw range: pre-check hook at GraphicsEngineDX10.dll+0x1d2a0%s: %s", probe ? " and probe EndScene hook at +0x10270" : "",
-        MH_StatusToString(s));
+    LOG("draw range: pre-check and EndScene hooks at GraphicsEngineDX10.dll+0x1d2a0/+0x10270%s: %s",
+        g_probe ? " (probe diagnostics on)" : "", MH_StatusToString(s));
     if (s != MH_OK) remove_hooks(gfx);
     return s == MH_OK;
 }
@@ -186,20 +201,15 @@ bool install_hooks(HMODULE gfx) {
 // Module watch (maybe under the loader lock): reads no settings.
 void draw_range_on_modules_loaded() {
     HMODULE gfx = GetModuleHandleW(L"GraphicsEngineDX10.dll");
-    HMODULE flight = GetModuleHandleW(L"FlightEngine.dll");
-    if (!gfx || !flight) return;
+    if (!gfx) return;
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         if (gfx == g_bad_gfx) break;
-        const bool build_ok = is_expected_build(gfx, kGfxStamp, kGfxSize, "GraphicsEngineDX10.dll") &&
-                              is_expected_build(flight, kFlightStamp, kFlightSize, "FlightEngine.dll");
+        const bool build_ok = is_expected_build(gfx, kGfxStamp, kGfxSize, "GraphicsEngineDX10.dll");
         // Hooked already: the entry still holds our jump. Else the image was freed and loaded again at the same base.
         const auto* entry = static_cast<const BYTE*>(at_rva(gfx, kPrecheckRva));
         const bool reloaded_here = gfx == g_gfx && build_ok && *entry != 0xE9;
-        if (gfx == g_gfx && !reloaded_here) {
-            g_flight = flight;  // FlightEngine may have been reloaded alone: the hooks read its globals through this
-            break;
-        }
+        if (gfx == g_gfx && !reloaded_here) break;
         if (g_gfx) {
             // MinHook restores the original bytes on removal: only while the old image is still this verified DLL.
             if (build_ok && still_loaded(g_gfx)) remove_hooks(g_gfx);
@@ -212,7 +222,6 @@ void draw_range_on_modules_loaded() {
             break;
         }
         g_gfx = gfx;
-        g_flight = flight;
     } while (false);
     ReleaseSRWLockExclusive(&g_install_lock);
 }
