@@ -37,6 +37,7 @@
 #include "hooks/focus_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
+#include "hooks/draw_range_row.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
@@ -1573,6 +1574,36 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
 }
 
+void draw_range_row_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("draw range row\n");
+    const std::wstring stock =
+        L"[GraphicsOptionsSubMenu]\r\nHeight=460\r\nMenuItem001=AspectList\r\nMenuItem002=AspectText\r\n"
+        L"\r\n[AspectList]\r\nMenuItemType=LIST\r\nPosition=200,80\r\n\r\n[AspectText]\r\nMenuItemType=TEXT\r\n"
+        L"TextStringID=Aspect Ratio\r\nTextPosition=0,83\r\n\r\n[Other]\r\nMenuItem009=NotOurs\r\n";
+    std::wstring t = stock;
+    const int id = h::splice_draw_range_row(t);
+    expect(id == 3, "draw range: list id follows the highest MenuItem in the page");
+    expect(t.find(L"MenuItem003=DrawRangeList") != std::wstring::npos && t.find(L"MenuItem004=DrawRangeText") != std::wstring::npos,
+           "draw range: two new MenuItem lines");
+    expect(t.find(L"MenuItem003=DrawRangeList") < t.find(L"[AspectList]"), "draw range: items sit in the page section");
+    const size_t list = t.find(L"[DrawRangeList]");
+    expect(list != std::wstring::npos && t.find(L"MenuItemType=LIST", list) != std::wstring::npos &&
+               t.find(L"Position=200,460", list) != std::wstring::npos,
+           "draw range: LIST at y=460");
+    const size_t text = t.find(L"[DrawRangeText]");
+    expect(text != std::wstring::npos && t.find(L"TextStringID=Draw Range\r\n", text) != std::wstring::npos &&
+               t.find(L"TextPosition=0,463", text) != std::wstring::npos,
+           "draw range: TEXT says Draw Range");
+    std::wstring again = t;
+    expect(h::splice_draw_range_row(again) == 0 && again == t, "draw range: second splice does nothing");
+    std::wstring other = L"[Foo]\r\nMenuItem001=A\r\n";
+    expect(h::splice_draw_range_row(other) == 0 && other == L"[Foo]\r\nMenuItem001=A\r\n", "draw range: no Graphics page -> unchanged");
+    std::wstring last = L"[GraphicsOptionsSubMenu]\r\nMenuItem005=X";
+    expect(h::splice_draw_range_row(last) == 6 && last.find(L"MenuItem006=DrawRangeList") != std::wstring::npos,
+           "draw range: page as last section without a final newline");
+}
+
 void focus_logic_tests() {
     using LazyWorks::SF2Patch::config::BackgroundMode;
     using LazyWorks::SF2Patch::config::DisplayMode;
@@ -1619,6 +1650,10 @@ void focus_logic_tests() {
            "setting: out of range -> stock (not clamped)");
     expect(parse_choice_setting(L"1.5", 2) == -1 && parse_choice_setting(L"on", 2) == -1 && parse_choice_setting(L"1x", 2) == -1,
            "setting: not a whole number -> stock");
+
+    // DrawRange parsing: 0..2, anything else is Stock (-1).
+    expect(parse_choice_setting(L"2", 2) == 2 && parse_choice_setting(L"3", 2) < 0, "DrawRange: 2 ok, 3 invalid");
+    expect(parse_choice_setting(nullptr, 2) < 0 && parse_choice_setting(L"x", 2) < 0, "DrawRange: missing or text -> stock");
 
     // HudClip parsing: default On; only a plain 0 turns it off.
     using LazyWorks::SF2Patch::config::parse_default_on_setting;
@@ -4887,6 +4922,7 @@ int main() {
     tracker_logic_tests();
     cursor_clip_tests();
     focus_logic_tests();
+    draw_range_row_tests();
     flip_logic_tests();
     tacview_tests();
     terrain_tests();

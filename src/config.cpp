@@ -24,6 +24,7 @@ std::atomic<int> g_monitor{0};
 std::atomic<MouseMode> g_mouse{MouseMode::Cursor};
 std::atomic<int> g_tacview{-1};  // -1 = not loaded yet
 std::atomic<int> g_hud_clip{-1};  // -1 = not loaded yet
+std::atomic<DrawRange> g_draw_range{DrawRange::Stock};
 std::atomic<int> g_pilot_twist{-1};  // -1 = not loaded yet
 std::atomic<double> g_twist_angle{kPilotTwistAngleDefault};
 std::atomic<double> g_twist_lean{kPilotTwistLeanDefault};
@@ -112,6 +113,17 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
     g_mouse = mouse == static_cast<int>(MouseMode::Stock) ? MouseMode::Stock : MouseMode::Cursor;
     LOG("config: [ControlOptions] MouseMode=%d -> %s", mouse,
         g_mouse.load() == MouseMode::Cursor ? "match the Windows cursor" : "stock");
+
+    {
+        wchar_t dr[32] = {};
+        const bool dr_present = !path.empty() && GetPrivateProfileStringW(L"GraphicsOptions", L"DrawRange", L"", dr,
+                                                                          static_cast<DWORD>(std::size(dr)), path.c_str()) > 0;
+        const int d = parse_choice_setting(dr_present ? dr : nullptr, 2);
+        g_draw_range = d < 0 ? DrawRange::Stock : static_cast<DrawRange>(d);
+        static constexpr const char* kDrNames[] = {"Stock", "Far", "Max"};
+        LOG("config: [GraphicsOptions] DrawRange %ls -> %s%s", dr_present ? dr : L"(not set)",
+            kDrNames[static_cast<int>(g_draw_range.load())], d < 0 && dr_present ? " (invalid; use 0, 1 or 2)" : "");
+    }
 
     g_tacview = read_int(path, L"OtherOptions", L"TacviewRecording", 0) == 1 ? 1 : 0;
 
@@ -211,6 +223,19 @@ bool hud_clip() {
 void set_hud_clip(bool on) {
     ensure_loaded();
     if (g_hud_clip.exchange(on ? 1 : 0) != (on ? 1 : 0)) LOG("config: HUD Clip -> %s", on ? "on" : "off");
+}
+
+DrawRange draw_range() {
+    ensure_loaded();
+    return g_draw_range.load();
+}
+
+void set_draw_range(DrawRange mode) {
+    ensure_loaded();
+    if (g_draw_range.exchange(mode) != mode) {
+        static constexpr const char* kNames[] = {"Stock", "Far", "Max"};
+        LOG("config: Draw Range -> %s", kNames[static_cast<int>(mode)]);
+    }
 }
 
 std::optional<hooks::head_fov::Settings> head_fov() {

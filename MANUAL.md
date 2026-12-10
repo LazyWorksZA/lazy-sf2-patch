@@ -69,3 +69,5 @@ The mod finds the glass from the cockpit files of the aircraft. If the names in 
 The mod adds **Display Mode** to Options > Graphics. Select Fullscreen or Borderless. Borderless shows the game in a window without borders that covers the full monitor.
 
 When the rows of the Graphics page do not fit, the page shows a scroll bar. Use the bar, the mouse wheel, or the keys Up, Down, PageUp, PageDown, Home and End.
+
+**Draw Range** is at the bottom of the page, so scroll down to reach it. It has three values: Stock, Far and Max. Stock is the game's own draw distance. The setting is saved when you leave Options.

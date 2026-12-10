@@ -5,6 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Options > Graphics has a Draw Range row** (Stock, Far, Max). It sits below the fold of the scrolling page. The setting is saved in `Options.ini`; its effect on the draw distance comes in a later build.
 - **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. With the stock rows, nothing changes.
 
 ## 1.2.1 (2026-12-09)
