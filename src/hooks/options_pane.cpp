@@ -16,6 +16,12 @@ constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update
 constexpr int kBarIface = 14;                    // TEXTLIST interface type
 constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
 constexpr int kWindowH = 460;                    // [GraphicsOptionsSubMenu] Height
+constexpr int kMenuIsActive = 1;                 // SubMenu interface slot 1: the page's shown flag
+constexpr int kBarObjectBias = 0x4d4;            // TEXTLIST interface = object + 0x4d4
+constexpr int kBarVisibleRowsOff = 0x53c;        // TEXTLIST object: rows that fit (Height / row step)
+constexpr int kBarScrollBarOff = 0x780;          // TEXTLIST object: scroll bar component
+constexpr int kBarRectOff = 0x28;                // TEXTLIST object: item rect
+constexpr DWORD kScrollBarShowRva = 0x106b0;     // scroll bar component: Show(on, rect*, top)
 
 template <class T>
 T& fld(void* obj, int off) { return *reinterpret_cast<T*>(static_cast<BYTE*>(obj) + off); }
@@ -124,6 +130,12 @@ bool pane_list_open(void* item) { return item && fld<int>(item, 0x48) != 0; }
 
 bool pane_menu_ok() { return menu_system() != nullptr; }
 
+int pane_bar_visible_rows(void* bar) {
+    if (!bar) return 0;
+    const int n = fld<int>(static_cast<BYTE*>(bar) - kBarObjectBias, kBarVisibleRowsOff);
+    return n > 0 && n <= 200 ? n : 0;
+}
+
 namespace {
 
 // Menu thread only.
@@ -132,7 +144,9 @@ struct PaneDriver {
     int bar_id = 0;
     std::vector<pane::Line> lines;
     std::vector<int> applied_dy;  // per line, from the built position
+    std::vector<char> shown;      // per line, from the last apply
     int applied_top = -1;         // -1: nothing applied yet
+    bool bar_drawn = true;        // the scroll bar's nodes may be visible (unknown at open)
 } g_drv;
 
 using BarGet_t = int(__fastcall*)(void*, void*);
@@ -170,19 +184,62 @@ void apply_top(int top) {
             pane_set_item_active(item, st[i].shown);
         }
         g_drv.applied_dy[i] = st[i].dy;
+        g_drv.shown[i] = st[i].shown;
     }
     g_drv.applied_top = top;
+}
+
+/// <summary>True while the Graphics page is the shown page. Showing a page activates every child item, hiding it
+/// deactivates them (MenuSystem +0xbd00). See lazy-sf2-recon: recon-notes options pane.</summary>
+bool page_shown() {
+    void* menu = fld<void*>(g_drv.page, 4);
+    if (!menu) return false;
+    return reinterpret_cast<int(__fastcall*)(void*, void*)>(vtable_slot(menu, kMenuIsActive))(menu, nullptr) != 0;
+}
+
+/// <summary>Showing the page re-activates every item, so deactivate again the rows the layout hides.</summary>
+void keep_hidden_rows_hidden() {
+    using IsActive_t = int(__fastcall*)(void*, void*);
+    for (size_t i = 0; i < g_drv.lines.size() && i < g_drv.shown.size(); ++i) {
+        if (g_drv.shown[i]) continue;
+        const pane::Line& l = g_drv.lines[i];
+        for (size_t k = 0; k < l.ids.size(); ++k) {
+            void* item = pane_item_object(g_drv.page, l.ids[k]);
+            if (item && reinterpret_cast<IsActive_t>(vtable_slot(item, 2))(item, nullptr)) pane_set_item_active(item, false);
+        }
+    }
+}
+
+/// <summary>Hides the TEXTLIST's scroll bar nodes. A deactivated TEXTLIST stops updating, so its bar stays drawn.
+/// Showing the page marks the item dirty and its next update shows the bar again.</summary>
+void hide_bar_nodes(void* bar) {
+    HMODULE mnu = menu_system();
+    if (!mnu || !bar) return;
+    using Show_t = void(__thiscall*)(void* comp, int on, const int* rect, int top);
+    BYTE* obj = static_cast<BYTE*>(bar) - kBarObjectBias;
+    reinterpret_cast<Show_t>(at_rva(mnu, kScrollBarShowRva))(obj + kBarScrollBarOff, 0,
+                                                              &fld<int>(obj, kBarRectOff), 0);
 }
 
 void pane_frame() {
     if (!g_drv.page || !pane_menu_ok()) return;
     void* bar = bar_object();
     if (!bar) return;
+    if (!page_shown()) {
+        if (g_drv.bar_drawn) {
+            hide_bar_nodes(bar);
+            g_drv.bar_drawn = false;
+        }
+        return;
+    }
+    g_drv.bar_drawn = true;
     const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
-    if (top < 0 || top == g_drv.applied_top) return;
-    if (any_list_open()) return;
-    apply_top(top);
-    if (probe_output_dir()) LOG("options pane: top %d", top);
+    if (top >= 0 && top != g_drv.applied_top && !any_list_open()) {
+        apply_top(top);
+        if (probe_output_dir()) LOG("options pane: top %d", top);
+        return;
+    }
+    keep_hidden_rows_hidden();
 }
 
 using ScreenUpdate_t = void(__fastcall*)(void*, void*, int);
@@ -202,8 +259,8 @@ void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines) {
     g_drv.page = page;
     g_drv.bar_id = bar_id;
     g_drv.applied_dy.assign(lines.size(), 0);
+    g_drv.shown.assign(lines.size(), 1);
     g_drv.lines = std::move(lines);
-    apply_top(0);
 }
 
 void options_pane_close() { g_drv = PaneDriver{}; }

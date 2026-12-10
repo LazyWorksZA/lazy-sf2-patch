@@ -344,6 +344,7 @@ constexpr int kPaneBarRowStep = 24;  // MediumTextLeft with Spacing 3 (measured 
 constexpr int kBarIface = 14;        // TEXTLIST interface type
 constexpr int kBarClear = 0x14 / 4;
 constexpr int kBarSetCell = 0x18 / 4;
+constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
 
 struct PaneState {
     int bar_id = 0;
@@ -667,9 +668,18 @@ void fill_pane_bar_and_tests(void* self) {
             using Void_t = void(__fastcall*)(void*, void*);
             using SetCell_t = void(__fastcall*)(void*, void*, int, int, const wchar_t*, int, int);
             reinterpret_cast<Void_t>(vtable_slot(bar, kBarClear))(bar, nullptr);
-            const int rows = kPaneWindowH / kPaneBarRowStep + top;
+            const int fit = pane_bar_visible_rows(bar);
+            const int rows = (fit ? fit : kPaneWindowH / kPaneBarRowStep) + top;
             for (int i = 0; i < rows; ++i) {
                 reinterpret_cast<SetCell_t>(vtable_slot(bar, kBarSetCell))(bar, nullptr, i, 0, L" ", 10, 0);
+            }
+            if (probe_output_dir()) {
+                using Get_t = int(__fastcall*)(void*, void*);
+                using Set_t = void(__fastcall*)(void*, void*, int);
+                reinterpret_cast<Set_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, rows + 50);
+                const int reach = reinterpret_cast<Get_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
+                reinterpret_cast<Set_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, 0);
+                LOG("options pane: bar range %d (visible %d, rows %d, wanted %d)", reach, fit, rows, top);
             }
         } else {
             LOG("options pane: scroll bar item %d not found", bar_id);

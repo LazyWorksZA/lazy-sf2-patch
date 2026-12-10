@@ -22,7 +22,10 @@ bool pane_menu_ok();
 /// <summary>The Graphics page layout computed at splice time (menu_hooks.cpp). bar_id is 0 when the rows fit. Returns false when no layout is known.</summary>
 bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines);
 
-/// <summary>Starts driving the open Graphics page: applies the layout at top 0 at once. Menu thread. A different page pointer replaces any earlier state.</summary>
+/// <summary>The TEXTLIST bar's own visible-row count (object +0x53c), or 0 when it looks wrong. `bar` is the type 14 interface.</summary>
+int pane_bar_visible_rows(void* bar);
+
+/// <summary>Starts driving the open Graphics page: the layout is applied by the first frame that sees the page shown. Menu thread. A different page pointer replaces any earlier state.</summary>
 void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines);
 
 /// <summary>Drops the page pointer and all state. Menu thread; first thing in the page's Exit.</summary>
