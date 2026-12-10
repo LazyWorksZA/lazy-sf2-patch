@@ -70,4 +70,4 @@ The mod adds **Display Mode** to Options > Graphics. Select Fullscreen or Border
 
 When the rows of the Graphics page do not fit, the page shows a scroll bar. Use the bar, the mouse wheel, or the keys Up, Down, PageUp, PageDown, Home and End.
 
-**Draw Range** is at the bottom of the page, so scroll down to reach it. It has three values: Stock, Far and Max. Stock is the game's own draw distance. The setting is saved when you leave Options.
+**Draw Range** is at the bottom of the page, so scroll down to reach it. It has three values: Stock, Far and Max. Stock is the game's own draw distance. Far and Max keep buildings, ground units and aircraft visible until they are too small on screen, out to 80 km, instead of vanishing at a few kilometres at wide fields of view. The setting is saved when you leave Options.

@@ -22,6 +22,11 @@ inline bool beyond_foreground(float d, float r, float fg_far) {
     return d - r >= fg_far;
 }
 
+/// <summary>False for a model drawn immediately (0x40) or shadow only (0x80): the background pass must not draw it again.</summary>
+inline bool far_drawable(unsigned model_flags) {
+    return (model_flags & 0xC0u) == 0;
+}
+
 /// <summary>True when a sphere of radius r at distance d spans at least min_px pixels (r * focal_px / d). False for d, r or focal_px &lt;= 0 or non-finite.</summary>
 inline bool pixel_rule(float d, float r, float focal_px, float min_px) {
     if (!std::isfinite(d) || !std::isfinite(r) || !std::isfinite(focal_px) || !std::isfinite(min_px)) return false;

@@ -5,8 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Options > Graphics has a Draw Range row** (Stock, Far, Max). It sits below the fold of the scrolling page. The setting is saved in `Options.ini`; its effect on the draw distance comes in a later build.
-- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. With the stock rows, nothing changes.
+- **Draw Range** in Options → Graphics (default Stock): Far and Max keep buildings, ground units and aircraft visible until they are too small on screen, out to 80 km, instead of vanishing at a few kilometres at wide fields of view. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
+- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
 
 ## 1.2.1 (2026-12-09)
 

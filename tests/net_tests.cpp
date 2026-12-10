@@ -1600,6 +1600,9 @@ void draw_range_logic_tests() {
     expect(!dr::is_foreground_camera(0.01f, 250.0f) && !dr::is_foreground_camera(3000.0f, 80000.0f) && !dr::is_foreground_camera(0.45f, 500.0f) &&
                !dr::is_foreground_camera(NAN, 12452.0f) && !dr::is_foreground_camera(0.45f, NAN),
            "draw range: cockpit, background, short far, NaN are not foreground");
+    expect(dr::far_drawable(0) && dr::far_drawable(0x01) && !dr::far_drawable(0x40) && !dr::far_drawable(0x80) && !dr::far_drawable(0xC0),
+           "draw range: far_drawable skips 0x40 and 0x80");
+    expect(dr::beyond_foreground(12452.0f + 10, 10, 12452.0f), "draw range: exactly at the boundary is background");
     expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
     expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");
     expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");

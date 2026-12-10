@@ -1,5 +1,6 @@
-// Draw Range, Hook B: the model pre-check lets far objects into the draw list (Far, Max); SetCamera learns the foreground
-// far plane from the foreground pass camera, and EndScene adds probe diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
+// Draw Range. Hook B: the model pre-check lets far objects into the draw list (Far, Max). SetCamera learns the foreground
+// far plane from the foreground pass camera. Hook A: EndScene draws the listed models beyond that plane in the background
+// pass, and adds probe diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
 #include <windows.h>
 
 #include <MinHook.h>
@@ -28,12 +29,15 @@ constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
 constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
-constexpr int kEngineCount = 0xc;
+constexpr DWORD kModelDrawRva = 0x1da80;  // fastcall(model), no stack arguments
+constexpr int kEngineCount = 0xc, kEngineArray = 0x18;
+constexpr int kModelFlags = 0x4c, kModelPos = 0x1c;
 constexpr float kBackgroundNear = 1000.0f;
 
 using Precheck_t = int(__fastcall*)(void* model, void* edx, float d2);
 using SetCamera_t = void(__fastcall*)(void* self, void* edx, void* cam);
 using EndScene_t = void(__fastcall*)(void* engine);
+using ModelDraw_t = void(__fastcall*)(void* model);
 using SizeSlot_t = float(__thiscall*)(void* camera, float r);
 Precheck_t o_Precheck = nullptr;
 SetCamera_t o_SetCamera = nullptr;
@@ -42,6 +46,8 @@ EndScene_t o_EndScene = nullptr;
 SRWLOCK g_install_lock = SRWLOCK_INIT;
 HMODULE g_gfx = nullptr;     // image our (created) hooks belong to
 std::atomic<float> g_fg_far{0.0f};  // far plane of the last foreground pass camera; 0 until one has run
+int g_far_drawn = 0;  // models drawn far since the last probe line (render thread)
+bool g_far_logged = false;
 bool g_probe = false;  // probe diagnostics on
 HMODULE g_bad_gfx = nullptr;  // image already found unusable (checked once)
 
@@ -142,10 +148,11 @@ void probe_frame(void* engine, float cam_near, float cam_far, float fog_start, f
         if (now - g_avg_since >= 10000) {
             if (g_frames > 0) {
                 const double ms = g_frame_ms / g_frames;
-                LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d", ms, 1000.0 / ms, engine_list_count(engine));
+                LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %d", ms, 1000.0 / ms, engine_list_count(engine), g_far_drawn);
             }
             g_frame_ms = 0;
             g_frames = 0;
+            g_far_drawn = 0;
             g_avg_since = now;
         }
     }
@@ -163,11 +170,52 @@ void probe_frame(void* engine, float cam_near, float cam_far, float fog_start, f
     }
 }
 
-// Probe diagnostics only.
+// Draws one listed model through the game's draw function when it lies beyond the foreground far plane. True if drawn.
+// SEH only: a fault while reading or drawing skips the model (the draw may have partly run, but the game's own draw
+// of an unlisted model would fail the same way).
+bool draw_far_model(const void* const* list, int i, float fg_far) {
+    __try {
+        void* model = const_cast<void*>(list[i]);
+        if (!model || !draw_range::far_drawable(read_at<unsigned>(model, kModelFlags))) return false;
+        const float x = read_at<float>(model, kModelPos), y = read_at<float>(model, kModelPos + 4), z = read_at<float>(model, kModelPos + 8);
+        const float d = std::sqrt(x * x + y * y + z * z);
+        if (!draw_range::beyond_foreground(d, read_at<float>(model, kModelRadius), fg_far)) return false;
+        reinterpret_cast<ModelDraw_t>(at_rva(g_gfx, kModelDrawRva))(model);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Draws the far models of the engine list. Returns how many. Render thread only: it is the only writer after the queue phase.
+int draw_far_models(void* engine, float fg_far) {
+    int drawn = 0;
+    __try {
+        const int count = read_at<int>(engine, kEngineCount);
+        const auto* const* list = read_at<const void* const*>(engine, kEngineArray);
+        if (!list || count <= 0 || count > 100000) return 0;
+        for (int i = 0; i < count; ++i)
+            if (draw_far_model(reinterpret_cast<const void* const*>(list), i, fg_far)) ++drawn;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return drawn;
+}
+
 void __fastcall h_EndScene(void* engine) {
     float cam_near = 0, cam_far = 0, fog_start = 0, fog_end = 0;
-    if (g_probe && read_camera(cam_near, cam_far, fog_start, fog_end))
-        probe_frame(engine, cam_near, cam_far, fog_start, fog_end, draw_range::is_foreground_camera(cam_near, cam_far));
+    const bool have_cam = (g_probe || config::draw_range() != config::DrawRange::Stock) && read_camera(cam_near, cam_far, fog_start, fog_end);
+    if (have_cam) {
+        const float fg_far = g_fg_far.load(std::memory_order_relaxed);
+        if (config::draw_range() != config::DrawRange::Stock && engine && cam_near >= kBackgroundNear && fg_far > 0.0f && std::isfinite(fg_far)) {
+            const int n = draw_far_models(engine, fg_far);
+            g_far_drawn += n;
+            if (n > 0 && !g_far_logged) {
+                g_far_logged = true;
+                LOG("draw range: drawing %d far models in the background pass", n);
+            }
+        }
+        if (g_probe) probe_frame(engine, cam_near, cam_far, fog_start, fog_end, draw_range::is_foreground_camera(cam_near, cam_far));
+    }
     o_EndScene(engine);
 }
 
