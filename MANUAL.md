@@ -67,3 +67,5 @@ The mod finds the glass from the cockpit files of the aircraft. If the names in 
 ## Graphics page
 
 The mod adds **Display Mode** to Options > Graphics. Select Fullscreen or Borderless. Borderless shows the game in a window without borders that covers the full monitor.
+
+When the rows of the Graphics page do not fit, the page shows a scroll bar. Use the bar, the mouse wheel, or the keys Up, Down, PageUp, PageDown, Home and End.
