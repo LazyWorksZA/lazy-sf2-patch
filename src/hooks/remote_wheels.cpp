@@ -20,11 +20,13 @@ namespace {
 
 constexpr DWORD kRemoteMaskRva = 0xb7b28, kWheelStepRva = 0x3eba0;
 constexpr size_t kWheelAircraft = 0x1c;  // wheel -> its aircraft
+constexpr size_t kObjRemoteFlags = 0xc;  // aircraft object flags (REMOTEOBJECT bit)
 
 using WheelStepFn = void(__fastcall*)(void*);
 WheelStepFn o_wheel_step = nullptr;
-uint32_t g_mask = 0;
-bool g_done = false;
+BYTE* volatile g_base = nullptr;  // the hooked AircraftObject.dll image; the detour reads the mask from it
+HMODULE g_hooked = nullptr, g_bad = nullptr;
+SRWLOCK g_lock = SRWLOCK_INIT;
 
 template <typename T>
 bool rd(const void* p, T* v) {
@@ -47,40 +49,46 @@ bool wr(void* p, const T& v) {
 
 void __fastcall h_wheel_step(void* w) {
     BYTE* a = nullptr;
-    uint32_t flags = 0, saved = 0;
-    if (!w || !rd(static_cast<BYTE*>(w) + kWheelAircraft, &a) || !a || !rd(a + 0xc, &flags) ||
-        !remote_wheels::ground_state_needed(flags, g_mask) || !rd(a + jet::kStateWord, &saved)) {
+    BYTE* const base = g_base;
+    uint32_t flags = 0, mask = 0, saved = 0;
+    if (!w || !base || !rd(base + kRemoteMaskRva, &mask) || !rd(static_cast<BYTE*>(w) + kWheelAircraft, &a) || !a ||
+        !rd(a + kObjRemoteFlags, &flags) || !remote_wheels::ground_state_needed(flags, mask) ||
+        !rd(a + jet::kStateWord, &saved)) {
         o_wheel_step(w);
         return;
     }
+    // A failed first write just runs the original unchanged; saved lives in this frame, so nested calls cannot mix words.
     wr(a + jet::kStateWord, remote_wheels::ground_state(saved));
     o_wheel_step(w);
-    wr(a + jet::kStateWord, saved);  // saved lives in this frame: nested or repeated calls cannot mix words
+    wr(a + jet::kStateWord, saved);
 }
 
 }  // namespace
 
 void remote_wheels_on_modules_loaded() {
-    if (g_done) return;
     const HMODULE m = GetModuleHandleW(L"AircraftObject.dll");
-    if (!m) return;
-    g_done = true;
-    if (!is_expected_build(m, jet::kAoStamp, jet::kAoSize, "remote wheels: AircraftObject.dll")) {
-        LOG("remote wheels: not hooked (unexpected AircraftObject.dll build)");
-        return;
+    if (!m || m == g_bad) return;
+    void* const target = at_rva(m, kWheelStepRva);
+    if (m == g_hooked && *static_cast<const BYTE*>(target) == 0xE9) return;
+    AcquireSRWLockExclusive(&g_lock);
+    if (m != g_bad && !(m == g_hooked && *static_cast<const BYTE*>(target) == 0xE9)) {
+        if (!is_expected_build(m, jet::kAoStamp, jet::kAoSize, "remote wheels: AircraftObject.dll (not hooked)")) {
+            g_bad = m;
+        } else {
+            (void)MH_RemoveHook(target);  // an earlier image at this base left an entry: same build, same bytes
+            MH_STATUS s = MH_CreateHook(target, reinterpret_cast<void*>(&h_wheel_step), reinterpret_cast<void**>(&o_wheel_step));
+            if (s == MH_OK) s = MH_EnableHook(target);
+            if (s == MH_OK) {
+                g_base = reinterpret_cast<BYTE*>(m);
+                LOG("remote wheels: hooked the wheel step (AircraftObject+0x3eba0)");
+            } else {
+                g_bad = m;
+                LOG("remote wheels: not hooked (%s)", MH_StatusToString(s));
+            }
+            g_hooked = m;
+        }
     }
-    std::memcpy(&g_mask, at_rva(m, kRemoteMaskRva), sizeof(g_mask));
-    if (!g_mask) {
-        LOG("remote wheels: not hooked (REMOTEOBJECT mask not set)");
-        return;
-    }
-    MH_STATUS s = MH_CreateHook(at_rva(m, kWheelStepRva), reinterpret_cast<void*>(&h_wheel_step),
-                                reinterpret_cast<void**>(&o_wheel_step));
-    if (s == MH_OK) s = MH_EnableHook(at_rva(m, kWheelStepRva));
-    if (s == MH_OK)
-        LOG("remote wheels: hooked the wheel step (AircraftObject+0x3eba0)");
-    else
-        LOG("remote wheels: not hooked (%s)", MH_StatusToString(s));
+    ReleaseSRWLockExclusive(&g_lock);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
