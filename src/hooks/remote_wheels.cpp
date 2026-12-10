@@ -19,7 +19,8 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kRemoteMaskRva = 0xb7b28, kWheelStepRva = 0x3eba0;
-constexpr size_t kWheelAircraft = 0x1c;  // wheel -> its aircraft
+constexpr size_t kWheelContext = 0x1c;  // wheel -> its context block X (X+0 = the aircraft)
+constexpr size_t kCtxStatePtr = 0x14;  // X -> pointer to the state word the contact test reads
 constexpr size_t kObjRemoteFlags = 0xc;  // aircraft object flags (REMOTEOBJECT bit)
 
 using WheelStepFn = void(__fastcall*)(void*);
@@ -48,19 +49,21 @@ bool wr(void* p, const T& v) {
 }
 
 void __fastcall h_wheel_step(void* w) {
+    BYTE* x = nullptr;
     BYTE* a = nullptr;
+    uint32_t* p = nullptr;
     BYTE* const base = g_base;
     uint32_t flags = 0, mask = 0, saved = 0;
-    if (!w || !base || !rd(base + kRemoteMaskRva, &mask) || !rd(static_cast<BYTE*>(w) + kWheelAircraft, &a) || !a ||
-        !rd(a + kObjRemoteFlags, &flags) || !remote_wheels::ground_state_needed(flags, mask) ||
-        !rd(a + jet::kStateWord, &saved)) {
+    if (!w || !base || !rd(base + kRemoteMaskRva, &mask) || !rd(static_cast<BYTE*>(w) + kWheelContext, &x) || !x ||
+        !rd(x, &a) || !a || !rd(a + kObjRemoteFlags, &flags) || !remote_wheels::ground_state_needed(flags, mask) ||
+        !rd(x + kCtxStatePtr, &p) || !p || !rd(p, &saved)) {
         o_wheel_step(w);
         return;
     }
     // A failed first write just runs the original unchanged; saved lives in this frame, so nested calls cannot mix words.
-    wr(a + jet::kStateWord, remote_wheels::ground_state(saved));
+    wr(p, remote_wheels::ground_state(saved));
     o_wheel_step(w);
-    wr(a + jet::kStateWord, saved);
+    wr(p, saved);
 }
 
 }  // namespace
