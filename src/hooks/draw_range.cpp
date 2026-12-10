@@ -25,7 +25,7 @@ constexpr DWORD kCameraGlobal = 0x78a2c;  // current camera pointer
 constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
 constexpr DWORD kFgFar = 0x4f4, kBgFar = 0x4ec, kBgNear = 0x4f0;  // FlightEngine globals
 
-constexpr int kModelRadius = 0x8c;
+constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
 constexpr int kEngineCount = 0xc;
@@ -41,7 +41,6 @@ SRWLOCK g_install_lock = SRWLOCK_INIT;
 HMODULE g_gfx = nullptr;     // image our (created) hooks belong to
 HMODULE g_flight = nullptr;
 HMODULE g_bad_gfx = nullptr;  // image already found unusable (checked once)
-bool g_probe_hook = false;
 
 template <typename T>
 T read_at(const void* base, std::ptrdiff_t offset) {
@@ -53,6 +52,8 @@ bool read_inputs(void* model, float& r, float& size_cap2, float& focal_px, float
     __try {
         const HMODULE gfx = g_gfx, flight = g_flight;
         if (!model || !gfx || !flight) return false;
+        const short lods = read_at<short>(model, kModelLodCount);
+        if (lods < 1 || lods > 7) return false;  // the stock pre-check refuses these models
         void* cam = read_at<void*>(gfx, kCameraGlobal);
         if (!cam) return false;
         r = read_at<float>(model, kModelRadius);
@@ -177,7 +178,6 @@ bool install_hooks(HMODULE gfx) {
     LOG("draw range: pre-check hook at GraphicsEngineDX10.dll+0x1d2a0%s: %s", probe ? " and probe EndScene hook at +0x10270" : "",
         MH_StatusToString(s));
     if (s != MH_OK) remove_hooks(gfx);
-    g_probe_hook = s == MH_OK && probe;
     return s == MH_OK;
 }
 

@@ -1591,6 +1591,10 @@ void draw_range_logic_tests() {
     expect(dr::beyond_foreground(12462.0f, 10, 12452.0f), "draw range: d-r == fg_far is beyond");
     expect(!dr::beyond_foreground(12461.9f, 10, 12452.0f), "draw range: just inside the foreground");
     expect(!dr::beyond_foreground(1e9f, 10, 0.0f) && !dr::beyond_foreground(NAN, 10, fg), "draw range: beyond_foreground degenerate");
+    expect(!dr::precheck(DrawRange::Far, false, 1e6f, cap, 10, focal, 0.0f) && !dr::precheck(DrawRange::Max, false, 1e6f, cap, 10, focal, -1.0f) &&
+               !dr::precheck(DrawRange::Far, false, 1e6f, cap, 10, focal, NAN), "draw range: bad fg_far -> stock result");
+    expect(!dr::precheck(DrawRange::Max, false, -1.0f, cap, 10, focal, fg) && !dr::precheck(DrawRange::Max, false, NAN, cap, 10, focal, fg) &&
+               dr::precheck(DrawRange::Max, true, NAN, cap, 10, focal, fg), "draw range: bad d2 -> stock result");
     expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
     expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");
     expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");

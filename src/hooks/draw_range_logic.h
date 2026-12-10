@@ -29,6 +29,7 @@ inline bool pixel_rule(float d, float r, float focal_px, float min_px) {
 /// </summary>
 inline bool precheck(config::DrawRange mode, bool stock_pass, float d2, float size_cap2, float r, float focal_px, float fg_far) {
     if (mode == config::DrawRange::Stock || stock_pass) return stock_pass;
+    if (!std::isfinite(d2) || d2 < 0.0f || !std::isfinite(fg_far) || fg_far <= 0.0f) return stock_pass;
     if (!(d2 < size_cap2)) return false;
     if (mode == config::DrawRange::Far) {
         const float d = std::sqrt(d2);
