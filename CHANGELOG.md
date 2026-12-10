@@ -60,6 +60,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Remote jets no longer jitter at speed:** a pilot's jet was placed by a clock read at the wrong moment of the game's frame, a few metres ahead of or behind its path (seen as jumps in close formation, on both the host and the clients).
 - **Remote pilots no longer drop out of the lobby.** On a link with a real-world ping (about 200 ms, for example Starlink), a joined pilot was dropped 5 to 10 seconds after joining ("The host has gone"). The lobby now closes each of its connections to the host properly, and the host no longer locks out a pilot whose earlier connection went quiet. The host log now says why it turns a connection away or drops one.
 - **Bombs and other stores show on every PC when the PCs spell the weapon with other capitals** (for example `MK82` from a weapon mod on one PC and the stock `Mk82` on another). Before, the other pilot saw no launch and an unknown weapon on the loadout. **Protocol version 26:** every PC in a session needs this build.
 - **Accented place names:** the lobby and briefing show place names with accented letters (for example Gross Dölln, Nörvenich, Fürstenfeldbruck) as written, instead of dropping the letters or showing "?". An aircraft's full name with accented letters also shows correctly. Add-on aircraft and terrain folders must still have plain ASCII names.
