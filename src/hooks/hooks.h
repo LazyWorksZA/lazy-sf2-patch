@@ -112,6 +112,12 @@ void pilot_twist_apply_setting();
 void head_fov_on_modules_loaded();
 
 /// <summary>
+/// Draw Range (draw_range.cpp): once GraphicsEngineDX10 and FlightEngine are loaded, hooks the model pre-check (a pass-through
+/// while the setting is Stock) and, only with the probe, EndScene diagnostics. Module watch callback, maybe under the loader lock.
+/// </summary>
+void draw_range_on_modules_loaded();
+
+/// <summary>
 /// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
 /// are loaded, enabled only while the setting is on. Module watch callback.
 /// </summary>

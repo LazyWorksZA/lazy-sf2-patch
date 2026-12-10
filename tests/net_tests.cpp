@@ -38,6 +38,7 @@
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/draw_range_row.h"
+#include "hooks/draw_range_logic.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
@@ -1572,6 +1573,29 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
+}
+
+void draw_range_logic_tests() {
+    namespace dr = LazyWorks::SF2Patch::draw_range;
+    using LazyWorks::SF2Patch::config::DrawRange;
+    std::printf("draw range logic\n");
+    const float focal = 2217.0f, fg = 12452.0f, cap = 55000.0f * 55000.0f;
+    expect(!dr::precheck(DrawRange::Stock, false, 1e6f, 1e12f, 10, focal, fg), "draw range: Stock, stock fails -> false");
+    expect(dr::precheck(DrawRange::Stock, true, 1e12f, 0, 0, 0, fg), "draw range: Stock, stock passes -> true");
+    expect(dr::precheck(DrawRange::Far, false, 14000.0f * 14000.0f, cap, 10, focal, fg), "draw range: Far 14 km r10 passes");
+    expect(!dr::precheck(DrawRange::Far, false, 15000.0f * 15000.0f, cap, 10, focal, fg), "draw range: Far 15 km r10 under 1.5 px");
+    expect(dr::precheck(DrawRange::Max, false, 50000.0f * 50000.0f, cap, 10, focal, fg), "draw range: Max 50 km passes");
+    expect(!dr::precheck(DrawRange::Max, false, 56000.0f * 56000.0f, cap, 10, focal, fg), "draw range: Max 56 km beyond size cap");
+    expect(dr::precheck(DrawRange::Far, false, 8000.0f * 8000.0f, 9000.0f * 9000.0f, 1, focal, fg), "draw range: Far inside foreground, no pixel rule");
+    expect(dr::precheck(DrawRange::Far, true, 1e12f, 0, 0, 0, fg), "draw range: Far keeps a stock pass");
+    expect(dr::beyond_foreground(12462.0f, 10, 12452.0f), "draw range: d-r == fg_far is beyond");
+    expect(!dr::beyond_foreground(12461.9f, 10, 12452.0f), "draw range: just inside the foreground");
+    expect(!dr::beyond_foreground(1e9f, 10, 0.0f) && !dr::beyond_foreground(NAN, 10, fg), "draw range: beyond_foreground degenerate");
+    expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
+    expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");
+    expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");
+    expect(!dr::pixel_rule(100, 0, focal, 1.5f), "draw range: pixel_rule r=0");
+    expect(dr::pixel_rule(14000, 10, focal, 1.5f) && !dr::pixel_rule(14800, 10, focal, 1.5f), "draw range: pixel_rule boundary");
 }
 
 void draw_range_row_tests() {
@@ -4923,6 +4947,7 @@ int main() {
     cursor_clip_tests();
     focus_logic_tests();
     draw_range_row_tests();
+    draw_range_logic_tests();
     flip_logic_tests();
     tacview_tests();
     terrain_tests();
