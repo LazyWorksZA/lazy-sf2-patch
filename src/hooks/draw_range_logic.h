@@ -55,6 +55,51 @@ inline float area_gate_floor(float gate, float far2, float zoom2) {
     return std::fmax(gate, far2 / zoom2);
 }
 
+/// <summary>
+/// The original gate of each target area, saved the first time it is raised so Stock can write it back. Bound to one mission
+/// object, area array and area count: a change of any of them forgets everything.
+/// </summary>
+struct AreaGateStore {
+    static constexpr int kCapacity = 1024;
+
+    /// <summary>Binds to the mission; false (nothing saved) when count is outside 1..kCapacity.</summary>
+    bool bind(const void* owner, const void* array, int count) {
+        if (count < 1 || count > kCapacity) return false;
+        if (owner != owner_ || array != array_ || count != count_) {
+            clear();
+            owner_ = owner;
+            array_ = array;
+            count_ = count;
+        }
+        return true;
+    }
+    void remember(int i, float gate) {
+        if (i < 0 || i >= kCapacity || saved_[i]) return;
+        saved_[i] = true;
+        gate_[i] = gate;
+    }
+    bool has(int i) const { return i >= 0 && i < kCapacity && saved_[i]; }
+    float original(int i) const { return gate_[i]; }
+    void clear() {
+        for (bool& s : saved_) s = false;
+        owner_ = nullptr;
+        array_ = nullptr;
+        count_ = 0;
+    }
+    bool any() const {
+        for (bool s : saved_)
+            if (s) return true;
+        return false;
+    }
+
+private:
+    const void* owner_ = nullptr;
+    const void* array_ = nullptr;
+    int count_ = 0;
+    bool saved_[kCapacity] = {};
+    float gate_[kCapacity] = {};
+};
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;

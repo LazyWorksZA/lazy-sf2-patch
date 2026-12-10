@@ -1628,6 +1628,27 @@ void draw_range_logic_tests() {
     expect(dr::area_gate_floor(3e10f, 6.4e9f, 0.25f) == 3e10f, "area gate: a larger gate is kept");
     expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
     expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
+    {
+        dr::AreaGateStore st;
+        int a = 0, b = 0;
+        expect(st.bind(&a, &b, 3) && !st.has(0), "area store: bind gives an empty store");
+        st.remember(1, 5.0f);
+        st.remember(1, 99.0f);
+        expect(st.has(1) && st.original(1) == 5.0f && !st.has(0) && !st.has(2), "area store: the first value is kept");
+        expect(st.bind(&a, &b, 3) && st.has(1), "area store: same mission, array and count keep it");
+        expect(st.bind(&a, &b, 4) && !st.has(1), "area store: a new count resets it");
+        st.remember(0, 1.0f);
+        expect(st.bind(&b, &b, 4) && !st.has(0), "area store: a new mission object resets it");
+        st.remember(0, 1.0f);
+        expect(st.bind(&b, &a, 4) && !st.has(0), "area store: a new array resets it");
+        st.remember(2, 1.0f);
+        st.clear();
+        expect(!st.has(2), "area store: clear forgets all");
+        expect(!st.bind(&a, &b, 0) && !st.bind(&a, &b, dr::AreaGateStore::kCapacity + 1), "area store: count out of range -> false");
+        st.remember(-1, 1.0f);
+        st.remember(dr::AreaGateStore::kCapacity, 1.0f);
+        expect(!st.has(-1) && !st.has(dr::AreaGateStore::kCapacity), "area store: out-of-range index ignored");
+    }
 }
 
 void draw_range_row_tests() {

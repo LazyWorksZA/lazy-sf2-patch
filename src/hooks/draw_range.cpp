@@ -298,25 +298,29 @@ struct AreaHook {
     AreaQueue_t original;
     HMODULE hooked;  // image our hook belongs to
     HMODULE bad;     // image already found unusable
+    draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
+    bool dirty;                       // some gate is raised
 };
 AreaHook g_area_hooks[2] = {
-    {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr},
-    {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr},
+    {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
+    {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
 };
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
 // areas changed. SEH only: a fault leaves the areas as they are.
-int raise_areas(void* self, HMODULE mod, const AreaHook& h) {
+int raise_areas(void* self, HMODULE mod, AreaHook& h) {
     int raised = 0;
     __try {
         const float zoom2 = read_at<float>(mod, h.zoom2_rva), far2 = read_at<float>(mod, h.far2_rva);
         const int count = read_at<int>(self, kAreaCount);
         char* areas = read_at<char*>(self, kAreaArray);
-        if (!areas || count <= 0 || count > 100000 || !(zoom2 > 0.0f) || !(far2 > 0.0f)) return 0;
+        if (!areas || !(zoom2 > 0.0f) || !(far2 > 0.0f) || !h.store.bind(self, areas, count)) return 0;
         for (int i = 0; i < count; ++i) {
             float* gate = reinterpret_cast<float*>(areas + static_cast<size_t>(i) * kAreaStride + kAreaGate);
             const float want = draw_range::area_gate_floor(*gate, far2, zoom2);
             if (want > *gate) {
+                h.store.remember(i, *gate);
+                h.dirty = true;
                 *gate = want;
                 ++raised;
             }
@@ -324,6 +328,26 @@ int raise_areas(void* self, HMODULE mod, const AreaHook& h) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return raised;
+}
+
+// Stock again: writes the saved original gates back, once.
+void restore_areas(void* self, AreaHook& h) {
+    h.dirty = false;
+    __try {
+        const int count = read_at<int>(self, kAreaCount);
+        char* areas = read_at<char*>(self, kAreaArray);
+        if (areas && h.store.bind(self, areas, count)) {
+            int n = 0;
+            for (int i = 0; i < count; ++i)
+                if (h.store.has(i)) {
+                    *reinterpret_cast<float*>(areas + static_cast<size_t>(i) * kAreaStride + kAreaGate) = h.store.original(i);
+                    ++n;
+                }
+            LOG("draw range: restored the gate of %d target areas in %s", n, h.name);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    h.store.clear();
 }
 
 template <int N>
@@ -340,6 +364,7 @@ void __fastcall h_AreaQueue(void* self, void* edx, float split) {
             }
         }
     }
+    else if (h.dirty && config::draw_range() == config::DrawRange::Stock) restore_areas(self, h);
     h.original(self, edx, split);
 }
 
