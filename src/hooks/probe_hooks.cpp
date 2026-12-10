@@ -436,6 +436,7 @@ DWORD WINAPI hotkey_thread(LPVOID) {
             const DrawRange cur = config::draw_range();
             config::set_draw_range_session(cur == DrawRange::Stock ? DrawRange::Far
                                            : cur == DrawRange::Far ? DrawRange::Max : DrawRange::Stock);
+            draw_range_probe_reset_window();
         }
         range_was_down = range_down;
     }

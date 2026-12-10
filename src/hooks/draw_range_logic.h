@@ -52,6 +52,8 @@ inline bool precheck(config::DrawRange mode, bool stock_pass, float d2, float si
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;
+/// <summary>The jet faces this many radians (20 degrees) left of the area.</summary>
+constexpr double kVantageLeftOffset = 0.35;
 
 /// <summary>
 /// The point dist metres from the area centre (ax, ay) along heading_from_area (radians; x += d sin h, y += d cos h),

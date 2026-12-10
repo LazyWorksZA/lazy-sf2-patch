@@ -164,6 +164,7 @@ void do_vantage(void* obj) {
     if (!std::isfinite(from)) from = 0;
     double xy[2], h;
     draw_range::vantage_point(a.x, a.y, dist, from, xy, &h);
+    h = wrap_pi(h - draw_range::kVantageLeftOffset);  // aim left of the area: it sits to the right in the chase view
 
     pos[0] = xy[0];
     pos[1] = xy[1];
@@ -191,7 +192,7 @@ void do_vantage(void* obj) {
         write_at(obj, kOffHeading2, &h2, 1);
     }
     g_watching = false;
-    LOG("vantage: area %zu/%zu at (%.0f, %.0f), %.0f km, heading %.0f", ai, n, a.x, a.y, dist / 1000.0, deg(h));
+    LOG("vantage: area %zu/%zu at (%.0f, %.0f), %.0f km, heading %.0f (area %.0f deg to the right)", ai, n, a.x, a.y, dist / 1000.0, deg(h), deg(draw_range::kVantageLeftOffset));
 }
 
 void on_step(void* aircraft, float, bool is_player) {

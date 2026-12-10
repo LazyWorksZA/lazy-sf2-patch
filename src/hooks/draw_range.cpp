@@ -93,9 +93,13 @@ struct CameraKind {
 };
 CameraKind g_kinds[3];  // 0 = background, 1 = foreground, 2 = cockpit
 ULONGLONG g_avg_since = 0, g_kinds_since = 0;
-LONGLONG g_last_bg = 0;
+LONGLONG g_last_present = 0;
 double g_frame_ms = 0;
 int g_frames = 0;
+int g_bg_passes = 0;
+void* g_last_engine = nullptr;
+std::atomic<bool> g_window_reset{false};
+constexpr ULONGLONG kWindowMs = 3000;
 
 // Reads the current camera. False on a null camera or a fault.
 bool read_camera(float& cam_near, float& cam_far, float& fog_start, float& fog_end) {
@@ -130,31 +134,55 @@ int engine_list_count(void* engine) {
     }
 }
 
+}  // namespace
+
+void draw_range_probe_reset_window() { g_window_reset.store(true); }
+
+void draw_range_on_present() {
+    if (!g_probe) return;
+    LARGE_INTEGER t{}, freq{};
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&freq);
+    const ULONGLONG now = GetTickCount64();
+    if (g_window_reset.exchange(false)) {
+        g_frame_ms = 0;
+        g_frames = 0;
+        g_bg_passes = 0;
+        g_far_drawn = 0;
+        g_last_present = 0;
+        g_avg_since = now;
+    }
+    if (g_last_present != 0) {
+        g_frame_ms += 1000.0 * static_cast<double>(t.QuadPart - g_last_present) / static_cast<double>(freq.QuadPart);
+        ++g_frames;
+    }
+    g_last_present = t.QuadPart;
+    if (g_avg_since == 0) g_avg_since = now;
+    if (now - g_avg_since >= kWindowMs) {
+        if (g_frames > 0) {
+            const double ms = g_frame_ms / g_frames;
+            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f", ms, 1000.0 / ms,
+                engine_list_count(g_last_engine), static_cast<double>(g_far_drawn) / g_frames,
+                static_cast<double>(g_bg_passes) / g_frames);
+        }
+        g_frame_ms = 0;
+        g_frames = 0;
+        g_bg_passes = 0;
+        g_far_drawn = 0;
+        g_avg_since = now;
+    }
+}
+
+namespace {
+
 void probe_frame(void* engine, float cam_near, float cam_far, float fog_start, float fog_end, bool foreground) {
     const bool bg = cam_near >= kBackgroundNear;
     const int kind = bg ? 0 : foreground ? 1 : cam_near < 0.05f ? 2 : -1;
     if (kind >= 0) g_kinds[kind] = {true, cam_near, cam_far, fog_start, fog_end};
     const ULONGLONG now = GetTickCount64();
     if (bg) {
-        LARGE_INTEGER t{}, freq{};
-        QueryPerformanceCounter(&t);
-        QueryPerformanceFrequency(&freq);
-        if (g_last_bg != 0) {
-            g_frame_ms += 1000.0 * static_cast<double>(t.QuadPart - g_last_bg) / static_cast<double>(freq.QuadPart);
-            ++g_frames;
-        }
-        g_last_bg = t.QuadPart;
-        if (g_avg_since == 0) g_avg_since = now;
-        if (now - g_avg_since >= 10000) {
-            if (g_frames > 0) {
-                const double ms = g_frame_ms / g_frames;
-                LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %d", ms, 1000.0 / ms, engine_list_count(engine), g_far_drawn);
-            }
-            g_frame_ms = 0;
-            g_frames = 0;
-            g_far_drawn = 0;
-            g_avg_since = now;
-        }
+        ++g_bg_passes;
+        g_last_engine = engine;
     }
     if (g_kinds_since == 0) g_kinds_since = now;
     if (now - g_kinds_since >= 60000) {

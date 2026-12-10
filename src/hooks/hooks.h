@@ -264,6 +264,11 @@ extern std::atomic<uint32_t> g_aircraft_generation;
 /// <summary>The probe's output directory (LAZYSF2_PROBE_DIR, validated), or nullptr when the probe is off.</summary>
 const wchar_t* probe_output_dir();
 
+/// <summary>Draw Range probe (draw_range.cpp): counts real frames (called at the top of Present); no-op unless the probe is on.</summary>
+void draw_range_on_present();
+/// <summary>Starts the probe's frame window afresh (after a Draw Range switch).</summary>
+void draw_range_probe_reset_window();
+
 /// <summary>
 /// Puppet mode (developer tool): Ctrl+Shift+P drives one AI aircraft along a level path from the render
 /// thread for at most 120 s. puppet_toggle() is called by the hotkey thread; puppet_on_present() from
