@@ -112,6 +112,7 @@
 #include "net/hit_logic.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
+#include "hooks/remote_wheels_logic.h"
 #include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
@@ -18652,6 +18653,20 @@ void joy_proxy_tests() {
     }
 }
 
+void remote_wheels_tests() {
+    using namespace LazyWorks::SF2Patch::remote_wheels;
+    std::printf("remote wheels\n");
+    expect(ground_state(0x00808934u) == 0x20008934u, "remote wheels: airborne cleared, on-ground set");
+    expect(ground_state(0x20408934u) == 0x20408934u, "remote wheels: a local jet's word is unchanged");
+    expect(ground_state(ground_state(0x00808934u)) == ground_state(0x00808934u), "remote wheels: idempotent");
+    expect(ground_state(0u) == kOnGround, "remote wheels: zero gets on-ground");
+    expect((ground_state(0xffffffffu) & kAirborne) == 0 && (ground_state(0xffffffffu) | kAirborne) == 0xffffffffu,
+           "remote wheels: every other bit kept");
+    expect(ground_state_needed(0x41u, 0x40u), "remote wheels: a remote jet needs it");
+    expect(!ground_state_needed(0x01u, 0x40u), "remote wheels: a local jet does not");
+    expect(!ground_state_needed(0xffffffffu, 0u), "remote wheels: mask not read yet: never");
+}
+
 void device_hotplug_tests() {
     using namespace LazyWorks::SF2Patch::hooks::devslots;
     using Kind = HotplugAction::Kind;
@@ -18989,6 +19004,7 @@ int main(int argc, char** argv) {
     device_slots_tests();
     joy_proxy_tests();
     device_hotplug_tests();
+    remote_wheels_tests();
 
     return finish();
 }

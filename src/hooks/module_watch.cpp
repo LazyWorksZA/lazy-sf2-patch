@@ -28,6 +28,7 @@ void notify() {
     lobby_flow_on_modules_loaded();  // HangarScreen.dll: its Fly goes back to the lobby while the lobby's Hangar is up
     briefing_seat_on_modules_loaded();  // SingleMission.dll: the Loadout screen's Fly button in a lobby session
     loadout_on_modules_loaded();  // SingleMission.dll: the Loadout screen's exit sends the aircraft the pilot edited
+    remote_wheels_on_modules_loaded();  // remote jets: their wheel step sees the ground
     aircraft_track_on_modules_loaded();  // hooks only if the probe or Tacview Recording needs it
     weapon_track_on_modules_loaded();  // MissileObject.dll: same rule as the aircraft tracker
     tacview_recorder_on_modules_loaded();  // registers a step callback once; nothing runs unless tracking is on

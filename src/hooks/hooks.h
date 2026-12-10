@@ -326,6 +326,8 @@ void lobby_loadout_event_enter(void* self);
 void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
 void lobby_flow_on_modules_loaded();
+/// <summary>remote_wheels.cpp: AircraftObject.dll's wheel step, so a remote jet's wheels see the ground.</summary>
+void remote_wheels_on_modules_loaded();
 /// <summary>host_exit_gate.cpp: FlightEngine.dll's EXIT_FLIGHT callback, for the host's two-press Esc.</summary>
 void host_exit_on_modules_loaded();
 /// <summary>host_difficulty.cpp: FlightEngine.dll's flight unload, where the pilot's own difficulty comes back.</summary>

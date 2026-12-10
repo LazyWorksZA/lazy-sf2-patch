@@ -11,7 +11,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Known issues
 
-- **Remote jets:** a parked or taxiing remote jet can show its wheels below the ground. Being investigated. (The jitter in flight is fixed, see Fixed.)
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
@@ -61,6 +60,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Remote jets' wheels sit on the ground:** a parked or taxiing pilot's jet no longer shows its wheels below the ground (about half a wheel on an A-4B). The game had drawn its struts fully extended, because it never looked for the ground under a jet it is told another PC flies. Each PC now works out the struts from its own ground.
 - **Remote jets no longer jitter at speed:** a pilot's jet was placed by a clock read at the wrong moment of the game's frame, a few metres ahead of or behind its path (seen as jumps in close formation, on both the host and the clients).
 - **Remote pilots no longer drop out of the lobby.** On a link with a real-world ping (about 200 ms, for example Starlink), a joined pilot was dropped 5 to 10 seconds after joining ("The host has gone"). The lobby now closes each of its connections to the host properly, and the host no longer locks out a pilot whose earlier connection went quiet. The host log now says why it turns a connection away or drops one.
 - **Bombs and other stores show on every PC when the PCs spell the weapon with other capitals** (for example `MK82` from a weapon mod on one PC and the stock `Mk82` on another). Before, the other pilot saw no launch and an unknown weapon on the loadout. **Protocol version 26:** every PC in a session needs this build.
