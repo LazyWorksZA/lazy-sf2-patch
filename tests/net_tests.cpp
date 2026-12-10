@@ -1629,6 +1629,21 @@ void draw_range_logic_tests() {
     expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
     expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
     {
+        dr::CallerTable t;
+        expect(t.top(6, nullptr) == 0, "caller table: empty");
+        const int base1 = 1, base2 = 2;
+        for (int i = 0; i < 5; ++i) t.add(&base1, 0x352f0);
+        for (int i = 0; i < 9; ++i) t.add(&base2, 0x100);
+        t.add(&base1, 0x35520);
+        dr::CallerTable::Entry out[6];
+        expect(t.top(6, out) == 3 && out[0].module == &base2 && out[0].rva == 0x100 && out[0].count == 9 && out[1].rva == 0x352f0 && out[1].count == 5 && out[2].count == 1, "caller table: sorted by count, same module and rva share an entry");
+        expect(t.top(2, out) == 2, "caller table: top n limited");
+        for (int i = 0; i < 100; ++i) t.add(&base1, 0x1000 + i);
+        expect(t.top(6, out) == 6 && out[0].count == 9, "caller table: full table drops new callers, keeps counts");
+        t.clear();
+        expect(t.top(6, out) == 0, "caller table: clear");
+    }
+    {
         dr::AreaGateStore st;
         int a = 0, b = 0;
         expect(st.bind(&a, &b, 3) && !st.has(0), "area store: bind gives an empty store");

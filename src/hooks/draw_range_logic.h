@@ -2,6 +2,7 @@
 // Pure rules of the Draw Range pre-check (Hook B). No game includes. Unit tested in tests/net_tests.cpp.
 
 #include <cmath>
+#include <utility>
 
 #include "config.h"
 
@@ -98,6 +99,41 @@ private:
     int count_ = 0;
     bool saved_[kCapacity] = {};
     float gate_[kCapacity] = {};
+};
+
+/// <summary>Probe: counts calls per (module, rva) caller in a small fixed table; callers beyond the capacity are dropped.</summary>
+struct CallerTable {
+    static constexpr int kCapacity = 16;
+    struct Entry {
+        const void* module = nullptr;
+        unsigned rva = 0;
+        int count = 0;
+    };
+
+    void add(const void* module, unsigned rva) {
+        for (int i = 0; i < used_; ++i)
+            if (e_[i].module == module && e_[i].rva == rva) {
+                ++e_[i].count;
+                return;
+            }
+        if (used_ < kCapacity) e_[used_++] = {module, rva, 1};
+    }
+    /// <summary>Copies up to n entries, highest count first, into out (may be null to only count). Returns how many.</summary>
+    int top(int n, Entry* out) const {
+        Entry s[kCapacity];
+        for (int i = 0; i < used_; ++i) s[i] = e_[i];
+        for (int i = 1; i < used_; ++i)
+            for (int j = i; j > 0 && s[j].count > s[j - 1].count; --j) std::swap(s[j], s[j - 1]);
+        const int k = n < used_ ? n : used_;
+        if (out)
+            for (int i = 0; i < k; ++i) out[i] = s[i];
+        return k;
+    }
+    void clear() { used_ = 0; }
+
+private:
+    Entry e_[kCapacity];
+    int used_ = 0;
 };
 
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>

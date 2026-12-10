@@ -2,6 +2,7 @@
 // far plane from the foreground pass camera. Hook A: EndScene draws the listed models beyond that plane in the background
 // pass, and adds probe diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
 #include <windows.h>
+#include <intrin.h>
 
 #include <MinHook.h>
 
@@ -30,6 +31,8 @@ constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
 constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
+constexpr DWORD kSlotDrawRva = 0x1cec0;  // thiscall(model, const float pos[3]), RET 4: set position, draw now
+constexpr DWORD kLodSelectRva = 0x1c8a0;  // fastcall(model) -> bool; model+0x52 = LOD, -1 culled
 constexpr DWORD kModelDrawRva = 0x1da80;  // fastcall(model), no stack arguments
 constexpr int kEngineCount = 0xc, kEngineArray = 0x18;
 constexpr int kModelFlags = 0x4c, kModelPos = 0x1c;
@@ -40,7 +43,11 @@ using SetCamera_t = void(__fastcall*)(void* self, void* edx, void* cam);
 using EndScene_t = void(__fastcall*)(void* engine);
 using ModelDraw_t = void(__fastcall*)(void* model);
 using SizeSlot_t = float(__thiscall*)(void* camera, float r);
+using SlotDraw_t = void(__fastcall*)(void* model, void* edx, const float* pos);
+using LodSelect_t = bool(__fastcall*)(void* model);
 Precheck_t o_Precheck = nullptr;
+SlotDraw_t o_SlotDraw = nullptr;
+LodSelect_t o_LodSelect = nullptr;
 SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
@@ -53,6 +60,10 @@ bool g_probe = false;  // probe diagnostics on
 HMODULE g_bad_gfx = nullptr;  // image already found unusable (checked once)
 // Probe counters since the last probe line (pre-check and area hooks may run on any game thread).
 std::atomic<int> g_pc_calls{0}, g_pc_stock{0}, g_pc_extra{0}, g_areas_raised{0};
+// Probe path counters (3 s window): who calls the pre-check for extra passes, and where far models drop out.
+draw_range::CallerTable g_callers;
+SRWLOCK g_callers_lock = SRWLOCK_INIT;
+std::atomic<int> g_slot_far{0}, g_slot_near{0}, g_lod_cull_bg{0}, g_lod_cull_other{0};
 int g_last_list = 0;  // engine list count at the last background EndScene (render thread)
 
 template <typename T>
@@ -81,7 +92,48 @@ bool read_inputs(void* model, float& r, float& size_cap2, float& focal_px, float
     }
 }
 
+// Probe: maps a code address to its module and RVA, with a small cache of module ranges.
+struct ModRange {
+    const BYTE* base = nullptr;
+    size_t size = 0;
+};
+bool resolve_caller(const void* addr, const void*& base, unsigned& rva) {
+    static ModRange cache[4];
+    static int next = 0;
+    const auto* a = static_cast<const BYTE*>(addr);
+    for (const ModRange& m : cache)
+        if (m.base && a >= m.base && a < m.base + m.size) {
+            base = m.base;
+            rva = static_cast<unsigned>(a - m.base);
+            return true;
+        }
+    HMODULE h = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, static_cast<LPCWSTR>(addr), &h))
+        return false;
+    __try {
+        const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(h);
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS32*>(reinterpret_cast<const BYTE*>(h) + dos->e_lfanew);
+        cache[next] = {reinterpret_cast<const BYTE*>(h), nt->OptionalHeader.SizeOfImage};
+        next = (next + 1) % 4;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    base = h;
+    rva = static_cast<unsigned>(a - reinterpret_cast<const BYTE*>(h));
+    return true;
+}
+
+void note_extra_caller(const void* ret) {
+    const void* base = nullptr;
+    unsigned rva = 0;
+    if (!resolve_caller(ret, base, rva)) return;
+    AcquireSRWLockExclusive(&g_callers_lock);
+    g_callers.add(base, rva);
+    ReleaseSRWLockExclusive(&g_callers_lock);
+}
+
 int __fastcall h_Precheck(void* model, void* edx, float d2) {
+    const void* const ret = _ReturnAddress();
     const int stock = o_Precheck(model, edx, d2);  // always first: it refreshes the model bounds
     const config::DrawRange mode = config::draw_range();
     if (g_probe) {
@@ -92,7 +144,10 @@ int __fastcall h_Precheck(void* model, void* edx, float d2) {
     float r = 0, size_cap2 = 0, focal_px = 0, fg_far = 0;
     if (!read_inputs(model, r, size_cap2, focal_px, fg_far)) return stock;
     const bool pass = draw_range::precheck(mode, stock != 0, d2, size_cap2, r, focal_px, fg_far);
-    if (g_probe && pass && stock == 0) g_pc_extra.fetch_add(1, std::memory_order_relaxed);
+    if (g_probe && pass && stock == 0) {
+        g_pc_extra.fetch_add(1, std::memory_order_relaxed);
+        note_extra_caller(ret);
+    }
     return pass ? 1 : 0;
 }
 
@@ -145,6 +200,32 @@ int engine_list_count(void* engine) {
 
 }  // namespace
 
+static void reset_path_counters() {
+    g_slot_far = g_slot_near = g_lod_cull_bg = g_lod_cull_other = 0;
+    AcquireSRWLockExclusive(&g_callers_lock);
+    g_callers.clear();
+    ReleaseSRWLockExclusive(&g_callers_lock);
+}
+
+// One "paths" probe line: slot draws and LOD culls per frame, and the top extra-pass callers (per frame).
+static void log_paths(double frames) {
+    draw_range::CallerTable::Entry top[6];
+    AcquireSRWLockExclusive(&g_callers_lock);
+    const int n = g_callers.top(6, top);
+    ReleaseSRWLockExclusive(&g_callers_lock);
+    char callers[6 * 64] = "";
+    size_t len = 0;
+    for (int i = 0; i < n && len < sizeof(callers) - 64; ++i) {
+        wchar_t path[MAX_PATH] = L"?";
+        GetModuleFileNameW(reinterpret_cast<HMODULE>(const_cast<void*>(top[i].module)), path, MAX_PATH);
+        const wchar_t* name = wcsrchr(path, L'\\');
+        name = name ? name + 1 : path;
+        len += static_cast<size_t>(std::snprintf(callers + len, sizeof(callers) - len, "%s%ls+0x%x %.1f", i ? ", " : "", name, top[i].rva, top[i].count / frames));
+    }
+    LOG("draw range probe: paths slot draws beyond fg far %.1f, inside %.1f; LOD culls beyond fg far: background cam %.1f, other cam %.1f; extra-pass callers: %s",
+        g_slot_far.load() / frames, g_slot_near.load() / frames, g_lod_cull_bg.load() / frames, g_lod_cull_other.load() / frames, n ? callers : "none");
+}
+
 void draw_range_probe_reset_window() { g_window_reset.store(true); }
 
 void draw_range_on_present() {
@@ -159,6 +240,7 @@ void draw_range_on_present() {
         g_bg_passes = 0;
         g_far_drawn = 0;
         g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
+        reset_path_counters();
         g_last_present = 0;
         g_avg_since = now;
     }
@@ -175,8 +257,10 @@ void draw_range_on_present() {
             LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f",
                 ms, 1000.0 / ms, g_last_list, static_cast<double>(g_far_drawn) / f, static_cast<double>(g_bg_passes) / f,
                 g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f);
+            log_paths(f);
         }
         g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
+        reset_path_counters();
         g_frame_ms = 0;
         g_frames = 0;
         g_bg_passes = 0;
@@ -257,6 +341,34 @@ void __fastcall h_EndScene(void* engine) {
         if (g_probe) probe_frame(engine, cam_near, cam_far, fog_start, fog_end, draw_range::is_foreground_camera(cam_near, cam_far));
     }
     o_EndScene(engine);
+}
+
+bool model_beyond_fg(const float* pos) {
+    __try {
+        const float fg_far = g_fg_far.load(std::memory_order_relaxed);
+        return draw_range::beyond_foreground(std::sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]), 0.0f, fg_far);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Probe only: counts the immediate-draw model slot calls, split by distance from the camera.
+void __fastcall h_SlotDraw(void* model, void* edx, const float* pos) {
+    (model_beyond_fg(pos) ? g_slot_far : g_slot_near).fetch_add(1, std::memory_order_relaxed);
+    o_SlotDraw(model, edx, pos);
+}
+
+// Probe only: counts LOD selects that cull (LOD -1) a model beyond the foreground far plane, by camera kind.
+bool __fastcall h_LodSelect(void* model) {
+    const bool r = o_LodSelect(model);
+    __try {
+        if (read_at<short>(model, 0x52) == -1 && model_beyond_fg(reinterpret_cast<const float*>(static_cast<const BYTE*>(model) + kModelPos))) {
+            float cam_near = 0, cam_far = 0, fs = 0, fe = 0;
+            if (read_camera(cam_near, cam_far, fs, fe)) (cam_near >= kBackgroundNear ? g_lod_cull_bg : g_lod_cull_other).fetch_add(1, std::memory_order_relaxed);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return r;
 }
 
 // Reads near (cam+0x20) and far (cam+0x24) straight from the camera object, the same fields the current-camera reads
@@ -400,7 +512,7 @@ void install_area_hook(AreaHook& h, void* detour) {
 }
 
 void remove_hooks(HMODULE gfx) {
-    for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva}) {
+    for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva, kSlotDrawRva, kLodSelectRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(gfx, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -422,7 +534,15 @@ bool install_hooks(HMODULE gfx) {
         s = MH_CreateHook(at_rva(gfx, kSetCameraRva), reinterpret_cast<void*>(&h_SetCamera), reinterpret_cast<void**>(&o_SetCamera));
     if (s == MH_OK)
         s = MH_CreateHook(at_rva(gfx, kEndSceneRva), reinterpret_cast<void*>(&h_EndScene), reinterpret_cast<void**>(&o_EndScene));
+    if (s == MH_OK && g_probe)
+        s = MH_CreateHook(at_rva(gfx, kSlotDrawRva), reinterpret_cast<void*>(&h_SlotDraw), reinterpret_cast<void**>(&o_SlotDraw));
+    if (s == MH_OK && g_probe)
+        s = MH_CreateHook(at_rva(gfx, kLodSelectRva), reinterpret_cast<void*>(&h_LodSelect), reinterpret_cast<void**>(&o_LodSelect));
     if (s == MH_OK) {
+        if (g_probe) {
+            MH_QueueEnableHook(at_rva(gfx, kSlotDrawRva));
+            MH_QueueEnableHook(at_rva(gfx, kLodSelectRva));
+        }
         MH_STATUS q = MH_QueueEnableHook(at_rva(gfx, kPrecheckRva));
         (void)q;  // reported by MH_ApplyQueued
         q = MH_QueueEnableHook(at_rva(gfx, kSetCameraRva));
