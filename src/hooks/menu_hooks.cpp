@@ -673,14 +673,7 @@ void fill_pane_bar_and_tests(void* self) {
             for (int i = 0; i < rows; ++i) {
                 reinterpret_cast<SetCell_t>(vtable_slot(bar, kBarSetCell))(bar, nullptr, i, 0, L" ", 10, 0);
             }
-            if (probe_output_dir()) {
-                using Get_t = int(__fastcall*)(void*, void*);
-                using Set_t = void(__fastcall*)(void*, void*, int);
-                reinterpret_cast<Set_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, rows + 50);
-                const int reach = reinterpret_cast<Get_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
-                reinterpret_cast<Set_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, 0);
-                LOG("options pane: bar range %d (visible %d, rows %d, wanted %d)", reach, fit, rows, top);
-            }
+            if (probe_output_dir()) LOG("options pane: bar visible %d, rows %d, wanted %d", fit, rows, top);
         } else {
             LOG("options pane: scroll bar item %d not found", bar_id);
         }

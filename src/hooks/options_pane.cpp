@@ -221,6 +221,34 @@ void hide_bar_nodes(void* bar) {
                                                               &fld<int>(obj, kBarRectOff), 0);
 }
 
+bool key_pressed_edge(int vk, bool& prev) {
+    const bool down = (GetAsyncKeyState(vk) & 0x8000) != 0;
+    const bool edge = down && !prev;
+    prev = down;
+    return edge;
+}
+
+/// <summary>True when the game window is the foreground window.</summary>
+bool game_in_front() {
+    HWND w = game_window();
+    return w && GetForegroundWindow() == w;
+}
+
+/// <summary>Up/Down one line, PageUp/PageDown a window, Home/End to the ends. Runs only while the page is shown, the game
+/// is in front and no list is open; key state is tracked either way so a held key does not fire late.</summary>
+void pane_keys() {
+    static bool prev[6] = {};
+    static const int vks[6] = {VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
+    const bool active = game_in_front() && !any_list_open();
+    int delta = 0;
+    const int page = (std::max)(1, pane::fit_count(g_drv.lines, kWindowH));
+    const int amounts[6] = {-1, 1, -page, page, -100000, 100000};
+    for (int i = 0; i < 6; ++i) {
+        if (key_pressed_edge(vks[i], prev[i]) && active) delta += amounts[i];
+    }
+    if (delta) options_pane_scroll_by(delta);
+}
+
 void pane_frame() {
     if (!g_drv.page || !pane_menu_ok()) return;
     void* bar = bar_object();
@@ -233,6 +261,7 @@ void pane_frame() {
         return;
     }
     g_drv.bar_drawn = true;
+    pane_keys();
     const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
     if (top >= 0 && top != g_drv.applied_top && !any_list_open()) {
         apply_top(top);
@@ -272,6 +301,18 @@ void options_pane_scroll_by(int lines) {
     const int cur = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
     const int want = (std::clamp)(cur + lines, 0, pane::max_top(g_drv.lines, kWindowH));
     if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
+}
+
+void options_pane_mouse(int x, int y, int wheel_delta) {
+    if (!g_drv.page || !pane_menu_ok()) return;
+    if (probe_output_dir()) {
+        static int last = 0;
+        if (wheel_delta != 0 && wheel_delta != last) LOG("options pane: wheel field %d at (%d,%d)", wheel_delta, x, y);
+        last = wheel_delta;
+    }
+    if (wheel_delta == 0 || !pane::in_wheel_panel(x, y)) return;
+    if (!page_shown() || !game_in_front() || any_list_open()) return;
+    options_pane_scroll_by(pane::wheel_to_lines(wheel_delta));
 }
 
 void options_pane_install_frame_hook() {

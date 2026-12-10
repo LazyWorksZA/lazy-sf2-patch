@@ -4170,6 +4170,16 @@ void options_pane_tests() {
     expect(pn::narrowed_width(200, 240, 434) == 234 && pn::narrowed_width(350, 90, 434) == 84 &&
                pn::narrowed_width(120, 90, 434) == 90 && pn::narrowed_width(500, 10, 434) == 0,
            "pane narrow");
+    expect(pn::wheel_to_lines(0) == 0 && pn::wheel_to_lines(120) == -1 && pn::wheel_to_lines(-120) == 1 &&
+               pn::wheel_to_lines(240) == -2 && pn::wheel_to_lines(-360) == 3 && pn::wheel_to_lines(30) == -1 &&
+               pn::wheel_to_lines(-1) == 1,
+           "pane wheel lines");
+    expect(pn::in_wheel_panel(550, 180) && pn::in_wheel_panel(999, 639) && !pn::in_wheel_panel(549, 300) &&
+               !pn::in_wheel_panel(1000, 300) && !pn::in_wheel_panel(700, 179) && !pn::in_wheel_panel(700, 640),
+           "pane wheel panel");
+    expect(pn::to_menu_space(512, 0, 1024, 1024) == 512 && pn::to_menu_space(100, 0, 2048, 1024) == 50 &&
+               pn::to_menu_space(10, 10, 1000, 1024) == 0 && pn::to_menu_space(5, 0, 0, 1024) == 0,
+           "pane menu space");
 }
 
 void hud_clip_logic_tests() {

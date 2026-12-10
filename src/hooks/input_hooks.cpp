@@ -12,6 +12,7 @@
 #include "config.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/options_pane.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -237,7 +238,8 @@ int virtual_extent(int lo, int hi, int menu_extent) {
 
 int __fastcall h_MouseRead(int* state) {
     HWND hwnd = game_window();
-    if (state && hwnd && is(g_mouse, reinterpret_cast<IUnknown*>(state[kStateDevice]))) {
+    const bool ours = state && hwnd && is(g_mouse, reinterpret_cast<IUnknown*>(state[kStateDevice]));
+    if (ours) {
         subclass_for_cursor(hwnd);
         // Catches live Options changes (mouse mode, display mode) that send no window message; throttled.
         static std::atomic<ULONGLONG> last_clip_check{0};
@@ -263,7 +265,14 @@ int __fastcall h_MouseRead(int* state) {
             }
         }
     }
-    return o_MouseRead(state);
+    const int r = o_MouseRead(state);
+    if (ours) {
+        const int vw = virtual_extent(state[kStateLeft], state[kStateRight], kMenuVirtualWidth);
+        const int vh = virtual_extent(state[kStateTop], state[kStateBottom], kMenuVirtualHeight);
+        options_pane_mouse(pane::to_menu_space(state[kStateX], state[kStateLeft], vw, kMenuVirtualWidth),
+                           pane::to_menu_space(state[kStateY], state[kStateTop], vh, kMenuVirtualHeight), state[10]);
+    }
+    return r;
 }
 
 // Re-applies a device's cooperative level; only possible while unacquired.
