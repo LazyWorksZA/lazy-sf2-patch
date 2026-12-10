@@ -9,7 +9,9 @@
 #include <cstdint>
 #include <cstring>
 
+#include "hooks/draw_range_logic.h"
 #include "hooks/hooks.h"
+#include "hooks/mission_areas.h"
 #include "hooks/replay_math.h"
 #include "log.h"
 
@@ -28,6 +30,8 @@ constexpr double kWatchSeconds = 5.0;
 
 enum Request : int { kNone = 0, kFull = 1, kPositionOnly = 2 };
 std::atomic<int> g_request{kNone};
+std::atomic<bool> g_vantage_request{false};
+unsigned g_vantage_press = 0;  // game thread only
 
 // Game thread only.
 bool g_watching = false;
@@ -134,6 +138,62 @@ void do_jump(void* obj, bool full) {
     g_next_log = g_t0 + 1.0;
 }
 
+/// <summary>
+/// Places the player at the next vantage point: area p / 3, distance kVantageDistances[p % 3], on the player's side of
+/// the area, level and facing it at 200 m/s. Same writes as do_jump.
+/// </summary>
+void do_vantage(void* obj) {
+    GameArea areas[32];
+    size_t n = 0;
+    const MissionAreas r = mission_active_areas(areas, 32, &n);
+    if (r != MissionAreas::Read || n == 0) {
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true)) LOG("vantage: no target areas (%s)", r == MissionAreas::Read ? "none populated" : "not a single mission");
+        return;
+    }
+    double pos[3];
+    float vel[3], m[9], ang[3], h2;
+    read_at(obj, kOffPos, pos, 3);
+    read_at(obj, kOffAngles, ang, 3);
+    read_at(obj, kOffHeading2, &h2, 1);
+    const unsigned p = g_vantage_press++;
+    const size_t ai = (p / 3) % n;
+    const double dist = draw_range::kVantageDistances[p % 3];
+    const GameArea& a = areas[ai];
+    double from = std::atan2(pos[0] - a.x, pos[1] - a.y);
+    if (!std::isfinite(from)) from = 0;
+    double xy[2], h;
+    draw_range::vantage_point(a.x, a.y, dist, from, xy, &h);
+
+    pos[0] = xy[0];
+    pos[1] = xy[1];
+    pos[2] = draw_range::kVantageAltitude;
+    const float s = static_cast<float>(std::sin(h)), c = static_cast<float>(std::cos(h));
+    // rows right, forward, up: world vectors
+    const float rows[9] = {c, -s, 0.0f, s, c, 0.0f, 0.0f, 0.0f, 1.0f};
+    std::memcpy(m, rows, sizeof(m));
+    vel[0] = 200.0f * s;
+    vel[1] = 200.0f * c;
+    vel[2] = 0.0f;
+    const bool h2_is_copy = std::fabs(wrap_pi(static_cast<double>(h2) - static_cast<double>(ang[1]))) < 1e-3;
+    const bool upper = ang[1] > kPi;  // keep the original angle convention
+    double hw = h;
+    if (upper && hw < 0) hw += 2.0 * kPi;
+    ang[0] = 0.0f;
+    ang[1] = static_cast<float>(hw);
+    ang[2] = 0.0f;
+    write_at(obj, kOffPos, pos, 3);
+    write_at(obj, kOffVel, vel, 3);
+    write_at(obj, kOffMatrix, m, 9);
+    write_at(obj, kOffAngles, ang, 3);
+    if (h2_is_copy) {
+        h2 = ang[1];
+        write_at(obj, kOffHeading2, &h2, 1);
+    }
+    g_watching = false;
+    LOG("vantage: area %zu/%zu at (%.0f, %.0f), %.0f km, heading %.0f", ai, n, a.x, a.y, dist / 1000.0, deg(h));
+}
+
 void on_step(void* aircraft, float, bool is_player) {
     if (!is_player) return;
     if (g_watching) {
@@ -155,7 +215,15 @@ void on_step(void* aircraft, float, bool is_player) {
             }
         }
     }
+    const bool vantage = g_vantage_request.exchange(false);
     const int req = g_request.exchange(kNone);
+    if (vantage) {
+        if (host_has_clients() || replay_active()) {
+            LOG("vantage: ignored while a host session or replay runs");
+        } else {
+            do_vantage(aircraft);
+        }
+    }
     if (req == kNone) return;
     if (g_watching) {
         LOG("jump: ignored, the last jump is still being watched");
@@ -171,6 +239,8 @@ void on_step(void* aircraft, float, bool is_player) {
 }  // namespace
 
 void player_jump_request(bool full) { g_request.store(full ? kFull : kPositionOnly); }
+
+void player_vantage_request() { g_vantage_request.store(true); }
 
 void player_jump_on_modules_loaded() {
     static std::atomic<bool> once{false};

@@ -92,6 +92,7 @@ enum class DrawRange : int {
 };
 DrawRange draw_range();
 void set_draw_range(DrawRange mode);  // the Options page, on Exit; logs a change
+void set_draw_range_session(DrawRange mode);  // developer probe: this process only, never saved; logs
 
 /// <summary>Options.ini [OtherOptions] BackgroundMode: what the game does when its window loses focus.</summary>
 enum class BackgroundMode : int {

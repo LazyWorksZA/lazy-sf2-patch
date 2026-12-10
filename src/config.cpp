@@ -238,6 +238,13 @@ void set_draw_range(DrawRange mode) {
     }
 }
 
+void set_draw_range_session(DrawRange mode) {
+    ensure_loaded();
+    static constexpr const char* kNames[] = {"Stock", "Far", "Max"};
+    g_draw_range.store(mode);
+    LOG("config: Draw Range -> %s (probe, not saved)", kNames[static_cast<int>(mode)]);
+}
+
 std::optional<hooks::head_fov::Settings> head_fov() {
     ensure_loaded();
     const uint64_t v = g_head_fov.load();

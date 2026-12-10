@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "hooks/hook_util.h"
+#include "config.h"
 #include "hooks/hooks.h"
 #include "hooks/probe_snap_logic.h"
 #include "hooks/terrain_export.h"
@@ -370,12 +371,13 @@ bool game_in_front() {
 }
 
 // Ctrl+Shift hotkeys, game in front: D snapshot, P puppet, M missile, R recorder, T/Y replay, J/K jump, W/H pilot twist,
-// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg).
+// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg), U vantage point, V Draw Range switch.
 DWORD WINAPI hotkey_thread(LPVOID) {
     bool was_down = false, puppet_was_down = false, missile_was_down = false, rec_was_down = false,
          replay_was_down = false, rate_was_down = false, jump_was_down = false, nudge_was_down = false,
          twist_was_down = false, hold_was_down = false, destroy_was_down = false, place_was_down = false,
-         lock_was_down = false, ai_lock_was_down = false, mask_was_down = false;
+         lock_was_down = false, ai_lock_was_down = false, mask_was_down = false, vantage_was_down = false,
+         range_was_down = false;
     for (;;) {
         Sleep(50);
         const bool mods = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
@@ -425,6 +427,17 @@ DWORD WINAPI hotkey_thread(LPVOID) {
         const bool mask_down = mods && (GetAsyncKeyState('G') & 0x8000);
         if (mask_down && !mask_was_down) hud_clip_probe_request();
         mask_was_down = mask_down;
+        const bool vantage_down = mods && (GetAsyncKeyState('U') & 0x8000);
+        if (vantage_down && !vantage_was_down) player_vantage_request();
+        vantage_was_down = vantage_down;
+        const bool range_down = mods && (GetAsyncKeyState('V') & 0x8000);
+        if (range_down && !range_was_down) {
+            using config::DrawRange;
+            const DrawRange cur = config::draw_range();
+            config::set_draw_range_session(cur == DrawRange::Stock ? DrawRange::Far
+                                           : cur == DrawRange::Far ? DrawRange::Max : DrawRange::Stock);
+        }
+        range_was_down = range_down;
     }
 }
 

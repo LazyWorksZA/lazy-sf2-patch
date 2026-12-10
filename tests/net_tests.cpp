@@ -1580,6 +1580,22 @@ void draw_range_logic_tests() {
     using LazyWorks::SF2Patch::config::DrawRange;
     std::printf("draw range logic\n");
     const float focal = 2217.0f, fg = 12452.0f, cap = 55000.0f * 55000.0f;
+    {
+        const double pi = 3.14159265358979323846;
+        double xy[2], hd;
+        dr::vantage_point(0, 0, 15000, 0, xy, &hd);
+        expect(std::fabs(xy[0]) < 1e-6 && std::fabs(xy[1] - 15000) < 1e-6 && std::fabs(std::fabs(hd) - pi) < 1e-9,
+               "vantage: heading 0 -> north of the area, facing south");
+        dr::vantage_point(0, 0, 15000, pi / 2, xy, &hd);
+        expect(std::fabs(xy[0] - 15000) < 1e-6 && std::fabs(xy[1]) < 1e-6 && std::fabs(hd + pi / 2) < 1e-9,
+               "vantage: heading 90 -> east of the area, facing west");
+        dr::vantage_point(1000, 2000, 25000, pi, xy, &hd);
+        expect(std::fabs(xy[0] - 1000) < 1e-6 && std::fabs(xy[1] + 23000) < 1e-6 && std::fabs(hd) < 1e-9,
+               "vantage: offset area, heading 180 -> south, facing north");
+        expect(dr::kVantageDistances[0] == 15000.0 && dr::kVantageDistances[1] == 25000.0 && dr::kVantageDistances[2] == 40000.0 &&
+                   dr::kVantageAltitude == 3000.0,
+               "vantage: constants");
+    }
     expect(!dr::precheck(DrawRange::Stock, false, 1e6f, 1e12f, 10, focal, fg), "draw range: Stock, stock fails -> false");
     expect(dr::precheck(DrawRange::Stock, true, 1e12f, 0, 0, 0, fg), "draw range: Stock, stock passes -> true");
     expect(dr::precheck(DrawRange::Far, false, 14000.0f * 14000.0f, cap, 10, focal, fg), "draw range: Far 14 km r10 passes");
