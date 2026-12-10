@@ -1624,6 +1624,10 @@ void draw_range_logic_tests() {
     expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");
     expect(!dr::pixel_rule(100, 0, focal, 1.5f), "draw range: pixel_rule r=0");
     expect(dr::pixel_rule(14000, 10, focal, 1.5f) && !dr::pixel_rule(14800, 10, focal, 1.5f), "draw range: pixel_rule boundary");
+    expect(dr::area_gate_floor(1e6f, 6.4e9f, 0.25f) == 2.56e10f, "area gate: raised to far2 / zoom2");
+    expect(dr::area_gate_floor(3e10f, 6.4e9f, 0.25f) == 3e10f, "area gate: a larger gate is kept");
+    expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
+    expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
 }
 
 void draw_range_row_tests() {

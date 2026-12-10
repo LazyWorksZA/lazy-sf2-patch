@@ -49,6 +49,12 @@ inline bool precheck(config::DrawRange mode, bool stock_pass, float d2, float si
     return true;
 }
 
+/// <summary>The target-area gate (area+0xe4) raised so the area passes out to the far plane: max(gate, far2 / zoom2).</summary>
+inline float area_gate_floor(float gate, float far2, float zoom2) {
+    if (!std::isfinite(gate) || !std::isfinite(far2) || !std::isfinite(zoom2) || far2 <= 0.0f || zoom2 <= 0.0f) return gate;
+    return std::fmax(gate, far2 / zoom2);
+}
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;
