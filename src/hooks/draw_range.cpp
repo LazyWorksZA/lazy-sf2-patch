@@ -1,5 +1,5 @@
-// Draw Range, Hook B: the model pre-check lets far objects into the draw list (Far, Max); EndScene learns the foreground
-// far plane from the foreground pass camera, and with the probe adds diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
+// Draw Range, Hook B: the model pre-check lets far objects into the draw list (Far, Max); SetCamera learns the foreground
+// far plane from the foreground pass camera, and EndScene adds probe diagnostics. Fixed RVAs in GraphicsEngineDX10.dll. See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
 #include <windows.h>
 
 #include <MinHook.h>
@@ -20,6 +20,7 @@ namespace {
 constexpr DWORD kGfxStamp = 0x51d9dbb5, kGfxSize = 0x8c000;
 
 constexpr DWORD kPrecheckRva = 0x1d2a0;   // thiscall(model, float d2) -> int, RET 4
+constexpr DWORD kSetCameraRva = 0x22f10;  // fastcall(self, edx, camera)
 constexpr DWORD kEndSceneRva = 0x10270;   // fastcall(engine), plain RET
 constexpr DWORD kCameraGlobal = 0x78a2c;  // current camera pointer
 constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
@@ -31,9 +32,11 @@ constexpr int kEngineCount = 0xc;
 constexpr float kBackgroundNear = 1000.0f;
 
 using Precheck_t = int(__fastcall*)(void* model, void* edx, float d2);
+using SetCamera_t = void(__fastcall*)(void* self, void* edx, void* cam);
 using EndScene_t = void(__fastcall*)(void* engine);
 using SizeSlot_t = float(__thiscall*)(void* camera, float r);
 Precheck_t o_Precheck = nullptr;
+SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
 SRWLOCK g_install_lock = SRWLOCK_INIT;
@@ -105,6 +108,14 @@ bool read_camera(float& cam_near, float& cam_far, float& fog_start, float& fog_e
     }
 }
 
+float read_fog(HMODULE gfx, DWORD rva) {
+    __try {
+        return read_at<float>(gfx, rva);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0.0f;
+    }
+}
+
 int engine_list_count(void* engine) {
     __try {
         return engine ? read_at<int>(engine, kEngineCount) : 0;
@@ -152,19 +163,42 @@ void probe_frame(void* engine, float cam_near, float cam_far, float fog_start, f
     }
 }
 
-// Learns the foreground far plane from the camera of each foreground pass; the probe adds diagnostics.
+// Probe diagnostics only.
 void __fastcall h_EndScene(void* engine) {
     float cam_near = 0, cam_far = 0, fog_start = 0, fog_end = 0;
-    if (read_camera(cam_near, cam_far, fog_start, fog_end)) {
-        const bool foreground = draw_range::is_foreground_camera(cam_near, cam_far);
-        if (foreground && g_fg_far.exchange(cam_far) != cam_far) LOG("draw range: foreground far plane %.1f", cam_far);
-        if (g_probe) probe_frame(engine, cam_near, cam_far, fog_start, fog_end, foreground);
-    }
+    if (g_probe && read_camera(cam_near, cam_far, fog_start, fog_end))
+        probe_frame(engine, cam_near, cam_far, fog_start, fog_end, draw_range::is_foreground_camera(cam_near, cam_far));
     o_EndScene(engine);
 }
 
+// Reads near (cam+0x20) and far (cam+0x24) straight from the camera object, the same fields the current-camera reads
+// use. False on a null camera or a fault.
+bool read_camera_fields(void* cam, float& cam_near, float& cam_far) {
+    __try {
+        cam_near = read_at<float>(cam, kCamNear);
+        cam_far = read_at<float>(cam, kCamFar);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Learns the foreground far plane when the game sets a foreground camera (EndScene never runs with it current).
+void __fastcall h_SetCamera(void* self, void* edx, void* cam) {
+    float cam_near = 0, cam_far = 0;
+    if (cam && read_camera_fields(cam, cam_near, cam_far) && draw_range::is_foreground_camera(cam_near, cam_far)) {
+        const float old = g_fg_far.exchange(cam_far);
+        if (std::fabs(old - cam_far) > 1.0f) LOG("draw range: foreground far plane %.1f", cam_far);
+        if (g_probe) {
+            const HMODULE gfx = g_gfx;
+            g_kinds[1] = {true, cam_near, cam_far, gfx ? read_fog(gfx, kFogStart) : 0.0f, gfx ? read_fog(gfx, kFogEnd) : 0.0f};
+        }
+    }
+    o_SetCamera(self, edx, cam);
+}
+
 void remove_hooks(HMODULE gfx) {
-    for (DWORD rva : {kPrecheckRva, kEndSceneRva}) {
+    for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(gfx, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -183,14 +217,17 @@ bool install_hooks(HMODULE gfx) {
     g_probe = probe_output_dir() != nullptr;
     MH_STATUS s = MH_CreateHook(at_rva(gfx, kPrecheckRva), reinterpret_cast<void*>(&h_Precheck), reinterpret_cast<void**>(&o_Precheck));
     if (s == MH_OK)
+        s = MH_CreateHook(at_rva(gfx, kSetCameraRva), reinterpret_cast<void*>(&h_SetCamera), reinterpret_cast<void**>(&o_SetCamera));
+    if (s == MH_OK)
         s = MH_CreateHook(at_rva(gfx, kEndSceneRva), reinterpret_cast<void*>(&h_EndScene), reinterpret_cast<void**>(&o_EndScene));
     if (s == MH_OK) {
         MH_STATUS q = MH_QueueEnableHook(at_rva(gfx, kPrecheckRva));
         (void)q;  // reported by MH_ApplyQueued
+        q = MH_QueueEnableHook(at_rva(gfx, kSetCameraRva));
         q = MH_QueueEnableHook(at_rva(gfx, kEndSceneRva));
         s = MH_ApplyQueued();
     }
-    LOG("draw range: pre-check and EndScene hooks at GraphicsEngineDX10.dll+0x1d2a0/+0x10270%s: %s",
+    LOG("draw range: pre-check, SetCamera and EndScene hooks at GraphicsEngineDX10.dll+0x1d2a0/+0x22f10/+0x10270%s: %s",
         g_probe ? " (probe diagnostics on)" : "", MH_StatusToString(s));
     if (s != MH_OK) remove_hooks(gfx);
     return s == MH_OK;
