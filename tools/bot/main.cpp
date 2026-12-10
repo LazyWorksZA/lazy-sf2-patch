@@ -24,7 +24,7 @@ void usage() {
     std::printf(
         "lazysf2-bot --host ADDR:PORT [--callsign BOT1] [--aircraft F-4E]\n"
         "            [--script straight|orbit|breaks|climb|formation] [--offset R,B,U] [--rate HZ] [--duration SECONDS]\n"
-        "            [--loss PERCENT] [--jitter MS] [--lag MS] [--log-remote] [--drop] [--world-join] [--log FILE]\n"
+        "            [--loss PERCENT] [--jitter MS] [--config HEX] [--gear up|down] [--lag MS] [--log-remote] [--drop] [--world-join] [--log FILE]\n"
         "lazysf2-bot --serve PORT [--bind ADDR] [--callsign BOTHOST] [--aircraft F-4E] [--script straight|orbit|breaks|climb]\n"
         "            [--start X,Y,Z,HEADING] [--lag MS] [--pause-at S --pause-for S] [--record DIR] [--duration SECONDS]\n"
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
@@ -43,6 +43,8 @@ void usage() {
         "(default 150,50,0); before the first host State it flies straight on from the Welcome's join position.\n"
         "--jitter delays each State by a random 0..MS before it is sent, so States can overtake each other: on the\n"
         "sequenced (unreliable) channel a late State is dropped by the host, so jitter also acts as extra loss.\n"
+        "--config HEX sends this JetFrame configuration word (0x8900 = gear down, flaps, wheel brakes, as a parked jet)\n"
+        "--gear up|down sets or clears the gear-down bit (0x800) of that word\n"
         "--lag holds every packet sent and every packet received for MS (a fixed delay each way).\n"
         "--log-remote logs one line per second per remote jet. --drop exits without Bye (tests the host's 5 s timeout).\n"
         "--world-join joins a shared-world host: asks for its mission (a seat tag), then Hello with that tag, and counts\n"
@@ -363,6 +365,7 @@ int main(int argc, char** argv) {
     std::string fetch_spec, fetch_out, mission_path, password, lobby_spec;
     uint32_t lobby_content = 0;
     int lobby_seat = 0;
+    int gear = -1;  // --gear: -1 not given, 0 up, 1 down
     bool serve_lobby = false, content_given = false, slobby_only = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -370,7 +373,7 @@ int main(int argc, char** argv) {
         const char* v = nullptr;
         bool ok = true;
         static const char* const kNeedValue[] = {"--host",  "--callsign", "--aircraft", "--script",   "--rate",
-                                                 "--duration", "--loss",   "--jitter",   "--log",      "--lag",
+                                                 "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
                                                  "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--clock",
@@ -441,6 +444,16 @@ int main(int argc, char** argv) {
             client_only = true;
         } else if (a == "--jitter" && (v = val())) {
             ok = to_double(v, &cfg.jitter_ms);
+            client_only = true;
+        } else if (a == "--config" && (v = val())) {
+            char* end = nullptr;
+            const unsigned long w = std::strtoul(v, &end, 16);
+            ok = end != v && *end == '\0' && (w & ~0xfffful) == 0 && (w & ~0xff48ul) == 0;
+            cfg.config = static_cast<uint16_t>(w);
+            client_only = true;
+        } else if (a == "--gear" && (v = val())) {
+            ok = std::strcmp(v, "up") == 0 || std::strcmp(v, "down") == 0;
+            gear = v[0] == 'd' ? 1 : 0;
             client_only = true;
         } else if (a == "--lag" && (v = val())) {
             ok = to_double(v, &cfg.lag_ms);
@@ -573,8 +586,10 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    if (gear == 1) cfg.config |= 0x800;
+    if (gear == 0) cfg.config &= static_cast<uint16_t>(~0x800);
     if (serve ? client_only : serve_only) {
-        std::printf(serve ? "--host, --rate, --loss, --jitter, --offset, --log-remote and --drop are client options\n"
+        std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote and --drop are client options\n"
                           : "--bind, --start, --record and --pause-* need --serve\n");
         usage();
         return 1;

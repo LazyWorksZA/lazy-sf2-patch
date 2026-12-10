@@ -874,7 +874,9 @@ BotResult run_bot(const BotConfig& cfg) {
                 ++res.generated;
                 res.final_game_time = m.game_time;
                 std::vector<uint8_t> bytes(kJetFrameWire);
-                bytes.resize(encode(frame_pack(m, JetAnimMsg{}), bytes.data(), bytes.size()));
+                JetAnimMsg anim{};
+                anim.config = cfg.config;
+                bytes.resize(encode(frame_pack(m, anim), bytes.data(), bytes.size()));
                 if (cfg.loss_pct > 0.0 && uni(r.rng) * 100.0 < cfg.loss_pct) {
                     ++res.lost;
                 } else if (cfg.jitter_ms > 0.0) {

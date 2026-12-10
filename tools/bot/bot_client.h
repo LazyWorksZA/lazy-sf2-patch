@@ -19,6 +19,7 @@ struct BotConfig {
     double rate = 30.0;      // States per second
     double duration = 30.0;  // wall seconds of flying
     double loss_pct = 0.0;   // percent of States dropped before sending
+    uint16_t config = 0;  // --config: the JetFrame configuration word (state word & kAvatarConfigMask)
     double jitter_ms = 0.0;  // each State is delayed by a random 0..jitter_ms before sending
     /// <summary>
     /// Every packet sent is held this long before it goes to ENet, and every packet received is held this long
