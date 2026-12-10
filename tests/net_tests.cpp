@@ -1629,6 +1629,12 @@ void draw_range_logic_tests() {
     expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
     expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
     {
+        dr::SampleGate g;
+        expect(g.take(1) && !g.take(1) && !g.take(1), "sample gate: one sample per window");
+        expect(g.take(2) && !g.take(2), "sample gate: a new window allows one more");
+        expect(!g.take(2) && g.take(0), "sample gate: going back to another window id also counts as new");
+    }
+    {
         dr::CallerTable t;
         expect(t.top(6, nullptr) == 0, "caller table: empty");
         const int base1 = 1, base2 = 2;

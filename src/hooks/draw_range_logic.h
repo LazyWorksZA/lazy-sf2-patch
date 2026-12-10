@@ -136,6 +136,20 @@ private:
     int used_ = 0;
 };
 
+/// <summary>Probe: lets one sample through per window id (not thread safe; a lost race gives one extra sample at most).</summary>
+struct SampleGate {
+    bool take(unsigned window) {
+        if (valid_ && window == last_) return false;
+        valid_ = true;
+        last_ = window;
+        return true;
+    }
+
+private:
+    bool valid_ = false;
+    unsigned last_ = 0;
+};
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;

@@ -31,6 +31,8 @@ constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
 constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
+constexpr DWORD kRasterizerGlobal = 0x78a30;  // pointer global; the D3D10 device is *(rasterizer+8)
+constexpr int kCamFrustumSlot = 0x5c;  // vtable byte offset: thiscall(cam, model+0x80, model+0x1c, model+0x28) -> int, RET 0xc; 0 = outside
 constexpr DWORD kSlotDrawRva = 0x1cec0;  // thiscall(model, const float pos[3]), RET 4: set position, draw now
 constexpr DWORD kLodSelectRva = 0x1c8a0;  // fastcall(model) -> bool; model+0x52 = LOD, -1 culled
 constexpr DWORD kModelDrawRva = 0x1da80;  // fastcall(model), no stack arguments
@@ -42,6 +44,7 @@ using Precheck_t = int(__fastcall*)(void* model, void* edx, float d2);
 using SetCamera_t = void(__fastcall*)(void* self, void* edx, void* cam);
 using EndScene_t = void(__fastcall*)(void* engine);
 using ModelDraw_t = void(__fastcall*)(void* model);
+using FrustumSlot_t = int(__thiscall*)(void* camera, const void* a, const void* b, const void* c);
 using SizeSlot_t = float(__thiscall*)(void* camera, float r);
 using SlotDraw_t = void(__fastcall*)(void* model, void* edx, const float* pos);
 using LodSelect_t = bool(__fastcall*)(void* model);
@@ -64,6 +67,21 @@ std::atomic<int> g_pc_calls{0}, g_pc_stock{0}, g_pc_extra{0}, g_areas_raised{0};
 draw_range::CallerTable g_callers;
 SRWLOCK g_callers_lock = SRWLOCK_INIT;
 std::atomic<int> g_slot_far{0}, g_slot_near{0}, g_lod_cull_bg{0}, g_lod_cull_other{0};
+std::atomic<int> g_slot_far_onscreen{0}, g_gpu_in_slot{0}, g_gpu_in_far_slot{0};
+std::atomic<unsigned> g_window_seq{0};
+draw_range::SampleGate g_sample_gate;
+struct FarSample {
+    bool valid = false;
+    float dist = 0, radius = 0;
+    int lods = 0, lod = 0;
+} g_sample;
+thread_local int t_in_slot = 0;  // 0 outside a slot draw, 1 inside, 2 inside for a model beyond the foreground far plane
+void* g_dev_di = nullptr;
+void* g_dev_draw = nullptr;
+using DevDrawIndexed_t = void(__stdcall*)(void* dev, UINT index_count, UINT start_index, INT base_vertex);
+using DevDraw_t = void(__stdcall*)(void* dev, UINT vertex_count, UINT start_vertex);
+DevDrawIndexed_t o_DevDrawIndexed = nullptr;
+DevDraw_t o_DevDraw = nullptr;
 int g_last_list = 0;  // engine list count at the last background EndScene (render thread)
 
 template <typename T>
@@ -202,6 +220,9 @@ int engine_list_count(void* engine) {
 
 static void reset_path_counters() {
     g_slot_far = g_slot_near = g_lod_cull_bg = g_lod_cull_other = 0;
+    g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = 0;
+    g_sample.valid = false;
+    g_window_seq.fetch_add(1);
     AcquireSRWLockExclusive(&g_callers_lock);
     g_callers.clear();
     ReleaseSRWLockExclusive(&g_callers_lock);
@@ -224,6 +245,10 @@ static void log_paths(double frames) {
     }
     LOG("draw range probe: paths slot draws beyond fg far %.1f, inside %.1f; LOD culls beyond fg far: background cam %.1f, other cam %.1f; extra-pass callers: %s",
         g_slot_far.load() / frames, g_slot_near.load() / frames, g_lod_cull_bg.load() / frames, g_lod_cull_other.load() / frames, n ? callers : "none");
+    LOG("draw range probe: paths on-screen %.1f of %.1f far slot draws; gpu draws inside slot draws %.1f (far models %.1f)",
+        g_slot_far_onscreen.load() / frames, g_slot_far.load() / frames, g_gpu_in_slot.load() / frames, g_gpu_in_far_slot.load() / frames);
+    const FarSample smp = g_sample;
+    if (smp.valid) LOG("draw range probe: paths sample far on-screen model: distance %.0f, radius %.1f, LOD count %d, LOD index %d", smp.dist, smp.radius, smp.lods, smp.lod);
 }
 
 void draw_range_probe_reset_window() { g_window_reset.store(true); }
@@ -352,10 +377,92 @@ bool model_beyond_fg(const float* pos) {
     }
 }
 
-// Probe only: counts the immediate-draw model slot calls, split by distance from the camera.
+void note_gpu_draw() {
+    if (t_in_slot == 0) return;
+    g_gpu_in_slot.fetch_add(1, std::memory_order_relaxed);
+    if (t_in_slot == 2) g_gpu_in_far_slot.fetch_add(1, std::memory_order_relaxed);
+}
+void __stdcall h_DevDrawIndexed(void* dev, UINT count, UINT start, INT base) {
+    note_gpu_draw();
+    o_DevDrawIndexed(dev, count, start, base);
+}
+void __stdcall h_DevDraw(void* dev, UINT count, UINT start) {
+    note_gpu_draw();
+    o_DevDraw(dev, count, start);
+}
+
+bool read_device_functions(HMODULE gfx, void*& draw_indexed, void*& draw) {
+    __try {
+        const BYTE* rast = read_at<const BYTE*>(gfx, kRasterizerGlobal);
+        if (!rast) return false;
+        void** dev = read_at<void**>(rast, 8);
+        if (!dev) return false;
+        void** vtable = *reinterpret_cast<void***>(dev);
+        draw_indexed = vtable[8];
+        draw = vtable[9];
+        return draw_indexed && draw;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Probe: hooks the game device's DrawIndexed and Draw functions once (first slot draw). Another hook on the same
+// function (Hud Clip) makes this fail: the log says so, and the gpu counters stay 0.
+void ensure_device_hooks() {
+    static std::atomic<bool> tried{false};
+    if (tried.exchange(true)) return;
+    void *di = nullptr, *dr = nullptr;
+    const HMODULE gfx = g_gfx;
+    if (!gfx || !read_device_functions(gfx, di, dr)) {
+        LOG("draw range probe: no D3D10 device found; gpu draw counts are off");
+        return;
+    }
+    MH_STATUS s = MH_CreateHook(di, reinterpret_cast<void*>(&h_DevDrawIndexed), reinterpret_cast<void**>(&o_DevDrawIndexed));
+    if (s == MH_OK) s = MH_CreateHook(dr, reinterpret_cast<void*>(&h_DevDraw), reinterpret_cast<void**>(&o_DevDraw));
+    if (s == MH_OK) s = MH_EnableHook(di);
+    if (s == MH_OK) s = MH_EnableHook(dr);
+    LOG("draw range probe: ID3D10Device::DrawIndexed %p / Draw %p hooked: %s", di, dr, MH_StatusToString(s));
+    if (s != MH_OK) {
+        MH_RemoveHook(di);
+        MH_RemoveHook(dr);
+        return;
+    }
+    g_dev_di = di;
+    g_dev_draw = dr;
+}
+
+// The game's frustum test of the current camera for a model: true when inside. False on a fault.
+bool model_on_screen(void* model) {
+    __try {
+        void* cam = read_at<void*>(g_gfx, kCameraGlobal);
+        if (!cam) return false;
+        const auto slot = read_at<FrustumSlot_t>(*reinterpret_cast<void**>(cam), kCamFrustumSlot);
+        const BYTE* m = static_cast<const BYTE*>(model);
+        return slot(cam, m + 0x80, m + kModelPos, m + 0x28) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Probe only: counts the immediate-draw model slot calls, split by distance from the camera, how many far ones are in
+// the view, the GPU draws they make, and one far on-screen sample per window.
 void __fastcall h_SlotDraw(void* model, void* edx, const float* pos) {
-    (model_beyond_fg(pos) ? g_slot_far : g_slot_near).fetch_add(1, std::memory_order_relaxed);
+    ensure_device_hooks();
+    const bool far_model = model_beyond_fg(pos);
+    (far_model ? g_slot_far : g_slot_near).fetch_add(1, std::memory_order_relaxed);
+    if (far_model && model_on_screen(model)) {
+        g_slot_far_onscreen.fetch_add(1, std::memory_order_relaxed);
+        if (g_sample_gate.take(g_window_seq.load(std::memory_order_relaxed))) {
+            __try {
+                g_sample = {true, std::sqrt(pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]), read_at<float>(model, kModelRadius),
+                            read_at<short>(model, kModelLodCount), read_at<short>(model, 0x52)};
+            } __except (EXCEPTION_EXECUTE_HANDLER) {
+            }
+        }
+    }
+    t_in_slot = far_model ? 2 : 1;
     o_SlotDraw(model, edx, pos);
+    t_in_slot = 0;
 }
 
 // Probe only: counts LOD selects that cull (LOD -1) a model beyond the foreground far plane, by camera kind.
@@ -512,6 +619,11 @@ void install_area_hook(AreaHook& h, void* detour) {
 }
 
 void remove_hooks(HMODULE gfx) {
+    if (g_dev_di) {
+        MH_RemoveHook(g_dev_di);
+        MH_RemoveHook(g_dev_draw);
+        g_dev_di = g_dev_draw = nullptr;
+    }
     for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva, kSlotDrawRva, kLodSelectRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(gfx, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
