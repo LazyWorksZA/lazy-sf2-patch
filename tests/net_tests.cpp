@@ -1669,6 +1669,8 @@ void draw_range_logic_tests() {
                    dr::fade_target(DrawRange::Far, INFINITY, 6, tile) == 10000.0f &&
                    dr::fade_target(DrawRange::Far, 1.0f, 6, tile) == 10000.0f && dr::fade_target(DrawRange::Max, 99.0f, 8, tile) == 14000.0f,
                "fade target: invalid focal -> (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 500.0f, 6, tile) == 6000.0f && dr::fade_target(DrawRange::Max, 300.0f, 8, tile) == 6000.0f,
+               "fade target: never below the stock end");
         expect(dr::fade_target(DrawRange::Far, 2217.0f, 1, tile) == 0.0f && dr::fade_target(DrawRange::Far, 2217.0f, 6, 0.0f) == 0.0f,
                "fade target: rings below 2 or no tile -> 0");
         expect(dr::min_pixels(DrawRange::Stock) == 0.0f && dr::min_pixels(DrawRange::Far) == 1.5f && dr::min_pixels(DrawRange::Max) == 0.75f,

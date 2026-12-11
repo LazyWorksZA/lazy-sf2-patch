@@ -1,5 +1,5 @@
-// Draw Range: the model pre-check lets far objects into the draw list (Far, Max). SetCamera learns the foreground far
-// plane from the foreground pass camera. EndScene only feeds probe diagnostics. Fixed RVAs in GraphicsEngineDX10.dll.
+// Draw Range: TerrainEngine (object rings, terrain object fade, tile skip), GraphicsEngineDX10 (model pre-check, SetCamera
+// foreground far plane; EndScene only for the probe), SingleMission and Campaign (target-area gates). Fixed RVAs.
 // See lazy-sf2-recon: draw-range-recon-2.md §2.3, §3.
 #include <windows.h>
 #include <intrin.h>
@@ -712,6 +712,7 @@ void __fastcall h_TerrainFade(void* self, void* edx, void* obj, float fade) {
 // See lazy-sf2-recon: rings-recon.md findings 1, 4.
 using TerrainCreate_t = int(__fastcall*)(void* self, void* edx, DWORD* block, float f);
 TerrainCreate_t o_TerrainCreate = nullptr;
+std::atomic<bool> g_fade_skip_logged{false};  // the ObjectsFade-off line is logged once per flight
 std::atomic<int> g_live_rings{0}, g_live_fade_flag{0};  // after the last terrain create; for the foreground far range
 std::atomic<double> g_live_tile{0.0};
 constexpr BYTE kTerrainCreatePrologue[11] = {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x57, 0x8b, 0xd9, 0x8b, 0x0d};
@@ -745,6 +746,7 @@ int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
     // A new terrain has stock materials: forget the fade end of the last one, and the live values until this create has succeeded.
     g_fade_end.store(0.0f, std::memory_order_relaxed);
     g_fade_modified.store(false);
+    g_fade_skip_logged.store(false);
     if (r == 0) {
         g_live_rings.store(0, std::memory_order_relaxed);
         g_live_tile.store(0.0, std::memory_order_relaxed);
@@ -803,8 +805,12 @@ int write_terrain_fade(HMODULE te, float end) {
 void update_terrain_fade(float focal_px) {
     const HMODULE te = g_area_hooks[3].hooked;
     const int rings = g_live_rings.load(std::memory_order_relaxed);
-    if (!te || rings < 2 || g_live_fade_flag.load(std::memory_order_relaxed) == 0) return;
+    if (!te || rings < 2) return;
     const config::DrawRange mode = config::draw_range();
+    if (g_live_fade_flag.load(std::memory_order_relaxed) == 0) {
+        if (mode != config::DrawRange::Stock && !g_fade_skip_logged.exchange(true)) LOG("draw range: ObjectsFade is off in this flight, terrain fade step skipped");
+        return;
+    }
     const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)));
     if (!(want > 0.0f)) return;
     static config::DrawRange logged = config::DrawRange::Stock;
@@ -815,7 +821,7 @@ void update_terrain_fade(float focal_px) {
         g_fade_modified.store(false);
     } else {
         if (!draw_range::fade_changed(g_fade_end.load(std::memory_order_relaxed), want)) return;
-        if (write_terrain_fade(te, want) < 0) return;
+        if (write_terrain_fade(te, want) <= 0) return;
         g_fade_modified.store(true);
         g_fade_end.store(want, std::memory_order_relaxed);
     }

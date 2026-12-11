@@ -1042,7 +1042,7 @@ std::atomic<bool> g_text_done{false};
 const wchar_t* our_text(const wchar_t* key) {
     if (!key) return nullptr;
     if (wcscmp(key, kHintKey) == 0) return kHintText;
-    if (wcscmp(key, kDrawRangeHintKey) == 0) return L"Stock, Far or Max: draw distant objects that stock drops.";
+    if (wcscmp(key, kDrawRangeHintKey) == 0) return L"Stock, Far or Max: towns, trees and objects stay visible further. Applies from the next flight.";
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";

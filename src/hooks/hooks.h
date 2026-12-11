@@ -112,8 +112,9 @@ void pilot_twist_apply_setting();
 void head_fov_on_modules_loaded();
 
 /// <summary>
-/// Draw Range (draw_range.cpp): once GraphicsEngineDX10 and FlightEngine are loaded, hooks the model pre-check (a pass-through
-/// while the setting is Stock) and, only with the probe, EndScene diagnostics. Module watch callback, maybe under the loader lock.
+/// Draw Range (draw_range.cpp): as each of TerrainEngine, GraphicsEngineDX10, SingleMission and Campaign loads, hooks the terrain
+/// rings, fade and tile skip, the model pre-check and SetCamera, and the target-area gates. All pass through while the setting is
+/// Stock. Module watch callback, maybe under the loader lock.
 /// </summary>
 void draw_range_on_modules_loaded();
 

@@ -15,7 +15,7 @@ namespace {
 constexpr DWORD kMnuStamp = 0x51d21fc1, kMnuSize = 0x41000;
 constexpr DWORD kRectDropdownCopyRva = 0x10130;  // ListField dropdown component: copy the item rect (this = item+0x77c)
 constexpr int kMenuGetItem = 0x28 / 4;           // int GetItem(int id, int type, Control** out)
-constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update, once per frame (recon-notes §42.1)
+constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update, once per frame (recon-notes section 42.1)
 constexpr int kBarIface = 14;                    // TEXTLIST interface type
 constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
 constexpr int kPageDetailLevelOff = 0x24;         // Graphics page: the Graphics Detail Level (0..4), set by the stock click handler
