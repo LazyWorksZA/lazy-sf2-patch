@@ -265,6 +265,25 @@ static void log_paths(double frames) {
 
 void draw_range_probe_reset_window() { g_window_reset.store(true); }
 
+static LONGLONG g_present_enter = 0;
+static double g_present_ms = 0;
+
+void draw_range_present_enter() {
+    if (!g_probe) return;
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    g_present_enter = t.QuadPart;
+}
+
+void draw_range_present_leave() {
+    if (!g_probe || g_present_enter == 0) return;
+    LARGE_INTEGER t{}, freq{};
+    QueryPerformanceCounter(&t);
+    QueryPerformanceFrequency(&freq);
+    g_present_ms += 1000.0 * static_cast<double>(t.QuadPart - g_present_enter) / static_cast<double>(freq.QuadPart);
+    g_present_enter = 0;
+}
+
 void draw_range_on_present() {
     if (!g_probe) return;
     LARGE_INTEGER t{}, freq{};
@@ -273,6 +292,7 @@ void draw_range_on_present() {
     const ULONGLONG now = GetTickCount64();
     if (g_window_reset.exchange(false)) {
         g_frame_ms = 0;
+        g_present_ms = 0;
         g_frames = 0;
         g_bg_passes = 0;
         g_far_drawn = 0;
@@ -291,14 +311,16 @@ void draw_range_on_present() {
         if (g_frames > 0) {
             const double ms = g_frame_ms / g_frames;
             const double f = g_frames;
-            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f",
+            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms",
                 ms, 1000.0 / ms, g_last_list, static_cast<double>(g_far_drawn) / f, static_cast<double>(g_bg_passes) / f,
-                g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f);
+                g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f,
+                ms - g_present_ms / f);
             log_paths(f);
         }
         g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
         reset_path_counters();
         g_frame_ms = 0;
+        g_present_ms = 0;
         g_frames = 0;
         g_bg_passes = 0;
         g_far_drawn = 0;

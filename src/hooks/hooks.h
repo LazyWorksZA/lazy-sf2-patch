@@ -266,6 +266,9 @@ const wchar_t* probe_output_dir();
 
 /// <summary>Draw Range probe (draw_range.cpp): counts real frames (called at the top of Present); no-op unless the probe is on.</summary>
 void draw_range_on_present();
+/// <summary>Probe only: brackets the original Present, to time the frame's work apart from Present.</summary>
+void draw_range_present_enter();
+void draw_range_present_leave();
 /// <summary>Starts the probe's frame window afresh (after a Draw Range switch).</summary>
 void draw_range_probe_reset_window();
 
