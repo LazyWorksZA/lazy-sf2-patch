@@ -33,6 +33,8 @@ constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
 constexpr DWORD kRasterizerGlobal = 0x78a30;  // pointer global; the D3D10 device is *(rasterizer+8)
 constexpr int kCamFrustumSlot = 0x5c;  // vtable byte offset: thiscall(cam, model+0x80, model+0x1c, model+0x28) -> int, RET 0xc; 0 = outside
+constexpr DWORD kSetMaterialRva = 0x32fe0;  // thiscall(effect, material*), RET 4; 0 = unbind
+constexpr DWORD kFadeMirror = 0x784ac;  // g_FadeDistance mirror: start, end, 1 / (end - start)
 constexpr DWORD kSlotDrawRva = 0x1cec0;  // thiscall(model, const float pos[3]), RET 4: set position, draw now
 constexpr DWORD kLodSelectRva = 0x1c8a0;  // fastcall(model) -> bool; model+0x52 = LOD, -1 culled
 constexpr DWORD kModelDrawRva = 0x1da80;  // fastcall(model), no stack arguments
@@ -51,6 +53,9 @@ using LodSelect_t = bool(__fastcall*)(void* model);
 Precheck_t o_Precheck = nullptr;
 SlotDraw_t o_SlotDraw = nullptr;
 LodSelect_t o_LodSelect = nullptr;
+using SetMaterial_t = void(__fastcall*)(void* self, void* edx, const unsigned* material);
+SetMaterial_t o_SetMaterial = nullptr;
+std::atomic<int> g_fade_materials{0};  // SetMaterial calls with material flag 0x2000 (probe window)
 SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
@@ -220,7 +225,7 @@ int engine_list_count(void* engine) {
 
 static void reset_path_counters() {
     g_slot_far = g_slot_near = g_lod_cull_bg = g_lod_cull_other = 0;
-    g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = 0;
+    g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = g_fade_materials = 0;
     g_sample.valid = false;
     g_window_seq.fetch_add(1);
     AcquireSRWLockExclusive(&g_callers_lock);
@@ -247,6 +252,13 @@ static void log_paths(double frames) {
         g_slot_far.load() / frames, g_slot_near.load() / frames, g_lod_cull_bg.load() / frames, g_lod_cull_other.load() / frames, n ? callers : "none");
     LOG("draw range probe: paths on-screen %.1f of %.1f far slot draws; gpu draws inside slot draws %.1f (far models %.1f)",
         g_slot_far_onscreen.load() / frames, g_slot_far.load() / frames, g_gpu_in_slot.load() / frames, g_gpu_in_far_slot.load() / frames);
+    float fade[3] = {0, 0, 0};
+    __try {
+        for (int i = 0; i < 3; ++i) fade[i] = read_at<float>(g_gfx, kFadeMirror + 4 * i);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f", fade[0],
+        fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load());
     const FarSample smp = g_sample;
     if (smp.valid) LOG("draw range probe: paths sample far on-screen model: distance %.0f, radius %.1f, LOD count %d, LOD index %d", smp.dist, smp.radius, smp.lods, smp.lod);
 }
@@ -465,6 +477,15 @@ void __fastcall h_SlotDraw(void* model, void* edx, const float* pos) {
     t_in_slot = 0;
 }
 
+// Probe only: counts materials set with the distance fade flag (0x2000).
+void __fastcall h_SetMaterial(void* self, void* edx, const unsigned* material) {
+    __try {
+        if (material && (*material & 0x2000u)) g_fade_materials.fetch_add(1, std::memory_order_relaxed);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    o_SetMaterial(self, edx, material);
+}
+
 // Probe only: counts LOD selects that cull (LOD -1) a model beyond the foreground far plane, by camera kind.
 bool __fastcall h_LodSelect(void* model) {
     const bool r = o_LodSelect(model);
@@ -514,15 +535,16 @@ struct AreaHook {
     const wchar_t* module;
     const char* name;
     DWORD stamp, size, rva, zoom2_rva, far2_rva;
-    AreaQueue_t original;
+    AreaQueue_t original;  // unused for the terrain fade entry (its trampoline is o_TerrainFade)
     HMODULE hooked;  // image our hook belongs to
     HMODULE bad;     // image already found unusable
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[2] = {
+AreaHook g_area_hooks[3] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
@@ -569,6 +591,21 @@ void restore_areas(void* self, AreaHook& h) {
     h.store.clear();
 }
 
+// Probe only: TerrainEngine +0x40a0 (thiscall on terrain+0x720, RET 8; called only from +0x4cb0) sets the terrain material fade.
+using TerrainFade_t = void(__fastcall*)(void* self, void* edx, void* obj, float fade);
+TerrainFade_t o_TerrainFade = nullptr;
+constexpr BYTE kTerrainFadePrologue[7] = {0x55, 0x8b, 0xec, 0x6a, 0xff, 0x64, 0xa1};
+void __fastcall h_TerrainFade(void* self, void* edx, void* obj, float fade) {
+    __try {
+        const BYTE* terrain = static_cast<const BYTE*>(self) - 0x720;
+        LOG("draw range probe: terrain fade %.1f m (rings %d, tile %.1f, +0x5c %d)", static_cast<double>(fade), read_at<int>(terrain, 0x7c4),
+            read_at<double>(terrain, 0xf8), read_at<int>(terrain, 0x5c));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        LOG("draw range probe: terrain fade %.1f m (terrain object unreadable)", static_cast<double>(fade));
+    }
+    o_TerrainFade(self, edx, obj, fade);
+}
+
 template <int N>
 void __fastcall h_AreaQueue(void* self, void* edx, float split) {
     AreaHook& h = g_area_hooks[N];
@@ -595,7 +632,7 @@ bool module_still_loaded(HMODULE base, const wchar_t* name) {
 }
 
 // Hooks one area queue function when its DLL is loaded (or loaded again). Caller holds g_install_lock.
-void install_area_hook(AreaHook& h, void* detour) {
+void install_area_hook(AreaHook& h, void* detour, void** original, const BYTE* prologue, size_t prologue_len) {
     HMODULE mod = GetModuleHandleW(h.module);
     if (!mod || mod == h.bad) return;
     const bool build_ok = is_expected_build(mod, h.stamp, h.size, h.name);
@@ -607,13 +644,13 @@ void install_area_hook(AreaHook& h, void* detour) {
         h.hooked = nullptr;
     }
     MH_STATUS s = MH_ERROR_NOT_EXECUTABLE;
-    if (build_ok && std::memcmp(entry, kAreaPrologue, sizeof(kAreaPrologue)) == 0) {
+    if (build_ok && std::memcmp(entry, prologue, prologue_len) == 0) {
         MH_RemoveHook(at_rva(mod, h.rva));  // an entry left by an earlier image at this base (MH_ERROR_NOT_CREATED is expected)
-        s = MH_CreateHook(at_rva(mod, h.rva), detour, reinterpret_cast<void**>(&h.original));
+        s = MH_CreateHook(at_rva(mod, h.rva), detour, original);
         if (s == MH_OK) s = MH_EnableHook(at_rva(mod, h.rva));
         if (s != MH_OK) MH_RemoveHook(at_rva(mod, h.rva));
     }
-    LOG("draw range: target area hook at %s+0x%lx: %s", h.name, h.rva, MH_StatusToString(s));
+    LOG("draw range: hook at %s+0x%lx: %s", h.name, h.rva, MH_StatusToString(s));
     if (s == MH_OK) h.hooked = mod;
     else h.bad = mod;
 }
@@ -624,7 +661,7 @@ void remove_hooks(HMODULE gfx) {
         MH_RemoveHook(g_dev_draw);
         g_dev_di = g_dev_draw = nullptr;
     }
-    for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva, kSlotDrawRva, kLodSelectRva}) {
+    for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva, kSlotDrawRva, kLodSelectRva, kSetMaterialRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(gfx, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
     }
@@ -649,11 +686,14 @@ bool install_hooks(HMODULE gfx) {
     if (s == MH_OK && g_probe)
         s = MH_CreateHook(at_rva(gfx, kSlotDrawRva), reinterpret_cast<void*>(&h_SlotDraw), reinterpret_cast<void**>(&o_SlotDraw));
     if (s == MH_OK && g_probe)
+        s = MH_CreateHook(at_rva(gfx, kSetMaterialRva), reinterpret_cast<void*>(&h_SetMaterial), reinterpret_cast<void**>(&o_SetMaterial));
+    if (s == MH_OK && g_probe)
         s = MH_CreateHook(at_rva(gfx, kLodSelectRva), reinterpret_cast<void*>(&h_LodSelect), reinterpret_cast<void**>(&o_LodSelect));
     if (s == MH_OK) {
         if (g_probe) {
             MH_QueueEnableHook(at_rva(gfx, kSlotDrawRva));
             MH_QueueEnableHook(at_rva(gfx, kLodSelectRva));
+            MH_QueueEnableHook(at_rva(gfx, kSetMaterialRva));
         }
         MH_STATUS q = MH_QueueEnableHook(at_rva(gfx, kPrecheckRva));
         (void)q;  // reported by MH_ApplyQueued
@@ -672,8 +712,10 @@ bool install_hooks(HMODULE gfx) {
 // Module watch (maybe under the loader lock): reads no settings.
 void draw_range_on_modules_loaded() {
     AcquireSRWLockExclusive(&g_install_lock);
-    install_area_hook(g_area_hooks[0], reinterpret_cast<void*>(&h_AreaQueue<0>));
-    install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>));
+    install_area_hook(g_area_hooks[0], reinterpret_cast<void*>(&h_AreaQueue<0>), reinterpret_cast<void**>(&g_area_hooks[0].original), kAreaPrologue, sizeof(kAreaPrologue));
+    install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>), reinterpret_cast<void**>(&g_area_hooks[1].original), kAreaPrologue, sizeof(kAreaPrologue));
+    if (probe_output_dir() != nullptr)
+        install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
     ReleaseSRWLockExclusive(&g_install_lock);
     HMODULE gfx = GetModuleHandleW(L"GraphicsEngineDX10.dll");
     if (!gfx) return;
