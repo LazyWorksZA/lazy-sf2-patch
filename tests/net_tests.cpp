@@ -1750,16 +1750,16 @@ void draw_range_logic_tests() {
            "rings to apply: never narrower than the block, Stock leaves it, the probe override wins");
     {
         const float tile = 2000.0f;
-        expect(dr::fade_target(DrawRange::Stock, 2217.0f, 4, tile) == 6000.0f, "fade target: Stock is (rings - 1) x tile");
-        expect(dr::fade_target(DrawRange::Far, 2217.0f, 6, tile) == 10000.0f, "fade target: Far 6 rings capped at the ring edge");
-        expect(dr::fade_target(DrawRange::Max, 500.0f, 8, tile) == 8000.0f, "fade target: Max, pixel rule 8000 m under the ring edge");
-        expect(dr::fade_target(DrawRange::Far, 0.0f, 6, tile) == 10000.0f && dr::fade_target(DrawRange::Max, NAN, 8, tile) == 14000.0f &&
-                   dr::fade_target(DrawRange::Far, INFINITY, 6, tile) == 10000.0f &&
-                   dr::fade_target(DrawRange::Far, 1.0f, 6, tile) == 10000.0f && dr::fade_target(DrawRange::Max, 99.0f, 8, tile) == 14000.0f,
+        expect(dr::fade_target(DrawRange::Stock, 2217.0f, 4, tile, 0.0f) == 6000.0f, "fade target: Stock is (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 6, tile, 0.0f) == 10000.0f, "fade target: Far 6 rings capped at the ring edge");
+        expect(dr::fade_target(DrawRange::Max, 500.0f, 8, tile, 0.0f) == 8000.0f, "fade target: Max, pixel rule 8000 m under the ring edge");
+        expect(dr::fade_target(DrawRange::Far, 0.0f, 6, tile, 0.0f) == 10000.0f && dr::fade_target(DrawRange::Max, NAN, 8, tile, 0.0f) == 14000.0f &&
+                   dr::fade_target(DrawRange::Far, INFINITY, 6, tile, 0.0f) == 10000.0f &&
+                   dr::fade_target(DrawRange::Far, 1.0f, 6, tile, 0.0f) == 10000.0f && dr::fade_target(DrawRange::Max, 99.0f, 8, tile, 0.0f) == 14000.0f,
                "fade target: invalid focal -> (rings - 1) x tile");
-        expect(dr::fade_target(DrawRange::Far, 500.0f, 6, tile) == 6000.0f && dr::fade_target(DrawRange::Max, 300.0f, 8, tile) == 6000.0f,
+        expect(dr::fade_target(DrawRange::Far, 500.0f, 6, tile, 0.0f) == 6000.0f && dr::fade_target(DrawRange::Max, 300.0f, 8, tile, 0.0f) == 6000.0f,
                "fade target: never below the stock end");
-        expect(dr::fade_target(DrawRange::Far, 2217.0f, 1, tile) == 0.0f && dr::fade_target(DrawRange::Far, 2217.0f, 6, 0.0f) == 0.0f,
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 1, tile, 0.0f) == 0.0f && dr::fade_target(DrawRange::Far, 2217.0f, 6, 0.0f, 0.0f) == 0.0f,
                "fade target: rings below 2 or no tile -> 0");
         expect(dr::min_pixels(DrawRange::Stock) == 0.0f && dr::min_pixels(DrawRange::Far) == 1.5f && dr::min_pixels(DrawRange::Max) == 0.75f,
                "min pixels: Stock 0, Far 1.5, Max 0.75");
@@ -1776,6 +1776,90 @@ void draw_range_logic_tests() {
     expect(!dr::tile_skip(DrawRange::Far, 1e9f, 0.0f) && !dr::tile_skip(DrawRange::Far, 1e9f, NAN) && !dr::tile_skip(DrawRange::Far, 1e9f, INFINITY) &&
                !dr::tile_skip(DrawRange::Far, NAN, 10000.0f),
            "tile skip: fade end 0 or not finite, or a bad distance -> draw");
+    {
+        auto all = [](int, int) { return true; };
+        std::vector<dr::TileRef> out(20000);
+        float used = 0.0f;
+        const int n = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, all, out.data(), &used);
+        bool outside = true, ascending = true, in_reach = true;
+        for (int i = 0; i < n; ++i) {
+            const int dx = out[i].tx - 50, dy = out[i].ty - 50;
+            if (dx * dx + dy * dy <= 65) outside = false;
+            if (i > 0 && out[i].nearest < out[i - 1].nearest) ascending = false;
+            if (out[i].nearest > 30000.0f) in_reach = false;
+        }
+        expect(n > 8 && outside && ascending && in_reach, "select tiles: outside the disc, ascending, within reach");
+        bool first8 = n >= 8;
+        for (int i = 0; i < 8 && first8; ++i) {
+            const int adx = std::abs(out[i].tx - 50), ady = std::abs(out[i].ty - 50);
+            if (!((adx == 8 && ady == 2) || (adx == 2 && ady == 8)) || std::fabs(out[i].nearest - 15297.0f) > 1.0f) first8 = false;
+        }
+        expect(first8, "select tiles: the first 8 are (+-8, +-2) and (+-2, +-8) at 15297 m");
+        expect(used == 30000.0f, "select tiles: reach_used is the reach when not truncated");
+
+        const int m = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 8, all, out.data(), &used);
+        expect(m == 8 && std::fabs(used - 15297.0f) <= 1.0f, "select tiles: truncated to max_tiles, reach_used is the farthest kept");
+        expect(dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 0, all, out.data(), &used) == 0, "select tiles: max_tiles 0 -> 0");
+
+        const int e = dr::select_tiles(5000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, all, out.data(), &used);
+        bool no_neg = true;
+        for (int i = 0; i < e; ++i)
+            if (out[i].tx < 0) no_neg = false;
+        expect(e > 0 && no_neg, "select tiles: no tile left of the field");
+
+        auto east = [](int tx, int) { return tx >= 50; };
+        const int v = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, east, out.data(), &used);
+        bool only_east = true;
+        for (int i = 0; i < v; ++i)
+            if (out[i].tx < 50) only_east = false;
+        expect(v > 0 && only_east, "select tiles: the visibility predicate filters");
+    }
+    expect(std::fabs(dr::pixel_edge(DrawRange::Max, 4777.0f) - 76432.0f) <= 1.0f && std::fabs(dr::pixel_edge(DrawRange::Far, 2217.0f) - 17736.0f) <= 1.0f &&
+               dr::pixel_edge(DrawRange::Stock, 2217.0f) == 0.0f && dr::pixel_edge(DrawRange::Max, 0.0f) == 0.0f &&
+               dr::pixel_edge(DrawRange::Max, NAN) == 0.0f,
+           "pixel edge: 12 m over the pixel rule; Stock or a bad focal -> 0");
+    expect(dr::fade_target(DrawRange::Max, 4777.0f, 8, 2000.0f, 60000.0f) == 60000.0f && dr::fade_target(DrawRange::Max, 2217.0f, 8, 2000.0f, 0.0f) == 14000.0f,
+           "fade target: the pool reach lifts the ring cap");
+    {
+        dr::SlotTable t;
+        t.reset(2);
+        const dr::TileRef A{1, 1, 0}, B{2, 2, 0}, C{3, 3, 0};
+        int build[4];
+        const dr::TileRef w1[2] = {A, B};
+        expect(t.assign(w1, 2, 1, build, 4) == 2 && build[0] != build[1], "slots: two new tiles, both need a build, in order");
+        const int sa = build[0], sb = build[1];
+        int tx = -1, ty = -1;
+        expect(t.tile_of(sa, tx, ty) == 1 && tx == 1 && ty == 1 && t.tile_of(sb, tx, ty) == 1 && tx == 2 && ty == 2, "slots: tile_of gives the assigned tile");
+        expect(!t.drawable(sa) && !t.drawable(sb), "slots: not drawable before built");
+        t.mark_built(sa);
+        t.mark_built(sb);
+        expect(t.drawable(sa) && t.drawable(sb), "slots: built and wanted -> drawable");
+        const dr::TileRef w2[2] = {B, C};
+        expect(t.assign(w2, 2, 2, build, 4) == 1, "slots: only the new tile needs a build");
+        const int sc = build[0];
+        expect(sc == sa && t.drawable(sb) && !t.drawable(sa) && t.evictions() == 1, "slots: C takes A's slot, B keeps its own and stays drawable");
+        t.mark_built(sc);
+        expect(t.assign(w2, 2, 3, build, 4) == 0 && t.drawable(sc) && t.drawable(sb), "slots: nothing to build once built");
+        const dr::TileRef w3[1] = {C};
+        t.assign(w3, 1, 4, build, 4);
+        expect(!t.drawable(sb) && t.drawable(sc), "slots: a tile not wanted this frame is not drawable");
+        t.assign(w2, 2, 5, build, 4);
+        expect(t.drawable(sb) && t.drawable(sc) && t.evictions() == 1, "slots: wanted again with no other demand keeps its built slot");
+
+        const dr::TileRef D{4, 4, 0}, E{5, 5, 0};
+        t.clear();
+        expect(!t.drawable(sa) && !t.drawable(sb), "slots: clear empties every slot");
+        const dr::TileRef w4[2] = {D, E};
+        expect(t.assign(w4, 2, 6, build, 1) == 1 && build[0] == sa, "slots: max_build limits the build list to the first");
+        expect(t.assign(w4, 2, 7, build, 4) == 2, "slots: the unbuilt ones stay on the list");
+
+        dr::SlotTable one;
+        one.reset(1);
+        const dr::TileRef w5[2] = {A, B};
+        expect(one.assign(w5, 2, 1, build, 4) == 1, "slots: more wanted tiles than slots -> the rest get none");
+        int dummy = 0, dummy2 = 0;
+        expect(one.tile_of(0, dummy, dummy2) == 1 && dummy == 1 && one.tile_of(1, dummy, dummy2) == 0, "slots: slots stay within the reset count");
+    }
     {
         dr::SampleGate g;
         expect(g.take(1) && !g.take(1) && !g.take(1), "sample gate: one sample per window");

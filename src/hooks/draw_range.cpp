@@ -951,7 +951,7 @@ void update_terrain_fade(float focal_px) {
         if (mode != config::DrawRange::Stock && !g_fade_skip_logged.exchange(true)) LOG("draw range: ObjectsFade is off in this flight, terrain fade step skipped");
         return;
     }
-    const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)));
+    const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)), 0.0f);
     if (!(want > 0.0f)) return;
     static config::DrawRange logged = config::DrawRange::Stock;
     if (mode == config::DrawRange::Stock) {

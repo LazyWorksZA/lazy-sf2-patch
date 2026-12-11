@@ -99,4 +99,136 @@ inline int pool_slots(long long budget, int disc_rings, long long tile_bytes) {
     return n < 0 ? 0 : n > kMaxPoolSlots ? kMaxPoolSlots : static_cast<int>(n);
 }
 
+/// <summary>A terrain object tile (grid cell) and the distance from the camera to its nearest point.</summary>
+struct TileRef {
+    int tx, ty;
+    float nearest;
+};
+
+/// <summary>
+/// The tiles to build into the pool: inside the field, outside the object disc around the camera tile, within reach of the camera
+/// and visible, nearest first, at most max_tiles (out must hold that many). reach_used is the farthest kept tile's distance when
+/// the list was cut, else reach. Returns the count.
+/// </summary>
+template <class Visible>
+int select_tiles(double cam_x, double cam_y, float tile, int width, int height, int disc_rings, float reach, int max_tiles, Visible&& visible,
+                 TileRef* out, float* reach_used) {
+    *reach_used = reach;
+    if (max_tiles <= 0 || !(tile > 0.0f) || width <= 0 || height <= 0) return 0;
+    const double t = tile;
+    const int cx = static_cast<int>(std::floor(cam_x / t)), cy = static_cast<int>(std::floor(cam_y / t));
+    const long long r2 = static_cast<long long>(disc_rings) * disc_rings + 1;
+    const int x0 = (std::max)(0, static_cast<int>(std::floor((cam_x - reach) / t)));
+    const int x1 = (std::min)(width - 1, static_cast<int>(std::floor((cam_x + reach) / t)));
+    const int y0 = (std::max)(0, static_cast<int>(std::floor((cam_y - reach) / t)));
+    const int y1 = (std::min)(height - 1, static_cast<int>(std::floor((cam_y + reach) / t)));
+    auto farther = [](const TileRef& a, const TileRef& b) {
+        if (a.nearest != b.nearest) return a.nearest < b.nearest;
+        return a.ty != b.ty ? a.ty < b.ty : a.tx < b.tx;
+    };
+    int n = 0;
+    bool cut = false;
+    for (int ty = y0; ty <= y1; ++ty)
+        for (int tx = x0; tx <= x1; ++tx) {
+            const long long dx = tx - cx, dy = ty - cy;
+            if (dx * dx + dy * dy <= r2) continue;
+            const float nearest = tile_nearest_distance(static_cast<float>(tx * t - cam_x), static_cast<float>(ty * t - cam_y), tile);
+            if (!(nearest <= reach) || !visible(tx, ty)) continue;
+            const TileRef r{tx, ty, nearest};
+            if (n < max_tiles) {
+                out[n++] = r;
+                std::push_heap(out, out + n, farther);
+            } else {
+                cut = true;
+                if (!farther(r, out[0])) continue;
+                std::pop_heap(out, out + n, farther);
+                out[n - 1] = r;
+                std::push_heap(out, out + n, farther);
+            }
+        }
+    std::sort_heap(out, out + n, farther);
+    if (cut && n > 0) *reach_used = out[n - 1].nearest;
+    return n;
+}
+
+/// <summary>
+/// Which pool slot holds which tile. Slots are never moved: a wanted tile keeps its slot, a new one takes a free slot or the slot
+/// whose tile was wanted longest ago (never one wanted this frame). Fixed arrays, no heap.
+/// </summary>
+struct SlotTable {
+    /// <summary>Sets the slot count (clamped to 0..kMaxPoolSlots) and empties every slot.</summary>
+    void reset(int slots) {
+        slots_ = slots < 0 ? 0 : slots > kMaxPoolSlots ? kMaxPoolSlots : slots;
+        clear();
+        evictions_ = 0;
+    }
+    void clear() {
+        for (int i = 0; i < kMaxPoolSlots; ++i) {
+            used_[i] = built_[i] = false;
+            tx_[i] = ty_[i] = 0;
+            last_[i] = 0;
+        }
+    }
+    /// <summary>
+    /// Places the wanted tiles (nearest first) for this frame. Writes up to max_build slots that are wanted and not built, in the order
+    /// of wanted, to build and returns how many. A wanted tile gets no slot when every slot is wanted this frame.
+    /// </summary>
+    int assign(const TileRef* wanted, int n, unsigned frame, int* build, int max_build) {
+        frame_ = frame;
+        int slot_of[kMaxPoolSlots];
+        const int count = n < kMaxPoolSlots ? n : kMaxPoolSlots;
+        for (int k = 0; k < count; ++k) {
+            slot_of[k] = -1;
+            for (int s = 0; s < slots_; ++s)
+                if (used_[s] && tx_[s] == wanted[k].tx && ty_[s] == wanted[k].ty) {
+                    slot_of[k] = s;
+                    last_[s] = frame;
+                    break;
+                }
+        }
+        for (int k = 0; k < count; ++k) {
+            if (slot_of[k] >= 0) continue;
+            int pick = -1;
+            for (int s = 0; s < slots_ && pick < 0; ++s)
+                if (!used_[s]) pick = s;
+            if (pick < 0)
+                for (int s = 0; s < slots_; ++s)
+                    if (last_[s] != frame && (pick < 0 || static_cast<int>(last_[s] - last_[pick]) < 0)) pick = s;
+            if (pick < 0) continue;
+            if (used_[pick]) ++evictions_;
+            used_[pick] = true;
+            built_[pick] = false;
+            tx_[pick] = wanted[k].tx;
+            ty_[pick] = wanted[k].ty;
+            last_[pick] = frame;
+            slot_of[k] = pick;
+        }
+        int nb = 0;
+        for (int k = 0; k < count && nb < max_build; ++k)
+            if (slot_of[k] >= 0 && !built_[slot_of[k]]) build[nb++] = slot_of[k];
+        return nb;
+    }
+    void mark_built(int slot) {
+        if (slot >= 0 && slot < slots_ && used_[slot]) built_[slot] = true;
+    }
+    /// <summary>Built and wanted this frame.</summary>
+    bool drawable(int slot) const { return slot >= 0 && slot < slots_ && used_[slot] && built_[slot] && last_[slot] == frame_; }
+    /// <summary>1 and the tile when the slot holds one, else 0.</summary>
+    int tile_of(int slot, int& tx, int& ty) const {
+        if (slot < 0 || slot >= slots_ || !used_[slot]) return 0;
+        tx = tx_[slot];
+        ty = ty_[slot];
+        return 1;
+    }
+    /// <summary>Probe: how many times a slot that held a tile was given to another.</summary>
+    int evictions() const { return evictions_; }
+
+private:
+    int slots_ = 0, evictions_ = 0;
+    unsigned frame_ = 0;
+    bool used_[kMaxPoolSlots] = {}, built_[kMaxPoolSlots] = {};
+    int tx_[kMaxPoolSlots] = {}, ty_[kMaxPoolSlots] = {};
+    unsigned last_[kMaxPoolSlots] = {};
+};
+
 }  // namespace LazyWorks::SF2Patch::draw_range

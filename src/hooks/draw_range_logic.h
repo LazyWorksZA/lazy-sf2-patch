@@ -191,17 +191,24 @@ constexpr float kMinValidFocal = 100.0f;
 /// <summary>Object size s (m) in the terrain pixel rule: the fade ends where s spans min_pixels on screen.</summary>
 constexpr float kObjectRadius = 12.0f;
 
+/// <summary>The distance at which a 12 m object spans the mode's pixel rule: Stock or an invalid focal length 0.</summary>
+inline float pixel_edge(config::DrawRange mode, float focal_px) {
+    if (mode == config::DrawRange::Stock || !std::isfinite(focal_px) || focal_px < kMinValidFocal) return 0.0f;
+    return kObjectRadius * focal_px / min_pixels(mode);
+}
+
 /// <summary>
 /// The terrain object fade end in metres. Stock or an invalid focal length: the stock (rings - 1) x tile. Otherwise the distance
-/// at which a 12 m object spans min_pixels, capped at the ring edge and never below the stock 4-ring end (3 x tile). 0 when rings &lt; 2 or tile &lt;= 0 (nothing to write).
+/// at which a 12 m object spans min_pixels, capped at the ring edge (or pool_reach when larger; 0 = no pool) and never below the stock 4-ring end (3 x tile). 0 when rings &lt; 2 or tile &lt;= 0 (nothing to write).
 /// </summary>
-inline float fade_target(config::DrawRange mode, float focal_px, int rings, float tile) {
+inline float fade_target(config::DrawRange mode, float focal_px, int rings, float tile, float pool_reach) {
     if (rings < 2 || !(tile > 0.0f) || !std::isfinite(tile)) return 0.0f;
     const float stock = static_cast<float>(rings - 1) * tile;
+    const float cap = pool_reach > stock ? pool_reach : stock;  // the pool builds tiles past the ring edge
     if (mode == config::DrawRange::Stock || !std::isfinite(focal_px) || focal_px < kMinValidFocal) return stock;
     const float px = kObjectRadius * focal_px / min_pixels(mode);
     const float floor_end = 3.0f * tile < stock ? 3.0f * tile : stock;  // never closer than the stock 4-ring end
-    const float e = px < stock ? px : stock;
+    const float e = px < cap ? px : cap;
     return e < floor_end ? floor_end : e;
 }
 
