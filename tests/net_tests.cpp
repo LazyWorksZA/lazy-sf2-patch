@@ -1634,6 +1634,36 @@ void draw_range_logic_tests() {
         expect(dr::ring_override_horizon(8000.0f, 6) == 16000.0f && dr::ring_override_horizon(30000.0f, 6) == 30000.0f, "ring override: horizon is at least (N + 2) x 2000 m");
         expect(dr::rings_for_mode(DrawRange::Stock) == 0 && dr::rings_for_mode(DrawRange::Far) == 6 && dr::rings_for_mode(DrawRange::Max) == 8, "rings for mode: Stock leaves the game value, Far 6, Max 8");
     }
+    expect(dr::rings_to_apply(4, 6, 0) == 6 && dr::rings_to_apply(8, 6, 0) == 8 && dr::rings_to_apply(4, 0, 0) == 0 &&
+               dr::rings_to_apply(4, 8, 3) == 3 && dr::rings_to_apply(10, 6, 12) == 12 && dr::rings_to_apply(0, 6, 0) == 6,
+           "rings to apply: never narrower than the block, Stock leaves it, the probe override wins");
+    {
+        const float tile = 2000.0f;
+        expect(dr::fade_target(DrawRange::Stock, 2217.0f, 4, tile) == 6000.0f, "fade target: Stock is (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 6, tile) == 10000.0f, "fade target: Far 6 rings capped at the ring edge");
+        expect(dr::fade_target(DrawRange::Max, 500.0f, 8, tile) == 8000.0f, "fade target: Max, pixel rule 8000 m under the ring edge");
+        expect(dr::fade_target(DrawRange::Far, 0.0f, 6, tile) == 10000.0f && dr::fade_target(DrawRange::Max, NAN, 8, tile) == 14000.0f &&
+                   dr::fade_target(DrawRange::Far, INFINITY, 6, tile) == 10000.0f,
+               "fade target: invalid focal -> (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 1, tile) == 0.0f && dr::fade_target(DrawRange::Far, 2217.0f, 6, 0.0f) == 0.0f,
+               "fade target: rings below 2 or no tile -> 0");
+        expect(dr::min_pixels(DrawRange::Stock) == 0.0f && dr::min_pixels(DrawRange::Far) == 1.5f && dr::min_pixels(DrawRange::Max) == 0.75f,
+               "min pixels: Stock 0, Far 1.5, Max 0.75");
+    }
+    expect(dr::fade_changed(0.0f, 6000.0f) && !dr::fade_changed(6000.0f, 6050.0f) && dr::fade_changed(6000.0f, 6100.0f),
+           "fade changed: from 0 yes, within 1% no, beyond 1% yes");
+    expect(dr::tile_nearest_distance(-500, -500, 0, 2000) == 0.0f && dr::tile_nearest_distance(3000, 0, 0, 2000) == 3000.0f &&
+               dr::tile_nearest_distance(3000, 4000, 0, 2000) == 5000.0f && dr::tile_nearest_distance(-2500, 0, 0, 2000) == 500.0f,
+           "tile nearest distance: inside, ahead, diagonal, behind");
+    expect(std::fabs(dr::tile_nearest_distance(3000, 4000, 1200, 2000) - 5141.0f) < 1.0f && std::fabs(dr::tile_nearest_distance(3000, 4000, -1200, 2000) - 5141.0f) < 1.0f,
+           "tile nearest distance: height offset either way");
+    expect(!dr::tile_skip(DrawRange::Stock, 1e9f, 10000.0f) && !dr::tile_skip(DrawRange::Far, 9000.0f, 10000.0f) &&
+               !dr::tile_skip(DrawRange::Far, 10000.0f, 10000.0f) && dr::tile_skip(DrawRange::Far, 10001.0f, 10000.0f) &&
+               dr::tile_skip(DrawRange::Max, 10001.0f, 10000.0f),
+           "tile skip: Stock never, Far and Max past the fade end");
+    expect(!dr::tile_skip(DrawRange::Far, 1e9f, 0.0f) && !dr::tile_skip(DrawRange::Far, 1e9f, NAN) && !dr::tile_skip(DrawRange::Far, 1e9f, INFINITY) &&
+               !dr::tile_skip(DrawRange::Far, NAN, 10000.0f),
+           "tile skip: fade end 0 or not finite, or a bad distance -> draw");
     {
         dr::SampleGate g;
         expect(g.take(1) && !g.take(1) && !g.take(1), "sample gate: one sample per window");

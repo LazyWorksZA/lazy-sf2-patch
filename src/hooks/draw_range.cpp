@@ -56,6 +56,9 @@ LodSelect_t o_LodSelect = nullptr;
 using SetMaterial_t = void(__fastcall*)(void* self, void* edx, const unsigned* material);
 SetMaterial_t o_SetMaterial = nullptr;
 std::atomic<int> g_fade_materials{0};  // SetMaterial calls with material flag 0x2000 (probe window)
+std::atomic<float> g_fade_end{0.0f};   // terrain object fade end (m) last written to the materials; 0 = stock, no tile skip
+std::atomic<bool> g_fade_modified{false};  // a Far or Max fade end is in the materials
+std::atomic<int> g_tiles_skipped{0};   // per-tile draws skipped (probe window)
 SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
@@ -225,7 +228,7 @@ int engine_list_count(void* engine) {
 
 static void reset_path_counters() {
     g_slot_far = g_slot_near = g_lod_cull_bg = g_lod_cull_other = 0;
-    g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = g_fade_materials = 0;
+    g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = g_fade_materials = g_tiles_skipped = 0;
     g_sample.valid = false;
     g_window_seq.fetch_add(1);
     AcquireSRWLockExclusive(&g_callers_lock);
@@ -257,8 +260,8 @@ static void log_paths(double frames) {
         for (int i = 0; i < 3; ++i) fade[i] = read_at<float>(g_gfx, kFadeMirror + 4 * i);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f", fade[0],
-        fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load());
+    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f, fade end %.1f m, tiles skipped %.1f per frame",
+        fade[0], fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load(), g_fade_end.load(), g_tiles_skipped.load() / frames);
     const FarSample smp = g_sample;
     if (smp.valid) LOG("draw range probe: paths sample far on-screen model: distance %.0f, radius %.1f, LOD count %d, LOD index %d", smp.dist, smp.radius, smp.lods, smp.lod);
 }
@@ -641,12 +644,25 @@ bool read_camera_fields(void* cam, float& cam_near, float& cam_far) {
     }
 }
 
+void update_terrain_fade(float focal_px);  // defined after the terrain hooks
+
+bool read_focal(void* cam, float& focal_px) {
+    __try {
+        focal_px = read_at<float>(cam, kCamFocal);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // Learns the foreground far plane when the game sets a foreground camera (EndScene never runs with it current).
 void __fastcall h_SetCamera(void* self, void* edx, void* cam) {
     float cam_near = 0, cam_far = 0;
     if (cam && read_camera_fields(cam, cam_near, cam_far) && draw_range::is_foreground_camera(cam_near, cam_far)) {
         const float old = g_fg_far.exchange(cam_far);
         if (std::fabs(old - cam_far) > 1.0f) LOG("draw range: foreground far plane %.1f", cam_far);
+        float focal = 0;
+        if (read_focal(cam, focal)) update_terrain_fade(focal);
         if (g_probe) {
             const HMODULE gfx = g_gfx;
             g_kinds[1] = {true, cam_near, cam_far, gfx ? read_fog(gfx, kFogStart) : 0.0f, gfx ? read_fog(gfx, kFogEnd) : 0.0f};
@@ -671,11 +687,12 @@ struct AreaHook {
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[4] = {
+AreaHook g_area_hooks[5] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xeb40, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xc920, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
@@ -748,17 +765,17 @@ std::atomic<double> g_live_tile{0.0};
 constexpr BYTE kTerrainCreatePrologue[11] = {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x57, 0x8b, 0xd9, 0x8b, 0x0d};
 int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
     const config::DrawRange mode = config::draw_range();
-    int rings = 0;
+    int probe_rings = 0;
     if (g_probe) {
         char env[16] = "";
         GetEnvironmentVariableA("LAZYSF2_PROBE_RINGS", env, sizeof(env));
-        rings = draw_range::parse_probe_rings(env);
+        probe_rings = draw_range::parse_probe_rings(env);
     }
-    if (rings == 0) rings = draw_range::rings_for_mode(mode);
     __try {
         float horizon = 0;
         std::memcpy(&horizon, &block[0], 4);
-        if (rings != 0) {
+        const int rings = draw_range::rings_to_apply(static_cast<int>(block[2]), draw_range::rings_for_mode(mode), probe_rings);
+        if (rings != 0 && rings != static_cast<int>(block[2])) {
             horizon = draw_range::ring_override_horizon(horizon, rings);
             std::memcpy(&block[0], &horizon, 4);
             block[2] = static_cast<DWORD>(rings);
@@ -773,11 +790,21 @@ int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     const int r = o_TerrainCreate(self, edx, block, f);
+    // A new terrain has stock materials: forget the fade end of the last one, and the live values until this create has succeeded.
+    g_fade_end.store(0.0f, std::memory_order_relaxed);
+    g_fade_modified.store(false);
+    if (r == 0) {
+        g_live_rings.store(0, std::memory_order_relaxed);
+        g_live_tile.store(0.0, std::memory_order_relaxed);
+        g_live_fade_flag.store(0, std::memory_order_relaxed);
+    }
     __try {
         const BYTE* t = static_cast<const BYTE*>(self);
-        g_live_rings.store(read_at<int>(t, 0x7c4), std::memory_order_relaxed);
-        g_live_tile.store(read_at<double>(t, 0xf8), std::memory_order_relaxed);
-        g_live_fade_flag.store(read_at<int>(t, 0x5c), std::memory_order_relaxed);
+        if (r != 0) {
+            g_live_rings.store(read_at<int>(t, 0x7c4), std::memory_order_relaxed);
+            g_live_tile.store(read_at<double>(t, 0xf8), std::memory_order_relaxed);
+            g_live_fade_flag.store(read_at<int>(t, 0x5c), std::memory_order_relaxed);
+        }
         if (g_probe)
         LOG("draw range probe: terrain created (result %d): +0x3c %.1f, +0x44 %d, R1 +0x7ac %d, rings +0x7c4 %d, +0x5c %d, tile %.1f; clamp (a) input not read",
             r, static_cast<double>(read_at<float>(t, 0x3c)), read_at<int>(t, 0x44), read_at<int>(t, 0x7ac), read_at<int>(t, 0x7c4),
@@ -785,6 +812,84 @@ int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return r;
+}
+
+// Terrain object fade (TerrainEngine, foreground camera only). Constants: see lazy-sf2-recon: tileobj-recon.md findings 6, 7.
+constexpr DWORD kTerrainGlobal = 0x3f628;  // pointer to the terrain object
+constexpr int kTerrainTypeCount = 0x728, kTerrainTypeArray = 0x72c, kTerrainTypeStride = 0x71e0;
+constexpr int kSolidBlob = 0x4bf8, kAlphaBlob = 0x5eec, kBlobFlags = 0, kBlobFade = 0x34;
+constexpr unsigned kBlobFadeFlag = 0x2000;
+constexpr int kTileGridA = 0x14, kTileGridB = 0x18, kTileGridH = 0x1c;  // tile node: camera-relative corner x, y and height
+
+/// <summary>Writes the fade end into the solid and alpha material of every ground texture type that has the fade flag. -1 on a fault.</summary>
+int write_terrain_fade(HMODULE te, float end) {
+    int n = 0;
+    __try {
+        const BYTE* terrain = read_at<const BYTE*>(te, kTerrainGlobal);
+        if (!terrain) return 0;
+        const int count = read_at<int>(terrain, kTerrainTypeCount);
+        BYTE* records = read_at<BYTE*>(terrain, kTerrainTypeArray);
+        if (!records || count < 1 || count > 1024) return 0;
+        for (int i = 0; i < count; ++i)
+            for (int off : {kSolidBlob, kAlphaBlob}) {
+                BYTE* blob = records + static_cast<size_t>(i) * kTerrainTypeStride + off;
+                if (read_at<unsigned>(blob, kBlobFlags) & kBlobFadeFlag) {
+                    *reinterpret_cast<float*>(blob + kBlobFade) = end;
+                    ++n;
+                }
+            }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return n;
+}
+
+/// <summary>
+/// Sets the terrain object fade end for the mode and the foreground focal length, when the flight started with ObjectsFade on.
+/// Stock writes once, to undo a Far or Max write. Render thread.
+/// </summary>
+void update_terrain_fade(float focal_px) {
+    const HMODULE te = g_area_hooks[3].hooked;
+    const int rings = g_live_rings.load(std::memory_order_relaxed);
+    if (!te || rings < 2 || g_live_fade_flag.load(std::memory_order_relaxed) == 0) return;
+    const config::DrawRange mode = config::draw_range();
+    const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)));
+    if (!(want > 0.0f)) return;
+    static config::DrawRange logged = config::DrawRange::Stock;
+    if (mode == config::DrawRange::Stock) {
+        if (!g_fade_modified.exchange(false)) return;
+        g_fade_end.store(0.0f, std::memory_order_relaxed);
+        write_terrain_fade(te, want);
+    } else {
+        if (!draw_range::fade_changed(g_fade_end.load(std::memory_order_relaxed), want)) return;
+        if (write_terrain_fade(te, want) < 0) return;
+        g_fade_modified.store(true);
+        g_fade_end.store(want, std::memory_order_relaxed);
+    }
+    if (mode != logged) {
+        logged = mode;
+        if (mode == config::DrawRange::Stock) LOG("draw range: terrain fade restored");
+        else LOG("draw range: terrain fade follows the pixel rule (s %.0f m, %g px)", static_cast<double>(draw_range::kObjectRadius), static_cast<double>(draw_range::min_pixels(mode)));
+    }
+}
+
+// TerrainEngine +0xc920 (per object tile per frame; thiscall(terrain, tile node), RET 4, void). May run on worker threads: reads
+// only atomics and the node. A tile wholly past the published fade end is invisible, so it is not drawn.
+using TileDraw_t = void(__fastcall*)(void* self, void* edx, void* node);
+TileDraw_t o_TileDraw = nullptr;
+constexpr BYTE kTileDrawPrologue[12] = {0x55, 0x8b, 0xec, 0x53, 0x56, 0x57, 0x8b, 0x7d, 0x08, 0x8b, 0x5f, 0x28};
+void __fastcall h_TileDraw(void* self, void* edx, void* node) {
+    const config::DrawRange mode = config::draw_range();
+    const float end = g_fade_end.load(std::memory_order_relaxed);
+    if (node && mode != config::DrawRange::Stock && end > 0.0f) {
+        const float nearest = draw_range::tile_nearest_distance(read_at<float>(node, kTileGridA), read_at<float>(node, kTileGridB), read_at<float>(node, kTileGridH),
+                                                                static_cast<float>(g_live_tile.load(std::memory_order_relaxed)));
+        if (draw_range::tile_skip(mode, nearest, end)) {
+            g_tiles_skipped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    o_TileDraw(self, edx, node);
 }
 
 template <int N>
@@ -897,6 +1002,7 @@ void draw_range_on_modules_loaded() {
     install_area_hook(g_area_hooks[0], reinterpret_cast<void*>(&h_AreaQueue<0>), reinterpret_cast<void**>(&g_area_hooks[0].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>), reinterpret_cast<void**>(&g_area_hooks[1].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[3], reinterpret_cast<void*>(&h_TerrainCreate), reinterpret_cast<void**>(&o_TerrainCreate), kTerrainCreatePrologue, sizeof(kTerrainCreatePrologue));
+    install_area_hook(g_area_hooks[4], reinterpret_cast<void*>(&h_TileDraw), reinterpret_cast<void**>(&o_TileDraw), kTileDrawPrologue, sizeof(kTileDrawPrologue));
     if (probe_output_dir() != nullptr) {
         install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
     }

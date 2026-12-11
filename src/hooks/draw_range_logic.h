@@ -175,6 +175,58 @@ inline int rings_for_mode(config::DrawRange mode) {
     return mode == config::DrawRange::Far ? kFarRings : mode == config::DrawRange::Max ? kMaxRings : 0;
 }
 
+/// <summary>
+/// The ring count to write into the terrain block: the probe override when set (greater than 0); 0 (leave the block) for Stock
+/// (mode_rings 0); else the larger of the block's own count and the mode's, so a mode is never narrower than stock.
+/// </summary>
+inline int rings_to_apply(int block_rings, int mode_rings, int probe_rings) {
+    if (probe_rings > 0) return probe_rings;
+    if (mode_rings <= 0) return 0;
+    return block_rings > mode_rings ? block_rings : mode_rings;
+}
+
+/// <summary>Pixel rule of the terrain objects per mode: Stock 0 (no rule), Far 1.5, Max 0.75.</summary>
+inline float min_pixels(config::DrawRange mode) {
+    return mode == config::DrawRange::Far ? 1.5f : mode == config::DrawRange::Max ? 0.75f : 0.0f;
+}
+
+/// <summary>Object size s (m) in the terrain pixel rule: the fade ends where s spans min_pixels on screen.</summary>
+constexpr float kObjectRadius = 12.0f;
+
+/// <summary>
+/// The terrain object fade end in metres. Stock or an invalid focal length: the stock (rings - 1) x tile. Otherwise the distance
+/// at which a 12 m object spans min_pixels, capped at the stock end. 0 when rings &lt; 2 or tile &lt;= 0 (nothing to write).
+/// </summary>
+inline float fade_target(config::DrawRange mode, float focal_px, int rings, float tile) {
+    if (rings < 2 || !(tile > 0.0f) || !std::isfinite(tile)) return 0.0f;
+    const float stock = static_cast<float>(rings - 1) * tile;
+    if (mode == config::DrawRange::Stock || !std::isfinite(focal_px) || focal_px <= 0.0f) return stock;
+    const float px = kObjectRadius * focal_px / min_pixels(mode);
+    return px < stock ? px : stock;
+}
+
+/// <summary>True when the last written fade end is unset (&lt;= 0) or the new one differs by more than 1 %.</summary>
+inline bool fade_changed(float old_end, float new_end) {
+    return old_end <= 0.0f || std::fabs(new_end - old_end) > 0.01f * old_end;
+}
+
+/// <summary>
+/// Distance from the camera to the nearest point of a tile square: corner (rel_a, rel_b) relative to the camera on the two
+/// horizontal axes, size tile x tile, at height offset rel_h.
+/// </summary>
+inline float tile_nearest_distance(float rel_a, float rel_b, float rel_h, float tile) {
+    auto axis = [tile](float c) { return c > 0.0f ? c : (c + tile < 0.0f ? -(c + tile) : 0.0f); };
+    const float a = axis(rel_a), b = axis(rel_b);
+    return std::sqrt(a * a + b * b + rel_h * rel_h);
+}
+
+/// <summary>True when a tile is wholly past the published fade end (Far, Max only). False for fade_end &lt;= 0 or non-finite input.</summary>
+inline bool tile_skip(config::DrawRange mode, float nearest, float fade_end) {
+    if (mode == config::DrawRange::Stock) return false;
+    if (!std::isfinite(nearest) || !std::isfinite(fade_end) || fade_end <= 0.0f) return false;
+    return nearest > fade_end;
+}
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;
