@@ -268,8 +268,98 @@ void draw_range_probe_reset_window() { g_window_reset.store(true); }
 static LONGLONG g_present_enter = 0;
 static double g_present_ms = 0;
 
+// Probe: time spent in Sleep/Wait calls on the Present thread (the thread id is set at the first Present).
+// Only that thread touches the accumulators, so they need no lock.
+namespace {
+std::atomic<DWORD> g_present_tid{0};
+LONGLONG g_sleep_ticks = 0, g_wait_ticks = 0;
+int g_sleep_calls = 0, g_wait_calls = 0;
+draw_range::CallerTable g_sleep_callers;
+using Sleep_t = VOID(WINAPI*)(DWORD);
+using SleepEx_t = DWORD(WINAPI*)(DWORD, BOOL);
+using Wait_t = DWORD(WINAPI*)(HANDLE, DWORD);
+using WaitEx_t = DWORD(WINAPI*)(HANDLE, DWORD, BOOL);
+Sleep_t o_Sleep = nullptr;
+SleepEx_t o_SleepEx = nullptr;
+Wait_t o_Wait = nullptr;
+WaitEx_t o_WaitEx = nullptr;
+
+inline bool on_present_thread() { return GetCurrentThreadId() == g_present_tid.load(std::memory_order_relaxed); }
+inline LONGLONG qpc_now() {
+    LARGE_INTEGER t{};
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+void note_sleep(const void* ret, LONGLONG t0) {
+    g_sleep_ticks += qpc_now() - t0;
+    ++g_sleep_calls;
+    const void* base = nullptr;
+    unsigned rva = 0;
+    if (resolve_caller(ret, base, rva)) g_sleep_callers.add(base, rva);
+}
+
+VOID WINAPI h_Sleep(DWORD ms) {
+    if (!on_present_thread()) return o_Sleep(ms);
+    const void* const ret = _ReturnAddress();
+    const LONGLONG t0 = qpc_now();
+    o_Sleep(ms);
+    note_sleep(ret, t0);
+}
+DWORD WINAPI h_SleepEx(DWORD ms, BOOL alertable) {
+    if (!on_present_thread()) return o_SleepEx(ms, alertable);
+    const void* const ret = _ReturnAddress();
+    const LONGLONG t0 = qpc_now();
+    const DWORD r = o_SleepEx(ms, alertable);
+    note_sleep(ret, t0);
+    return r;
+}
+DWORD WINAPI h_Wait(HANDLE h, DWORD ms) {
+    if (!on_present_thread()) return o_Wait(h, ms);
+    const LONGLONG t0 = qpc_now();
+    const DWORD r = o_Wait(h, ms);
+    g_wait_ticks += qpc_now() - t0;
+    ++g_wait_calls;
+    return r;
+}
+DWORD WINAPI h_WaitEx(HANDLE h, DWORD ms, BOOL alertable) {
+    if (!on_present_thread()) return o_WaitEx(h, ms, alertable);
+    const LONGLONG t0 = qpc_now();
+    const DWORD r = o_WaitEx(h, ms, alertable);
+    g_wait_ticks += qpc_now() - t0;
+    ++g_wait_calls;
+    return r;
+}
+
+bool hook_k32(const char* name, void* detour, void** original) {
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    void* target = k ? reinterpret_cast<void*>(GetProcAddress(k, name)) : nullptr;
+    if (!target) return false;
+    MH_STATUS s = MH_CreateHook(target, detour, original);
+    if (s == MH_OK) s = MH_EnableHook(target);
+    LOG("draw range probe: kernel32!%s hook: %s", name, MH_StatusToString(s));
+    return s == MH_OK;
+}
+
+void install_sleep_probe() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    hook_k32("Sleep", reinterpret_cast<void*>(&h_Sleep), reinterpret_cast<void**>(&o_Sleep));
+    hook_k32("SleepEx", reinterpret_cast<void*>(&h_SleepEx), reinterpret_cast<void**>(&o_SleepEx));
+    hook_k32("WaitForSingleObject", reinterpret_cast<void*>(&h_Wait), reinterpret_cast<void**>(&o_Wait));
+    hook_k32("WaitForSingleObjectEx", reinterpret_cast<void*>(&h_WaitEx), reinterpret_cast<void**>(&o_WaitEx));
+}
+
+void reset_sleep_counters() {
+    g_sleep_ticks = g_wait_ticks = 0;
+    g_sleep_calls = g_wait_calls = 0;
+    g_sleep_callers.clear();
+}
+}  // namespace
+
 void draw_range_present_enter() {
     if (!g_probe) return;
+    if (g_present_tid.load(std::memory_order_relaxed) == 0) g_present_tid.store(GetCurrentThreadId());
     LARGE_INTEGER t{};
     QueryPerformanceCounter(&t);
     g_present_enter = t.QuadPart;
@@ -284,6 +374,21 @@ void draw_range_present_leave() {
     g_present_enter = 0;
 }
 
+static double tick_ms(LONGLONG ticks) {
+    LARGE_INTEGER freq{};
+    QueryPerformanceFrequency(&freq);
+    return 1000.0 * static_cast<double>(ticks) / static_cast<double>(freq.QuadPart);
+}
+
+static void log_sleep_caller() {
+    draw_range::CallerTable::Entry top[1];
+    if (g_sleep_callers.top(1, top) < 1) return;
+    wchar_t path[MAX_PATH] = L"?";
+    GetModuleFileNameW(reinterpret_cast<HMODULE>(const_cast<void*>(top[0].module)), path, MAX_PATH);
+    const wchar_t* name = wcsrchr(path, L'\\');
+    LOG("draw range probe: top Sleep caller on the Present thread: %ls+0x%x (%d calls)", name ? name + 1 : path, top[0].rva, top[0].count);
+}
+
 void draw_range_on_present() {
     if (!g_probe) return;
     LARGE_INTEGER t{}, freq{};
@@ -293,6 +398,7 @@ void draw_range_on_present() {
     if (g_window_reset.exchange(false)) {
         g_frame_ms = 0;
         g_present_ms = 0;
+        reset_sleep_counters();
         g_frames = 0;
         g_bg_passes = 0;
         g_far_drawn = 0;
@@ -311,16 +417,18 @@ void draw_range_on_present() {
         if (g_frames > 0) {
             const double ms = g_frame_ms / g_frames;
             const double f = g_frames;
-            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms",
+            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, far %.1f, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms, sleep avg %.2f ms (%d calls), wait avg %.2f ms (%d calls)",
                 ms, 1000.0 / ms, g_last_list, static_cast<double>(g_far_drawn) / f, static_cast<double>(g_bg_passes) / f,
                 g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f,
-                ms - g_present_ms / f);
+                ms - g_present_ms / f, tick_ms(g_sleep_ticks) / f, g_sleep_calls, tick_ms(g_wait_ticks) / f, g_wait_calls);
+            log_sleep_caller();
             log_paths(f);
         }
         g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
         reset_path_counters();
         g_frame_ms = 0;
         g_present_ms = 0;
+        reset_sleep_counters();
         g_frames = 0;
         g_bg_passes = 0;
         g_far_drawn = 0;
@@ -737,6 +845,7 @@ bool still_loaded(HMODULE base) {
 bool install_hooks(HMODULE gfx) {
     remove_hooks(gfx);  // entries left by an earlier image at this base
     g_probe = probe_output_dir() != nullptr;
+    if (g_probe) install_sleep_probe();
     MH_STATUS s = MH_CreateHook(at_rva(gfx, kPrecheckRva), reinterpret_cast<void*>(&h_Precheck), reinterpret_cast<void**>(&o_Precheck));
     if (s == MH_OK)
         s = MH_CreateHook(at_rva(gfx, kSetCameraRva), reinterpret_cast<void*>(&h_SetCamera), reinterpret_cast<void**>(&o_SetCamera));
