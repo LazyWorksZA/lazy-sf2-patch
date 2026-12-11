@@ -1729,6 +1729,13 @@ void draw_range_logic_tests() {
     expect(!dr::is_foreground_camera(0.01f, 250.0f) && !dr::is_foreground_camera(3000.0f, 80000.0f) && !dr::is_foreground_camera(0.45f, 500.0f) &&
                !dr::is_foreground_camera(NAN, 12452.0f) && !dr::is_foreground_camera(0.45f, NAN),
            "draw range: cockpit, background, short far, NaN are not foreground");
+    expect(!dr::is_main_view(0, 0, 1023, 1023) && dr::is_main_view(0, 0, 1919, 1079) && dr::is_main_view(0, 0, 799, 599) && dr::is_main_view(0, 0, 1279, 1023),
+           "draw range: a square render target is the mirror, a screen-shaped viewport is the main view");
+    expect(dr::is_main_view(0, 0, -1, -1) && dr::is_main_view(5, 5, 4, 4), "draw range: an unusable viewport counts as the main view");
+    float f1023 = 1023.0f;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f1023, sizeof(bits));
+    expect(dr::viewport_coord(1023u) == 1023 && dr::viewport_coord(bits) == 1023 && dr::viewport_coord(0u) == 0, "draw range: viewport coordinate as int or float");
     expect(dr::beyond_foreground(12452.0f + 10, 10, 12452.0f), "draw range: exactly at the boundary is background");
     expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
     expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");

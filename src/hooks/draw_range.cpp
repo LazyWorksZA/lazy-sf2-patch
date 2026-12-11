@@ -37,6 +37,7 @@ constexpr DWORD kFogStart = 0x783c0, kFogEnd = 0x783c4;
 
 constexpr int kModelRadius = 0x8c, kModelLodCount = 0x50;
 constexpr int kCamNear = 0x20, kCamFar = 0x24, kCamFocal = 0xf0;
+constexpr int kCamViewport = 0x08;  // left, top, right, bottom (4 x 32 bits)
 constexpr int kCamSizeSlot = 0x28;  // vtable byte offset: thiscall(float r) -> distance (not squared), RET 4
 constexpr DWORD kRasterizerGlobal = 0x78a30;  // pointer global; the D3D10 device is *(rasterizer+8)
 constexpr int kCamFrustumSlot = 0x5c;  // vtable byte offset: thiscall(cam, model+0x80, model+0x1c, model+0x28) -> int, RET 0xc; 0 = outside
@@ -611,6 +612,22 @@ bool read_camera_fields(void* cam, float& cam_near, float& cam_far) {
 
 void update_terrain_fade(float focal_px);  // defined after the terrain hooks
 
+/// <summary>
+/// False when the camera renders to a square target (the cockpit mirror, 1024x1024, drawn before the main view); true for the main view
+/// and when the viewport cannot be read. See lazy-sf2-recon: recon-notes §23.2 and §23.11.
+/// </summary>
+bool camera_is_main_view(void* cam) {
+    __try {
+        const int l = draw_range::viewport_coord(read_at<uint32_t>(cam, kCamViewport));
+        const int t = draw_range::viewport_coord(read_at<uint32_t>(cam, kCamViewport + 4));
+        const int r = draw_range::viewport_coord(read_at<uint32_t>(cam, kCamViewport + 8));
+        const int b = draw_range::viewport_coord(read_at<uint32_t>(cam, kCamViewport + 12));
+        return draw_range::is_main_view(l, t, r, b);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
 bool read_focal(void* cam, float& focal_px) {
     __try {
         focal_px = read_at<float>(cam, kCamFocal);
@@ -620,10 +637,10 @@ bool read_focal(void* cam, float& focal_px) {
     }
 }
 
-// Learns the foreground far plane when the game sets a foreground camera (EndScene never runs with it current).
+// Learns the foreground far plane, counts the frame and publishes the focal length when the game sets the main foreground camera (not the mirror's) (EndScene never runs with it current).
 void __fastcall h_SetCamera(void* self, void* edx, void* cam) {
     float cam_near = 0, cam_far = 0;
-    if (cam && read_camera_fields(cam, cam_near, cam_far) && draw_range::is_foreground_camera(cam_near, cam_far)) {
+    if (cam && read_camera_fields(cam, cam_near, cam_far) && draw_range::is_foreground_camera(cam_near, cam_far) && camera_is_main_view(cam)) {
         const float old = g_fg_far.exchange(cam_far);
         if (std::fabs(old - cam_far) > 1.0f) LOG("draw range: foreground far plane %.1f", cam_far);
         g_frame.fetch_add(1, std::memory_order_relaxed);
@@ -855,12 +872,10 @@ bool theatre_need(void* terrain, draw_range::TileCaps& need, int& files, const c
     const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
     need = {};
     files = 0;
-    int listed = 0;
     for (int k = 1; k < 1000; ++k) {
         char section[16];
         std::snprintf(section, sizeof(section), "Texture%03d", k);
         if (!ini.find(section)) break;
-        ++listed;
         const std::string* file = ini.get(section, "Filename");
         if (!file || file->empty()) continue;
         std::wstring name = widen_utf8_name(*file);
@@ -877,7 +892,7 @@ bool theatre_need(void* terrain, draw_range::TileCaps& need, int& files, const c
         draw_range::need_max(need, one);
         ++files;
     }
-    if (files == 0 && listed > 0) {
+    if (files == 0) {
         reason = "no TOD files found";
         return false;
     }
@@ -981,6 +996,7 @@ void free_pool() {
     const HMODULE te = g_area_hooks[kTeardownHook].hooked;
     const int count = g_pool_count;
     g_pool_count = 0;
+    g_pool_slots = 0;
     g_pool_terrain = nullptr;
     g_pool_table.clear();
     g_pool_reach.store(0.0f, std::memory_order_relaxed);
@@ -1010,12 +1026,14 @@ struct PoolView {
     double cam_x = 0, cam_y = 0, cam_z = 0, tile = 0;
     int width = 0, height = 0, rings = 0, r1 = 0, tex_count = 0;
     const BYTE *tex_array = nullptr, *field = nullptr, *heights = nullptr;
+    bool main_view = true;  // false in the cockpit mirror's pass
 };
 
 /// <summary>1 and the view filled, 0 when something is not ready or not sane, -1 on a fault.</summary>
 int read_pool_view(HMODULE te, const BYTE* terrain, PoolView& v) {
     __try {
         v.camera = read_at<void*>(te, kTerrainCamera);
+        v.main_view = !v.camera || camera_is_main_view(v.camera);
         v.cam_x = read_at<double>(terrain, kTerrainCamX);
         v.cam_y = read_at<double>(terrain, kTerrainCamY);
         v.cam_z = read_at<double>(terrain, kTerrainCamZ);
@@ -1154,7 +1172,7 @@ void pool_update(HMODULE te, const PoolView& v, config::DrawRange mode, unsigned
 }
 
 /// <summary>Draws the slots built and wanted in the last update, in this background pass.</summary>
-void pool_draw(const PoolView& v) {
+void pool_draw(const PoolView& v, bool main_view) {
     int drawn = 0;
     for (int s = 0; s < g_pool_count; ++s) {
         int tx = 0, ty = 0;
@@ -1163,11 +1181,12 @@ void pool_draw(const PoolView& v) {
         if (!draw_pair(g_pool_mem + static_cast<size_t>(s) * kPairBytes, pos)) return kill_pool("a tile draw");
         ++drawn;
     }
+    if (!main_view) return;  // the mirror's pass draws what the main view built; the numbers are the main view's
     g_pool_drawn.store(drawn, std::memory_order_relaxed);
     g_pool_deferred.store((std::max)(0, g_pool_wanted.load(std::memory_order_relaxed) - drawn), std::memory_order_relaxed);
 }
 
-/// <summary>One background pass of the pool: build once per frame (a cockpit mirror runs the pass twice), draw every pass.</summary>
+/// <summary>One background pass of the pool: the main view's pass selects and builds once per frame; the mirror's pass only draws.</summary>
 void pool_pass(HMODULE te, const BYTE* terrain) {
     if (g_pool_count <= 0 || g_pool_dead) return;
     const config::DrawRange mode = config::draw_range();
@@ -1179,6 +1198,7 @@ void pool_pass(HMODULE te, const BYTE* terrain) {
     const int ready = read_pool_view(te, terrain, v);
     if (ready < 0) return kill_pool("the terrain read");
     if (ready == 0) return;
+    if (!v.main_view) return pool_draw(v, false);
     const unsigned frame = g_frame.load(std::memory_order_relaxed);
     if (!g_pool_have_frame || frame != g_pool_last_frame) {
         g_pool_have_frame = true;
@@ -1186,7 +1206,7 @@ void pool_pass(HMODULE te, const BYTE* terrain) {
         pool_update(te, v, mode, frame);
         if (g_pool_dead) return;
     }
-    pool_draw(v);
+    pool_draw(v, true);
 }
 
 /// <summary>After the game's background terrain draw: makes the pool once per terrain, then builds and draws its tiles.</summary>

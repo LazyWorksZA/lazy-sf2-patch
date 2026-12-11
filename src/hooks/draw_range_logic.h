@@ -2,6 +2,8 @@
 // Pure rules of the Draw Range pre-check (Hook B). No game includes. Unit tested in tests/net_tests.cpp.
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 #include <utility>
 
 #include "config.h"
@@ -15,6 +17,27 @@ constexpr float kFarMinPixels = 1.5f;
 inline bool is_foreground_camera(float cam_near, float cam_far) {
     if (!std::isfinite(cam_near) || !std::isfinite(cam_far)) return false;
     return cam_near >= 0.05f && cam_near < 1000.0f && cam_far > 1000.0f;
+}
+
+/// <summary>
+/// A camera viewport coordinate from its stored 32 bits, read as an int when small and as a float otherwise (the decompile does not
+/// settle which; see lazy-sf2-recon).
+/// </summary>
+inline int viewport_coord(uint32_t bits) {
+    if (bits <= 65536u) return static_cast<int>(bits);
+    float f = 0.0f;
+    std::memcpy(&f, &bits, sizeof(f));
+    return std::isfinite(f) && f > -65536.0f && f < 65536.0f ? static_cast<int>(f) : 0;
+}
+
+/// <summary>
+/// False for a square viewport (the cockpit mirror's 1024x1024 render target); true for a screen-shaped one and for an unusable
+/// rectangle. The pool follows the main view only.
+/// </summary>
+inline bool is_main_view(int left, int top, int right, int bottom) {
+    const int w = right - left + 1, h = bottom - top + 1;
+    if (w <= 0 || h <= 0) return true;
+    return w != h;
 }
 
 /// <summary>True when the model's near edge (d - r) is at or past the foreground far plane. False for non-finite input or fg_far &lt;= 0.</summary>

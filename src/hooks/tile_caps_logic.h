@@ -1,9 +1,13 @@
 #pragma once
 // Pure arithmetic of the Draw Range tile pool: what a theatre's terrain object tiles need. No game includes. Unit tested in tests/net_tests.cpp.
 
+#include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+
+#include "hooks/draw_range_logic.h"
 
 namespace LazyWorks::SF2Patch::draw_range {
 
