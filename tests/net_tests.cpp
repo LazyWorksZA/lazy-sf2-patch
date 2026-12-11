@@ -1632,6 +1632,7 @@ void draw_range_logic_tests() {
         expect(dr::parse_probe_rings("6") == 6 && dr::parse_probe_rings("2") == 2 && dr::parse_probe_rings("16") == 16, "ring override: 2..16 parsed");
         expect(dr::parse_probe_rings(nullptr) == 0 && dr::parse_probe_rings("") == 0 && dr::parse_probe_rings("1") == 0 && dr::parse_probe_rings("17") == 0 && dr::parse_probe_rings("x") == 0 && dr::parse_probe_rings("6x") == 0, "ring override: unset or invalid -> 0");
         expect(dr::ring_override_horizon(8000.0f, 6) == 16000.0f && dr::ring_override_horizon(30000.0f, 6) == 30000.0f, "ring override: horizon is at least (N + 2) x 2000 m");
+        expect(dr::rings_for_mode(DrawRange::Stock) == 0 && dr::rings_for_mode(DrawRange::Far) == 6 && dr::rings_for_mode(DrawRange::Max) == 8, "rings for mode: Stock leaves the game value, Far 6, Max 8");
     }
     {
         dr::SampleGate g;

@@ -167,6 +167,14 @@ inline float ring_override_horizon(float horizon, int rings) {
     return horizon > need ? horizon : need;
 }
 
+/// <summary>Terrain ring counts raised at flight start for Far and Max (the engine default is 4).</summary>
+constexpr int kFarRings = 6, kMaxRings = 8;
+
+/// <summary>The terrain ring count to set for a mode; 0 leaves the game's own value.</summary>
+inline int rings_for_mode(config::DrawRange mode) {
+    return mode == config::DrawRange::Far ? kFarRings : mode == config::DrawRange::Max ? kMaxRings : 0;
+}
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;
