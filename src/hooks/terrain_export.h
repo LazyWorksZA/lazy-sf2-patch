@@ -44,6 +44,12 @@ struct TerrainInfo {
 };
 
 /// <summary>
+/// Game thread. The theatre's folder and data ini name from a terrain object (the object's own name, else the manager
+/// record's). False when unreadable.
+/// </summary>
+bool theatre_data_ini(const void* terrain, std::wstring& folder, std::wstring& data_ini);
+
+/// <summary>
 /// Game thread. Reads the loaded theatre; false when none is loaded or the build or values are unexpected. Copies the
 /// samples (and the tile field) only when this id has not been exported this session and no export is running.
 /// </summary>

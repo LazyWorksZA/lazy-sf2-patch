@@ -86,6 +86,23 @@ T field(const BYTE* base, size_t off) {
     return v;
 }
 
+// The theatre's folder, targets ini (optional) and data ini names from the terrain object: the data ini from the object when it
+// holds one, else from the manager record. No C++ objects (SEH).
+bool read_names(const BYTE* obj, wchar_t* folder, wchar_t* targets, wchar_t* data) {
+    __try {
+        const BYTE* mgr = field<const BYTE*>(obj, kOffManager);
+        const BYTE* rec = mgr ? field<const BYTE*>(mgr, kOffCurrent) : nullptr;
+        if (!rec) return false;
+        bool ok = copy_wstr(folder, field<const wchar_t*>(rec, kOffRecFolder)) && folder[0];
+        if (ok && targets) ok = copy_wstr(targets, field<const wchar_t*>(rec, kOffRecTargets)) && targets[0];
+        const bool data_in_ter = copy_wstr(data, reinterpret_cast<const wchar_t*>(obj + kOffDataFile)) && data[0];
+        if (!data_in_ter) ok = ok && copy_wstr(data, field<const wchar_t*>(rec, kOffRecDataFile)) && data[0];
+        return ok;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 // Reads the live theatre; every access is guarded, so a stale pointer cannot crash the game. No C++ objects here (SEH).
 // Result: 0 ok, 1 no theatre loaded, 2 unexpected memory.
 int read_raw(HMODULE m, Raw* r) {
@@ -112,10 +129,7 @@ int read_raw(HMODULE m, Raw* r) {
         r->tfd = field<const BYTE*>(obj, kOffTfdRecords);
         r->tex_count = field<int>(obj, kOffTexCount);
         r->tex = field<const BYTE*>(obj, kOffTexArray);
-        r->names_ok = copy_wstr(r->folder, field<const wchar_t*>(rec, kOffRecFolder)) &&
-                      copy_wstr(r->targets, field<const wchar_t*>(rec, kOffRecTargets)) && r->folder[0] && r->targets[0];
-        const bool data_in_ter = copy_wstr(r->data, reinterpret_cast<const wchar_t*>(obj + kOffDataFile)) && r->data[0];
-        if (!data_in_ter) r->names_ok = r->names_ok && copy_wstr(r->data, field<const wchar_t*>(rec, kOffRecDataFile)) && r->data[0];
+        r->names_ok = read_names(obj, r->folder, r->targets, r->data);
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 2;
@@ -970,6 +984,15 @@ void run_job(Job job) {
 }
 
 }  // namespace
+
+bool theatre_data_ini(const void* terrain, std::wstring& folder, std::wstring& data_ini) {
+    if (!terrain) return false;
+    wchar_t f[kNameChars + 1] = {}, d[kNameChars + 1] = {};
+    if (!read_names(static_cast<const BYTE*>(terrain), f, nullptr, d)) return false;
+    folder = f;
+    data_ini = d;
+    return true;
+}
 
 static bool capture_impl(TerrainInfo& out, bool basics_only) {
     static bool build_known = false, build_ok = false;

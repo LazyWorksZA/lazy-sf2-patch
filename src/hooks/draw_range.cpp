@@ -9,12 +9,19 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
+#include <string>
+#include <vector>
 
+#include "acmi/ini.h"
 #include "config.h"
 #include "hooks/draw_range_logic.h"
+#include "hooks/game_files.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/terrain_export.h"
+#include "hooks/tile_caps_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -639,12 +646,13 @@ struct AreaHook {
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[5] = {
+AreaHook g_area_hooks[6] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xeb40, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xc920, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xdf70, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
@@ -766,6 +774,132 @@ int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return r;
+}
+
+// TerrainEngine +0xdf70 (the disc build at flight start; fastcall(terrain), void, called only from +0xeb40). In Far and Max (or with
+// the probe's ring override) it writes the theatre's right-sized object tile caps to terrain +0x68/+0x6c/+0x70/+0x74 (solid v, solid i,
+// alpha v, alpha i) before the game sizes its tile buffers, and sets the pool size for the tile pool. See lazy-sf2-recon: step2-recon.md §1.
+using DiscBuild_t = void(__fastcall*)(void* terrain);
+DiscBuild_t o_DiscBuild = nullptr;
+constexpr BYTE kDiscBuildPrologue[9] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x30, 0x53, 0x8b, 0xd9};
+constexpr int kTerrainCaps = 0x68;
+int g_pool_slots = 0;            // game thread: tile pool slots beyond the disc; 0 = no pool
+bool g_caps_right_sized = false;  // game thread: the caps written are from the theatre's .TOD files
+
+// Reads (write false) or writes (write true) the four caps at terrain +0x68. SEH only: false on a fault.
+bool access_caps(void* terrain, draw_range::TileCaps& caps, bool write) {
+    __try {
+        int* p = reinterpret_cast<int*>(static_cast<BYTE*>(terrain) + kTerrainCaps);
+        if (write) {
+            p[0] = caps.solid_v;
+            p[1] = caps.solid_i;
+            p[2] = caps.alpha_v;
+            p[3] = caps.alpha_i;
+        } else {
+            caps = {p[0], p[1], p[2], p[3]};
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool read_live_rings(void* terrain, int& rings) {
+    __try {
+        rings = read_at<int>(terrain, 0x7c4);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+std::wstring widen_utf8_name(const std::string& s) {
+    if (s.empty()) return {};
+    const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (n <= 0) return {};
+    std::wstring w(static_cast<size_t>(n), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), n);
+    return w;
+}
+
+/// <summary>
+/// Sums the need of the theatre's .TOD files (one per [TextureNNN] Filename of the data ini). False, with the reason, when the data ini
+/// or a present file is unreadable; a missing file counts as no objects for that texture.
+/// </summary>
+bool theatre_need(void* terrain, draw_range::TileCaps& need, int& files, const char*& reason) {
+    std::wstring folder, data_ini;
+    if (!theatre_data_ini(terrain, folder, data_ini)) {
+        reason = "theatre names unreadable";
+        return false;
+    }
+    std::vector<uint8_t> bytes;
+    if (!read_game_file(folder + L"\\" + data_ini, bytes)) {
+        reason = "data ini unreadable";
+        return false;
+    }
+    const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
+    need = {};
+    files = 0;
+    for (int k = 1; k < 1000; ++k) {
+        char section[16];
+        std::snprintf(section, sizeof(section), "Texture%03d", k);
+        if (!ini.find(section)) break;
+        const std::string* file = ini.get(section, "Filename");
+        if (!file || file->empty()) continue;
+        std::wstring name = widen_utf8_name(*file);
+        const size_t dot = name.find_last_of(L'.');
+        const size_t slash = name.find_last_of(L"\\/");
+        if (dot != std::wstring::npos && (slash == std::wstring::npos || dot > slash)) name.resize(dot);
+        std::vector<uint8_t> tod;
+        if (!read_game_file(folder + L"\\" + name + L".TOD", tod)) continue;
+        draw_range::TileCaps one;
+        if (!draw_range::tod_need(tod.data(), tod.size(), one)) {
+            reason = "a .TOD file did not parse";
+            return false;
+        }
+        draw_range::need_max(need, one);
+        ++files;
+    }
+    return true;
+}
+
+void __fastcall h_DiscBuild(void* terrain) {
+    g_pool_slots = 0;
+    g_caps_right_sized = false;
+    int probe_rings = 0;
+    if (g_probe) {
+        char env[16] = "";
+        GetEnvironmentVariableA("LAZYSF2_PROBE_RINGS", env, sizeof(env));
+        probe_rings = draw_range::parse_probe_rings(env);
+    }
+    if (config::draw_range() != config::DrawRange::Stock || probe_rings > 0) {
+        draw_range::TileCaps stock, caps, need;
+        int rings = 0, files = 0;
+        const char* reason = nullptr;
+        if (!access_caps(terrain, stock, false) || !read_live_rings(terrain, rings)) {
+            LOG("draw range: tile caps unknown (terrain unreadable), stock caps, pool 0 slots");
+        } else {
+            caps = stock;
+            if (theatre_need(terrain, need, files, reason)) {
+                caps = draw_range::caps_for_need(need, stock);
+                g_caps_right_sized = true;
+            }
+            if (!access_caps(terrain, caps, true)) {
+                g_caps_right_sized = false;
+                reason = "caps not writable";
+            } else {
+                g_pool_slots = draw_range::pool_slots(draw_range::kPoolBudgetBytes, rings, draw_range::tile_bytes(caps));
+                const double mb = 1.0 / (1024 * 1024);
+                if (g_caps_right_sized)
+                    LOG("draw range: tile caps %d/%d/%d/%d (stock %d/%d/%d/%d), %d TOD files, disc %.1f MB, pool %d slots (%.1f MB)", caps.solid_v,
+                        caps.solid_i, caps.alpha_v, caps.alpha_i, stock.solid_v, stock.solid_i, stock.alpha_v, stock.alpha_i, files,
+                        static_cast<double>(draw_range::tile_bytes(caps)) * draw_range::object_tiles(rings) * mb, g_pool_slots,
+                        static_cast<double>(draw_range::tile_bytes(caps)) * g_pool_slots * mb);
+            }
+            if (!g_caps_right_sized) LOG("draw range: tile caps unknown (%s), stock caps, pool %d slots", reason ? reason : "unknown", g_pool_slots);
+        }
+    }
+    o_DiscBuild(terrain);
 }
 
 // Terrain object fade (TerrainEngine, foreground camera only). Constants: see lazy-sf2-recon: tileobj-recon.md findings 6, 7.
@@ -961,6 +1095,7 @@ void draw_range_on_modules_loaded() {
     install_area_hook(g_area_hooks[0], reinterpret_cast<void*>(&h_AreaQueue<0>), reinterpret_cast<void**>(&g_area_hooks[0].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>), reinterpret_cast<void**>(&g_area_hooks[1].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[3], reinterpret_cast<void*>(&h_TerrainCreate), reinterpret_cast<void**>(&o_TerrainCreate), kTerrainCreatePrologue, sizeof(kTerrainCreatePrologue));
+    install_area_hook(g_area_hooks[5], reinterpret_cast<void*>(&h_DiscBuild), reinterpret_cast<void**>(&o_DiscBuild), kDiscBuildPrologue, sizeof(kDiscBuildPrologue));
     install_area_hook(g_area_hooks[4], reinterpret_cast<void*>(&h_TileDraw), reinterpret_cast<void**>(&o_TileDraw), kTileDrawPrologue, sizeof(kTileDrawPrologue));
     if (probe_output_dir() != nullptr) {
         install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
