@@ -819,7 +819,7 @@ constexpr DWORD kTerrainGlobal = 0x3f628;  // pointer to the terrain object
 constexpr int kTerrainTypeCount = 0x728, kTerrainTypeArray = 0x72c, kTerrainTypeStride = 0x71e0;
 constexpr int kSolidBlob = 0x4bf8, kAlphaBlob = 0x5eec, kBlobFlags = 0, kBlobFade = 0x34;
 constexpr unsigned kBlobFadeFlag = 0x2000;
-constexpr int kTileGridA = 0x14, kTileGridB = 0x18, kTileGridH = 0x1c;  // tile node: camera-relative corner x, y and height
+constexpr int kTileGridA = 0x14, kTileGridB = 0x18;  // tile node: camera-relative corner x, y
 
 /// <summary>Writes the fade end into the solid and alpha material of every ground texture type that has the fade flag. -1 on a fault.</summary>
 int write_terrain_fade(HMODULE te, float end) {
@@ -857,9 +857,10 @@ void update_terrain_fade(float focal_px) {
     if (!(want > 0.0f)) return;
     static config::DrawRange logged = config::DrawRange::Stock;
     if (mode == config::DrawRange::Stock) {
-        if (!g_fade_modified.exchange(false)) return;
+        if (!g_fade_modified.load()) return;
         g_fade_end.store(0.0f, std::memory_order_relaxed);
-        write_terrain_fade(te, want);
+        if (write_terrain_fade(te, want) < 0) return;
+        g_fade_modified.store(false);
     } else {
         if (!draw_range::fade_changed(g_fade_end.load(std::memory_order_relaxed), want)) return;
         if (write_terrain_fade(te, want) < 0) return;
@@ -882,7 +883,7 @@ void __fastcall h_TileDraw(void* self, void* edx, void* node) {
     const config::DrawRange mode = config::draw_range();
     const float end = g_fade_end.load(std::memory_order_relaxed);
     if (node && mode != config::DrawRange::Stock && end > 0.0f) {
-        const float nearest = draw_range::tile_nearest_distance(read_at<float>(node, kTileGridA), read_at<float>(node, kTileGridB), read_at<float>(node, kTileGridH),
+        const float nearest = draw_range::tile_nearest_distance(read_at<float>(node, kTileGridA), read_at<float>(node, kTileGridB),
                                                                 static_cast<float>(g_live_tile.load(std::memory_order_relaxed)));
         if (draw_range::tile_skip(mode, nearest, end)) {
             g_tiles_skipped.fetch_add(1, std::memory_order_relaxed);
