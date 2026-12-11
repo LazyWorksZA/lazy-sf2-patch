@@ -935,6 +935,14 @@ void __fastcall h_DiscBuild(void* terrain) {
             if (!g_caps_right_sized) LOG("draw range: tile caps unknown (%s), stock caps, pool %d slots", reason ? reason : "unknown", g_pool_slots);
         }
     }
+    if (g_probe) {
+        char nopool[8] = "";
+        GetEnvironmentVariableA("LAZYSF2_PROBE_NOPOOL", nopool, sizeof(nopool));
+        if (nopool[0] == '1' && nopool[1] == '\0') {
+            g_pool_slots = 0;
+            LOG("draw range probe: tile pool off (LAZYSF2_PROBE_NOPOOL)");
+        }
+    }
     o_DiscBuild(terrain);
 }
 
