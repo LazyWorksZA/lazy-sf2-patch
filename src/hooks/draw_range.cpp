@@ -541,10 +541,11 @@ struct AreaHook {
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[3] = {
+AreaHook g_area_hooks[4] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xeb40, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
@@ -604,6 +605,42 @@ void __fastcall h_TerrainFade(void* self, void* edx, void* obj, float fade) {
         LOG("draw range probe: terrain fade %.1f m (terrain object unreadable)", static_cast<double>(fade));
     }
     o_TerrainFade(self, edx, obj, fade);
+}
+
+// Probe only: TerrainEngine +0xeb40 (terrain create; thiscall(terrain, DWORD block[9], float), RET 8). Logs the config block
+// and the resulting terrain values; LAZYSF2_PROBE_RINGS=N rewrites DetailMeshSize and the horizon first. Clamp (a)'s input
+// (a float behind a GFX service call) is not read: calling the service from here is not safe to do blind.
+// See lazy-sf2-recon: rings-recon.md findings 1, 4.
+using TerrainCreate_t = int(__fastcall*)(void* self, void* edx, DWORD* block, float f);
+TerrainCreate_t o_TerrainCreate = nullptr;
+constexpr BYTE kTerrainCreatePrologue[11] = {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x57, 0x8b, 0xd9, 0x8b, 0x0d};
+int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
+    char env[16] = "";
+    GetEnvironmentVariableA("LAZYSF2_PROBE_RINGS", env, sizeof(env));
+    const int rings = draw_range::parse_probe_rings(env);
+    __try {
+        float horizon = 0;
+        std::memcpy(&horizon, &block[0], 4);
+        if (rings != 0) {
+            horizon = draw_range::ring_override_horizon(horizon, rings);
+            std::memcpy(&block[0], &horizon, 4);
+            block[2] = static_cast<DWORD>(rings);
+            LOG("draw range probe: ring override %d (horizon %.0f)", rings, static_cast<double>(horizon));
+        }
+        LOG("draw range probe: terrain config horizon %.1f, DetailMeshSize %d, dwords 0x%08lx 0x%08lx 0x%08lx 0x%08lx 0x%08lx 0x%08lx", static_cast<double>(horizon),
+            static_cast<int>(block[2]), block[1], block[3], block[4], block[5], block[6], block[7]);
+        LOG("draw range probe: terrain config last dword 0x%08lx (ObjectsFade)", block[8]);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    const int r = o_TerrainCreate(self, edx, block, f);
+    __try {
+        const BYTE* t = static_cast<const BYTE*>(self);
+        LOG("draw range probe: terrain created (result %d): +0x3c %.1f, +0x44 %d, R1 +0x7ac %d, rings +0x7c4 %d, +0x5c %d, tile %.1f; clamp (a) input not read",
+            r, static_cast<double>(read_at<float>(t, 0x3c)), read_at<int>(t, 0x44), read_at<int>(t, 0x7ac), read_at<int>(t, 0x7c4),
+            read_at<int>(t, 0x5c), read_at<double>(t, 0xf8));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return r;
 }
 
 template <int N>
@@ -714,8 +751,10 @@ void draw_range_on_modules_loaded() {
     AcquireSRWLockExclusive(&g_install_lock);
     install_area_hook(g_area_hooks[0], reinterpret_cast<void*>(&h_AreaQueue<0>), reinterpret_cast<void**>(&g_area_hooks[0].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>), reinterpret_cast<void**>(&g_area_hooks[1].original), kAreaPrologue, sizeof(kAreaPrologue));
-    if (probe_output_dir() != nullptr)
+    if (probe_output_dir() != nullptr) {
+        install_area_hook(g_area_hooks[3], reinterpret_cast<void*>(&h_TerrainCreate), reinterpret_cast<void**>(&o_TerrainCreate), kTerrainCreatePrologue, sizeof(kTerrainCreatePrologue));
         install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
+    }
     ReleaseSRWLockExclusive(&g_install_lock);
     HMODULE gfx = GetModuleHandleW(L"GraphicsEngineDX10.dll");
     if (!gfx) return;

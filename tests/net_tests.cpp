@@ -1629,6 +1629,11 @@ void draw_range_logic_tests() {
     expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
     expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
     {
+        expect(dr::parse_probe_rings("6") == 6 && dr::parse_probe_rings("2") == 2 && dr::parse_probe_rings("16") == 16, "ring override: 2..16 parsed");
+        expect(dr::parse_probe_rings(nullptr) == 0 && dr::parse_probe_rings("") == 0 && dr::parse_probe_rings("1") == 0 && dr::parse_probe_rings("17") == 0 && dr::parse_probe_rings("x") == 0 && dr::parse_probe_rings("6x") == 0, "ring override: unset or invalid -> 0");
+        expect(dr::ring_override_horizon(8000.0f, 6) == 16000.0f && dr::ring_override_horizon(30000.0f, 6) == 30000.0f, "ring override: horizon is at least (N + 2) x 2000 m");
+    }
+    {
         dr::SampleGate g;
         expect(g.take(1) && !g.take(1) && !g.take(1), "sample gate: one sample per window");
         expect(g.take(2) && !g.take(2), "sample gate: a new window allows one more");

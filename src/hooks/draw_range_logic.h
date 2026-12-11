@@ -150,6 +150,23 @@ private:
     unsigned last_ = 0;
 };
 
+/// <summary>Probe: LAZYSF2_PROBE_RINGS text to a ring count 2..16; 0 when unset or invalid.</summary>
+inline int parse_probe_rings(const char* text) {
+    if (!text || !*text) return 0;
+    int v = 0;
+    for (const char* p = text; *p; ++p) {
+        if (*p < '0' || *p > '9' || v > 100) return 0;
+        v = v * 10 + (*p - '0');
+    }
+    return v >= 2 && v <= 16 ? v : 0;
+}
+
+/// <summary>Probe: the terrain horizon (m) for a ring override of rings: at least (rings + 2) x 2000 m (tile size), so the ring clamp does not cut it.</summary>
+inline float ring_override_horizon(float horizon, int rings) {
+    const float need = static_cast<float>(rings + 2) * 2000.0f;
+    return horizon > need ? horizon : need;
+}
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;
