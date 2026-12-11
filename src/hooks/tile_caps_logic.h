@@ -91,6 +91,8 @@ inline int object_tiles(int rings) {
 /// <summary>The memory the tile pool may use: 256 MiB.</summary>
 constexpr long long kPoolBudgetBytes = 256LL * 1024 * 1024;
 constexpr int kMaxPoolSlots = 512;
+/// <summary>Pool tiles built per frame at most.</summary>
+constexpr int kBuildBudget = 4;
 
 /// <summary>Pool slots beyond the disc's own tiles: budget / tile bytes, minus the disc, at most kMaxPoolSlots. 0 for tile bytes &lt;= 0.</summary>
 inline int pool_slots(long long budget, int disc_rings, long long tile_bytes) {

@@ -64,6 +64,10 @@ std::atomic<int> g_fade_materials{0};  // SetMaterial calls with material flag 0
 std::atomic<float> g_fade_end{0.0f};   // terrain object fade end (m) last written to the materials; 0 = stock, no tile skip
 std::atomic<bool> g_fade_modified{false};  // a Far or Max fade end is in the materials
 std::atomic<int> g_tiles_skipped{0};   // per-tile draws skipped (probe window)
+std::atomic<float> g_pool_reach{0.0f};  // the pool's last reach_used (m); 0 = no pool or no reach this frame
+std::atomic<float> g_fg_focal{0.0f};    // focal length (px) of the last foreground camera
+std::atomic<unsigned> g_frame{0};       // counts foreground cameras: one per frame
+std::atomic<int> g_pool_wanted{0}, g_pool_drawn{0}, g_pool_deferred{0}, g_pool_evicted{0}, g_pool_built_window{0};  // probe
 SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
@@ -263,8 +267,10 @@ static void log_paths(double frames) {
         for (int i = 0; i < 3; ++i) fade[i] = read_at<float>(g_gfx, kFadeMirror + 4 * i);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f, fade end %.1f m, tiles skipped %.1f per frame",
-        fade[0], fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load(), g_fade_end.load(), g_tiles_skipped.load() / frames);
+    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f, fade end %.1f m, tiles skipped %.1f per frame, pool wanted %d, built %d, drawn %d, deferred %d, evicted %d, reach %.0f m",
+        fade[0], fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load(), g_fade_end.load(), g_tiles_skipped.load() / frames,
+        g_pool_wanted.load(), g_pool_built_window.exchange(0), g_pool_drawn.load(), g_pool_deferred.load(), g_pool_evicted.load(),
+        static_cast<double>(g_pool_reach.load()));
     const FarSample smp = g_sample;
     if (smp.valid) LOG("draw range probe: paths sample far on-screen model: distance %.0f, radius %.1f, LOD count %d, LOD index %d", smp.dist, smp.radius, smp.lods, smp.lod);
 }
@@ -620,8 +626,12 @@ void __fastcall h_SetCamera(void* self, void* edx, void* cam) {
     if (cam && read_camera_fields(cam, cam_near, cam_far) && draw_range::is_foreground_camera(cam_near, cam_far)) {
         const float old = g_fg_far.exchange(cam_far);
         if (std::fabs(old - cam_far) > 1.0f) LOG("draw range: foreground far plane %.1f", cam_far);
+        g_frame.fetch_add(1, std::memory_order_relaxed);
         float focal = 0;
-        if (read_focal(cam, focal)) update_terrain_fade(focal);
+        if (read_focal(cam, focal)) {
+            g_fg_focal.store(focal, std::memory_order_relaxed);
+            update_terrain_fade(focal);
+        }
         if (g_probe) {
             const HMODULE gfx = g_gfx;
             g_kinds[1] = {true, cam_near, cam_far, gfx ? read_fog(gfx, kFogStart) : 0.0f, gfx ? read_fog(gfx, kFogEnd) : 0.0f};
@@ -924,6 +934,11 @@ alignas(8) BYTE g_pool_mem[draw_range::kMaxPoolSlots * kPairBytes];
 int g_pool_count = 0;
 void* g_pool_terrain = nullptr;  // the terrain a pool was tried for this flight; null = none yet
 draw_range::SlotTable g_pool_table;
+draw_range::TileCaps g_pool_caps;  // the cap globals the pairs were made with
+bool g_pool_dead = false;          // a game call faulted: no more pool work this flight
+bool g_pool_logged = false;        // the first-build line is logged once per flight
+bool g_pool_have_frame = false;
+unsigned g_pool_last_frame = 0;
 
 /// <summary>Makes up to want zeroed pairs with the cap globals as they are right before each create. Returns how many were made; caps gets the last values.</summary>
 int create_pairs(HMODULE te, int want, draw_range::TileCaps& caps) {
@@ -968,12 +983,213 @@ void free_pool() {
     g_pool_count = 0;
     g_pool_terrain = nullptr;
     g_pool_table.clear();
+    g_pool_reach.store(0.0f, std::memory_order_relaxed);
+    g_pool_dead = g_pool_logged = g_pool_have_frame = false;
     if (count <= 0 || !te) return;
     if (free_pairs(te, count)) LOG("draw range: tile pool freed");
     else LOG("draw range: tile pool free faulted (%d pairs)", count);
 }
 
-/// <summary>After the game's background terrain draw: makes the pool once per terrain.</summary>
+// Pool tiles: terrain fields and game calls. All game calls sit in SEH helpers that hold no C++ objects. See lazy-sf2-recon: poolb-recon.md §1, §3-5.
+constexpr DWORD kTerrainCamera = 0x3f630;  // TE global: the camera the terrain jobs test against (set at +0xe6e0 entry)
+constexpr int kTerrainFieldW = 0xf0, kTerrainFieldH = 0xf2, kTerrainTile = 0xf8, kTerrainField = 0x10c, kTerrainHeights = 0x110;
+constexpr int kTerrainRings = 0x7c4, kTerrainR1 = 0x7ac, kTerrainCamX = 0x900, kTerrainCamY = 0x908, kTerrainCamZ = 0x910;
+constexpr int kFieldRecord = 12, kCamSphereSlot = 0x60, kMeshPosDrawSlot = 0x2c, kPairFlags = 8;
+constexpr float kTileSphereRatio = 0.7071f, kTileSphereMargin = 30.0f;
+// thiscall(camera, float sphere[4], float position[3]) -> nonzero when visible, RET 8 (GFX +0x5340).
+using CamSphere_t = int(__thiscall*)(void* camera, const float* sphere, const float* pos);
+// thiscall(pair, texture record, double origin[3], tile index, float sphere[4]), RET 0x10 (TE +0x92d0).
+using TileBuild_t = void(__thiscall*)(void* pair, const void* texture, const double* origin, unsigned index, const float* sphere);
+// thiscall(mesh, float position[3]), RET 4 (GFX +0x12fe0): sets the position and draws now.
+using MeshDrawAt_t = void(__thiscall*)(void* mesh, const float* pos);
+constexpr DWORD kTileBuildRva = 0x92d0;
+constexpr int kTerrainTypeCount = 0x728, kTerrainTypeArray = 0x72c, kTerrainTypeStride = 0x71e0;
+
+struct PoolView {
+    void* camera = nullptr;
+    double cam_x = 0, cam_y = 0, cam_z = 0, tile = 0;
+    int width = 0, height = 0, rings = 0, r1 = 0, tex_count = 0;
+    const BYTE *tex_array = nullptr, *field = nullptr, *heights = nullptr;
+};
+
+/// <summary>1 and the view filled, 0 when something is not ready or not sane, -1 on a fault.</summary>
+int read_pool_view(HMODULE te, const BYTE* terrain, PoolView& v) {
+    __try {
+        v.camera = read_at<void*>(te, kTerrainCamera);
+        v.cam_x = read_at<double>(terrain, kTerrainCamX);
+        v.cam_y = read_at<double>(terrain, kTerrainCamY);
+        v.cam_z = read_at<double>(terrain, kTerrainCamZ);
+        v.tile = read_at<double>(terrain, kTerrainTile);
+        v.width = read_at<short>(terrain, kTerrainFieldW);
+        v.height = read_at<short>(terrain, kTerrainFieldH);
+        v.rings = read_at<int>(terrain, kTerrainRings);
+        v.r1 = read_at<int>(terrain, kTerrainR1);
+        v.tex_count = read_at<int>(terrain, kTerrainTypeCount);
+        v.tex_array = read_at<const BYTE*>(terrain, kTerrainTypeArray);
+        v.field = read_at<const BYTE*>(terrain, kTerrainField);
+        v.heights = read_at<const BYTE*>(terrain, kTerrainHeights);
+        const bool ok = v.camera && v.tex_array && v.field && v.heights && v.width > 0 && v.height > 0 && v.rings >= 2 && v.r1 >= 2 &&
+                        v.tex_count > 0 && v.tex_count <= 1024 && v.tile > 0.0 && std::isfinite(v.tile) && std::isfinite(v.cam_x) &&
+                        std::isfinite(v.cam_y) && std::isfinite(v.cam_z);
+        return ok ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/// <summary>The tile's texture index and ground heights, or false when the tile is outside the field, the texture is unknown or a height is not finite.</summary>
+bool tile_inputs(const PoolView& v, int tx, int ty, unsigned& index, unsigned& tex, float& lo, float& hi) {
+    if (tx < 0 || ty < 0 || tx >= v.width || ty >= v.height) return false;
+    index = static_cast<unsigned>(tx + v.width * ty);
+    tex = read_at<unsigned short>(v.field, static_cast<std::ptrdiff_t>(index) * kFieldRecord);
+    if (tex >= static_cast<unsigned>(v.tex_count)) return false;
+    lo = read_at<float>(v.heights, static_cast<std::ptrdiff_t>(index) * 8);
+    hi = read_at<float>(v.heights, static_cast<std::ptrdiff_t>(index) * 8 + 4);
+    return std::isfinite(lo) && std::isfinite(hi);
+}
+
+void tile_sphere(const PoolView& v, float lo, float hi, float extra, float* sphere) {
+    const float t = static_cast<float>(v.tile);
+    sphere[0] = sphere[1] = t * 0.5f;
+    sphere[2] = (lo + hi) * 0.5f;
+    sphere[3] = t * kTileSphereRatio + std::fabs(hi - lo) * 0.5f + kTileSphereMargin + extra;
+}
+
+/// <summary>The game's camera sphere test on a tile: 1 visible, 0 not (or not a buildable tile), -1 on a fault.</summary>
+int tile_visible(const PoolView& v, int tx, int ty) {
+    __try {
+        unsigned index = 0, tex = 0;
+        float lo = 0, hi = 0;
+        if (!tile_inputs(v, tx, ty, index, tex, lo, hi)) return 0;
+        float sphere[4];
+        tile_sphere(v, lo, hi, static_cast<float>(v.tile), sphere);
+        const float pos[3] = {static_cast<float>(tx * v.tile - v.cam_x), static_cast<float>(ty * v.tile - v.cam_y), static_cast<float>(-v.cam_z)};
+        const auto test = read_at<CamSphere_t>(*static_cast<void**>(v.camera), kCamSphereSlot);
+        return test(v.camera, sphere, pos) != 0 ? 1 : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/// <summary>Builds the tile into the pair: 1 built, 0 skipped (not buildable), -1 fault or cap globals no longer the pair's.</summary>
+int build_tile(HMODULE te, const PoolView& v, BYTE* pair, int tx, int ty) {
+    __try {
+        const int* c = static_cast<const int*>(at_rva(te, kCapGlobals));
+        if (c[0] != g_pool_caps.solid_v || c[1] != g_pool_caps.solid_i || c[2] != g_pool_caps.alpha_v || c[3] != g_pool_caps.alpha_i) return -1;
+        unsigned index = 0, tex = 0;
+        float lo = 0, hi = 0;
+        if (!tile_inputs(v, tx, ty, index, tex, lo, hi)) return 0;
+        float sphere[4];
+        tile_sphere(v, lo, hi, 0.0f, sphere);
+        const double origin[3] = {tx * v.tile, ty * v.tile, 0.0};
+        const auto build = reinterpret_cast<TileBuild_t>(at_rva(te, kTileBuildRva));
+        build(pair, v.tex_array + static_cast<size_t>(tex) * kTerrainTypeStride, origin, index, sphere);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+/// <summary>Draws the pair's meshes whose bit is set in pair +8 (1 solid, 2 alpha). False on a fault.</summary>
+bool draw_pair(BYTE* pair, const float* pos) {
+    __try {
+        const unsigned flags = read_at<unsigned>(pair, kPairFlags);
+        for (int k = 0; k < 2; ++k) {
+            if (!(flags & (1u << k))) continue;
+            void* mesh = read_at<void*>(pair, k == 0 ? kPairSolidMesh : kPairAlphaMesh);
+            if (!mesh) continue;
+            read_at<MeshDrawAt_t>(*static_cast<void**>(mesh), kMeshPosDrawSlot)(mesh, pos);
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void kill_pool(const char* what) {
+    if (g_pool_dead) return;
+    g_pool_dead = true;
+    g_pool_reach.store(0.0f, std::memory_order_relaxed);
+    LOG("draw range: tile pool off for this flight (%s faulted)", what);
+}
+
+/// <summary>Once per frame: wanted tiles by the view and the pixel rule, slot assignment, and up to kBuildBudget builds.</summary>
+void pool_update(HMODULE te, const PoolView& v, config::DrawRange mode, unsigned frame) {
+    const float edge = draw_range::pixel_edge(mode, g_fg_focal.load(std::memory_order_relaxed));
+    const float reach = (std::min)(edge, static_cast<float>(v.r1 - 1) * static_cast<float>(v.tile));
+    if (!std::isfinite(reach) || !(reach > 0.0f)) {
+        g_pool_reach.store(0.0f, std::memory_order_relaxed);
+        g_pool_wanted.store(0, std::memory_order_relaxed);
+        return;
+    }
+    static draw_range::TileRef wanted[draw_range::kMaxPoolSlots];
+    int fault = 0;
+    float used = reach;
+    const int n = draw_range::select_tiles(v.cam_x, v.cam_y, static_cast<float>(v.tile), v.width, v.height, v.rings, reach, g_pool_count,
+                                           [&](int tx, int ty) {
+                                               const int r = tile_visible(v, tx, ty);
+                                               if (r < 0) fault = 1;
+                                               return r > 0;
+                                           },
+                                           wanted, &used);
+    if (fault) return kill_pool("the camera test");
+    int build[draw_range::kBuildBudget];
+    const int nb = g_pool_table.assign(wanted, n, frame, build, draw_range::kBuildBudget);
+    for (int i = 0; i < nb; ++i) {
+        int tx = 0, ty = 0;
+        if (!g_pool_table.tile_of(build[i], tx, ty)) continue;
+        const int r = build_tile(te, v, g_pool_mem + static_cast<size_t>(build[i]) * kPairBytes, tx, ty);
+        if (r < 0) return kill_pool("a tile build");
+        if (r == 0) continue;
+        g_pool_table.mark_built(build[i]);
+        g_pool_built_window.fetch_add(1, std::memory_order_relaxed);
+        if (!g_pool_logged) {
+            g_pool_logged = true;
+            LOG("draw range: pool tiles building (reach %.0f m, %d slots)", static_cast<double>(used), g_pool_count);
+        }
+    }
+    g_pool_reach.store(used, std::memory_order_relaxed);
+    g_pool_wanted.store(n, std::memory_order_relaxed);
+    g_pool_evicted.store(g_pool_table.evictions(), std::memory_order_relaxed);
+}
+
+/// <summary>Draws the slots built and wanted in the last update, in this background pass.</summary>
+void pool_draw(const PoolView& v) {
+    int drawn = 0;
+    for (int s = 0; s < g_pool_count; ++s) {
+        int tx = 0, ty = 0;
+        if (!g_pool_table.drawable(s) || !g_pool_table.tile_of(s, tx, ty)) continue;
+        const float pos[3] = {static_cast<float>(tx * v.tile - v.cam_x), static_cast<float>(ty * v.tile - v.cam_y), static_cast<float>(-v.cam_z)};
+        if (!draw_pair(g_pool_mem + static_cast<size_t>(s) * kPairBytes, pos)) return kill_pool("a tile draw");
+        ++drawn;
+    }
+    g_pool_drawn.store(drawn, std::memory_order_relaxed);
+    g_pool_deferred.store((std::max)(0, g_pool_wanted.load(std::memory_order_relaxed) - drawn), std::memory_order_relaxed);
+}
+
+/// <summary>One background pass of the pool: build once per frame (a cockpit mirror runs the pass twice), draw every pass.</summary>
+void pool_pass(HMODULE te, const BYTE* terrain) {
+    if (g_pool_count <= 0 || g_pool_dead) return;
+    const config::DrawRange mode = config::draw_range();
+    if (mode == config::DrawRange::Stock) {
+        g_pool_reach.store(0.0f, std::memory_order_relaxed);
+        return;
+    }
+    PoolView v;
+    const int ready = read_pool_view(te, terrain, v);
+    if (ready < 0) return kill_pool("the terrain read");
+    if (ready == 0) return;
+    const unsigned frame = g_frame.load(std::memory_order_relaxed);
+    if (!g_pool_have_frame || frame != g_pool_last_frame) {
+        g_pool_have_frame = true;
+        g_pool_last_frame = frame;
+        pool_update(te, v, mode, frame);
+        if (g_pool_dead) return;
+    }
+    pool_draw(v);
+}
+
+/// <summary>After the game's background terrain draw: makes the pool once per terrain, then builds and draws its tiles.</summary>
 using BgDraw_t = void(__fastcall*)(void* terrain);
 BgDraw_t o_BgDraw = nullptr;
 constexpr BYTE kBgDrawPrologue[5] = {0x56, 0x8b, 0xf1, 0x8b, 0x0d};  // stops before the absolute global address
@@ -981,14 +1197,19 @@ void __fastcall h_BgDraw(void* terrain) {
     o_BgDraw(terrain);
     // A pool that cannot be freed safely is worse than none: only with the teardown hook in place.
     const HMODULE te = g_area_hooks[kTeardownHook].hooked;
-    if (g_pool_slots <= 0 || !terrain || g_pool_terrain == terrain || !te || g_area_hooks[kBgHook].hooked != te) return;
-    g_pool_terrain = terrain;
-    draw_range::TileCaps caps;
-    const int want = (std::min)(g_pool_slots, draw_range::kMaxPoolSlots);
-    g_pool_count = create_pairs(te, want, caps);
-    g_pool_table.reset(g_pool_count);
-    LOG("draw range: tile pool %d slots made (%.1f MB)%s", g_pool_count,
-        static_cast<double>(draw_range::tile_bytes(caps)) * g_pool_count / (1024.0 * 1024.0), g_pool_count < want ? ", stopped early" : "");
+    if (g_pool_slots <= 0 || !terrain || !te || g_area_hooks[kBgHook].hooked != te) return;
+    if (g_pool_terrain != terrain) {
+        g_pool_terrain = terrain;
+        draw_range::TileCaps caps;
+        const int want = (std::min)(g_pool_slots, draw_range::kMaxPoolSlots);
+        g_pool_count = create_pairs(te, want, caps);
+        g_pool_caps = caps;
+        g_pool_table.reset(g_pool_count);
+        LOG("draw range: tile pool %d slots made (%.1f MB)%s", g_pool_count,
+            static_cast<double>(draw_range::tile_bytes(caps)) * g_pool_count / (1024.0 * 1024.0), g_pool_count < want ? ", stopped early" : "");
+        return;
+    }
+    pool_pass(te, static_cast<const BYTE*>(terrain));
 }
 
 /// <summary>Terrain teardown (+0xe730, fastcall(terrain), void; called from +0x3fd0 and from the create at +0xeb40): frees the pool before the meshes go.</summary>
@@ -1002,7 +1223,6 @@ void __fastcall h_Teardown(void* terrain) {
 
 // Terrain object fade (TerrainEngine, foreground camera only). Constants: see lazy-sf2-recon: tileobj-recon.md findings 6, 7.
 constexpr DWORD kTerrainGlobal = 0x3f628;  // pointer to the terrain object
-constexpr int kTerrainTypeCount = 0x728, kTerrainTypeArray = 0x72c, kTerrainTypeStride = 0x71e0;
 constexpr int kSolidBlob = 0x4bf8, kAlphaBlob = 0x5eec, kBlobFlags = 0, kBlobFade = 0x34;
 constexpr unsigned kBlobFadeFlag = 0x2000;
 constexpr int kTileGridA = 0x14, kTileGridB = 0x18;  // tile node: camera-relative corner x, y
@@ -1043,7 +1263,7 @@ void update_terrain_fade(float focal_px) {
         if (mode != config::DrawRange::Stock && !g_fade_skip_logged.exchange(true)) LOG("draw range: ObjectsFade is off in this flight, terrain fade step skipped");
         return;
     }
-    const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)), 0.0f);
+    const float want = draw_range::fade_target(mode, focal_px, rings, static_cast<float>(g_live_tile.load(std::memory_order_relaxed)), g_pool_reach.load(std::memory_order_relaxed));
     if (!(want > 0.0f)) return;
     static config::DrawRange logged = config::DrawRange::Stock;
     if (mode == config::DrawRange::Stock) {
