@@ -5,8 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far shows towns and trees out to about 10 km and other objects out to about 17 km. Max shows them out to about 14 km and 22 km. Stock is about 6 km and 12 km. Far uses about 110 MB more memory and Max about 220 MB more. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
-- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
+- **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far shows towns and trees out to about 10 km and other objects out to about 17 km. Max shows them out to about 14 km and 22 km. Stock is about 6 km and 12 km. Far uses about 110 MB more memory and Max about 220 MB more. The row follows the Graphics Detail Level (Low and Normal Stock, High Far, Max Max) and is greyed with a preset level. Pick Customize to set it yourself. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
+- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls. Scrolling no longer un-greys the detail rows under a preset Graphics Detail Level.
 
 ## 1.2.1 (2026-12-09)
 

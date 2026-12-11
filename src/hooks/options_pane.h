@@ -25,8 +25,14 @@ bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines);
 /// <summary>The TEXTLIST bar's own visible-row count (object +0x53c), or 0 when it looks wrong. `bar` is the type 14 interface.</summary>
 int pane_bar_visible_rows(void* bar);
 
+/// <summary>The page's Graphics Detail Level (field +0x24: 0 Low, 1 Normal, 2 High, 3 Max, 4 Customize). 4 for a null page or an out of range value, so nothing is locked by mistake.</summary>
+int pane_detail_level(void* page);
+
 /// <summary>Starts driving the open Graphics page: the layout is applied by the first frame that sees the page shown. Menu thread. A different page pointer replaces any earlier state.</summary>
-void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines);
+void options_pane_open(void* page, int bar_id, int draw_list_id, std::vector<pane::Line> lines);
+
+/// <summary>Re-sets the active state of the detail rows and the Draw Range row on the lines the pane shows (grey under a preset level). Lines scrolled out stay inactive. Returns false when no pane is open, so the caller sets the state itself. Menu thread.</summary>
+bool options_pane_reassert_locks();
 
 /// <summary>Drops the page pointer and all state. Menu thread; first thing in the page's Exit.</summary>
 void options_pane_close();

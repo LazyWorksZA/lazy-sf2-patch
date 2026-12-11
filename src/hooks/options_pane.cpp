@@ -5,6 +5,7 @@
 #include <atomic>
 
 #include "hooks/hook_util.h"
+#include "hooks/draw_range_menu_logic.h"
 #include "hooks/hooks.h"
 #include "log.h"
 
@@ -17,6 +18,7 @@ constexpr int kMenuGetItem = 0x28 / 4;           // int GetItem(int id, int type
 constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update, once per frame (recon-notes §42.1)
 constexpr int kBarIface = 14;                    // TEXTLIST interface type
 constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
+constexpr int kPageDetailLevelOff = 0x24;         // Graphics page: the Graphics Detail Level (0..4), set by the stock click handler
 constexpr int kWindowH = 460;                    // [GraphicsOptionsSubMenu] Height
 constexpr int kMenuIsActive = 1;                 // SubMenu interface slot 1: the page's shown flag
 constexpr int kBarObjectBias = 0x4d4;            // TEXTLIST interface = object + 0x4d4
@@ -128,6 +130,12 @@ void* pane_item_object(void* page, int id) {
     return obj;
 }
 
+int pane_detail_level(void* page) {
+    if (!page) return 4;
+    const int level = fld<int>(page, kPageDetailLevelOff);
+    return level >= 0 && level <= 4 ? level : 4;
+}
+
 bool pane_list_open(void* item) { return item && fld<int>(item, 0x48) != 0; }
 
 bool pane_menu_ok() { return menu_system() != nullptr; }
@@ -144,6 +152,7 @@ namespace {
 struct PaneDriver {
     void* page = nullptr;
     int bar_id = 0;
+    int draw_id = 0;  // the Draw Range list id (its label is draw_id + 1), 0 = none
     std::vector<pane::Line> lines;
     std::vector<int> applied_dy;  // per line, from the built position
     std::vector<char> shown;      // per line, from the last apply
@@ -175,6 +184,7 @@ bool any_list_open() {
 }
 
 void apply_top(int top) {
+    const int level = pane_detail_level(g_drv.page);
     const std::vector<pane::LineState> st = pane::layout(g_drv.lines, top, kWindowH);
     for (size_t i = 0; i < g_drv.lines.size() && i < st.size(); ++i) {
         const pane::Line& l = g_drv.lines[i];
@@ -183,7 +193,7 @@ void apply_top(int top) {
             void* item = pane_item_object(g_drv.page, l.ids[k]);
             if (!item) continue;
             if (delta) pane_move_item(item, l.kinds[k], delta);
-            pane_set_item_active(item, st[i].shown);
+            pane_set_item_active(item, pane_item_active(st[i].shown, l.ids[k], g_drv.draw_id, level));
         }
         g_drv.applied_dy[i] = st[i].dy;
         g_drv.shown[i] = st[i].shown;
@@ -289,15 +299,30 @@ void __fastcall h_ScreenUpdate(void* self, void* edx, int a) {
 
 }  // namespace
 
-void options_pane_open(void* page, int bar_id, std::vector<pane::Line> lines) {
+void options_pane_open(void* page, int bar_id, int draw_list_id, std::vector<pane::Line> lines) {
     g_drv = PaneDriver{};
     g_wheel_pending = 0;
     if (!page || !bar_id || lines.empty() || !pane_menu_ok()) return;
     g_drv.page = page;
     g_drv.bar_id = bar_id;
+    g_drv.draw_id = draw_list_id;
     g_drv.applied_dy.assign(lines.size(), 0);
     g_drv.shown.assign(lines.size(), 1);
     g_drv.lines = std::move(lines);
+}
+
+bool options_pane_reassert_locks() {
+    if (!g_drv.page || !pane_menu_ok()) return false;
+    const int level = pane_detail_level(g_drv.page);
+    for (size_t i = 0; i < g_drv.lines.size() && i < g_drv.shown.size(); ++i) {
+        if (!g_drv.shown[i]) continue;
+        const pane::Line& l = g_drv.lines[i];
+        for (size_t k = 0; k < l.ids.size(); ++k) {
+            if (!level_locks_item(l.ids[k], g_drv.draw_id)) continue;
+            pane_set_item_active(pane_item_object(g_drv.page, l.ids[k]), detail_row_active(level));
+        }
+    }
+    return true;
 }
 
 void options_pane_close() {

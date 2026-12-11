@@ -17,6 +17,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/draw_range_row.h"
 #include "hooks/hooks.h"
+#include "hooks/draw_range_menu_logic.h"
 #include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/options_pane.h"
@@ -37,6 +38,7 @@ constexpr DWORD kGfxInitRva = 0x58f0;     // Graphics page Init
 constexpr DWORD kGfxRefreshRva = 0x5dd0;  // Graphics page Refresh
 constexpr DWORD kGfxChangedRva = 0x4e20;  // Graphics page Changed
 constexpr DWORD kGfxExitRva = 0x5da0;     // Graphics page Exit
+constexpr DWORD kGfxClickRva = 0x50a0;    // Graphics page click (vtable slot 5, void __thiscall(page, int item), RET 4)
 // Controls sub-menu class (vtable +0x1e9a0).
 constexpr DWORD kCtlInitRva = 0x3500;     // Controls page Init
 constexpr DWORD kCtlExitRva = 0x1f40;     // Controls page Exit
@@ -651,7 +653,7 @@ void fill_pane_bar(void* self) {
         } else {
             LOG("options pane: scroll bar item %d not found", bar_id);
         }
-        if (bar) options_pane_open(self, bar_id, lines);
+        if (bar) options_pane_open(self, bar_id, g_draw_list_id.load(), lines);
     }
     LOG("options pane: Graphics, %zu lines, %d fit, overflow %s", lines.size(), pane::fit_count(lines, kPaneWindowH),
         top > 0 ? "yes" : "no");
@@ -698,6 +700,16 @@ void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
         g_screen_numbers.empty() ? 0 : g_screen_numbers[g_screen_selected], g_screen_numbers.size());
 }
 
+/// Greys the Draw Range list and label under a preset Graphics Detail Level, as the stock code does for its own rows
+/// (its +0x4b10 does not know ours). The scroll pane sets them itself when it is open, so a row scrolled out stays inactive.
+void apply_draw_lock(void* self) {
+    const int draw = g_draw_list_id.load();
+    if (!draw || options_pane_reassert_locks()) return;
+    const bool on = detail_row_active(pane_detail_level(self));
+    pane_set_item_active(pane_item_object(self, draw), on);
+    pane_set_item_active(pane_item_object(self, draw + 1), on);
+}
+
 void __fastcall h_Refresh(void* self, void* edx) {
     o_Refresh(self, edx);
     if (void* list = our_list(self)) reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_selected);
@@ -707,6 +719,29 @@ void __fastcall h_Refresh(void* self, void* edx) {
     if (void* list = list_by_id(self, g_draw_list_id.load())) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_draw_selected);
     }
+    apply_draw_lock(self);
+}
+
+using GfxClick_t = void(__fastcall*)(void* page, void* edx, int item);
+GfxClick_t o_GfxClick = nullptr;
+
+/// A preset Graphics Detail Level sets Draw Range (Low and Normal Stock, High Far, Max Max). Customize leaves it as it is.
+void __fastcall h_GfxClick(void* self, void* edx, int item) {
+    o_GfxClick(self, edx, item);
+    if (item != 4 || !g_draw_ready) return;
+    const int level = pane_detail_level(self);
+    const int want = draw_range_for_level(level);
+    if (want >= 0) {
+        if (void* list = list_by_id(self, g_draw_list_id.load())) {
+            reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, want);
+            if (g_draw_selected != want) {
+                static const char* const kNames[] = {"Stock", "Far", "Max"};
+                g_draw_selected = want;
+                LOG("menu: detail level %d -> Draw Range %s", level, kNames[want]);
+            }
+        }
+    }
+    apply_draw_lock(self);
 }
 
 void __fastcall h_Changed(void* self, void* edx) {
@@ -1057,6 +1092,8 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_Changed), "OptionsScreen Graphics Changed");
     create_and_enable(at_rva(opts, kGfxExitRva), reinterpret_cast<void*>(&h_Exit), reinterpret_cast<void**>(&o_Exit),
                       "OptionsScreen Graphics Exit");
+    create_and_enable(at_rva(opts, kGfxClickRva), reinterpret_cast<void*>(&h_GfxClick),
+                      reinterpret_cast<void**>(&o_GfxClick), "OptionsScreen Graphics Click");
     create_and_enable(at_rva(opts, kCtlInitRva), reinterpret_cast<void*>(&h_CtlInit),
                       reinterpret_cast<void**>(&o_CtlInit), "OptionsScreen Controls Init");
     create_and_enable(at_rva(opts, kCtlRefreshRva), reinterpret_cast<void*>(&h_CtlRefresh),
@@ -1077,9 +1114,9 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_GplExit), "OptionsScreen Gameplay Exit");
 }
 
-// Removes the 13 OptionsScreen hooks at this base; entries that don't exist are fine.
+// Removes the 14 OptionsScreen hooks at this base; entries that don't exist are fine.
 void remove_options_hooks(HMODULE base) {
-    for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kCtlInitRva, kCtlRefreshRva,
+    for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kGfxClickRva, kCtlInitRva, kCtlRefreshRva,
                       kCtlChangedRva, kCtlExitRva, kCtlClickRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected

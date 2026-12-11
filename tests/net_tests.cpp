@@ -38,6 +38,7 @@
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/draw_range_row.h"
+#include "hooks/draw_range_menu_logic.h"
 #include "hooks/draw_range_logic.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
@@ -1573,6 +1574,30 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
+}
+
+void draw_range_menu_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("draw range menu (detail level)\n");
+    expect(h::draw_range_for_level(0) == 0 && h::draw_range_for_level(1) == 0 && h::draw_range_for_level(2) == 1 &&
+               h::draw_range_for_level(3) == 2,
+           "detail level: Low/Normal -> Stock, High -> Far, Max -> Max");
+    expect(h::draw_range_for_level(4) == -1 && h::draw_range_for_level(-1) == -1 && h::draw_range_for_level(7) == -1,
+           "detail level: Customize and out of range -> no change");
+    expect(h::detail_row_active(4) && !h::detail_row_active(0) && !h::detail_row_active(1) && !h::detail_row_active(2) &&
+               !h::detail_row_active(3),
+           "detail level: rows are active only under Customize");
+    expect(h::level_locks_item(5, 99) && h::level_locks_item(16, 99) && h::level_locks_item(0x17, 99) &&
+               h::level_locks_item(0x22, 99) && h::level_locks_item(99, 99) && h::level_locks_item(100, 99) &&
+               !h::level_locks_item(4, 99) && !h::level_locks_item(17, 99) && !h::level_locks_item(0x16, 99) &&
+               !h::level_locks_item(0x23, 99) && !h::level_locks_item(98, 99) && !h::level_locks_item(101, 99) &&
+               !h::level_locks_item(0, 0) && !h::level_locks_item(1, 0),
+           "detail level: locked items are rows 5..16, labels 0x17..0x22 and the Draw Range list and label");
+    expect(h::pane_item_active(true, 99, 99, 4) && !h::pane_item_active(true, 99, 99, 2) &&
+               !h::pane_item_active(true, 7, 99, 0) && !h::pane_item_active(false, 7, 99, 4) &&
+               h::pane_item_active(true, 4, 99, 0) && h::pane_item_active(true, 3, 99, 3) &&
+               !h::pane_item_active(false, 4, 99, 0),
+           "detail level: a scrolled-in row is active unless a preset level locks it; a hidden row is never active");
 }
 
 void draw_range_logic_tests() {
@@ -5055,6 +5080,7 @@ int main() {
     focus_logic_tests();
     draw_range_row_tests();
     draw_range_logic_tests();
+    draw_range_menu_tests();
     flip_logic_tests();
     tacview_tests();
     terrain_tests();
