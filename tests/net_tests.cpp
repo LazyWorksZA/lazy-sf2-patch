@@ -1821,6 +1821,26 @@ void draw_range_logic_tests() {
             if (out[i].tx < 50) only_east = false;
         expect(v > 0 && only_east, "select tiles: the visibility predicate filters");
     }
+    {
+        const int v3[3] = {100, 200, 300};
+        expect(dr::budget_cut(v3, 3, 300) == 2 && dr::budget_cut(v3, 3, 299) == 1 && dr::budget_cut(v3, 3, 50) == 0 && dr::budget_cut(v3, 3, 0) == 3 &&
+                   dr::budget_cut(v3, 3, 600) == 3 && dr::budget_cut(nullptr, 0, 100) == 0,
+               "budget cut: largest prefix within the budget; 0 = no budget; empty -> 0");
+        const int vneg[3] = {100, -500, 300};
+        expect(dr::budget_cut(vneg, 3, 400) == 3 && dr::budget_cut(v3, 3, -5) == 3 && dr::kPoolVertexBudget == 0,
+               "budget cut: negative entries count as 0; negative budget = none; default budget off");
+        dr::SlotTable t;
+        t.reset(2);
+        const dr::TileRef w[2] = {{4, 5, 0}, {6, 7, 0}};
+        int build[2];
+        t.assign(w, 2, 1, build, 2);
+        t.mark_built(build[0]);
+        int tx = 0, ty = 0;
+        expect(t.tile_of(build[0], tx, ty) == 1 && t.slot_of(tx, ty) == build[0] && t.slot_of(99, 99) == -1, "slots: slot_of finds a drawable tile");
+        int ox = 0, oy = 0;
+        t.tile_of(build[1], ox, oy);
+        expect(t.slot_of(ox, oy) == -1, "slots: slot_of skips a tile not built yet");
+    }
     expect(std::fabs(dr::pixel_edge(DrawRange::Max, 4777.0f) - 76432.0f) <= 1.0f && std::fabs(dr::pixel_edge(DrawRange::Far, 2217.0f) - 17736.0f) <= 1.0f &&
                dr::pixel_edge(DrawRange::Stock, 2217.0f) == 0.0f && dr::pixel_edge(DrawRange::Max, 0.0f) == 0.0f &&
                dr::pixel_edge(DrawRange::Max, NAN) == 0.0f,

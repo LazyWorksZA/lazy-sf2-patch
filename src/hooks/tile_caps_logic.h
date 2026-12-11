@@ -98,6 +98,21 @@ constexpr int kMaxPoolSlots = 512;
 /// <summary>Pool tiles built per frame at most.</summary>
 constexpr int kBuildBudget = 4;
 
+/// <summary>Vertices the pool may upload per frame; 0 = no budget.</summary>
+constexpr long long kPoolVertexBudget = 0;
+
+/// <summary>The largest k whose first k entries sum to at most budget. budget &lt;= 0 gives n, n &lt;= 0 gives 0; negative entries count as 0.</summary>
+inline int budget_cut(const int* vertices, int n, long long budget) {
+    if (n <= 0 || !vertices) return 0;
+    if (budget <= 0) return n;
+    long long sum = 0;
+    for (int k = 0; k < n; ++k) {
+        sum += vertices[k] > 0 ? vertices[k] : 0;
+        if (sum > budget) return k;
+    }
+    return n;
+}
+
 /// <summary>Pool slots beyond the disc's own tiles: budget / tile bytes, minus the disc, at most kMaxPoolSlots. 0 for tile bytes &lt;= 0.</summary>
 inline int pool_slots(long long budget, int disc_rings, long long tile_bytes) {
     if (tile_bytes <= 0 || budget <= 0) return 0;
@@ -219,6 +234,12 @@ struct SlotTable {
     }
     /// <summary>Built and wanted this frame.</summary>
     bool drawable(int slot) const { return slot >= 0 && slot < slots_ && used_[slot] && built_[slot] && last_[slot] == frame_; }
+    /// <summary>The slot that holds the tile and is drawable (built, wanted this frame), else -1.</summary>
+    int slot_of(int tx, int ty) const {
+        for (int s = 0; s < slots_; ++s)
+            if (drawable(s) && tx_[s] == tx && ty_[s] == ty) return s;
+        return -1;
+    }
     /// <summary>1 and the tile when the slot holds one, else 0.</summary>
     int tile_of(int slot, int& tx, int& ty) const {
         if (slot < 0 || slot >= slots_ || !used_[slot]) return 0;

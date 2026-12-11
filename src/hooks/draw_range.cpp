@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstdlib>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -69,6 +70,8 @@ std::atomic<float> g_pool_reach{0.0f};  // the pool's last reach_used (m); 0 = n
 std::atomic<float> g_fg_focal{0.0f};    // focal length (px) of the last foreground camera
 std::atomic<unsigned> g_frame{0};       // counts foreground cameras: one per frame
 std::atomic<int> g_pool_wanted{0}, g_pool_drawn{0}, g_pool_deferred{0}, g_pool_evicted{0}, g_pool_built_window{0};  // probe
+std::atomic<long long> g_pool_verts_window{0}, g_pool_cut_window{0}, g_pool_draw_frames{0};  // probe: vertex budget (window sums)
+std::atomic<long long> g_pool_vertex_budget{draw_range::kPoolVertexBudget};  // LAZYSF2_PROBE_POOL_VERTS overrides it
 SetCamera_t o_SetCamera = nullptr;
 EndScene_t o_EndScene = nullptr;
 
@@ -263,15 +266,18 @@ static void log_paths(double frames) {
         g_slot_far.load() / frames, g_slot_near.load() / frames, g_lod_cull_bg.load() / frames, g_lod_cull_other.load() / frames, n ? callers : "none");
     LOG("draw range probe: paths on-screen %.1f of %.1f far slot draws; gpu draws inside slot draws %.1f (far models %.1f)",
         g_slot_far_onscreen.load() / frames, g_slot_far.load() / frames, g_gpu_in_slot.load() / frames, g_gpu_in_far_slot.load() / frames);
+    const double pool_frames = static_cast<double>(g_pool_draw_frames.load());
     float fade[3] = {0, 0, 0};
     __try {
         for (int i = 0; i < 3; ++i) fade[i] = read_at<float>(g_gfx, kFadeMirror + 4 * i);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
-    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f, fade end %.1f m, tiles skipped %.1f per frame, pool wanted %d, built %d, drawn %d, deferred %d, evicted %d, reach %.0f m",
+    LOG("draw range probe: paths g_FadeDistance mirror %.1f / %.1f / %.6f, materials with fade flag set %.1f per frame, foreground far %.1f, fade end %.1f m, tiles skipped %.1f per frame, pool wanted %d, built %d, drawn %d, deferred %d, evicted %d, reach %.0f m, pool verts drawn avg %.0f per frame, cut %.1f tiles",
         fade[0], fade[1], fade[2], g_fade_materials.load() / frames, g_fg_far.load(), g_fade_end.load(), g_tiles_skipped.load() / frames,
         g_pool_wanted.load(), g_pool_built_window.exchange(0), g_pool_drawn.load(), g_pool_deferred.load(), g_pool_evicted.load(),
-        static_cast<double>(g_pool_reach.load()));
+        static_cast<double>(g_pool_reach.load()), pool_frames > 0.0 ? g_pool_verts_window.load() / pool_frames : 0.0,
+        pool_frames > 0.0 ? g_pool_cut_window.load() / pool_frames : 0.0);
+    g_pool_verts_window = g_pool_cut_window = g_pool_draw_frames = 0;
     const FarSample smp = g_sample;
     if (smp.valid) LOG("draw range probe: paths sample far on-screen model: distance %.0f, radius %.1f, LOD count %d, LOD index %d", smp.dist, smp.radius, smp.lods, smp.lod);
 }
@@ -942,6 +948,13 @@ void __fastcall h_DiscBuild(void* terrain) {
             g_pool_slots = 0;
             LOG("draw range probe: tile pool off (LAZYSF2_PROBE_NOPOOL)");
         }
+        char verts[24] = "";
+        GetEnvironmentVariableA("LAZYSF2_PROBE_POOL_VERTS", verts, sizeof(verts));
+        const long long vb = std::atoll(verts);
+        if (vb > 0) {
+            g_pool_vertex_budget.store(vb, std::memory_order_relaxed);
+            LOG("draw range probe: pool vertex budget %lld per frame (LAZYSF2_PROBE_POOL_VERTS)", vb);
+        }
     }
     o_DiscBuild(terrain);
 }
@@ -958,6 +971,10 @@ int g_pool_count = 0;
 void* g_pool_terrain = nullptr;  // the terrain a pool was tried for this flight; null = none yet
 draw_range::SlotTable g_pool_table;
 draw_range::TileCaps g_pool_caps;  // the cap globals the pairs were made with
+draw_range::TileRef g_pool_want[draw_range::kMaxPoolSlots];  // the last main-pass update's wanted tiles, nearest first
+int g_pool_want_n = 0;
+int g_pool_drawn_slots[draw_range::kMaxPoolSlots];  // the slots the last main pass drew, in draw order (the mirror's pass draws these)
+int g_pool_drawn_n = 0;
 bool g_pool_dead = false;          // a game call faulted: no more pool work this flight
 bool g_pool_logged = false;        // the first-build line is logged once per flight
 bool g_pool_have_frame = false;
@@ -1009,6 +1026,7 @@ void free_pool() {
     g_pool_table.clear();
     g_pool_reach.store(0.0f, std::memory_order_relaxed);
     g_pool_dead = g_pool_logged = g_pool_have_frame = false;
+    g_pool_want_n = g_pool_drawn_n = 0;
     if (count <= 0 || !te) return;
     if (free_pairs(te, count)) LOG("draw range: tile pool freed");
     else LOG("draw range: tile pool free faulted (%d pairs)", count);
@@ -1018,6 +1036,7 @@ void free_pool() {
 constexpr DWORD kTerrainCamera = 0x3f630;  // TE global: the camera the terrain jobs test against (set at +0xe6e0 entry)
 constexpr int kTerrainFieldW = 0xf0, kTerrainFieldH = 0xf2, kTerrainTile = 0xf8, kTerrainField = 0x10c, kTerrainHeights = 0x110;
 constexpr int kTerrainRings = 0x7c4, kTerrainR1 = 0x7ac, kTerrainCamX = 0x900, kTerrainCamY = 0x908, kTerrainCamZ = 0x910;
+constexpr int kMeshDataSlot = 0, kMeshDataVerts = 4;  // mesh vtable slot 0 gives the mesh data; its +4 is the used vertex count (short)
 constexpr int kFieldRecord = 12, kCamSphereSlot = 0x60, kMeshPosDrawSlot = 0x2c, kPairFlags = 8;
 constexpr float kTileSphereRatio = 0.7071f, kTileSphereMargin = 30.0f;
 // thiscall(camera, float sphere[4], float position[3]) -> nonzero when visible, RET 8 (GFX +0x5340).
@@ -1132,6 +1151,27 @@ bool draw_pair(BYTE* pair, const float* pos) {
     }
 }
 
+/// <summary>The vertices the pair's drawn meshes hold (solid if pair +8 bit 1, alpha if bit 2), or -1 on a fault. See lazy-sf2-recon: poolb-recon.md §1.</summary>
+int pair_vertices(BYTE* pair) {
+    __try {
+        const unsigned flags = read_at<unsigned>(pair, kPairFlags);
+        int total = 0;
+        for (int k = 0; k < 2; ++k) {
+            if (!(flags & (1u << k))) continue;
+            void* mesh = read_at<void*>(pair, k == 0 ? kPairSolidMesh : kPairAlphaMesh);
+            if (!mesh) continue;
+            const BYTE* data = nullptr;
+            read_at<void(__thiscall*)(void*, const BYTE**)>(*static_cast<void**>(mesh), kMeshDataSlot)(mesh, &data);
+            if (!data) continue;
+            const int n = read_at<short>(data, kMeshDataVerts);
+            if (n > 0) total += n;
+        }
+        return total;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
 void kill_pool(const char* what) {
     if (g_pool_dead) return;
     g_pool_dead = true;
@@ -1174,24 +1214,58 @@ void pool_update(HMODULE te, const PoolView& v, config::DrawRange mode, unsigned
             LOG("draw range: pool tiles building (reach %.0f m, %d slots)", static_cast<double>(used), g_pool_count);
         }
     }
+    std::copy(wanted, wanted + n, g_pool_want);
+    g_pool_want_n = n;
     g_pool_reach.store(used, std::memory_order_relaxed);
     g_pool_wanted.store(n, std::memory_order_relaxed);
     g_pool_evicted.store(g_pool_table.evictions(), std::memory_order_relaxed);
 }
 
-/// <summary>Draws the slots built and wanted in the last update, in this background pass.</summary>
+/// <summary>
+/// Main view: draws the built, wanted tiles nearest first, as many as the vertex budget allows (the pool reach then ends at the first
+/// dropped tile). Mirror: draws the slots the last main pass drew.
+/// </summary>
 void pool_draw(const PoolView& v, bool main_view) {
-    int drawn = 0;
-    for (int s = 0; s < g_pool_count; ++s) {
+    if (main_view) {
+        int verts[draw_range::kMaxPoolSlots], slots[draw_range::kMaxPoolSlots], wanted_at[draw_range::kMaxPoolSlots];
+        int m = 0;
+        for (int i = 0; i < g_pool_want_n; ++i) {
+            const int s = g_pool_table.slot_of(g_pool_want[i].tx, g_pool_want[i].ty);
+            if (s < 0) continue;
+            const int vs = pair_vertices(g_pool_mem + static_cast<size_t>(s) * kPairBytes);
+            if (vs < 0) return kill_pool("a tile vertex read");
+            slots[m] = s;
+            verts[m] = vs;
+            wanted_at[m] = i;
+            ++m;
+        }
+        const long long budget = g_pool_vertex_budget.load(std::memory_order_relaxed);
+        const int keep = draw_range::budget_cut(verts, m, budget);
+        if (keep < m) {
+            const float cut_at = g_pool_want[wanted_at[keep]].nearest;
+            const float reach = g_pool_reach.load(std::memory_order_relaxed);
+            if (reach > 0.0f && cut_at < reach) g_pool_reach.store(cut_at, std::memory_order_relaxed);
+        }
+        long long sum = 0;
+        for (int k = 0; k < keep; ++k) {
+            g_pool_drawn_slots[k] = slots[k];
+            sum += verts[k] > 0 ? verts[k] : 0;
+        }
+        g_pool_drawn_n = keep;
+        g_pool_verts_window.fetch_add(sum, std::memory_order_relaxed);
+        g_pool_cut_window.fetch_add(m - keep, std::memory_order_relaxed);
+        g_pool_draw_frames.fetch_add(1, std::memory_order_relaxed);
+    }
+    for (int k = 0; k < g_pool_drawn_n; ++k) {
+        const int s = g_pool_drawn_slots[k];
         int tx = 0, ty = 0;
-        if (!g_pool_table.drawable(s) || !g_pool_table.tile_of(s, tx, ty)) continue;
+        if (!g_pool_table.tile_of(s, tx, ty)) continue;
         const float pos[3] = {static_cast<float>(tx * v.tile - v.cam_x), static_cast<float>(ty * v.tile - v.cam_y), static_cast<float>(-v.cam_z)};
         if (!draw_pair(g_pool_mem + static_cast<size_t>(s) * kPairBytes, pos)) return kill_pool("a tile draw");
-        ++drawn;
     }
-    if (!main_view) return;  // the mirror's pass draws what the main view built; the numbers are the main view's
-    g_pool_drawn.store(drawn, std::memory_order_relaxed);
-    g_pool_deferred.store((std::max)(0, g_pool_wanted.load(std::memory_order_relaxed) - drawn), std::memory_order_relaxed);
+    if (!main_view) return;  // the mirror's pass draws what the main view drew; the numbers are the main view's
+    g_pool_drawn.store(g_pool_drawn_n, std::memory_order_relaxed);
+    g_pool_deferred.store((std::max)(0, g_pool_wanted.load(std::memory_order_relaxed) - g_pool_drawn_n), std::memory_order_relaxed);
 }
 
 /// <summary>One background pass of the pool: the main view's pass selects and builds once per frame; the mirror's pass only draws.</summary>
