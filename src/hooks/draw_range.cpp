@@ -840,10 +840,12 @@ bool theatre_need(void* terrain, draw_range::TileCaps& need, int& files, const c
     const acmi::Ini ini = acmi::parse_ini(bytes.data(), bytes.size());
     need = {};
     files = 0;
+    int listed = 0;
     for (int k = 1; k < 1000; ++k) {
         char section[16];
         std::snprintf(section, sizeof(section), "Texture%03d", k);
         if (!ini.find(section)) break;
+        ++listed;
         const std::string* file = ini.get(section, "Filename");
         if (!file || file->empty()) continue;
         std::wstring name = widen_utf8_name(*file);
@@ -859,6 +861,10 @@ bool theatre_need(void* terrain, draw_range::TileCaps& need, int& files, const c
         }
         draw_range::need_max(need, one);
         ++files;
+    }
+    if (files == 0 && listed > 0) {
+        reason = "no TOD files found";
+        return false;
     }
     return true;
 }
