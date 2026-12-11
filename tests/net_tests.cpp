@@ -11,6 +11,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -40,6 +43,7 @@
 #include "hooks/draw_range_row.h"
 #include "hooks/draw_range_menu_logic.h"
 #include "hooks/draw_range_logic.h"
+#include "hooks/tile_caps_logic.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
@@ -1598,6 +1602,90 @@ void draw_range_menu_tests() {
                h::pane_item_active(true, 4, 99, 0) && h::pane_item_active(true, 3, 99, 3) &&
                !h::pane_item_active(false, 4, 99, 0),
            "detail level: a scrolled-in row is active unless a preset level locks it; a hidden row is never active");
+}
+
+void tile_caps_tests() {
+    namespace dr = LazyWorks::SF2Patch::draw_range;
+    std::printf("tile caps\n");
+    {
+        auto put = [](std::vector<uint8_t>& b, int32_t v) {
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
+            b.insert(b.end(), p, p + 4);
+        };
+        auto tmpl = [&](std::vector<uint8_t>& b, int v, int i, int flags) {
+            put(b, 100); put(b, v); put(b, i); put(b, 0);
+            b.insert(b.end(), static_cast<size_t>(v) * 32 + static_cast<size_t>(i) * 2, 0);
+            put(b, flags);
+            if (flags & 0xffff) b.insert(b.end(), 4 + 0x120, 0);
+            b.insert(b.end(), 7 * 4 + 8, 0);
+        };
+        std::vector<uint8_t> b;
+        put(b, 1); put(b, 1);
+        tmpl(b, 20, 30, 0);
+        tmpl(b, 4, 6, 1);
+        dr::TileCaps n;
+        expect(dr::tod_need(b.data(), b.size(), n) && n.solid_v == 20 && n.solid_i == 30 && n.alpha_v == 4 && n.alpha_i == 6, "tod need: sums of the solid and alpha lists");
+        dr::TileCaps x;
+        expect(!dr::tod_need(b.data(), b.size() - 1, x), "tod need: truncated data is refused");
+        std::vector<uint8_t> more = b;
+        more.push_back(0);
+        expect(!dr::tod_need(more.data(), more.size(), x), "tod need: trailing byte is refused");
+        std::vector<uint8_t> neg;
+        put(neg, -1); put(neg, 0);
+        expect(!dr::tod_need(neg.data(), neg.size(), x), "tod need: negative count is refused");
+    }
+    {
+        char* dir = nullptr;
+        size_t dir_len = 0;
+        _dupenv_s(&dir, &dir_len, "LAZYSF2_TOD_DIR");
+        if (!dir || !*dir) {
+            std::printf("tod data test skipped (LAZYSF2_TOD_DIR unset)\n");
+        } else {
+            struct Want { const char* theatre; dr::TileCaps caps; };
+            const Want wants[] = {{"GermanyCE", {4060, 6090, 1024, 1536}}, {"VietnamSEA", {4020, 6030, 1240, 1860}},
+                                  {"Desert", {4000, 6000, 2040, 3060}}, {"IsraelME", {9580, 14370, 3996, 5994}}};
+            for (const Want& w : wants) {
+                dr::TileCaps acc;
+                int files = 0;
+                bool all_ok = true;
+                std::error_code ec;
+                for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(dir) / (std::string(w.theatre) + "-tod"), ec)) {
+                    std::string ext = e.path().extension().string();
+                    for (char& c : ext) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    if (ext != ".TOD") continue;
+                    std::ifstream f(e.path(), std::ios::binary);
+                    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    dr::TileCaps one;
+                    if (!dr::tod_need(bytes.data(), bytes.size(), one)) { all_ok = false; continue; }
+                    dr::need_max(acc, one);
+                    ++files;
+                }
+                const std::string name = std::string("tod data: ") + w.theatre;
+                expect(files > 0 && all_ok && acc.solid_v == w.caps.solid_v && acc.solid_i == w.caps.solid_i &&
+                           acc.alpha_v == w.caps.alpha_v && acc.alpha_i == w.caps.alpha_i,
+                       (name + " every TOD parses and the maximum need matches").c_str());
+            }
+        }
+        std::free(dir);
+    }
+    {
+        const dr::TileCaps stock{12288, 16383, 8192, 12288};
+        expect(dr::tile_cap(4060, 12288) == 4467 && dr::tile_cap(14370, 16383) == 15808 && dr::tile_cap(20000, 16383) == 16383 &&
+                   dr::tile_cap(0, 12288) == 64,
+               "tile cap: need plus a tenth plus one, at least 64, at most stock");
+        expect(dr::tile_bytes(stock) == 712702, "tile bytes: stock caps");
+        expect(dr::tile_bytes(dr::caps_for_need({4060, 6090, 1024, 1536}, stock)) == 195822, "tile bytes: GermanyCE need");
+        expect(dr::tile_bytes(dr::caps_for_need({9580, 14370, 3996, 5994}, stock)) == 522758, "tile bytes: IsraelME need");
+    }
+    {
+        expect(dr::object_tiles(4) == 57 && dr::object_tiles(6) == 121 && dr::object_tiles(8) == 213 && dr::object_tiles(18) == 1033,
+               "object tiles: the disc of rings");
+        const long long b = dr::kPoolBudgetBytes;
+        expect(dr::pool_slots(b, 8, 195822) == 512 && dr::pool_slots(b, 8, 522758) == 300 && dr::pool_slots(b, 6, 522758) == 392 &&
+                   dr::pool_slots(b, 8, 712702) == 163 && dr::pool_slots(b, 6, 712702) == 255 && dr::pool_slots(b, 8, 0) == 0,
+               "pool slots: budget over tile bytes, minus the disc, at most 512");
+    }
+    // tile_caps_tests end
 }
 
 void draw_range_logic_tests() {
@@ -5082,6 +5170,7 @@ int main() {
     focus_logic_tests();
     draw_range_row_tests();
     draw_range_logic_tests();
+    tile_caps_tests();
     draw_range_menu_tests();
     flip_logic_tests();
     tacview_tests();
