@@ -5,7 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Draw Range** in Options > Graphics (default Stock): Far and Max keep buildings, ground units and aircraft visible until they are too small on screen or lost in the haze, instead of vanishing at a few kilometres at wide fields of view. Far stops at about 1.5 pixels beyond 12 km, so distant objects do not shimmer. Max draws down to the game's own limit. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
+- **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far shows towns and trees out to about 10 km and other objects out to about 17 km. Max shows them out to about 14 km and 22 km. Stock is about 6 km and 12 km. Far uses about 110 MB more memory and Max about 220 MB more. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
 - **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
 
 ## 1.2.1 (2026-12-09)
