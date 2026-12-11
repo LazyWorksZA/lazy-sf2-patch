@@ -646,14 +646,17 @@ struct AreaHook {
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[6] = {
+AreaHook g_area_hooks[8] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xeb40, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xc920, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xdf70, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xe6e0, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xe730, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
+constexpr int kBgHook = 6, kTeardownHook = 7;
 
 // Raises every area's gate (previous frame's zoom² and far² globals; skipped while either is still 0). Returns how many
 // areas changed. SEH only: a fault leaves the areas as they are.
@@ -718,6 +721,7 @@ void __fastcall h_TerrainFade(void* self, void* edx, void* obj, float fade) {
 // LAZYSF2_PROBE_RINGS=N) rewrite DetailMeshSize and the horizon first; the probe also logs the block and the result. Clamp (a)'s
 // input (a float behind a GFX service call) is not read: calling the service from here is not safe to do blind.
 // See lazy-sf2-recon: rings-recon.md findings 1, 4.
+void free_pool();  // the tile pool, below
 using TerrainCreate_t = int(__fastcall*)(void* self, void* edx, DWORD* block, float f);
 TerrainCreate_t o_TerrainCreate = nullptr;
 std::atomic<bool> g_fade_skip_logged{false};  // the ObjectsFade-off line is logged once per flight
@@ -750,6 +754,7 @@ int __fastcall h_TerrainCreate(void* self, void* edx, DWORD* block, float f) {
         }
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+    free_pool();  // a pool left from the last flight
     const int r = o_TerrainCreate(self, edx, block, f);
     // A new terrain has stock materials: forget the fade end of the last one, and the live values until this create has succeeded.
     g_fade_end.store(0.0f, std::memory_order_relaxed);
@@ -906,6 +911,93 @@ void __fastcall h_DiscBuild(void* terrain) {
         }
     }
     o_DiscBuild(terrain);
+}
+
+// The tile pool: mesh pairs the mod owns, made at the first background pass of a flight and freed at terrain teardown. A pair is the
+// game's 0x38-byte tile holder (solid mesh at +0x2c, alpha mesh at +0x30). See lazy-sf2-recon: poolb-recon.md §2.
+constexpr DWORD kEngineGlobal = 0x3f62c, kCapGlobals = 0x3f634, kTileSizeGlobal = 0x3f644, kPairCreateRva = 0x8fc0;
+constexpr int kPairBytes = 0x38, kPairSolidMesh = 0x2c, kPairAlphaMesh = 0x30, kEngineMeshFree = 0x50;
+using PairCreate_t = void(__thiscall*)(void* pair, DWORD tile_size, int solid_v, int solid_i, int alpha_v, int alpha_i, int shadow);
+using MeshFree_t = void(__thiscall*)(void* engine, void** mesh);
+// Game thread only (the background pass and the terrain create and teardown run there), so no lock.
+alignas(8) BYTE g_pool_mem[draw_range::kMaxPoolSlots * kPairBytes];
+int g_pool_count = 0;
+void* g_pool_terrain = nullptr;  // the terrain a pool was tried for this flight; null = none yet
+draw_range::SlotTable g_pool_table;
+
+/// <summary>Makes up to want zeroed pairs with the cap globals as they are right before each create. Returns how many were made; caps gets the last values.</summary>
+int create_pairs(HMODULE te, int want, draw_range::TileCaps& caps) {
+    int made = 0;
+    __try {
+        const auto create = reinterpret_cast<PairCreate_t>(at_rva(te, kPairCreateRva));
+        for (; made < want; ++made) {
+            BYTE* pair = g_pool_mem + static_cast<size_t>(made) * kPairBytes;
+            std::memset(pair, 0, kPairBytes);
+            const int* c = static_cast<const int*>(at_rva(te, kCapGlobals));
+            caps = {c[0], c[1], c[2], c[3]};
+            create(pair, read_at<DWORD>(te, kTileSizeGlobal), c[0], c[1], c[2], c[3], 0);
+            if (!read_at<void*>(pair, kPairSolidMesh) || !read_at<void*>(pair, kPairAlphaMesh)) break;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    return made;
+}
+
+/// <summary>Frees both meshes of each of count pairs through the engine's mesh free slot, and zeroes the pairs. False on a fault.</summary>
+bool free_pairs(HMODULE te, int count) {
+    __try {
+        void* engine = read_at<void*>(te, kEngineGlobal);
+        if (engine) {
+            const auto release = read_at<MeshFree_t*>(engine, 0)[kEngineMeshFree / 4];
+            for (int i = 0; i < count; ++i) {
+                BYTE* pair = g_pool_mem + static_cast<size_t>(i) * kPairBytes;
+                for (int off : {kPairSolidMesh, kPairAlphaMesh})
+                    if (read_at<void*>(pair, off)) release(engine, reinterpret_cast<void**>(pair + off));
+            }
+        }
+        std::memset(g_pool_mem, 0, static_cast<size_t>(count) * kPairBytes);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+void free_pool() {
+    const HMODULE te = g_area_hooks[kTeardownHook].hooked;
+    const int count = g_pool_count;
+    g_pool_count = 0;
+    g_pool_terrain = nullptr;
+    g_pool_table.clear();
+    if (count <= 0 || !te) return;
+    if (free_pairs(te, count)) LOG("draw range: tile pool freed");
+    else LOG("draw range: tile pool free faulted (%d pairs)", count);
+}
+
+/// <summary>After the game's background terrain draw: makes the pool once per terrain.</summary>
+using BgDraw_t = void(__fastcall*)(void* terrain);
+BgDraw_t o_BgDraw = nullptr;
+constexpr BYTE kBgDrawPrologue[5] = {0x56, 0x8b, 0xf1, 0x8b, 0x0d};  // stops before the absolute global address
+void __fastcall h_BgDraw(void* terrain) {
+    o_BgDraw(terrain);
+    // A pool that cannot be freed safely is worse than none: only with the teardown hook in place.
+    const HMODULE te = g_area_hooks[kTeardownHook].hooked;
+    if (g_pool_slots <= 0 || !terrain || g_pool_terrain == terrain || !te || g_area_hooks[kBgHook].hooked != te) return;
+    g_pool_terrain = terrain;
+    draw_range::TileCaps caps;
+    const int want = (std::min)(g_pool_slots, draw_range::kMaxPoolSlots);
+    g_pool_count = create_pairs(te, want, caps);
+    g_pool_table.reset(g_pool_count);
+    LOG("draw range: tile pool %d slots made (%.1f MB)%s", g_pool_count,
+        static_cast<double>(draw_range::tile_bytes(caps)) * g_pool_count / (1024.0 * 1024.0), g_pool_count < want ? ", stopped early" : "");
+}
+
+/// <summary>Terrain teardown (+0xe730, fastcall(terrain), void; called from +0x3fd0 and from the create at +0xeb40): frees the pool before the meshes go.</summary>
+using Teardown_t = void(__fastcall*)(void* terrain);
+Teardown_t o_Teardown = nullptr;
+constexpr BYTE kTeardownPrologue[15] = {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x8b, 0xd9, 0x57, 0x8d, 0xb3, 0xdc, 0x07, 0x00, 0x00};
+void __fastcall h_Teardown(void* terrain) {
+    free_pool();
+    o_Teardown(terrain);
 }
 
 // Terrain object fade (TerrainEngine, foreground camera only). Constants: see lazy-sf2-recon: tileobj-recon.md findings 6, 7.
@@ -1102,6 +1194,8 @@ void draw_range_on_modules_loaded() {
     install_area_hook(g_area_hooks[1], reinterpret_cast<void*>(&h_AreaQueue<1>), reinterpret_cast<void**>(&g_area_hooks[1].original), kAreaPrologue, sizeof(kAreaPrologue));
     install_area_hook(g_area_hooks[3], reinterpret_cast<void*>(&h_TerrainCreate), reinterpret_cast<void**>(&o_TerrainCreate), kTerrainCreatePrologue, sizeof(kTerrainCreatePrologue));
     install_area_hook(g_area_hooks[5], reinterpret_cast<void*>(&h_DiscBuild), reinterpret_cast<void**>(&o_DiscBuild), kDiscBuildPrologue, sizeof(kDiscBuildPrologue));
+    install_area_hook(g_area_hooks[kTeardownHook], reinterpret_cast<void*>(&h_Teardown), reinterpret_cast<void**>(&o_Teardown), kTeardownPrologue, sizeof(kTeardownPrologue));
+    install_area_hook(g_area_hooks[kBgHook], reinterpret_cast<void*>(&h_BgDraw), reinterpret_cast<void**>(&o_BgDraw), kBgDrawPrologue, sizeof(kBgDrawPrologue));
     install_area_hook(g_area_hooks[4], reinterpret_cast<void*>(&h_TileDraw), reinterpret_cast<void**>(&o_TileDraw), kTileDrawPrologue, sizeof(kTileDrawPrologue));
     if (probe_output_dir() != nullptr) {
         install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
