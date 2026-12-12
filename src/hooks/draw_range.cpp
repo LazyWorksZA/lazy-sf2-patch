@@ -1410,8 +1410,8 @@ void __fastcall h_TileDraw(void* self, void* edx, void* node) {
     o_TileDraw(self, edx, node);
 }
 
-// Hooks C3 (SingleMission) and C4 (Campaign): the per-object background draw. Far buildings outside the camera's frustum are
-// not drawn. See lazy-sf2-recon: offscreen-recon.md.
+// The per-object background draw in SingleMission and Campaign: far buildings outside the camera's frustum are
+// not drawn. See lazy-sf2-recon: recon-notes §50.14.
 using ObjDraw_t = void(__fastcall*)(void* self, void* edx, const float* area_offset);
 constexpr int kObjDrawSm = 8, kObjDrawCp = 9;
 constexpr DWORD kObjAltitudeRva[2] = {0xb5df0, 0xe0258};
