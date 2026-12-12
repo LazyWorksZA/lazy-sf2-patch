@@ -7,6 +7,7 @@ These are quality-of-life mods for **Strike Fighters 2**, the merged install wit
 - **Tacview Recording** in **Options → Gameplay** (default Off). Every flight, single-player included, is recorded to a compact Tacview file (`.zip.acmi`, which Tacview opens directly): aircraft, weapons, ground units, ships, flares, chaff, tracers and explosions. Buildings and bridges are recorded too, with their destruction. Each theatre's terrain, ground texture and airfields are exported for Tacview, and a small Tacview add-on, which the installer turns on, shows the right theatre for each recording (if Tacview's Add-ons menu shows **Lazy SF2 Patch** off, turn it on there). See [`INSTALL.md`](INSTALL.md).
 - **HUD Clip** in **Options → Gameplay** (default On): in the cockpit view, HUD symbols and the gunsight pipper stay on the HUD glass when your head moves, and canopy frames in front of the glass hide them.
 - **Head Tracking…** in **Options → Controls** opens a window for the cockpit view: zoom when you lean in or back (narrowest, rest and widest field of view, how fast the view follows, a dead zone), without the stock 90-degree limit on wide screens. The same window sets **Pilot Twist** (default Off): looking far to the side or behind turns the view a little further and leans you toward that side.
+- **Control bindings stay on their own device** (always on): a stick or HOTAS that is missing at start-up, or plugged into another port, no longer moves your bindings to the wrong device. A known device works as soon as you plug it in, also during a flight.
 - **Fixes:** Alt-Tab back into Fullscreen works again (a stock bug), display scaling other than 100% no longer breaks the picture, the Windows key works in Borderless, and lock/unlock recovers. Control bindings also stay on their own device when a stick is missing or plugged in later. Borderless also works with anti-aliasing and with OBS Game Capture, and does not hang while a campaign or mission is created or saved.
 - **Background mode** (Borderless only, set by hand in `Options.ini`, `[OtherOptions] BackgroundMode`): `1` keeps the game running when its window loses focus, `2` also keeps the sound. `0`, the default, pauses as stock.
 - **Installer:** a normal MSI wizard (license and third-party notices included) that copies one DLL into the game folder and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
@@ -63,29 +64,26 @@ The release notes also list each file's SHA-256.
 
 ## Roadmap
 
-**Done (v1.0.0)**
+**Done (v1.0)**
 
 - Borderless brief: recon, borderless, the Display Mode and Screen options, mouse pointer, Alt-Tab, device lost, DPI, Windows key, DXVK check, MSI installer.
 - Tacview Recording: aircraft, weapons, ground objects, ships, countermeasures, tracers and explosions; each theatre's terrain, ground texture and airfields; the Lazy SF2 Patch Tacview add-on.
 - Releases built on GitHub Actions with build provenance.
 
-**Done (v1.1.0)**
+**Done (v1.1)**
 
-- Tacview: buildings and bridges in recordings, with destruction; a sharper (8000 × 8000) ground texture; the add-on turned on by the installer; old pre-rename files cleaned up.
+- Tacview: buildings and bridges in recordings, with destruction; a sharper (8000 × 8000) ground texture; rockets as rockets, radar and weapon lock lines, better shapes for ground objects, accented airfield names; the add-on turned on by the installer and offered as its own download; old pre-rename files cleaned up.
 - Pilot Twist: the cockpit view twists further and leans a little when looking far to the side or behind.
-- Developer tools: automatic probe world snapshot a few seconds into each flight.
-
-**Done (v1.1.1 – v1.1.6)**
-
-- Tacview: rockets as rockets, radar and weapon lock lines, better shapes for ground objects, accented airfield names; the add-on as its own download.
 - The game can keep running in the background (`BackgroundMode`).
 - The installer finds more installs and lets you choose the game folder.
 - Borderless: no hang when saving, anti-aliasing works, OBS Game Capture works.
+- Developer tools: automatic probe world snapshot a few seconds into each flight.
 
-**Done (v1.2.0)**
+**Done (v1.2)**
 
 - HUD Clip: HUD symbols stay on the HUD glass in the cockpit view.
 - Head Tracking window: zoom on lean, field-of-view limits, speed and dead zone, and the Pilot Twist settings.
+- Device-aware bindings: controls stay bound to the right device when a HOTAS or stick is missing at start-up or plugged into another port.
 - [`MANUAL.md`](MANUAL.md), with screenshots of every setting.
 
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
@@ -98,7 +96,7 @@ Multiplayer comes in this order:
 
 **Quality of life** (the [QoL brief](docs/SF2%20Quality-of-Life%20Follow-up%20%E2%80%94%20Claude%20Code%20Brief.md); each item ships on its own)
 
-1. Smart scaling for distant aircraft (investigating).
+1. Draw range: buildings, ground units and aircraft stay visible out to their full range at wide fields of view (next; the Graphics page gets a scroll bar to make room for the setting). Then smart scaling for distant aircraft.
 2. Z-fighting and depth precision (investigating).
 3. Per-mission start position, with end-of-runway starts.
 4. Clickable cockpits (feasibility first).
@@ -106,7 +104,6 @@ Multiplayer comes in this order:
 Smaller items:
 
 - Toe brakes: use rudder pedals' toe-brake axes for the wheel brakes (the game only has a toggle key), later with differential braking for steering on the ground.
-- Device-aware bindings: controls stay bound to the right device when a HOTAS or stick is unplugged at start-up.
 - Ramp starts, using the airfields' parking spots.
 - Esc in flight pauses first instead of ending the flight.
 - Rebind controls while flying (needs our own in-flight pause screen, like the Esc item).
