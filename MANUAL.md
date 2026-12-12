@@ -52,6 +52,8 @@ The mod adds these items to Options > Gameplay:
 - **Tacview Recording.** When this is On, the mod records each flight to a Tacview file. The files go to `Saved Games\ThirdWire\StrikeFighters2\Tacview\`. The default is Off.
 - **HUD Clip.** When this is On, the HUD shows only on the HUD glass. The default is On.
 
+In a Tacview recording, ground units, ships and placed targets show Tacview's own 3D models. The mod has a built-in table of unit names for this. To add a unit or change a row, make the file `Objects\LazySF2PatchTacview.ini` in your SF2 mod folder. Copy `LazySF2PatchTacview.ini` from the repository as a start. Each row is `SF2 name = Tacview Type | Tacview name | Tacview shape`, in the section `[TacviewGroundObjects]`. Your rows replace built-in rows of the same name. Buildings stay boxes, because Tacview has no building models.
+
 ## HUD Clip
 
 ![HUD Clip in the F-4E cockpit](docs/images/hud-clip.jpg)

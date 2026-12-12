@@ -87,6 +87,7 @@ The release notes also list each file's SHA-256.
 - [`MANUAL.md`](MANUAL.md), with screenshots of every setting.
 - Borderless: the game no longer freezes when a menu box (such as the campaign save name) stays open for a few seconds (1.2.2).
 - Draw Range (Stock, Far, Max): towns, trees and placed objects stay visible further, with more of the theatre's buildings loaded around the view; the Graphics page scrolls to make room for it (1.2.3).
+- Tacview: ground units, ships and placed targets show Tacview's own 3D models, with a table you can extend (1.2.4).
 
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
 
@@ -115,7 +116,7 @@ Smaller items:
 - Rear-view mirror performance: the mirror re-renders the whole world every frame; make it optional or update it less often.
 - Tacview: sharp ground everywhere at low level. The add-on streams the game's own ground tiles at native resolution around the camera (prototype works: about 0.16 ms a tile, no extra load time).
 - Tacview: draw whole aerodromes (taxiways, aprons and ramps), not just runways.
-- Tacview: better models for SF2 objects that Tacview has no shape for (light vehicles, other ground units, buildings, fuel tanks, bridges).
+- Tacview: better models for buildings and units that Tacview has no model for, using models from the game (the units now use Tacview's own models).
 - Mission templates from campaigns: generate single missions with a campaign's aircraft, units and theatre.
 - Sortie length for generated missions: tip the generator toward longer or shorter sorties.
 - Menus keep running in the background too (`BackgroundMode`), for multiplayer pilots waiting in the lobby.
