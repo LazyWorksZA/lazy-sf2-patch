@@ -67,3 +67,7 @@ The mod finds the glass from the cockpit files of the aircraft. If the names in 
 ## Graphics page
 
 The mod adds **Display Mode** to Options > Graphics. Select Fullscreen or Borderless. Borderless shows the game in a window without borders that covers the full monitor.
+
+When the rows of the Graphics page do not fit, the page shows a scroll bar. Use the bar, the mouse wheel, or the keys Up, Down, PageUp, PageDown, Home and End.
+
+**Draw Range** is at the bottom of the page, so scroll down to reach it. It has three values: Stock, Far and Max. Stock is the game's own draw distance. Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. The row follows the Graphics Detail Level: Low and Normal set Stock, High sets Far and Max sets Max. A preset level hides the row, as it does the other detail rows. Pick Customize to show the row and set it yourself. A change applies from the next flight. The setting is saved when you leave Options.

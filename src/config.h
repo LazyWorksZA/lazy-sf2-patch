@@ -84,6 +84,16 @@ void set_hud_clip(bool on);  // the Options page, on Exit
 /// <summary>For any thread, never loads: -1 = not loaded yet, 0 = off, 1 = on.</summary>
 int hud_clip_peek();
 
+/// <summary>Options.ini [GraphicsOptions] DrawRange (Options &gt; Graphics &gt; Draw Range).</summary>
+enum class DrawRange : int {
+    Stock = 0,  // also when the key is missing or invalid
+    Far = 1,
+    Max = 2,
+};
+DrawRange draw_range();
+void set_draw_range(DrawRange mode);  // the Options page, on Exit; logs a change
+void set_draw_range_session(DrawRange mode);  // developer probe: this process only, never saved; logs
+
 /// <summary>Options.ini [OtherOptions] BackgroundMode: what the game does when its window loses focus.</summary>
 enum class BackgroundMode : int {
     Pause = 0,                // stock: the game pauses (also when the key is missing or invalid)

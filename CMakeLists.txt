@@ -80,7 +80,9 @@ add_library(lazysf2 SHARED
     src/hooks/pilot_twist.cpp
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
+    src/hooks/draw_range.cpp
     src/hooks/menu_hooks.cpp
+    src/hooks/options_pane.cpp
     src/hooks/mod_screen.cpp
     src/hooks/head_tracking_popup.cpp
     src/hooks/focus_hooks.cpp
