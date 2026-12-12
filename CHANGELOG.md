@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.3 (2026-12-12)
+
 - **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. Buildings outside the view are no longer drawn in the far (background) pass. The row follows the Graphics Detail Level (Low and Normal Stock, High Far, Max Max) and is hidden with a preset level, as the other detail rows are. Pick Customize to show it and set it yourself. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
 - **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
 
