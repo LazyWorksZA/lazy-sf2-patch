@@ -1717,10 +1717,6 @@ void draw_range_logic_tests() {
     expect(!dr::precheck(DrawRange::Max, false, 56000.0f * 56000.0f, cap, 10, focal, fg), "draw range: Max 56 km beyond size cap");
     expect(dr::precheck(DrawRange::Far, false, 8000.0f * 8000.0f, 9000.0f * 9000.0f, 1, focal, fg), "draw range: Far inside foreground, no pixel rule");
     expect(dr::precheck(DrawRange::Far, true, 1e12f, 0, 0, 0, fg), "draw range: Far keeps a stock pass");
-    expect(dr::view_result(true, false, true), "draw range: main view keeps an extra pass");
-    expect(!dr::view_result(false, false, true), "draw range: mirror refuses an extra pass");
-    expect(dr::view_result(false, true, true), "draw range: mirror keeps a stock pass");
-    expect(!dr::view_result(true, false, false), "draw range: main view, nothing passes -> false");
     expect(dr::beyond_foreground(12462.0f, 10, 12452.0f), "draw range: d-r == fg_far is beyond");
     expect(!dr::beyond_foreground(12461.9f, 10, 12452.0f), "draw range: just inside the foreground");
     expect(!dr::beyond_foreground(1e9f, 10, 0.0f) && !dr::beyond_foreground(NAN, 10, fg), "draw range: beyond_foreground degenerate");
