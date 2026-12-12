@@ -73,6 +73,7 @@ void log_window_state(const char* when, HWND hwnd) {
 }
 
 LRESULT CALLBACK game_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (modal_pump_defer(msg, wp)) return 0;  // we are outside the game's WndProc: it never sees these
     if (msg == g_apply_msg && g_apply_msg != 0) {
         dxgi_apply_display_mode();
         cursor_clip_update("display mode applied");

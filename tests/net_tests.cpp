@@ -1582,6 +1582,44 @@ void modal_pump_logic_tests() {
     expect(!h::should_pump(1000, 700, 980), "modal pump: pumped 20 ms ago -> no");
     expect(!h::should_pump(1000, 0, 0), "modal pump: main pump never ran -> no");
     expect(h::should_pump(1000, 750, 950), "modal pump: exactly 250 and 50 -> yes");
+    expect(h::main_pump_stale(1000, 750) && !h::main_pump_stale(1000, 751) && !h::main_pump_stale(1000, 0),
+           "modal pump: stale means idle 250 ms or more, and the pump ran before");
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0010, 0, true, d) && d.close, "modal defer: WM_CLOSE while modal is deferred");
+    }
+    {
+        h::ModalDefer d;
+        expect(!h::defer_message(0x0010, 0, false, d) && !d.close, "modal defer: WM_CLOSE not modal passes");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0112, 0xF060, true, d) && d.close, "modal defer: SC_CLOSE while modal is deferred");
+        h::ModalDefer e;
+        expect(!h::defer_message(0x0112, 0xF020, true, e) && !e.close, "modal defer: other SC commands pass");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0006, 0, true, d) && d.activate == 0, "modal defer: WM_ACTIVATE inactive");
+        expect(h::defer_message(0x0006, 1, true, d) && d.activate == 1, "modal defer: then active -> 1");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0008, 0, true, d) && d.activate == 0, "modal defer: WM_KILLFOCUS -> inactive");
+        expect(h::defer_message(0x001C, 1, true, d) && d.activate == 1, "modal defer: WM_ACTIVATEAPP(1) -> active");
+    }
+    {
+        h::ModalDefer d;
+        expect(!h::defer_message(0x0200, 0, true, d) && d.activate == -1 && !d.close,
+               "modal defer: WM_MOUSEMOVE passes");
+    }
+    {
+        h::ModalDefer d;
+        d.close = true;
+        d.activate = 1;
+        const h::ModalDefer t = h::take_deferred(d);
+        expect(t.close && t.activate == 1 && !d.close && d.activate == -1, "modal defer: take clears the state");
+    }
 }
 
 void focus_logic_tests() {

@@ -47,6 +47,9 @@ AppPump_t o_AppPump = nullptr;
 Pacer_t o_Pacer = nullptr;
 std::atomic<unsigned long long> g_last_pump{0};  // GetTickCount64 of the game's last main pump
 unsigned long long g_last_ours = 0;              // game thread only
+std::atomic<void*> g_app{nullptr};               // the APP object, seen by h_AppPump
+ModalDefer g_deferred;                           // window thread only (the game thread)
+constexpr size_t kAppQuitFlag = 0xa7c;
 // Window (= game) thread only; atomic so the pump's check is a plain relaxed load.
 std::atomic<bool> g_kept_running{false};
 bool g_pump_hooked = false;  // set once in DllMain; without it a minimised window falls back to the stock pause
@@ -208,6 +211,16 @@ void pace_frame() {
 
 int __fastcall h_AppPump(void* self, void* edx) {
     g_last_pump.store(GetTickCount64(), std::memory_order_relaxed);
+    g_app.store(self, std::memory_order_relaxed);
+    const ModalDefer held = take_deferred(g_deferred);
+    if (held.activate >= 0 || held.close) {
+        if (HWND hwnd = game_window()) {
+            // The game's own activation retry loop posts WM_ACTIVATE the same way.
+            if (held.activate >= 0) PostMessageW(hwnd, WM_ACTIVATE, held.activate ? WA_ACTIVE : WA_INACTIVE, 0);
+            if (held.close) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            LOG("modal pump: replayed held-back messages (activate %d, close %d)", held.activate, held.close ? 1 : 0);
+        }
+    }
     // Mode Pause with no other reason: one call and a relaxed load per frame, then stock.
     static const bool enabled = player_option();  // first pump call: game thread, outside the loader lock
     if (enabled || g_kept_running.load(std::memory_order_relaxed)) pace_frame();
@@ -218,27 +231,34 @@ int __fastcall h_AppPump(void* self, void* edx) {
 // not responding and the click on the box would be lost. They all call the frame pacer, so process messages from there.
 // See lazy-sf2-recon: recon-notes §38.8 and campaign-hang-recon.
 void __fastcall h_Pacer(void* self, void* edx) {
-    const unsigned long long now = GetTickCount64();
     HWND hwnd = game_window();
-    if (hwnd && should_pump(now, g_last_pump.load(std::memory_order_relaxed), g_last_ours) &&
-        GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
-        g_last_ours = now;
-        static std::atomic<bool> logged{false};
-        if (!logged.exchange(true)) LOG("modal pump: processing window messages during a game modal loop");
-        MSG msg;
-        for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
-            if (msg.message == WM_QUIT) {
-                PostQuitMessage(static_cast<int>(msg.wParam));
-                break;
+    if (hwnd && config::borderless() && GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+        const unsigned long long now = GetTickCount64();
+        const unsigned long long last = g_last_pump.load(std::memory_order_relaxed);
+        void* app = g_app.load(std::memory_order_relaxed);
+        if (app && should_pump(now, last, g_last_ours)) {
+            g_last_ours = now;
+            static std::atomic<int> idle_logged{0};
+            if (idle_logged.fetch_add(1) < 5) LOG("modal pump: game pump idle %llu ms, pumping", now - last);
+            static std::atomic<bool> logged{false};
+            if (!logged.exchange(true)) LOG("modal pump: processing window messages during a game modal loop");
+            // The game's own pump: it also feeds its input list. It returns false after taking a WM_QUIT.
+            const bool more = (o_AppPump(app, nullptr) & 0xFF) != 0;
+            if (!more && *reinterpret_cast<const int*>(static_cast<const BYTE*>(app) + kAppQuitFlag) == 0) {
+                PostQuitMessage(0);
             }
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
         }
     }
     o_Pacer(self, edx);
 }
 
 }  // namespace
+
+bool modal_pump_defer(unsigned int msg, unsigned long long wp) {
+    if (!config::borderless()) return false;
+    const bool modal = main_pump_stale(GetTickCount64(), g_last_pump.load(std::memory_order_relaxed));
+    return defer_message(msg, wp, modal, g_deferred);
+}
 
 bool install_focus_hooks() {
     g_exe = GetModuleHandleW(nullptr);
