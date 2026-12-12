@@ -15,6 +15,7 @@
 #include "hooks/focus_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/modal_pump_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -23,6 +24,7 @@ namespace {
 constexpr DWORD kExeTimestamp = 0x51d22110, kExeImageSize = 0x62000;
 constexpr DWORD kFocusHandlerRva = 0x16b0;  // __cdecl void(int on), called by the WndProc on (de)activation
 constexpr DWORD kAppPumpRva = 0x5b20;       // APP vtable slot 0: the message pump, once per frame
+constexpr DWORD kPacerRva = 0x7780;         // frame pacer (thiscall, no stack args), called every frame by every loop
 constexpr DWORD kAppGlobalRva = 0x49cbc;    // APP service pointer
 constexpr DWORD kSysGlobalRva = 0x49cc0;    // service registry pointer
 constexpr DWORD kInpTagRva = 0x30284;       // L"INP", the tag the exe itself passes
@@ -34,6 +36,7 @@ constexpr UINT kReasonPollMs = 250;
 using FocusHandler_t = void(__cdecl*)(int on);
 // __thiscall game calls through the repo's __fastcall pattern (ecx = this, edx unused).
 using AppPump_t = int(__fastcall*)(void* self, void* edx);
+using Pacer_t = void(__fastcall*)(void* self, void* edx);
 using SysGet_t = int(__fastcall*)(void* self, void* edx, const wchar_t* tag, void** out);
 using SysRelease_t = void(__fastcall*)(void* self, void* edx, const wchar_t* tag, void** p);
 using InpSetActive_t = void(__fastcall*)(void* self, void* edx, int on);
@@ -41,6 +44,9 @@ using InpSetActive_t = void(__fastcall*)(void* self, void* edx, int on);
 HMODULE g_exe = nullptr;
 FocusHandler_t o_FocusHandler = nullptr;
 AppPump_t o_AppPump = nullptr;
+Pacer_t o_Pacer = nullptr;
+std::atomic<unsigned long long> g_last_pump{0};  // GetTickCount64 of the game's last main pump
+unsigned long long g_last_ours = 0;              // game thread only
 // Window (= game) thread only; atomic so the pump's check is a plain relaxed load.
 std::atomic<bool> g_kept_running{false};
 bool g_pump_hooked = false;  // set once in DllMain; without it a minimised window falls back to the stock pause
@@ -201,10 +207,35 @@ void pace_frame() {
 }
 
 int __fastcall h_AppPump(void* self, void* edx) {
+    g_last_pump.store(GetTickCount64(), std::memory_order_relaxed);
     // Mode Pause with no other reason: one call and a relaxed load per frame, then stock.
     static const bool enabled = player_option();  // first pump call: game thread, outside the loader lock
     if (enabled || g_kept_running.load(std::memory_order_relaxed)) pace_frame();
     return o_AppPump(self, edx);
+}
+
+// The game's modal loops (menu boxes, long create steps) never run the main pump, so Windows would mark the window as
+// not responding and the click on the box would be lost. They all call the frame pacer, so process messages from there.
+// See lazy-sf2-recon: recon-notes §38.8 and campaign-hang-recon.
+void __fastcall h_Pacer(void* self, void* edx) {
+    const unsigned long long now = GetTickCount64();
+    HWND hwnd = game_window();
+    if (hwnd && should_pump(now, g_last_pump.load(std::memory_order_relaxed), g_last_ours) &&
+        GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId()) {
+        g_last_ours = now;
+        static std::atomic<bool> logged{false};
+        if (!logged.exchange(true)) LOG("modal pump: processing window messages during a game modal loop");
+        MSG msg;
+        for (int i = 0; i < 64 && PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE); ++i) {
+            if (msg.message == WM_QUIT) {
+                PostQuitMessage(static_cast<int>(msg.wParam));
+                break;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    o_Pacer(self, edx);
 }
 
 }  // namespace
@@ -221,7 +252,17 @@ bool install_focus_hooks() {
                       reinterpret_cast<void**>(&o_AppPump));
     g_pump_hooked = s == MH_OK;
     LOG("focus: pump hook %s", g_pump_hooked ? "created" : MH_StatusToString(s));
-    return g_pump_hooked;
+    if (!g_pump_hooked) return false;
+    static const BYTE kPacerPrologue[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x18, 0x56, 0x8b,
+                                          0xf1, 0x83, 0x7e, 0x28, 0x00, 0xc7, 0x46, 0x18};
+    void* pacer = at_rva(g_exe, kPacerRva);
+    if (memcmp(pacer, kPacerPrologue, sizeof kPacerPrologue) != 0) {
+        LOG("modal pump: frame pacer prologue differs: hook skipped");
+        return true;
+    }
+    s = MH_CreateHook(pacer, reinterpret_cast<void*>(&h_Pacer), reinterpret_cast<void**>(&o_Pacer));
+    LOG("modal pump: pacer hook %s", s == MH_OK ? "created" : MH_StatusToString(s));
+    return true;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

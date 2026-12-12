@@ -35,6 +35,7 @@
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
+#include "hooks/modal_pump_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/head_fov_logic.h"
@@ -1570,6 +1571,17 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
+}
+
+void modal_pump_logic_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("modal pump logic\n");
+    expect(h::kModalIdleMs == 250 && h::kPumpEveryMs == 50, "modal pump: constants");
+    expect(!h::should_pump(1000, 900, 0), "modal pump: main pump recent -> no");
+    expect(h::should_pump(1000, 700, 0), "modal pump: main pump idle 300 ms -> yes");
+    expect(!h::should_pump(1000, 700, 980), "modal pump: pumped 20 ms ago -> no");
+    expect(!h::should_pump(1000, 0, 0), "modal pump: main pump never ran -> no");
+    expect(h::should_pump(1000, 750, 950), "modal pump: exactly 250 and 50 -> yes");
 }
 
 void focus_logic_tests() {
@@ -4794,6 +4806,7 @@ int main() {
     tracker_logic_tests();
     cursor_clip_tests();
     focus_logic_tests();
+    modal_pump_logic_tests();
     flip_logic_tests();
     tacview_tests();
     terrain_tests();
