@@ -5,9 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. Buildings outside the view are no longer drawn in the far (background) pass. The row follows the Graphics Detail Level (Low and Normal Stock, High Far, Max Max) and is hidden with a preset level, as the other detail rows are. Pick Customize to show it and set it yourself. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
-- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
-
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
@@ -22,6 +19,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 - **Logs of earlier sessions are kept.** At each start the previous `lazysf2.log` is copied to `%LOCALAPPDATA%\LazySF2Patch\logs\` as `lazysf2-YYYYMMDD-HHMMSS.log` (the time the session ended). The last 10 (at most 50 MB) are kept, so you can send the log of an earlier session.
 - **Control bindings stay on their own device** (also in 1.2.1, see below).
+- **Draw Range** in Options > Graphics and a **scrolling Graphics page** (also in 1.2.3, see below).
 - **The host's difficulty for every pilot.** The lobby host screen has a new option, "Pilots use my difficulty", On by default. While it is On, each joined pilot flies with the host's ten difficulty values (flight model, weapon effectiveness, avionics, targeting, HUD display, landing, collision, blackout, ammo usage and fuel usage) from the host's Gameplay options. The enemy skill, the mission start, the cockpit view and the display units are not copied. A pilot's own `Options.ini` never changes: their own values come back after the flight, and before any Options page opens or `Options.ini` is saved. The join screen shows "Difficulty: host's (Normal)" with the host's preset, or "Difficulty: each pilot's own" when the host turned the option Off. The choice is kept in `Options.ini`, `[OtherOptions] LobbyHostDifficulty` (1 = On, 0 = Off; missing or invalid = On). Protocol version 25: every PC in a session needs this build. A `LazySF2Lobby.ini` you made for an older build is not used until it has the new `Diff` items.
 - **When the host leaves the flight, you fly on.** In a lobby session, when the host ends its flight, the pilots still flying now get their world back with their own AI, and a line on screen says so ("The host has left the flight. You fly on alone."). Before, they kept following a world that no longer moved. A pilot whose connection to the host is lost mid-flight (the host's game crashes, or the network drops; it takes about 5 seconds to notice) gets the same: the world goes back to the AI and the line says "The host is not answering. You fly on alone." **Protocol version 24:** every PC in a session needs this same build.
 - **The host's Esc asks twice.** While other pilots fly, the host's first Esc only shows "Pilots still flying: press Esc again to end the mission for everyone."; a second Esc within 3 seconds ends the host's flight. With nobody else flying, Esc works as before.
@@ -63,7 +61,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
-- **Borderless: the game no longer freezes when a menu box such as the campaign save name stays open for a few seconds.** The game does not process window messages while such a box is open, so Windows marked the window as not responding and the click on the box was lost. The mod now processes the messages itself during those waits.
+- **Borderless: the game no longer freezes when a menu box such as the campaign save name stays open** (also in 1.2.2, see below).
 - **Remote jets' wheels sit on the ground:** a parked or taxiing pilot's jet no longer shows its wheels below the ground (about half a wheel on an A-4B). The game had drawn its struts fully extended, because it never looked for the ground under a jet it is told another PC flies. Each PC now works out the struts from its own ground.
 - **Remote jets no longer jitter at speed:** a pilot's jet was placed by a clock read at the wrong moment of the game's frame, a few metres ahead of or behind its path (seen as jumps in close formation, on both the host and the clients).
 - **Remote pilots no longer drop out of the lobby.** On a link with a real-world ping (about 200 ms, for example Starlink), a joined pilot was dropped 5 to 10 seconds after joining ("The host has gone"). The lobby now closes each of its connections to the host properly, and the host no longer locks out a pilot whose earlier connection went quiet. The host log now says why it turns a connection away or drops one.
@@ -120,6 +118,15 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
 - **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
 et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+
+## 1.2.3 (2026-12-12)
+
+- **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. Buildings outside the view are no longer drawn in the far (background) pass. The row follows the Graphics Detail Level (Low and Normal Stock, High Far, Max Max) and is hidden with a preset level, as the other detail rows are. Pick Customize to show it and set it yourself. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.
+- **Options > Graphics scrolls** when its rows do not fit. It uses the game's own scroll bar. You can also use the mouse wheel and the keys Up, Down, PageUp, PageDown, Home and End. After you switch tabs, the page comes back at the top. The Draw Range row means the page always scrolls.
+
+## 1.2.2 (2026-12-12)
+
+- **Borderless: the game no longer freezes when a menu box such as the campaign save name stays open for a few seconds.** The game does not process window messages while such a box is open, so Windows marked the window as not responding and the click on the box was lost. The mod now processes the messages itself during those waits.
 
 ## 1.2.1 (2026-12-09)
 
