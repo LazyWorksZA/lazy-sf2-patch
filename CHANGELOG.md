@@ -60,6 +60,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Borderless: the game no longer freezes when a menu box such as the campaign save name stays open for a few seconds.** The game does not process window messages while such a box is open, so Windows marked the window as not responding and the click on the box was lost. The mod now processes the messages itself during those waits.
 - **Remote jets' wheels sit on the ground:** a parked or taxiing pilot's jet no longer shows its wheels below the ground (about half a wheel on an A-4B). The game had drawn its struts fully extended, because it never looked for the ground under a jet it is told another PC flies. Each PC now works out the struts from its own ground.
 - **Remote jets no longer jitter at speed:** a pilot's jet was placed by a clock read at the wrong moment of the game's frame, a few metres ahead of or behind its path (seen as jumps in close formation, on both the host and the clients).
 - **Remote pilots no longer drop out of the lobby.** On a link with a real-world ping (about 200 ms, for example Starlink), a joined pilot was dropped 5 to 10 seconds after joining ("The host has gone"). The lobby now closes each of its connections to the host properly, and the host no longer locks out a pilot whose earlier connection went quiet. The host log now says why it turns a connection away or drops one.

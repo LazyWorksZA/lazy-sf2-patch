@@ -76,6 +76,7 @@
 #include "hooks/focus_logic.h"
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
+#include "hooks/modal_pump_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/head_fov_logic.h"
@@ -2101,6 +2102,68 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.buffer_count = 1; }) == h::FlipPlan::None, "flip plan: MSAA, one buffer -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.flags |= 0x4; }) == h::FlipPlan::None, "flip plan: MSAA, GDI -> none");
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
+}
+
+void modal_pump_logic_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("modal pump logic\n");
+    expect(h::kModalIdleMs == 250 && h::kPumpEveryMs == 50, "modal pump: constants");
+    expect(!h::should_pump(1000, 900, 0), "modal pump: main pump recent -> no");
+    expect(h::should_pump(1000, 700, 0), "modal pump: main pump idle 300 ms -> yes");
+    expect(!h::should_pump(1000, 700, 980), "modal pump: pumped 20 ms ago -> no");
+    expect(!h::should_pump(1000, 0, 0), "modal pump: main pump never ran -> no");
+    expect(h::should_pump(1000, 750, 950), "modal pump: exactly 250 and 50 -> yes");
+    expect(h::main_pump_stale(1000, 750) && !h::main_pump_stale(1000, 751) && !h::main_pump_stale(1000, 0),
+           "modal pump: stale means idle 250 ms or more, and the pump ran before");
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0010, 0, true, d) && d.close, "modal defer: WM_CLOSE while modal is deferred");
+    }
+    {
+        h::ModalDefer d;
+        expect(!h::defer_message(0x0010, 0, false, d) && !d.close, "modal defer: WM_CLOSE not modal passes");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0112, 0xF060, true, d) && d.close, "modal defer: SC_CLOSE while modal is deferred");
+        h::ModalDefer e;
+        expect(!h::defer_message(0x0112, 0xF020, true, e) && !e.close, "modal defer: other SC commands pass");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0006, 0, true, d) && d.activate == 0, "modal defer: WM_ACTIVATE inactive");
+        expect(h::defer_message(0x0006, 1, true, d) && d.activate == 1, "modal defer: then active -> 1");
+    }
+    {
+        h::ModalDefer d;
+        expect(h::defer_message(0x0008, 0, true, d) && d.activate == 0, "modal defer: WM_KILLFOCUS -> inactive");
+        expect(h::defer_message(0x001C, 1, true, d) && d.activate == 1, "modal defer: WM_ACTIVATEAPP(1) -> active");
+    }
+    {
+        h::ModalDefer d;
+        expect(!h::defer_message(0x0200, 0, true, d) && d.activate == -1 && !d.close,
+               "modal defer: WM_MOUSEMOVE passes");
+    }
+    {
+        h::ModalDefer d;
+        d.close = true;
+        d.activate = 1;
+        const h::ModalDefer t = h::take_deferred(d);
+        expect(t.close && t.activate == 1 && !d.close && d.activate == -1, "modal defer: take clears the state");
+    }
+    {
+        h::ModalDefer none, act, cls, both;
+        act.activate = 0;
+        cls.close = true;
+        both.close = true;
+        both.activate = 1;
+        const h::ReplayPlan pn = h::replay_plan(none), pa = h::replay_plan(act), pc = h::replay_plan(cls),
+                            pb = h::replay_plan(both);
+        expect(!pn.any() && !pn.activate && !pn.close, "modal replay: nothing held -> nothing posted");
+        expect(pa.any() && pa.activate && !pa.active && !pa.close, "modal replay: inactive only");
+        expect(pc.any() && !pc.activate && pc.close, "modal replay: close only");
+        expect(pb.activate && pb.active && pb.close, "modal replay: both (the caller posts activate first)");
+    }
 }
 
 void focus_logic_tests() {
@@ -18905,6 +18968,7 @@ int main(int argc, char** argv) {
     log_history_tests();
     focus_logic_tests();
     focus_session_tests();
+    modal_pump_logic_tests();
     flip_logic_tests();
     tacview_tests();
     terrain_tests();

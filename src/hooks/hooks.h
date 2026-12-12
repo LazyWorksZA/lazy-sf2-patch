@@ -62,6 +62,8 @@ bool mouse_cursor_mode_active();
 /// DllMain.
 /// </summary>
 bool install_focus_hooks();
+/// <summary>Window thread: true when the message was held back because a game modal loop is running (Borderless).</summary>
+bool modal_pump_defer(unsigned int msg, unsigned long long wp);
 
 /// <summary>
 /// BackgroundMode 2: hooks dsound!DirectSoundCreate8, then IDirectSound8::CreateSoundBuffer, so new secondary buffers
