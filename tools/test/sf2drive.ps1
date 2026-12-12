@@ -323,14 +323,26 @@ function Assert-CreateTab($dir) {   # never Accept on the Load Campaign tab: it 
         throw "Create Campaign tab not verified active (tan in Create box $create, in Load box $load); not clicking Accept"
     }
 }
+function Test-CampaignScreen {   # the Create Campaign tab text is tan while the Load tab is active (the screen opens on Load); tan in either state
+    $f = Get-Frame
+    try { (Count-Tan $f 740 100 895 125) -gt 60 } finally { $f.Dispose() }
+}
+function Wait-CampaignScreen([int]$timeout, [string]$dir, [string]$name) {
+    $end = (Get-Date).AddSeconds($timeout)
+    while ((Get-Date) -lt $end) {
+        if (-not (Get-Process StrikeFighters2 -ErrorAction SilentlyContinue)) { throw "game exited while waiting for the Campaign screen" }
+        if (Test-CampaignScreen) { Start-Sleep -Milliseconds 500; Save-Stage $dir $name; return }
+        Start-Sleep -Milliseconds 700
+    }
+    Save-Stage $dir "$name-TIMEOUT"; throw "timed out after ${timeout}s waiting for the Campaign screen"
+}
 function Fly-Campaign([int]$secs, [string]$dir) {
     $script:GateClicks = $true
     [void][D]::Focus((Get-GameWindow))
     Wait-Screen 'main' 90 $dir 'c1-main'
     $mark = Get-LogLength
     Click-Virtual 790 404   # Campaign
-    Skip-Awards
-    Wait-Screen 'single' 30 $dir 'c2-campaign'   # the Campaign screen has Single Mission's tab row, so 'single' matches (Load tab text in the same box)
+    Wait-CampaignScreen 30 $dir 'c2-campaign'
     Click-Virtual 653 120   # Create Campaign tab
     Start-Sleep -Milliseconds 1500
     Assert-CreateTab $dir
