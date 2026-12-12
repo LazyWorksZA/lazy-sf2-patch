@@ -1846,6 +1846,8 @@ void draw_range_logic_tests() {
         int ox = 0, oy = 0;
         t.tile_of(build[1], ox, oy);
         expect(t.slot_of(ox, oy) == -1, "slots: slot_of skips a tile not built yet");
+        expect(t.planned_slot(0) == build[0] && t.planned_slot(1) == -1 && t.planned_slot(2) == -1 && t.planned_slot(-1) == -1,
+               "slots: planned_slot gives the drawable slot of wanted tile k, -1 for an unbuilt or missing one");
     }
     expect(std::fabs(dr::pixel_edge(DrawRange::Max, 4777.0f) - 76432.0f) <= 1.0f && std::fabs(dr::pixel_edge(DrawRange::Far, 2217.0f) - 17736.0f) <= 1.0f &&
                dr::pixel_edge(DrawRange::Stock, 2217.0f) == 0.0f && dr::pixel_edge(DrawRange::Max, 0.0f) == 0.0f &&

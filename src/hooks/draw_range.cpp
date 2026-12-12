@@ -1233,18 +1233,19 @@ void pool_update(HMODULE te, const PoolView& v, config::DrawRange mode, unsigned
 void pool_draw(const PoolView& v, bool main_view) {
     if (main_view) {
         int verts[draw_range::kMaxPoolSlots], slots[draw_range::kMaxPoolSlots], wanted_at[draw_range::kMaxPoolSlots];
+        const long long budget = g_pool_vertex_budget.load(std::memory_order_relaxed);
+        const bool need_verts = budget > 0 || g_probe;  // the vertex counts only feed the budget cut and the probe
         int m = 0;
         for (int i = 0; i < g_pool_want_n; ++i) {
-            const int s = g_pool_table.slot_of(g_pool_want[i].tx, g_pool_want[i].ty);
+            const int s = g_pool_table.planned_slot(i);
             if (s < 0) continue;
-            const int vs = pair_vertices(g_pool_mem + static_cast<size_t>(s) * kPairBytes);
+            const int vs = need_verts ? pair_vertices(g_pool_mem + static_cast<size_t>(s) * kPairBytes) : 0;
             if (vs < 0) return kill_pool("a tile vertex read");
             slots[m] = s;
             verts[m] = vs;
             wanted_at[m] = i;
             ++m;
         }
-        const long long budget = g_pool_vertex_budget.load(std::memory_order_relaxed);
         const int keep = draw_range::budget_cut(verts, m, budget);
         if (keep < m) {
             const float cut_at = g_pool_want[wanted_at[keep]].nearest;

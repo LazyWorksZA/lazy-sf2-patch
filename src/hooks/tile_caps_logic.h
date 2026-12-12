@@ -179,6 +179,7 @@ int select_tiles(double cam_x, double cam_y, float tile, int width, int height, 
 struct SlotTable {
     /// <summary>Sets the slot count (clamped to 0..kMaxPoolSlots) and empties every slot.</summary>
     void reset(int slots) {
+        planned_n_ = 0;
         slots_ = slots < 0 ? 0 : slots > kMaxPoolSlots ? kMaxPoolSlots : slots;
         clear();
         evictions_ = 0;
@@ -196,7 +197,7 @@ struct SlotTable {
     /// </summary>
     int assign(const TileRef* wanted, int n, unsigned frame, int* build, int max_build) {
         frame_ = frame;
-        int slot_of[kMaxPoolSlots];
+        int* const slot_of = planned_;
         const int count = n < kMaxPoolSlots ? n : kMaxPoolSlots;
         for (int k = 0; k < count; ++k) {
             slot_of[k] = -1;
@@ -224,6 +225,7 @@ struct SlotTable {
             last_[pick] = frame;
             slot_of[k] = pick;
         }
+        planned_n_ = count;
         int nb = 0;
         for (int k = 0; k < count && nb < max_build; ++k)
             if (slot_of[k] >= 0 && !built_[slot_of[k]]) build[nb++] = slot_of[k];
@@ -240,6 +242,8 @@ struct SlotTable {
             if (drawable(s) && tx_[s] == tx && ty_[s] == ty) return s;
         return -1;
     }
+    /// <summary>The drawable slot of wanted tile k from the last assign (no scan), else -1.</summary>
+    int planned_slot(int k) const { return k >= 0 && k < planned_n_ && drawable(planned_[k]) ? planned_[k] : -1; }
     /// <summary>1 and the tile when the slot holds one, else 0.</summary>
     int tile_of(int slot, int& tx, int& ty) const {
         if (slot < 0 || slot >= slots_ || !used_[slot]) return 0;
@@ -251,7 +255,8 @@ struct SlotTable {
     int evictions() const { return evictions_; }
 
 private:
-    int slots_ = 0, evictions_ = 0;
+    int slots_ = 0, evictions_ = 0, planned_n_ = 0;
+    int planned_[kMaxPoolSlots] = {};
     unsigned frame_ = 0;
     bool used_[kMaxPoolSlots] = {}, built_[kMaxPoolSlots] = {};
     int tx_[kMaxPoolSlots] = {}, ty_[kMaxPoolSlots] = {};

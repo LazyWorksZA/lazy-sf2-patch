@@ -18,15 +18,16 @@
   Screens are recognised by sampling the menus' tan text colour; each wait has a timeout, and on any
   failure 'run' stops the game it started (killing it if it won't close). start and run refuse to touch a game that is already running unless -Force. With -Shots DIR, each stage is saved there.
 
-  With -Campaign (fly and run; -Backup DIR is required, outside the repo and the game folder) 'fly' starts
+  With -Campaign (run only; fly refuses it; -Backup DIR is required, outside the repo and the game folder) 'run' starts
   a NEW campaign instead of a Single Mission and flies its first mission; the debrief returns to the hangar,
   and the script exits from there. Before any input it copies the player's PilotData, Campaigns and Options.ini
   (Saved Games\ThirdWire\StrikeFighters2) to a timestamped folder in -Backup, with a SHA256 list, and restores
   them afterwards, printing 'campaign restore: identical' or the differing files. The backup is never deleted.
   The Campaign screen opens on the Load Campaign tab with the player's own save selected, so Accept is only
   clicked after the Create Campaign tab is verified active (blue text; otherwise it throws). While the game
-  does not respond (creating the campaign), no input is sent. Use 'run' for this: with 'fly' the game is still
-  running at the restore and may write the saves again on exit.
+  does not respond (creating the campaign), no input is sent. The saves are restored only after the game has exited
+  (a live folder is renamed aside and removed after the copy worked); if the game is still running after 30 s the restore is skipped and
+  run exits 1, as it does for a differing or failed restore.
 
 .EXAMPLE
   .\tools\test\sf2drive.ps1 start; .\tools\test\sf2drive.ps1 focus
@@ -49,7 +50,7 @@ param(
     [switch]$Force,   # start/run: close a game that is already running (it may be the user's) instead of refusing
     [string]$GameDir = (Split-Path (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\ThirdWire\Strike Fighters 2').Path),
     [string]$DxvkLogs = '',
-    [switch]$Campaign,   # fly/run: start a new campaign and fly its first mission (needs -Backup)
+    [switch]$Campaign,   # run: start a new campaign and fly its first mission (needs -Backup)
     [string]$Backup = '' # with -Campaign: folder (outside the repo and the game folder) that receives the save backup
 )
 $ErrorActionPreference = 'Stop'
@@ -285,21 +286,44 @@ function Backup-Saves {
     Write-Host "campaign backup: $dst ($($hashes.Count) files)"
     [pscustomobject]@{ Base = $base; Dir = $dst; Hashes = $hashes }
 }
-function Restore-Saves($bk) {
+$script:RestoreProblem = $false   # set by a DIFFERS result or a failed or skipped restore; makes run exit 1
+function Restore-Saves($bk) {   # never deletes the live folder first: it is renamed aside until the copy has worked
     try {
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
         foreach ($n in 'PilotData', 'Campaigns') {
             $t = Join-Path $bk.Base $n
-            if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force }
             $s = Join-Path $bk.Dir $n
-            if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination $t -Recurse -Force }
+            $old = $null
+            if (Test-Path -LiteralPath $t) {
+                $old = "$t.sf2drive-old-$stamp"
+                Rename-Item -LiteralPath $t -NewName (Split-Path $old -Leaf)
+            }
+            try {
+                if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination $t -Recurse -Force }
+            } catch {
+                $script:RestoreProblem = $true
+                Write-Warning "restoring $n failed: $_"
+                if ($old) {
+                    try {
+                        if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force }
+                        Rename-Item -LiteralPath $old -NewName $n
+                        Write-Warning "the previous $n folder was put back"
+                    } catch { Write-Warning "could not put $old back: $_" }
+                }
+                throw
+            }
+            if ($old) {
+                try { Remove-Item -LiteralPath $old -Recurse -Force }
+                catch { $script:RestoreProblem = $true; Write-Warning "could not remove $old (a copy of what the test wrote, not your data): $_" }
+            }
         }
         $s = Join-Path $bk.Dir 'Options.ini'
         if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $bk.Base 'Options.ini') -Force }
         $now = Get-SaveHashes $bk.Base
         $diff = @(@($bk.Hashes.Keys) + @($now.Keys) | Sort-Object -Unique | Where-Object { $bk.Hashes[$_] -ne $now[$_] })
         if ($diff.Count -eq 0) { 'campaign restore: identical' }
-        else { "campaign restore: DIFFERS in $($diff.Count) file(s):"; $diff }
-    } catch { Write-Warning "campaign restore FAILED: $_ (the backup is intact at $($bk.Dir))" }
+        else { $script:RestoreProblem = $true; "campaign restore: DIFFERS in $($diff.Count) file(s):"; $diff }
+    } catch { $script:RestoreProblem = $true; Write-Warning "campaign restore FAILED: $_ (the backup is intact at $($bk.Dir))" }
 }
 function Wait-Stable([int]$stable = 5, [int]$timeout = 180) {   # no input at all until the process responds for $stable s in a row
     $end = (Get-Date).AddSeconds($timeout); $ok = 0
@@ -385,7 +409,7 @@ function Start-Game {
 }
 
 if ($Campaign) {
-    if ($Action -notin 'fly', 'run') { throw '-Campaign applies to fly and run only' }
+    if ($Action -notin 'fly', 'run') { throw '-Campaign applies to run only (fly -Campaign is not supported: use run -Campaign)' }
     if (-not $Backup) { throw '-Campaign needs -Backup <dir> (outside the repo and the game folder)' }
     $repoRoot = Split-Path (Split-Path $PSScriptRoot)
     foreach ($root in $repoRoot, $game) {
@@ -435,14 +459,8 @@ switch ($Action) {
     }
     'stop' { Stop-Game }
     'fly' {
-        if ($Campaign) {
-            $bk = Backup-Saves
-            try { Fly-Campaign $Seconds $Shots; 'fly: done, back at the main menu' }
-            finally {
-                Write-Warning 'the game is still running and may write the saves again on exit; use run -Campaign for a clean restore'
-                Restore-Saves $bk
-            }
-        } else { Fly-Mission $Seconds $Shots $MissionType; 'fly: done, back at the main menu' }
+        if ($Campaign) { throw 'fly -Campaign is not supported: use run -Campaign, which starts and stops its own game' }
+        Fly-Mission $Seconds $Shots $MissionType; 'fly: done, back at the main menu'
     }
     'run' {
         $ok = $false
@@ -461,11 +479,18 @@ switch ($Action) {
         }
         catch { Write-Warning "run failed: $_" }
         finally {
-            if ($mine) { $r = Stop-Game $mine; if ($r) { "cleanup: $r" } }
-            if ($bk) { Restore-Saves $bk }   # only after the game has exited
+            if ($mine) { try { $r = Stop-Game $mine; if ($r) { "cleanup: $r" } } catch { Write-Warning "stopping the game failed: $_" } }
+            if ($bk) {
+                $end = (Get-Date).AddSeconds(30)
+                while ($mine -and (Get-Process -Id $mine -ErrorAction SilentlyContinue) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
+                if ($mine -and (Get-Process -Id $mine -ErrorAction SilentlyContinue)) {
+                    $script:RestoreProblem = $true
+                    Write-Warning "campaign restore SKIPPED: the game is still running; the backup is intact at $($bk.Dir)"
+                } else { Restore-Saves $bk }   # only after the game has exited
+            }
         }
         '--- new lazysf2.log lines ---'
         Read-LogFrom $mark
-        if (-not $ok) { exit 1 }
+        if (-not $ok -or $script:RestoreProblem) { exit 1 }
     }
 }
