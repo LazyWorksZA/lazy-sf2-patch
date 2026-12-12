@@ -1783,6 +1783,11 @@ void draw_range_logic_tests() {
     expect(!dr::tile_skip(DrawRange::Far, 1e9f, 0.0f) && !dr::tile_skip(DrawRange::Far, 1e9f, NAN) && !dr::tile_skip(DrawRange::Far, 1e9f, INFINITY) &&
                !dr::tile_skip(DrawRange::Far, NAN, 10000.0f),
            "tile skip: fade end 0 or not finite, or a bad distance -> draw");
+    expect(dr::skip_off_screen(DrawRange::Max, false, true, true, 0) && dr::skip_off_screen(DrawRange::Far, false, true, true, 0) &&
+               !dr::skip_off_screen(DrawRange::Stock, false, true, true, 0) && !dr::skip_off_screen(DrawRange::Max, true, true, true, 0) &&
+               !dr::skip_off_screen(DrawRange::Max, false, false, true, 0) && !dr::skip_off_screen(DrawRange::Max, false, true, false, 0) &&
+               !dr::skip_off_screen(DrawRange::Max, false, true, true, 1),
+           "off-screen skip: only Far/Max, switch on, model ready, camera ok, frustum 0");
     {
         auto all = [](int, int) { return true; };
         std::vector<dr::TileRef> out(20000);

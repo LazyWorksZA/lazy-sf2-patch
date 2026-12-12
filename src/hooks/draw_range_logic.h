@@ -257,6 +257,11 @@ inline bool tile_skip(config::DrawRange mode, float nearest, float fade_end) {
     return nearest > fade_end;
 }
 
+/// <summary>True when a far building's background draw can be skipped: Far or Max, probe switch not off, model bounds ready, camera read, frustum test said outside (0).</summary>
+inline bool skip_off_screen(config::DrawRange mode, bool switch_off, bool model_ready, bool camera_ok, int frustum_result) {
+    return mode != config::DrawRange::Stock && !switch_off && model_ready && camera_ok && frustum_result == 0;
+}
+
 /// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
 constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
 constexpr double kVantageAltitude = 3000.0;

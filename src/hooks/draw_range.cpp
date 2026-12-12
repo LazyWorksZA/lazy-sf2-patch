@@ -65,6 +65,8 @@ SetMaterial_t o_SetMaterial = nullptr;
 std::atomic<int> g_fade_materials{0};  // SetMaterial calls with material flag 0x2000 (probe window)
 std::atomic<float> g_fade_end{0.0f};   // terrain object fade end (m) last written to the materials; 0 = stock, no tile skip
 std::atomic<bool> g_fade_modified{false};  // a Far or Max fade end is in the materials
+std::atomic<int> g_off_skipped{0}, g_off_total{0};  // off-screen far building draws skipped / seen (probe window)
+bool g_offscreen_off = false;  // probe: LAZYSF2_PROBE_OFFSCREEN=0
 std::atomic<int> g_tiles_skipped{0};   // per-tile draws skipped (probe window)
 std::atomic<float> g_pool_reach{0.0f};  // the pool's last reach_used (m); 0 = no pool or no reach this frame
 std::atomic<float> g_fg_focal{0.0f};    // focal length (px) of the last foreground camera
@@ -240,6 +242,7 @@ int engine_list_count(void* engine) {
 static void reset_path_counters() {
     g_slot_far = g_slot_near = g_lod_cull_bg = g_lod_cull_other = 0;
     g_slot_far_onscreen = g_gpu_in_slot = g_gpu_in_far_slot = g_fade_materials = g_tiles_skipped = 0;
+    g_off_skipped = g_off_total = 0;
     g_sample.valid = false;
     g_window_seq.fetch_add(1);
     AcquireSRWLockExclusive(&g_callers_lock);
@@ -435,10 +438,10 @@ void draw_range_on_present() {
         if (g_frames > 0) {
             const double ms = g_frame_ms / g_frames;
             const double f = g_frames;
-            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms, sleep avg %.2f ms (%d calls), wait avg %.2f ms (%d calls)",
+            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms, sleep avg %.2f ms (%d calls), wait avg %.2f ms (%d calls), offscreen skipped %.1f of %.1f",
                 ms, 1000.0 / ms, g_last_list, static_cast<double>(g_bg_passes) / f,
                 g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f,
-                ms - g_present_ms / f, tick_ms(g_sleep_ticks) / f, g_sleep_calls, tick_ms(g_wait_ticks) / f, g_wait_calls);
+                ms - g_present_ms / f, tick_ms(g_sleep_ticks) / f, g_sleep_calls, tick_ms(g_wait_ticks) / f, g_wait_calls, g_off_skipped.load() / f, g_off_total.load() / f);
             log_sleep_caller();
             log_paths(f);
         }
@@ -679,7 +682,7 @@ struct AreaHook {
     draw_range::AreaGateStore store;  // original gates while raised (area queue thread)
     bool dirty;                       // some gate is raised
 };
-AreaHook g_area_hooks[8] = {
+AreaHook g_area_hooks[10] = {
     {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x39250, 0xa3578, 0xb7180, nullptr, nullptr, nullptr, {}, false},
     {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x56460, 0xc57c8, 0xe15e8, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0x40a0, 0, 0, nullptr, nullptr, nullptr, {}, false},
@@ -688,6 +691,8 @@ AreaHook g_area_hooks[8] = {
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xdf70, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xe6e0, 0, 0, nullptr, nullptr, nullptr, {}, false},
     {L"TerrainEngine.dll", "TerrainEngine.dll", 0x51d21fa0, 0x46000, 0xe730, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"SingleMission.dll", "SingleMission.dll", 0x51d220e5, 0xc1000, 0x35520, 0, 0, nullptr, nullptr, nullptr, {}, false},
+    {L"Campaign.dll", "Campaign.dll", 0x51d22087, 0xec000, 0x52730, 0, 0, nullptr, nullptr, nullptr, {}, false},
 };
 constexpr int kBgHook = 6, kTeardownHook = 7;
 
@@ -1405,6 +1410,51 @@ void __fastcall h_TileDraw(void* self, void* edx, void* node) {
     o_TileDraw(self, edx, node);
 }
 
+// Hooks C3 (SingleMission) and C4 (Campaign): the per-object background draw. Far buildings outside the camera's frustum are
+// not drawn. See lazy-sf2-recon: offscreen-recon.md.
+using ObjDraw_t = void(__fastcall*)(void* self, void* edx, const float* area_offset);
+constexpr int kObjDrawSm = 8, kObjDrawCp = 9;
+constexpr DWORD kObjAltitudeRva[2] = {0xb5df0, 0xe0258};
+constexpr BYTE kObjDrawPrologue[16] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x0c, 0x56, 0x8b, 0xf1, 0x8b, 0x46, 0x28, 0x85, 0xc0, 0x0f, 0x84};
+ObjDraw_t g_obj_original[2] = {};
+
+// Reads the object, runs the camera frustum test. False on a null type, model or camera, or any fault (draw as usual).
+bool test_object_on_screen(void* self, const float* off, HMODULE mod, DWORD alt_rva, bool& ready, int& frustum) {
+    __try {
+        if (!read_at<void*>(self, 0x28)) return false;
+        const BYTE* model = read_at<const BYTE*>(self, 0x5c);
+        const HMODULE gfx = g_gfx;
+        if (!model || !gfx) return false;
+        void* cam = read_at<void*>(gfx, kCameraGlobal);
+        if (!cam) return false;
+        ready = (read_at<DWORD>(model, 0x4c) & 3) == 0;
+        float pos[3] = {read_at<float>(self, 0x2c) + off[0], read_at<float>(self, 0x30) + off[1],
+                        read_at<float>(self, 0x38) - static_cast<float>(read_at<double>(mod, alt_rva))};
+        const auto slot = read_at<FrustumSlot_t>(*reinterpret_cast<void**>(cam), kCamFrustumSlot);
+        frustum = slot(cam, model + 0x80, pos, model + 0x28);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+template <int N>
+void __fastcall h_ObjDraw(void* self, void* edx, const float* area_offset) {
+    const AreaHook& h = g_area_hooks[N == 0 ? kObjDrawSm : kObjDrawCp];
+    if (g_probe) g_off_total.fetch_add(1, std::memory_order_relaxed);
+    const config::DrawRange mode = config::draw_range();
+    if (mode != config::DrawRange::Stock && h.hooked && area_offset) {
+        bool ready = false;
+        int frustum = 1;
+        const bool ok = test_object_on_screen(self, area_offset, h.hooked, kObjAltitudeRva[N], ready, frustum);
+        if (draw_range::skip_off_screen(mode, g_offscreen_off, ready, ok, frustum)) {
+            if (g_probe) g_off_skipped.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    g_obj_original[N](self, edx, area_offset);
+}
+
 template <int N>
 void __fastcall h_AreaQueue(void* self, void* edx, float split) {
     AreaHook& h = g_area_hooks[N];
@@ -1519,7 +1569,19 @@ void draw_range_on_modules_loaded() {
     install_area_hook(g_area_hooks[kTeardownHook], reinterpret_cast<void*>(&h_Teardown), reinterpret_cast<void**>(&o_Teardown), kTeardownPrologue, sizeof(kTeardownPrologue));
     install_area_hook(g_area_hooks[kBgHook], reinterpret_cast<void*>(&h_BgDraw), reinterpret_cast<void**>(&o_BgDraw), kBgDrawPrologue, sizeof(kBgDrawPrologue));
     install_area_hook(g_area_hooks[4], reinterpret_cast<void*>(&h_TileDraw), reinterpret_cast<void**>(&o_TileDraw), kTileDrawPrologue, sizeof(kTileDrawPrologue));
+    install_area_hook(g_area_hooks[kObjDrawSm], reinterpret_cast<void*>(&h_ObjDraw<0>), reinterpret_cast<void**>(&g_obj_original[0]), kObjDrawPrologue, sizeof(kObjDrawPrologue));
+    install_area_hook(g_area_hooks[kObjDrawCp], reinterpret_cast<void*>(&h_ObjDraw<1>), reinterpret_cast<void**>(&g_obj_original[1]), kObjDrawPrologue, sizeof(kObjDrawPrologue));
     if (probe_output_dir() != nullptr) {
+        static bool env_read = false;
+        if (!env_read) {
+            env_read = true;
+            char off[8] = "";
+            GetEnvironmentVariableA("LAZYSF2_PROBE_OFFSCREEN", off, sizeof(off));
+            if (off[0] == '0' && off[1] == '\0') {
+                g_offscreen_off = true;
+                LOG("draw range probe: off-screen skip off (LAZYSF2_PROBE_OFFSCREEN)");
+            }
+        }
         install_area_hook(g_area_hooks[2], reinterpret_cast<void*>(&h_TerrainFade), reinterpret_cast<void**>(&o_TerrainFade), kTerrainFadePrologue, sizeof(kTerrainFadePrologue));
     }
     ReleaseSRWLockExclusive(&g_install_lock);
