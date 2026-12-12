@@ -482,8 +482,10 @@ switch ($Action) {
             if ($mine) { try { $r = Stop-Game $mine; if ($r) { "cleanup: $r" } } catch { Write-Warning "stopping the game failed: $_" } }
             if ($bk) {
                 $end = (Get-Date).AddSeconds(30)
-                while ($mine -and (Get-Process -Id $mine -ErrorAction SilentlyContinue) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
-                if ($mine -and (Get-Process -Id $mine -ErrorAction SilentlyContinue)) {
+                # Campaign runs refuse a running game first, so any StrikeFighters2 left is the one this run started.
+                $alive = { if ($mine) { Get-Process -Id $mine -ErrorAction SilentlyContinue } else { Get-Process StrikeFighters2 -ErrorAction SilentlyContinue } }
+                while ((& $alive) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
+                if (& $alive) {
                     $script:RestoreProblem = $true
                     Write-Warning "campaign restore SKIPPED: the game is still running; the backup is intact at $($bk.Dir)"
                 } else { Restore-Saves $bk }   # only after the game has exited
