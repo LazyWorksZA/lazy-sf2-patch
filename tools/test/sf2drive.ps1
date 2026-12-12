@@ -19,7 +19,7 @@
   failure 'run' stops the game it started (killing it if it won't close). start and run refuse to touch a game that is already running unless -Force. With -Shots DIR, each stage is saved there.
 
   'goto -Screen <name>' clicks from the main menu to a screen (main, options, options-gameplay, options-graphics, options-sound,
-  options-controls, single-mission, instant-action, campaign, pilot-record); it first waits (up to 90 s) until the main menu is
+  options-controls, single-mission, instant-action, campaign, multiplayer, pilot-record); it first waits (up to 90 s) until the main menu is
   showing, so it is safe right after 'start'. 'back -Screen options' clicks the Options Exit button. -Wait overrides the settle
   waits (3 s after a main-menu click, 2 s after a tab click). Then the cursor parks at (300,600).
   'wheel -Delta N [-X vx -Y vy]' moves the cursor to the virtual point (if given) and turns the mouse wheel N notches (positive = up).
@@ -48,7 +48,7 @@ param(
     [ValidateSet('start', 'focus', 'shot', 'away', 'stop', 'click', 'key', 'hold', 'fly', 'run', 'goto', 'back', 'wheel')] [string]$Action,
     [double]$X = 0, [double]$Y = 0,
     [string]$Key = '',
-    [ValidateSet('main', 'options', 'options-gameplay', 'options-graphics', 'options-sound', 'options-controls', 'single-mission', 'instant-action', 'campaign', 'pilot-record')] [string]$Screen = 'main',
+    [ValidateSet('main', 'options', 'options-gameplay', 'options-graphics', 'options-sound', 'options-controls', 'single-mission', 'instant-action', 'campaign', 'multiplayer', 'pilot-record')] [string]$Screen = 'main',
     [int]$Delta = 0,   # wheel: notches, positive = up
     [int]$Wait = -1,   # goto/back: seconds to settle after a click (default 3 after a menu click, 2 after a tab click)
     [int]$Ms = 1500,   # hold: how long the chord stays down
@@ -402,7 +402,7 @@ function Fly-Campaign([int]$secs, [string]$dir) {
     Wait-Screen 'main' 40 $dir 'c9-back-at-main'
 }
 # Virtual click points (1024 x 768) per screen: the main-menu button, then an Options tab if any.
-$menuButton = @{ options = 790, 569; 'single-mission' = 790, 330; 'instant-action' = 790, 254; campaign = 790, 404; 'pilot-record' = 790, 513 }
+$menuButton = @{ options = 790, 600; 'single-mission' = 790, 330; 'instant-action' = 790, 254; campaign = 790, 404; multiplayer = 790, 478; 'pilot-record' = 790, 545 }   # 1.3: the Multiplayer button moves Pilot Record and Options down
 $optionsTab = @{ gameplay = 597; graphics = 711; sound = 824; controls = 938 }
 function Go-Screen([string]$name, [int]$wait) {
     [void][D]::Focus((Get-GameWindow))
