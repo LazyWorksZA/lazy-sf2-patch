@@ -33,6 +33,16 @@ inline bool defer_message(unsigned int msg, unsigned long long wp, bool modal, M
     }
 }
 
+/// <summary>What to post when the main pump runs again: the activation first, then the close.</summary>
+struct ReplayPlan {
+    bool activate = false;
+    bool active = false;
+    bool close = false;
+    bool any() const { return activate || close; }
+};
+
+inline ReplayPlan replay_plan(const ModalDefer& d) { return {d.activate >= 0, d.activate == 1, d.close}; }
+
 /// <summary>Returns the held-back messages and clears them.</summary>
 inline ModalDefer take_deferred(ModalDefer& d) {
     const ModalDefer t = d;

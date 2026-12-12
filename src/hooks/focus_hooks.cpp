@@ -212,12 +212,14 @@ void pace_frame() {
 int __fastcall h_AppPump(void* self, void* edx) {
     g_last_pump.store(GetTickCount64(), std::memory_order_relaxed);
     g_app.store(self, std::memory_order_relaxed);
-    const ModalDefer held = take_deferred(g_deferred);
-    if (held.activate >= 0 || held.close) {
+    if (g_deferred.activate >= 0 || g_deferred.close) {
+        // Held until the window is known, so nothing is lost.
         if (HWND hwnd = game_window()) {
+            const ModalDefer held = take_deferred(g_deferred);
+            const ReplayPlan plan = replay_plan(held);
             // The game's own activation retry loop posts WM_ACTIVATE the same way.
-            if (held.activate >= 0) PostMessageW(hwnd, WM_ACTIVATE, held.activate ? WA_ACTIVE : WA_INACTIVE, 0);
-            if (held.close) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            if (plan.activate) PostMessageW(hwnd, WM_ACTIVATE, plan.active ? WA_ACTIVE : WA_INACTIVE, 0);
+            if (plan.close) PostMessageW(hwnd, WM_CLOSE, 0, 0);
             LOG("modal pump: replayed held-back messages (activate %d, close %d)", held.activate, held.close ? 1 : 0);
         }
     }

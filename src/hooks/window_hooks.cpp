@@ -73,12 +73,13 @@ void log_window_state(const char* when, HWND hwnd) {
 }
 
 LRESULT CALLBACK game_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (modal_pump_defer(msg, wp)) return 0;  // we are outside the game's WndProc: it never sees these
     if (msg == g_apply_msg && g_apply_msg != 0) {
         dxgi_apply_display_mode();
         cursor_clip_update("display mode applied");
         return 0;
     }
+    // Held back from the game during a modal loop (we are outside its WndProc); the mod's own state still follows.
+    const bool held = modal_pump_defer(msg, wp);
     if (msg == WM_ACTIVATEAPP) {
         g_app_active = wp != 0;
         if (!wp) cursor_clip_update("deactivating");  // before the game's own focus-loss handling runs
@@ -92,7 +93,7 @@ LRESULT CALLBACK game_subclass_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     } else if (msg == WM_POWERBROADCAST) {
         LOG("window: WM_POWERBROADCAST 0x%lx", static_cast<unsigned long>(wp));
     }
-    LRESULT r = CallWindowProcW(g_game_wndproc, hwnd, msg, wp, lp);
+    LRESULT r = held ? 0 : CallWindowProcW(g_game_wndproc, hwnd, msg, wp, lp);
     if (msg == WM_ACTIVATEAPP) log_window_state(wp ? "after activate" : "after deactivate", hwnd);
     if (msg == WM_DISPLAYCHANGE) log_window_state("after display change", hwnd);
     switch (msg) {

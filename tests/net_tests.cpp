@@ -1620,6 +1620,19 @@ void modal_pump_logic_tests() {
         const h::ModalDefer t = h::take_deferred(d);
         expect(t.close && t.activate == 1 && !d.close && d.activate == -1, "modal defer: take clears the state");
     }
+    {
+        h::ModalDefer none, act, cls, both;
+        act.activate = 0;
+        cls.close = true;
+        both.close = true;
+        both.activate = 1;
+        const h::ReplayPlan pn = h::replay_plan(none), pa = h::replay_plan(act), pc = h::replay_plan(cls),
+                            pb = h::replay_plan(both);
+        expect(!pn.any() && !pn.activate && !pn.close, "modal replay: nothing held -> nothing posted");
+        expect(pa.any() && pa.activate && !pa.active && !pa.close, "modal replay: inactive only");
+        expect(pc.any() && !pc.activate && pc.close, "modal replay: close only");
+        expect(pb.activate && pb.active && pb.close, "modal replay: both (the caller posts activate first)");
+    }
 }
 
 void focus_logic_tests() {
