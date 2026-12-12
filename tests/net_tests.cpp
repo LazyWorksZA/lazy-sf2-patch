@@ -3199,6 +3199,20 @@ void tacview_tests() {
         expect(norm_deg(-90.0) == 270.0 && norm_deg(360.0) == 0.0 && norm_deg(359.999) == 0.0,
                "acmi format: heading normalised");
     }
+    {
+        ObjectProps p;
+        p.name = "KS-19";
+        p.type = "Ground+AntiAircraft";
+        p.shape = "AntiAircraft.Flak.Flak 18.obj";
+        std::string s;
+        append_props(s, p);
+        expect(s == ",Name=KS-19,Type=Ground+AntiAircraft,Shape=AntiAircraft.Flak.Flak 18.obj",
+               "acmi format: Shape after Type");
+        p.shape = "";
+        std::string s2;
+        append_props(s2, p);
+        expect(s2.find("Shape=") == std::string::npos, "acmi format: empty Shape not written");
+    }
     // Lock lines: the formatter, then change-only writing in the core.
     {
         std::string s;

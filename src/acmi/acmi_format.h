@@ -101,6 +101,7 @@ struct ObjectProps {
     const char* name = nullptr;
     const char* pilot = nullptr;
     const char* type = nullptr;       // e.g. "Air+FixedWing"
+    const char* shape = nullptr;      // Tacview model, e.g. "AntiAircraft.Flak.Flak 18.obj"
     const char* coalition = nullptr;  // e.g. "Allies"
     const char* color = nullptr;      // e.g. "Blue"
     const char* parent = nullptr;     // the parent object's id in hex, e.g. "10003" (weapons: the shooter)

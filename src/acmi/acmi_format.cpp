@@ -218,6 +218,10 @@ void append_props(std::string& out, const ObjectProps& p) {
         out += ",Type=";
         append_escaped(out, p.type);
     }
+    if (p.shape && *p.shape) {
+        out += ",Shape=";
+        append_escaped(out, p.shape);
+    }
     if (p.coalition && *p.coalition) {
         out += ",Coalition=";
         append_escaped(out, p.coalition);
