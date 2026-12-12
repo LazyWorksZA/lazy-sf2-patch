@@ -39,11 +39,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
 
 #include "acmi/acmi_format.h"
+#include "acmi/ground_table.h"
 #include "hooks/aircraft_side.h"
 
 namespace LazyWorks::SF2Patch::acmi {
@@ -112,7 +114,9 @@ struct TacviewRec {
     double pos[3] = {};
     float ang[3] = {};  // pitch, heading, roll in radians
     char name[kRecNameChars + 1] = {};
-    char type[kRecTypeChars + 1] = {};  // aircraft only: the type name, empty when unknown (always empty for weapons)
+    // Aircraft: the type name (the Tacview model key), empty when unknown. Ground and structure families: the SF2
+    // GroundObjectRole (e.g. TANK), or empty. Always empty for weapons.
+    char type[kRecTypeChars + 1] = {};
     uint32_t lock_seq = 0;  // with lock_mode: the locked aircraft's seq (aircraft family)
 };
 static_assert(sizeof(TacviewRec) == 168, "TacviewRec is copied through the ring: keep it 168 bytes");
@@ -125,6 +129,7 @@ struct TacviewCoreConfig {
     double max_rate_weapon = 20;  // weapons: the same, for every object that is not an aircraft
     std::string title = "Strike Fighters 2";
     std::string theater;  // the Tacview custom terrain id; empty writes no Theater=
+    std::shared_ptr<const GroundTable> ground_table;  // SF2 ground names to Tacview Type, Name, Shape; may be null
 };
 
 struct TacviewCoreStats {
@@ -140,6 +145,9 @@ struct TacviewCoreStats {
     uint64_t structures_skipped = 0;  // structures not written: a live ground object stands there
     uint64_t structures_destroyed = 0;
     uint64_t lock_changes = 0;  // LockedTarget lines written (locks and clears)
+    uint64_t ground_by_table = 0;  // ground objects and structures described from a table row
+    uint64_t ground_by_role = 0;   // ... from the game role (no row)
+    uint64_t ground_by_rules = 0;  // ... from the word rules (no row, no role)
 };
 
 class TacviewCore {
@@ -202,6 +210,8 @@ private:
     std::vector<uint32_t> dead_statics_;  // destroyed in the current frame: removed at its end
     std::unordered_map<uint64_t, size_t> static_index_;  // seq to index in statics_
     void add_structure(const TacviewRec& r);
+    /// <summary>Sets p.type, p.name and p.shape of a ground object or structure: the table row, else the game role, else the word rules.</summary>
+    void describe_ground(const TacviewRec& r, const char* name, const char* role, ObjectProps& p);
     std::string pending_;  // transform lines of the current frame
     std::string locks_;    // lock lines of the current frame: after the transforms, so every object is described first
     void resolve_locks();

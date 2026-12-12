@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "hooks/aircraft_side.h"
+#include "hooks/ground_roles.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/world_walk_logic.h"
@@ -344,7 +345,14 @@ uint8_t walk_ground(uintptr_t grp, uint8_t due_series, double t, TacviewRec* out
         TacviewRec& r = out[n];
         fill_common(r, cls, m.seq, t);
         r.side = static_cast<uint8_t>(classify_side(h.flags, g.side_masks[0], g.side_masks[1], g.side_masks[2]));
-        if (!read_ground(h.obj, &r)) set_nan_pose(r);
+        if (read_ground(h.obj, &r)) {
+            const char* role = ground_role(r.name);  // outside the __try: it uses containers
+            size_t k = 0;
+            for (; k < acmi::kRecTypeChars && role[k]; ++k) r.type[k] = role[k];
+            r.type[k] = '\0';
+        } else {
+            set_nan_pose(r);
+        }
         ++n;
         ++present;
         ++live[cls - TacviewRec::kGroundStatic];
