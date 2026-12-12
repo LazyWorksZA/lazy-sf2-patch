@@ -23,6 +23,7 @@
 #include "acmi/acmi_format.h"
 #include "acmi/airfields.h"
 #include "tacview_addon_lua.h"
+#include "tacview_ground_ini.h"
 #include "acmi/ini.h"
 #include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
@@ -5394,6 +5395,14 @@ void ground_table_tests() {
         expect(t.rows.size() == 2 && t.find("zsu-23") && t.bad == 0, "ground table: UTF-16 with BOM");
         const auto o = ansi("[Other]\r\nKS-19 = Ground | |\r\n");
         expect(parse_ground_table(o.data(), o.size()).rows.empty(), "ground table: other sections ignored");
+    }
+    {
+        const GroundTable t = parse_ground_table(reinterpret_cast<const uint8_t*>(kTacviewGroundIniDefault),
+                                                 sizeof(kTacviewGroundIniDefault) - 1);
+        expect(t.bad == 0 && t.rows.size() >= 90, "ground table: built-in parses clean");
+        const GroundEntry* z = t.find("ZSU-23");
+        const GroundEntry* f = t.find("FuelTruck");
+        expect(z && z->name == "ZSU-23-4" && f && f->name == "Fuel Truck", "ground table: built-in names");
     }
 }
 
