@@ -85,18 +85,21 @@ The release notes also list each file's SHA-256.
 - Head Tracking window: zoom on lean, field-of-view limits, speed and dead zone, and the Pilot Twist settings.
 - Device-aware bindings: controls stay bound to the right device when a HOTAS or stick is missing at start-up or plugged into another port.
 - [`MANUAL.md`](MANUAL.md), with screenshots of every setting.
+- Borderless: the game no longer freezes when a menu box (such as the campaign save name) stays open for a few seconds (1.2.2).
+- Draw Range (Stock, Far, Max): towns, trees and placed objects stay visible further, with more of the theatre's buildings loaded around the view; the Graphics page scrolls to make room for it (1.2.3).
 
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
 
 Multiplayer comes in this order:
 
 1. **Co-op single missions** (in alpha test as 1.3.0). Done: a shared mission world with weapons and damage; encrypted, password-protected sessions of up to 16 pilots; a lobby with seats in any friendly flight; a shared briefing where each flight lead edits the route; shared loadouts. Next: two-PC testing, then the 1.3.0 release.
+   Also planned for multiplayer: a ready countdown before launch (the host starts a deadline; a short countdown when everyone is Ready) and a bullseye reference point for each mission.
 2. Co-op campaigns.
 3. PvP dogfights.
 
 **Quality of life** (the [QoL brief](docs/SF2%20Quality-of-Life%20Follow-up%20%E2%80%94%20Claude%20Code%20Brief.md); each item ships on its own)
 
-1. Draw range: buildings, ground units and aircraft stay visible out to their full range at wide fields of view (next; the Graphics page gets a scroll bar to make room for the setting). Then smart scaling for distant aircraft.
+1. Smart scaling for distant aircraft (follows Draw Range).
 2. Z-fighting and depth precision (investigating).
 3. Per-mission start position, with end-of-runway starts.
 4. Clickable cockpits (feasibility first).
@@ -112,6 +115,11 @@ Smaller items:
 - Rear-view mirror performance: the mirror re-renders the whole world every frame; make it optional or update it less often.
 - Tacview: sharp ground everywhere at low level. The add-on streams the game's own ground tiles at native resolution around the camera (prototype works: about 0.16 ms a tile, no extra load time).
 - Tacview: draw whole aerodromes (taxiways, aprons and ramps), not just runways.
+- Tacview: better models for SF2 objects that Tacview has no shape for (light vehicles, other ground units, buildings, fuel tanks, bridges).
+- Mission templates from campaigns: generate single missions with a campaign's aircraft, units and theatre.
+- Sortie length for generated missions: tip the generator toward longer or shorter sorties.
+- Menus keep running in the background too (`BackgroundMode`), for multiplayer pilots waiting in the lobby.
+- Font scaling: menu and HUD text follows the resolution and Windows display scaling.
 
 **Developer tools**
 
@@ -122,6 +130,7 @@ Smaller items:
 - Auto-update, and Authenticode signing of the installer.
 - Keep the game simulating in the background in exclusive Fullscreen during a network session (Phase 4 covers Borderless).
 - A headless dedicated server (needs its own licensed install; revisit after Phase 6).
+- Extension points for other mods: a way for other mods to add their own hooks alongside this one (plugin loading, a shared hook API).
 
 ## Contributing
 
