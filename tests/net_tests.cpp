@@ -4810,6 +4810,16 @@ static void object_type_tests() {
     }
     expect(all_shapes && role_shape("static_aaa") == role_shape("STATIC_AAA") && !role_shape("") && !role_shape("BUNKER"),
            "object types: role shapes");
+    const auto ini_of = [](const char* text) {
+        return parse_ini(reinterpret_cast<const uint8_t*>(text), std::strlen(text));
+    };
+    expect(object_data_file(ini_of("[GroundObjectData]\r\nObjectFullName=KS-19 AAA\r\nObjectDataFile=KS-19_data.ini\r\n")) ==
+                   "KS-19_data.ini" &&
+               object_data_file(ini_of("[GroundObjectData]\r\nObjectFullName=x\r\n")).empty() &&
+               ground_object_role(ini_of("[MissionData]\r\nGroundObjectRole=static_aaa\r\n")) == "STATIC_AAA" &&
+               ground_object_role(ini_of("[MissionData]\r\nTargetType=x\r\n")).empty() &&
+               ground_object_role(ini_of("")).empty(),
+           "object types: role inis");
 }
 
 void mod_screen_splice_tests() {

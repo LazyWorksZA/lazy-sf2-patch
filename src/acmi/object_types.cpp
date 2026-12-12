@@ -159,4 +159,16 @@ const char* role_shape(std::string_view role) {
     return r ? r->shape : nullptr;
 }
 
+std::string object_data_file(const Ini& object_ini) {
+    const std::string* v = object_ini.get("GroundObjectData", "ObjectDataFile");
+    return v ? *v : std::string();
+}
+
+std::string ground_object_role(const Ini& data_ini) {
+    const std::string* v = data_ini.get("MissionData", "GroundObjectRole");
+    std::string out = v ? *v : std::string();
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
 }  // namespace LazyWorks::SF2Patch::acmi
