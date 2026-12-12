@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.2 (2026-12-12)
+
 - **Borderless: the game no longer freezes when a menu box such as the campaign save name stays open for a few seconds.** The game does not process window messages while such a box is open, so Windows marked the window as not responding and the click on the box was lost. The mod now processes the messages itself during those waits.
 
 ## 1.2.1 (2026-12-09)
