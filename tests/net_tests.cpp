@@ -24,6 +24,7 @@
 #include "acmi/airfields.h"
 #include "tacview_addon_lua.h"
 #include "acmi/ini.h"
+#include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
@@ -5268,6 +5269,46 @@ void joy_proxy_tests() {
     }
 }
 
+void ground_table_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    const std::string good =
+        "[TacviewGroundObjects]\r\nKS-19 = Ground+AntiAircraft | | AntiAircraft.Flak.Flak 18.obj\r\n"
+        "ZSU-23 = Ground+AntiAircraft+Vehicle | ZSU-23-4 |\r\n";
+    {
+        const auto d = ansi(good);
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        const GroundEntry* k = t.find("ks-19");
+        const GroundEntry* z = t.find("ZSU-23");
+        expect(t.rows.size() == 2 && t.bad == 0 && k && k->shape == "AntiAircraft.Flak.Flak 18.obj" && t.find("KS-19")->name.empty() &&
+                   z && z->name == "ZSU-23-4",
+               "ground table: parses rows");
+    }
+    {
+        const auto d = ansi("[TacviewGroundObjects]\r\nA = Ground | x\r\nB = | | \r\nC = Ground-Tank | |\r\nD = | | Foo.png\r\n"
+                            "E = Ground | | Foo.OBJ\r\nZIL-157Command = Ground+Vehicle | |\r\n");
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        expect(t.rows.size() == 2 && t.find("e") && t.bad == 4 && t.first_bad == "a" && t.find("zil-157command"),
+               "ground table: bad lines");
+    }
+    {
+        const auto d1 = ansi("[TacviewGroundObjects]\r\nKS-19 = X | |\r\n");
+        const auto d2 = ansi("[TacviewGroundObjects]\r\nks-19 = Y | |\r\nNew = Z | |\r\nbad = Q\r\n");
+        GroundTable base = parse_ground_table(d1.data(), d1.size());
+        const GroundTable over = parse_ground_table(d2.data(), d2.size());
+        merge_ground_table(base, over);
+        expect(base.rows.size() == 2 && base.find("KS-19")->type == "Y" && base.find("new") && base.bad == 1 && base.first_bad == "bad",
+               "ground table: merge");
+    }
+    {
+        std::wstring w(good.begin(), good.end());
+        const auto d = utf16le(w);
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        expect(t.rows.size() == 2 && t.find("zsu-23") && t.bad == 0, "ground table: UTF-16 with BOM");
+        const auto o = ansi("[Other]\r\nKS-19 = Ground | |\r\n");
+        expect(parse_ground_table(o.data(), o.size()).rows.empty(), "ground table: other sections ignored");
+    }
+}
+
 void device_hotplug_tests() {
     using namespace LazyWorks::SF2Patch::hooks::devslots;
     using Kind = HotplugAction::Kind;
@@ -5386,6 +5427,7 @@ int main() {
     device_slots_tests();
     joy_proxy_tests();
     device_hotplug_tests();
+    ground_table_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
