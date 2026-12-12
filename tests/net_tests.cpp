@@ -5416,6 +5416,96 @@ void ground_table_tests() {
     }
 }
 
+void ground_proof_recording() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    using LazyWorks::SF2Patch::hooks::AircraftSide;
+    char* dump = nullptr;
+    size_t dump_len = 0;
+    if (_dupenv_s(&dump, &dump_len, "LAZYSF2_GROUND_PROOF_DUMP") != 0 || !dump || !*dump) {
+        std::free(dump);
+        return;
+    }
+    const std::string path = dump;
+    std::free(dump);
+
+    const std::string ini = kTacviewGroundIniDefault;
+    const auto bytes = ansi(ini);
+    auto table = std::make_shared<const GroundTable>(parse_ground_table(bytes.data(), bytes.size()));
+    std::vector<std::string> names;  // original case, as the ini writes them
+    {
+        size_t pos = 0;
+        while (pos < ini.size()) {
+            size_t end = ini.find('\n', pos);
+            if (end == std::string::npos) end = ini.size();
+            std::string line = ini.substr(pos, end - pos);
+            pos = end + 1;
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos || line[0] == ';' || line[0] == '[') continue;
+            std::string key = line.substr(0, eq);
+            while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
+            if (!key.empty() && table->find(key)) names.push_back(key);
+        }
+    }
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    std::sort(names.begin(), names.end(), [&](const std::string& a, const std::string& b) { return lower(a) < lower(b); });
+    expect(names.size() == table->rows.size(), "ground table: proof recording lists every row");
+
+    static const char* const kRoleNames[] = {"TANK", "APC", "RECON", "TRANSPORT", "COMMAND", "ARTILLERY", "MOBILE_AAA", "STATIC_AAA",
+                                             "STATIC_SAM", "MOBILE_SAM", "SAM_RADAR", "EW_RADAR", "WARSHIP", "PATROL_BOAT", "CARGO_SHIP"};
+    TacviewCoreConfig cfg;
+    cfg.ref_lat = 0;
+    cfg.ref_lon = 0;
+    cfg.ground_table = table;
+    cfg.title = "Lazy SF2 Patch ground table proof";
+    TacviewCore core{cfg};
+    std::string out;
+    core.header(out, "2026-12-12T12:00:00Z");
+
+    constexpr double kStep = 150.0;
+    constexpr size_t kPerRow = 10;
+    auto grid = [&](size_t i, double y0) {
+        const size_t col = i % kPerRow, row = i / kPerRow;
+        return std::pair<double, double>{static_cast<double>(col) * kStep, y0 + static_cast<double>(row) * kStep};
+    };
+    const size_t table_rows = (names.size() + kPerRow - 1) / kPerRow;
+    const double role_y0 = -static_cast<double>(table_rows + 1) * kStep;  // role grid below the table grid
+    const double centre_x = (kPerRow - 1) * kStep / 2.0;
+    const double centre_y = (static_cast<double>(table_rows) - 1.0) * kStep / 2.0;
+    for (int frame = 0; frame < 2; ++frame) {
+        const double t = frame;
+        uint64_t seq = 1;
+        for (size_t i = 0; i < names.size(); ++i, ++seq) {
+            const auto xy = grid(i, 0);
+            TacviewRec r = make_rec(seq, false, AircraftSide::Neutral, names[i].c_str(), t, xy.first, xy.second, 0, 0, 0, 0);
+            r.obj_class = TacviewRec::kGroundStatic;
+            core.add(r);
+        }
+        for (size_t i = 0; i < sizeof kRoleNames / sizeof kRoleNames[0]; ++i, ++seq) {
+            const auto xy = grid(i, role_y0);
+            const std::string nm = std::string("role-") + kRoleNames[i];
+            TacviewRec r = make_rec(seq, false, AircraftSide::Neutral, nm.c_str(), t, xy.first, xy.second, 0, 0, 0, 0);
+            r.obj_class = TacviewRec::kGroundStatic;
+            strncpy_s(r.type, sizeof(r.type), kRoleNames[i], _TRUNCATE);
+            core.add(r);
+        }
+        TacviewRec p = make_rec(1, true, AircraftSide::Friendly, "F-4E", t, centre_x, centre_y - 600.0, 300, 0, 0, 0);
+        strncpy_s(p.type, sizeof(p.type), "F-4E", _TRUNCATE);
+        core.add(p);
+        core.end_frame(t, out, frame == 1 ? TacviewRec::kSeriesAll : TacviewRec::kSeriesAircraft | TacviewRec::kSeriesGroundStatic);
+    }
+    FILE* f = nullptr;
+    const bool ok = fopen_s(&f, path.c_str(), "wb") == 0 && f;
+    if (ok) {
+        std::fwrite(out.data(), 1, out.size(), f);
+        std::fclose(f);
+        std::printf("ground table: proof recording written, %zu rows and %zu roles\n", names.size(), sizeof kRoleNames / sizeof kRoleNames[0]);
+    }
+    expect(ok, "ground table: proof recording file written");
+}
+
 void device_hotplug_tests() {
     using namespace LazyWorks::SF2Patch::hooks::devslots;
     using Kind = HotplugAction::Kind;
@@ -5535,6 +5625,7 @@ int main() {
     joy_proxy_tests();
     device_hotplug_tests();
     ground_table_tests();
+    ground_proof_recording();
     ground_choice_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
