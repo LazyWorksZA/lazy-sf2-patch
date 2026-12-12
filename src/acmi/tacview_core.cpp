@@ -160,7 +160,7 @@ void TacviewCore::add(const TacviewRec& r) {
                 p.parent = parent_id;
             }
         } else if (family == TacviewRec::Family::Ground) {
-            p.type = ground_type_tags(r.obj_class, name);
+            describe_ground(r, name, type, p);
         } else if (family == TacviewRec::Family::Aerodrome) {
             side = hooks::AircraftSide::Unknown;  // an airfield has no coalition here
             p.type = "Ground+Static+Aerodrome";
@@ -266,14 +266,35 @@ void TacviewCore::add_structure(const TacviewRec& r) {
     char name[kRecNameChars + 1];
     std::copy(r.name, r.name + kRecNameChars, name);
     name[kRecNameChars] = '\0';
+    char role[kRecTypeChars + 1];
+    std::copy(r.type, r.type + kRecTypeChars, role);
+    role[kRecTypeChars] = '\0';
     ObjectProps p;
     p.name = name;
-    p.type = ground_type_tags(r.obj_class, name);
+    describe_ground(r, name, role, p);
     append_props(pending_, p);
     pending_ += '\n';
     ++stats_.objects;
     ++stats_.transforms;
     ++stats_.structures;
+}
+
+// The pointers set on p refer to string literals or to the table (held by cfg_), so they outlive append_props.
+void TacviewCore::describe_ground(const TacviewRec& r, const char* name, const char* role, ObjectProps& p) {
+    const GroundEntry* e = cfg_.ground_table ? cfg_.ground_table->find(name) : nullptr;
+    const char* rules = ground_type_tags(r.obj_class, name);
+    const char* by_role = role_type_tags(role);
+    if (by_role && std::strcmp(by_role, "Sea+Watercraft+Warship") == 0 && std::strcmp(rules, "Sea+Watercraft+AircraftCarrier") == 0)
+        by_role = rules;  // a carrier keeps its tag
+    p.type = e && !e->type.empty() ? e->type.c_str() : by_role ? by_role : rules;
+    if (e && !e->name.empty()) p.name = e->name.c_str();
+    if (e) {
+        if (!e->shape.empty()) p.shape = e->shape.c_str();
+        ++stats_.ground_by_table;
+    } else {
+        p.shape = role_shape(role);
+        ++(by_role ? stats_.ground_by_role : stats_.ground_by_rules);
+    }
 }
 
 void TacviewCore::add_explosion(const double pos[3], double radius, double t) {

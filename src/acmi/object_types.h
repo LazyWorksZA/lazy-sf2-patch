@@ -14,6 +14,15 @@ namespace LazyWorks::SF2Patch::acmi {
 /// </summary>
 const char* ground_type_tags(uint8_t cls, std::string_view name);
 
+/// <summary>
+/// The Tacview Type tags for an SF2 GroundObjectRole (TANK, MOBILE_SAM, WARSHIP and so on; case-insensitive). Null for an
+/// empty or unknown role. Returns a string literal.
+/// </summary>
+const char* role_type_tags(std::string_view role);
+
+/// <summary>A stock Tacview shape (.obj) for an SF2 GroundObjectRole, so a mod unit is never a box. Null for an empty or unknown role.</summary>
+const char* role_shape(std::string_view role);
+
 /// <summary>True when a types-ini TargetType category names a storage or fuel tank.</summary>
 bool is_storage_category(std::string_view category);
 

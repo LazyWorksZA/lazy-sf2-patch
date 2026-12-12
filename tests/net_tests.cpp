@@ -4782,6 +4782,33 @@ static void object_type_tests() {
            "types: whole words only, armor before car");
     expect(is_storage_category("FUEL_STORAGE") && is_storage_category("Oil") && !is_storage_category("POLE") && !is_storage_category("POLICE") && !is_storage_category("BRIDGE") && !is_storage_category("BUILDING"),
            "types: storage category");
+    const std::pair<const char*, const char*> roles[] = {
+        {"TANK", "Ground+Heavy+Armor+Vehicle+Tank"}, {"APC", "Ground+Heavy+Armor+Vehicle"}, {"RECON", "Ground+Light+Vehicle"},
+        {"TRANSPORT", "Ground+Medium+Vehicle"}, {"COMMAND", "Ground+Medium+Vehicle"}, {"ARTILLERY", "Ground+Heavy+Vehicle"},
+        {"MOBILE_AAA", "Ground+AntiAircraft+Vehicle"}, {"STATIC_AAA", "Ground+AntiAircraft"}, {"STATIC_SAM", "Ground+AntiAircraft"},
+        {"SAM_RADAR", "Ground+AntiAircraft"}, {"EW_RADAR", "Ground+AntiAircraft"}, {"MOBILE_SAM", "Ground+AntiAircraft+Vehicle"},
+        {"WARSHIP", "Sea+Watercraft+Warship"}, {"PATROL_BOAT", "Sea+Watercraft+Warship"}, {"CARGO_SHIP", "Sea+Watercraft"}};
+    bool all_tags = true;
+    for (const auto& rt : roles) {
+        const char* g = role_type_tags(rt.first);
+        all_tags = all_tags && g && std::string(g) == rt.second;
+    }
+    expect(all_tags && role_type_tags("tank") == role_type_tags("TANK") && !role_type_tags("") && !role_type_tags("BUNKER"),
+           "object types: role tags");
+    const std::pair<const char*, const char*> shapes[] = {
+        {"TANK", "Vehicle.Tank.T-62A.obj"}, {"APC", "Vehicle.APC.BTR-80.obj"}, {"RECON", "Vehicle.APC.BRDM-2.obj"},
+        {"TRANSPORT", "Vehicle.Truck.Ural.obj"}, {"COMMAND", "Vehicle.Truck.Kamaz.Command.obj"}, {"ARTILLERY", "Vehicle.Truck.BM-21.obj"},
+        {"MOBILE_AAA", "AntiAircraft.AAA.ZSU-23-4.obj"}, {"STATIC_AAA", "AntiAircraft.Flak.Flak 18.obj"},
+        {"STATIC_SAM", "AntiAircraft.SAM.SA-2.LN.obj"}, {"MOBILE_SAM", "AntiAircraft.SAM.SA-6.2P25.obj"},
+        {"SAM_RADAR", "AntiAircraft.SAM.SA-6.1S91.obj"}, {"EW_RADAR", "AntiAircraft.SAM.P-15.obj"},
+        {"WARSHIP", "Watercraft.Warship.obj"}, {"PATROL_BOAT", "Watercraft.Type S130.obj"}, {"CARGO_SHIP", "Watercraft.Cargo.obj"}};
+    bool all_shapes = true;
+    for (const auto& rs : shapes) {
+        const char* g = role_shape(rs.first);
+        all_shapes = all_shapes && g && std::string(g) == rs.second;
+    }
+    expect(all_shapes && role_shape("static_aaa") == role_shape("STATIC_AAA") && !role_shape("") && !role_shape("BUNKER"),
+           "object types: role shapes");
 }
 
 void mod_screen_splice_tests() {
@@ -5269,6 +5296,67 @@ void joy_proxy_tests() {
     }
 }
 
+void ground_choice_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    using LazyWorks::SF2Patch::hooks::AircraftSide;
+    auto make_core = [](const char* table_text) {
+        TacviewCoreConfig cfg;
+        cfg.ref_lat = -4.5;
+        cfg.ref_lon = -25.0;
+        if (table_text) {
+            const auto d = ansi(table_text);
+            cfg.ground_table = std::make_shared<const GroundTable>(parse_ground_table(d.data(), d.size()));
+        }
+        return TacviewCore{cfg};
+    };
+    auto rec = [](uint8_t cls, uint64_t seq, const char* name, const char* role) {
+        TacviewRec r = make_rec(seq, false, AircraftSide::Enemy, name, 1.0, 1000.0 * static_cast<double>(seq), 0, 0, 0, 0, 0);
+        r.obj_class = cls;
+        std::copy(role, role + std::strlen(role), r.type);
+        return r;
+    };
+    auto run = [](TacviewCore& c, const TacviewRec& r) {
+        std::string o;
+        c.add(r);
+        c.end_frame(1.0, o, 0);
+        return o;
+    };
+    {
+        TacviewCore c = make_core("[TacviewGroundObjects]\r\nKS-19 = Ground+AntiAircraft | | AntiAircraft.Flak.Flak 18.obj\r\n");
+        const std::string o = run(c, rec(TacviewRec::kGroundStatic, 1, "KS-19", ""));
+        expect(o.find("Name=KS-19,Type=Ground+AntiAircraft,Shape=AntiAircraft.Flak.Flak 18.obj") != std::string::npos &&
+                   c.stats().ground_by_table == 1,
+               "tacview core: table row");
+    }
+    {
+        TacviewCore c = make_core("[TacviewGroundObjects]\r\nSA-2LF = Ground+AntiAircraft | SA-2 LN |\r\n");
+        const std::string o = run(c, rec(TacviewRec::kStructure, 1, "SA-2LF", ""));
+        expect(o.find("Name=SA-2 LN,Type=Ground+AntiAircraft") != std::string::npos && o.find("Shape=") == std::string::npos,
+               "tacview core: table name");
+    }
+    {
+        TacviewCore c = make_core(nullptr);
+        const std::string o = run(c, rec(TacviewRec::kStructure, 1, "T-55", "TANK"));
+        expect(o.find("Name=T-55,Type=Ground+Heavy+Armor+Vehicle+Tank,Shape=Vehicle.Tank.T-62A.obj") != std::string::npos &&
+                   c.stats().ground_by_role == 1,
+               "tacview core: role fallback");
+        const std::string o2 = run(c, rec(TacviewRec::kShip, 2, "CVA-63", "WARSHIP"));
+        expect(o2.find("Type=Sea+Watercraft+AircraftCarrier") != std::string::npos, "tacview core: a carrier keeps its tag over the role");
+        TacviewCore c2 = make_core("[TacviewGroundObjects]\r\nSA-2LF = Ground+AntiAircraft | SA-2 LN |\r\n");
+        const std::string o3 = run(c2, rec(TacviewRec::kGroundStatic, 1, "SA-2LF", "STATIC_SAM"));
+        expect(o3.find("Shape=") == std::string::npos && o3.find("Name=SA-2 LN") != std::string::npos,
+               "tacview core: a table row without a shape beats the role's");
+    }
+    {
+        TacviewCore c = make_core(nullptr);
+        const std::string o = run(c, rec(TacviewRec::kBridge, 1, "Rail Bridge", ""));
+        const std::string o2 = run(c, rec(TacviewRec::kStorage, 2, "Tank", ""));
+        expect(o.find("Type=Ground+Static+Building") != std::string::npos && o2.find("Type=Ground+Static+Container") != std::string::npos &&
+                   c.stats().ground_by_rules == 2 && o.find("Shape=") == std::string::npos,
+               "tacview core: rules unchanged");
+    }
+}
+
 void ground_table_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     const std::string good =
@@ -5428,6 +5516,7 @@ int main() {
     joy_proxy_tests();
     device_hotplug_tests();
     ground_table_tests();
+    ground_choice_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
