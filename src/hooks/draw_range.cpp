@@ -81,7 +81,7 @@ std::atomic<float> g_fg_far{0.0f};  // far plane of the last foreground pass cam
 bool g_probe = false;  // probe diagnostics on
 HMODULE g_bad_gfx = nullptr;  // image already found unusable (checked once)
 // Probe counters since the last probe line (pre-check and area hooks may run on any game thread).
-std::atomic<int> g_pc_calls{0}, g_pc_stock{0}, g_pc_extra{0}, g_areas_raised{0};
+std::atomic<int> g_pc_calls{0}, g_pc_stock{0}, g_pc_extra{0}, g_areas_raised{0}, g_pc_mirror_refused{0};
 // Probe path counters (3 s window): who calls the pre-check for extra passes, and where far models drop out.
 draw_range::CallerTable g_callers;
 SRWLOCK g_callers_lock = SRWLOCK_INIT;
@@ -169,6 +169,8 @@ void note_extra_caller(const void* ret) {
     ReleaseSRWLockExclusive(&g_callers_lock);
 }
 
+bool current_camera_is_main_view();  // defined after camera_is_main_view
+
 int __fastcall h_Precheck(void* model, void* edx, float d2) {
     const void* const ret = _ReturnAddress();
     const int stock = o_Precheck(model, edx, d2);  // always first: it refreshes the model bounds
@@ -180,10 +182,16 @@ int __fastcall h_Precheck(void* model, void* edx, float d2) {
     if (mode == config::DrawRange::Stock) return stock;
     float r = 0, size_cap2 = 0, focal_px = 0, fg_far = 0;
     if (!read_inputs(model, r, size_cap2, focal_px, fg_far)) return stock;
-    const bool pass = draw_range::precheck(mode, stock != 0, d2, size_cap2, r, focal_px, fg_far);
-    if (g_probe && pass && stock == 0) {
-        g_pc_extra.fetch_add(1, std::memory_order_relaxed);
-        note_extra_caller(ret);
+    bool pass = draw_range::precheck(mode, stock != 0, d2, size_cap2, r, focal_px, fg_far);
+    if (pass && stock == 0) {
+        // Only a would-be extra pass pays for the camera read.
+        if (!current_camera_is_main_view()) {
+            pass = draw_range::view_result(false, false, true);
+            if (g_probe) g_pc_mirror_refused.fetch_add(1, std::memory_order_relaxed);
+        } else if (g_probe) {
+            g_pc_extra.fetch_add(1, std::memory_order_relaxed);
+            note_extra_caller(ret);
+        }
     }
     return pass ? 1 : 0;
 }
@@ -420,7 +428,7 @@ void draw_range_on_present() {
         reset_sleep_counters();
         g_frames = 0;
         g_bg_passes = 0;
-        g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
+        g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = g_pc_mirror_refused = 0;
         reset_path_counters();
         g_last_present = 0;
         g_avg_since = now;
@@ -435,14 +443,14 @@ void draw_range_on_present() {
         if (g_frames > 0) {
             const double ms = g_frame_ms / g_frames;
             const double f = g_frames;
-            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, areas raised %.1f, work avg %.2f ms, sleep avg %.2f ms (%d calls), wait avg %.2f ms (%d calls)",
+            LOG("draw range probe: frame avg %.2f ms (%.1f fps), list %d, bg passes %.1f, pre-check %.1f, stock pass %.1f, extra pass %.1f, mirror extras refused %.1f, areas raised %.1f, work avg %.2f ms, sleep avg %.2f ms (%d calls), wait avg %.2f ms (%d calls)",
                 ms, 1000.0 / ms, g_last_list, static_cast<double>(g_bg_passes) / f,
-                g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_areas_raised.load() / f,
+                g_pc_calls.load() / f, g_pc_stock.load() / f, g_pc_extra.load() / f, g_pc_mirror_refused.load() / f, g_areas_raised.load() / f,
                 ms - g_present_ms / f, tick_ms(g_sleep_ticks) / f, g_sleep_calls, tick_ms(g_wait_ticks) / f, g_wait_calls);
             log_sleep_caller();
             log_paths(f);
         }
-        g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = 0;
+        g_pc_calls = g_pc_stock = g_pc_extra = g_areas_raised = g_pc_mirror_refused = 0;
         reset_path_counters();
         g_frame_ms = 0;
         g_present_ms = 0;
@@ -614,6 +622,21 @@ bool read_camera_fields(void* cam, float& cam_near, float& cam_far) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+bool camera_is_main_view(void* cam);
+
+// The current GFX camera is the main view; true on a null camera or a fault. No C++ objects: SEH only.
+bool current_camera_is_main_view() {
+    void* cam = nullptr;
+    __try {
+        const HMODULE gfx = g_gfx;
+        if (!gfx) return true;
+        cam = read_at<void*>(gfx, kCameraGlobal);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+    return !cam || camera_is_main_view(cam);
 }
 
 void update_terrain_fade(float focal_px);  // defined after the terrain hooks

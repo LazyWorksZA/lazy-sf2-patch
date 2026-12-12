@@ -68,6 +68,11 @@ inline bool precheck(config::DrawRange mode, bool stock_pass, float d2, float si
     return true;
 }
 
+/// <summary>The final pre-check result for the view: a stock pass always stands; an extra pass only in the main view.</summary>
+inline bool view_result(bool main_view, bool stock_pass, bool pass) {
+    return stock_pass || (pass && main_view);
+}
+
 /// <summary>The target-area gate (area+0xe4) raised so the area passes out to the far plane: max(gate, far2 / zoom2).</summary>
 inline float area_gate_floor(float gate, float far2, float zoom2) {
     if (!std::isfinite(gate) || !std::isfinite(far2) || !std::isfinite(zoom2) || far2 <= 0.0f || zoom2 <= 0.0f) return gate;
