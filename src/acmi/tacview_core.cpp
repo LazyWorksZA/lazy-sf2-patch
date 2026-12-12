@@ -285,14 +285,14 @@ void TacviewCore::describe_ground(const TacviewRec& r, const char* name, const c
     const char* rules = ground_type_tags(r.obj_class, name);
     const char* by_role = role_type_tags(role);
     if (by_role && std::strcmp(by_role, "Sea+Watercraft+Warship") == 0 && std::strcmp(rules, "Sea+Watercraft+AircraftCarrier") == 0)
-        by_role = rules;  // a carrier keeps its tag
+        by_role = nullptr;  // a carrier keeps its tag and Tacview's own model
     p.type = e && !e->type.empty() ? e->type.c_str() : by_role ? by_role : rules;
     if (e && !e->name.empty()) p.name = e->name.c_str();
     if (e) {
         if (!e->shape.empty()) p.shape = e->shape.c_str();
         ++stats_.ground_by_table;
     } else {
-        p.shape = role_shape(role);
+        if (by_role) p.shape = role_shape(role);
         ++(by_role ? stats_.ground_by_role : stats_.ground_by_rules);
     }
 }

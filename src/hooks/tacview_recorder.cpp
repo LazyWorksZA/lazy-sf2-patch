@@ -351,11 +351,13 @@ static std::shared_ptr<const acmi::GroundTable> load_ground_table() {
     const size_t built_in = table->rows.size();
     bool read = false;
     size_t from_file = 0;
-    const std::wstring path = config::game_data_dir() + L"\\Objects\\LazySF2PatchTacview.ini";
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    const std::wstring base = config::game_data_dir();
+    const std::wstring path = base + L"\\Objects\\LazySF2PatchTacview.ini";
+    HANDLE h = base.empty() ? INVALID_HANDLE_VALUE
+                            : CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
-        const DWORD err = GetLastError();
+        const DWORD err = base.empty() ? ERROR_PATH_NOT_FOUND : GetLastError();
         if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
             LOG("tacview: Objects\\LazySF2PatchTacview.ini not read: error %lu", err);
     } else {

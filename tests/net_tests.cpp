@@ -5351,8 +5351,11 @@ void ground_choice_tests() {
         expect(o.find("Name=T-55,Type=Ground+Heavy+Armor+Vehicle+Tank,Shape=Vehicle.Tank.T-62A.obj") != std::string::npos &&
                    c.stats().ground_by_role == 1,
                "tacview core: role fallback");
-        const std::string o2 = run(c, rec(TacviewRec::kShip, 2, "CVA-63", "WARSHIP"));
-        expect(o2.find("Type=Sea+Watercraft+AircraftCarrier") != std::string::npos, "tacview core: a carrier keeps its tag over the role");
+        TacviewCore c3 = make_core(nullptr);
+        const std::string o2 = run(c3, rec(TacviewRec::kShip, 2, "CVA-63", "WARSHIP"));
+        expect(o2.find("Type=Sea+Watercraft+AircraftCarrier") != std::string::npos && o2.find("Shape=") == std::string::npos &&
+                   c3.stats().ground_by_rules == 1 && c3.stats().ground_by_role == 0,
+               "tacview core: a carrier keeps its tag and Tacview's model over the role");
         TacviewCore c2 = make_core("[TacviewGroundObjects]\r\nSA-2LF = Ground+AntiAircraft | SA-2 LN |\r\n");
         const std::string o3 = run(c2, rec(TacviewRec::kGroundStatic, 1, "SA-2LF", "STATIC_SAM"));
         expect(o3.find("Shape=") == std::string::npos && o3.find("Name=SA-2 LN") != std::string::npos,
