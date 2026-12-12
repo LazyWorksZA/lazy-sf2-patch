@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Tacview recordings show 3D models for ground units, ships and placed targets** (SAM launchers, radars, AA guns, parked vehicles). Before, they were plain boxes. A table in the mod maps SF2 unit names to Tacview's own models. You can add or replace rows in `Objects\LazySF2PatchTacview.ini` in your SF2 mod folder. For units that the table does not list (mod units), the mod uses the unit's category and a stand-in model from the game. Placed vehicles are no longer recorded as buildings. Buildings are still boxes, because Tacview has no building models.
+
 ## 1.2.3 (2026-12-12)
 
 - **Draw Range** in Options > Graphics (default Stock): Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. Buildings outside the view are no longer drawn in the far (background) pass. The row follows the Graphics Detail Level (Low and Normal Stock, High Far, Max Max) and is hidden with a preset level, as the other detail rows are. Pick Customize to show it and set it yourself. A change applies from the next flight. The row is at the bottom of the scrolling page. The setting is saved in `Options.ini`.

@@ -112,4 +112,63 @@ const char* ground_type_tags(uint8_t cls, std::string_view name) {
     }
 }
 
+namespace {
+struct RoleRow {
+    const char* role;
+    const char* tags;
+    const char* shape;
+};
+constexpr RoleRow kRoles[] = {
+    {"TANK", "Ground+Heavy+Armor+Vehicle+Tank", "Vehicle.Tank.T-62A.obj"},
+    {"APC", "Ground+Heavy+Armor+Vehicle", "Vehicle.APC.BTR-80.obj"},
+    {"RECON", "Ground+Light+Vehicle", "Vehicle.APC.BRDM-2.obj"},
+    {"TRANSPORT", "Ground+Medium+Vehicle", "Vehicle.Truck.Ural.obj"},
+    {"COMMAND", "Ground+Medium+Vehicle", "Vehicle.Truck.Kamaz.Command.obj"},
+    {"ARTILLERY", "Ground+Heavy+Vehicle", "Vehicle.Truck.BM-21.obj"},
+    {"MOBILE_AAA", "Ground+AntiAircraft+Vehicle", "AntiAircraft.AAA.ZSU-23-4.obj"},
+    {"STATIC_AAA", "Ground+AntiAircraft", "AntiAircraft.Flak.Flak 18.obj"},
+    {"STATIC_SAM", "Ground+AntiAircraft", "AntiAircraft.SAM.SA-2.LN.obj"},
+    {"MOBILE_SAM", "Ground+AntiAircraft+Vehicle", "AntiAircraft.SAM.SA-6.2P25.obj"},
+    {"SAM_RADAR", "Ground+AntiAircraft", "AntiAircraft.SAM.SA-6.1S91.obj"},
+    {"EW_RADAR", "Ground+AntiAircraft", "AntiAircraft.SAM.P-15.obj"},
+    {"WARSHIP", "Sea+Watercraft+Warship", "Watercraft.Warship.obj"},
+    {"PATROL_BOAT", "Sea+Watercraft+Warship", "Watercraft.Type S130.obj"},
+    {"CARGO_SHIP", "Sea+Watercraft", "Watercraft.Cargo.obj"},
+};
+
+const RoleRow* role_row(std::string_view role) {
+    for (const RoleRow& r : kRoles) {
+        const std::string_view k = r.role;
+        if (k.size() != role.size()) continue;
+        bool same = true;
+        for (size_t i = 0; i < k.size() && same; ++i)
+            same = std::toupper(static_cast<unsigned char>(role[i])) == k[i];
+        if (same) return &r;
+    }
+    return nullptr;
+}
+}  // namespace
+
+const char* role_type_tags(std::string_view role) {
+    const RoleRow* r = role_row(role);
+    return r ? r->tags : nullptr;
+}
+
+const char* role_shape(std::string_view role) {
+    const RoleRow* r = role_row(role);
+    return r ? r->shape : nullptr;
+}
+
+std::string object_data_file(const Ini& object_ini) {
+    const std::string* v = object_ini.get("GroundObjectData", "ObjectDataFile");
+    return v ? *v : std::string();
+}
+
+std::string ground_object_role(const Ini& data_ini) {
+    const std::string* v = data_ini.get("MissionData", "GroundObjectRole");
+    std::string out = v ? *v : std::string();
+    for (char& c : out) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    return out;
+}
+
 }  // namespace LazyWorks::SF2Patch::acmi

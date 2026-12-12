@@ -143,7 +143,8 @@ void TacviewWriter::close(bool wait_and_detach, const char* why) {
 
 void TacviewWriter::log_summary(uint64_t transforms, uint64_t bytes, const char* why, uint64_t structures,
                                 uint64_t structures_skipped, uint64_t structures_destroyed, uint64_t destroyed_events,
-                                uint64_t lock_changes) {
+                                uint64_t lock_changes, uint64_t ground_by_table, uint64_t ground_by_role,
+                                uint64_t ground_by_rules) {
     if (summary_logged_.exchange(true)) return;
     char line[640];
     const std::string shown = narrow(display_ ? display_(path()) : path());
@@ -168,6 +169,13 @@ void TacviewWriter::log_summary(uint64_t transforms, uint64_t bytes, const char*
         std::snprintf(line + m, sizeof(line) - static_cast<size_t>(m), ", %llu lock changes",
                       static_cast<unsigned long long>(lock_changes));
     log_(line);
+    if (ground_by_table || ground_by_role || ground_by_rules) {
+        char g[160];
+        std::snprintf(g, sizeof(g), "tacview: ground types: %llu by table, %llu by role, %llu by rules",
+                      static_cast<unsigned long long>(ground_by_table), static_cast<unsigned long long>(ground_by_role),
+                      static_cast<unsigned long long>(ground_by_rules));
+        log_(g);
+    }
 }
 
 // The writer thread was killed (process exit). Appends the ring's frames through a fresh core, up to the cap, and
@@ -341,7 +349,8 @@ void TacviewWriter::run() {
     file_ = nullptr;
     log_summary(core.stats().transforms, on_disk, why_.load(std::memory_order_relaxed), core.stats().structures,
                 core.stats().structures_skipped, core.stats().structures_destroyed, core.stats().destroyed_events,
-                core.stats().lock_changes);
+                core.stats().lock_changes, core.stats().ground_by_table, core.stats().ground_by_role,
+                core.stats().ground_by_rules);
     // Hand the closed file to the background compressor: this thread, and so the next recording, never waits for it.
     if (!failed && !no_zip_.load(std::memory_order_acquire)) zip_queue_submit(path, log_, display_);
     finished_.store(true, std::memory_order_release);

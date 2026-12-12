@@ -14,14 +14,17 @@
 
 #include "acmi/tacview_core.h"
 #include "acmi/acmi_zip.h"
+#include "acmi/ground_table.h"
 #include "acmi/tacview_writer.h"
 #include "config.h"
+#include "hooks/ground_roles.h"
 #include "hooks/hooks.h"
 #include "hooks/mission_areas.h"
 #include "hooks/terrain_export.h"
 #include "hooks/weapon_class.h"
 #include "hooks/world_walk.h"
 #include "log.h"
+#include "tacview_ground_ini.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 
@@ -328,6 +331,7 @@ void stop_recording(const char* why, bool final_frame = false) {
     g_recording = false;
     if (g_walk_on) world_walk_stop();
     g_walk_on = false;
+    ground_roles_log();
     g_struct_pending = false;
     g_struct_list.reset();  // never the last owner: the export's map keeps the list
     g_watch_n = 0;          // the mission's records are not read after the recording
@@ -336,6 +340,56 @@ void stop_recording(const char* why, bool final_frame = false) {
 }
 
 enum class StartResult { Started, Failed, Retry };
+
+/// <summary>
+/// The built-in ground table merged with the player's Objects\LazySF2PatchTacview.ini, if there is one. Called once per
+/// recording start: game_data_dir() asks the shell.
+/// </summary>
+static std::shared_ptr<const acmi::GroundTable> load_ground_table() {
+    auto table = std::make_shared<acmi::GroundTable>(acmi::parse_ground_table(
+        reinterpret_cast<const uint8_t*>(kTacviewGroundIniDefault), sizeof(kTacviewGroundIniDefault) - 1));
+    const size_t built_in = table->rows.size();
+    bool read = false;
+    size_t from_file = 0;
+    const std::wstring base = config::game_data_dir();
+    const std::wstring path = base + L"\\Objects\\LazySF2PatchTacview.ini";
+    HANDLE h = base.empty() ? INVALID_HANDLE_VALUE
+                            : CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                          OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = base.empty() ? ERROR_PATH_NOT_FOUND : GetLastError();
+        if (err != ERROR_FILE_NOT_FOUND && err != ERROR_PATH_NOT_FOUND)
+            LOG("tacview: Objects\\LazySF2PatchTacview.ini not read: error %lu", err);
+    } else {
+        constexpr DWORD kMax = 1024 * 1024;
+        LARGE_INTEGER size{};
+        if (!GetFileSizeEx(h, &size)) {
+            LOG("tacview: Objects\\LazySF2PatchTacview.ini not read: error %lu", GetLastError());
+        } else if (size.QuadPart > kMax) {
+            LOG("tacview: Objects\\LazySF2PatchTacview.ini not read: too large");
+        } else {
+            std::vector<uint8_t> data(static_cast<size_t>(size.QuadPart));
+            DWORD got = 0;
+            if (!data.empty() && !ReadFile(h, data.data(), static_cast<DWORD>(data.size()), &got, nullptr)) {
+                LOG("tacview: Objects\\LazySF2PatchTacview.ini not read: error %lu", GetLastError());
+            } else {
+                const acmi::GroundTable over = acmi::parse_ground_table(data.data(), got);
+                from_file = over.rows.size();
+                acmi::merge_ground_table(*table, over);
+                read = true;
+            }
+        }
+        CloseHandle(h);
+    }
+    char line[200];
+    int n = std::snprintf(line, sizeof(line), "tacview: ground table: %zu built in", built_in);
+    if (read) n += std::snprintf(line + n, sizeof(line) - n, ", %zu from Objects\\LazySF2PatchTacview.ini", from_file);
+    if (table->bad > 0)
+        std::snprintf(line + n, sizeof(line) - n, ", %zu bad lines (first: %.60s)", table->bad,
+                      table->first_bad.c_str());
+    LOG("%s", line);
+    return table;
+}
 
 StartResult start_recording(uint32_t epoch) {
     if (!g_dir_tried) {
@@ -360,6 +414,8 @@ StartResult start_recording(uint32_t epoch) {
     std::snprintf(iso, sizeof(iso), "%04u-%02u-%02uT%02u:%02u:%02uZ", utc.wYear, utc.wMonth, utc.wDay, utc.wHour,
                   utc.wMinute, utc.wSecond);
     acmi::TacviewCoreConfig cfg;  // reference 0/0, aircraft 10 Hz, weapons 20 Hz
+    cfg.ground_table = load_ground_table();
+    ground_roles_reset();
     TerrainInfo terrain;
     g_theater.clear();
     if (terrain_capture(terrain)) {
@@ -607,7 +663,10 @@ void write_structures(double t) {
             const size_t k = acmi::utf8_prefix(sm.name, acmi::kRecNameChars);
             std::memcpy(r.name, sm.name.data(), k);
             r.name[k] = '\0';
-            r.type[0] = '\0';
+            const char* role = ground_role(sm.name.c_str());
+            size_t rk = 0;
+            for (; rk < acmi::kRecTypeChars && role[rk]; ++rk) r.type[rk] = role[rk];
+            r.type[rk] = '\0';
         }
         g_writer->commit_frame(n, t, 0);
         g_struct_written += n;

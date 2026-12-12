@@ -23,7 +23,9 @@
 #include "acmi/acmi_format.h"
 #include "acmi/airfields.h"
 #include "tacview_addon_lua.h"
+#include "tacview_ground_ini.h"
 #include "acmi/ini.h"
+#include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
@@ -3199,6 +3201,20 @@ void tacview_tests() {
         expect(norm_deg(-90.0) == 270.0 && norm_deg(360.0) == 0.0 && norm_deg(359.999) == 0.0,
                "acmi format: heading normalised");
     }
+    {
+        ObjectProps p;
+        p.name = "KS-19";
+        p.type = "Ground+AntiAircraft";
+        p.shape = "AntiAircraft.Flak.Flak 18.obj";
+        std::string s;
+        append_props(s, p);
+        expect(s == ",Name=KS-19,Type=Ground+AntiAircraft,Shape=AntiAircraft.Flak.Flak 18.obj",
+               "acmi format: Shape after Type");
+        p.shape = "";
+        std::string s2;
+        append_props(s2, p);
+        expect(s2.find("Shape=") == std::string::npos, "acmi format: empty Shape not written");
+    }
     // Lock lines: the formatter, then change-only writing in the core.
     {
         std::string s;
@@ -4767,6 +4783,43 @@ static void object_type_tests() {
            "types: whole words only, armor before car");
     expect(is_storage_category("FUEL_STORAGE") && is_storage_category("Oil") && !is_storage_category("POLE") && !is_storage_category("POLICE") && !is_storage_category("BRIDGE") && !is_storage_category("BUILDING"),
            "types: storage category");
+    const std::pair<const char*, const char*> roles[] = {
+        {"TANK", "Ground+Heavy+Armor+Vehicle+Tank"}, {"APC", "Ground+Heavy+Armor+Vehicle"}, {"RECON", "Ground+Light+Vehicle"},
+        {"TRANSPORT", "Ground+Medium+Vehicle"}, {"COMMAND", "Ground+Medium+Vehicle"}, {"ARTILLERY", "Ground+Heavy+Vehicle"},
+        {"MOBILE_AAA", "Ground+AntiAircraft+Vehicle"}, {"STATIC_AAA", "Ground+AntiAircraft"}, {"STATIC_SAM", "Ground+AntiAircraft"},
+        {"SAM_RADAR", "Ground+AntiAircraft"}, {"EW_RADAR", "Ground+AntiAircraft"}, {"MOBILE_SAM", "Ground+AntiAircraft+Vehicle"},
+        {"WARSHIP", "Sea+Watercraft+Warship"}, {"PATROL_BOAT", "Sea+Watercraft+Warship"}, {"CARGO_SHIP", "Sea+Watercraft"}};
+    bool all_tags = true;
+    for (const auto& rt : roles) {
+        const char* g = role_type_tags(rt.first);
+        all_tags = all_tags && g && std::string(g) == rt.second;
+    }
+    expect(all_tags && role_type_tags("tank") == role_type_tags("TANK") && !role_type_tags("") && !role_type_tags("BUNKER"),
+           "object types: role tags");
+    const std::pair<const char*, const char*> shapes[] = {
+        {"TANK", "Vehicle.Tank.T-62A.obj"}, {"APC", "Vehicle.APC.BTR-80.obj"}, {"RECON", "Vehicle.APC.BRDM-2.obj"},
+        {"TRANSPORT", "Vehicle.Truck.Ural.obj"}, {"COMMAND", "Vehicle.Truck.Kamaz.Command.obj"}, {"ARTILLERY", "Vehicle.Truck.BM-21.obj"},
+        {"MOBILE_AAA", "AntiAircraft.AAA.ZSU-23-4.obj"}, {"STATIC_AAA", "AntiAircraft.Flak.Flak 18.obj"},
+        {"STATIC_SAM", "AntiAircraft.SAM.SA-2.LN.obj"}, {"MOBILE_SAM", "AntiAircraft.SAM.SA-6.2P25.obj"},
+        {"SAM_RADAR", "AntiAircraft.SAM.SA-6.1S91.obj"}, {"EW_RADAR", "AntiAircraft.SAM.P-15.obj"},
+        {"WARSHIP", "Watercraft.Warship.obj"}, {"PATROL_BOAT", "Watercraft.Type S130.obj"}, {"CARGO_SHIP", "Watercraft.Cargo.obj"}};
+    bool all_shapes = true;
+    for (const auto& rs : shapes) {
+        const char* g = role_shape(rs.first);
+        all_shapes = all_shapes && g && std::string(g) == rs.second;
+    }
+    expect(all_shapes && role_shape("static_aaa") == role_shape("STATIC_AAA") && !role_shape("") && !role_shape("BUNKER"),
+           "object types: role shapes");
+    const auto ini_of = [](const char* text) {
+        return parse_ini(reinterpret_cast<const uint8_t*>(text), std::strlen(text));
+    };
+    expect(object_data_file(ini_of("[GroundObjectData]\r\nObjectFullName=KS-19 AAA\r\nObjectDataFile=KS-19_data.ini\r\n")) ==
+                   "KS-19_data.ini" &&
+               object_data_file(ini_of("[GroundObjectData]\r\nObjectFullName=x\r\n")).empty() &&
+               ground_object_role(ini_of("[MissionData]\r\nGroundObjectRole=static_aaa\r\n")) == "STATIC_AAA" &&
+               ground_object_role(ini_of("[MissionData]\r\nTargetType=x\r\n")).empty() &&
+               ground_object_role(ini_of("")).empty(),
+           "object types: role inis");
 }
 
 void mod_screen_splice_tests() {
@@ -5254,6 +5307,208 @@ void joy_proxy_tests() {
     }
 }
 
+void ground_choice_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    using LazyWorks::SF2Patch::hooks::AircraftSide;
+    auto make_core = [](const char* table_text) {
+        TacviewCoreConfig cfg;
+        cfg.ref_lat = -4.5;
+        cfg.ref_lon = -25.0;
+        if (table_text) {
+            const auto d = ansi(table_text);
+            cfg.ground_table = std::make_shared<const GroundTable>(parse_ground_table(d.data(), d.size()));
+        }
+        return TacviewCore{cfg};
+    };
+    auto rec = [](uint8_t cls, uint64_t seq, const char* name, const char* role) {
+        TacviewRec r = make_rec(seq, false, AircraftSide::Enemy, name, 1.0, 1000.0 * static_cast<double>(seq), 0, 0, 0, 0, 0);
+        r.obj_class = cls;
+        std::copy(role, role + std::strlen(role), r.type);
+        return r;
+    };
+    auto run = [](TacviewCore& c, const TacviewRec& r) {
+        std::string o;
+        c.add(r);
+        c.end_frame(1.0, o, 0);
+        return o;
+    };
+    {
+        TacviewCore c = make_core("[TacviewGroundObjects]\r\nKS-19 = Ground+AntiAircraft | | AntiAircraft.Flak.Flak 18.obj\r\n");
+        const std::string o = run(c, rec(TacviewRec::kGroundStatic, 1, "KS-19", ""));
+        expect(o.find("Name=KS-19,Type=Ground+AntiAircraft,Shape=AntiAircraft.Flak.Flak 18.obj") != std::string::npos &&
+                   c.stats().ground_by_table == 1,
+               "tacview core: table row");
+    }
+    {
+        TacviewCore c = make_core("[TacviewGroundObjects]\r\nSA-2LF = Ground+AntiAircraft | SA-2 LN |\r\n");
+        const std::string o = run(c, rec(TacviewRec::kStructure, 1, "SA-2LF", ""));
+        expect(o.find("Name=SA-2 LN,Type=Ground+AntiAircraft") != std::string::npos && o.find("Shape=") == std::string::npos,
+               "tacview core: table name");
+    }
+    {
+        TacviewCore c = make_core(nullptr);
+        const std::string o = run(c, rec(TacviewRec::kStructure, 1, "T-55", "TANK"));
+        expect(o.find("Name=T-55,Type=Ground+Heavy+Armor+Vehicle+Tank,Shape=Vehicle.Tank.T-62A.obj") != std::string::npos &&
+                   c.stats().ground_by_role == 1,
+               "tacview core: role fallback");
+        TacviewCore c3 = make_core(nullptr);
+        const std::string o2 = run(c3, rec(TacviewRec::kShip, 2, "CVA-63", "WARSHIP"));
+        expect(o2.find("Type=Sea+Watercraft+AircraftCarrier") != std::string::npos && o2.find("Shape=") == std::string::npos &&
+                   c3.stats().ground_by_rules == 1 && c3.stats().ground_by_role == 0,
+               "tacview core: a carrier keeps its tag and Tacview's model over the role");
+        TacviewCore c2 = make_core("[TacviewGroundObjects]\r\nSA-2LF = Ground+AntiAircraft | SA-2 LN |\r\n");
+        const std::string o3 = run(c2, rec(TacviewRec::kGroundStatic, 1, "SA-2LF", "STATIC_SAM"));
+        expect(o3.find("Shape=") == std::string::npos && o3.find("Name=SA-2 LN") != std::string::npos,
+               "tacview core: a table row without a shape beats the role's");
+    }
+    {
+        TacviewCore c = make_core(nullptr);
+        const std::string o = run(c, rec(TacviewRec::kBridge, 1, "Rail Bridge", ""));
+        const std::string o2 = run(c, rec(TacviewRec::kStorage, 2, "Tank", ""));
+        expect(o.find("Type=Ground+Static+Building") != std::string::npos && o2.find("Type=Ground+Static+Container") != std::string::npos &&
+                   c.stats().ground_by_rules == 2 && o.find("Shape=") == std::string::npos,
+               "tacview core: rules unchanged");
+    }
+}
+
+void ground_table_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    const std::string good =
+        "[TacviewGroundObjects]\r\nKS-19 = Ground+AntiAircraft | | AntiAircraft.Flak.Flak 18.obj\r\n"
+        "ZSU-23 = Ground+AntiAircraft+Vehicle | ZSU-23-4 |\r\n";
+    {
+        const auto d = ansi(good);
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        const GroundEntry* k = t.find("ks-19");
+        const GroundEntry* z = t.find("ZSU-23");
+        expect(t.rows.size() == 2 && t.bad == 0 && k && k->shape == "AntiAircraft.Flak.Flak 18.obj" && t.find("KS-19")->name.empty() &&
+                   z && z->name == "ZSU-23-4",
+               "ground table: parses rows");
+    }
+    {
+        const auto d = ansi("[TacviewGroundObjects]\r\nA = Ground | x\r\nB = | | \r\nC = Ground-Tank | |\r\nD = | | Foo.png\r\n"
+                            "E = Ground | | Foo.OBJ\r\nZIL-157Command = Ground+Vehicle | |\r\n");
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        expect(t.rows.size() == 2 && t.find("e") && t.bad == 4 && t.first_bad == "a" && t.find("zil-157command"),
+               "ground table: bad lines");
+    }
+    {
+        const auto d1 = ansi("[TacviewGroundObjects]\r\nKS-19 = X | |\r\n");
+        const auto d2 = ansi("[TacviewGroundObjects]\r\nks-19 = Y | |\r\nNew = Z | |\r\nbad = Q\r\n");
+        GroundTable base = parse_ground_table(d1.data(), d1.size());
+        const GroundTable over = parse_ground_table(d2.data(), d2.size());
+        merge_ground_table(base, over);
+        expect(base.rows.size() == 2 && base.find("KS-19")->type == "Y" && base.find("new") && base.bad == 1 && base.first_bad == "bad",
+               "ground table: merge");
+    }
+    {
+        std::wstring w(good.begin(), good.end());
+        const auto d = utf16le(w);
+        const GroundTable t = parse_ground_table(d.data(), d.size());
+        expect(t.rows.size() == 2 && t.find("zsu-23") && t.bad == 0, "ground table: UTF-16 with BOM");
+        const auto o = ansi("[Other]\r\nKS-19 = Ground | |\r\n");
+        expect(parse_ground_table(o.data(), o.size()).rows.empty(), "ground table: other sections ignored");
+    }
+    {
+        const GroundTable t = parse_ground_table(reinterpret_cast<const uint8_t*>(kTacviewGroundIniDefault),
+                                                 sizeof(kTacviewGroundIniDefault) - 1);
+        expect(t.bad == 0 && t.rows.size() >= 90, "ground table: built-in parses clean");
+        const GroundEntry* z = t.find("ZSU-23");
+        const GroundEntry* f = t.find("FuelTruck");
+        expect(z && z->name == "ZSU-23-4" && f && f->name == "Fuel Truck", "ground table: built-in names");
+    }
+}
+
+void ground_proof_recording() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    using LazyWorks::SF2Patch::hooks::AircraftSide;
+    char* dump = nullptr;
+    size_t dump_len = 0;
+    if (_dupenv_s(&dump, &dump_len, "LAZYSF2_GROUND_PROOF_DUMP") != 0 || !dump || !*dump) {
+        std::free(dump);
+        return;
+    }
+    const std::string path = dump;
+    std::free(dump);
+
+    const std::string ini = kTacviewGroundIniDefault;
+    const auto bytes = ansi(ini);
+    auto table = std::make_shared<const GroundTable>(parse_ground_table(bytes.data(), bytes.size()));
+    std::vector<std::string> names;  // original case, as the ini writes them
+    {
+        size_t pos = 0;
+        while (pos < ini.size()) {
+            size_t end = ini.find('\n', pos);
+            if (end == std::string::npos) end = ini.size();
+            std::string line = ini.substr(pos, end - pos);
+            pos = end + 1;
+            const size_t eq = line.find('=');
+            if (eq == std::string::npos || line[0] == ';' || line[0] == '[') continue;
+            std::string key = line.substr(0, eq);
+            while (!key.empty() && (key.back() == ' ' || key.back() == '\t')) key.pop_back();
+            if (!key.empty() && table->find(key)) names.push_back(key);
+        }
+    }
+    auto lower = [](std::string s) {
+        for (char& c : s) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        return s;
+    };
+    std::sort(names.begin(), names.end(), [&](const std::string& a, const std::string& b) { return lower(a) < lower(b); });
+    expect(names.size() == table->rows.size(), "ground table: proof recording lists every row");
+
+    static const char* const kRoleNames[] = {"TANK", "APC", "RECON", "TRANSPORT", "COMMAND", "ARTILLERY", "MOBILE_AAA", "STATIC_AAA",
+                                             "STATIC_SAM", "MOBILE_SAM", "SAM_RADAR", "EW_RADAR", "WARSHIP", "PATROL_BOAT", "CARGO_SHIP"};
+    TacviewCoreConfig cfg;
+    cfg.ref_lat = 0;
+    cfg.ref_lon = 0;
+    cfg.ground_table = table;
+    cfg.title = "Lazy SF2 Patch ground table proof";
+    TacviewCore core{cfg};
+    std::string out;
+    core.header(out, "2026-12-12T12:00:00Z");
+
+    constexpr double kStep = 150.0;
+    constexpr size_t kPerRow = 10;
+    auto grid = [&](size_t i, double y0) {
+        const size_t col = i % kPerRow, row = i / kPerRow;
+        return std::pair<double, double>{static_cast<double>(col) * kStep, y0 + static_cast<double>(row) * kStep};
+    };
+    const size_t table_rows = (names.size() + kPerRow - 1) / kPerRow;
+    const double role_y0 = -static_cast<double>(table_rows + 1) * kStep;  // role grid below the table grid
+    const double centre_x = (kPerRow - 1) * kStep / 2.0;
+    const double centre_y = (static_cast<double>(table_rows) - 1.0) * kStep / 2.0;
+    for (int frame = 0; frame < 2; ++frame) {
+        const double t = frame;
+        uint64_t seq = 1;
+        for (size_t i = 0; i < names.size(); ++i, ++seq) {
+            const auto xy = grid(i, 0);
+            TacviewRec r = make_rec(seq, false, AircraftSide::Neutral, names[i].c_str(), t, xy.first, xy.second, 0, 0, 0, 0);
+            r.obj_class = TacviewRec::kGroundStatic;
+            core.add(r);
+        }
+        for (size_t i = 0; i < sizeof kRoleNames / sizeof kRoleNames[0]; ++i, ++seq) {
+            const auto xy = grid(i, role_y0);
+            const std::string nm = std::string("role-") + kRoleNames[i];
+            TacviewRec r = make_rec(seq, false, AircraftSide::Neutral, nm.c_str(), t, xy.first, xy.second, 0, 0, 0, 0);
+            r.obj_class = TacviewRec::kGroundStatic;
+            strncpy_s(r.type, sizeof(r.type), kRoleNames[i], _TRUNCATE);
+            core.add(r);
+        }
+        TacviewRec p = make_rec(1, true, AircraftSide::Friendly, "F-4E", t, centre_x, centre_y - 600.0, 300, 0, 0, 0);
+        strncpy_s(p.type, sizeof(p.type), "F-4E", _TRUNCATE);
+        core.add(p);
+        core.end_frame(t, out, frame == 1 ? TacviewRec::kSeriesAll : TacviewRec::kSeriesAircraft | TacviewRec::kSeriesGroundStatic);
+    }
+    FILE* f = nullptr;
+    const bool ok = fopen_s(&f, path.c_str(), "wb") == 0 && f;
+    if (ok) {
+        std::fwrite(out.data(), 1, out.size(), f);
+        std::fclose(f);
+        std::printf("ground table: proof recording written, %zu rows and %zu roles\n", names.size(), sizeof kRoleNames / sizeof kRoleNames[0]);
+    }
+    expect(ok, "ground table: proof recording file written");
+}
+
 void device_hotplug_tests() {
     using namespace LazyWorks::SF2Patch::hooks::devslots;
     using Kind = HotplugAction::Kind;
@@ -5372,6 +5627,9 @@ int main() {
     device_slots_tests();
     joy_proxy_tests();
     device_hotplug_tests();
+    ground_table_tests();
+    ground_proof_recording();
+    ground_choice_tests();
 
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
