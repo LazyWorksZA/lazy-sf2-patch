@@ -216,6 +216,7 @@ unsigned g_frames_since_change = 0;
 
 HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags) {
     puppet_on_present();
+    draw_range_on_present();
     missile_spawn_on_present();
     handover_on_present();
     const bool watch = self == g_swapchain.load() && config::borderless();
@@ -229,7 +230,9 @@ HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags)
         resolve_proxy(self, device);
     }
     const DWORD t0 = watch ? GetTickCount() : 0;
+    draw_range_present_enter();
     HRESULT hr = o_Present(self, sync, flags);
+    draw_range_present_leave();
     if (device) {
         device->OMSetRenderTargets(D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT, rtvs, dsv);
         for (ID3D10RenderTargetView* rtv : rtvs) {

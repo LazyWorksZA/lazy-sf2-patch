@@ -23,6 +23,16 @@
   showing, so it is safe right after 'start'. 'back -Screen options' clicks the Options Exit button. -Wait overrides the settle
   waits (3 s after a main-menu click, 2 s after a tab click). Then the cursor parks at (300,600).
   'wheel -Delta N [-X vx -Y vy]' moves the cursor to the virtual point (if given) and turns the mouse wheel N notches (positive = up).
+  With -Campaign (run only; fly refuses it; -Backup DIR is required, outside the repo and the game folder) 'run' starts
+  a NEW campaign instead of a Single Mission and flies its first mission; the debrief returns to the hangar,
+  and the script exits from there. Before any input it copies the player's PilotData, Campaigns and Options.ini
+  (Saved Games\ThirdWire\StrikeFighters2) to a timestamped folder in -Backup, with a SHA256 list, and restores
+  them afterwards, printing 'campaign restore: identical' or the differing files. The backup is never deleted.
+  The Campaign screen opens on the Load Campaign tab with the player's own save selected, so Accept is only
+  clicked after the Create Campaign tab is verified active (blue text; otherwise it throws). While the game
+  does not respond (creating the campaign), no input is sent. The saves are restored only after the game has exited
+  (a live folder is renamed aside and removed after the copy worked); if the game is still running after 30 s the restore is skipped and
+  run exits 1, as it does for a differing or failed restore.
 
 .EXAMPLE
   .\tools\test\sf2drive.ps1 start; .\tools\test\sf2drive.ps1 focus
@@ -32,6 +42,7 @@
   .\tools\test\sf2drive.ps1 run -Seconds 30 -Shots <scratch>\drive   # launch, fly a Strike mission 30 s, debrief, quit; prints the log lines
   .\tools\test\sf2drive.ps1 fly -Seconds 30                             # from the main menu, back to the main menu
   .\tools\test\sf2drive.ps1 goto -Screen options-graphics; .\tools\test\sf2drive.ps1 wheel -Delta -3 -X 600 -Y 400
+  .\tools\test\sf2drive.ps1 run -Campaign -Backup <scratch>\campaign-backup -Seconds 30 -Shots <scratch>\drive   # new campaign, first mission; saves restored
 #>
 param(
     [ValidateSet('start', 'focus', 'shot', 'away', 'stop', 'click', 'key', 'hold', 'fly', 'run', 'goto', 'back', 'wheel')] [string]$Action,
@@ -47,7 +58,9 @@ param(
     [string]$Out = '',
     [switch]$Force,   # start/run: close a game that is already running (it may be the user's) instead of refusing
     [string]$GameDir = (Split-Path (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\ThirdWire\Strike Fighters 2').Path),
-    [string]$DxvkLogs = ''
+    [string]$DxvkLogs = '',
+    [switch]$Campaign,   # run: start a new campaign and fly its first mission (needs -Backup)
+    [string]$Backup = '' # with -Campaign: folder (outside the repo and the game folder) that receives the save backup
 )
 $ErrorActionPreference = 'Stop'
 $game = $GameDir
@@ -132,7 +145,19 @@ function Move-Virtual([double]$vx, [double]$vy) {
     $r = New-Object D+RECT; [void][D]::GetWindowRect((Get-GameWindow), [ref]$r)
     [void][D]::SetCursorPos([int]($r.L + $vx * ($r.R - $r.L) / 1024), [int]($r.T + $vy * ($r.B - $r.T) / 768))
 }
+$script:GateClicks = $false   # set in campaign mode: no click while the game is not responding
+function Wait-Responding([int]$timeout = 180) {
+    $end = (Get-Date).AddSeconds($timeout)
+    while ($true) {
+        $p = Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $p) { throw 'game exited while waiting for it to respond' }
+        $p.Refresh(); if ($p.Responding) { return }
+        if ((Get-Date) -gt $end) { throw "game still not responding after ${timeout}s" }
+        Start-Sleep -Seconds 1
+    }
+}
 function Click-Virtual([double]$vx, [double]$vy) {
+    if ($script:GateClicks) { Wait-Responding }
     $r = New-Object D+RECT; [void][D]::GetWindowRect((Get-GameWindow), [ref]$r)
     $sx = [int]($r.L + $vx * ($r.R - $r.L) / 1024); $sy = [int]($r.T + $vy * ($r.B - $r.T) / 768)
     [void][D]::SetCursorPos($sx - 6, $sy - 4); Start-Sleep -Milliseconds 120   # a small move first, so the game sees motion
@@ -193,9 +218,9 @@ function Wait-Screen([string]$want, [int]$timeout, [string]$dir, [string]$name) 
 }
 # Awards (e.g. a Purple Heart from an earlier flight) show one per visit on the way to the Single Mission screen;
 # a click dismisses each. Click through them for up to 60 s until the Single Mission screen shows.
-function Skip-Awards {
+function Skip-Awards([string]$target = 'single') {
     $end = (Get-Date).AddSeconds(60)
-    while ((Get-Date) -lt $end -and (Get-Screen) -ne 'single') {
+    while ((Get-Date) -lt $end -and (Get-Screen) -ne $target) {
         Start-Sleep -Seconds 2
         if ((Get-Screen) -eq 'other') { Click-Virtual 512 700 }
     }
@@ -215,6 +240,15 @@ function Fly-Mission([int]$secs, [string]$dir, [string]$type) {
     Start-Sleep -Milliseconds 500; Save-Stage $dir '3-mission-type'
     Click-Virtual 976 694   # Accept
     Wait-Screen 'hangar' 60 $dir '4-hangar'
+    Fly-Flight $secs $dir $mark
+    Click-Virtual 950 695   # Accept: back to the Single Mission screen
+    Skip-Awards
+    Wait-Screen 'single' 40 $dir '8-single-mission'
+    Click-Virtual 48 694    # Exit: back to the main menu
+    Wait-Screen 'main' 40 $dir '9-back-at-main'
+}
+# From the hangar: Fly!, wait for the flight to start, fly $secs, Esc, and wait for the debrief. Shared by Single Mission and Campaign.
+function Fly-Flight([int]$secs, [string]$dir, [long]$mark) {
     Click-Virtual 960 694   # Fly!
     # The Tacview line marks the flight starting; without it (recording off) fall back to a fixed wait.
     $end = (Get-Date).AddSeconds(180); $started = $false
@@ -226,13 +260,146 @@ function Fly-Mission([int]$secs, [string]$dir, [string]$type) {
     if (-not $started) { Write-Warning 'no "tacview: recording to" line within 180 s; assuming the flight started' }
     Start-Sleep -Seconds 2; Save-Stage $dir '5-flight-start'
     Start-Sleep -Seconds $secs; Save-Stage $dir '6-flight-end'
+    if ($script:GateClicks) { Wait-Responding }
     Send-Key esc   # in flight Esc goes straight to the debrief
     Wait-Screen 'debrief' 40 $dir '7-debrief'
-    Click-Virtual 950 695   # Accept: back to the Single Mission screen
-    Skip-Awards
-    Wait-Screen 'single' 40 $dir '8-single-mission'
+}
+
+# ---- campaign mode: save backup, restore and the flow ---------------------------------------
+function Get-SavedGames {
+    $v = (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders' -ErrorAction SilentlyContinue).'{4C5C32FF-BB9D-43B0-B5B4-2D72E54EAAA4}'
+    if ($v) { [Environment]::ExpandEnvironmentVariables($v) } else { Join-Path $env:USERPROFILE 'Saved Games' }
+}
+function Test-PathUnder([string]$path, [string]$root) {
+    $a = [System.IO.Path]::GetFullPath($path).TrimEnd('\') + '\'
+    $b = [System.IO.Path]::GetFullPath($root).TrimEnd('\') + '\'
+    $a.StartsWith($b, [StringComparison]::OrdinalIgnoreCase)
+}
+function Get-SaveHashes([string]$base) {   # relative path -> SHA256 of every file in PilotData, Campaigns and Options.ini
+    $h = @{}
+    foreach ($n in 'PilotData', 'Campaigns', 'Options.ini') {
+        $p = Join-Path $base $n
+        if (-not (Test-Path -LiteralPath $p)) { continue }
+        $files = if ((Get-Item -LiteralPath $p -Force).PSIsContainer) { Get-ChildItem -LiteralPath $p -Recurse -File -Force } else { Get-Item -LiteralPath $p -Force }
+        foreach ($f in $files) { $h[$f.FullName.Substring($base.Length).TrimStart('\')] = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash }
+    }
+    $h
+}
+function Backup-Saves {
+    $base = Join-Path (Get-SavedGames) 'ThirdWire\StrikeFighters2'
+    if (-not (Test-Path -LiteralPath $base)) { throw "no saves folder at $base" }
+    $dst = Join-Path $Backup (Get-Date -Format 'yyyyMMdd-HHmmss')
+    New-Item -ItemType Directory -Path $dst | Out-Null
+    foreach ($n in 'PilotData', 'Campaigns', 'Options.ini') {
+        $p = Join-Path $base $n
+        if (Test-Path -LiteralPath $p) { Copy-Item -LiteralPath $p -Destination (Join-Path $dst $n) -Recurse -Force }
+    }
+    $hashes = Get-SaveHashes $base
+    $hashes.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Value)  $($_.Name)" } | Set-Content -LiteralPath (Join-Path $dst 'sha256.txt')
+    Write-Host "campaign backup: $dst ($($hashes.Count) files)"
+    [pscustomobject]@{ Base = $base; Dir = $dst; Hashes = $hashes }
+}
+$script:RestoreProblem = $false   # set by a DIFFERS result or a failed or skipped restore; makes run exit 1
+function Restore-Saves($bk) {   # never deletes the live folder first: it is renamed aside until the copy has worked
+    try {
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        foreach ($n in 'PilotData', 'Campaigns') {
+            $t = Join-Path $bk.Base $n
+            $s = Join-Path $bk.Dir $n
+            $old = $null
+            if (Test-Path -LiteralPath $t) {
+                $old = "$t.sf2drive-old-$stamp"
+                Rename-Item -LiteralPath $t -NewName (Split-Path $old -Leaf)
+            }
+            try {
+                if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination $t -Recurse -Force }
+            } catch {
+                $script:RestoreProblem = $true
+                Write-Warning "restoring $n failed: $_"
+                if ($old) {
+                    try {
+                        if (Test-Path -LiteralPath $t) { Remove-Item -LiteralPath $t -Recurse -Force }
+                        Rename-Item -LiteralPath $old -NewName $n
+                        Write-Warning "the previous $n folder was put back"
+                    } catch { Write-Warning "could not put $old back: $_" }
+                }
+                throw
+            }
+            if ($old) {
+                try { Remove-Item -LiteralPath $old -Recurse -Force }
+                catch { $script:RestoreProblem = $true; Write-Warning "could not remove $old (a copy of what the test wrote, not your data): $_" }
+            }
+        }
+        $s = Join-Path $bk.Dir 'Options.ini'
+        if (Test-Path -LiteralPath $s) { Copy-Item -LiteralPath $s -Destination (Join-Path $bk.Base 'Options.ini') -Force }
+        $now = Get-SaveHashes $bk.Base
+        $diff = @(@($bk.Hashes.Keys) + @($now.Keys) | Sort-Object -Unique | Where-Object { $bk.Hashes[$_] -ne $now[$_] })
+        if ($diff.Count -eq 0) { 'campaign restore: identical' }
+        else { $script:RestoreProblem = $true; "campaign restore: DIFFERS in $($diff.Count) file(s):"; $diff }
+    } catch { $script:RestoreProblem = $true; Write-Warning "campaign restore FAILED: $_ (the backup is intact at $($bk.Dir))" }
+}
+function Wait-Stable([int]$stable = 5, [int]$timeout = 180) {   # no input at all until the process responds for $stable s in a row
+    $end = (Get-Date).AddSeconds($timeout); $ok = 0
+    while ($ok -lt $stable) {
+        if ((Get-Date) -gt $end) { throw "game not responding steadily within ${timeout}s" }
+        $p = Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $p) { throw 'game exited while creating the campaign' }
+        $p.Refresh()
+        if ($p.Responding) { $ok++ } else { $ok = 0 }
+        Start-Sleep -Seconds 1
+    }
+}
+function Assert-CreateTab($dir) {   # never Accept on the Load Campaign tab: it would load the player's own campaign
+    $f = Get-Frame
+    try {
+        $create = Count-Tan $f 740 100 895 125   # active tab text is blue, inactive tan
+        $load = Count-Tan $f 1035 100 1170 125
+    } finally { $f.Dispose() }
+    if ($create -ge 20 -or $load -le 60) {
+        Save-Stage $dir 'campaign-tab-NOT-CREATE'
+        throw "Create Campaign tab not verified active (tan in Create box $create, in Load box $load); not clicking Accept"
+    }
+}
+function Test-CampaignScreen {   # the Create Campaign tab text is tan while the Load tab is active (the screen opens on Load); tan in either state
+    $f = Get-Frame
+    try { (Count-Tan $f 740 100 895 125) -gt 60 } finally { $f.Dispose() }
+}
+function Wait-CampaignScreen([int]$timeout, [string]$dir, [string]$name) {
+    $end = (Get-Date).AddSeconds($timeout)
+    while ((Get-Date) -lt $end) {
+        if (-not (Get-Process StrikeFighters2 -ErrorAction SilentlyContinue)) { throw "game exited while waiting for the Campaign screen" }
+        if (Test-CampaignScreen) { Start-Sleep -Milliseconds 500; Save-Stage $dir $name; return }
+        Start-Sleep -Milliseconds 700
+    }
+    Save-Stage $dir "$name-TIMEOUT"; throw "timed out after ${timeout}s waiting for the Campaign screen"
+}
+function Fly-Campaign([int]$secs, [string]$dir) {
+    $script:GateClicks = $true
+    [void][D]::Focus((Get-GameWindow))
+    Wait-Screen 'main' 90 $dir 'c1-main'
+    $mark = Get-LogLength
+    Click-Virtual 790 404   # Campaign
+    Wait-CampaignScreen 30 $dir 'c2-campaign'
+    Click-Virtual 653 120   # Create Campaign tab
+    Start-Sleep -Milliseconds 1500
+    Assert-CreateTab $dir
+    Save-Stage $dir 'c3-create-tab'
+    Click-Virtual 976 694   # Accept -> save-name popup
+    Start-Sleep -Seconds 3; Save-Stage $dir 'c4-savename'
+    Click-Virtual 562 446   # popup Accept
+    Wait-Stable 5 180       # the game creates the campaign and may not respond for a while: send nothing
+    # The campaign intro is a text panel over a picture ('other'); with no intro the hangar shows directly.
+    $end = (Get-Date).AddSeconds(60); $s = ''
+    while ((Get-Date) -lt $end) { $s = Get-Screen; if ($s -in 'other', 'hangar') { break }; Start-Sleep -Seconds 1 }
+    Save-Stage $dir 'c5-intro'
+    if ($s -eq 'other') { Click-Virtual 512 700 }
+    Wait-Screen 'hangar' 60 $dir 'c6-hangar'
+    Fly-Flight $secs $dir $mark
+    Click-Virtual 950 695   # Accept: back to the hangar (next mission)
+    Skip-Awards 'hangar'
+    Wait-Screen 'hangar' 40 $dir 'c8-hangar-next'
     Click-Virtual 48 694    # Exit: back to the main menu
-    Wait-Screen 'main' 40 $dir '9-back-at-main'
+    Wait-Screen 'main' 40 $dir 'c9-back-at-main'
 }
 # Virtual click points (1024 x 768) per screen: the main-menu button, then an Options tab if any.
 $menuButton = @{ options = 790, 569; 'single-mission' = 790, 330; 'instant-action' = 790, 254; campaign = 790, 404; 'pilot-record' = 790, 513 }
@@ -270,6 +437,17 @@ function Start-Game {
         Start-Sleep 1; $p = Get-Process StrikeFighters2 -ErrorAction SilentlyContinue
         if ($p) { $p.Refresh(); if ($p.MainWindowHandle -ne 0) { break } }
     }
+}
+
+if ($Campaign) {
+    if ($Action -notin 'fly', 'run') { throw '-Campaign applies to run only (fly -Campaign is not supported: use run -Campaign)' }
+    if (-not $Backup) { throw '-Campaign needs -Backup <dir> (outside the repo and the game folder)' }
+    $repoRoot = Split-Path (Split-Path $PSScriptRoot)
+    foreach ($root in $repoRoot, $game) {
+        if (Test-PathUnder $Backup $root) { throw "-Backup must be outside $root" }
+        if (Test-PathUnder $root $Backup) { throw "-Backup must not contain $root" }
+    }
+    $Backup = [System.IO.Path]::GetFullPath($Backup)
 }
 
 switch ($Action) {
@@ -327,24 +505,41 @@ switch ($Action) {
         }
         "wheel: $Delta at ($X,$Y)"
     }
-    'fly' { Fly-Mission $Seconds $Shots $MissionType; 'fly: done, back at the main menu' }
+    'fly' {
+        if ($Campaign) { throw 'fly -Campaign is not supported: use run -Campaign, which starts and stops its own game' }
+        Fly-Mission $Seconds $Shots $MissionType; 'fly: done, back at the main menu'
+    }
     'run' {
         $ok = $false
         $mark = Get-LogLength
         $mine = 0
+        $bk = $null
         try {
+            if ($Campaign) { Assert-NoGame; $bk = Backup-Saves }
             Start-Game
             $mine = (Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1).Id
-            Fly-Mission $Seconds $Shots $MissionType
+            if ($Campaign) { Fly-Campaign $Seconds $Shots } else { Fly-Mission $Seconds $Shots $MissionType }
             Click-Virtual 894 654   # EXIT on the main menu
             $p = Get-Process StrikeFighters2 -ErrorAction SilentlyContinue
             if ($p -and -not $p.WaitForExit(20000)) { Save-Stage $Shots '10-quit-TIMEOUT'; throw 'game did not quit after EXIT' }
             $ok = $true; 'run: done, the game quit from the main menu'
         }
         catch { Write-Warning "run failed: $_" }
-        finally { if ($mine) { $r = Stop-Game $mine; if ($r) { "cleanup: $r" } } }
+        finally {
+            if ($mine) { try { $r = Stop-Game $mine; if ($r) { "cleanup: $r" } } catch { Write-Warning "stopping the game failed: $_" } }
+            if ($bk) {
+                $end = (Get-Date).AddSeconds(30)
+                # Campaign runs refuse a running game first, so any StrikeFighters2 left is the one this run started.
+                $alive = { if ($mine) { Get-Process -Id $mine -ErrorAction SilentlyContinue } else { Get-Process StrikeFighters2 -ErrorAction SilentlyContinue } }
+                while ((& $alive) -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 500 }
+                if (& $alive) {
+                    $script:RestoreProblem = $true
+                    Write-Warning "campaign restore SKIPPED: the game is still running; the backup is intact at $($bk.Dir)"
+                } else { Restore-Saves $bk }   # only after the game has exited
+            }
+        }
         '--- new lazysf2.log lines ---'
         Read-LogFrom $mark
-        if (-not $ok) { exit 1 }
+        if (-not $ok -or $script:RestoreProblem) { exit 1 }
     }
 }

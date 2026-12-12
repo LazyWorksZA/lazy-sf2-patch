@@ -127,6 +127,13 @@ void pilot_twist_apply_setting();
 void head_fov_on_modules_loaded();
 
 /// <summary>
+/// Draw Range (draw_range.cpp): as each of TerrainEngine, GraphicsEngineDX10, SingleMission and Campaign loads, hooks the terrain
+/// rings, fade and tile skip, the model pre-check and SetCamera, and the target-area gates. All pass through while the setting is
+/// Stock. Module watch callback, maybe under the loader lock.
+/// </summary>
+void draw_range_on_modules_loaded();
+
+/// <summary>
 /// HUD Clip (hud_clip.cpp): creates the HUD glass and draw hooks once AircraftObject, GraphicsEngineDX10 and FlightEngine
 /// are loaded, enabled only while the setting is on. Module watch callback.
 /// </summary>
@@ -489,6 +496,14 @@ extern std::atomic<uint32_t> g_aircraft_generation;
 /// <summary>The probe's output directory (LAZYSF2_PROBE_DIR, validated), or nullptr when the probe is off.</summary>
 const wchar_t* probe_output_dir();
 
+/// <summary>Draw Range probe (draw_range.cpp): counts real frames (called at the top of Present); no-op unless the probe is on.</summary>
+void draw_range_on_present();
+/// <summary>Probe only: brackets the original Present, to time the frame's work apart from Present.</summary>
+void draw_range_present_enter();
+void draw_range_present_leave();
+/// <summary>Starts the probe's frame window afresh (after a Draw Range switch).</summary>
+void draw_range_probe_reset_window();
+
 /// <summary>
 /// Puppet mode (developer tool): Ctrl+Shift+P drives one AI aircraft along a level path from the render
 /// thread for at most 120 s. puppet_toggle() is called by the hotkey thread; puppet_on_present() from
@@ -601,6 +616,8 @@ bool replay_active();
 /// </summary>
 void player_jump_on_modules_loaded();
 void player_jump_request(bool full);
+/// <summary>Ctrl+Shift+U: the player's next step moves it to the next vantage point over a target area, level and facing it.</summary>
+void player_vantage_request();
 /// <summary>
 /// Lock probe (developer tool, lock_probe.cpp): Ctrl+Shift+A places an AI 3 km ahead of the player, Ctrl+Shift+O
 /// locks it with the player's radar, Ctrl+Shift+I makes it lock the player. Requests: 1 place, 2 player lock, 3 AI lock.

@@ -17,6 +17,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <functional>
 #include <limits>
 #include <thread>
@@ -79,6 +82,11 @@
 #include "hooks/modal_pump_logic.h"
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
+#include "hooks/draw_range_row.h"
+#include "hooks/draw_range_menu_logic.h"
+#include "hooks/draw_range_logic.h"
+#include "hooks/tile_caps_logic.h"
+#include "hooks/options_pane_logic.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
 #include "hooks/briefing_seat_logic.h"
@@ -2104,6 +2112,394 @@ void flip_logic_tests() {
     expect(plan([](auto& d) { d.sample_count = 4; d.swap_effect = 3; }) == h::FlipPlan::None, "flip plan: MSAA, flip effect -> none");
 }
 
+void draw_range_menu_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("draw range menu (detail level)\n");
+    expect(h::draw_range_for_level(0) == 0 && h::draw_range_for_level(1) == 0 && h::draw_range_for_level(2) == 1 &&
+               h::draw_range_for_level(3) == 2,
+           "detail level: Low/Normal -> Stock, High -> Far, Max -> Max");
+    expect(h::draw_range_for_level(4) == -1 && h::draw_range_for_level(-1) == -1 && h::draw_range_for_level(7) == -1,
+           "detail level: Customize and out of range -> no change");
+    expect(h::detail_row_active(4) && !h::detail_row_active(0) && !h::detail_row_active(1) && !h::detail_row_active(2) &&
+               !h::detail_row_active(3),
+           "detail level: rows are active only under Customize");
+    expect(h::level_locks_item(5, 99) && h::level_locks_item(16, 99) && h::level_locks_item(0x17, 99) &&
+               h::level_locks_item(0x22, 99) && h::level_locks_item(99, 99) && h::level_locks_item(100, 99) &&
+               !h::level_locks_item(4, 99) && !h::level_locks_item(17, 99) && !h::level_locks_item(0x16, 99) &&
+               !h::level_locks_item(0x23, 99) && !h::level_locks_item(98, 99) && !h::level_locks_item(101, 99) &&
+               !h::level_locks_item(0, 0) && !h::level_locks_item(1, 0),
+           "detail level: locked items are rows 5..16, labels 0x17..0x22 and the Draw Range list and label");
+    expect(h::pane_item_active(true, 99, 99, 4) && !h::pane_item_active(true, 99, 99, 2) &&
+               !h::pane_item_active(true, 7, 99, 0) && !h::pane_item_active(false, 7, 99, 4) &&
+               h::pane_item_active(true, 4, 99, 0) && h::pane_item_active(true, 3, 99, 3) &&
+               !h::pane_item_active(false, 4, 99, 0),
+           "detail level: a scrolled-in row is active unless a preset level locks it; a hidden row is never active");
+}
+
+void tile_caps_tests() {
+    namespace dr = LazyWorks::SF2Patch::draw_range;
+    std::printf("tile caps\n");
+    {
+        auto put = [](std::vector<uint8_t>& b, int32_t v) {
+            const uint8_t* p = reinterpret_cast<const uint8_t*>(&v);
+            b.insert(b.end(), p, p + 4);
+        };
+        auto tmpl = [&](std::vector<uint8_t>& b, int v, int i, int flags) {
+            put(b, 100); put(b, v); put(b, i); put(b, 0);
+            b.insert(b.end(), static_cast<size_t>(v) * 32 + static_cast<size_t>(i) * 2, 0);
+            put(b, flags);
+            if (flags & 0xffff) b.insert(b.end(), 4 + 0x120, 0);
+            b.insert(b.end(), 7 * 4 + 8, 0);
+        };
+        std::vector<uint8_t> b;
+        put(b, 1); put(b, 1);
+        tmpl(b, 20, 30, 0);
+        tmpl(b, 4, 6, 1);
+        dr::TileCaps n;
+        expect(dr::tod_need(b.data(), b.size(), n) && n.solid_v == 20 && n.solid_i == 30 && n.alpha_v == 4 && n.alpha_i == 6, "tod need: sums of the solid and alpha lists");
+        dr::TileCaps x;
+        expect(!dr::tod_need(b.data(), b.size() - 1, x), "tod need: truncated data is refused");
+        std::vector<uint8_t> more = b;
+        more.push_back(0);
+        expect(!dr::tod_need(more.data(), more.size(), x), "tod need: trailing byte is refused");
+        std::vector<uint8_t> neg;
+        put(neg, -1); put(neg, 0);
+        expect(!dr::tod_need(neg.data(), neg.size(), x), "tod need: negative count is refused");
+    }
+    {
+        char* dir = nullptr;
+        size_t dir_len = 0;
+        _dupenv_s(&dir, &dir_len, "LAZYSF2_TOD_DIR");
+        if (!dir || !*dir) {
+            std::printf("tod data test skipped (LAZYSF2_TOD_DIR unset)\n");
+        } else {
+            struct Want { const char* theatre; dr::TileCaps caps; };
+            const Want wants[] = {{"GermanyCE", {4060, 6090, 1024, 1536}}, {"VietnamSEA", {4020, 6030, 1240, 1860}},
+                                  {"Desert", {4000, 6000, 2040, 3060}}, {"IsraelME", {9580, 14370, 3996, 5994}}};
+            for (const Want& w : wants) {
+                dr::TileCaps acc;
+                int files = 0;
+                bool all_ok = true;
+                std::error_code ec;
+                for (const auto& e : std::filesystem::directory_iterator(std::filesystem::path(dir) / (std::string(w.theatre) + "-tod"), ec)) {
+                    std::string ext = e.path().extension().string();
+                    for (char& c : ext) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+                    if (ext != ".TOD") continue;
+                    std::ifstream f(e.path(), std::ios::binary);
+                    std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+                    dr::TileCaps one;
+                    if (!dr::tod_need(bytes.data(), bytes.size(), one)) { all_ok = false; continue; }
+                    dr::need_max(acc, one);
+                    ++files;
+                }
+                const std::string name = std::string("tod data: ") + w.theatre;
+                expect(files > 0 && all_ok && acc.solid_v == w.caps.solid_v && acc.solid_i == w.caps.solid_i &&
+                           acc.alpha_v == w.caps.alpha_v && acc.alpha_i == w.caps.alpha_i,
+                       (name + " every TOD parses and the maximum need matches").c_str());
+            }
+        }
+        std::free(dir);
+    }
+    {
+        const dr::TileCaps stock{12288, 16383, 8192, 12288};
+        expect(dr::tile_cap(4060, 12288) == 4467 && dr::tile_cap(14370, 16383) == 15808 && dr::tile_cap(20000, 16383) == 16383 &&
+                   dr::tile_cap(0, 12288) == 64,
+               "tile cap: need plus a tenth plus one, at least 64, at most stock");
+        expect(dr::tile_bytes(stock) == 712702, "tile bytes: stock caps");
+        expect(dr::tile_bytes(dr::caps_for_need({4060, 6090, 1024, 1536}, stock)) == 195822, "tile bytes: GermanyCE need");
+        expect(dr::tile_bytes(dr::caps_for_need({9580, 14370, 3996, 5994}, stock)) == 522758, "tile bytes: IsraelME need");
+    }
+    {
+        expect(dr::object_tiles(4) == 57 && dr::object_tiles(6) == 121 && dr::object_tiles(8) == 213 && dr::object_tiles(18) == 1033,
+               "object tiles: the disc of rings");
+        const long long b = dr::kPoolBudgetBytes;
+        expect(dr::pool_slots(b, 8, 195822) == 512 && dr::pool_slots(b, 8, 522758) == 300 && dr::pool_slots(b, 6, 522758) == 392 &&
+                   dr::pool_slots(b, 8, 712702) == 163 && dr::pool_slots(b, 6, 712702) == 255 && dr::pool_slots(b, 8, 0) == 0,
+               "pool slots: budget over tile bytes, minus the disc, at most 512");
+    }
+    // tile_caps_tests end
+}
+
+void draw_range_logic_tests() {
+    namespace dr = LazyWorks::SF2Patch::draw_range;
+    using LazyWorks::SF2Patch::config::DrawRange;
+    std::printf("draw range logic\n");
+    const float focal = 2217.0f, fg = 12452.0f, cap = 55000.0f * 55000.0f;
+    {
+        const double pi = 3.14159265358979323846;
+        double xy[2], hd;
+        dr::vantage_point(0, 0, 15000, 0, xy, &hd);
+        expect(std::fabs(xy[0]) < 1e-6 && std::fabs(xy[1] - 15000) < 1e-6 && std::fabs(std::fabs(hd) - pi) < 1e-9,
+               "vantage: heading 0 -> north of the area, facing south");
+        dr::vantage_point(0, 0, 15000, pi / 2, xy, &hd);
+        expect(std::fabs(xy[0] - 15000) < 1e-6 && std::fabs(xy[1]) < 1e-6 && std::fabs(hd + pi / 2) < 1e-9,
+               "vantage: heading 90 -> east of the area, facing west");
+        dr::vantage_point(1000, 2000, 25000, pi, xy, &hd);
+        expect(std::fabs(xy[0] - 1000) < 1e-6 && std::fabs(xy[1] + 23000) < 1e-6 && std::fabs(hd) < 1e-9,
+               "vantage: offset area, heading 180 -> south, facing north");
+        expect(dr::kVantageDistances[0] == 15000.0 && dr::kVantageDistances[1] == 25000.0 && dr::kVantageDistances[2] == 40000.0 &&
+                   dr::kVantageAltitude == 3000.0,
+               "vantage: constants");
+    }
+    expect(!dr::precheck(DrawRange::Stock, false, 1e6f, 1e12f, 10, focal, fg), "draw range: Stock, stock fails -> false");
+    expect(dr::precheck(DrawRange::Stock, true, 1e12f, 0, 0, 0, fg), "draw range: Stock, stock passes -> true");
+    expect(dr::precheck(DrawRange::Far, false, 14000.0f * 14000.0f, cap, 10, focal, fg), "draw range: Far 14 km r10 passes");
+    expect(!dr::precheck(DrawRange::Far, false, 15000.0f * 15000.0f, cap, 10, focal, fg), "draw range: Far 15 km r10 under 1.5 px");
+    expect(dr::precheck(DrawRange::Max, false, 50000.0f * 50000.0f, cap, 10, focal, fg), "draw range: Max 50 km passes");
+    expect(!dr::precheck(DrawRange::Max, false, 56000.0f * 56000.0f, cap, 10, focal, fg), "draw range: Max 56 km beyond size cap");
+    expect(dr::precheck(DrawRange::Far, false, 8000.0f * 8000.0f, 9000.0f * 9000.0f, 1, focal, fg), "draw range: Far inside foreground, no pixel rule");
+    expect(dr::precheck(DrawRange::Far, true, 1e12f, 0, 0, 0, fg), "draw range: Far keeps a stock pass");
+    expect(dr::beyond_foreground(12462.0f, 10, 12452.0f), "draw range: d-r == fg_far is beyond");
+    expect(!dr::beyond_foreground(12461.9f, 10, 12452.0f), "draw range: just inside the foreground");
+    expect(!dr::beyond_foreground(1e9f, 10, 0.0f) && !dr::beyond_foreground(NAN, 10, fg), "draw range: beyond_foreground degenerate");
+    expect(!dr::precheck(DrawRange::Far, false, 1e6f, cap, 10, focal, 0.0f) && !dr::precheck(DrawRange::Max, false, 1e6f, cap, 10, focal, -1.0f) &&
+               !dr::precheck(DrawRange::Far, false, 1e6f, cap, 10, focal, NAN), "draw range: bad fg_far -> stock result");
+    expect(!dr::precheck(DrawRange::Max, false, -1.0f, cap, 10, focal, fg) && !dr::precheck(DrawRange::Max, false, NAN, cap, 10, focal, fg) &&
+               dr::precheck(DrawRange::Max, true, NAN, cap, 10, focal, fg), "draw range: bad d2 -> stock result");
+    expect(dr::is_foreground_camera(0.45f, 12452.0f) && dr::is_foreground_camera(0.1f, 12452.0f) && dr::is_foreground_camera(0.32f, 12452.0f),
+           "draw range: foreground cameras");
+    expect(!dr::is_foreground_camera(0.01f, 250.0f) && !dr::is_foreground_camera(3000.0f, 80000.0f) && !dr::is_foreground_camera(0.45f, 500.0f) &&
+               !dr::is_foreground_camera(NAN, 12452.0f) && !dr::is_foreground_camera(0.45f, NAN),
+           "draw range: cockpit, background, short far, NaN are not foreground");
+    expect(!dr::is_main_view(0, 0, 1023, 1023) && dr::is_main_view(0, 0, 1919, 1079) && dr::is_main_view(0, 0, 799, 599) && dr::is_main_view(0, 0, 1279, 1023),
+           "draw range: a square render target is the mirror, a screen-shaped viewport is the main view");
+    expect(dr::is_main_view(0, 0, -1, -1) && dr::is_main_view(5, 5, 4, 4), "draw range: an unusable viewport counts as the main view");
+    float f1023 = 1023.0f;
+    uint32_t bits = 0;
+    std::memcpy(&bits, &f1023, sizeof(bits));
+    expect(dr::viewport_coord(1023u) == 1023 && dr::viewport_coord(bits) == 1023 && dr::viewport_coord(0u) == 0, "draw range: viewport coordinate as int or float");
+    expect(dr::beyond_foreground(12452.0f + 10, 10, 12452.0f), "draw range: exactly at the boundary is background");
+    expect(!dr::pixel_rule(0, 10, focal, 1.5f), "draw range: pixel_rule d=0");
+    expect(!dr::pixel_rule(100, 10, 0, 1.5f), "draw range: pixel_rule focal=0");
+    expect(!dr::pixel_rule(NAN, 10, focal, 1.5f), "draw range: pixel_rule NaN");
+    expect(!dr::pixel_rule(100, 0, focal, 1.5f), "draw range: pixel_rule r=0");
+    expect(dr::pixel_rule(14000, 10, focal, 1.5f) && !dr::pixel_rule(14800, 10, focal, 1.5f), "draw range: pixel_rule boundary");
+    expect(dr::area_gate_floor(1e6f, 6.4e9f, 0.25f) == 2.56e10f, "area gate: raised to far2 / zoom2");
+    expect(dr::area_gate_floor(3e10f, 6.4e9f, 0.25f) == 3e10f, "area gate: a larger gate is kept");
+    expect(dr::area_gate_floor(5, 6.4e9f, 0) == 5 && dr::area_gate_floor(5, 0, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, -1) == 5, "area gate: zoom2 or far2 not positive -> unchanged");
+    expect(dr::area_gate_floor(5, NAN, 1) == 5 && dr::area_gate_floor(5, 6.4e9f, NAN) == 5 && dr::area_gate_floor(5, INFINITY, 1) == 5, "area gate: non-finite -> unchanged");
+    {
+        expect(dr::parse_probe_rings("6") == 6 && dr::parse_probe_rings("2") == 2 && dr::parse_probe_rings("16") == 16, "ring override: 2..16 parsed");
+        expect(dr::parse_probe_rings(nullptr) == 0 && dr::parse_probe_rings("") == 0 && dr::parse_probe_rings("1") == 0 && dr::parse_probe_rings("17") == 0 && dr::parse_probe_rings("x") == 0 && dr::parse_probe_rings("6x") == 0, "ring override: unset or invalid -> 0");
+        expect(dr::ring_override_horizon(8000.0f, 6) == 16000.0f && dr::ring_override_horizon(30000.0f, 6) == 30000.0f, "ring override: horizon is at least (N + 2) x 2000 m");
+        expect(dr::rings_for_mode(DrawRange::Stock) == 0 && dr::rings_for_mode(DrawRange::Far) == 6 && dr::rings_for_mode(DrawRange::Max) == 8, "rings for mode: Stock leaves the game value, Far 6, Max 8");
+    }
+    expect(dr::rings_to_apply(4, 6, 0) == 6 && dr::rings_to_apply(8, 6, 0) == 8 && dr::rings_to_apply(4, 0, 0) == 0 &&
+               dr::rings_to_apply(4, 8, 3) == 3 && dr::rings_to_apply(10, 6, 12) == 12 && dr::rings_to_apply(0, 6, 0) == 6,
+           "rings to apply: never narrower than the block, Stock leaves it, the probe override wins");
+    {
+        const float tile = 2000.0f;
+        expect(dr::fade_target(DrawRange::Stock, 2217.0f, 4, tile, 0.0f) == 6000.0f, "fade target: Stock is (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 6, tile, 0.0f) == 10000.0f, "fade target: Far 6 rings capped at the ring edge");
+        expect(dr::fade_target(DrawRange::Max, 500.0f, 8, tile, 0.0f) == 8000.0f, "fade target: Max, pixel rule 8000 m under the ring edge");
+        expect(dr::fade_target(DrawRange::Far, 0.0f, 6, tile, 0.0f) == 10000.0f && dr::fade_target(DrawRange::Max, NAN, 8, tile, 0.0f) == 14000.0f &&
+                   dr::fade_target(DrawRange::Far, INFINITY, 6, tile, 0.0f) == 10000.0f &&
+                   dr::fade_target(DrawRange::Far, 1.0f, 6, tile, 0.0f) == 10000.0f && dr::fade_target(DrawRange::Max, 99.0f, 8, tile, 0.0f) == 14000.0f,
+               "fade target: invalid focal -> (rings - 1) x tile");
+        expect(dr::fade_target(DrawRange::Far, 500.0f, 6, tile, 0.0f) == 6000.0f && dr::fade_target(DrawRange::Max, 300.0f, 8, tile, 0.0f) == 6000.0f,
+               "fade target: never below the stock end");
+        expect(dr::fade_target(DrawRange::Far, 2217.0f, 1, tile, 0.0f) == 0.0f && dr::fade_target(DrawRange::Far, 2217.0f, 6, 0.0f, 0.0f) == 0.0f,
+               "fade target: rings below 2 or no tile -> 0");
+        expect(dr::min_pixels(DrawRange::Stock) == 0.0f && dr::min_pixels(DrawRange::Far) == 1.5f && dr::min_pixels(DrawRange::Max) == 0.75f,
+               "min pixels: Stock 0, Far 1.5, Max 0.75");
+    }
+    expect(dr::fade_changed(0.0f, 6000.0f) && !dr::fade_changed(6000.0f, 6050.0f) && dr::fade_changed(6000.0f, 6100.0f),
+           "fade changed: from 0 yes, within 1% no, beyond 1% yes");
+    expect(dr::tile_nearest_distance(-500, -500, 2000) == 0.0f && dr::tile_nearest_distance(3000, 0, 2000) == 3000.0f &&
+               dr::tile_nearest_distance(3000, 4000, 2000) == 5000.0f && dr::tile_nearest_distance(-2500, 0, 2000) == 500.0f,
+           "tile nearest distance: inside, ahead, diagonal, behind");
+    expect(!dr::tile_skip(DrawRange::Stock, 1e9f, 10000.0f) && !dr::tile_skip(DrawRange::Far, 9000.0f, 10000.0f) &&
+               !dr::tile_skip(DrawRange::Far, 10000.0f, 10000.0f) && dr::tile_skip(DrawRange::Far, 10001.0f, 10000.0f) &&
+               dr::tile_skip(DrawRange::Max, 10001.0f, 10000.0f),
+           "tile skip: Stock never, Far and Max past the fade end");
+    expect(!dr::tile_skip(DrawRange::Far, 1e9f, 0.0f) && !dr::tile_skip(DrawRange::Far, 1e9f, NAN) && !dr::tile_skip(DrawRange::Far, 1e9f, INFINITY) &&
+               !dr::tile_skip(DrawRange::Far, NAN, 10000.0f),
+           "tile skip: fade end 0 or not finite, or a bad distance -> draw");
+    expect(dr::skip_off_screen(DrawRange::Max, false, true, true, 0) && dr::skip_off_screen(DrawRange::Far, false, true, true, 0) &&
+               !dr::skip_off_screen(DrawRange::Stock, false, true, true, 0) && !dr::skip_off_screen(DrawRange::Max, true, true, true, 0) &&
+               !dr::skip_off_screen(DrawRange::Max, false, false, true, 0) && !dr::skip_off_screen(DrawRange::Max, false, true, false, 0) &&
+               !dr::skip_off_screen(DrawRange::Max, false, true, true, 1),
+           "off-screen skip: only Far/Max, switch on, model ready, camera ok, frustum 0");
+    {
+        auto all = [](int, int) { return true; };
+        std::vector<dr::TileRef> out(20000);
+        float used = 0.0f;
+        const int n = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, all, out.data(), &used);
+        bool outside = true, ascending = true, in_reach = true;
+        for (int i = 0; i < n; ++i) {
+            const int dx = out[i].tx - 50, dy = out[i].ty - 50;
+            if (dx * dx + dy * dy <= 65) outside = false;
+            if (i > 0 && out[i].nearest < out[i - 1].nearest) ascending = false;
+            if (out[i].nearest > 30000.0f) in_reach = false;
+        }
+        expect(n > 8 && outside && ascending && in_reach, "select tiles: outside the disc, ascending, within reach");
+        bool first8 = n >= 8;
+        for (int i = 0; i < 8 && first8; ++i) {
+            const int adx = std::abs(out[i].tx - 50), ady = std::abs(out[i].ty - 50);
+            if (!((adx == 8 && ady == 2) || (adx == 2 && ady == 8)) || std::fabs(out[i].nearest - 15297.0f) > 1.0f) first8 = false;
+        }
+        expect(first8, "select tiles: the first 8 are (+-8, +-2) and (+-2, +-8) at 15297 m");
+        expect(used == 30000.0f, "select tiles: reach_used is the reach when not truncated");
+
+        const int m = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 8, all, out.data(), &used);
+        expect(m == 8 && std::fabs(used - 15297.0f) <= 1.0f, "select tiles: truncated to max_tiles, reach_used is the farthest kept");
+        expect(dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 0, all, out.data(), &used) == 0, "select tiles: max_tiles 0 -> 0");
+
+        const int e = dr::select_tiles(5000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, all, out.data(), &used);
+        bool no_neg = true;
+        for (int i = 0; i < e; ++i)
+            if (out[i].tx < 0) no_neg = false;
+        expect(e > 0 && no_neg, "select tiles: no tile left of the field");
+
+        auto east = [](int tx, int) { return tx >= 50; };
+        const int v = dr::select_tiles(101000.0, 101000.0, 2000.0f, 100, 100, 8, 30000.0f, 20000, east, out.data(), &used);
+        bool only_east = true;
+        for (int i = 0; i < v; ++i)
+            if (out[i].tx < 50) only_east = false;
+        expect(v > 0 && only_east, "select tiles: the visibility predicate filters");
+    }
+    {
+        const int v3[3] = {100, 200, 300};
+        expect(dr::budget_cut(v3, 3, 300) == 2 && dr::budget_cut(v3, 3, 299) == 1 && dr::budget_cut(v3, 3, 50) == 0 && dr::budget_cut(v3, 3, 0) == 3 &&
+                   dr::budget_cut(v3, 3, 600) == 3 && dr::budget_cut(nullptr, 0, 100) == 0,
+               "budget cut: largest prefix within the budget; 0 = no budget; empty -> 0");
+        const int vneg[3] = {100, -500, 300};
+        expect(dr::budget_cut(vneg, 3, 400) == 3 && dr::budget_cut(v3, 3, -5) == 3 && dr::kPoolVertexBudget == 0,
+               "budget cut: negative entries count as 0; negative budget = none; default budget off");
+        dr::SlotTable t;
+        t.reset(2);
+        const dr::TileRef w[2] = {{4, 5, 0}, {6, 7, 0}};
+        int build[2];
+        t.assign(w, 2, 1, build, 2);
+        t.mark_built(build[0]);
+        int tx = 0, ty = 0;
+        expect(t.tile_of(build[0], tx, ty) == 1 && t.slot_of(tx, ty) == build[0] && t.slot_of(99, 99) == -1, "slots: slot_of finds a drawable tile");
+        int ox = 0, oy = 0;
+        t.tile_of(build[1], ox, oy);
+        expect(t.slot_of(ox, oy) == -1, "slots: slot_of skips a tile not built yet");
+        expect(t.planned_slot(0) == build[0] && t.planned_slot(1) == -1 && t.planned_slot(2) == -1 && t.planned_slot(-1) == -1,
+               "slots: planned_slot gives the drawable slot of wanted tile k, -1 for an unbuilt or missing one");
+    }
+    expect(std::fabs(dr::pixel_edge(DrawRange::Max, 4777.0f) - 76432.0f) <= 1.0f && std::fabs(dr::pixel_edge(DrawRange::Far, 2217.0f) - 17736.0f) <= 1.0f &&
+               dr::pixel_edge(DrawRange::Stock, 2217.0f) == 0.0f && dr::pixel_edge(DrawRange::Max, 0.0f) == 0.0f &&
+               dr::pixel_edge(DrawRange::Max, NAN) == 0.0f,
+           "pixel edge: 12 m over the pixel rule; Stock or a bad focal -> 0");
+    expect(dr::fade_target(DrawRange::Max, 4777.0f, 8, 2000.0f, 60000.0f) == 60000.0f && dr::fade_target(DrawRange::Max, 2217.0f, 8, 2000.0f, 0.0f) == 14000.0f,
+           "fade target: the pool reach lifts the ring cap");
+    {
+        dr::SlotTable t;
+        t.reset(2);
+        const dr::TileRef A{1, 1, 0}, B{2, 2, 0}, C{3, 3, 0};
+        int build[4];
+        const dr::TileRef w1[2] = {A, B};
+        expect(t.assign(w1, 2, 1, build, 4) == 2 && build[0] != build[1], "slots: two new tiles, both need a build, in order");
+        const int sa = build[0], sb = build[1];
+        int tx = -1, ty = -1;
+        expect(t.tile_of(sa, tx, ty) == 1 && tx == 1 && ty == 1 && t.tile_of(sb, tx, ty) == 1 && tx == 2 && ty == 2, "slots: tile_of gives the assigned tile");
+        expect(!t.drawable(sa) && !t.drawable(sb), "slots: not drawable before built");
+        t.mark_built(sa);
+        t.mark_built(sb);
+        expect(t.drawable(sa) && t.drawable(sb), "slots: built and wanted -> drawable");
+        const dr::TileRef w2[2] = {B, C};
+        expect(t.assign(w2, 2, 2, build, 4) == 1, "slots: only the new tile needs a build");
+        const int sc = build[0];
+        expect(sc == sa && t.drawable(sb) && !t.drawable(sa) && t.evictions() == 1, "slots: C takes A's slot, B keeps its own and stays drawable");
+        t.mark_built(sc);
+        expect(t.assign(w2, 2, 3, build, 4) == 0 && t.drawable(sc) && t.drawable(sb), "slots: nothing to build once built");
+        const dr::TileRef w3[1] = {C};
+        t.assign(w3, 1, 4, build, 4);
+        expect(!t.drawable(sb) && t.drawable(sc), "slots: a tile not wanted this frame is not drawable");
+        t.assign(w2, 2, 5, build, 4);
+        expect(t.drawable(sb) && t.drawable(sc) && t.evictions() == 1, "slots: wanted again with no other demand keeps its built slot");
+
+        const dr::TileRef D{4, 4, 0}, E{5, 5, 0};
+        t.clear();
+        expect(!t.drawable(sa) && !t.drawable(sb), "slots: clear empties every slot");
+        const dr::TileRef w4[2] = {D, E};
+        expect(t.assign(w4, 2, 6, build, 1) == 1 && build[0] == sa, "slots: max_build limits the build list to the first");
+        expect(t.assign(w4, 2, 7, build, 4) == 2, "slots: the unbuilt ones stay on the list");
+
+        dr::SlotTable one;
+        one.reset(1);
+        const dr::TileRef w5[2] = {A, B};
+        expect(one.assign(w5, 2, 1, build, 4) == 1, "slots: more wanted tiles than slots -> the rest get none");
+        int dummy = 0, dummy2 = 0;
+        expect(one.tile_of(0, dummy, dummy2) == 1 && dummy == 1 && one.tile_of(1, dummy, dummy2) == 0, "slots: slots stay within the reset count");
+    }
+    {
+        dr::SampleGate g;
+        expect(g.take(1) && !g.take(1) && !g.take(1), "sample gate: one sample per window");
+        expect(g.take(2) && !g.take(2), "sample gate: a new window allows one more");
+        expect(!g.take(2) && g.take(0), "sample gate: going back to another window id also counts as new");
+    }
+    {
+        dr::CallerTable t;
+        expect(t.top(6, nullptr) == 0, "caller table: empty");
+        const int base1 = 1, base2 = 2;
+        for (int i = 0; i < 5; ++i) t.add(&base1, 0x352f0);
+        for (int i = 0; i < 9; ++i) t.add(&base2, 0x100);
+        t.add(&base1, 0x35520);
+        dr::CallerTable::Entry out[6];
+        expect(t.top(6, out) == 3 && out[0].module == &base2 && out[0].rva == 0x100 && out[0].count == 9 && out[1].rva == 0x352f0 && out[1].count == 5 && out[2].count == 1, "caller table: sorted by count, same module and rva share an entry");
+        expect(t.top(2, out) == 2, "caller table: top n limited");
+        for (int i = 0; i < 100; ++i) t.add(&base1, 0x1000 + i);
+        expect(t.top(6, out) == 6 && out[0].count == 9, "caller table: full table drops new callers, keeps counts");
+        t.clear();
+        expect(t.top(6, out) == 0, "caller table: clear");
+    }
+    {
+        dr::AreaGateStore st;
+        int a = 0, b = 0;
+        expect(st.bind(&a, &b, 3) && !st.has(0), "area store: bind gives an empty store");
+        st.remember(1, 5.0f);
+        st.remember(1, 99.0f);
+        expect(st.has(1) && st.original(1) == 5.0f && !st.has(0) && !st.has(2), "area store: the first value is kept");
+        expect(st.bind(&a, &b, 3) && st.has(1), "area store: same mission, array and count keep it");
+        expect(st.bind(&a, &b, 4) && !st.has(1), "area store: a new count resets it");
+        st.remember(0, 1.0f);
+        expect(st.bind(&b, &b, 4) && !st.has(0), "area store: a new mission object resets it");
+        st.remember(0, 1.0f);
+        expect(st.bind(&b, &a, 4) && !st.has(0), "area store: a new array resets it");
+        st.remember(2, 1.0f);
+        st.clear();
+        expect(!st.has(2), "area store: clear forgets all");
+        expect(!st.bind(&a, &b, 0) && !st.bind(&a, &b, dr::AreaGateStore::kCapacity + 1), "area store: count out of range -> false");
+        st.remember(-1, 1.0f);
+        st.remember(dr::AreaGateStore::kCapacity, 1.0f);
+        expect(!st.has(-1) && !st.has(dr::AreaGateStore::kCapacity), "area store: out-of-range index ignored");
+    }
+}
+
+void draw_range_row_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    std::printf("draw range row\n");
+    const std::wstring stock =
+        L"[GraphicsOptionsSubMenu]\r\nHeight=460\r\nMenuItem001=AspectList\r\nMenuItem002=AspectText\r\n"
+        L"\r\n[AspectList]\r\nMenuItemType=LIST\r\nPosition=200,80\r\n\r\n[AspectText]\r\nMenuItemType=TEXT\r\n"
+        L"TextStringID=Aspect Ratio\r\nTextPosition=0,83\r\n\r\n[Other]\r\nMenuItem009=NotOurs\r\n";
+    std::wstring t = stock;
+    const int id = h::splice_draw_range_row(t);
+    expect(id == 3, "draw range: list id follows the highest MenuItem in the page");
+    expect(t.find(L"MenuItem003=DrawRangeList") != std::wstring::npos && t.find(L"MenuItem004=DrawRangeText") != std::wstring::npos,
+           "draw range: two new MenuItem lines");
+    expect(t.find(L"MenuItem003=DrawRangeList") < t.find(L"[AspectList]"), "draw range: items sit in the page section");
+    const size_t list = t.find(L"[DrawRangeList]");
+    expect(list != std::wstring::npos && t.find(L"MenuItemType=LIST", list) != std::wstring::npos &&
+               t.find(L"Position=200,460", list) != std::wstring::npos,
+           "draw range: LIST at y=460");
+    const size_t text = t.find(L"[DrawRangeText]");
+    expect(text != std::wstring::npos && t.find(L"TextStringID=Draw Range\r\n", text) != std::wstring::npos &&
+               t.find(L"TextPosition=0,463", text) != std::wstring::npos,
+           "draw range: TEXT says Draw Range");
+    std::wstring again = t;
+    expect(h::splice_draw_range_row(again) == 0 && again == t, "draw range: second splice does nothing");
+    std::wstring other = L"[Foo]\r\nMenuItem001=A\r\n";
+    expect(h::splice_draw_range_row(other) == 0 && other == L"[Foo]\r\nMenuItem001=A\r\n", "draw range: no Graphics page -> unchanged");
+    std::wstring last = L"[GraphicsOptionsSubMenu]\r\nMenuItem005=X";
+    expect(h::splice_draw_range_row(last) == 6 && last.find(L"MenuItem006=DrawRangeList") != std::wstring::npos,
+           "draw range: page as last section without a final newline");
+}
+
 void modal_pump_logic_tests() {
     namespace h = LazyWorks::SF2Patch::hooks;
     std::printf("modal pump logic\n");
@@ -2212,6 +2608,10 @@ void focus_logic_tests() {
            "setting: out of range -> stock (not clamped)");
     expect(parse_choice_setting(L"1.5", 2) == -1 && parse_choice_setting(L"on", 2) == -1 && parse_choice_setting(L"1x", 2) == -1,
            "setting: not a whole number -> stock");
+
+    // DrawRange parsing: 0..2, anything else is Stock (-1).
+    expect(parse_choice_setting(L"2", 2) == 2 && parse_choice_setting(L"3", 2) < 0, "DrawRange: 2 ok, 3 invalid");
+    expect(parse_choice_setting(nullptr, 2) < 0 && parse_choice_setting(L"x", 2) < 0, "DrawRange: missing or text -> stock");
 
     // HudClip parsing: default On; only a plain 0 turns it off.
     using LazyWorks::SF2Patch::config::parse_default_on_setting;
@@ -9908,6 +10308,98 @@ void head_fov_tests() {
     const hf::Settings s43 = hf::stock_settings(4 / 3.0);
     expect(s43.min_deg == 15 && s43.default_deg == 60 && s43.max_deg == 120 && s43.speed == 60 && s43.dead_zone == 0,
            "head fov stock settings: 4:3");
+}
+
+void options_pane_tests() {
+    namespace pn = LazyWorks::SF2Patch::hooks::pane;
+    std::printf("options pane logic\n");
+    auto stock = [] {
+        std::vector<pn::Line> v;
+        for (int y : {0, 40, 80, 120, 160, 200, 250, 285, 320, 355, 390, 425}) v.push_back({y, 22, {}});
+        return v;
+    };
+    auto same = [](const std::vector<pn::LineState>& a, const std::vector<pn::LineState>& b) {
+        if (a.size() != b.size()) return false;
+        for (size_t i = 0; i < a.size(); ++i)
+            if (a[i].dy != b[i].dy || a[i].shown != b[i].shown) return false;
+        return true;
+    };
+    {
+        const auto l = stock();
+        const auto s = pn::layout(l, 0, 460);
+        bool all = true;
+        for (const auto& x : s) all = all && x.shown && x.dy == 0;
+        expect(pn::max_top(l, 460) == 0 && pn::fit_count(l, 460) == 12 && all, "pane no overflow");
+    }
+    {
+        auto l = stock();
+        l.push_back({460, 22, {}});
+        l.push_back({500, 22, {}});
+        const auto s = pn::layout(l, 2, 460);
+        expect(pn::max_top(l, 460) == 2 && !s[0].shown && !s[1].shown && s[2].shown && s[2].dy == -80 &&
+                   s[13].shown && s[13].dy == -80,
+               "pane overflow two lines");
+        auto big = l;
+        for (int i = 0; i < 4; ++i) big.push_back({540 + i * 35, 22, {}});
+        const int mt = pn::max_top(big, 460);
+        const auto g = pn::layout(big, 6, 460);
+        expect(mt == 6 && g[6].dy == -250 && !g[0].shown && !g[5].shown && g[6].shown && g.back().shown,
+               "pane mixed pitch");
+    }
+    {
+        auto l = stock();
+        l.push_back({460, 22, {}});
+        l.push_back({500, 22, {}});
+        expect(same(pn::layout(l, 99, 460), pn::layout(l, pn::max_top(l, 460), 460)) &&
+                   same(pn::layout(l, -3, 460), pn::layout(l, 0, 460)),
+               "pane top clamped");
+    }
+    {
+        std::vector<pn::Line> a{{0, 22, {}}, {438, 22, {}}}, b{{0, 22, {}}, {439, 22, {}}};
+        expect(pn::layout(a, 0, 460)[1].shown && !pn::layout(b, 0, 460)[1].shown, "pane edge");
+    }
+    {
+        const std::wstring ini =
+            L"[Page]\r\nMenuItem001=A\r\nMenuItem002=B\r\nMenuItem003=C\r\n\r\n"
+            L"[A]\r\nMenuItemType=LIST\r\nPosition=200,0\r\nWidth=240\r\nHeight=22\r\n\r\n"
+            L"[B]\r\nMenuItemType=TEXT\r\nTextPosition=0,3\r\n\r\n"
+            L"[C]\r\nMenuItemType=INACTIVE\r\nPosition=0,40\r\n";
+        const auto items = pn::items_from_ini(ini, L"Page");
+        const auto lines = pn::lines_of(items);
+        const bool one = lines.size() == 1 && lines[0].h == 22 && lines[0].ids.size() == 2 &&
+                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 1) != lines[0].ids.end() &&
+                         std::find(lines[0].ids.begin(), lines[0].ids.end(), 2) != lines[0].ids.end() &&
+                         lines[0].kinds.size() == 2 && lines[0].kinds[0] == pn::Kind::List &&
+                         lines[0].kinds[1] == pn::Kind::Text;
+        expect(items.size() == 2 && items[0].kind == pn::Kind::List && items[0].w == 240 &&
+                   items[1].kind == pn::Kind::Text && items[1].y == 0 && items[1].h == 0 && one,
+               "pane items from ini");
+    }
+    expect(pn::narrowed_width(200, 240, 434) == 234 && pn::narrowed_width(350, 90, 434) == 84 &&
+               pn::narrowed_width(120, 90, 434) == 90 && pn::narrowed_width(500, 10, 434) == 0,
+           "pane narrow");
+    expect(pn::wheel_to_lines(0) == 0 && pn::wheel_to_lines(120) == -1 && pn::wheel_to_lines(-120) == 1 &&
+               pn::wheel_to_lines(240) == -2 && pn::wheel_to_lines(-360) == 3 && pn::wheel_to_lines(30) == -1 &&
+               pn::wheel_to_lines(-1) == 1,
+           "pane wheel lines");
+    {
+        pn::WheelTracker w;
+        expect(w.step(-120) == 0 && w.step(-240) == 1 && w.step(-360) == 1 && w.step(-360) == 0 && w.step(-240) == -1 &&
+                   w.step(-240) == 0,
+               "pane wheel tracker running total");
+    {
+        pn::WheelTracker w2;
+        w2.step(-120);
+        w2.step(-12000);  // read elsewhere, not queued
+        expect(w2.step(-12000) == 0 && w2.step(-12120) == 1, "pane wheel tracker: a jump while not queued leaves no burst");
+    }
+    }
+    expect(pn::in_wheel_panel(550, 180) && pn::in_wheel_panel(1023, 639) && !pn::in_wheel_panel(549, 300) &&
+               !pn::in_wheel_panel(1024, 300) && !pn::in_wheel_panel(700, 179) && !pn::in_wheel_panel(700, 640),
+           "pane wheel panel");
+    expect(pn::to_menu_space(512, 0, 1024, 1024) == 512 && pn::to_menu_space(100, 0, 2048, 1024) == 50 &&
+               pn::to_menu_space(10, 10, 1000, 1024) == 0 && pn::to_menu_space(5, 0, 0, 1024) == 0,
+           "pane menu space");
 }
 
 void hud_clip_logic_tests() {
@@ -18968,6 +19460,10 @@ int main(int argc, char** argv) {
     log_history_tests();
     focus_logic_tests();
     focus_session_tests();
+    draw_range_row_tests();
+    draw_range_logic_tests();
+    tile_caps_tests();
+    draw_range_menu_tests();
     modal_pump_logic_tests();
     flip_logic_tests();
     tacview_tests();
@@ -19038,6 +19534,7 @@ int main(int argc, char** argv) {
     world_snapshot_tests();
     pilot_twist_settings_tests();
     hud_clip_logic_tests();
+    options_pane_tests();
     head_fov_tests();
     head_tracking_fields_tests();
     jet_census_tests();

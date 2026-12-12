@@ -23,6 +23,7 @@ void notify() {
     sound_on_modules_loaded();  // DirectSoundCreate8 pass-through; buffers are changed only with BackgroundMode 2
     pilot_twist_on_modules_loaded();  // hooks created disabled; enabled only while Pilot Twist is on
     head_fov_on_modules_loaded();  // hooks pass through unless the HeadFov settings are set
+    draw_range_on_modules_loaded();  // terrain, pre-check and area-gate hooks pass through unless Draw Range is Far or Max
     hud_clip_on_modules_loaded();  // hooks created disabled; enabled only while HUD Clip is on
     menu_on_modules_loaded();  // the Display Mode option is offered in every mode
     lobby_flow_on_modules_loaded();  // HangarScreen.dll: its Fly goes back to the lobby while the lobby's Hangar is up

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstring>
 #include <cwchar>
+#include <mutex>
 #include <algorithm>
 #include <set>
 #include <string>
@@ -16,11 +17,15 @@
 #include "config.h"
 #include "monitors.h"
 #include "hooks/hook_util.h"
+#include "hooks/draw_range_row.h"
 #include "hooks/hooks.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/draw_range_menu_logic.h"
 #include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
+#include "hooks/options_pane.h"
+#include "hooks/options_pane_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -37,6 +42,7 @@ constexpr DWORD kGfxInitRva = 0x58f0;     // Graphics page Init
 constexpr DWORD kGfxRefreshRva = 0x5dd0;  // Graphics page Refresh
 constexpr DWORD kGfxChangedRva = 0x4e20;  // Graphics page Changed
 constexpr DWORD kGfxExitRva = 0x5da0;     // Graphics page Exit
+constexpr DWORD kGfxClickRva = 0x50a0;    // Graphics page click (vtable slot 5, void __thiscall(page, int item), RET 4)
 // Controls sub-menu class (vtable +0x1e9a0).
 constexpr DWORD kCtlInitRva = 0x3500;     // Controls page Init
 constexpr DWORD kCtlExitRva = 0x1f40;     // Controls page Exit
@@ -74,9 +80,12 @@ constexpr wchar_t kHintText[] = L"Select fullscreen, or a borderless window for 
 std::atomic<int> g_list_id{0};       // control ID assigned to our list (0 = not injected)
 std::atomic<int> g_mouse_list_id{0}; // Controls page: Mouse Pointer list ID (0 = not injected)
 std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not injected)
+std::atomic<int> g_draw_list_id{0};  // Graphics page: Draw Range list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 std::atomic<bool> g_lobby_spliced{false};  // the last MenuSystem.ini read got the lobby screen
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
+int g_draw_selected = 0;             // Draw Range list index (UI thread)
+bool g_draw_ready = false;           // Init filled the Draw Range list for this page instance; Exit writes only then
 
 // Menu inis we edit as the file service reads them.
 enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, Hangar, Debrief };
@@ -365,6 +374,127 @@ std::wstring splice(const std::wstring& text, int& list_id) {
     return out;
 }
 
+// Graphics page scroll pane (Options scroll pane plan). Written at splice time (file-read thread), read at page Init
+// (menu thread), so it sits under a mutex.
+constexpr int kPaneWindowH = 460;  // [GraphicsOptionsSubMenu] Height
+constexpr int kPaneBarX = 434, kPaneBarW = 16;
+constexpr int kPaneGap = 8;  // free space between the rows and the bar
+constexpr int kPaneBarRowStep = 24;  // MediumTextLeft with Spacing 3 (measured in the spike)
+constexpr int kBarIface = 14;        // TEXTLIST interface type
+constexpr int kBarClear = 0x14 / 4;
+constexpr int kBarSetCell = 0x18 / 4;
+constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
+
+struct PaneState {
+    int bar_id = 0;
+    std::vector<pane::Line> lines;
+};
+std::mutex g_pane_mutex;
+PaneState g_pane;
+
+/// Replaces the value of `key` in section [name]; false when the section or key is missing.
+bool set_section_value(std::wstring& text, const std::wstring& name, const std::wstring& key, const std::wstring& value) {
+    const std::wstring tag = L"[" + name + L"]";
+    size_t sec = std::wstring::npos;
+    for (size_t p = text.find(tag); p != std::wstring::npos; p = text.find(tag, p + 1)) {
+        if (p == 0 || text[p - 1] == L'\n') { sec = p; break; }
+    }
+    if (sec == std::wstring::npos) return false;
+    const size_t body = text.find(L'\n', sec);
+    if (body == std::wstring::npos) return false;
+    size_t end = text.find(L"\n[", body);
+    if (end == std::wstring::npos) end = text.size();
+    const std::wstring needle = L"\n" + key + L"=";
+    const size_t k = text.find(needle, body);
+    if (k == std::wstring::npos || k >= end) return false;
+    const size_t vstart = k + needle.size();
+    size_t vend = text.find(L'\n', vstart);
+    if (vend == std::wstring::npos) vend = text.size();
+    const bool cr = vend > vstart && text[vend - 1] == L'\r';
+    text.replace(vstart, (cr ? vend - 1 : vend) - vstart, value);
+    return true;
+}
+
+/// Adds the Graphics scroll bar to the spliced text when the page's rows overflow its window, and only when MenuSystem is
+/// the expected build (the page then overflows as stock would). Without overflow the text is left unchanged.
+PaneState splice_graphics_pane(std::wstring& out) {
+    PaneState st;
+    const wchar_t kPage[] = L"GraphicsOptionsSubMenu";
+    const std::wstring header = std::wstring(L"[") + kPage + L"]";
+    const size_t sec = out.find(header);
+    const size_t body = sec == std::wstring::npos ? std::wstring::npos : out.find(L'\n', sec);
+    if (body == std::wstring::npos) {
+        return st;
+    }
+    auto section_end = [&] {
+        const size_t e = out.find(L"\n[", body + 1);
+        return e == std::wstring::npos ? out.size() : e + 1;
+    };
+    size_t end = section_end();
+    if (end == out.size() && out.back() != L'\n') {
+        out += L"\r\n";
+        end = out.size();
+    }
+    int max_id = 0;
+    for (size_t p = out.find(L"MenuItem", body); p != std::wstring::npos && p < end; p = out.find(L"MenuItem", p + 8)) {
+        if (p > 0 && out[p - 1] != L'\n') continue;
+        int id = 0;
+        if (swscanf_s(out.c_str() + p, L"MenuItem%d=", &id) == 1 && id > max_id) max_id = id;
+    }
+    if (max_id <= 0 || max_id > 994) {
+        return st;
+    }
+
+    const std::vector<pane::Item> items = pane::items_from_ini(out, kPage);
+    st.lines = pane::lines_of(items);
+    if (pane::max_top(st.lines, kPaneWindowH) > 0 && !pane_menu_ok()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG("options pane: MenuSystem build mismatch, no scroll bar");
+        }
+        st.lines.clear();
+    } else if (pane::max_top(st.lines, kPaneWindowH) > 0) {
+        // Narrow every LIST that reaches under the bar. Item names come from the page's MenuItemNNN=Name lines.
+        for (const std::wstring& line : [&] {
+                 std::vector<std::wstring> v;
+                 for (size_t p = body + 1; p < end;) {
+                     size_t eol = out.find(L'\n', p);
+                     if (eol == std::wstring::npos || eol > end) eol = end;
+                     v.push_back(out.substr(p, eol - p));
+                     p = eol + 1;
+                 }
+                 return v;
+             }()) {
+            int id = 0;
+            const size_t eq = line.find(L'=');
+            if (line.rfind(L"MenuItem", 0) != 0 || line.rfind(L"MenuItemType", 0) == 0 || eq == std::wstring::npos ||
+                swscanf_s(line.c_str(), L"MenuItem%d=", &id) != 1) {
+                continue;
+            }
+            std::wstring name = line.substr(eq + 1);
+            while (!name.empty() && (name.back() == L'\r' || name.back() == L' ')) name.pop_back();
+            for (const pane::Item& it : items) {
+                if (it.id != id || it.kind != pane::Kind::List || it.x + it.w <= kPaneBarX - kPaneGap) continue;
+                set_section_value(out, name, L"Width", std::to_wstring(pane::narrowed_width(it.x, it.w, kPaneBarX - kPaneGap)));
+            }
+        }
+        end = section_end();
+        st.bar_id = max_id + 1;
+        wchar_t item[64];
+        swprintf_s(item, L"MenuItem%03d=LazyPaneBar\r\n", st.bar_id);
+        out.insert(end, item);
+        if (out.back() != L'\n') out += L"\r\n";
+        wchar_t bar[320];
+        swprintf_s(bar,
+                   L"\r\n[LazyPaneBar]\r\nMenuItemType=TEXTLIST\r\nPosition=%d,0\r\nWidth=%d\r\nHeight=%d\r\n"
+                   L"TextSetting=MediumTextLeft\r\nScrollBarSetting=ScrollBarSetting\r\nColumnOffset01=0\r\nSpacing=3\r\n",
+                   kPaneBarX, kPaneBarW, kPaneWindowH);
+        out += bar;
+    }
+    return st;
+}
+
 using FileOpen_t = int(__fastcall*)(void*, void*, const wchar_t*, int);
 using FileClose_t = void(__fastcall*)(void*, void*, int);
 using FileRead_t = int(__fastcall*)(void*, void*, int, char*, unsigned);
@@ -587,6 +717,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     int n = o_FileRead(svc, edx, handle, buf, bytes);
     const MenuFile kind = untrack(handle);
     if (kind == MenuFile::None) return n;  // not ours, or already spliced
+    if (kind == MenuFile::Options) {
+        std::lock_guard<std::mutex> lock(g_pane_mutex);
+        g_pane = PaneState{};  // stale state must not outlive an unspliced read
+    }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: menu ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
         if (kind == MenuFile::MenuSystem) {
@@ -607,18 +741,25 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     }
     const int mouse_id = splice_controls(out);
     const int tac_id = splice_gameplay_row(out);
+    const int draw_id = splice_draw_range_row(out);
+    PaneState pane_state = splice_graphics_pane(out);
     const size_t need = encode_ini(out, wide, buf, bytes);
     if (!need) {
         LOG("menu: no room to add Display Mode (%u bytes)", bytes);
         return n;
     }
+    {
+        std::lock_guard<std::mutex> lock(g_pane_mutex);
+        g_pane = std::move(pane_state);
+    }
     g_list_id = list_id;
+    g_draw_list_id = draw_id;
     g_mouse_list_id = mouse_id;
     g_tac_list_id = tac_id;
     g_hud_list_id = tac_id ? tac_id + 2 : 0;
     LOG("menu: added Display Mode as MenuItem%03d, Mouse Pointer and Pilot Twist as Controls MenuItem%03d and %03d, "
-        "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d (%d -> %zu bytes)",
-        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, n, need);
+        "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d, Draw Range as MenuItem%03d (%d -> %zu bytes)",
+        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, draw_id, n, need);
     return static_cast<int>(need);
 }
 
@@ -677,12 +818,68 @@ void fill_screen_list(void* list) {
     g_screen_selected = it == g_screen_numbers.end() ? 0 : static_cast<int>(it - g_screen_numbers.begin());
 }
 
+void fill_pane_bar(void* self) {
+    int bar_id = 0;
+    std::vector<pane::Line> lines;
+    {
+        std::lock_guard<std::mutex> lock(g_pane_mutex);
+        bar_id = g_pane.bar_id;
+        lines = g_pane.lines;
+    }
+    if (lines.empty() || !pane_menu_ok()) return;
+    void* menu = *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4);
+    if (!menu) return;
+    using GetItem_t = int(__fastcall*)(void*, void*, int, int, void**);
+    auto get = reinterpret_cast<GetItem_t>(vtable_slot(menu, kMenuGetItem));
+    const int top = pane::max_top(lines, kPaneWindowH);
+    if (bar_id) {
+        void* bar = nullptr;
+        get(menu, nullptr, bar_id, kBarIface, &bar);
+        if (bar) {
+            using Void_t = void(__fastcall*)(void*, void*);
+            using SetCell_t = void(__fastcall*)(void*, void*, int, int, const wchar_t*, int, int);
+            reinterpret_cast<Void_t>(vtable_slot(bar, kBarClear))(bar, nullptr);
+            const int fit = pane_bar_visible_rows(bar);
+            const int rows = (fit ? fit : kPaneWindowH / kPaneBarRowStep) + top;
+            for (int i = 0; i < rows; ++i) {
+                reinterpret_cast<SetCell_t>(vtable_slot(bar, kBarSetCell))(bar, nullptr, i, 0, L" ", 10, 0);
+            }
+            if (probe_output_dir()) LOG("options pane: bar visible %d, rows %d, wanted %d", fit, rows, top);
+        } else {
+            LOG("options pane: scroll bar item %d not found", bar_id);
+        }
+        if (bar) options_pane_open(self, bar_id, g_draw_list_id.load(), lines);
+    }
+    LOG("options pane: Graphics, %zu lines, %d fit, overflow %s", lines.size(), pane::fit_count(lines, kPaneWindowH),
+        top > 0 ? "yes" : "no");
+}
+
+/// Reads an Options.ini [GraphicsOptions] integer through the game's own ini object.
+int ini_read(const wchar_t* key, int def) {
+    void* ini = options_ini();
+    return ini ? reinterpret_cast<IniReadInt_t>(at_rva(g_opts, kIniReadIntRva))(ini, nullptr, kSection, key, def) : def;
+}
+
+void* list_by_id(void* self, int id);
+
 void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
     host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_Init(self, edx, a, b);
+    g_draw_ready = false;
+    if (void* draw = list_by_id(self, g_draw_list_id.load())) {
+        auto add_draw = reinterpret_cast<AddItem_t>(vtable_slot(draw, kListAddItem));
+        add_draw(draw, nullptr, L"Stock", static_cast<int>(config::DrawRange::Stock));
+        add_draw(draw, nullptr, L"Far", static_cast<int>(config::DrawRange::Far));
+        add_draw(draw, nullptr, L"Max", static_cast<int>(config::DrawRange::Max));
+        const int d = ini_read(L"DrawRange", static_cast<int>(config::DrawRange::Stock));
+        g_draw_selected = d >= 0 && d <= 2 ? d : 0;
+        g_draw_ready = true;
+        LOG("menu: Graphics page: DrawRange=%d", d);
+    }
     void* list = our_list(self);
     if (!list) {
         if (g_list_id.load()) LOG("menu: Display Mode list control %d not found", g_list_id.load());
+        fill_pane_bar(self);
         return;
     }
     auto add = reinterpret_cast<AddItem_t>(vtable_slot(list, kListAddItem));
@@ -694,8 +891,19 @@ void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
     g_selected = (v == static_cast<int>(config::DisplayMode::Borderless)) ? v : 0;
 
     if (void* screens = our_list(self, kScreenOffset)) fill_screen_list(screens);
+    fill_pane_bar(self);
     LOG("menu: Graphics page opened, DisplayMode=%d, Screen=%d (%zu screens)", g_selected,
         g_screen_numbers.empty() ? 0 : g_screen_numbers[g_screen_selected], g_screen_numbers.size());
+}
+
+/// Greys the Draw Range list and label under a preset Graphics Detail Level, as the stock code does for its own rows
+/// (its +0x4b10 does not know ours). The scroll pane sets them itself when it is open, so a row scrolled out stays inactive.
+void apply_draw_lock(void* self) {
+    const int draw = g_draw_list_id.load();
+    if (!draw || options_pane_reassert_locks()) return;
+    const bool on = detail_row_active(pane_detail_level(self));
+    pane_set_item_active(pane_item_object(self, draw), on);
+    pane_set_item_active(pane_item_object(self, draw + 1), on);
 }
 
 void __fastcall h_Refresh(void* self, void* edx) {
@@ -704,6 +912,32 @@ void __fastcall h_Refresh(void* self, void* edx) {
     if (void* list = our_list(self, kScreenOffset)) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_screen_selected);
     }
+    if (void* list = list_by_id(self, g_draw_list_id.load())) {
+        reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_draw_selected);
+    }
+    apply_draw_lock(self);
+}
+
+using GfxClick_t = void(__fastcall*)(void* page, void* edx, int item);
+GfxClick_t o_GfxClick = nullptr;
+
+/// A preset Graphics Detail Level sets Draw Range (Low and Normal Stock, High Far, Max Max). Customize leaves it as it is.
+void __fastcall h_GfxClick(void* self, void* edx, int item) {
+    o_GfxClick(self, edx, item);
+    if (item != 4 || !g_draw_ready) return;
+    const int level = pane_detail_level(self);
+    const int want = draw_range_for_level(level);
+    if (want >= 0) {
+        if (void* list = list_by_id(self, g_draw_list_id.load())) {
+            reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, want);
+            if (g_draw_selected != want) {
+                static const char* const kNames[] = {"Stock", "Far", "Max"};
+                g_draw_selected = want;
+                LOG("menu: detail level %d -> Draw Range %s", level, kNames[want]);
+            }
+        }
+    }
+    apply_draw_lock(self);
 }
 
 void __fastcall h_Changed(void* self, void* edx) {
@@ -716,6 +950,10 @@ void __fastcall h_Changed(void* self, void* edx) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
         if (sel >= 0 && sel < static_cast<int>(g_screen_numbers.size())) g_screen_selected = sel;
     }
+    if (void* list = list_by_id(self, g_draw_list_id.load())) {
+        const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
+        if (sel >= 0 && sel <= 2) g_draw_selected = sel;
+    }
 }
 
 // The page's resolution fields, saved by the stock Save as [GraphicsOptions] DisplayWidth/DisplayHeight. The exe
@@ -724,6 +962,16 @@ constexpr int kPageDisplayWidth = 0x10;
 constexpr int kPageDisplayHeight = 0x14;
 
 void __fastcall h_Exit(void* self, void* edx) {
+    options_pane_close();
+    if (g_draw_ready) {
+        g_draw_ready = false;
+        if (void* ini = options_ini()) {
+            reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva))(ini, nullptr, kSection, L"DrawRange",
+                                                                              g_draw_selected);
+            LOG("menu: saved [GraphicsOptions] DrawRange=%d", g_draw_selected);
+        }
+        config::set_draw_range(static_cast<config::DrawRange>(g_draw_selected));
+    }
     // Write before the stock Exit (which saves the stock keys and tears the page down).
     if (g_list_id.load()) {
         const int screen = g_screen_numbers.empty() ? 0 : g_screen_numbers[g_screen_selected];
@@ -995,6 +1243,7 @@ std::atomic<bool> g_text_done{false};
 const wchar_t* our_text(const wchar_t* key) {
     if (!key) return nullptr;
     if (wcscmp(key, kHintKey) == 0) return kHintText;
+    if (wcscmp(key, kDrawRangeHintKey) == 0) return L"Stock, Far or Max: towns, trees and objects stay visible further. Applies from the next flight.";
     if (wcscmp(key, kTacviewLabelKey) == 0) return L"Tacview Recording";
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
@@ -1045,6 +1294,7 @@ void hook_text_service() {
 }
 
 void hook_options_screen(HMODULE opts) {
+    options_pane_install_frame_hook();
     create_and_enable(at_rva(opts, kGfxInitRva), reinterpret_cast<void*>(&h_Init), reinterpret_cast<void**>(&o_Init),
                       "OptionsScreen Graphics Init");
     create_and_enable(at_rva(opts, kGfxRefreshRva), reinterpret_cast<void*>(&h_Refresh),
@@ -1053,6 +1303,8 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_Changed), "OptionsScreen Graphics Changed");
     create_and_enable(at_rva(opts, kGfxExitRva), reinterpret_cast<void*>(&h_Exit), reinterpret_cast<void**>(&o_Exit),
                       "OptionsScreen Graphics Exit");
+    create_and_enable(at_rva(opts, kGfxClickRva), reinterpret_cast<void*>(&h_GfxClick),
+                      reinterpret_cast<void**>(&o_GfxClick), "OptionsScreen Graphics Click");
     create_and_enable(at_rva(opts, kCtlInitRva), reinterpret_cast<void*>(&h_CtlInit),
                       reinterpret_cast<void**>(&o_CtlInit), "OptionsScreen Controls Init");
     create_and_enable(at_rva(opts, kCtlRefreshRva), reinterpret_cast<void*>(&h_CtlRefresh),
@@ -1073,9 +1325,9 @@ void hook_options_screen(HMODULE opts) {
                       reinterpret_cast<void**>(&o_GplExit), "OptionsScreen Gameplay Exit");
 }
 
-// Removes the 13 OptionsScreen hooks at this base; entries that don't exist are fine.
+// Removes the 14 OptionsScreen hooks at this base; entries that don't exist are fine.
 void remove_options_hooks(HMODULE base) {
-    for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kCtlInitRva, kCtlRefreshRva,
+    for (DWORD rva : {kGfxInitRva, kGfxRefreshRva, kGfxChangedRva, kGfxExitRva, kGfxClickRva, kCtlInitRva, kCtlRefreshRva,
                       kCtlChangedRva, kCtlExitRva, kCtlClickRva, kGplInitRva, kGplRefreshRva, kGplChangedRva, kGplExitRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
@@ -1135,6 +1387,13 @@ const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
 int lobby_hangar_return_item() { return g_hangar_return.load(); }
 int lobby_debrief_return_item() { return g_debrief_return.load(); }
 void lobby_debrief_closed() { g_debrief_return = 0; }
+
+bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines) {
+    std::lock_guard<std::mutex> lock(g_pane_mutex);
+    bar_id = g_pane.bar_id;
+    lines = g_pane.lines;
+    return !lines.empty();
+}
 
 bool install_menu_hooks() {
     HMODULE exe = GetModuleHandleW(nullptr);
