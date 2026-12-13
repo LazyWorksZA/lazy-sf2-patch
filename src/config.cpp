@@ -25,6 +25,8 @@ std::atomic<MouseMode> g_mouse{MouseMode::Cursor};
 std::atomic<int> g_tacview{-1};  // -1 = not loaded yet
 std::atomic<int> g_hud_clip{-1};  // -1 = not loaded yet
 std::atomic<DrawRange> g_draw_range{DrawRange::Stock};
+std::atomic<bool> g_aircraft_range{false};
+std::atomic<hooks::smart::Mode> g_smart_scaling{hooks::smart::Mode::Off};
 std::atomic<int> g_pilot_twist{-1};  // -1 = not loaded yet
 std::atomic<double> g_twist_angle{kPilotTwistAngleDefault};
 std::atomic<double> g_twist_lean{kPilotTwistLeanDefault};
@@ -123,6 +125,25 @@ BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
         static constexpr const char* kDrNames[] = {"Stock", "Far", "Max"};
         LOG("config: [GraphicsOptions] DrawRange %ls -> %s%s", dr_present ? dr : L"(not set)",
             kDrNames[static_cast<int>(g_draw_range.load())], d < 0 && dr_present ? " (invalid; use 0, 1 or 2)" : "");
+    }
+
+    {
+        wchar_t ar[32] = {};
+        const bool ar_present = !path.empty() && GetPrivateProfileStringW(L"GraphicsOptions", L"AircraftDrawRange", L"", ar,
+                                                                          static_cast<DWORD>(std::size(ar)), path.c_str()) > 0;
+        const int a = parse_choice_setting(ar_present ? ar : nullptr, 1);
+        g_aircraft_range = a == 1;
+        LOG("config: [GraphicsOptions] AircraftDrawRange %ls -> %s%s", ar_present ? ar : L"(not set)",
+            a == 1 ? "Extended" : "Stock", a < 0 && ar_present ? " (invalid; use 0 or 1)" : "");
+
+        wchar_t ss[32] = {};
+        const bool ss_present = !path.empty() && GetPrivateProfileStringW(L"OtherOptions", L"SmartScaling", L"", ss,
+                                                                          static_cast<DWORD>(std::size(ss)), path.c_str()) > 0;
+        const int m2 = parse_choice_setting(ss_present ? ss : nullptr, 2);
+        g_smart_scaling = m2 < 0 ? hooks::smart::Mode::Off : static_cast<hooks::smart::Mode>(m2);
+        static constexpr const char* kSsNames[] = {"Off", "On", "On, not up close"};
+        LOG("config: [OtherOptions] SmartScaling %ls -> %s%s", ss_present ? ss : L"(not set)",
+            kSsNames[static_cast<int>(g_smart_scaling.load())], m2 < 0 && ss_present ? " (invalid; use 0, 1 or 2)" : "");
     }
 
     g_tacview = read_int(path, L"OtherOptions", L"TacviewRecording", 0) == 1 ? 1 : 0;
@@ -243,6 +264,39 @@ void set_draw_range_session(DrawRange mode) {
     static constexpr const char* kNames[] = {"Stock", "Far", "Max"};
     g_draw_range.store(mode);
     LOG("config: Draw Range -> %s (probe, not saved)", kNames[static_cast<int>(mode)]);
+}
+
+bool aircraft_draw_range_extended() {
+    ensure_loaded();
+    return g_aircraft_range.load();
+}
+
+void set_aircraft_draw_range_extended(bool on) {
+    ensure_loaded();
+    if (g_aircraft_range.exchange(on) != on) LOG("config: Aircraft Draw Range -> %s", on ? "Extended" : "Stock");
+}
+
+hooks::smart::Mode smart_scaling() {
+    ensure_loaded();
+    return g_smart_scaling.load();
+}
+
+namespace {
+const char* smart_name(hooks::smart::Mode m) {
+    static constexpr const char* kNames[] = {"Off", "On", "On, not up close"};
+    return kNames[static_cast<int>(m)];
+}
+}  // namespace
+
+void set_smart_scaling(hooks::smart::Mode m) {
+    ensure_loaded();
+    if (g_smart_scaling.exchange(m) != m) LOG("config: Smart Scaling -> %s", smart_name(m));
+}
+
+void set_smart_scaling_session(hooks::smart::Mode m) {
+    ensure_loaded();
+    g_smart_scaling.store(m);
+    LOG("config: Smart Scaling -> %s (probe, not saved)", smart_name(m));
 }
 
 std::optional<hooks::head_fov::Settings> head_fov() {

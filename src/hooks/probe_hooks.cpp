@@ -21,6 +21,7 @@
 #include "hooks/hooks.h"
 #include "hooks/jet_layout.h"
 #include "hooks/probe_snap_logic.h"
+#include "hooks/smart_scale_logic.h"
 #include "hooks/terrain_export.h"
 #include "hooks/world_walk.h"
 #include "log.h"
@@ -383,13 +384,13 @@ bool game_in_front() {
 }
 
 // Ctrl+Shift hotkeys, game in front: D snapshot, P puppet, M missile, R recorder, T/Y replay, J/K jump, W/H pilot twist,
-// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg), U vantage point, V Draw Range switch.
+// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg), U vantage point, V Draw Range switch, B bench line-up.
 DWORD WINAPI hotkey_thread(LPVOID) {
     bool was_down = false, puppet_was_down = false, missile_was_down = false, rec_was_down = false,
          replay_was_down = false, rate_was_down = false, jump_was_down = false, nudge_was_down = false,
          twist_was_down = false, hold_was_down = false, destroy_was_down = false, place_was_down = false,
          lock_was_down = false, ai_lock_was_down = false, handover_was_down = false, mask_was_down = false,
-         vantage_was_down = false, range_was_down = false;
+         vantage_was_down = false, range_was_down = false, scale_was_down = false, bench_was_down = false;
     for (;;) {
         Sleep(50);
         const bool mods = (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
@@ -454,6 +455,12 @@ DWORD WINAPI hotkey_thread(LPVOID) {
             draw_range_probe_reset_window();
         }
         range_was_down = range_down;
+        const bool bench_down = mods && (GetAsyncKeyState('B') & 0x8000);
+        if (bench_down && !bench_was_down) bench_lineup_request();
+        bench_was_down = bench_down;
+        const bool scale_down = mods && (GetAsyncKeyState('S') & 0x8000);
+        if (scale_down && !scale_was_down) config::set_smart_scaling_session(smart::next_mode(config::smart_scaling()));
+        scale_was_down = scale_down;
     }
 }
 
@@ -529,6 +536,7 @@ void probe_on_modules_loaded() {
     replay_on_modules_loaded();    // likewise
     player_jump_on_modules_loaded();
     lock_probe_on_modules_loaded();
+    bench_lineup_on_modules_loaded();
     step_order_on_modules_loaded();
     handover_on_modules_loaded();  // the handover probe (Ctrl+Shift+C) and the client's paced offer
     g_snapshot = scan_highest_snapshot();

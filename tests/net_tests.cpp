@@ -85,10 +85,14 @@
 #include "hooks/pilot_twist_math.h"
 #include "hooks/hud_clip_logic.h"
 #include "hooks/draw_range_row.h"
+#include "hooks/aircraft_range_row.h"
 #include "hooks/draw_range_menu_logic.h"
 #include "hooks/draw_range_logic.h"
 #include "hooks/tile_caps_logic.h"
+#include "hooks/smart_scale_logic.h"
+#include "hooks/bench_lineup_logic.h"
 #include "hooks/options_pane_logic.h"
+#include "hooks/options_pane_splice.h"
 #include "hooks/head_fov_logic.h"
 #include "hooks/head_tracking_fields.h"
 #include "hooks/briefing_seat_logic.h"
@@ -2500,6 +2504,26 @@ void draw_range_row_tests() {
     std::wstring last = L"[GraphicsOptionsSubMenu]\r\nMenuItem005=X";
     expect(h::splice_draw_range_row(last) == 6 && last.find(L"MenuItem006=DrawRangeList") != std::wstring::npos,
            "draw range: page as last section without a final newline");
+
+    std::wstring a = t;
+    const int aid = h::splice_aircraft_range_row(a);
+    expect(aid == id + 2, "aircraft range: list id follows the Draw Range row");
+    expect(a.find(L"MenuItem005=AircraftRangeList\r\nMenuItem006=AircraftRangeText\r\n") != std::wstring::npos &&
+               a.find(L"MenuItem005=AircraftRangeList") < a.find(L"[AspectList]"),
+           "aircraft range: two new MenuItem lines in the page section");
+    expect(a.find(L"[AircraftRangeList]\r\nMenuItemType=LIST\r\nPosition=200,495\r\nWidth=240\r\nHeight=22\r\n"
+                  L"ListFieldSetting=MediumListField\r\nDropDownListSize=10\r\nInfoTextSetting=InfoTextSetting\r\n"
+                  L"InfoTextStringID=TXT_LAZY_AIRCRAFTRANGE_INFO\r\n") != std::wstring::npos,
+           "aircraft range: LIST at y=495");
+    expect(a.find(L"[AircraftRangeText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
+                  L"TextStringID=Aircraft Draw Range\r\nTextPosition=0,498\r\n") != std::wstring::npos,
+           "aircraft range: TEXT says Aircraft Draw Range");
+    expect(std::wstring(h::kAircraftRangeHintKey) == L"TXT_LAZY_AIRCRAFTRANGE_INFO", "aircraft range: hint key");
+    std::wstring a_again = a;
+    expect(h::splice_aircraft_range_row(a_again) == 0 && a_again == a, "aircraft range: second splice does nothing");
+    std::wstring a_other = L"[Foo]\r\nMenuItem001=A\r\n";
+    expect(h::splice_aircraft_range_row(a_other) == 0 && a_other == L"[Foo]\r\nMenuItem001=A\r\n",
+           "aircraft range: no Graphics page -> unchanged");
 }
 
 void modal_pump_logic_tests() {
@@ -3868,7 +3892,7 @@ void gameplay_row_splice_tests() {
     expect(id == 33, "row takes the next free Gameplay MenuItem ID");
     auto has = [&](const wchar_t* needle) { return t.find(needle) != std::wstring::npos; };
     expect(has(L"MenuItem032=FuelUsageText\r\nMenuItem033=TacviewRecordingList\r\nMenuItem034=TacviewRecordingText\r\nMenuItem035=HudClipList\r\nMenuItem036=HudClipText\r\n"
-               L"Position=550,180\r\n"),
+               L"MenuItem037=SmartScalingList\r\nMenuItem038=SmartScalingText\r\nPosition=550,180\r\n"),
            "row items appended after the last Gameplay item, ids unique");
     expect(has(L"[TacviewRecordingList]\r\nMenuItemType=LIST\r\nPosition=200,400\r\nWidth=240\r\nHeight=22\r\n"
                L"ListFieldSetting=MediumListField\r\n") &&
@@ -3890,6 +3914,12 @@ void gameplay_row_splice_tests() {
     expect(has(L"[HudClipText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
                L"TextStringID=TXT_LAZY_HUD_CLIP\r\nTextPosition=0,438\r\n"),
            "HUD Clip text at 0,438");
+    expect(has(L"[SmartScalingList]\r\nMenuItemType=LIST\r\nPosition=200,470\r\nWidth=240\r\nHeight=22\r\n"
+               L"ListFieldSetting=MediumListField\r\nDropDownListSize=10\r\nInfoTextSetting=InfoTextSetting\r\n"
+               L"InfoTextStringID=TXT_LAZY_SMART_SCALING_INFO\r\n") &&
+               has(L"[SmartScalingText]\r\nMenuItemType=TEXT\r\nTextSetting=MediumTextLeft\r\n"
+                   L"TextStringID=TXT_LAZY_SMART_SCALING\r\nTextPosition=0,473\r\n"),
+           "gameplay splice adds Smart Scaling row: list at 200,470, text at 0,473, ids returned+4 and +5");
     const std::wstring once = t;
     expect(LazyWorks::SF2Patch::hooks::splice_gameplay_row(t) == 0 && t == once, "second splice is refused, text unchanged");
     std::wstring bad = L"[OptionsScreen]\r\n";
@@ -10324,6 +10354,86 @@ void head_fov_tests() {
     const hf::Settings s43 = hf::stock_settings(4 / 3.0);
     expect(s43.min_deg == 15 && s43.default_deg == 60 && s43.max_deg == 120 && s43.speed == 60 && s43.dead_zone == 0,
            "head fov stock settings: 4:3");
+}
+
+void options_pane_splice_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    namespace pn = LazyWorks::SF2Patch::hooks::pane;
+    std::printf("options pane splice\n");
+    auto row = [](int id, int y) {
+        wchar_t b[640];
+        swprintf(b, 640,
+                 L"MenuItem%03d=L%d\r\nMenuItem%03d=T%d\r\n", id, y, id + 1, y);
+        return std::wstring(b);
+    };
+    auto sections = [](int y) {
+        wchar_t b[640];
+        swprintf(b, 640,
+                 L"\r\n[L%d]\r\nMenuItemType=LIST\r\nPosition=200,%d\r\nWidth=240\r\nHeight=22\r\n"
+                 L"\r\n[T%d]\r\nMenuItemType=TEXT\r\nTextStringID=Row\r\nTextPosition=0,%d\r\n",
+                 y, y, y, y + 3);
+        return std::wstring(b);
+    };
+    auto gameplay = [&](bool with470) {
+        std::vector<int> ys = {0, 100, 200, 300, 400, 435};
+        if (with470) ys.push_back(470);
+        std::wstring t = L"[GameplayOptionsSubMenu]\r\nHeight=460\r\n";
+        for (size_t i = 0; i < ys.size(); ++i) t += row(static_cast<int>(2 * i + 1), ys[i]);
+        for (int y : ys) t += sections(y);
+        return t;
+    };
+    {
+        std::wstring t = gameplay(true);
+        const pn::PaneState st = h::splice_options_pane(t, L"GameplayOptionsSubMenu", 460, L"LazyGameplayPaneBar", true);
+        expect(st.bar_id == 15, "gameplay pane: bar id follows the highest MenuItem");
+        const size_t bar = t.find(L"[LazyGameplayPaneBar]");
+        expect(bar != std::wstring::npos && t.find(L"Position=434,0", bar) != std::wstring::npos &&
+                   t.find(L"Height=460", bar) != std::wstring::npos && t.find(L"MenuItem015=LazyGameplayPaneBar") != std::wstring::npos,
+               "gameplay pane: bar section with Position=434,0 and Height=460");
+        expect(t.find(L"[LazyPaneBar]") == std::wstring::npos, "gameplay pane: the Graphics bar section is not used");
+        expect(!st.lines.empty(), "gameplay pane: lines kept");
+        expect(t.find(L"Width=240") == std::wstring::npos && t.find(L"Width=226") != std::wstring::npos,
+               "gameplay pane: lists reaching under the bar are narrowed");
+        std::wstring again = t;
+        const pn::PaneState st2 = h::splice_options_pane(again, L"GameplayOptionsSubMenu", 460, L"LazyGameplayPaneBar", true);
+        expect(st2.bar_id == 0 && again == t, "gameplay pane: a second splice adds no second bar");
+    }
+    {
+        std::wstring t = gameplay(false);
+        const std::wstring before = t;
+        const pn::PaneState st = h::splice_options_pane(t, L"GameplayOptionsSubMenu", 460, L"LazyGameplayPaneBar", true);
+        expect(st.bar_id == 0 && t == before, "gameplay pane: rows that fit -> no bar, text unchanged");
+    }
+    {
+        const std::wstring gfx = L"[GraphicsOptionsSubMenu]\r\nMenuItem001=L0\r\nMenuItem002=L470\r\n" + sections(0) + sections(470);
+        std::wstring t = gfx;
+        const pn::PaneState st = h::splice_options_pane(t, L"GraphicsOptionsSubMenu", 460, L"LazyPaneBar", true);
+        expect(st.bar_id == 3 && t.find(L"[LazyPaneBar]") != std::wstring::npos &&
+                   t.find(L"MenuItem003=LazyPaneBar") != std::wstring::npos,
+               "graphics pane: overflowing page gets [LazyPaneBar] through the generalized splice");
+        std::wstring u = gfx;
+        const pn::PaneState bad = h::splice_options_pane(u, L"GraphicsOptionsSubMenu", 460, L"LazyPaneBar", false);
+        expect(bad.bar_id == 0 && bad.menu_mismatch && bad.lines.empty() && u.find(L"LazyPaneBar") == std::wstring::npos,
+               "graphics pane: unexpected MenuSystem build -> no bar, mismatch flagged");
+    }
+    {
+        expect(h::section_height(L"[GameplayOptionsSubMenu]\r\nHeight=388\r\n", L"GameplayOptionsSubMenu", 460) == 388,
+               "section height: read from the section");
+        expect(h::section_height(L"[GameplayOptionsSubMenu]\r\nMenuItem001=A\r\n", L"GameplayOptionsSubMenu", 460) == 460,
+               "section height: missing -> fallback");
+    }
+    {
+        expect(pn::input_target(false, false) == -1 && pn::input_target(true, false) == 0 && pn::input_target(false, true) == 1,
+               "input target: the shown page's driver gets wheel and keys, none when neither is shown");
+        expect(pn::input_target(true, true) == 0, "input target: both flagged shown -> the first only");
+        using A = pn::HideAction;
+        expect(pn::hide_action(false, -1) == A::SaveAndDeactivate, "hide step: shown -> hidden saves and deactivates");
+        expect(pn::hide_action(true, 1) == A::Restore && pn::hide_action(true, 0) == A::Restore,
+               "hide step: hidden -> shown restores the saved state");
+        expect(pn::hide_action(true, -1) == A::None, "hide step: never hidden stays untouched");
+        expect(pn::hide_action(false, 1) == A::None && pn::hide_action(false, 0) == A::None,
+               "hide step: already hidden is not saved twice");
+    }
 }
 
 void options_pane_tests() {
@@ -19595,6 +19705,76 @@ void log_history_tests() {
     expect(to_prune(f, 3).size() == 9, "prune: custom keep");
 }
 
+void test_bench_lineup_logic() {
+    using namespace LazyWorks::SF2Patch::hooks::bench;
+    int a = 0, b = 0;
+    expect(!state_is_stale(nullptr, &a), "bench: nothing held is not stale");
+    expect(!state_is_stale(&a, &a), "bench: same player is not stale");
+    expect(state_is_stale(&a, &b), "bench: another player object is stale");
+}
+
+void test_smart_scale_logic() {
+    using namespace LazyWorks::SF2Patch::hooks::smart;
+    auto close_to = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
+    expect(close_to(scale_for(Mode::On, 10000, 73.7f, 2560), 2.105f), "74 deg 10 km");
+    expect(close_to(scale_for(Mode::On, 10000, 104.8f, 2560), 2.994f), "105 deg 10 km");
+    expect(scale_for(Mode::On, 10000, 22.7f, 2560) == 1.0f, "zoomed in never below 1");
+    expect(scale_for(Mode::On, 500, 73.7f, 2560) == 1.0f, "74 deg 500 m");
+    expect(close_to(scale_for(Mode::On, 1000, 104.8f, 2560), 1.317f), "fade below 1.8 km");
+    expect(scale_for(Mode::On, 12000, 104.8f, 2560) == scale_for(Mode::On, 30000, 104.8f, 2560), "peak hold past 31.2 kft");
+    expect(scale_for(Mode::On, 30000, 150.0f, 640) == 10.0f, "cap 10");
+    expect(scale_for(Mode::NotUpClose, 999, 104.8f, 2560) == 1.0f, "1x inside 1 km");
+    expect(close_to(scale_for(Mode::NotUpClose, 1001, 104.8f, 2560), 1.0f), "no jump at 1 km");
+    expect(close_to(scale_for(Mode::NotUpClose, 1414.4f, 104.8f, 2560), 1.357f), "half way at 1414 m");
+    expect(scale_for(Mode::NotUpClose, 2000, 104.8f, 2560) == scale_for(Mode::On, 2000, 104.8f, 2560), "same as On past 1829 m");
+    expect(scale_for(Mode::Off, 10000, 104.8f, 2560) == 1.0f, "off");
+    expect(scale_for(Mode::On, 10000, 0.0f, 2560) == 1.0f && scale_for(Mode::On, 10000, 104.8f, 0) == 1.0f, "bad camera");
+    expect(scale_for(Mode::On, std::numeric_limits<float>::quiet_NaN(), 104.8f, 2560) == 1.0f, "NaN distance");
+    expect(range_for(false, 1e10f, 22000) == Range::Stock, "stock range");
+    expect(range_for(true, 21000.f * 21000.f, 22000) == Range::Foreground, "inside fg far");
+    expect(range_for(true, 23000.f * 23000.f, 22000) == Range::Far, "past fg far");
+    expect(range_for(true, 40000.f * 40000.f, 22000) == Range::Out, "40 km and beyond");
+    expect(range_for(true, 23000.f * 23000.f, 0) == Range::Foreground, "range_split_without_fg_far");
+    expect(is_mirror_viewport(0, 0, 512, 512) && !is_mirror_viewport(0, 0, 2560, 1440), "mirror viewport");
+    float o[3] = {10, 0, 0}, p[3] = {12, 1, 0}, out[3];
+    scale_about(o, p, 3.0f, out);
+    expect(out[0] == 16 && out[1] == 3 && out[2] == 0, "scale about origin");
+    AircraftSet set;
+    int a, b;
+    set.note(&a, 5);
+    expect(set.contains(&a, 5) && set.contains(&a, 6) && !set.contains(&b, 5), "noted this or last frame");
+    expect(!set.contains(&a, 7), "aircraft_set_forgets_stale");
+    {
+        AircraftSet full;
+        std::vector<int> ids(257);
+        for (int i = 0; i < 256; ++i) full.note(&ids[i], 1);
+        full.note(&ids[256], 3);
+        expect(full.contains(&ids[256], 3), "aircraft set reuses stale slots");
+    }
+    {
+        float rot[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1}, r2[9];
+        scale_rotation(rot, 2.5f, r2);
+        expect(r2[0] == 2.5f && r2[4] == 2.5f && r2[8] == 2.5f && r2[1] == 0 && r2[5] == 0, "scale rotation");
+        expect(scale_or_forced(0.0f, Mode::On, 10000, 73.7f, 2560) == scale_for(Mode::On, 10000, 73.7f, 2560), "no force: curve");
+        expect(scale_or_forced(4.0f, Mode::Off, 2000, 73.7f, 2560) == 4.0f, "force beats the mode");
+        expect(scale_or_forced(4.0f, Mode::On, 1500, 73.7f, 2560) == scale_for(Mode::On, 1500, 73.7f, 2560), "force only past 1500 m");
+        expect(scale_or_forced(1.0f, Mode::On, 10000, 73.7f, 2560) == scale_for(Mode::On, 10000, 73.7f, 2560), "force of 1 is no force");
+    }
+    expect(next_mode(Mode::Off) == Mode::On && next_mode(Mode::On) == Mode::NotUpClose && next_mode(Mode::NotUpClose) == Mode::Off, "smart mode cycle");
+    set.clear();
+    expect(!set.contains(&a, 5), "aircraft set clear");
+    FarList farlist;
+    int m[65];
+    for (int i = 0; i < 64; ++i) farlist.add(&m[i], 10);
+    expect(!farlist.add(&m[64], 10) && farlist.size() == 64, "far_list_full");
+    expect(!farlist.add(&m[0], 10), "far list no duplicates");
+    expect(farlist.fresh(0, 10) && farlist.fresh(0, 11) && !farlist.fresh(0, 12), "far list entry from two frames back is stale");
+    farlist.add(&m[0], 12);
+    expect(farlist.fresh(0, 12), "far list re-add refreshes the frame");
+    farlist.clear();
+    expect(farlist.size() == 0, "far list clear");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -19606,6 +19786,8 @@ int main(int argc, char** argv) {
         return finish();
     }
     mod_screen_splice_tests();
+    test_smart_scale_logic();
+    test_bench_lineup_logic();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();
@@ -19790,6 +19972,7 @@ int main(int argc, char** argv) {
     pilot_twist_settings_tests();
     hud_clip_logic_tests();
     options_pane_tests();
+    options_pane_splice_tests();
     head_fov_tests();
     head_tracking_fields_tests();
     jet_census_tests();
