@@ -5,11 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-## 1.2.5 (2026-12-13)
-
-- **Aircraft Draw Range** in Options > Graphics (Stock or Extended, default Stock): Extended draws other aircraft out to 40 km at their true size. Stock stops at about 13 km. The row does not follow the Graphics Detail Level. A change applies from the next flight.
-- **Smart Scaling** in Options > Gameplay (Off, On, or On, not up close, default Off): distant aircraft are drawn larger, so they are as easy to see as in real life. The size follows the Sanpat v2 curve, based on G. Serfoss (2003, DTIC ADA414893), and depends on the distance, the field of view and the screen width. The factor is at most 10. "Not up close" keeps true size inside 1 km. Only aircraft are scaled. Each player's own choice applies, also in multiplayer. The two options work best together. See the manual for the sources.
-
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
@@ -22,6 +17,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Player features
 
+- **Aircraft Draw Range and Smart Scaling** (also in 1.2.5, see below). In multiplayer, each pilot's own choice applies.
 - **Logs of earlier sessions are kept.** At each start the previous `lazysf2.log` is copied to `%LOCALAPPDATA%\LazySF2Patch\logs\` as `lazysf2-YYYYMMDD-HHMMSS.log` (the time the session ended). The last 10 (at most 50 MB) are kept, so you can send the log of an earlier session.
 - **Control bindings stay on their own device** (also in 1.2.1, see below).
 - **Draw Range** in Options > Graphics and a **scrolling Graphics page** (also in 1.2.3, see below).
@@ -124,6 +120,11 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
 - **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
 et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+
+## 1.2.5 (2026-12-13)
+
+- **Aircraft Draw Range** in Options > Graphics (Stock or Extended, default Stock): Extended draws other aircraft out to 40 km at their true size. Stock stops at about 13 km. The row does not follow the Graphics Detail Level. A change applies from the next flight.
+- **Smart Scaling** in Options > Gameplay (Off, On, or On, not up close, default Off): distant aircraft are drawn larger, so they are as easy to see as in real life. The size follows the Sanpat v2 curve, based on G. Serfoss (2003, DTIC ADA414893), and depends on the distance, the field of view and the screen width. The factor is at most 10. "Not up close" keeps true size inside 1 km. Only aircraft are scaled. Each player's own choice applies. The two options work best together. See the manual for the sources.
 
 ## 1.2.4 (2026-12-13)
 
