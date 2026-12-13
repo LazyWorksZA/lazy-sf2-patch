@@ -147,7 +147,8 @@ void TacviewWriter::close(bool wait_and_detach, const char* why) {
 void TacviewWriter::log_summary(uint64_t transforms, uint64_t bytes, const char* why, uint64_t structures,
                                 uint64_t structures_skipped, uint64_t structures_destroyed, uint64_t destroyed_events,
                                 uint64_t lock_changes, uint64_t ground_by_table, uint64_t ground_by_role,
-                                uint64_t ground_by_rules) {
+                                uint64_t ground_by_rules, uint64_t hit_events, uint64_t hit_aircraft,
+                                uint64_t hits_dropped) {
     if (summary_logged_.exchange(true)) return;
     char line[640];
     const std::string shown = narrow(display_ ? display_(path()) : path());
@@ -179,6 +180,12 @@ void TacviewWriter::log_summary(uint64_t transforms, uint64_t bytes, const char*
                       static_cast<unsigned long long>(ground_by_rules));
         log_(g);
     }
+    char h[160];
+    int k = std::snprintf(h, sizeof(h), "tacview: hits: %llu events on %llu aircraft",
+                          static_cast<unsigned long long>(hit_events), static_cast<unsigned long long>(hit_aircraft));
+    if (k > 0 && static_cast<size_t>(k) < sizeof(h) && hits_dropped)
+        std::snprintf(h + k, sizeof(h) - static_cast<size_t>(k), ", %llu dropped", static_cast<unsigned long long>(hits_dropped));
+    log_(h);
 }
 
 // The writer thread was killed (process exit). Appends the ring's frames through a fresh core, up to the cap, and
@@ -353,7 +360,8 @@ void TacviewWriter::run() {
     log_summary(core.stats().transforms, on_disk, why_.load(std::memory_order_relaxed), core.stats().structures,
                 core.stats().structures_skipped, core.stats().structures_destroyed, core.stats().destroyed_events,
                 core.stats().lock_changes, core.stats().ground_by_table, core.stats().ground_by_role,
-                core.stats().ground_by_rules);
+                core.stats().ground_by_rules, core.stats().hit_events, core.stats().hit_aircraft,
+                core.stats().hits_dropped);
     // Hand the closed file to the background compressor: this thread, and so the next recording, never waits for it.
     if (!failed && !no_zip_.load(std::memory_order_acquire)) zip_queue_submit(path, log_, display_);
     finished_.store(true, std::memory_order_release);

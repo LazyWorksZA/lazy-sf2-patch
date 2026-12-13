@@ -71,6 +71,8 @@ void append_removal(std::string& out, uint32_t id);
 void append_lock(std::string& out, uint32_t id, uint32_t target);
 /// <summary>"0,Event=Destroyed|id|\n": a global event naming one object (hex id).</summary>
 void append_event_destroyed(std::string& out, uint32_t id);
+/// <summary>"0,Event=Message|victim|attacker|text\n" (hex ids); attacker 0 leaves it out. The text is escaped.</summary>
+void append_event_message(std::string& out, uint32_t victim, uint32_t attacker, const char* text);
 /// <summary>
 /// "id,T=Lon|Lat|Alt|Roll|Pitch|Yaw|U|V|Heading" without the newline (the caller may append properties first).
 /// pos is (east, north, up) in metres, ang is (pitch, heading, roll) in radians as the game keeps them:

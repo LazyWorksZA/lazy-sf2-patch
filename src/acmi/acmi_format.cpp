@@ -152,6 +152,17 @@ void append_event_destroyed(std::string& out, uint32_t id) {
     out += b;
 }
 
+void append_event_message(std::string& out, uint32_t victim, uint32_t attacker, const char* text) {
+    char b[48];
+    if (attacker)
+        std::snprintf(b, sizeof(b), "0,Event=Message|%x|%x|", victim, attacker);
+    else
+        std::snprintf(b, sizeof(b), "0,Event=Message|%x|", victim);
+    out += b;
+    append_escaped(out, text);
+    out += '\n';
+}
+
 void format_transform(TransformText& out, const double pos[3], const float ang[3], const Mapping& m) {
     const double heading = norm_deg(static_cast<double>(ang[1]) * kRadToDeg);
     out.f[0] = num(pos[0] * m.lon_scale, 9);

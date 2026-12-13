@@ -19275,6 +19275,86 @@ void remote_wheels_tests() {
     expect(!ground_state_needed(0xffffffffu, 0u), "remote wheels: mask not read yet: never");
 }
 
+void hit_event_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    using LazyWorks::SF2Patch::hooks::AircraftSide;
+    {
+        std::string s;
+        append_event_message(s, 0x1a, 0, "a,b");
+        expect(s == "0,Event=Message|1a|a\\,b\n", "acmi format: message event");
+        std::string s2;
+        append_event_message(s2, 0x1a, 0xff, "on fire");
+        expect(s2 == "0,Event=Message|1a|ff|on fire\n", "acmi format: message event with attacker");
+    }
+    auto id_of = [](const std::string& o, const char* name) {
+        const size_t at = o.find(std::string("Name=") + name);
+        if (at == std::string::npos) return std::string();
+        const size_t start = o.rfind('\n', at) == std::string::npos ? 0 : o.rfind('\n', at) + 1;
+        return o.substr(start, o.find(",T=", start) - start);
+    };
+    auto hit = [](uint64_t victim, uint8_t pclass, uint64_t pseq, const char* text, double t) {
+        TacviewRec r = make_rec(victim, false, AircraftSide::Friendly, text, t, 0, 0, 0, 0, 0, 0);
+        r.kind = TacviewRec::kHit;
+        r.parent_class = pclass;
+        r.parent_seq = pseq;
+        return r;
+    };
+    auto start = [&](TacviewCore& c, std::string& id7, std::string& id3) {
+        std::string o;
+        c.add(make_rec(7, false, AircraftSide::Friendly, "Viper", 1.0, 1000, 2000, 3000, 0, 0, 0));
+        TacviewRec g = make_rec(3, false, AircraftSide::Enemy, "ZSU-23-4", 1.0, 5000, 5000, 0, 0, 0, 0);
+        g.obj_class = TacviewRec::kGroundStatic;
+        c.add(g);
+        c.end_frame(1.0, o, TacviewRec::kSeriesAll);
+        id7 = id_of(o, "Viper");
+        id3 = id_of(o, "ZSU-23-4");
+        return o;
+    };
+    TacviewCoreConfig cfg;
+    cfg.ref_lat = -4.5;
+    cfg.ref_lon = -25.0;
+    {
+        TacviewCore c{cfg};
+        std::string id7, id3;
+        start(c, id7, id3);
+        expect(!id7.empty() && !id3.empty() && id7 != id3, "tacview core: hit test ids found");
+        std::string o2;
+        c.add(hit(7, TacviewRec::kGroundStatic, 3, "left wing damaged", 1.1));
+        c.end_frame(1.1, o2, 0);
+        expect(o2.find("0,Event=Message|" + id7 + "|" + id3 + "|left wing damaged\n") != std::string::npos &&
+                   c.stats().hit_events == 1 && c.stats().hit_aircraft == 1,
+               "tacview core: hit, attacker known");
+        expect(o2.find("-" + id7) == std::string::npos, "tacview core: hit keeps the victim");
+        std::string o3;
+        c.add(hit(7, TacviewRec::kGroundStatic, 3, "right wing damaged", 1.2));
+        c.end_frame(1.2, o3, 0);
+        expect(c.stats().hit_events == 2 && c.stats().hit_aircraft == 1, "tacview core: hits counted per aircraft");
+    }
+    {
+        TacviewCore c{cfg};
+        std::string id7, id3;
+        start(c, id7, id3);
+        std::string o2;
+        c.add(hit(7, TacviewRec::kAircraft, 0, "on fire", 1.1));
+        c.end_frame(1.1, o2, 0);
+        expect(o2.find("0,Event=Message|" + id7 + "|on fire\n") != std::string::npos, "tacview core: hit, attacker unknown");
+        std::string o3;
+        c.add(hit(7, TacviewRec::kAircraft, 99, "on fire", 1.2));
+        c.end_frame(1.2, o3, 0);
+        expect(o3.find("0,Event=Message|" + id7 + "|on fire\n") != std::string::npos, "tacview core: hit, attacker never added");
+    }
+    {
+        TacviewCore c{cfg};
+        std::string id7, id3;
+        start(c, id7, id3);
+        std::string o2;
+        c.add(hit(8, TacviewRec::kAircraft, 0, "on fire", 1.1));
+        c.end_frame(1.1, o2, 0);
+        expect(o2.find("Event=Message") == std::string::npos && c.stats().hits_dropped == 1 && c.stats().hit_events == 0,
+               "tacview core: unknown victim");
+    }
+}
+
 void ground_choice_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     using LazyWorks::SF2Patch::hooks::AircraftSide;
@@ -19824,6 +19904,7 @@ int main(int argc, char** argv) {
     ground_table_tests();
     ground_proof_recording();
     ground_choice_tests();
+    hit_event_tests();
 
     return finish();
 }

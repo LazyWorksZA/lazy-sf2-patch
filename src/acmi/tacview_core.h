@@ -42,6 +42,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "acmi/acmi_format.h"
@@ -69,7 +70,7 @@ constexpr size_t kRecTypeChars = 31;  // aircraft type name (Tacview model key),
 
 /// <summary>One object's state in a frame, as copied by the game thread: plain data.</summary>
 struct TacviewRec {
-    static constexpr uint8_t kObject = 0, kEndFrame = 1;
+    static constexpr uint8_t kObject = 0, kEndFrame = 1, kHit = 2;
     static constexpr uint8_t kAircraft = 0, kMissile = 1, kBomb = 2, kRocket = 3;
     static constexpr uint8_t kGroundStatic = 4, kGroundVehicle = 5, kShip = 6, kFlare = 7, kChaff = 8, kBullet = 9,
                              kAerodrome = 10, kStructure = 11, kBridge = 12, kStorage = 13;
@@ -99,7 +100,7 @@ struct TacviewRec {
             default: return kSeriesWeapon;
         }
     }
-    uint8_t kind = kObject;  // kObject, or kEndFrame (then only t is used)
+    uint8_t kind = kObject;  // kObject, kEndFrame (then only t is used), or kHit (an aircraft damage event)
     uint8_t side = 0;        // hooks::AircraftSide
     uint8_t is_player = 0;
     uint8_t obj_class = kAircraft;  // kAircraft, kMissile, kBomb, kRocket, kGroundStatic ... kChaff
@@ -148,6 +149,9 @@ struct TacviewCoreStats {
     uint64_t ground_by_table = 0;  // ground objects and structures described from a table row
     uint64_t ground_by_role = 0;   // ... from the game role (no row)
     uint64_t ground_by_rules = 0;  // ... from the word rules (no row, no role)
+    uint64_t hit_events = 0;    // Message events written for damage to aircraft
+    uint64_t hit_aircraft = 0;  // distinct aircraft that were hit
+    uint64_t hits_dropped = 0;  // hits whose aircraft is unknown to the core
 };
 
 class TacviewCore {
@@ -156,7 +160,7 @@ public:
 
     /// <summary>"FileType...Title" text. reference_time is the real UTC start, e.g. 2026-11-24T20:15:00Z.</summary>
     void header(std::string& out, const char* reference_time) const;
-    /// <summary>One object of the current frame. Only kObject records.</summary>
+    /// <summary>One object of the current frame, or a hit: seq is the victim aircraft, the parent the attacker, name the text.</summary>
     void add(const TacviewRec& r);
     /// <summary>
     /// Ends the frame at game time t and appends its text to out. Only objects of the series in series_mask can be
@@ -210,6 +214,7 @@ private:
     std::vector<uint32_t> dead_statics_;  // destroyed in the current frame: removed at its end
     std::unordered_map<uint64_t, size_t> static_index_;  // seq to index in statics_
     void add_structure(const TacviewRec& r);
+    void add_hit(const TacviewRec& r);
     /// <summary>Sets p.type, p.name and p.shape of a ground object or structure: the table row, else the game role, else the word rules.</summary>
     void describe_ground(const TacviewRec& r, const char* name, const char* role, ObjectProps& p);
     std::string pending_;  // transform lines of the current frame
@@ -223,7 +228,8 @@ private:
     std::vector<Explosion> explosions_;
     uint32_t next_explosion_ = 1;
     void add_explosion(const double pos[3], double radius, double t);
-    std::string events_;   // Destroyed events of the current frame: written before the removals
+    std::unordered_set<uint64_t> hit_victims_;
+    std::string events_;   // Destroyed and hit events of the current frame: written before the removals
     uint64_t frame_no_ = 1;
     bool have_t0_ = false;
     double t0_ = 0;

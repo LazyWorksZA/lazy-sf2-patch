@@ -38,6 +38,10 @@ void TacviewCore::seed_time(double t0, long long last_ms) {
 }
 
 void TacviewCore::add(const TacviewRec& r) {
+    if (r.kind == TacviewRec::kHit) {
+        add_hit(r);
+        return;
+    }
     if (r.kind != TacviewRec::kObject) return;
     // Each family has its own seq counter: the family is part of the identity.
     const auto family = TacviewRec::family_of(r.obj_class);
@@ -218,6 +222,41 @@ void TacviewCore::resolve_locks() {
         append_lock(locks_, s.id, target);
         ++stats_.lock_changes;
     }
+}
+
+void TacviewCore::add_hit(const TacviewRec& r) {
+    uint32_t victim = 0;
+    for (const State& o : objs_) {
+        if (o.seq == r.seq && TacviewRec::family_of(o.obj_class) == TacviewRec::Family::Aircraft) {
+            victim = o.id;
+            break;
+        }
+    }
+    if (!victim) {
+        ++stats_.hits_dropped;
+        return;
+    }
+    uint32_t attacker = 0;
+    if (r.parent_seq) {
+        const auto family = TacviewRec::family_of(r.parent_class);
+        if (family == TacviewRec::Family::Structure) {
+            const auto it = static_index_.find(r.parent_seq);
+            if (it != static_index_.end()) attacker = statics_[it->second].id;
+        } else {
+            for (const State& o : objs_) {
+                if (o.seq == r.parent_seq && TacviewRec::family_of(o.obj_class) == family) {
+                    attacker = o.id;
+                    break;
+                }
+            }
+        }
+    }
+    char text[kRecNameChars + 1];
+    std::copy(r.name, r.name + kRecNameChars, text);
+    text[kRecNameChars] = 0;
+    append_event_message(events_, victim, attacker, text);
+    ++stats_.hit_events;
+    if (hit_victims_.insert(r.seq).second) ++stats_.hit_aircraft;
 }
 
 void TacviewCore::add_structure(const TacviewRec& r) {
