@@ -197,8 +197,8 @@ void on_step(void* aircraft, float, bool is_player) {
         }
         return;
     }
-    if (replay_active()) {
-        LOG("bench line-up: ignored while a replay runs");
+    if (host_has_clients() || replay_active()) {
+        LOG("bench line-up: ignored while a network session or a replay runs");
         return;
     }
     if (!g_mask) std::memcpy(&g_mask, reinterpret_cast<const char*>(g_ac) + kRemoteMaskRva, sizeof(g_mask));
