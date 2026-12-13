@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.5 (2026-12-13)
+
 - **Aircraft Draw Range** in Options > Graphics (Stock or Extended, default Stock): Extended draws other aircraft out to 40 km at their true size. Stock stops at about 13 km. The row does not follow the Graphics Detail Level. A change applies from the next flight.
 - **Smart Scaling** in Options > Gameplay (Off, On, or On, not up close, default Off): distant aircraft are drawn larger, so they are as easy to see as in real life. The size follows the Sanpat v2 curve, based on G. Serfoss (2003, DTIC ADA414893), and depends on the distance, the field of view and the screen width. The factor is at most 10. "Not up close" keeps true size inside 1 km. Only aircraft are scaled. Each player's own choice applies. The two options work best together. See the manual for the sources.
 
