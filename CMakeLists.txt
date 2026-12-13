@@ -196,6 +196,7 @@ add_library(lazysf2 SHARED
     src/acmi/airfields.cpp
     src/acmi/ini.cpp
     src/acmi/ground_table.cpp
+    src/acmi/hit_events.cpp
     src/hooks/probe_hooks.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
@@ -281,6 +282,7 @@ add_executable(lazysf2-net-tests
     src/acmi/airfields.cpp
     src/acmi/ini.cpp
     src/acmi/ground_table.cpp
+    src/acmi/hit_events.cpp
     src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp

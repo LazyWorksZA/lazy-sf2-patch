@@ -36,6 +36,7 @@
 #include "acmi/ini.h"
 #include "text_codec.h"
 #include "acmi/ground_table.h"
+#include "acmi/hit_events.h"
 #include "acmi/acmi_zip.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
@@ -19419,6 +19420,93 @@ void ground_choice_tests() {
     }
 }
 
+void hit_logic_tests() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    HitChange out[8];
+    {
+        DamageSnap was, now;
+        now.valid = true; now.parts = 4; now.damaged = 0b100; now.fire = true;
+        expect(diff_damage(was, now, out, 8) == 0, "hit logic: first snapshot is a baseline");
+    }
+    {
+        DamageSnap was, now;
+        was.valid = now.valid = true; was.parts = now.parts = 4; was.damaged = 0b1; now.damaged = 0b101;
+        const size_t n = diff_damage(was, now, out, 8);
+        expect(n == 1 && out[0].kind == HitChange::PartDamaged && out[0].part == 2, "hit logic: new part damage");
+        expect(diff_damage(now, now, out, 8) == 0, "hit logic: same bits give nothing");
+    }
+    {
+        DamageSnap was, now;
+        was.valid = now.valid = true; was.parts = now.parts = 4;
+        now.damaged = 0b1000; now.lost = 0b1000;
+        const size_t n = diff_damage(was, now, out, 8);
+        expect(n == 1 && out[0].kind == HitChange::PartLost && out[0].part == 3, "hit logic: lost wins over damaged");
+    }
+    {
+        DamageSnap was, now;
+        was.valid = now.valid = true; was.parts = now.parts = 3;
+        was.systems = 3; was.sys_part[0] = 0; was.sys_index[0] = 0; was.sys_part[1] = 0; was.sys_index[1] = 1;
+        was.sys_part[2] = 2; was.sys_index[2] = 0;
+        now.systems = 2; now.sys_part[0] = 0; now.sys_index[0] = 1; now.sys_part[1] = 2; now.sys_index[1] = 0;
+        now.dead = 0b01;
+        const size_t n = diff_damage(was, now, out, 8);
+        expect(n == 1 && out[0].kind == HitChange::SystemDestroyed && out[0].part == 0 && out[0].index == 1,
+               "hit logic: systems matched by part and index");
+        was.dead = 0b10; was.sys_part[1] = 0; was.sys_index[1] = 1;
+        DamageSnap w2 = was; w2.systems = 3; w2.dead = 0b010;
+        expect(diff_damage(w2, now, out, 8) == 0, "hit logic: system dead in both gives nothing");
+    }
+    {
+        DamageSnap was, now;
+        was.valid = now.valid = true;
+        now.fire = true;
+        size_t n = diff_damage(was, now, out, 8);
+        expect(n == 1 && out[0].kind == HitChange::Fire, "hit logic: fire starts");
+        was.fire = true;
+        expect(diff_damage(was, now, out, 8) == 0, "hit logic: fire stays");
+        now.pilot_gone = true;
+        n = diff_damage(was, now, out, 8);
+        expect(n == 1 && out[0].kind == HitChange::PilotGone, "hit logic: pilot gone");
+    }
+    {
+        DamageSnap was, now;
+        was.valid = now.valid = true; was.parts = now.parts = 8;
+        now.damaged = 0b11111;
+        expect(diff_damage(was, now, out, 2) == 2, "hit logic: cap");
+    }
+    expect(humanize_name("LeftOuterWing") == "left outer wing" && humanize_name("Engine1") == "engine 1" &&
+               humanize_name("FuselageFuelCell2") == "fuselage fuel cell 2" &&
+               humanize_name("VertTail") == "vert tail" && humanize_name("Left_Gun") == "left gun" &&
+               humanize_name("").empty(),
+           "hit logic: humanize");
+    const std::string ini =
+        "[AircraftData]\r\nComponent[001]=Fuselage\r\nComponent[002]=LeftWing\r\n[Fuselage]\r\n"
+        "SystemName[001]=Engine1\r\nSystemName[002]=FuselageFuelCell2\r\n";
+    const Ini data = parse_ini(reinterpret_cast<const uint8_t*>(ini.data()), ini.size());
+    const PartNames names = parse_part_names(data);
+    expect(names.parts.size() == 2 && names.parts[0] == "Fuselage" && names.parts[1] == "LeftWing" &&
+               names.systems.size() == 2 && names.systems[0].size() == 2 && names.systems[0][0] == "Engine1" &&
+               names.systems[0][1] == "FuselageFuelCell2" && names.systems[1].empty(),
+           "hit logic: part names");
+    HitChange c;
+    c.kind = HitChange::PartDamaged; c.part = 1;
+    expect(describe_hit(c, &names) == "left wing damaged", "hit logic: describe part damaged");
+    c.kind = HitChange::PartLost;
+    expect(describe_hit(c, &names) == "left wing lost", "hit logic: describe part lost");
+    c.kind = HitChange::SystemDestroyed; c.part = 0; c.index = 1;
+    expect(describe_hit(c, &names) == "fuselage fuel cell 2 destroyed", "hit logic: describe system");
+    c.kind = HitChange::Fire;
+    expect(describe_hit(c, &names) == "on fire", "hit logic: describe fire");
+    c.kind = HitChange::PilotGone;
+    expect(describe_hit(c, &names) == "pilot ejected or killed", "hit logic: describe pilot");
+    c.kind = HitChange::PartDamaged; c.part = 3;
+    expect(describe_hit(c, nullptr) == "part 3 damaged", "hit logic: names fall back part");
+    c.kind = HitChange::SystemDestroyed; c.part = 2; c.index = 0;
+    expect(describe_hit(c, nullptr) == "system 0 of part 2 destroyed", "hit logic: names fall back system");
+    c.kind = HitChange::PartLost; c.part = 5;
+    expect(describe_hit(c, &names) == "part 5 lost", "hit logic: names fall back out of range");
+}
+
 void ground_table_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     const std::string good =
@@ -19902,6 +19990,7 @@ int main(int argc, char** argv) {
     device_hotplug_tests();
     remote_wheels_tests();
     ground_table_tests();
+    hit_logic_tests();
     ground_proof_recording();
     ground_choice_tests();
     hit_event_tests();
