@@ -54,6 +54,8 @@ The mod adds these items to Options > Gameplay:
 
 In a Tacview recording, ground units, ships and placed targets show Tacview's own 3D models. The mod has a built-in table of unit names for this. To add a unit or change a row, make the file `Objects\LazySF2PatchTacview.ini` in your SF2 mod folder. Put only the rows you add or change in it, not a copy of the whole table, so you keep getting the built-in rows as they improve. The [built-in table](https://github.com/LazyWorksZA/lazy-sf2-patch/blob/master/tacview/LazySF2PatchTacview.ini) shows the format and the names. Each row is `SF2 name = Tacview Type | Tacview name | Tacview shape`, in the section `[TacviewGroundObjects]`. Your rows replace built-in rows of the same name. Buildings stay boxes, because Tacview has no building models.
 
+The recording also shows hits on aircraft. Each time an aircraft is damaged, an event on its timeline says what was hit, for example "left wing damaged", "engine 1 destroyed" or "on fire". When the game knows the shooter, the event is linked to it. A burst near your aircraft with no event means the game did not count it as a hit.
+
 ## HUD Clip
 
 ![HUD Clip in the F-4E cockpit](docs/images/hud-clip.jpg)
