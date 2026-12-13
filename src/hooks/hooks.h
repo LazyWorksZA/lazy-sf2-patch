@@ -364,6 +364,9 @@ void player_jump_on_modules_loaded();
 void player_jump_request(bool full);
 /// <summary>Ctrl+Shift+U: the player's next step moves it to the next vantage point over a target area, level and facing it.</summary>
 void player_vantage_request();
+/// <summary>Bench line-up (developer tool, bench_lineup.cpp): Ctrl+Shift+B places up to 8 AI aircraft ahead of the player at 2 to 38 km, coasting in step with it; a second press releases them.</summary>
+void bench_lineup_on_modules_loaded();
+void bench_lineup_request();
 /// <summary>
 /// Lock probe (developer tool, lock_probe.cpp): Ctrl+Shift+A places an AI 3 km ahead of the player, Ctrl+Shift+O
 /// locks it with the player's radar, Ctrl+Shift+I makes it lock the player. Requests: 1 place, 2 player lock, 3 AI lock.

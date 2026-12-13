@@ -19,7 +19,6 @@ constexpr DWORD kScreenUpdateRva = 0xc050;       // MenuSystem top screen update
 constexpr int kBarIface = 14;                    // TEXTLIST interface type
 constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
 constexpr int kPageDetailLevelOff = 0x24;         // Graphics page: the Graphics Detail Level (0..4), set by the stock click handler
-constexpr int kWindowH = 460;                    // [GraphicsOptionsSubMenu] Height
 constexpr int kMenuIsActive = 1;                 // SubMenu interface slot 1: the page's shown flag
 constexpr int kBarObjectBias = 0x4d4;            // TEXTLIST interface = object + 0x4d4
 constexpr int kBarVisibleRowsOff = 0x53c;        // TEXTLIST object: rows that fit (Height / row step)
@@ -156,67 +155,89 @@ struct PaneDriver {
     std::vector<pane::Line> lines;
     std::vector<int> applied_dy;  // per line, from the built position
     std::vector<char> shown;      // per line, from the last apply
+    int window_h = 460;           // the page's row window height
+    bool graphics_locks = true;   // Graphics page: item active state follows the detail level
+    std::vector<std::vector<signed char>> saved;  // unlocked mode: per line and item, the active state saved while hidden, -1 = none
     int applied_top = -1;         // -1: nothing applied yet
     bool bar_drawn = true;        // the scroll bar's nodes may be visible (unknown at open)
-} g_drv;
+};
+
+PaneDriver g_drvs[2];  // [0] Graphics page, [1] Gameplay page: both are Init'ed at Options open and each keeps its own state
 
 using BarGet_t = int(__fastcall*)(void*, void*);
 using BarSet_t = void(__fastcall*)(void*, void*, int);
 
-void* bar_object() {
-    if (!g_drv.page) return nullptr;
-    void* menu = fld<void*>(g_drv.page, 4);
+void* bar_object(PaneDriver& d) {
+    if (!d.page) return nullptr;
+    void* menu = fld<void*>(d.page, 4);
     if (!menu) return nullptr;
     void* bar = nullptr;
     using GetItem_t = int(__fastcall*)(void*, void*, int, int, void**);
-    reinterpret_cast<GetItem_t>(vtable_slot(menu, kMenuGetItem))(menu, nullptr, g_drv.bar_id, kBarIface, &bar);
+    reinterpret_cast<GetItem_t>(vtable_slot(menu, kMenuGetItem))(menu, nullptr, d.bar_id, kBarIface, &bar);
     return bar;
 }
 
-bool any_list_open() {
-    for (const pane::Line& l : g_drv.lines) {
+bool any_list_open(PaneDriver& d) {
+    for (const pane::Line& l : d.lines) {
         for (size_t k = 0; k < l.ids.size(); ++k) {
             if (l.kinds[k] != pane::Kind::List) continue;
-            if (pane_list_open(pane_item_object(g_drv.page, l.ids[k]))) return true;
+            if (pane_list_open(pane_item_object(d.page, l.ids[k]))) return true;
         }
     }
     return false;
 }
 
-void apply_top(int top) {
-    const int level = pane_detail_level(g_drv.page);
-    const std::vector<pane::LineState> st = pane::layout(g_drv.lines, top, kWindowH);
-    for (size_t i = 0; i < g_drv.lines.size() && i < st.size(); ++i) {
-        const pane::Line& l = g_drv.lines[i];
-        const int delta = st[i].dy - g_drv.applied_dy[i];
+void apply_top(PaneDriver& d, int top) {
+    const int level = pane_detail_level(d.page);
+    const std::vector<pane::LineState> st = pane::layout(d.lines, top, d.window_h);
+    using IsActive_t = int(__fastcall*)(void*, void*);
+    for (size_t i = 0; i < d.lines.size() && i < st.size(); ++i) {
+        const pane::Line& l = d.lines[i];
+        const int delta = st[i].dy - d.applied_dy[i];
         for (size_t k = 0; k < l.ids.size(); ++k) {
-            void* item = pane_item_object(g_drv.page, l.ids[k]);
+            void* item = pane_item_object(d.page, l.ids[k]);
             if (!item) continue;
             if (delta) pane_move_item(item, l.kinds[k], delta);
-            pane_set_item_active(item, pane_item_active(st[i].shown, l.ids[k], g_drv.draw_id, level));
+            if (d.graphics_locks) {
+                pane_set_item_active(item, pane_item_active(st[i].shown, l.ids[k], d.draw_id, level));
+                continue;
+            }
+            signed char& saved = d.saved[i][k];
+            switch (pane::hide_action(st[i].shown, saved)) {
+                case pane::HideAction::SaveAndDeactivate:
+                    saved = reinterpret_cast<IsActive_t>(vtable_slot(item, 2))(item, nullptr) ? 1 : 0;
+                    pane_set_item_active(item, false);
+                    break;
+                case pane::HideAction::Restore:
+                    pane_set_item_active(item, saved == 1);
+                    saved = -1;
+                    break;
+                case pane::HideAction::None:
+                    break;
+            }
         }
-        g_drv.applied_dy[i] = st[i].dy;
-        g_drv.shown[i] = st[i].shown;
+        d.applied_dy[i] = st[i].dy;
+        d.shown[i] = st[i].shown;
     }
-    g_drv.applied_top = top;
+    d.applied_top = top;
 }
 
-/// <summary>True while the Graphics page is the shown page. Showing a page activates every child item, hiding it
+/// <summary>True while the driver's page is the shown page. Showing a page activates every child item, hiding it
 /// deactivates them (MenuSystem +0xbd00). See lazy-sf2-recon: recon-notes options pane.</summary>
-bool page_shown() {
-    void* menu = fld<void*>(g_drv.page, 4);
+bool page_shown(PaneDriver& d) {
+    void* menu = fld<void*>(d.page, 4);
     if (!menu) return false;
     return reinterpret_cast<int(__fastcall*)(void*, void*)>(vtable_slot(menu, kMenuIsActive))(menu, nullptr) != 0;
 }
 
 /// <summary>Showing the page re-activates every item, so deactivate again the rows the layout hides.</summary>
-void keep_hidden_rows_hidden() {
+void keep_hidden_rows_hidden(PaneDriver& d) {
     using IsActive_t = int(__fastcall*)(void*, void*);
-    for (size_t i = 0; i < g_drv.lines.size() && i < g_drv.shown.size(); ++i) {
-        if (g_drv.shown[i]) continue;
-        const pane::Line& l = g_drv.lines[i];
+    for (size_t i = 0; i < d.lines.size() && i < d.shown.size(); ++i) {
+        if (d.shown[i]) continue;
+        const pane::Line& l = d.lines[i];
         for (size_t k = 0; k < l.ids.size(); ++k) {
-            void* item = pane_item_object(g_drv.page, l.ids[k]);
+            void* item = pane_item_object(d.page, l.ids[k]);
             if (item && reinterpret_cast<IsActive_t>(vtable_slot(item, 2))(item, nullptr)) pane_set_item_active(item, false);
         }
     }
@@ -248,44 +269,66 @@ bool game_in_front() {
     return w && GetForegroundWindow() == w;
 }
 
-/// <summary>Up/Down one line, PageUp/PageDown a window, Home/End to the ends. Runs only while the page is shown, the game
-/// is in front and no list is open; key state is tracked every frame so a held key does not fire late.</summary>
-void pane_keys(bool shown) {
+void scroll_driver(PaneDriver& d, int lines) {
+    void* bar = bar_object(d);
+    if (!bar) return;
+    const int cur = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
+    const int want = (std::clamp)(cur + lines, 0, pane::max_top(d.lines, d.window_h));
+    if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
+}
+
+/// <summary>Up/Down one line, PageUp/PageDown a window, Home/End to the ends, for the shown page's driver `d` (null when no
+/// pane page is shown). Runs only while the game is in front and no list is open; key state is tracked every frame so a held
+/// key does not fire late.</summary>
+void pane_keys(PaneDriver* d) {
     static bool prev[6] = {};
     static const int vks[6] = {VK_UP, VK_DOWN, VK_PRIOR, VK_NEXT, VK_HOME, VK_END};
-    const bool active = shown && game_in_front() && !any_list_open();
+    const bool active = d && game_in_front() && !any_list_open(*d);
     int delta = 0;
-    const int page = (std::max)(1, pane::fit_count(g_drv.lines, kWindowH));
+    const int page = d ? (std::max)(1, pane::fit_count(d->lines, d->window_h)) : 1;
     const int amounts[6] = {-1, 1, -page, page, -100000, 100000};
     for (int i = 0; i < 6; ++i) {
         if (key_pressed_edge(vks[i], prev[i]) && active) delta += amounts[i];
     }
-    if (delta) options_pane_scroll_by(delta);
+    if (delta) scroll_driver(*d, delta);
+}
+
+/// <summary>Applies the scroll position of one open driver, or hides its bar when its page is not shown.</summary>
+void pane_apply(PaneDriver& d, void* bar, bool shown) {
+    if (!shown) {
+        if (d.bar_drawn) {
+            hide_bar_nodes(bar);
+            d.bar_drawn = false;
+        }
+        return;
+    }
+    d.bar_drawn = true;
+    const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
+    if (top >= 0 && top != d.applied_top && !any_list_open(d)) {
+        apply_top(d, top);
+        if (probe_output_dir()) LOG("options pane: top %d", top);
+        return;
+    }
+    keep_hidden_rows_hidden(d);
 }
 
 void pane_frame() {
     const int wheel = g_wheel_pending.exchange(0);  // always taken, so stale lines never wait
-    if (!g_drv.page || !pane_menu_ok()) return;
-    void* bar = bar_object();
-    if (!bar) return;
-    const bool shown = page_shown();
-    pane_keys(shown);
-    if (shown && wheel != 0 && !any_list_open()) options_pane_scroll_by(wheel);
-    if (!shown) {
-        if (g_drv.bar_drawn) {
-            hide_bar_nodes(bar);
-            g_drv.bar_drawn = false;
-        }
-        return;
+    if (!pane_menu_ok()) return;
+    void* bars[2] = {};
+    bool shown[2] = {};
+    for (int i = 0; i < 2; ++i) {
+        if (!g_drvs[i].page) continue;
+        bars[i] = bar_object(g_drvs[i]);
+        shown[i] = bars[i] && page_shown(g_drvs[i]);
     }
-    g_drv.bar_drawn = true;
-    const int top = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
-    if (top >= 0 && top != g_drv.applied_top && !any_list_open()) {
-        apply_top(top);
-        if (probe_output_dir()) LOG("options pane: top %d", top);
-        return;
+    if (!bars[0] && !bars[1]) return;
+    const int target = pane::input_target(shown[0], shown[1]);
+    pane_keys(target >= 0 ? &g_drvs[target] : nullptr);
+    if (target >= 0 && wheel != 0 && !any_list_open(g_drvs[target])) scroll_driver(g_drvs[target], wheel);
+    for (int i = 0; i < 2; ++i) {
+        if (bars[i]) pane_apply(g_drvs[i], bars[i], shown[i]);
     }
-    keep_hidden_rows_hidden();
 }
 
 using ScreenUpdate_t = void(__fastcall*)(void*, void*, int);
@@ -294,49 +337,48 @@ HMODULE g_frame_base = nullptr;
 
 void __fastcall h_ScreenUpdate(void* self, void* edx, int a) {
     o_ScreenUpdate(self, edx, a);
-    if (g_drv.page) pane_frame();
+    if (g_drvs[0].page || g_drvs[1].page) pane_frame();
 }
 
 }  // namespace
 
-void options_pane_open(void* page, int bar_id, int draw_list_id, std::vector<pane::Line> lines) {
-    g_drv = PaneDriver{};
+void options_pane_open(void* page, int bar_id, int draw_list_id, std::vector<pane::Line> lines, int window_h, bool graphics_locks) {
+    PaneDriver& d = g_drvs[graphics_locks ? 0 : 1];
+    d = PaneDriver{};
     g_wheel_pending = 0;
     if (!page || !bar_id || lines.empty() || !pane_menu_ok()) return;
-    g_drv.page = page;
-    g_drv.bar_id = bar_id;
-    g_drv.draw_id = draw_list_id;
-    g_drv.applied_dy.assign(lines.size(), 0);
-    g_drv.shown.assign(lines.size(), 1);
-    g_drv.lines = std::move(lines);
+    d.page = page;
+    d.bar_id = bar_id;
+    d.draw_id = draw_list_id;
+    d.applied_dy.assign(lines.size(), 0);
+    d.shown.assign(lines.size(), 1);
+    d.window_h = window_h;
+    d.graphics_locks = graphics_locks;
+    d.saved.assign(lines.size(), {});
+    for (size_t i = 0; i < lines.size(); ++i) d.saved[i].assign(lines[i].ids.size(), -1);
+    d.lines = std::move(lines);
 }
 
 bool options_pane_reassert_locks() {
-    if (!g_drv.page || !pane_menu_ok()) return false;
-    const int level = pane_detail_level(g_drv.page);
-    for (size_t i = 0; i < g_drv.lines.size() && i < g_drv.shown.size(); ++i) {
-        if (!g_drv.shown[i]) continue;
-        const pane::Line& l = g_drv.lines[i];
+    PaneDriver& d = g_drvs[0];
+    if (!d.page || !pane_menu_ok()) return false;
+    const int level = pane_detail_level(d.page);
+    for (size_t i = 0; i < d.lines.size() && i < d.shown.size(); ++i) {
+        if (!d.shown[i]) continue;
+        const pane::Line& l = d.lines[i];
         for (size_t k = 0; k < l.ids.size(); ++k) {
-            if (!level_locks_item(l.ids[k], g_drv.draw_id)) continue;
-            pane_set_item_active(pane_item_object(g_drv.page, l.ids[k]), detail_row_active(level));
+            if (!level_locks_item(l.ids[k], d.draw_id)) continue;
+            pane_set_item_active(pane_item_object(d.page, l.ids[k]), detail_row_active(level));
         }
     }
     return true;
 }
 
-void options_pane_close() {
-    g_drv = PaneDriver{};
+void options_pane_close(void* page) {
+    for (PaneDriver& d : g_drvs) {
+        if (d.page && d.page == page) d = PaneDriver{};
+    }
     g_wheel_pending = 0;
-}
-
-void options_pane_scroll_by(int lines) {
-    if (!g_drv.page || !pane_menu_ok()) return;
-    void* bar = bar_object();
-    if (!bar) return;
-    const int cur = reinterpret_cast<BarGet_t>(vtable_slot(bar, kBarGetTop))(bar, nullptr);
-    const int want = (std::clamp)(cur + lines, 0, pane::max_top(g_drv.lines, kWindowH));
-    if (want != cur) reinterpret_cast<BarSet_t>(vtable_slot(bar, kBarSetTop))(bar, nullptr, want);
 }
 
 void options_pane_mouse(int x, int y, int wheel_field, bool ours) {

@@ -73,3 +73,34 @@ The mod adds **Display Mode** to Options > Graphics. Select Fullscreen or Border
 When the rows of the Graphics page do not fit, the page shows a scroll bar. Use the bar, the mouse wheel, or the keys Up, Down, PageUp, PageDown, Home and End.
 
 **Draw Range** is at the bottom of the page, so scroll down to reach it. It has three values: Stock, Far and Max. Stock is the game's own draw distance. Far and Max keep towns, trees and placed objects visible further. Far and Max show towns and trees out to where they would still be about a pixel tall: Far 1.5 pixels, Max 0.75 pixels. When you zoom in, they show more, up to about 60 km. Nearby tiles come first. After a fast turn, far tiles fill in over about a second. Stock is about 6 km and 12 km. Far and Max use up to 256 MB more memory. The row follows the Graphics Detail Level: Low and Normal set Stock, High sets Far and Max sets Max. A preset level hides the row, as it does the other detail rows. Pick Customize to show the row and set it yourself. A change applies from the next flight. The setting is saved when you leave Options.
+
+## Smart Scaling and Aircraft Draw Range
+
+Two options help you see other aircraft. They are independent. They work best together.
+
+**Aircraft Draw Range** is on the Graphics page (Stock or Extended). Stock is the game's own limit: it stops drawing other aircraft at about 13 km. Extended draws them out to 40 km, at their true size. This row does not follow the Graphics Detail Level. A change applies from the next flight.
+
+**Smart Scaling** is on the Gameplay page (Off, On, or On, not up close). It draws distant aircraft larger, so they are as easy to see as in real life. On a modern screen, a jet at a few kilometres is smaller than one pixel. Smart Scaling makes it bigger by a factor that depends on the distance, the field of view and the screen width. The factor never goes above 10. With "On, not up close", aircraft inside 1 km keep their true size, and the full effect starts at about 1.8 km. Smart Scaling changes only aircraft. Your own aircraft is scaled too when an outside view sees it from far away. It does not change the pilot, ground objects or the cockpit mirror. A change applies when you leave Options.
+
+Each player's own choice applies on that player's screen. The haze is the game's weather. The mod does not change it.
+
+![Cockpit view, bench line-up of jets from 2 to 38 km: Smart Scaling Off above, On below](docs/images/smart-scaling-cockpit.jpg)
+
+In the cockpit view, Off shows the nearest two jets of the line-up. On shows more of them.
+
+![Wide view, bench line-up: Smart Scaling Off above, On below](docs/images/smart-scaling-wide.jpg)
+
+In the wide view, Smart Scaling makes the far jets large enough to see.
+
+![Aircraft Draw Range Stock above, Extended below, with Smart Scaling On](docs/images/aircraft-draw-range.jpg)
+
+This view compares Aircraft Draw Range Stock and Extended, with Smart Scaling On in both. At true size, the far jets are smaller than one pixel, so Smart Scaling must be On to see the difference.
+
+### Where the method comes from
+
+The size curve is Sanpat's version 2 of a smart scaling formula. It is based on this research:
+
+- G. Serfoss, *Improving Target Orientation Discrimination Performance in Air-to-Air Flight Simulation*, PhD dissertation, Arizona State University, May 2003 (DTIC ADA414893): https://apps.dtic.mil/sti/pdfs/ADA414893.pdf
+- why485, *Smart Scaling Demonstration*, which compares Serfoss, Chihirobelmo, Sanpat v1, v1 clamped and v2: https://why485.itch.io/smart-scaling-demonstration
+- Sanpat, v2 formula, Benchmark Sims forum, "About SmartScaling and future high-res monitors": https://www.benchmarksims.org/forum/showthread.php?28660-About-SmartScaling-and-future-high-res-monitors&p=463376&viewfull=1#post463376
+- Sanpat (v1) and Chihirobelmo, Benchmark Sims forum, "g_fSmartScalingThreshold": https://www.benchmarksims.org/forum/showthread.php?26572-g_fSmartScalingThreshold

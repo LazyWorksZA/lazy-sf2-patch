@@ -104,6 +104,7 @@ add_library(lazysf2 SHARED
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
     src/hooks/draw_range.cpp
+    src/hooks/smart_scale.cpp
     src/hooks/menu_hooks.cpp
     src/hooks/options_pane.cpp
     src/hooks/mod_screen.cpp
@@ -138,6 +139,7 @@ add_library(lazysf2 SHARED
     src/hooks/replay.cpp
     src/hooks/player_jump.cpp
     src/hooks/lock_probe.cpp
+    src/hooks/bench_lineup.cpp
     src/hooks/step_order.cpp
     src/net/protocol.cpp
     src/net/host_core.cpp
