@@ -21,6 +21,7 @@
 #include "hooks/game_files.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/smart_scale.h"
 #include "hooks/terrain_export.h"
 #include "hooks/tile_caps_logic.h"
 #include "log.h"
@@ -174,6 +175,10 @@ void note_extra_caller(const void* ret) {
 int __fastcall h_Precheck(void* model, void* edx, float d2) {
     const void* const ret = _ReturnAddress();
     const int stock = o_Precheck(model, edx, d2);  // always first: it refreshes the model bounds
+    const float fg_far_now = g_fg_far.load(std::memory_order_relaxed);
+    const unsigned frame_now = g_frame.load(std::memory_order_relaxed);
+    smart_note_precheck(model, ret, d2, fg_far_now, frame_now);
+    if (smart_precheck_override(model, d2, fg_far_now, frame_now) == 1) return 1;
     const config::DrawRange mode = config::draw_range();
     if (g_probe) {
         g_pc_calls.fetch_add(1, std::memory_order_relaxed);
@@ -594,9 +599,11 @@ void __fastcall h_SetMaterial(void* self, void* edx, const unsigned* material) {
     o_SetMaterial(self, edx, material);
 }
 
-// Probe only: counts LOD selects that cull (LOD -1) a model beyond the foreground far plane, by camera kind.
+// Aircraft Draw Range gives a culled aircraft its last LOD; the probe counts LOD selects that cull (LOD -1) a model beyond the foreground far plane, by camera kind.
 bool __fastcall h_LodSelect(void* model) {
-    const bool r = o_LodSelect(model);
+    bool r = o_LodSelect(model);
+    if (smart_lod_override(model, g_frame.load(std::memory_order_relaxed))) r = true;
+    if (!g_probe) return r;
     __try {
         if (read_at<short>(model, 0x52) == -1 && model_beyond_fg(reinterpret_cast<const float*>(static_cast<const BYTE*>(model) + kModelPos))) {
             float cam_near = 0, cam_far = 0, fs = 0, fe = 0;
@@ -1301,8 +1308,7 @@ void pool_pass(HMODULE te, const BYTE* terrain) {
 using BgDraw_t = void(__fastcall*)(void* terrain);
 BgDraw_t o_BgDraw = nullptr;
 constexpr BYTE kBgDrawPrologue[5] = {0x56, 0x8b, 0xf1, 0x8b, 0x0d};  // stops before the absolute global address
-void __fastcall h_BgDraw(void* terrain) {
-    o_BgDraw(terrain);
+void bg_pool(void* terrain) {
     // A pool that cannot be freed safely is worse than none: only with the teardown hook in place.
     const HMODULE te = g_area_hooks[kTeardownHook].hooked;
     if (g_pool_slots <= 0 || !terrain || !te || g_area_hooks[kBgHook].hooked != te) return;
@@ -1320,11 +1326,18 @@ void __fastcall h_BgDraw(void* terrain) {
     pool_pass(te, static_cast<const BYTE*>(terrain));
 }
 
+void __fastcall h_BgDraw(void* terrain) {
+    o_BgDraw(terrain);
+    bg_pool(terrain);
+    smart_background_draw(g_frame.load(std::memory_order_relaxed));
+}
+
 /// <summary>Terrain teardown (+0xe730, fastcall(terrain), void; called from +0x3fd0 and from the create at +0xeb40): frees the pool before the meshes go.</summary>
 using Teardown_t = void(__fastcall*)(void* terrain);
 Teardown_t o_Teardown = nullptr;
 constexpr BYTE kTeardownPrologue[15] = {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x8b, 0xd9, 0x57, 0x8d, 0xb3, 0xdc, 0x07, 0x00, 0x00};
 void __fastcall h_Teardown(void* terrain) {
+    smart_flight_end();
     free_pool();
     o_Teardown(terrain);
 }
@@ -1511,6 +1524,7 @@ void remove_hooks(HMODULE gfx) {
         MH_RemoveHook(g_dev_draw);
         g_dev_di = g_dev_draw = nullptr;
     }
+    smart_remove_gfx_hooks(gfx);
     for (DWORD rva : {kPrecheckRva, kSetCameraRva, kEndSceneRva, kSlotDrawRva, kLodSelectRva, kSetMaterialRva}) {
         MH_STATUS s = MH_RemoveHook(at_rva(gfx, rva));
         (void)s;  // MH_ERROR_NOT_CREATED is expected
@@ -1538,15 +1552,17 @@ bool install_hooks(HMODULE gfx) {
         s = MH_CreateHook(at_rva(gfx, kSlotDrawRva), reinterpret_cast<void*>(&h_SlotDraw), reinterpret_cast<void**>(&o_SlotDraw));
     if (s == MH_OK && g_probe)
         s = MH_CreateHook(at_rva(gfx, kSetMaterialRva), reinterpret_cast<void*>(&h_SetMaterial), reinterpret_cast<void**>(&o_SetMaterial));
-    if (s == MH_OK && g_probe)
+    if (s == MH_OK)
         s = MH_CreateHook(at_rva(gfx, kLodSelectRva), reinterpret_cast<void*>(&h_LodSelect), reinterpret_cast<void**>(&o_LodSelect));
+    if (s == MH_OK) s = static_cast<MH_STATUS>(smart_create_gfx_hooks(gfx));
     if (s == MH_OK) {
         if (g_probe) {
             MH_QueueEnableHook(at_rva(gfx, kEndSceneRva));
             MH_QueueEnableHook(at_rva(gfx, kSlotDrawRva));
-            MH_QueueEnableHook(at_rva(gfx, kLodSelectRva));
             MH_QueueEnableHook(at_rva(gfx, kSetMaterialRva));
         }
+        MH_QueueEnableHook(at_rva(gfx, kLodSelectRva));
+        smart_queue_gfx_hooks(gfx);
         MH_STATUS q = MH_QueueEnableHook(at_rva(gfx, kPrecheckRva));
         (void)q;  // reported by MH_ApplyQueued
         q = MH_QueueEnableHook(at_rva(gfx, kSetCameraRva));

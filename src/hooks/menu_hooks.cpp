@@ -16,12 +16,14 @@
 #include "monitors.h"
 #include "hooks/hook_util.h"
 #include "hooks/draw_range_row.h"
+#include "hooks/aircraft_range_row.h"
 #include "hooks/hooks.h"
 #include "hooks/draw_range_menu_logic.h"
 #include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/options_pane.h"
 #include "hooks/options_pane_logic.h"
+#include "hooks/options_pane_splice.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -77,10 +79,16 @@ std::atomic<int> g_list_id{0};       // control ID assigned to our list (0 = not
 std::atomic<int> g_mouse_list_id{0}; // Controls page: Mouse Pointer list ID (0 = not injected)
 std::atomic<int> g_hud_list_id{0};   // Gameplay page: HUD Clip list ID (0 = not injected)
 std::atomic<int> g_draw_list_id{0};  // Graphics page: Draw Range list ID (0 = not injected)
+std::atomic<int> g_air_list_id{0};   // Graphics page: Aircraft Draw Range list ID (0 = not injected)
+std::atomic<int> g_smart_list_id{0}; // Gameplay page: Smart Scaling list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 int g_draw_selected = 0;             // Draw Range list index (UI thread)
 bool g_draw_ready = false;           // Init filled the Draw Range list for this page instance; Exit writes only then
+int g_air_selected = 0;              // Aircraft Draw Range list index (UI thread): 0 = Stock, 1 = Extended
+bool g_smart_ready = false;          // Smart Scaling list filled at Gameplay Init; Exit writes only then
+bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw Range list
+int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 constexpr int kMaxTracked = 8;
 std::atomic<int> g_tracked[kMaxTracked] = {};  // open handles of OptionsScreen.ini or MenuSystem.ini (+1, 0 = free)
 std::atomic<bool> g_tracked_menu_system[kMaxTracked] = {};  // which of them is MenuSystem.ini
@@ -341,123 +349,30 @@ std::wstring splice(const std::wstring& text, int& list_id) {
     return out;
 }
 
-// Graphics page scroll pane (Options scroll pane plan). Written at splice time (file-read thread), read at page Init
-// (menu thread), so it sits under a mutex.
+// Graphics and Gameplay page scroll panes (Options scroll pane plan). Written at splice time (file-read thread), read at
+// page Init (menu thread), so they sit under a mutex.
 constexpr int kPaneWindowH = 460;  // [GraphicsOptionsSubMenu] Height
-constexpr int kPaneBarX = 434, kPaneBarW = 16;
-constexpr int kPaneGap = 8;  // free space between the rows and the bar
 constexpr int kPaneBarRowStep = 24;  // MediumTextLeft with Spacing 3 (measured in the spike)
 constexpr int kBarIface = 14;        // TEXTLIST interface type
 constexpr int kBarClear = 0x14 / 4;
 constexpr int kBarSetCell = 0x18 / 4;
 constexpr int kBarGetTop = 0x30 / 4, kBarSetTop = 0x34 / 4;
 
-struct PaneState {
-    int bar_id = 0;
-    std::vector<pane::Line> lines;
-};
+using pane::PaneState;
 std::mutex g_pane_mutex;
-PaneState g_pane;
+PaneState g_pane;      // Graphics page
+PaneState g_gpl_pane;  // Gameplay page
 
-/// Replaces the value of `key` in section [name]; false when the section or key is missing.
-bool set_section_value(std::wstring& text, const std::wstring& name, const std::wstring& key, const std::wstring& value) {
-    const std::wstring tag = L"[" + name + L"]";
-    size_t sec = std::wstring::npos;
-    for (size_t p = text.find(tag); p != std::wstring::npos; p = text.find(tag, p + 1)) {
-        if (p == 0 || text[p - 1] == L'\n') { sec = p; break; }
-    }
-    if (sec == std::wstring::npos) return false;
-    const size_t body = text.find(L'\n', sec);
-    if (body == std::wstring::npos) return false;
-    size_t end = text.find(L"\n[", body);
-    if (end == std::wstring::npos) end = text.size();
-    const std::wstring needle = L"\n" + key + L"=";
-    const size_t k = text.find(needle, body);
-    if (k == std::wstring::npos || k >= end) return false;
-    const size_t vstart = k + needle.size();
-    size_t vend = text.find(L'\n', vstart);
-    if (vend == std::wstring::npos) vend = text.size();
-    const bool cr = vend > vstart && text[vend - 1] == L'\r';
-    text.replace(vstart, (cr ? vend - 1 : vend) - vstart, value);
-    return true;
-}
-
-/// Adds the Graphics scroll bar to the spliced text when the page's rows overflow its window, and only when MenuSystem is
-/// the expected build (the page then overflows as stock would). Without overflow the text is left unchanged.
-PaneState splice_graphics_pane(std::wstring& out) {
-    PaneState st;
-    const wchar_t kPage[] = L"GraphicsOptionsSubMenu";
-    const std::wstring header = std::wstring(L"[") + kPage + L"]";
-    const size_t sec = out.find(header);
-    const size_t body = sec == std::wstring::npos ? std::wstring::npos : out.find(L'\n', sec);
-    if (body == std::wstring::npos) {
-        return st;
-    }
-    auto section_end = [&] {
-        const size_t e = out.find(L"\n[", body + 1);
-        return e == std::wstring::npos ? out.size() : e + 1;
-    };
-    size_t end = section_end();
-    if (end == out.size() && out.back() != L'\n') {
-        out += L"\r\n";
-        end = out.size();
-    }
-    int max_id = 0;
-    for (size_t p = out.find(L"MenuItem", body); p != std::wstring::npos && p < end; p = out.find(L"MenuItem", p + 8)) {
-        if (p > 0 && out[p - 1] != L'\n') continue;
-        int id = 0;
-        if (swscanf_s(out.c_str() + p, L"MenuItem%d=", &id) == 1 && id > max_id) max_id = id;
-    }
-    if (max_id <= 0 || max_id > 994) {
-        return st;
-    }
-
-    const std::vector<pane::Item> items = pane::items_from_ini(out, kPage);
-    st.lines = pane::lines_of(items);
-    if (pane::max_top(st.lines, kPaneWindowH) > 0 && !pane_menu_ok()) {
+/// Adds the page's scroll bar to the spliced text when its rows overflow the window (see splice_options_pane), and logs a
+/// MenuSystem build mismatch once.
+PaneState splice_pane(std::wstring& out, const wchar_t* page, int window_h, const wchar_t* bar_section) {
+    PaneState st = splice_options_pane(out, page, window_h, bar_section, pane_menu_ok());
+    if (st.menu_mismatch) {
         static bool logged = false;
         if (!logged) {
             logged = true;
             LOG("options pane: MenuSystem build mismatch, no scroll bar");
         }
-        st.lines.clear();
-    } else if (pane::max_top(st.lines, kPaneWindowH) > 0) {
-        // Narrow every LIST that reaches under the bar. Item names come from the page's MenuItemNNN=Name lines.
-        for (const std::wstring& line : [&] {
-                 std::vector<std::wstring> v;
-                 for (size_t p = body + 1; p < end;) {
-                     size_t eol = out.find(L'\n', p);
-                     if (eol == std::wstring::npos || eol > end) eol = end;
-                     v.push_back(out.substr(p, eol - p));
-                     p = eol + 1;
-                 }
-                 return v;
-             }()) {
-            int id = 0;
-            const size_t eq = line.find(L'=');
-            if (line.rfind(L"MenuItem", 0) != 0 || line.rfind(L"MenuItemType", 0) == 0 || eq == std::wstring::npos ||
-                swscanf_s(line.c_str(), L"MenuItem%d=", &id) != 1) {
-                continue;
-            }
-            std::wstring name = line.substr(eq + 1);
-            while (!name.empty() && (name.back() == L'\r' || name.back() == L' ')) name.pop_back();
-            for (const pane::Item& it : items) {
-                if (it.id != id || it.kind != pane::Kind::List || it.x + it.w <= kPaneBarX - kPaneGap) continue;
-                set_section_value(out, name, L"Width", std::to_wstring(pane::narrowed_width(it.x, it.w, kPaneBarX - kPaneGap)));
-            }
-        }
-        end = section_end();
-        st.bar_id = max_id + 1;
-        wchar_t item[64];
-        swprintf_s(item, L"MenuItem%03d=LazyPaneBar\r\n", st.bar_id);
-        out.insert(end, item);
-        if (out.back() != L'\n') out += L"\r\n";
-        wchar_t bar[320];
-        swprintf_s(bar,
-                   L"\r\n[LazyPaneBar]\r\nMenuItemType=TEXTLIST\r\nPosition=%d,0\r\nWidth=%d\r\nHeight=%d\r\n"
-                   L"TextSetting=MediumTextLeft\r\nScrollBarSetting=ScrollBarSetting\r\nColumnOffset01=0\r\nSpacing=3\r\n",
-                   kPaneBarX, kPaneBarW, kPaneWindowH);
-        out += bar;
     }
     return st;
 }
@@ -518,6 +433,7 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     {
         std::lock_guard<std::mutex> lock(g_pane_mutex);
         g_pane = PaneState{};  // stale state must not outlive an unspliced read
+        g_gpl_pane = PaneState{};
     }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: OptionsScreen.ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
@@ -542,7 +458,18 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     const int mouse_id = splice_controls(out);
     const int tac_id = splice_gameplay_row(out);
     const int draw_id = splice_draw_range_row(out);
-    PaneState pane_state = splice_graphics_pane(out);
+    const int air_id = splice_aircraft_range_row(out);
+    PaneState pane_state = splice_pane(out, L"GraphicsOptionsSubMenu", kPaneWindowH, L"LazyPaneBar");
+    int gpl_h = section_height(out, L"GameplayOptionsSubMenu", 0);
+    if (!gpl_h) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG("options pane: [GameplayOptionsSubMenu] has no Height; assuming %d", kPaneWindowH);
+        }
+        gpl_h = kPaneWindowH;
+    }
+    PaneState gpl_state = splice_pane(out, L"GameplayOptionsSubMenu", gpl_h, L"LazyGameplayPaneBar");
     const size_t need = wide ? 2 + out.size() * 2 : out.size();
     if (need + 2 > bytes) {  // keep room for a 2-byte terminator
         LOG("menu: no room to add Display Mode (%zu of %u bytes)", need, bytes);
@@ -556,15 +483,20 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     {
         std::lock_guard<std::mutex> lock(g_pane_mutex);
         g_pane = std::move(pane_state);
+        g_gpl_pane = std::move(gpl_state);
     }
     g_list_id = list_id;
     g_draw_list_id = draw_id;
+    g_air_list_id = air_id;
     g_mouse_list_id = mouse_id;
     g_tac_list_id = tac_id;
     g_hud_list_id = tac_id ? tac_id + 2 : 0;
+    g_smart_list_id = tac_id ? tac_id + 4 : 0;
     LOG("menu: added Display Mode as MenuItem%03d, Mouse Pointer and Pilot Twist as Controls MenuItem%03d and %03d, "
-        "Tacview Recording and HUD Clip as Gameplay MenuItem%03d and %03d, Draw Range as MenuItem%03d (%d -> %zu bytes)",
-        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, draw_id, n, need);
+        "Tacview Recording, HUD Clip and Smart Scaling as Gameplay MenuItem%03d, %03d and %03d, Draw Range and "
+        "Aircraft Draw Range as MenuItem%03d and %03d (%d -> %zu bytes)",
+        list_id, mouse_id, mouse_id ? mouse_id + 2 : 0, tac_id, tac_id ? tac_id + 2 : 0, tac_id ? tac_id + 4 : 0, draw_id,
+        air_id, n, need);
     return static_cast<int>(need);
 }
 
@@ -623,20 +555,25 @@ void fill_screen_list(void* list) {
     g_screen_selected = it == g_screen_numbers.end() ? 0 : static_cast<int>(it - g_screen_numbers.begin());
 }
 
-void fill_pane_bar(void* self) {
+/// Fills the page's scroll bar and starts the pane driver. `gameplay` picks the Gameplay state (its own window height, no
+/// Graphics detail locks); otherwise the Graphics state.
+void fill_pane_bar(void* self, bool gameplay = false) {
     int bar_id = 0;
     std::vector<pane::Line> lines;
+    int window_h = kPaneWindowH;
     {
         std::lock_guard<std::mutex> lock(g_pane_mutex);
-        bar_id = g_pane.bar_id;
-        lines = g_pane.lines;
+        const PaneState& st = gameplay ? g_gpl_pane : g_pane;
+        bar_id = st.bar_id;
+        lines = st.lines;
+        if (st.window_h > 0) window_h = st.window_h;
     }
     if (lines.empty() || !pane_menu_ok()) return;
     void* menu = *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4);
     if (!menu) return;
     using GetItem_t = int(__fastcall*)(void*, void*, int, int, void**);
     auto get = reinterpret_cast<GetItem_t>(vtable_slot(menu, kMenuGetItem));
-    const int top = pane::max_top(lines, kPaneWindowH);
+    const int top = pane::max_top(lines, window_h);
     if (bar_id) {
         void* bar = nullptr;
         get(menu, nullptr, bar_id, kBarIface, &bar);
@@ -645,7 +582,7 @@ void fill_pane_bar(void* self) {
             using SetCell_t = void(__fastcall*)(void*, void*, int, int, const wchar_t*, int, int);
             reinterpret_cast<Void_t>(vtable_slot(bar, kBarClear))(bar, nullptr);
             const int fit = pane_bar_visible_rows(bar);
-            const int rows = (fit ? fit : kPaneWindowH / kPaneBarRowStep) + top;
+            const int rows = (fit ? fit : window_h / kPaneBarRowStep) + top;
             for (int i = 0; i < rows; ++i) {
                 reinterpret_cast<SetCell_t>(vtable_slot(bar, kBarSetCell))(bar, nullptr, i, 0, L" ", 10, 0);
             }
@@ -653,10 +590,10 @@ void fill_pane_bar(void* self) {
         } else {
             LOG("options pane: scroll bar item %d not found", bar_id);
         }
-        if (bar) options_pane_open(self, bar_id, g_draw_list_id.load(), lines);
+        if (bar) options_pane_open(self, bar_id, gameplay ? 0 : g_draw_list_id.load(), lines, window_h, !gameplay);
     }
-    LOG("options pane: Graphics, %zu lines, %d fit, overflow %s", lines.size(), pane::fit_count(lines, kPaneWindowH),
-        top > 0 ? "yes" : "no");
+    LOG("options pane: %s, %zu lines, %d fit, overflow %s", gameplay ? "Gameplay" : "Graphics", lines.size(),
+        pane::fit_count(lines, window_h), top > 0 ? "yes" : "no");
 }
 
 /// Reads an Options.ini [GraphicsOptions] integer through the game's own ini object.
@@ -679,6 +616,16 @@ void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
         g_draw_selected = d >= 0 && d <= 2 ? d : 0;
         g_draw_ready = true;
         LOG("menu: Graphics page: DrawRange=%d", d);
+    }
+    g_air_ready = false;
+    if (void* air = list_by_id(self, g_air_list_id.load())) {
+        auto add_air = reinterpret_cast<AddItem_t>(vtable_slot(air, kListAddItem));
+        add_air(air, nullptr, L"Stock", 0);
+        add_air(air, nullptr, L"Extended", 1);
+        const int ar = ini_read(L"AircraftDrawRange", 0);
+        g_air_selected = ar == 1 ? 1 : 0;
+        g_air_ready = true;
+        LOG("menu: Graphics page: AircraftDrawRange=%d", ar);
     }
     void* list = our_list(self);
     if (!list) {
@@ -719,6 +666,9 @@ void __fastcall h_Refresh(void* self, void* edx) {
     if (void* list = list_by_id(self, g_draw_list_id.load())) {
         reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_draw_selected);
     }
+    if (void* list = list_by_id(self, g_air_list_id.load())) {
+        reinterpret_cast<SetSel_t>(vtable_slot(list, kListSetSel))(list, nullptr, g_air_selected);
+    }
     apply_draw_lock(self);
 }
 
@@ -758,6 +708,10 @@ void __fastcall h_Changed(void* self, void* edx) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
         if (sel >= 0 && sel <= 2) g_draw_selected = sel;
     }
+    if (void* list = list_by_id(self, g_air_list_id.load())) {
+        const int sel = reinterpret_cast<GetSel_t>(vtable_slot(list, kListGetSel))(list, nullptr);
+        if (sel == 0 || sel == 1) g_air_selected = sel;
+    }
 }
 
 // The page's resolution fields, saved by the stock Save as [GraphicsOptions] DisplayWidth/DisplayHeight. The exe
@@ -766,7 +720,7 @@ constexpr int kPageDisplayWidth = 0x10;
 constexpr int kPageDisplayHeight = 0x14;
 
 void __fastcall h_Exit(void* self, void* edx) {
-    options_pane_close();
+    options_pane_close(self);
     if (g_draw_ready) {
         g_draw_ready = false;
         if (void* ini = options_ini()) {
@@ -775,6 +729,15 @@ void __fastcall h_Exit(void* self, void* edx) {
             LOG("menu: saved [GraphicsOptions] DrawRange=%d", g_draw_selected);
         }
         config::set_draw_range(static_cast<config::DrawRange>(g_draw_selected));
+    }
+    if (g_air_ready) {
+        g_air_ready = false;
+        if (void* ini = options_ini()) {
+            reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva))(ini, nullptr, kSection, L"AircraftDrawRange",
+                                                                              g_air_selected);
+            LOG("menu: saved [GraphicsOptions] AircraftDrawRange=%d", g_air_selected);
+        }
+        config::set_aircraft_draw_range_extended(g_air_selected == 1);
     }
     // Write before the stock Exit (which saves the stock keys and tears the page down).
     if (g_list_id.load()) {
@@ -962,6 +925,7 @@ bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
     o_GplInit(self, edx, a, b);
+    g_smart_ready = false;
     void* list = list_by_id(self, g_tac_list_id.load());
     if (!list) return;
     auto add = reinterpret_cast<AddItem_t>(vtable_slot(list, kListAddItem));
@@ -980,8 +944,20 @@ void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
                                                                                       L"HudClip", 1)
                       : 1;
     g_clip_selected = c == 0 ? 0 : 1;
+    int smart = 0;
+    if (void* sl = g_smart_list_id.load() ? list_by_id(self, g_smart_list_id.load()) : nullptr) {
+        add(sl, nullptr, L"Off", 0);
+        add(sl, nullptr, L"On", 1);
+        add(sl, nullptr, L"On, not up close", 2);
+        smart = ini ? reinterpret_cast<IniReadInt_t>(at_rva(g_opts, kIniReadIntRva))(ini, nullptr, L"OtherOptions",
+                                                                                     L"SmartScaling", 0)
+                    : 0;
+        g_smart_selected = smart >= 0 && smart <= 2 ? smart : 0;
+        g_smart_ready = true;
+    }
     g_tac_ready = true;
-    LOG("menu: Gameplay page opened, TacviewRecording=%d HudClip=%d", v, c);
+    fill_pane_bar(self, true);
+    LOG("menu: Gameplay page opened, TacviewRecording=%d HudClip=%d SmartScaling=%d", v, c, smart);
 }
 
 void __fastcall h_GplRefresh(void* self, void* edx) {
@@ -991,6 +967,9 @@ void __fastcall h_GplRefresh(void* self, void* edx) {
     }
     if (void* clip = g_hud_list_id.load() ? list_by_id(self, g_hud_list_id.load()) : nullptr) {
         reinterpret_cast<SetSel_t>(vtable_slot(clip, kListSetSel))(clip, nullptr, g_clip_selected);
+    }
+    if (void* sl = g_smart_list_id.load() ? list_by_id(self, g_smart_list_id.load()) : nullptr) {
+        reinterpret_cast<SetSel_t>(vtable_slot(sl, kListSetSel))(sl, nullptr, g_smart_selected);
     }
 }
 
@@ -1004,9 +983,14 @@ void __fastcall h_GplChanged(void* self, void* edx) {
         const int sel = reinterpret_cast<GetSel_t>(vtable_slot(clip, kListGetSel))(clip, nullptr);
         if (sel == 0 || sel == 1) g_clip_selected = sel;
     }
+    if (void* sl = g_smart_list_id.load() ? list_by_id(self, g_smart_list_id.load()) : nullptr) {
+        const int sel = reinterpret_cast<GetSel_t>(vtable_slot(sl, kListGetSel))(sl, nullptr);
+        if (sel >= 0 && sel <= 2) g_smart_selected = sel;
+    }
 }
 
 void __fastcall h_GplExit(void* self, void* edx) {
+    options_pane_close(self);
     if (g_tac_list_id.load() && g_tac_ready) {
         g_tac_ready = false;
         const bool on = g_tac_selected == 1;
@@ -1024,6 +1008,15 @@ void __fastcall h_GplExit(void* self, void* edx) {
         }
         if ((clip_on ? 1 : 0) != config::hud_clip_peek()) LOG("menu: HUD Clip set to %s", clip_on ? "On" : "Off");
         config::set_hud_clip(clip_on);
+
+        if (g_smart_ready) {
+            g_smart_ready = false;
+            if (void* ini = options_ini()) {
+                reinterpret_cast<IniWriteInt_t>(at_rva(g_opts, kIniWriteIntRva))(ini, nullptr, L"OtherOptions",
+                                                                                  L"SmartScaling", g_smart_selected);
+            }
+            config::set_smart_scaling(static_cast<hooks::smart::Mode>(g_smart_selected));
+        }
     }
     o_GplExit(self, edx);
     aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
@@ -1047,6 +1040,13 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, kTacviewInfoKey) == 0) return L"Record every flight to a Tacview file in Saved Games.";
     if (wcscmp(key, kHudClipLabelKey) == 0) return L"HUD Clip";
     if (wcscmp(key, kHudClipInfoKey) == 0) return L"Show HUD symbols and the gunsight only on the HUD glass.";
+    if (wcscmp(key, kAircraftRangeHintKey) == 0) {
+        return L"Extended: other aircraft are drawn out to 40 km, at their true size. Works best with Smart Scaling. Applies when you leave Options.";
+    }
+    if (wcscmp(key, kSmartScalingLabelKey) == 0) return L"Smart Scaling";
+    if (wcscmp(key, kSmartScalingInfoKey) == 0) {
+        return L"Distant aircraft are drawn larger, as easy to see as in real life (Sanpat v2, from Serfoss 2003). Not up close: no change inside 1 km. Works best with Aircraft Draw Range Extended.";
+    }
     if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";

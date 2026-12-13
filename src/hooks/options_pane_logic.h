@@ -162,6 +162,19 @@ inline std::vector<LineState> layout(const std::vector<Line>& lines, int top, in
     return out;
 }
 
+/// What the unlocked pane (Gameplay) does to one item when its line is shown or hidden. `saved` is the active state saved
+/// when the line was hidden (1 or 0), -1 when it never was.
+enum class HideAction { None, SaveAndDeactivate, Restore };
+
+inline HideAction hide_action(bool line_shown, int saved) {
+    if (!line_shown) return saved < 0 ? HideAction::SaveAndDeactivate : HideAction::None;
+    return saved >= 0 ? HideAction::Restore : HideAction::None;
+}
+
+/// Which of two open pane drivers (0 = Graphics, 1 = Gameplay) gets the wheel and key input: the first whose page is shown,
+/// -1 when neither is.
+inline int input_target(bool shown0, bool shown1) { return shown0 ? 0 : shown1 ? 1 : -1; }
+
 /// Width reduced so x + w <= limit, never below 0.
 inline int narrowed_width(int x, int w, int limit) {
     return (std::max)(0, (std::min)(w, limit - x));

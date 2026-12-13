@@ -5,6 +5,9 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Aircraft Draw Range** in Options > Graphics (Stock or Extended, default Stock): Extended draws other aircraft out to 40 km at their true size. Stock stops at about 13 km. The row does not follow the Graphics Detail Level. A change applies from the next flight.
+- **Smart Scaling** in Options > Gameplay (Off, On, or On, not up close, default Off): distant aircraft are drawn larger, so they are as easy to see as in real life. The size follows the Sanpat v2 curve, based on G. Serfoss (2003, DTIC ADA414893), and depends on the distance, the field of view and the screen width. The factor is at most 10. "Not up close" keeps true size inside 1 km. Only aircraft are scaled. Each player's own choice applies. The two options work best together. See the manual for the sources.
+
 ## 1.2.4 (2026-12-13)
 
 - **Tacview recordings show 3D models for ground units, ships and placed targets** (SAM launchers, radars, AA guns, parked vehicles). Before, they were plain boxes. A table in the mod maps SF2 unit names to Tacview's own models. You can add or replace rows in `Objects\LazySF2PatchTacview.ini` in your SF2 mod folder. For units that the table does not list (mod units), the mod uses the unit's category and a stand-in model from the game. Placed vehicles are no longer recorded as buildings. Buildings are still boxes, because Tacview has no building models.

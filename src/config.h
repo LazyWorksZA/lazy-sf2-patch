@@ -8,6 +8,7 @@
 #include <string>
 
 #include "hooks/head_fov_logic.h"
+#include "hooks/smart_scale_logic.h"
 
 namespace LazyWorks::SF2Patch::config {
 
@@ -93,6 +94,15 @@ enum class DrawRange : int {
 DrawRange draw_range();
 void set_draw_range(DrawRange mode);  // the Options page, on Exit; logs a change
 void set_draw_range_session(DrawRange mode);  // developer probe: this process only, never saved; logs
+
+/// <summary>Options.ini [GraphicsOptions] AircraftDrawRange (0 = Stock, 1 = Extended; missing or invalid = Stock).</summary>
+bool aircraft_draw_range_extended();
+void set_aircraft_draw_range_extended(bool on);  // logs a change
+
+/// <summary>Options.ini [OtherOptions] SmartScaling (0 = Off, 1 = On, 2 = On, not up close; missing or invalid = Off).</summary>
+hooks::smart::Mode smart_scaling();
+void set_smart_scaling(hooks::smart::Mode m);  // logs a change
+void set_smart_scaling_session(hooks::smart::Mode m);  // developer probe: this process only, never saved; logs
 
 /// <summary>Options.ini [OtherOptions] BackgroundMode: what the game does when its window loses focus.</summary>
 enum class BackgroundMode : int {

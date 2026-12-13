@@ -43,14 +43,15 @@ int splice_gameplay_row(std::wstring& text) {
         const size_t eol = t.find(L'\n', p);
         ins = (eol == std::wstring::npos) ? t.size() : eol + 1;
     }
-    if (max_id <= 0 || max_id > 995) return 0;
+    if (max_id <= 0 || max_id > 993) return 0;
     const int id = max_id + 1;
 
-    wchar_t items[256];
+    wchar_t items[384];
     swprintf_s(items,
                L"MenuItem%03d=TacviewRecordingList\r\nMenuItem%03d=TacviewRecordingText\r\n"
-               L"MenuItem%03d=HudClipList\r\nMenuItem%03d=HudClipText\r\n",
-               id, id + 1, id + 2, id + 3);
+               L"MenuItem%03d=HudClipList\r\nMenuItem%03d=HudClipText\r\n"
+               L"MenuItem%03d=SmartScalingList\r\nMenuItem%03d=SmartScalingText\r\n",
+               id, id + 1, id + 2, id + 3, id + 4, id + 5);
     if (ins == t.size() && t.back() != L'\n') {  // last MenuItem line ends the file without a newline
         t += L"\r\n";
         ins = t.size();
@@ -90,7 +91,23 @@ int splice_gameplay_row(std::wstring& text) {
          L"TextSetting=MediumTextLeft\r\n"
          L"TextStringID=";
     t += kHudClipLabelKey;
-    t += L"\r\nTextPosition=0,438\r\n";
+    t += L"\r\nTextPosition=0,438\r\n"
+         L"\r\n[SmartScalingList]\r\n"
+         L"MenuItemType=LIST\r\n"
+         L"Position=200,470\r\n"
+         L"Width=240\r\n"
+         L"Height=22\r\n"
+         L"ListFieldSetting=MediumListField\r\n"
+         L"DropDownListSize=10\r\n"
+         L"InfoTextSetting=InfoTextSetting\r\n"
+         L"InfoTextStringID=";
+    t += kSmartScalingInfoKey;
+    t += L"\r\n\r\n[SmartScalingText]\r\n"
+         L"MenuItemType=TEXT\r\n"
+         L"TextSetting=MediumTextLeft\r\n"
+         L"TextStringID=";
+    t += kSmartScalingLabelKey;
+    t += L"\r\nTextPosition=0,473\r\n";
     text = std::move(t);
     return id;
 }
