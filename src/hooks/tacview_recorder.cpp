@@ -18,7 +18,10 @@
 #include "acmi/tacview_writer.h"
 #include "config.h"
 #include "hooks/ground_roles.h"
+#include "hooks/hit_track.h"
+#include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/jet_layout.h"
 #include "hooks/mission_areas.h"
 #include "hooks/terrain_export.h"
 #include "hooks/weapon_class.h"
@@ -62,6 +65,9 @@ constexpr double kPlacedMatchMetres = 2.0;
 // Placed structures the game drew are checked for destruction this often (game seconds), at most this many per frame.
 constexpr double kDestroyedPollSeconds = 1.0;
 constexpr size_t kMaxDestroyedPerFrame = 256;
+// Aircraft damage is read this often (game seconds); one flush writes at most this many hit records.
+constexpr double kHitSampleSeconds = 0.25;
+constexpr size_t kHitBufRecords = 512;
 
 static_assert(static_cast<uint8_t>(WeaponClass::Missile) == acmi::TacviewRec::kMissile &&
                   static_cast<uint8_t>(WeaponClass::Bomb) == acmi::TacviewRec::kBomb &&
@@ -120,6 +126,9 @@ uint16_t g_watch_index[kMaxStructures];
 uint8_t g_destroy_skip[kMaxStructures];
 int g_placed_index[kMaxPlacedPerArea];  // the game's index of g_placed[k]
 std::atomic<bool> g_destroy_request{false};  // set by the probe hotkey thread
+uintptr_t g_hit_ao = 0;  // AircraftObject.dll's base when it is the expected build: 0 means no hit tracking
+double g_next_hit_sample = 0;
+std::unique_ptr<acmi::TacviewRec[]> g_hit_buf;  // one flush's hit records, copied into the ring as a frame
 bool g_weapons_live = false;  // the last snapshot held a weapon: snapshot at the faster rate
 std::atomic<bool> g_registered{false};
 std::atomic<bool> g_table_empty{false};  // set by the tracker when the table empties; cleared at a start
@@ -215,6 +224,10 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
     auto& c = *static_cast<SnapCtx*>(vctx);
     const LiveAircraft* list = c.air;
     const size_t n = c.n_air;
+    if (g_hit_ao && c.t >= g_next_hit_sample) {  // before begin_frame: a full ring does not skip the sample
+        g_next_hit_sample = c.t + kHitSampleSeconds;
+        hit_track_sample(list, n, g_hit_ao);
+    }
     if (!g_writer->begin_frame(n + nw)) return;
     size_t used = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -416,6 +429,16 @@ StartResult start_recording(uint32_t epoch) {
     acmi::TacviewCoreConfig cfg;  // reference 0/0, aircraft 10 Hz, weapons 20 Hz
     cfg.ground_table = load_ground_table();
     ground_roles_reset();
+    hit_track_reset();
+    g_next_hit_sample = -1.0;
+    g_hit_ao = 0;
+    if (!g_hit_buf) g_hit_buf.reset(new (std::nothrow) acmi::TacviewRec[kHitBufRecords]);
+    if (g_hit_buf) {
+        HMODULE ao = GetModuleHandleW(L"AircraftObject.dll");
+        if (ao && is_expected_build(ao, jet::kAoStamp, jet::kAoSize, "AircraftObject.dll (hits)"))
+            g_hit_ao = reinterpret_cast<uintptr_t>(ao);
+    }
+    if (!g_hit_ao) LOG("tacview: hits: no AircraftObject.dll of the expected build; no hit events");
     TerrainInfo terrain;
     g_theater.clear();
     if (terrain_capture(terrain)) {
@@ -758,6 +781,15 @@ void destroy_nearest(const void* player, double t) {
         kDestroyedPollSeconds, t);
 }
 
+// The aircraft damage the last sample found, as a frame of its own (after the tables' locks).
+void write_hits(double t) {
+    if (!g_hit_ao || !g_hit_buf) return;
+    const size_t n = hit_track_flush(t, g_hit_buf.get(), kHitBufRecords);
+    if (!n || !g_writer->begin_frame(n)) return;  // a full ring is counted by the writer
+    for (size_t i = 0; i < n; ++i) g_writer->slot(i) = g_hit_buf[i];
+    g_writer->commit_frame(n, t, 0);
+}
+
 // A start waits (retries each player step) while the previous writer drains, so the game thread never blocks.
 void on_clock(float /*dt*/) {
     void* const aircraft = sim_live_player_object();  // null once the player's jet is gone
@@ -795,6 +827,7 @@ void on_clock(float /*dt*/) {
         SnapCtx c;
         c.t = t;
         probe_with_aircraft(snapshot_cb, &c);
+        write_hits(t);
     }
     write_world_frame(t);
     if (aircraft && g_struct_pending && !g_player_known) {

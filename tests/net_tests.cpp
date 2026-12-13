@@ -77,6 +77,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
+#include "hooks/hit_track.h"
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
@@ -12082,6 +12083,54 @@ void jet_mirror_tests() {
     VirtualFree(image, 0, MEM_RELEASE);
 }
 
+void hit_track_tests() {
+    tprintf("hit track: fake aircraft snapshot\n");
+    namespace jet = LazyWorks::SF2Patch::hooks::jet;
+    using LazyWorks::SF2Patch::hooks::read_damage_snap;
+    namespace acmi = LazyWorks::SF2Patch::acmi;
+    uint8_t* image = static_cast<uint8_t*>(VirtualAlloc(nullptr, jet::kAoSize, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
+    if (!image) return expect(false, "hit track: fake image");
+    const uintptr_t ao = reinterpret_cast<uintptr_t>(image);
+    std::vector<uint8_t> obj(0x9a8), comp[3], sys[3], arr_c(12), arr_s(12);
+    auto put = [](std::vector<uint8_t>& v, size_t off, const auto& x) { std::memcpy(v.data() + off, &x, sizeof(x)); };
+    auto ptr = [](const std::vector<uint8_t>& v) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(v.data())); };
+    const int32_t attached[3] = {1, 0, 1}, shows[3] = {0, 0, 0};
+    const float damage[3] = {0.0f, 0.0f, 5.0f};
+    for (int i = 0; i < 3; ++i) {
+        comp[i].assign(0x80, 0);
+        put(comp[i], jet::kCompAttached, attached[i]);
+        put(comp[i], jet::kCompDamage, damage[i]);
+        put(comp[i], jet::kCompShowsDamage, shows[i]);
+        sys[i].assign(0x40, 0);
+        put(arr_c, 4 * i, ptr(comp[i]));
+    }
+    const uint32_t vts[3] = {static_cast<uint32_t>(ao + 0x93494), static_cast<uint32_t>(ao + 0x94cdc),
+                             static_cast<uint32_t>(ao + 0x93abc)};
+    const int32_t working[3] = {0, 0, 1};
+    for (int i = 0; i < 3; ++i) {
+        put(sys[i], 0, vts[i]);
+        put(sys[i], jet::kSysWorking, working[i]);
+        put(arr_s, 4 * i, ptr(sys[i]));
+    }
+    const int32_t ncomp = 3, nsys = 3;
+    put(obj, jet::kComponents + jet::kListCount, ncomp);
+    put(obj, jet::kComponents + jet::kListArray, ptr(arr_c));
+    put(comp[0], jet::kCompSystems + jet::kListCount, nsys);
+    put(comp[0], jet::kCompSystems + jet::kListArray, ptr(arr_s));
+    put(obj, jet::kFlags, uint32_t{0x10});
+    put(obj, jet::kStateWord, uint32_t{0x2000000});
+    put(obj, jet::kObjAttacker, uint32_t{0x1234});
+    acmi::DamageSnap s;
+    expect(read_damage_snap(obj.data(), ao, &s) && s.valid && s.parts == 3 && s.lost == 0b010 && s.damaged == 0b100,
+           "hit track: three parts, the detached one lost, the one with damage damaged");
+    expect(s.systems == 2 && s.sys_part[0] == 0 && s.sys_index[0] == 0 && s.sys_part[1] == 0 && s.sys_index[1] == 2 &&
+               s.dead == 0b01,
+           "hit track: engine and fuel tank tracked, the station not; only the engine is dead");
+    expect(s.fire && s.pilot_gone && s.attacker == 0x1234, "hit track: fire, pilot gone, attacker");
+    expect(!read_damage_snap(nullptr, ao, &s), "hit track: a null aircraft is refused");
+    VirtualFree(image, 0, MEM_RELEASE);
+}
+
 void hit_claim_tests() {
     tprintf("gun hits across PCs (Phase 5 T3)\n");
     HitMsg h{};
@@ -19966,6 +20015,7 @@ int main(int argc, char** argv) {
     jet_frame_tests();
     peerframes_tests();
     jet_mirror_tests();
+    hit_track_tests();
     hit_claim_tests();
     weapon_launch_tests();
     stores_tests();

@@ -184,6 +184,7 @@ add_library(lazysf2 SHARED
     src/hooks/game_files.cpp
     src/hooks/wic_jpeg.cpp
     src/hooks/world_walk.cpp
+    src/hooks/hit_track.cpp
     src/hooks/ground_roles.cpp
     src/hooks/mission_areas.cpp
     src/acmi/acmi_format.cpp

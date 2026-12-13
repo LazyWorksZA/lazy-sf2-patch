@@ -4,6 +4,8 @@
 
 #include <cstring>
 
+#include "acmi/hit_events.h"
+#include "hooks/hit_track.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
 
@@ -27,6 +29,70 @@ int engine_count(const BYTE* o) {
 }
 
 }  // namespace
+
+namespace {
+
+// The aircraft's own fields for a damage snapshot. SEH only (no C++ objects).
+bool read_snap_head(const BYTE* o, acmi::DamageSnap* s) {
+    __try {
+        uint32_t flags = 0, state = 0;
+        int32_t ncomp = 0;
+        std::memcpy(&flags, o + jet::kFlags, 4);
+        std::memcpy(&state, o + jet::kStateWord, 4);
+        std::memcpy(&ncomp, o + jet::kComponents + jet::kListCount, 4);
+        std::memcpy(&s->attacker, o + jet::kObjAttacker, 4);
+        s->fire = (flags & jet::kFlagFire) != 0;
+        s->pilot_gone = (state & jet::kStatePilotGone) != 0;
+        BYTE* const* comps = *reinterpret_cast<BYTE* const* const*>(o + jet::kComponents + jet::kListArray);
+        const int n = ncomp < 0 ? 0 : ncomp > 64 ? 64 : ncomp;
+        s->parts = static_cast<uint8_t>(n);
+        for (int i = 0; comps && i < n; ++i) {
+            const BYTE* c = comps[i];
+            if (!c) continue;
+            int32_t att = 1, shows = 0;
+            float dmg = 0;
+            std::memcpy(&att, c + jet::kCompAttached, 4);
+            std::memcpy(&dmg, c + jet::kCompDamage, 4);
+            std::memcpy(&shows, c + jet::kCompShowsDamage, 4);
+            if (!att) s->lost |= 1ull << i;
+            if (dmg > 0 || shows != 0) s->damaged |= 1ull << i;
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+bool system_working(const BYTE* sys) {
+    __try {
+        int32_t w = 1;
+        std::memcpy(&w, sys + jet::kSysWorking, 4);
+        return w != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return true;
+    }
+}
+
+}  // namespace
+
+bool read_damage_snap(const void* obj, uintptr_t ao, acmi::DamageSnap* out) {
+    if (!obj || !ao || !out) return false;
+    acmi::DamageSnap s;
+    if (!read_snap_head(static_cast<const BYTE*>(obj), &s)) return false;
+    SysRef sys[256];
+    const int n = jet_list_systems(const_cast<void*>(obj), ao, sys, 256);
+    for (int i = 0; i < n && s.systems < acmi::kHitMaxSystems; ++i) {
+        const jet::SysKind k = jet::sys_kind(sys[i].vt, nullptr);
+        if (k != jet::SysKind::JetEngine && k != jet::SysKind::FuelTank && k != jet::SysKind::FixedGun) continue;
+        if (!system_working(sys[i].sys)) s.dead |= 1ull << s.systems;
+        s.sys_part[s.systems] = static_cast<uint8_t>(sys[i].comp);
+        s.sys_index[s.systems] = static_cast<uint8_t>(sys[i].index);
+        ++s.systems;
+    }
+    s.valid = true;
+    *out = s;
+    return true;
+}
 
 int jet_list_systems(void* obj, uintptr_t ao, SysRef* out, int max) {
     int k = 0;

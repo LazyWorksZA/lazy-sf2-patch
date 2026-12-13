@@ -453,6 +453,18 @@ uint8_t walk_bullets(uintptr_t grp, const Groups& gr, double t, TacviewRec* out,
 
 }  // namespace
 
+bool world_walk_object_ref(uint32_t id, uint8_t* cls, uint64_t* seq) {
+    if (!g.on) return false;
+    Groups gr;
+    if (!find_groups(g.mods, &gr)) return false;
+    uint8_t c = 0;
+    const uint64_t s = shooter_seq(gr, id, &c);
+    if (!s) return false;
+    *cls = c;
+    *seq = s;
+    return true;
+}
+
 bool world_walk_start() {
     g.on = false;
     g.mods = Modules{};

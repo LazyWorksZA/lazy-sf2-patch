@@ -35,6 +35,12 @@ void world_walk_frame_dropped(const acmi::TacviewRec* recs, size_t n);
 /// the ground, vehicle and ship classes) to out. Independent of a recording; checks the module builds itself.
 /// </summary>
 void world_walk_summary(std::string& out);
+/// <summary>
+/// The class and seq (the ids the walker's records use) of the object the game id names: an aircraft, a ground object,
+/// vehicle or ship it listed, as for a bullet's shooter. Game thread only, outside the aircraft and weapon table locks.
+/// False when the walker is off or the id is unknown.
+/// </summary>
+bool world_walk_object_ref(uint32_t id, uint8_t* cls, uint64_t* seq);
 /// <summary>The recording ended: logs the summary once.</summary>
 void world_walk_stop();
 

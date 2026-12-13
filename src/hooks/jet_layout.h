@@ -11,6 +11,8 @@ inline constexpr uint32_t kAoStamp = 0x51d220bd, kAoSize = 0xc2000;
 // The aircraft object.
 inline constexpr size_t kFlags = 0x168, kDamage = 0x16c, kStateWord = 0x5f0, kRequestWord = 0x5f4, kInputs = 0x5f8;
 inline constexpr size_t kComponents = 0x32c;  // list: +0x04 count, +0x10 array
+inline constexpr size_t kObjAttacker = 0x318;  // the object id of the last attacker
+inline constexpr uint32_t kFlagFire = 0x10, kStatePilotGone = 0x2000000u;  // kFlags, kStateWord
 inline constexpr size_t kEngineCount = 0x668, kEngines = 0x670, kMaxEngines = 16;  // short count, pointers
 inline constexpr size_t kFuelFlow = 0x6b8, kFuelTotal = 0x6bc, kActiveTank = 0x6c4;
 inline constexpr size_t kLoadout = 0x6cc, kLoadoutStations = 32, kLoadoutEntry = 12;  // id +0, count +8, state +0xa

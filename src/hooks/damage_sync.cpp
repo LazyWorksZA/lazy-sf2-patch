@@ -26,8 +26,8 @@ void* g_o_incoming_missile = nullptr;
 namespace {
 
 constexpr double kPollEvery = 0.25, kResendEvery = 10.0;  // game seconds
-constexpr size_t kObjAttacker = 0x318, kObjAttackerWeapon = 0x31c, kCompCount = 0x330, kRequestCmBits = 0x6;  // +0x5f4: 2 flares, 4 chaff
-constexpr uint32_t kFlagFire = 0x10, kFlagKillLogged = 0x80000000u, kStatePilotGone = 0x2000000u;
+constexpr size_t kObjAttackerWeapon = 0x31c, kCompCount = 0x330, kRequestCmBits = 0x6;  // +0x5f4: 2 flares, 4 chaff
+constexpr uint32_t kFlagKillLogged = 0x80000000u;
 constexpr int kMaxSys = 256;
 
 uintptr_t ao_base() {
@@ -71,12 +71,12 @@ bool read_damage(void* obj, uintptr_t ao, net::DamageStateMsg* m) {
     if (!rd(o + jet::kDamage, &level) || !rd(o + jet::kFlags, &flags) || !rd(o + jet::kStateWord, &state) ||
         !rd(o + kCompCount, &ncomp) || !rd(o + jet::kComponents + jet::kListArray, &comps))
         return false;
-    rd(o + kObjAttacker, &attacker);
+    rd(o + jet::kObjAttacker, &attacker);
     rd(o + kObjAttackerWeapon, &m->attacker_weapon);
     m->life = static_cast<uint16_t>(sim_player_epoch());
     m->level = static_cast<uint8_t>(level < 0 ? 0 : level > 5 ? 5 : level);
-    m->flags = static_cast<uint8_t>(((flags & kFlagFire) ? net::kDmgFire : 0) |
-                                    ((state & kStatePilotGone) ? net::kDmgPilotGone : 0) |
+    m->flags = static_cast<uint8_t>(((flags & jet::kFlagFire) ? net::kDmgFire : 0) |
+                                    ((state & jet::kStatePilotGone) ? net::kDmgPilotGone : 0) |
                                     (level >= 5 ? net::kDmgDestroyed : 0));
     m->components = static_cast<uint8_t>(ncomp < 0 ? 0 : ncomp > 64 ? 64 : ncomp);
     for (int i = 0; comps && i < m->components; ++i) {
@@ -138,7 +138,7 @@ void apply_damage(const net::DamageStateMsg& m, BYTE* av, uintptr_t ao) {
     if (m.attacker_kind) {
         uint32_t id = 0xffffffffu;
         if (world_object_of_key(m.attacker_kind, m.attacker_a, m.attacker_b, &id)) {
-            wr(av + kObjAttacker, id);
+            wr(av + jet::kObjAttacker, id);
             wr(av + kObjAttackerWeapon, m.attacker_weapon);
         }
     }
@@ -157,8 +157,8 @@ void apply_damage(const net::DamageStateMsg& m, BYTE* av, uintptr_t ao) {
     if (p.set_level) ev(8, p.level);
     uint32_t flags = 0, state = 0;
     if ((p.fire_on || p.fire_off) && rd(av + jet::kFlags, &flags))
-        wr(av + jet::kFlags, p.fire_on ? flags | kFlagFire : flags & ~kFlagFire);
-    if (p.pilot_gone && rd(av + jet::kStateWord, &state)) wr(av + jet::kStateWord, state | kStatePilotGone);
+        wr(av + jet::kFlags, p.fire_on ? flags | jet::kFlagFire : flags & ~jet::kFlagFire);
+    if (p.pilot_gone && rd(av + jet::kStateWord, &state)) wr(av + jet::kStateWord, state | jet::kStatePilotGone);
     if (p.destroy) ev(0xb);
     g_rx.events += static_cast<uint64_t>(sent);
     if (p.destroy || p.pilot_gone || refused || p.lose || log_milestone(g_rx.events))
