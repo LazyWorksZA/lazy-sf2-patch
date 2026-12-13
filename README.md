@@ -7,13 +7,16 @@ These are quality-of-life mods for **Strike Fighters 2**, the merged install wit
 - **Tacview Recording** in **Options → Gameplay** (default Off). Every flight, single-player included, is recorded to a compact Tacview file (`.zip.acmi`, which Tacview opens directly): aircraft, weapons, ground units, ships, flares, chaff, tracers and explosions. Buildings and bridges are recorded too, with their destruction. Each theatre's terrain, ground texture and airfields are exported for Tacview, and a small Tacview add-on, which the installer turns on, shows the right theatre for each recording (if Tacview's Add-ons menu shows **Lazy SF2 Patch** off, turn it on there). See [`INSTALL.md`](INSTALL.md).
 - **HUD Clip** in **Options → Gameplay** (default On): in the cockpit view, HUD symbols and the gunsight pipper stay on the HUD glass when your head moves, and canopy frames in front of the glass hide them.
 - **Head Tracking…** in **Options → Controls** opens a window for the cockpit view: zoom when you lean in or back (narrowest, rest and widest field of view, how fast the view follows, a dead zone), without the stock 90-degree limit on wide screens. The same window sets **Pilot Twist** (default Off): looking far to the side or behind turns the view a little further and leans you toward that side.
+- **Draw Range** in **Options → Graphics** (Stock, Far, Max): towns, trees and placed objects stay visible further.
+- **Aircraft Draw Range** in **Options → Graphics** (default Stock): Extended draws other aircraft out to 40 km, at their true size.
+- **Smart Scaling** in **Options → Gameplay** (default Off): distant aircraft are drawn larger, so they are as easy to see as in real life. It follows the Sanpat v2 curve, based on Serfoss (2003); see [`MANUAL.md`](MANUAL.md) for the sources.
 - **Control bindings stay on their own device** (always on): a stick or HOTAS that is missing at start-up, or plugged into another port, no longer moves your bindings to the wrong device. A known device works as soon as you plug it in, also during a flight.
 - **Fixes:** Alt-Tab back into Fullscreen works again (a stock bug), display scaling other than 100% no longer breaks the picture, the Windows key works in Borderless, and lock/unlock recovers. Control bindings also stay on their own device when a stick is missing or plugged in later. Borderless also works with anti-aliasing and with OBS Game Capture, and does not hang while a campaign or mission is created or saved.
 - **Background mode** (Borderless only, set by hand in `Options.ini`, `[OtherOptions] BackgroundMode`): `1` keeps the game running when its window loses focus, `2` also keeps the sound. `0`, the default, pauses as stock.
 - **Installer:** a normal MSI wizard (license and third-party notices included) that copies one DLL into the game folder and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
 - **Coming: multiplayer.** Co-op single missions over the network, with a lobby, a shared briefing and seats in any friendly flight. It is in test as the 1.3.0 alphas (pre-releases on the [Releases](../../releases) page). See `docs/SF2 Network Layer — Claude Code Brief.md`.
 
-> **Status:** 1.2.0 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
+> **Status:** 1.2.5 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
 
 This project is not affiliated with or endorsed by Third Wire Productions. It contains no ThirdWire code or game data, and you need your own copy of the game.
 
@@ -88,6 +91,7 @@ The release notes also list each file's SHA-256.
 - Borderless: the game no longer freezes when a menu box (such as the campaign save name) stays open for a few seconds (1.2.2).
 - Draw Range (Stock, Far, Max): towns, trees and placed objects stay visible further, with more of the theatre's buildings loaded around the view; the Graphics page scrolls to make room for it (1.2.3).
 - Tacview: ground units, ships and placed targets show Tacview's own 3D models, with a table you can extend (1.2.4).
+- Aircraft Draw Range and Smart Scaling: other aircraft drawn out to 40 km, and distant aircraft drawn larger (Sanpat v2); the Gameplay page scrolls too (1.2.5).
 
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
 
@@ -100,10 +104,9 @@ Multiplayer comes in this order:
 
 **Quality of life** (the [QoL brief](docs/SF2%20Quality-of-Life%20Follow-up%20%E2%80%94%20Claude%20Code%20Brief.md); each item ships on its own)
 
-1. Smart scaling for distant aircraft (follows Draw Range).
-2. Z-fighting and depth precision (investigating).
-3. Per-mission start position, with end-of-runway starts.
-4. Clickable cockpits (feasibility first).
+1. Z-fighting and depth precision (investigating).
+2. Per-mission start position, with end-of-runway starts.
+3. Clickable cockpits (feasibility first).
 
 Smaller items:
 
