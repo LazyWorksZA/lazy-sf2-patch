@@ -19383,6 +19383,34 @@ void remote_wheels_tests() {
     expect(ground_state_needed(0x41u, 0x40u), "remote wheels: a remote jet needs it");
     expect(!ground_state_needed(0x01u, 0x40u), "remote wheels: a local jet does not");
     expect(!ground_state_needed(0xffffffffu, 0u), "remote wheels: mask not read yet: never");
+    {
+        std::vector<uint8_t> buf(0x1000, 0xAB);
+        reset_contacts(buf.data());
+        bool ok = true;
+        for (size_t i = 0; i < buf.size(); ++i) {
+            const bool zero = (i >= 0x8f8 && i <= 0x8f9) || (i >= 0x8fc && i <= 0x90b);
+            if (buf[i] != (zero ? 0 : 0xAB)) ok = false;
+        }
+        expect(ok, "remote wheels: reset zeroes the count and the four values, nothing else");
+    }
+    {
+        std::vector<uint8_t> buf(0x1000, 0);
+        auto step = [&](uint16_t touching) {
+            uint16_t prev = 0, now = 0;
+            std::memcpy(&prev, buf.data() + kContactCount, 2);
+            reset_contacts(buf.data());
+            std::memcpy(&now, buf.data() + kContactCount, 2);
+            now = static_cast<uint16_t>(now + touching);
+            std::memcpy(buf.data() + kContactCount, &now, 2);
+            return now > prev;
+        };
+        expect(step(3), "remote wheels: the first touching step chirps");
+        bool again = false;
+        for (int i = 0; i < 100; ++i) again = again || step(3);
+        expect(!again, "remote wheels: no chirp while the wheels stay down");
+        step(0);
+        expect(step(3), "remote wheels: a new touchdown chirps once more");
+    }
 }
 
 void ground_choice_tests() {
