@@ -30,17 +30,20 @@ std::wstring log_path(const std::wstring& path) {
     return L"%USERPROFILE%" + path.substr(n);
 }
 
-void open() {
+std::wstring log_file_path(const std::wstring& module_path, const wchar_t* name) {
+    const size_t slash = module_path.find_last_of(L'\\');
+    return slash == std::wstring::npos ? std::wstring(name) : module_path.substr(0, slash + 1) + name;
+}
+
+void open(const wchar_t* name) {
     InitializeCriticalSection(&g_lock);
 
     wchar_t path[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
+    DWORD n = GetModuleFileNameW(name ? nullptr : reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return;
-    wchar_t* slash = wcsrchr(path, L'\\');
-    if (!slash) return;
-    wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"lazysf2.log");
+    const std::wstring file = log_file_path(path, name ? name : L"lazysf2.log");
 
-    g_file = _wfsopen(path, L"w", _SH_DENYNO);  // truncate on every start; readable while running
+    g_file = _wfsopen(file.c_str(), L"w", _SH_DENYNO);  // truncate on every start; readable while running
 }
 
 void close() {

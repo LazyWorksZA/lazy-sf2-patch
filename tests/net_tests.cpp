@@ -31,6 +31,7 @@
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
+#include "log.h"
 #include "acmi/terrain_texture.h"
 #include "hooks/mod_screen_logic.h"
 #include "hooks/options_gameplay_splice.h"
@@ -5841,11 +5842,18 @@ void test_exporter_key() {
     expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
 }
 
+void test_log_file_path() {
+    using LazyWorks::SF2Patch::log::log_file_path;
+    expect(log_file_path(L"C:\\Game\\StrikeFighters2.exe", L"lazysf2-tacview.log") == L"C:\\Game\\lazysf2-tacview.log", "log file path: next to the module");
+    expect(log_file_path(L"x.dll", L"a.log") == L"a.log", "log file path: no folder");
+}
+
 int main() {
     mod_screen_splice_tests();
     test_smart_scale_logic();
     test_object_ids();
     test_exporter_key();
+    test_log_file_path();
     test_bench_lineup_logic();
     object_type_tests();
     std::printf("protocol_selftest\n");

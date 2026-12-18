@@ -5,8 +5,15 @@
 // Minimal thread-safe logger. Writes lazysf2.log next to our DLL (the game folder).
 namespace LazyWorks::SF2Patch::log {
 
-void open();
+/// <summary>
+/// Opens the log. Without a name: lazysf2.log next to this DLL. With a name: that file in the folder of the exe
+/// (for a DLL the game loads from a subfolder).
+/// </summary>
+void open(const wchar_t* name = nullptr);
 void close();
+
+/// <summary>module_path with its file name replaced by name (just name if module_path has no folder).</summary>
+std::wstring log_file_path(const std::wstring& module_path, const wchar_t* name);
 void write(const char* fmt, ...);
 
 /// <summary>
