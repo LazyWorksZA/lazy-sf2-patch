@@ -68,13 +68,25 @@ void release_services(ISystem* sys) {
 ISystem* g_system = nullptr;
 bool g_registered = false;
 
+void end_active_flight() {
+    double t = g_last_clock;
+    read_mission_clock(g_msn, &t);
+    recorder_flight_end(t);
+    g_active = false;
+    release_services(g_system);
+}
+
 void exporter_flight_start() {
+    if (g_active) {
+        LOG("tacview exporter: flight start while a flight is active; closing the first");
+        end_active_flight();
+    }
     g_ticks = 0;
     if (!g_logged_start) {
         g_logged_start = true;
         LOG("tacview exporter: flight start (SetActive 1)");
     }
-    if (g_active || !g_build_ok || !g_system) return;
+    if (!g_build_ok || !g_system) return;
     g_system->Get(L"MSN", &g_msn);
     g_system->Get(L"OBJ", &g_obj);
     if (!g_msn || !g_obj) {
@@ -99,11 +111,7 @@ void exporter_flight_end() {
     }
     LOG("tacview exporter: flight summary: %d ticks", g_ticks);
     if (!g_active) return;
-    double t = g_last_clock;
-    read_mission_clock(g_msn, &t);
-    recorder_flight_end(t);
-    g_active = false;
-    release_services(g_system);
+    end_active_flight();
 }
 
 void exporter_tick(float) {

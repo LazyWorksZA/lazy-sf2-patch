@@ -453,7 +453,7 @@ StartResult start_recording() {
     g_dead_n = 0;
     g_wdead_n = 0;
     if (!g_walk_buf) g_walk_buf.reset(new (std::nothrow) acmi::TacviewRec[kWorldWalkMaxRecords]);
-    g_walk_on = g_walk_buf && world_walk_start();
+    g_walk_on = world_walk_start();
     if (g_walk_on) world_walk_set_weapon_in_flight_mask(g_in_flight_mask);
     if (!g_walk_buf) LOG("tacview: out of memory for the world walker; only aircraft and weapons are recorded");
     return StartResult::Started;
@@ -499,7 +499,7 @@ void write_aerodromes(double t) {
 
 // The world walker's objects, as a frame of their own at the same game time. Game thread.
 void write_world_frame(double t) {
-    if (!g_walk_on) return;
+    if (!g_walk_on || !g_walk_buf) return;
     uint8_t mask = 0;
     const size_t n = world_walk_run(t, g_walk_buf.get(), kWorldWalkMaxRecords, &mask);
     if (!mask) return;
