@@ -64,8 +64,17 @@ public static class ModInstaller
             string dll = Path.Combine(gameDir, DllName);
             if (File.Exists(dll) && !File.Exists(Path.Combine(gameDir, ManifestName))) return Result.Foreign;
             // The real folder, resolved before any write; every later write is checked against it.
+            BeforeResolve?.Invoke(gameDir);
             string? realGame = Native.FinalDirectoryPath(gameDir);
             if (realGame == null) return Result.Failed;
+            // A folder swapped for a link since the check above would otherwise become the expected one.
+            // This also refuses a subst or mapped-drive spelling of the folder.
+            string wanted = TrimSeparators(Path.GetFullPath(gameDir));
+            if (!TrimSeparators(realGame).Equals(wanted, StringComparison.OrdinalIgnoreCase))
+            {
+                LogSink($"install: final path {realGame} differs from {wanted}");
+                return Result.Failed;
+            }
             string manifest = Path.Combine(gameDir, ManifestName);
             byte[] payload = File.ReadAllBytes(payloadDll);
             byte[] exporter = File.ReadAllBytes(payloadExporter);
@@ -88,6 +97,12 @@ public static class ModInstaller
 
     /// <summary>Test seam: runs just before the Core file is written, to simulate a swap after the check.</summary>
     internal static Action<string>? BeforeCoreWrite;
+
+    /// <summary>Test seam: runs before the game folder's real path is resolved.</summary>
+    internal static Action<string>? BeforeResolve;
+
+    /// <summary>Where the installer logs refusals; the helper sets it to its log file.</summary>
+    internal static Action<string> LogSink = _ => { };
 
     /// <summary>
     /// Deletes <paramref name="path"/> if present, then creates it fresh with the given bytes. Both steps

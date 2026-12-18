@@ -378,4 +378,32 @@ public sealed class ModInstallerTests : IDisposable
         }
         Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
     }
+
+    [Fact]
+    public void Game_folder_swapped_for_junction_after_the_check_is_refused_and_logged()
+    {
+        string dir = Path.Combine(_root, "race3");
+        Directory.CreateDirectory(dir);
+        string elsewhere = Path.Combine(_root, "elsewhere4");
+        Directory.CreateDirectory(elsewhere);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        var log = new List<string>();
+        ModInstaller.LogSink = log.Add;
+        ModInstaller.BeforeResolve = d =>
+        {
+            if (!d.Equals(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(dir);
+            MakeJunctionAt(dir, elsewhere);
+        };
+        try { Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil"))); }
+        finally
+        {
+            ModInstaller.BeforeResolve = null;
+            ModInstaller.LogSink = _ => { };
+            if (Directory.Exists(dir) && new DirectoryInfo(dir).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(dir);
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        Assert.Contains(log, l => l.Contains("final path") && l.Contains("differs from"));
+    }
 }
