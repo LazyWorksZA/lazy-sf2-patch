@@ -16,7 +16,7 @@ using LoadLibraryExW_t = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 LoadLibraryExW_t o_LoadLibraryExW = nullptr;
 
 // May run under the loader lock: handlers must not call the shell, COM or anything that can block, and must not
-// read settings (config::display_mode()); the aircraft tracker only peeks at the Tacview setting.
+// read settings (config::display_mode()); the trackers read nothing but the probe folder.
 void notify() {
     dxgi_on_modules_loaded();  // behaves as stock unless the display mode is Borderless
     input_on_modules_loaded();  // keyboard Windows key always; mouse only in Cursor mode
@@ -26,9 +26,8 @@ void notify() {
     draw_range_on_modules_loaded();  // terrain, pre-check and area-gate hooks pass through unless Draw Range is Far or Max
     hud_clip_on_modules_loaded();  // hooks created disabled; enabled only while HUD Clip is on
     menu_on_modules_loaded();  // the Display Mode option is offered in every mode
-    aircraft_track_on_modules_loaded();  // hooks only if the probe or Tacview Recording needs it
+    aircraft_track_on_modules_loaded();  // hooks only if the probe needs it
     weapon_track_on_modules_loaded();  // MissileObject.dll: same rule as the aircraft tracker
-    tacview_recorder_on_modules_loaded();  // registers a step callback once; nothing runs unless tracking is on
     device_bindings_on_modules_loaded();  // ControlMap.dll: a stand-in's axes count as unbound; once
     probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
 }

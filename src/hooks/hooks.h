@@ -179,31 +179,9 @@ void aircraft_track_on_modules_loaded();
 void aircraft_track_reevaluate();
 /// <summary>True while the tracking hooks are installed.</summary>
 bool aircraft_track_active();
-/// <summary>Why the hooks are installed: the probe, the setting, or both. Meaningful only while active.</summary>
+/// <summary>Why the hooks are installed: only the probe needs them. Meaningful only while active.</summary>
 bool aircraft_track_for_probe();
-bool aircraft_track_for_tacview();
 
-/// <summary>
-/// Tacview recorder (tacview_recorder.cpp): with Options > Other > Tacview Recording On, writes each flight to
-/// Saved Games\ThirdWire\&lt;exe&gt;\Tacview\SF2 &lt;date time&gt;.acmi from a writer thread (packed to .zip.acmi afterwards). Registers the sim step
-/// callback once.
-/// </summary>
-void tacview_recorder_on_modules_loaded();
-/// <summary>Game thread, an Options page was left: closes the recording of a flight that has ended.</summary>
-void tacview_recorder_menu_moment();
-/// <summary>
-/// Called by the tracker (any thread, after releasing its lock) when the aircraft table has just become
-/// empty. On the recording's game thread it closes the recording at once (final frame, log line); on any other thread it sets a flag that
-/// the next step or menu moment acts on.
-/// </summary>
-void tacview_recorder_table_empty();
-/// <summary>DllMain detach: closes the file. At process exit it also writes what the dead writer left in its ring.</summary>
-void tacview_recorder_shutdown(bool process_exit);
-/// <summary>
-/// Developer (probe hotkey thread, Ctrl+Shift+X): asks the recorder to set the damage of the nearest structure it
-/// watches (drawn, not destroyed) to destroyed at the next player step, so the destruction poll records it.
-/// </summary>
-void tacview_destroy_nearest_request();
 /// <summary>Sim step hooks (sim_hooks.cpp); the tracker calls these after its own build check.</summary>
 bool sim_install(HMODULE aircraft_dll);
 void sim_remove(HMODULE aircraft_dll);

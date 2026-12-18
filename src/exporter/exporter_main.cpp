@@ -29,6 +29,8 @@ bool g_active = false;         // a flight is running and MSN is held
 void* g_msn = nullptr;         // the mission object (clock, player id); held from flight start to end
 void* g_obj = nullptr;         // the object manager (flag masks); same lifetime
 double g_last_clock = 0;
+bool g_probe_hotkey = false;   // LAZYSF2_PROBE_DIR was set at InitDLL
+bool g_destroy_was_down = false;
 
 // Virtual calls into the game. thiscall, vtable in the first word; no C++ objects (SEH). See lazy-sf2-recon: recon-notes 18.
 bool read_mission_clock(void* msn, double* out) {
@@ -114,8 +116,24 @@ void exporter_flight_end() {
     end_active_flight();
 }
 
+bool game_in_front() {
+    DWORD pid = 0;
+    HWND fg = GetForegroundWindow();
+    return fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
+}
+
+/// <summary>Developer destroy test: Ctrl+Shift+X while the game is in front, edge-triggered, when LAZYSF2_PROBE_DIR is set.</summary>
+void poll_destroy_hotkey() {
+    if (!g_probe_hotkey) return;
+    const bool down = game_in_front() && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(VK_SHIFT) & 0x8000) &&
+                      (GetAsyncKeyState('X') & 0x8000);
+    if (down && !g_destroy_was_down) recorder_request_destroy_test();
+    g_destroy_was_down = down;
+}
+
 void exporter_tick(float) {
     ++g_ticks;
+    poll_destroy_hotkey();
     if (!g_logged_tick) {
         g_logged_tick = true;
         LOG("tacview exporter: first tick");
@@ -154,6 +172,8 @@ using namespace LazyWorks::SF2Patch;
 extern "C" void __cdecl InitDLL(HMODULE self, void* system) {
     log::open(L"lazysf2-tacview.log");
     LOG("tacview exporter: loaded, build " __DATE__ " " __TIME__);
+    exporter::g_probe_hotkey = GetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", nullptr, 0) > 0;
+    if (exporter::g_probe_hotkey) LOG("tacview exporter: probe hotkey Ctrl+Shift+X (destroy test) on");
     exporter::g_build_ok = hooks::is_expected_build(GetModuleHandleW(nullptr), exporter::kExeTimestamp,
                                                     exporter::kExeImageSize, "StrikeFighters2.exe");
     if (!exporter::g_build_ok) {

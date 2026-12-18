@@ -17,7 +17,7 @@ inline AircraftSide classify_side(uint32_t flags, uint32_t friendly, uint32_t en
 }
 
 /// <summary>The enable rule: the tracking hooks are installed only if a client needs them.</summary>
-inline bool tracking_wanted(bool probe_on, bool tacview_recording_on) { return probe_on || tacview_recording_on; }
+inline bool tracking_wanted(bool probe_on) { return probe_on; }
 
 /// <summary>What the tracker does when a (new) AircraftObject.dll image appears. No aircraft can exist yet then.</summary>
 struct LoadInput {

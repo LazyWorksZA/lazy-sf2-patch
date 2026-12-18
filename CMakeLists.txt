@@ -141,7 +141,6 @@ add_library(lazysf2 SHARED
     src/hooks/options_gameplay_splice.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
-    src/hooks/tacview_recorder_stub.cpp
     src/hooks/probe_hooks.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp

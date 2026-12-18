@@ -2178,10 +2178,8 @@ void tracker_logic_tests() {
     using LazyWorks::SF2Patch::hooks::tracking_wanted;
     std::printf("tracker logic\n");
     // The enable rule: hooks only if the probe is on or Tacview Recording is on.
-    expect(!tracking_wanted(false, false), "enable rule: neither client -> nothing hooked");
-    expect(tracking_wanted(true, false), "enable rule: probe -> hooked");
-    expect(tracking_wanted(false, true), "enable rule: Tacview Recording -> hooked");
-    expect(tracking_wanted(true, true), "enable rule: both -> hooked");
+    expect(!tracking_wanted(false), "enable rule: no probe -> nothing hooked");
+    expect(tracking_wanted(true), "enable rule: probe -> hooked");
     // Side classification against three single-bit masks.
     const uint32_t fr = 0x100, en = 0x200, ne = 0x400;
     expect(classify_side(0x1 | fr, fr, en, ne) == AircraftSide::Friendly, "side: friendly bit");

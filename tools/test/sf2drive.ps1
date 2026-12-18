@@ -14,7 +14,7 @@
 
   'fly' goes from the main menu to Single Mission, sets Mission Type (-MissionType, default Strike),
   Accepts, clicks Fly! in the hangar, waits -Seconds in the cockpit, presses Esc (which goes straight to
-  the debrief), clicks Accept and Exit, and waits for the main menu. (The game starts the flight in the air.) 'run' is start + fly + EXIT on the main menu, and prints the new lazysf2.log lines.
+  the debrief), clicks Accept and Exit, and waits for the main menu. (The game starts the flight in the air.) 'run' is start + fly + EXIT on the main menu, and prints the new lazysf2.log and lazysf2-tacview.log lines.
   Screens are recognised by sampling the menus' tan text colour; each wait has a timeout, and on any
   failure 'run' stops the game it started (killing it if it won't close). start and run refuse to touch a game that is already running unless -Force. With -Shots DIR, each stage is saved there.
 
@@ -155,15 +155,25 @@ function Click-Virtual([double]$vx, [double]$vy) {
 
 # ---- screen detection and the flight driver -------------------------------------------------
 $logPath = Join-Path $game 'lazysf2.log'
-function Get-LogLength { if (Test-Path $logPath) { (Get-Item $logPath).Length } else { 0 } }
-function Read-LogFrom([long]$from) {
-    if (-not (Test-Path $logPath)) { return @() }
-    $fs = [System.IO.File]::Open($logPath, 'Open', 'Read', 'ReadWrite')
+$tvLogPath = Join-Path $game 'lazysf2-tacview.log'   # the Tacview exporter DLL's own log
+function Get-FileLength([string]$path) { if (Test-Path $path) { (Get-Item $path).Length } else { 0 } }
+# A mark is "<lazysf2.log length>,<lazysf2-tacview.log length>".
+function Get-LogLength { "$(Get-FileLength $logPath),$(Get-FileLength $tvLogPath)" }
+function Read-FileFrom([string]$path, [long]$from) {
+    if (-not (Test-Path $path)) { return @() }
+    $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
     try {
         if ($from -gt $fs.Length) { $from = 0 }
         [void]$fs.Seek($from, 'Begin')
         (New-Object System.IO.StreamReader($fs)).ReadToEnd() -split "`r?`n" | Where-Object { $_ }
     } finally { $fs.Dispose() }
+}
+# New lines of both logs since the mark; the exporter's lines come after the patch's.
+function Read-LogFrom([string]$mark) {
+    $m = $mark -split ','
+    $tvFrom = if ($m.Count -gt 1) { [long]$m[1] } else { 0 }
+    Read-FileFrom $logPath ([long]$m[0])
+    Read-FileFrom $tvLogPath $tvFrom
 }
 function Get-Frame {   # the game's monitor as a 1280x720 bitmap (the same space as the half-size shots)
     $scr = [System.Windows.Forms.Screen]::FromHandle((Get-GameWindow)).Bounds
@@ -235,7 +245,7 @@ function Fly-Mission([int]$secs, [string]$dir, [string]$type) {
     Wait-Screen 'main' 40 $dir '9-back-at-main'
 }
 # From the hangar: Fly!, wait for the flight to start, fly $secs, Esc, and wait for the debrief. Shared by Single Mission and Campaign.
-function Fly-Flight([int]$secs, [string]$dir, [long]$mark) {
+function Fly-Flight([int]$secs, [string]$dir, [string]$mark) {
     Click-Virtual 960 694   # Fly!
     # The Tacview line marks the flight starting; without it (recording off) fall back to a fixed wait.
     $end = (Get-Date).AddSeconds(180); $started = $false
@@ -491,7 +501,7 @@ switch ($Action) {
                 } else { Restore-Saves $bk }   # only after the game has exited
             }
         }
-        '--- new lazysf2.log lines ---'
+        '--- new lazysf2.log and lazysf2-tacview.log lines ---'
         Read-LogFrom $mark
         if (-not $ok -or $script:RestoreProblem) { exit 1 }
     }
