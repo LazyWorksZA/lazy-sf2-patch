@@ -37,6 +37,7 @@
 #include "hooks/weapon_class.h"
 #include "hooks/probe_snap_logic.h"
 #include "hooks/world_walk_logic.h"
+#include "exporter_key.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
@@ -5824,10 +5825,27 @@ void test_object_ids() {
     }
 }
 
+void test_exporter_key() {
+    using namespace LazyWorks::SF2Patch;
+    expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
+    expect(exporter_key_action(L"   ") == ExporterKey::SetOurs, "exporter key: blank is set");
+    expect(exporter_key_action(L"LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: bare name");
+    expect(exporter_key_action(L"lazysf2patchtacview.DLL") == ExporterKey::AlreadyOurs, "exporter key: dll, any case");
+    expect(exporter_key_action(L"C:\\x\\LazySF2PatchTacview.dll") == ExporterKey::AlreadyOurs, "exporter key: path");
+    expect(exporter_key_action(L" LazySF2PatchTacview ") == ExporterKey::AlreadyOurs, "exporter key: spaces trimmed");
+    expect(exporter_key_action(L"C:/x/LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: forward slash");
+    expect(exporter_key_action(L"SimTools") == ExporterKey::Taken, "exporter key: other is taken");
+    expect(exporter_key_action(L"xLazySF2PatchTacview") == ExporterKey::Taken, "exporter key: prefix is taken");
+    expect(!exporter_key_is_ours(L"SimTools"), "exporter key: other is not ours");
+    expect(exporter_key_is_ours(L"LazySF2PatchTacview.dll"), "exporter key: dll is ours");
+    expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
+}
+
 int main() {
     mod_screen_splice_tests();
     test_smart_scale_logic();
     test_object_ids();
+    test_exporter_key();
     test_bench_lineup_logic();
     object_type_tests();
     std::printf("protocol_selftest\n");
