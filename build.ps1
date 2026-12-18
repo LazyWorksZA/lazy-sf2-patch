@@ -5,8 +5,9 @@
 .EXAMPLE
   .\build.ps1             # Release
   .\build.ps1 -Config Debug
+  .\build.ps1 -Target lazysf2-net-tests   # only the tests, for quick red-green cycles
 #>
-param([ValidateSet('Release', 'Debug')] [string]$Config = 'Release')
+param([ValidateSet('Release', 'Debug')] [string]$Config = 'Release', [string]$Target)
 $ErrorActionPreference = 'Stop'
 
 # Enter the Visual Studio developer shell (x86 target) unless we are already in one.
@@ -22,7 +23,8 @@ Push-Location $PSScriptRoot
 try {
     cmake --preset x86
     if ($LASTEXITCODE) { throw "configure failed ($LASTEXITCODE)" }
-    cmake --build --preset "x86-$($Config.ToLower())"
+    if ($Target) { cmake --build --preset "x86-$($Config.ToLower())" --target $Target }
+    else { cmake --build --preset "x86-$($Config.ToLower())" }
     if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
     Write-Host "Built: $(Join-Path $PSScriptRoot "build\$Config\winmm.dll")"
 } finally {
