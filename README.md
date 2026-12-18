@@ -22,7 +22,7 @@ This project is not affiliated with or endorsed by Third Wire Productions. It co
 
 ## How it works
 
-The mod is a single `winmm.dll` placed next to `StrikeFighters2.exe`.
+The mod is `winmm.dll`, placed next to `StrikeFighters2.exe`, plus the Tacview recorder `LazySF2PatchTacview.dll` in the game's `Core` folder, which the game loads itself.
 - It forwards every `winmm` function to the real Windows DLL.
 - It uses [MinHook](https://github.com/TsudaKageyu/minhook) to adjust the game at runtime. The game's files on disk are never changed.
 - **Borderless.** SF2 already creates a monitor-sized popup window. It enters exclusive fullscreen only through DXGI (`SetFullscreenState`), and the mod suppresses that. It also removes the window's "always on top" flag and turns off Alt+Enter.
