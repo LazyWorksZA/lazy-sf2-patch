@@ -63,6 +63,9 @@ public static class ModInstaller
         {
             string dll = Path.Combine(gameDir, DllName);
             if (File.Exists(dll) && !File.Exists(Path.Combine(gameDir, ManifestName))) return Result.Foreign;
+            // The real folder, resolved before any write; every later write is checked against it.
+            string? realGame = Native.FinalDirectoryPath(gameDir);
+            if (realGame == null) return Result.Failed;
             string manifest = Path.Combine(gameDir, ManifestName);
             byte[] payload = File.ReadAllBytes(payloadDll);
             byte[] exporter = File.ReadAllBytes(payloadExporter);
@@ -71,29 +74,57 @@ public static class ModInstaller
             // (not followed), and CreateNew refuses to open anything that exists.
             // Manifest first: if the DLL step then fails, the manifest already lists winmm.dll, so a later
             // uninstall or retry still works. The other order could leave our DLL with no manifest ("Foreign").
-            if (!ReplaceFile(manifest, manifestBytes, gameDir) || !ReplaceFile(dll, payload, gameDir)) return Result.Failed;
+            if (!ReplaceFile(manifest, manifestBytes, gameDir, realGame) || !ReplaceFile(dll, payload, gameDir, realGame)) return Result.Failed;
             // Core is the game's own folder; a missing one is made, a reparse point was refused above.
             string core = Path.Combine(gameDir, "Core");
             Directory.CreateDirectory(core);
             if (HasReparsePoint(gameDir)) return Result.Failed;
-            return ReplaceFile(Path.Combine(gameDir, ExporterRelPath), exporter, core) ? Result.Ok : Result.Failed;
+            BeforeCoreWrite?.Invoke(core);
+            return ReplaceFile(Path.Combine(gameDir, ExporterRelPath), exporter, core, Path.Combine(realGame, "Core")) ? Result.Ok : Result.Failed;
         }
         catch (UnauthorizedAccessException) { return Result.AccessDenied; }
         catch (IOException) { return Result.Failed; }  // e.g. someone recreated the name, or the game holds the file
     }
 
+    /// <summary>Test seam: runs just before the Core file is written, to simulate a swap after the check.</summary>
+    internal static Action<string>? BeforeCoreWrite;
+
     /// <summary>
-    /// Deletes <paramref name="path"/> if present, then creates it fresh with the given bytes. False if
-    /// the delete was denied although the folder itself is writable: that is how a winmm.dll the running
-    /// game has loaded fails, so the caller reports "failed", not "needs admin".
+    /// Deletes <paramref name="path"/> if present, then creates it fresh with the given bytes. Both steps
+    /// work through handles and compare the handle's real parent folder with the real
+    /// <paramref name="expected"/> (resolved once, early), so a link swapped in after the earlier checks cannot send the delete or the
+    /// write elsewhere. False if the delete was denied although the folder itself is writable (how a
+    /// winmm.dll the running game has loaded fails), or if a path check fails.
     /// </summary>
-    static bool ReplaceFile(string path, byte[] content, string gameDir)
+    static bool ReplaceFile(string path, byte[] content, string dir, string expected)
     {
-        try { File.Delete(path); }
-        catch (UnauthorizedAccessException) when (FolderIsWritable(gameDir)) { return false; }
-        using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+        try
+        {
+            using (var old = Native.OpenForDelete(path))
+            {
+                if (old != null)
+                {
+                    if (!InDir(Native.FinalPath(old), expected)) return false;
+                    if (!Native.SetDeleteOnClose(old, true)) return false;
+                }
+            }  // closed here: the delete happens now, before the new file is created
+        }
+        catch (UnauthorizedAccessException) when (FolderIsWritable(dir)) { return false; }
+        using var handle = Native.CreateNewFile(path);
+        if (!InDir(Native.FinalPath(handle), expected))
+        {
+            Native.SetDeleteOnClose(handle, true);  // it landed somewhere else: remove it through the same handle
+            return false;
+        }
+        using var fs = new FileStream(handle, FileAccess.Write);
         fs.Write(content);
         return true;
+    }
+
+    static bool InDir(string? finalPath, string expectedDir)
+    {
+        string? parent = finalPath == null ? null : Path.GetDirectoryName(finalPath);
+        return parent != null && TrimSeparators(parent).Equals(TrimSeparators(expectedDir), StringComparison.OrdinalIgnoreCase);
     }
 
     // Folder-level write access, probed by creating and deleting a uniquely named file.

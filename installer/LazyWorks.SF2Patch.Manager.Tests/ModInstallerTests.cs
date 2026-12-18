@@ -46,9 +46,10 @@ public sealed class ModInstallerTests : IDisposable
 
     static string ReadIni(string ini) => System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(ini)).TrimStart('\uFEFF');
 
-    string MakeJunction(string target)
+    string MakeJunction(string target) => MakeJunctionAt(Path.Combine(_root, "junction"), target);
+
+    string MakeJunctionAt(string link, string target)
     {
-        string link = Path.Combine(_root, "junction");
         using var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
         p.StandardOutput.ReadToEnd();
@@ -321,5 +322,60 @@ public sealed class ModInstallerTests : IDisposable
     public void ExporterKeyIsOurs_matches_the_cpp_rule(string value, bool expected)
     {
         Assert.Equal(expected, ModInstaller.ExporterKeyIsOurs(value));
+    }
+
+    [Fact]
+    public void Core_swapped_for_junction_after_the_check_writes_and_deletes_nothing_elsewhere()
+    {
+        string dir = Path.Combine(_root, "race");
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        string elsewhere = Path.Combine(_root, "elsewhere2");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll"), "keep");
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        string core = Path.Combine(dir, "Core");
+        ModInstaller.BeforeCoreWrite = d =>
+        {
+            if (!d.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(core);
+            MakeJunctionAt(core, elsewhere);
+        };
+        try
+        {
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil")));
+        }
+        finally
+        {
+            ModInstaller.BeforeCoreWrite = null;
+            if (Directory.Exists(core) && new DirectoryInfo(core).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(core);
+        }
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll")));
+        Assert.Single(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Fact]
+    public void Core_swapped_for_junction_with_no_existing_file_leaves_the_target_empty()
+    {
+        string dir = Path.Combine(_root, "race2");
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        string elsewhere = Path.Combine(_root, "elsewhere3");
+        Directory.CreateDirectory(elsewhere);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        string core = Path.Combine(dir, "Core");
+        ModInstaller.BeforeCoreWrite = d =>
+        {
+            if (!d.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(core);
+            MakeJunctionAt(core, elsewhere);
+        };
+        try { Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil"))); }
+        finally
+        {
+            ModInstaller.BeforeCoreWrite = null;
+            if (Directory.Exists(core) && new DirectoryInfo(core).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(core);
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
     }
 }
