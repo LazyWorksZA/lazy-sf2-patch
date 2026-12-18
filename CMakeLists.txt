@@ -339,3 +339,10 @@ target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
 target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# Throwaway spike (not shipped): a NET provider that logs every call the game makes into it.
+add_library(lazysf2-netprobe SHARED tools/netprobe/netprobe.cpp)
+target_compile_features(lazysf2-netprobe PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netprobe PRIVATE /W4 /permissive-)
+set_target_properties(lazysf2-netprobe PROPERTIES OUTPUT_NAME LazySF2NetProbe
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
