@@ -755,7 +755,7 @@ void aircraft_gone(uint64_t, void*) {}  // an object missing from a frame is rem
 
 }  // namespace
 
-void recorder_flight_start(uint32_t weapon_in_flight_mask) {
+bool recorder_flight_start(uint32_t weapon_in_flight_mask) {
     const SessionBegin b = g_session.begin();
     if (b.close_first) {
         LOG("tacview: a flight started with the last recording still open; closing it");
@@ -766,6 +766,7 @@ void recorder_flight_start(uint32_t weapon_in_flight_mask) {
     g_destroy_request.store(false, std::memory_order_relaxed);
     g_last_t = 0;
     LOG("tacview: flight start, Tacview Recording is %s", g_start_wanted ? "on" : "off");
+    return g_start_wanted;
 }
 
 void recorder_flight_end(double t) {

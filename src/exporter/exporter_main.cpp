@@ -26,6 +26,7 @@ int g_ticks = 0;
 bool g_logged_start = false, g_logged_tick = false, g_logged_end = false;
 bool g_build_ok = false;
 bool g_active = false;         // a flight is running and MSN is held
+bool g_recording_on = false;   // Tacview Recording was on at flight start: only then are MSN's slots called
 void* g_msn = nullptr;         // the mission object (clock, player id); held from flight start to end
 void* g_obj = nullptr;         // the object manager (flag masks); same lifetime
 double g_last_clock = 0;
@@ -72,9 +73,10 @@ bool g_registered = false;
 
 void end_active_flight() {
     double t = g_last_clock;
-    read_mission_clock(g_msn, &t);
+    if (g_recording_on) read_mission_clock(g_msn, &t);
     recorder_flight_end(t);
     g_active = false;
+    g_recording_on = false;
     release_services(g_system);
 }
 
@@ -103,7 +105,7 @@ void exporter_flight_start() {
     }
     g_active = true;
     g_last_clock = 0;
-    recorder_flight_start(mask);
+    g_recording_on = recorder_flight_start(mask);
 }
 
 void exporter_flight_end() {
@@ -138,7 +140,7 @@ void exporter_tick(float) {
         g_logged_tick = true;
         LOG("tacview exporter: first tick");
     }
-    if (!g_active) return;
+    if (!g_active || !g_recording_on) return;
     double t = 0;
     if (!read_mission_clock(g_msn, &t)) return;
     g_last_clock = t;
@@ -171,6 +173,12 @@ using namespace LazyWorks::SF2Patch;
 
 extern "C" void __cdecl InitDLL(HMODULE self, void* system) {
     log::open(L"lazysf2-tacview.log");
+    // The game calls FreeLibrary right after ExitDLL, while writer, zip and terrain threads may still run. Pinning keeps
+    // the image mapped until the process exits.
+    HMODULE pinned = nullptr;
+    const bool pin_ok = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                                           reinterpret_cast<LPCWSTR>(&InitDLL), &pinned) != 0;
+    LOG("tacview exporter: pin module: %s", pin_ok ? "ok" : "failed");
     LOG("tacview exporter: loaded, build " __DATE__ " " __TIME__);
     exporter::g_probe_hotkey = GetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", nullptr, 0) > 0;
     if (exporter::g_probe_hotkey) LOG("tacview exporter: probe hotkey Ctrl+Shift+X (destroy test) on");
@@ -197,11 +205,13 @@ extern "C" void __cdecl ExitDLL() {
     exporter::g_registered = false;
     if (exporter::g_active) {
         exporter::g_active = false;
+        exporter::g_recording_on = false;
         exporter::recorder_flight_end(exporter::g_last_clock);
     }
     if (exporter::g_system) exporter::release_services(exporter::g_system);
     exporter::recorder_shutdown();
     exporter::g_system = nullptr;
     LOG("tacview exporter: unloading");
-    log::close();
+    // The log stays open: a writer, zip or terrain thread that outlived its wait may still call LOG, and the pinned
+    // module stays mapped until the process exits.
 }

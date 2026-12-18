@@ -9,7 +9,8 @@ namespace LazyWorks::SF2Patch::exporter {
 /// the first tick. A recording still open from an earlier flight is closed first.
 /// </summary>
 /// <param name="weapon_in_flight_mask">The WEAPON_IN_FLIGHT flag mask (OBJ slot 11 by name).</param>
-void recorder_flight_start(uint32_t weapon_in_flight_mask);
+/// <returns>True if Tacview Recording is on for this flight.</returns>
+bool recorder_flight_start(uint32_t weapon_in_flight_mask);
 /// <summary>The flight ends (EXP SetActive 0): writes the final frame at game time t and closes. A no-op without a start.</summary>
 void recorder_flight_end(double t);
 /// <summary>

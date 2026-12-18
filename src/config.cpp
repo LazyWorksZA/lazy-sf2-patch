@@ -257,6 +257,13 @@ void apply_exporter_key_early() {
     const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
     g_early_path = n > 0 && n < MAX_PATH ? early_options_ini_path(profile, exe) : std::wstring();
+    {
+        std::wstring core = exe;
+        const size_t slash = core.find_last_of(L'\\');
+        if (slash != std::wstring::npos &&
+            GetFileAttributesW((core.substr(0, slash + 1) + L"Core\\LazySF2PatchTacview.dll").c_str()) == INVALID_FILE_ATTRIBUTES)
+            LOG("tacview: Core\\LazySF2PatchTacview.dll is missing; Tacview recording is off");
+    }
     if (g_early_path.empty()) {
         LOG("tacview: no early Options.ini path; ExporterDLL is set when the settings load");
         return;
