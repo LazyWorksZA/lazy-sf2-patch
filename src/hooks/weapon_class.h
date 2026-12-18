@@ -2,10 +2,11 @@
 // Pure logic for the weapon tracker (weapon_track.cpp), kept free of Windows headers so the tests can use it.
 #include <cstdint>
 
+#include "acmi/live_objects.h"
+
 namespace LazyWorks::SF2Patch::hooks {
 
-/// <summary>The recorder's classes of weapon (the values are TacviewRec::kMissile, kBomb and kRocket).</summary>
-enum class WeaponClass : uint8_t { Missile = 1, Bomb = 2, Rocket = 3 };
+using acmi::WeaponClass;
 
 /// <summary>
 /// The weapon data's type field (+0x298) is the ini's WeaponDataType and its guidance field (+0x398, short) is

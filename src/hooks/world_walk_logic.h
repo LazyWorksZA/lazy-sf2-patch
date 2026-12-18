@@ -5,6 +5,8 @@
 #include <cmath>
 #include <cstdint>
 
+#include "acmi/object_ids.h"
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>What the walker remembers about one slot between walks.</summary>
@@ -18,6 +20,19 @@ struct SlotMem {
     float vel[3] = {};
     double t = 0;
 };
+
+/// <summary>
+/// The id for one slot of the aircraft or weapon walk. An active object gets its id (allocated if new). An inactive one
+/// gets it only if the walk gave it an id in an earlier sample, and only once: it is not marked seen, so end_sample
+/// drops it, and the next walk finds nothing. Returns 0 to skip the object. Sets *inactive for a finished object.
+/// </summary>
+inline uint64_t walk_slot_id(acmi::ObjectIds& ids, const acmi::SlotKey& k, bool active, bool* inactive) {
+    *inactive = false;
+    if (active) return ids.id_for(k);
+    const uint64_t id = ids.find(k);
+    *inactive = id != 0;
+    return id;
+}
 
 /// <summary>The damage level of a destroyed ground object, vehicle or ship.</summary>
 constexpr int kDamageDestroyed = 5;
@@ -126,6 +141,19 @@ inline void angles_from_velocity(const float vel[3], float ang[3]) {
     ang[0] = static_cast<float>(std::atan2(static_cast<double>(vel[2]), h));
     ang[1] = static_cast<float>(std::atan2(static_cast<double>(vel[0]), static_cast<double>(vel[1])));
     ang[2] = 0.0f;
+}
+
+/// <summary>
+/// The parent_seq of a weapon: the id ObjectIds gives the shooter, from the weapon's shooter id (group in the top byte,
+/// slot in the low 24 bits; -1 = none) and the object found in that slot. 0 when there is no shooter, no object, or the
+/// shooter is not in aircraft_group (the walk records no other parents). Allocates an id only for an accepted shooter.
+/// </summary>
+inline uint64_t parent_seq_for_shooter(acmi::ObjectIds& ids, int32_t shooter_id, uint8_t aircraft_group,
+                                       const void* shooter_obj) {
+    if (shooter_id == -1 || !shooter_obj) return 0;
+    const uint32_t id = static_cast<uint32_t>(shooter_id);
+    if ((id >> 24) != aircraft_group) return 0;
+    return ids.id_for({aircraft_group, id & 0xffffff, shooter_obj});
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

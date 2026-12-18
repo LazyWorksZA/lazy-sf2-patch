@@ -1,4 +1,4 @@
-// Weapon tracker: follows missiles, bombs and rockets in flight for the Tacview recorder. Same enable rule and
+// Weapon tracker: follows missiles, bombs and rockets in flight for the developer probe only. Same enable rule and
 // reload handling as aircraft_track.cpp. Fixed RVAs, July 2013 build only.
 #include <windows.h>
 
@@ -202,16 +202,13 @@ bool install_for(HMODULE m) {
     return ok;
 }
 
-bool tacview_setting_peek() { return config::tacview_recording_peek() == 1; }
-
-void install_and_publish(HMODULE m, bool probe, bool tacview) {
+void install_and_publish(HMODULE m, bool probe) {
     const auto mu = reinterpret_cast<uintptr_t>(m);
     g_skip_base = 0;
     g_for_probe = probe;
     if (install_for(m)) {
         g_base.store(mu, std::memory_order_release);
-        LOG("weapons: tracking on (reason: %s%s%s)", probe ? "probe" : "", probe && tacview ? " and " : "",
-            tacview ? "Tacview Recording setting" : "");
+        LOG("weapons: tracking on (reason: probe)");
     } else {
         g_for_probe = false;
         g_skip_base = mu;
@@ -234,12 +231,11 @@ void weapon_track_on_modules_loaded() {
     do {
         const uintptr_t old = g_base.load();
         const bool probe = probe_output_dir() != nullptr;
-        const bool tacview = tacview_setting_peek();
         LoadInput in{};
         in.hooked_patched = mu == old && hooks_carry_patch(m);
         in.build_ok = in.hooked_patched ||
                       is_expected_build(m, kMissileTimestamp, kMissileImageSize, "MissileObject.dll");
-        in.wanted = tracking_wanted(probe, tacview);
+        in.wanted = tracking_wanted(probe);
         in.had_old = old != 0;
         const LoadDecision d = decide_on_image(in);
         if (d.kind == LoadKind::Keep) break;
@@ -263,10 +259,10 @@ void weapon_track_on_modules_loaded() {
         }
         if (d.kind == LoadKind::Skip) {
             g_skip_base = mu;
-            LOG("weapons: not needed (probe off, Tacview Recording off); MissileObject.dll left unhooked");
+            LOG("weapons: not needed (probe off); MissileObject.dll left unhooked");
             break;
         }
-        install_and_publish(m, probe, tacview);
+        install_and_publish(m, probe);
     } while (false);
     ReleaseSRWLockExclusive(&g_install_lock);
 }
@@ -275,11 +271,10 @@ void weapon_track_reevaluate() {
     HMODULE m = GetModuleHandleW(L"MissileObject.dll");
     const auto mu = reinterpret_cast<uintptr_t>(m);
     const bool probe = probe_output_dir() != nullptr;
-    const bool tacview = config::tacview_recording_peek() == 1;
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const bool hooked = m && mu == g_base.load() && hooks_carry_patch(m);
-        const bool wanted = tracking_wanted(probe, tacview);
+        const bool wanted = tracking_wanted(probe);
         switch (decide_on_options_exit(m != nullptr && mu != g_bad_base.load(), hooked, wanted)) {
             case OptionsExitAction::Nothing:
                 break;
@@ -288,7 +283,7 @@ void weapon_track_reevaluate() {
                     g_bad_base = mu;
                     break;
                 }
-                install_and_publish(m, probe, tacview);
+                install_and_publish(m, probe);
                 break;
             case OptionsExitAction::Remove:
                 g_base = 0;
@@ -296,7 +291,7 @@ void weapon_track_reevaluate() {
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_weapon_hooks(m);
                 clear_table();
-                LOG("weapons: no longer needed (Tacview Recording off, probe off); weapon hooks removed");
+                LOG("weapons: no longer needed (probe off); weapon hooks removed");
                 break;
         }
     } while (false);

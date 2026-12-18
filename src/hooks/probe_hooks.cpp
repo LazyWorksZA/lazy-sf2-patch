@@ -372,11 +372,11 @@ bool game_in_front() {
 }
 
 // Ctrl+Shift hotkeys, game in front: D snapshot, P puppet, M missile, R recorder, T/Y replay, J/K jump, W/H pilot twist,
-// X Tacview destroy, A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg), U vantage point, V Draw Range switch, B bench line-up.
+// A/O/I lock probe, G HUD Clip glass mask (hudmask-N.jpg), U vantage point, V Draw Range switch, B bench line-up.
 DWORD WINAPI hotkey_thread(LPVOID) {
     bool was_down = false, puppet_was_down = false, missile_was_down = false, rec_was_down = false,
          replay_was_down = false, rate_was_down = false, jump_was_down = false, nudge_was_down = false,
-         twist_was_down = false, hold_was_down = false, destroy_was_down = false, place_was_down = false,
+         twist_was_down = false, hold_was_down = false, place_was_down = false,
          lock_was_down = false, ai_lock_was_down = false, mask_was_down = false, vantage_was_down = false,
          range_was_down = false, scale_was_down = false, bench_was_down = false;
     for (;;) {
@@ -413,9 +413,6 @@ DWORD WINAPI hotkey_thread(LPVOID) {
         const bool hold_down = mods && (GetAsyncKeyState('H') & 0x8000);
         if (hold_down && !hold_was_down) pilot_twist_dev_cycle_hold();
         hold_was_down = hold_down;
-        const bool destroy_down = mods && (GetAsyncKeyState('X') & 0x8000);
-        if (destroy_down && !destroy_was_down) tacview_destroy_nearest_request();
-        destroy_was_down = destroy_down;
         const bool place_down = mods && (GetAsyncKeyState('A') & 0x8000);
         if (place_down && !place_was_down) lock_probe_request(1);
         place_was_down = place_down;

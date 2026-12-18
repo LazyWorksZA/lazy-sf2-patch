@@ -29,9 +29,27 @@ public sealed class ModInstallerTests : IDisposable
         return dir;
     }
 
-    string MakeJunction(string target)
+    string Exporter(string content = "exp")
     {
-        string link = Path.Combine(_root, "junction");
+        string p = Path.Combine(_root, "payload-exporter.dll");
+        File.WriteAllText(p, content);
+        return p;
+    }
+
+    string MakeIni(string body, bool bom = true)
+    {
+        string ini = Path.Combine(_root, "Options.ini");
+        File.WriteAllBytes(ini, (bom ? new System.Text.UnicodeEncoding(false, true) : new System.Text.UnicodeEncoding(false, false))
+            .GetPreamble().Concat(new System.Text.UnicodeEncoding(false, false).GetBytes(body)).ToArray());
+        return ini;
+    }
+
+    static string ReadIni(string ini) => System.Text.Encoding.Unicode.GetString(File.ReadAllBytes(ini)).TrimStart('\uFEFF');
+
+    string MakeJunction(string target) => MakeJunctionAt(Path.Combine(_root, "junction"), target);
+
+    string MakeJunctionAt(string link, string target)
+    {
         using var p = Process.Start(new ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"")
             { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true })!;
         p.StandardOutput.ReadToEnd();
@@ -67,7 +85,7 @@ public sealed class ModInstallerTests : IDisposable
         string link = MakeJunction(dir);
 
         Assert.True(ModInstaller.HasReparsePoint(link));
-        Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(link, payload));
+        Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(link, payload, Exporter()));
         Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Uninstall(link));
         Assert.Equal("dll", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
         Assert.True(File.Exists(Path.Combine(dir, "lazysf2.log")));
@@ -92,7 +110,7 @@ public sealed class ModInstallerTests : IDisposable
         string payload = Path.Combine(_root, "payload.dll");
         File.WriteAllText(payload, "new");
         Assert.False(ModInstaller.HasReparsePoint(dir));
-        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter()));
         Assert.Equal("new", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
     }
 
@@ -102,7 +120,7 @@ public sealed class ModInstallerTests : IDisposable
         string dir = MakeGameDir();
         string payload = Path.Combine(_root, "payload.dll");
         File.WriteAllText(payload, "newer");
-        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter()));
         Assert.Equal("newer", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
         Assert.Contains("winmm.dll", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
     }
@@ -115,7 +133,7 @@ public sealed class ModInstallerTests : IDisposable
         File.WriteAllText(payload, "newer");
         using (new FileStream(Path.Combine(dir, "winmm.dll"), FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload));
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter()));
         }
     }
 
@@ -128,7 +146,7 @@ public sealed class ModInstallerTests : IDisposable
         string manifest = Path.Combine(dir, ModInstaller.ManifestName);
         using (new FileStream(manifest, FileMode.Open, FileAccess.Read, FileShare.None))
         {
-            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload));
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter()));
         }
         Assert.Equal("dll", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
         Assert.True(File.Exists(manifest));
@@ -155,5 +173,237 @@ public sealed class ModInstallerTests : IDisposable
         Assert.Contains($"\"{Path.Combine(dir, "winmm.dll")}\"", args);
         Assert.Contains($"\"{Path.Combine(dir, ModInstaller.ManifestName)}\"", args);
         Assert.Contains($"\"{Path.Combine(dir, "lazysf2.log")}\"", args);
+    }
+
+    const string CoreDll = @"Core\LazySF2PatchTacview.dll";
+
+    [Fact]
+    public void Install_writes_core_dll()
+    {
+        string dir = Path.Combine(_root, "fresh");
+        Directory.CreateDirectory(dir);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter("exp1")));
+        Assert.Equal("exp1", File.ReadAllText(Path.Combine(dir, CoreDll)));
+        Assert.Contains(CoreDll, File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
+        Assert.Contains("lazysf2-tacview.log", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
+        // A second install replaces it.
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter("exp2")));
+        Assert.Equal("exp2", File.ReadAllText(Path.Combine(dir, CoreDll)));
+    }
+
+    [Fact]
+    public void InstalledFiles_accepts_core_dll_only_in_core()
+    {
+        string dir = MakeGameDir();
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        File.WriteAllText(Path.Combine(dir, CoreDll), "x");
+        File.WriteAllText(Path.Combine(dir, "lazysf2-tacview.log"), "x");
+        File.AppendAllLines(Path.Combine(dir, ModInstaller.ManifestName), [CoreDll.ToUpperInvariant(), "lazysf2-tacview.log"]);
+        var files = ModInstaller.InstalledFiles(dir).Select(f => Path.GetRelativePath(dir, f)).Order(StringComparer.OrdinalIgnoreCase).ToArray();
+        Assert.Equal(["Core\\LazySF2PatchTacview.dll", "lazysf2-tacview.log", "lazysf2.log", "winmm.dll"], files);
+    }
+
+    [Fact]
+    public void InstalledFiles_rejects_other_subfolder_paths()
+    {
+        string dir = MakeGameDir();
+        foreach (string sub in new[] { "Other", @"Core\sub", "Objects" })
+        {
+            Directory.CreateDirectory(Path.Combine(dir, sub));
+            File.WriteAllText(Path.Combine(dir, sub, "LazySF2PatchTacview.dll"), "x");
+        }
+        File.WriteAllText(Path.Combine(dir, "Core", "winmm.dll"), "x");
+        File.WriteAllText(Path.Combine(dir, "LazySF2PatchTacview.dll"), "x");
+        File.WriteAllLines(Path.Combine(dir, ModInstaller.ManifestName),
+            [@"Other\LazySF2PatchTacview.dll", @"Core\sub\LazySF2PatchTacview.dll", @"Core\winmm.dll", @"Core/LazySF2PatchTacview.dll",
+             @"..\Core\LazySF2PatchTacview.dll", @"Core\..\Core\LazySF2PatchTacview.dll", @"Core\\LazySF2PatchTacview.dll",
+             @"C:\Core\LazySF2PatchTacview.dll", "LazySF2PatchTacview.dll", @"Core\LazySF2PatchTacview.dll:ads", @"Core\"]);
+        Assert.Empty(ModInstaller.InstalledFiles(dir));
+    }
+
+    [Fact]
+    public void Core_folder_junction_is_refused()
+    {
+        string dir = MakeGameDir();
+        string elsewhere = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll"), "keep");
+        string link = MakeJunction(elsewhere);
+        Directory.Move(link, Path.Combine(dir, "Core"));
+        Assert.True(ModInstaller.HasReparsePoint(dir));
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter()));
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll")));
+        Directory.Delete(Path.Combine(dir, "Core"));  // the link only, so the cleanup cannot follow it
+    }
+
+    const string IniWithKey = "[Other]\r\nExporterDLL=keepme\r\n[MotionExporter]\r\nFoo=1\r\nExporterDLL=LazySF2PatchTacview\r\nBar=2\r\n";
+
+    [Fact]
+    public void Uninstall_clears_our_key()
+    {
+        string dir = MakeGameDir();
+        string ini = MakeIni(IniWithKey);
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir, ini, _ => { }));
+        Assert.Equal(IniWithKey.Replace("ExporterDLL=LazySF2PatchTacview", "ExporterDLL="), ReadIni(ini));
+        var bytes = File.ReadAllBytes(ini);
+        Assert.Equal(0xFF, bytes[0]);
+        Assert.Equal(0xFE, bytes[1]);
+    }
+
+    [Theory]
+    [InlineData("SimTools")]
+    [InlineData("xLazySF2PatchTacview")]
+    [InlineData("")]
+    public void Uninstall_keeps_foreign_key(string value)
+    {
+        string dir = MakeGameDir();
+        string body = $"[MotionExporter]\r\nExporterDLL={value}\r\n";
+        string ini = MakeIni(body);
+        byte[] before = File.ReadAllBytes(ini);
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir, ini, _ => { }));
+        Assert.Equal(before, File.ReadAllBytes(ini));
+    }
+
+    [Fact]
+    public void uninstall_key_readonly_file()
+    {
+        string dir = MakeGameDir();
+        string ini = MakeIni(IniWithKey);
+        byte[] before = File.ReadAllBytes(ini);
+        File.SetAttributes(ini, FileAttributes.ReadOnly);
+        try
+        {
+            var log = new List<string>();
+            Assert.Equal(ModInstaller.KeyResult.Failed, ModInstaller.ClearExporterKey(ini, log.Add));
+            Assert.NotEmpty(log);
+            Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir, ini, _ => { }));  // files still removed, no throw
+            Assert.False(File.Exists(Path.Combine(dir, "winmm.dll")));
+            Assert.Equal(before, File.ReadAllBytes(ini));
+        }
+        finally { File.SetAttributes(ini, FileAttributes.Normal); }
+    }
+
+    [Fact]
+    public void ClearExporterKey_missing_file_is_not_an_error()
+    {
+        Assert.Equal(ModInstaller.KeyResult.NotFound, ModInstaller.ClearExporterKey(Path.Combine(_root, "none.ini"), _ => { }));
+    }
+
+    [Fact]
+    public void GetState_is_outdated_when_exporter_dll_is_missing()
+    {
+        string dir = MakeGameDir();
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "dll");
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, payload, Exporter("exp")));
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        File.WriteAllText(Path.Combine(dir, CoreDll), "other");
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, payload, Exporter("exp")));
+        File.WriteAllText(Path.Combine(dir, CoreDll), "exp");
+        Assert.Equal(ModInstaller.State.Installed, ModInstaller.GetState(dir, payload, Exporter("exp")));
+    }
+
+    [Theory]
+    [InlineData("LazySF2PatchTacview", true)]
+    [InlineData("lazysf2patchtacview.DLL", true)]
+    [InlineData(@"C:\x\LazySF2PatchTacview.dll", true)]
+    [InlineData(" LazySF2PatchTacview ", true)]
+    [InlineData("C:/x/LazySF2PatchTacview", true)]
+    [InlineData("SimTools", false)]
+    [InlineData("xLazySF2PatchTacview", false)]
+    [InlineData("LazySF2PatchTacview.dllx", false)]
+    [InlineData("LazySF2PatchTacview.exe", false)]
+    [InlineData("", false)]
+    [InlineData("   ", false)]
+    public void ExporterKeyIsOurs_matches_the_cpp_rule(string value, bool expected)
+    {
+        Assert.Equal(expected, ModInstaller.ExporterKeyIsOurs(value));
+    }
+
+    [Fact]
+    public void Core_swapped_for_junction_after_the_check_writes_and_deletes_nothing_elsewhere()
+    {
+        string dir = Path.Combine(_root, "race");
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        string elsewhere = Path.Combine(_root, "elsewhere2");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll"), "keep");
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        string core = Path.Combine(dir, "Core");
+        ModInstaller.BeforeCoreWrite = d =>
+        {
+            if (!d.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(core);
+            MakeJunctionAt(core, elsewhere);
+        };
+        try
+        {
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil")));
+        }
+        finally
+        {
+            ModInstaller.BeforeCoreWrite = null;
+            if (Directory.Exists(core) && new DirectoryInfo(core).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(core);
+        }
+        Assert.Equal("keep", File.ReadAllText(Path.Combine(elsewhere, "LazySF2PatchTacview.dll")));
+        Assert.Single(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Fact]
+    public void Core_swapped_for_junction_with_no_existing_file_leaves_the_target_empty()
+    {
+        string dir = Path.Combine(_root, "race2");
+        Directory.CreateDirectory(Path.Combine(dir, "Core"));
+        string elsewhere = Path.Combine(_root, "elsewhere3");
+        Directory.CreateDirectory(elsewhere);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        string core = Path.Combine(dir, "Core");
+        ModInstaller.BeforeCoreWrite = d =>
+        {
+            if (!d.StartsWith(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(core);
+            MakeJunctionAt(core, elsewhere);
+        };
+        try { Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil"))); }
+        finally
+        {
+            ModInstaller.BeforeCoreWrite = null;
+            if (Directory.Exists(core) && new DirectoryInfo(core).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(core);
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    [Fact]
+    public void Game_folder_swapped_for_junction_after_the_check_is_refused_and_logged()
+    {
+        string dir = Path.Combine(_root, "race3");
+        Directory.CreateDirectory(dir);
+        string elsewhere = Path.Combine(_root, "elsewhere4");
+        Directory.CreateDirectory(elsewhere);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        var log = new List<string>();
+        ModInstaller.LogSink = log.Add;
+        ModInstaller.BeforeResolve = d =>
+        {
+            if (!d.Equals(dir, StringComparison.OrdinalIgnoreCase)) return;
+            Directory.Delete(dir);
+            MakeJunctionAt(dir, elsewhere);
+        };
+        try { Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, payload, Exporter("evil"))); }
+        finally
+        {
+            ModInstaller.BeforeResolve = null;
+            ModInstaller.LogSink = _ => { };
+            if (Directory.Exists(dir) && new DirectoryInfo(dir).Attributes.HasFlag(FileAttributes.ReparsePoint)) Directory.Delete(dir);
+        }
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+        Assert.Contains(log, l => l.Contains("final path") && l.Contains("differs from"));
     }
 }
