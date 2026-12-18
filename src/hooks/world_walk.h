@@ -63,7 +63,7 @@ size_t world_walk_aircraft(acmi::LiveAircraft* out, size_t cap);
 size_t world_walk_weapons(acmi::LiveWeapon* out, size_t cap);
 /// <summary>
 /// Ends a sample of the two walks above: calls gone(id, ctx) once for each object id (aircraft or weapon) not seen
-/// since the last call, so the recorder can remove it. Run both walks every sample, or the missed class is reported gone.
+/// since the last call, so the recorder can remove it. If a walk could not read its group this sample, the call reports nothing and keeps every id, so the objects return under the same ids. Run both walks every sample, or the missed class is reported gone.
 /// </summary>
 void world_walk_end_sample(void (*gone)(uint64_t id, void* ctx), void* ctx);
 

@@ -671,6 +671,7 @@ void world_walk_frame_dropped(const TacviewRec* recs, size_t n) {
 }
 
 void world_walk_stop() {
+    g.mods = Modules{};  // the walks stop too
     if (!g.on) return;
     g.on = false;
     LOG("world: stopped: peak live %u buildings, %u vehicles, %u ships, %u flares, %u chaff, %u tracers (%u recorded "
@@ -705,6 +706,7 @@ constexpr size_t kAirNameChars = 63, kAirTypeChars = 31, kWeaponNameChars = 63;
 acmi::ObjectIds g_ids;                          // game thread only
 uint32_t g_player_id = 0xffffffffu;             // group<<24 | slot, -1 = none
 uint32_t g_flight_mask = kStockWeaponInFlightMask;
+bool g_walk_failed = false;  // a walk could not read its group this sample: its ids stay alive, no gone report
 // Storage the returned records point into: valid until the next walk of the same kind.
 wchar_t g_air_names[kMaxLive][kAirNameChars + 1];
 char g_air_types[kMaxLive][kAirTypeChars + 1];
@@ -719,6 +721,7 @@ void reset_live_walks() {
     g_ids.reset();
     g_player_id = 0xffffffffu;
     g_flight_mask = kStockWeaponInFlightMask;
+    g_walk_failed = false;
 }
 
 struct LiveGroups {
@@ -862,8 +865,15 @@ size_t world_walk_aircraft(LiveAircraft* out, size_t cap) {
     if (cap > kMaxLive) cap = kMaxLive;
     LiveGroups lg;
     GroupView v;
-    if (!find_live_groups(g.mods, &lg) || !lg.air || !read_group(lg.air, &v)) {
+    if (!find_live_groups(g.mods, &lg)) {
         ++g.stats.bad_walks;
+        g_walk_failed = true;
+        return 0;
+    }
+    if (!lg.air) return 0;  // no flight loaded
+    if (!read_group(lg.air, &v)) {
+        ++g.stats.bad_walks;
+        g_walk_failed = true;
         return 0;
     }
     uint32_t masks[3];
@@ -896,8 +906,15 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
     if (cap > kMaxLive) cap = kMaxLive;
     LiveGroups lg;
     GroupView v;
-    if (!find_live_groups(g.mods, &lg) || !lg.missile || !read_group(lg.missile, &v)) {
+    if (!find_live_groups(g.mods, &lg)) {
         ++g.stats.bad_walks;
+        g_walk_failed = true;
+        return 0;
+    }
+    if (!lg.missile) return 0;  // no flight loaded
+    if (!read_group(lg.missile, &v)) {
+        ++g.stats.bad_walks;
+        g_walk_failed = true;
         return 0;
     }
     uint32_t masks[2];
@@ -908,11 +925,13 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
         if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse || !h.active) continue;
         if (h.vtable != g.mods.missile + kMissileVtable || !(h.flags & g_flight_mask)) continue;  // pylon stores
         MissileRead r;
-        if (!read_missile(h.obj, &r, g_weapon_names[n < kMaxLive ? n : 0])) continue;
+        char name[kWeaponNameChars + 1];
+        if (!read_missile(h.obj, &r, name)) continue;
         if (n >= cap) {
             ++g.stats.weapons_capped;
             continue;
         }
+        std::memcpy(g_weapon_names[n], name, sizeof(name));
         int32_t shooter_id = -1;
         const uintptr_t shooter = shooter_aircraft(g.mods, lg, r, &shooter_id);
         g_weapon_slot[n] = i;
@@ -932,6 +951,10 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
 }
 
 void world_walk_end_sample(void (*gone)(uint64_t id, void* ctx), void* ctx) {
+    if (g_walk_failed) {  // a walk saw nothing because it could not read: skipping keeps every id for the next sample
+        g_walk_failed = false;
+        return;
+    }
     g_ids.end_sample([&](uint64_t id) {
         if (gone) gone(id, ctx);
     });

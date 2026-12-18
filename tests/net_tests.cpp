@@ -5850,6 +5850,19 @@ void test_parent_seq_for_shooter() {
     }
 }
 
+void test_object_ids_skipped_sample() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0;
+    ObjectIds ids;
+    const uint64_t first = ids.id_for({1, 3, &a});
+    ids.end_sample([](uint64_t) {});
+    // A failed walk: no id_for, and the caller skips end_sample. The next sample sees the object again.
+    int gone_count = 0;
+    expect(ids.id_for({1, 3, &a}) == first, "ids skipped sample: same id after a skipped sample");
+    ids.end_sample([&](uint64_t) { ++gone_count; });
+    expect(gone_count == 0, "ids skipped sample: nothing reported gone");
+}
+
 void test_exporter_key() {
     using namespace LazyWorks::SF2Patch;
     expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
@@ -5877,6 +5890,7 @@ int main() {
     test_smart_scale_logic();
     test_object_ids();
     test_parent_seq_for_shooter();
+    test_object_ids_skipped_sample();
     test_exporter_key();
     test_log_file_path();
     test_bench_lineup_logic();
