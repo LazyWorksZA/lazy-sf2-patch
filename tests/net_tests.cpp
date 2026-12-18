@@ -27,6 +27,7 @@
 #include "acmi/ini.h"
 #include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
+#include "acmi/object_ids.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
@@ -50,7 +51,6 @@
 #include "hooks/tile_caps_logic.h"
 #include "hooks/smart_scale_logic.h"
 #include "hooks/bench_lineup_logic.h"
-#include "acmi/object_ids.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
 #include "hooks/head_fov_logic.h"
@@ -5782,7 +5782,7 @@ void test_object_ids() {
         int gone_count = 0;
         uint64_t gone_id = 0;
         ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
-        expect(new_id != old_id && new_id > old_id, "ids_new_object_in_reused_slot: new id");
+        expect(new_id > old_id, "ids_new_object_in_reused_slot: new id");
         expect(gone_count == 1 && gone_id == old_id, "ids_new_object_in_reused_slot: old id gone");
     }
     {
@@ -5811,6 +5811,16 @@ void test_object_ids() {
         int gone_count = 0;
         ids.end_sample([&](uint64_t) { ++gone_count; });
         expect(gone_count == 0, "ids_reset: no stale gone reports");
+    }
+    {
+        ObjectIds ids;
+        ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        ids.id_for({1, 7, &b});
+        ids.reset();
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: replaced slot is forgotten");
     }
 }
 

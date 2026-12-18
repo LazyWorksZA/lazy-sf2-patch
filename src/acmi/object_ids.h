@@ -20,6 +20,7 @@ public:
     /// Starts a new flight: forgets every object and restarts the ids at 1.
     void reset() {
         entries_.clear();
+        replaced_.clear();
         next_ = 1;
         sample_ = 1;
     }
