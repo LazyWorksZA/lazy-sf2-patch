@@ -26,9 +26,15 @@ if ((Test-Path $dst) -and -not (Test-Path $manifest)) {
     throw "$dst already exists and was not installed by this mod (no $ManifestName). Not overwriting it."
 }
 
+$exporterSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\LazySF2PatchTacview.dll"
+if (-not (Test-Path $exporterSrc)) { throw "Build output not found: $exporterSrc (run .\build.ps1 first)" }
+$exporterDst = Join-Path $GameDir $ExporterRelPath
+if (-not (Test-Path (Split-Path $exporterDst))) { throw "$(Split-Path $exporterDst) not found: is this the game folder?" }
+
 Copy-Item $src $dst -Force
+Copy-Item $exporterSrc $exporterDst -Force
 # Everything the mod may create in the game folder; lazysf2.log is written by the DLL at runtime.
 # (lazysf2.ini held the mouse setting in older versions; listed so uninstall removes a leftover.)
-@('winmm.dll', 'lazysf2.ini', 'lazysf2.log', $ManifestName) | Set-Content -Path $manifest -Encoding utf8
+@('winmm.dll', 'lazysf2.ini', 'lazysf2.log', $ExporterRelPath, 'lazysf2-tacview.log', $ManifestName) | Set-Content -Path $manifest -Encoding utf8
 Write-Host "Installed $Config build to $GameDir"
 Write-Host "Log after a run: $(Join-Path $GameDir 'lazysf2.log')"

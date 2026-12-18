@@ -13,6 +13,7 @@
 #include <string>
 
 #include "config_parse.h"
+#include "exporter_key.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::config {
@@ -99,8 +100,36 @@ double read_number(const std::wstring& path, const wchar_t* section, const wchar
     return s.value;
 }
 
+/// Points [MotionExporter] ExporterDLL at our Tacview exporter unless the player already uses it for something else.
+/// Runs before the game reads that key (it reads it in its own init, after our load). The profile API keeps the
+/// file's UTF-16 encoding.
+void apply_exporter_key(const std::wstring& path) {
+    if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        LOG("tacview: no Options.ini yet; ExporterDLL is set at the next start");
+        return;
+    }
+    wchar_t current[MAX_PATH] = {};
+    GetPrivateProfileStringW(L"MotionExporter", L"ExporterDLL", L"", current, static_cast<DWORD>(std::size(current)),
+                             path.c_str());
+    switch (exporter_key_action(current)) {
+        case ExporterKey::SetOurs:
+            if (WritePrivateProfileStringW(L"MotionExporter", L"ExporterDLL", kExporterName, path.c_str()))
+                LOG("tacview: ExporterDLL set to %ls", kExporterName);
+            else
+                LOG("tacview: could not set ExporterDLL (error %lu); recording is off", GetLastError());
+            break;
+        case ExporterKey::AlreadyOurs:
+            LOG("tacview: ExporterDLL is ours");
+            break;
+        case ExporterKey::Taken:
+            LOG("tacview: ExporterDLL is taken by %ls; recording is off", current);
+            break;
+    }
+}
+
 BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
     const std::wstring path = options_ini_path();
+    apply_exporter_key(path);
 
     const int v = read_int(path, L"GraphicsOptions", L"DisplayMode", -1);
     g_display = (v == static_cast<int>(DisplayMode::Borderless)) ? DisplayMode::Borderless : DisplayMode::Fullscreen;
