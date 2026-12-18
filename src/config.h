@@ -114,6 +114,13 @@ enum class BackgroundMode : int {
 BackgroundMode background_mode();
 
 /// <summary>
+/// Points [MotionExporter] ExporterDLL at our Tacview exporter. Called from DllMain before the hooks exist, so it uses
+/// kernel32 only (Options.ini path from %USERPROFILE%, no shell). Later the full config load applies the same rule if the
+/// known-folder path differs (a relocated Saved Games).
+/// </summary>
+void apply_exporter_key_early();
+
+/// <summary>
 /// The game's per-user folder, Saved Games\ThirdWire\&lt;exe name&gt; (where Options.ini lives), or empty if it cannot be
 /// found. A shell call: game thread at a safe moment only, never from the module watch or under a lock.
 /// </summary>

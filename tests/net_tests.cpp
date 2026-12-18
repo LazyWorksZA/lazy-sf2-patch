@@ -5888,6 +5888,15 @@ void test_exporter_key() {
     expect(!exporter_key_is_ours(L"SimTools"), "exporter key: other is not ours");
     expect(exporter_key_is_ours(L"LazySF2PatchTacview.dll"), "exporter key: dll is ours");
     expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
+
+    expect(early_options_ini_path(L"C:\\Users\\Sas", L"C:\\Games\\SF2\\StrikeFighters2.exe") ==
+               L"C:\\Users\\Sas\\Saved Games\\ThirdWire\\StrikeFighters2\\Options.ini",
+           "early ini path: profile and exe name");
+    expect(early_options_ini_path(L"C:\\Users\\Sas\\", L"D:\\x\\SF2_Mod.EXE") ==
+               L"C:\\Users\\Sas\\Saved Games\\ThirdWire\\SF2_Mod\\Options.ini",
+           "early ini path: trailing slash, other exe, upper-case extension");
+    expect(early_options_ini_path(L"", L"C:\\a\\StrikeFighters2.exe").empty(), "early ini path: no profile is empty");
+    expect(early_options_ini_path(L"C:\\Users\\Sas", L"").empty(), "early ini path: no exe is empty");
 }
 
 void test_recorder_session() {

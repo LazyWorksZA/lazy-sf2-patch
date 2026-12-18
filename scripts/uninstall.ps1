@@ -23,7 +23,9 @@ foreach ($name in Get-Content $manifest) {
 # Release the game's exporter key if it still names our (now removed) DLL, for the current user.
 $ini = $OptionsIni
 if (-not $ini) {
-    $saved = (New-Object -ComObject Shell.Application).NameSpace('shell:SavedGames')
-    if ($saved) { $ini = Join-Path $saved.Self.Path 'ThirdWire\StrikeFighters2\Options.ini' }
+    try {
+        $saved = (New-Object -ComObject Shell.Application).NameSpace('shell:SavedGames')
+        if ($saved) { $ini = Join-Path $saved.Self.Path 'ThirdWire\StrikeFighters2\Options.ini' }
+    } catch { Write-Warning "Could not find the Saved Games folder: $($_.Exception.Message)" }
 }
 if ($ini) { Write-Host (Clear-ExporterKey $ini) } else { Write-Warning 'Saved Games folder not found; ExporterDLL not changed.' }

@@ -101,9 +101,8 @@ double read_number(const std::wstring& path, const wchar_t* section, const wchar
 }
 
 /// Points [MotionExporter] ExporterDLL at our Tacview exporter unless the player already uses it for something else.
-/// Runs before the game reads that key (it reads it in its own init, after our load). The profile API keeps the
-/// file's UTF-16 encoding.
-void apply_exporter_key(const std::wstring& path) {
+/// The profile API keeps the file's UTF-16 encoding.
+void apply_exporter_key(const std::wstring& path, bool relocated = false) {
     if (path.empty() || GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES) {
         LOG("tacview: no Options.ini yet; ExporterDLL is set at the next start");
         return;
@@ -113,9 +112,12 @@ void apply_exporter_key(const std::wstring& path) {
                              path.c_str());
     switch (exporter_key_action(current)) {
         case ExporterKey::SetOurs:
-            if (WritePrivateProfileStringW(L"MotionExporter", L"ExporterDLL", kExporterName, path.c_str()))
-                LOG("tacview: ExporterDLL set to %ls", kExporterName);
-            else
+            if (WritePrivateProfileStringW(L"MotionExporter", L"ExporterDLL", kExporterName, path.c_str())) {
+                if (relocated)
+                    LOG("tacview: ExporterDLL set in %ls; takes effect at the next start", log::log_path(path).c_str());
+                else
+                    LOG("tacview: ExporterDLL set to %ls", kExporterName);
+            } else
                 LOG("tacview: could not set ExporterDLL (error %lu); recording is off", GetLastError());
             break;
         case ExporterKey::AlreadyOurs:
@@ -127,9 +129,11 @@ void apply_exporter_key(const std::wstring& path) {
     }
 }
 
+std::wstring g_early_path;  // set once in DllMain, read later
+
 BOOL CALLBACK load(PINIT_ONCE, PVOID, PVOID*) {
     const std::wstring path = options_ini_path();
-    apply_exporter_key(path);
+    if (!path.empty() && _wcsicmp(path.c_str(), g_early_path.c_str()) != 0) apply_exporter_key(path, true);
 
     const int v = read_int(path, L"GraphicsOptions", L"DisplayMode", -1);
     g_display = (v == static_cast<int>(DisplayMode::Borderless)) ? DisplayMode::Borderless : DisplayMode::Fullscreen;
@@ -246,6 +250,18 @@ DisplayMode display_mode() {
 void set_display_mode(DisplayMode mode) {
     ensure_loaded();  // so a later first load can't overwrite it
     g_display = mode;
+}
+
+void apply_exporter_key_early() {
+    wchar_t profile[MAX_PATH] = {}, exe[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH);
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    g_early_path = n > 0 && n < MAX_PATH ? early_options_ini_path(profile, exe) : std::wstring();
+    if (g_early_path.empty()) {
+        LOG("tacview: no early Options.ini path; ExporterDLL is set when the settings load");
+        return;
+    }
+    apply_exporter_key(g_early_path);
 }
 
 int display_monitor() {

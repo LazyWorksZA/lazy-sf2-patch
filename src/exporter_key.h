@@ -1,5 +1,6 @@
 #pragma once
 
+#include <string>
 #include <string_view>
 
 namespace LazyWorks::SF2Patch {
@@ -47,6 +48,18 @@ inline bool exporter_key_is_ours(std::wstring_view value) {
 inline ExporterKey exporter_key_action(std::wstring_view current) {
     if (exporter_key_detail::trim_spaces(current).empty()) return ExporterKey::SetOurs;
     return exporter_key_is_ours(current) ? ExporterKey::AlreadyOurs : ExporterKey::Taken;
+}
+
+/// The player's Options.ini from the profile folder and the exe path, without the shell (safe under the loader lock):
+/// <profile>\Saved Games\ThirdWire\<exe name without extension>\Options.ini. Empty if either input is empty.
+inline std::wstring early_options_ini_path(std::wstring_view profile, std::wstring_view exe_path) {
+    while (!profile.empty() && (profile.back() == L'\\' || profile.back() == L'/')) profile.remove_suffix(1);
+    const size_t slash = exe_path.find_last_of(L"\\/");
+    if (slash != std::wstring_view::npos) exe_path.remove_prefix(slash + 1);
+    const size_t dot = exe_path.find_last_of(L'.');
+    if (dot != std::wstring_view::npos) exe_path = exe_path.substr(0, dot);
+    if (profile.empty() || exe_path.empty()) return {};
+    return std::wstring(profile) + L"\\Saved Games\\ThirdWire\\" + std::wstring(exe_path) + L"\\Options.ini";
 }
 
 }  // namespace LazyWorks::SF2Patch

@@ -51,6 +51,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
                 LOG("LAZYSF2_DISABLE=1: hooks not installed");
                 return TRUE;
             }
+            // Before the game reads Options.ini (it builds its settings tree before it creates the window).
+            LazyWorks::SF2Patch::config::apply_exporter_key_early();
             make_dpi_aware();  // before the game creates any window
             MH_STATUS s = MH_Initialize();
             if (s != MH_OK) {
