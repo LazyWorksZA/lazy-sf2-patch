@@ -50,6 +50,7 @@
 #include "hooks/tile_caps_logic.h"
 #include "hooks/smart_scale_logic.h"
 #include "hooks/bench_lineup_logic.h"
+#include "acmi/object_ids.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
 #include "hooks/head_fov_logic.h"
@@ -5761,9 +5762,62 @@ void test_smart_scale_logic() {
 }
 
 
+void test_object_ids() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0, c = 0;
+    auto no_gone = [](uint64_t) { expect(false, "ids: nothing should be gone"); };
+    {
+        ObjectIds ids;
+        uint64_t first = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        expect(first == 1, "ids_stable: first id is 1");
+        expect(ids.id_for({1, 7, &a}) == first, "ids_stable: same key, same id");
+        ids.end_sample(no_gone);
+    }
+    {
+        ObjectIds ids;
+        uint64_t old_id = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        uint64_t new_id = ids.id_for({1, 7, &b});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(new_id != old_id && new_id > old_id, "ids_new_object_in_reused_slot: new id");
+        expect(gone_count == 1 && gone_id == old_id, "ids_new_object_in_reused_slot: old id gone");
+    }
+    {
+        ObjectIds ids;
+        uint64_t x = ids.id_for({1, 1, &a});
+        uint64_t y = ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(x != y, "ids: group is part of the key");
+        ids.id_for({2, 1, &c});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(gone_count == 1 && gone_id == x, "ids_gone: reported once");
+        ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({1, 1, &a}) > y, "ids_gone: id never reused");
+        ids.end_sample([](uint64_t) {});
+    }
+    {
+        ObjectIds ids;
+        for (uint32_t i = 0; i < 1000; ++i) ids.id_for({0, i, &a});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({0, 1000, &a}) == 1001, "ids: grows without a cap");
+        ids.reset();
+        expect(ids.id_for({0, 0, &a}) == 1, "ids_reset: first id is 1 again");
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: no stale gone reports");
+    }
+}
+
 int main() {
     mod_screen_splice_tests();
     test_smart_scale_logic();
+    test_object_ids();
     test_bench_lineup_logic();
     object_type_tests();
     std::printf("protocol_selftest\n");
