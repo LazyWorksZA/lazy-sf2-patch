@@ -129,7 +129,7 @@ uint16_t g_watch_area[kMaxStructures];
 uint16_t g_watch_index[kMaxStructures];
 uint8_t g_destroy_skip[kMaxStructures];
 int g_placed_index[kMaxPlacedPerArea];  // the game's index of g_placed[k]
-std::atomic<bool> g_destroy_request{false};  // set by the probe hotkey thread
+std::atomic<bool> g_destroy_request{false};  // set by the exporter tick (Ctrl+Shift+X)
 bool g_weapons_live = false;  // the last snapshot held a weapon: snapshot at the faster rate
 
 void writer_log(const char* line) { LOG("%s", line); }

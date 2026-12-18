@@ -1,4 +1,4 @@
-// Aircraft tracker: follows live aircraft objects (ctor/dtor hooks) for the probe and the Tacview recorder.
+// Aircraft tracker: follows live aircraft objects (ctor/dtor hooks) for the developer probe only.
 // Fixed RVAs, July 2013 build only; nothing is hooked unless a client needs it.
 #include <windows.h>
 
@@ -337,7 +337,7 @@ void aircraft_track_reevaluate() {
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_track_hooks(m);
                 clear_table();
-                LOG("track: no longer needed (Tacview Recording off, probe off); aircraft hooks removed");
+                LOG("track: no longer needed (probe off); aircraft hooks removed");
                 break;
         }
     } while (false);

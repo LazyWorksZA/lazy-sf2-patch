@@ -1,4 +1,4 @@
-// Weapon tracker: follows missiles, bombs and rockets in flight for the Tacview recorder. Same enable rule and
+// Weapon tracker: follows missiles, bombs and rockets in flight for the developer probe only. Same enable rule and
 // reload handling as aircraft_track.cpp. Fixed RVAs, July 2013 build only.
 #include <windows.h>
 

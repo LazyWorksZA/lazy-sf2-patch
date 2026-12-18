@@ -6,7 +6,7 @@ The Lazy SF2 Patch is a mod for Strike Fighters 2 (July 2013 patch). The project
 
 1. Run **`Lazy-SF2-Patch-<version>.msi`** from the Releases page. It's a normal installer wizard: a welcome page, the license (ours plus the [third-party notices](THIRD_PARTY_NOTICES.md)), an administrator prompt, and a finish page.
    - If the .NET 10 runtime is missing, the installer adds it.
-2. The installer finds Strike Fighters 2 (through the game's own registry entry and other places Windows records installs) and copies **one file, `winmm.dll`**, into the game folder. If a different `winmm.dll` is already there, it leaves it untouched.
+2. The installer finds Strike Fighters 2 (through the game's own registry entry and other places Windows records installs) and copies **`winmm.dll`** into the game folder and **`LazySF2PatchTacview.dll`** (the Tacview recorder) into its `Core` folder. If a different `winmm.dll` is already there, it leaves it untouched.
    - If Tacview is installed, it also puts the mod's Tacview add-on in place for your Windows account and turns it on in Tacview (see [Tacview terrain](#tacview-terrain)). Close Tacview before installing.
 3. That's all. Start the game as usual; the settings are in the game (below).
 
@@ -38,10 +38,12 @@ All eight are stored in your own `Saved Games\ThirdWire\StrikeFighters2\Options.
 | File | Purpose |
 |---|---|
 | `winmm.dll` | The mod. It passes all calls through to the real Windows `winmm.dll`. |
+| `Core\LazySF2PatchTacview.dll` | The Tacview recorder. The game loads it through the `ExporterDLL` setting. If another tool already uses that setting, the mod leaves it alone and recording stays off. |
 | `lazysf2.log` | A log, rewritten each time the game starts. |
+| `lazysf2-tacview.log` | The recorder's own log. |
 | `lazysf2.manifest.txt` | The list of files to remove when uninstalling. |
 
-The mod changes no game files and no registry keys. Removing these files returns the game to stock. (The installer also sets Tacview's on/off switch for the mod's add-on once; see [Tacview terrain](#tacview-terrain).)
+The mod changes no game files and no registry keys. It does set `[MotionExporter] ExporterDLL` in your own `Options.ini` (when empty), and uninstall clears it. Removing these files returns the game to stock. (The installer also sets Tacview's on/off switch for the mod's add-on once; see [Tacview terrain](#tacview-terrain).)
 
 ## Tacview terrain
 

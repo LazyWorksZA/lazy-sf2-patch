@@ -168,13 +168,12 @@ void probe_on_modules_loaded();
 
 /// <summary>
 /// Aircraft tracker (aircraft_track.cpp): runs on every module load and, whenever an AircraftObject.dll image
-/// appears, installs the constructor, destructor and Update hooks if a client needs them (the probe, or the
-/// Tacview Recording setting). Re-hooks after the DLL is reloaded.
+/// appears, installs the constructor, destructor and Update hooks if the probe needs them. Re-hooks after the DLL is reloaded.
 /// </summary>
 void aircraft_track_on_modules_loaded();
 /// <summary>
-/// Game thread, when an Options page is left: installs or removes the hooks as the setting and probe
-/// require. A setting change never applies mid-flight.
+/// Game thread, when an Options page is left: installs or removes the hooks as the probe
+/// requires. A setting change never applies mid-flight.
 /// </summary>
 void aircraft_track_reevaluate();
 /// <summary>True while the tracking hooks are installed.</summary>
