@@ -9,10 +9,13 @@
 #include <new>
 #include <vector>
 
+#include "acmi/live_objects.h"
+#include "acmi/object_ids.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/ground_roles.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/weapon_class.h"
 #include "hooks/world_walk_logic.h"
 #include "log.h"
 
@@ -34,6 +37,8 @@ constexpr Build kGroundMobile{L"GroundMobileObject.dll", "GroundMobileObject.dll
 constexpr Build kNaval{L"NavalObject.dll", "NavalObject.dll", 0x51d220cd, 0x4a000};
 constexpr Build kCounterMeasure{L"CounterMeasureObject.dll", "CounterMeasureObject.dll", 0x51d2208a, 0x25000};
 constexpr Build kBullet{L"BulletObject.dll", "BulletObject.dll", 0x51d22099, 0x32000};
+constexpr Build kAircraft{L"AircraftObject.dll", "AircraftObject.dll", 0x51d220bd, 0xc2000};
+constexpr Build kMissile{L"MissileObject.dll", "MissileObject.dll", 0x51d220d1, 0x46000};
 
 // ObjectManager: the manager object, its group table (0x54 bytes a group) and the primary vtable that proves it.
 constexpr DWORD kManagerRva = 0x234d0, kManagerVtableRva = 0x1d55c;
@@ -67,7 +72,7 @@ constexpr uint8_t kDueSeries[kDueCount] = {TacviewRec::kSeriesGroundStatic, Tacv
 
 struct Modules {
     uintptr_t manager = 0;  // ObjectManager base
-    uintptr_t ground = 0, mobile = 0, naval = 0, cm = 0, bullet = 0;
+    uintptr_t ground = 0, mobile = 0, naval = 0, cm = 0, bullet = 0, aircraft = 0, missile = 0;
 };
 
 struct Stats {
@@ -75,6 +80,7 @@ struct Stats {
     uint32_t unknown_vtable = 0, ground_capped = 0, cm_capped = 0, markers = 0, markers_dropped = 0, bad_walks = 0;
     uint32_t bullet_capped = 0, bullets_seen = 0;  // tracer sightings over the cap; distinct tracers recorded
     uint32_t walks = 0;
+    uint32_t aircraft_capped = 0, weapons_capped = 0;
 };
 
 struct Walk {
@@ -451,6 +457,8 @@ uint8_t walk_bullets(uintptr_t grp, const Groups& gr, double t, TacviewRec* out,
     return TacviewRec::kSeriesBullet;
 }
 
+void reset_live_walks();  // below, with the aircraft and weapon walks
+
 }  // namespace
 
 bool world_walk_start() {
@@ -472,6 +480,9 @@ bool world_walk_start() {
     g.mods.naval = resolve(kNaval);
     g.mods.cm = resolve(kCounterMeasure);
     g.mods.bullet = resolve(kBullet);
+    g.mods.aircraft = resolve(kAircraft);
+    g.mods.missile = resolve(kMissile);
+    reset_live_walks();
     if (!g.mods.manager) {
         LOG("world: ObjectManager.dll is missing or not the expected build; ground objects, flares and chaff are not recorded");
         return false;
@@ -485,9 +496,10 @@ bool world_walk_start() {
         return false;
     }
     g.on = true;
-    LOG("world: walker on (ground %s, vehicles %s, ships %s, flares and chaff %s, tracers %s)",
+    LOG("world: walker on (ground %s, vehicles %s, ships %s, flares and chaff %s, tracers %s, aircraft %s, weapons %s)",
         g.mods.ground ? "yes" : "no", g.mods.mobile ? "yes" : "no", g.mods.naval ? "yes" : "no",
-        g.mods.cm ? "yes" : "no", g.mods.bullet ? "yes" : "no");
+        g.mods.cm ? "yes" : "no", g.mods.bullet ? "yes" : "no", g.mods.aircraft ? "yes" : "no",
+        g.mods.missile ? "yes" : "no");
     return true;
 }
 
@@ -667,6 +679,262 @@ void world_walk_stop() {
         g.stats.peak[0], g.stats.peak[1], g.stats.peak[2], g.stats.peak[3], g.stats.peak[4], g.stats.peak[5],
         g.stats.bullets_seen, g.stats.markers, g.stats.markers_dropped, g.stats.unknown_vtable, g.stats.ground_capped,
         g.stats.cm_capped, g.stats.bullet_capped, g.stats.bad_walks);
+    if (g.stats.aircraft_capped || g.stats.weapons_capped)
+        LOG("world: aircraft and weapon walks over the cap: %u aircraft, %u weapons skipped", g.stats.aircraft_capped,
+            g.stats.weapons_capped);
+}
+
+// ---- Aircraft and weapons: the walks the exporter DLL uses instead of the constructor and destructor detours. ----
+
+namespace {
+
+constexpr DWORD kAircraftVtable = 0x9454c;  // AircraftObject primary vtable (CruiseMissile proxies in the group differ)
+constexpr DWORD kAircraftMasksRva[3] = {0xac460, 0xac464, 0xac468};  // FRIENDLY, ENEMY, NEUTRAL flag masks
+constexpr DWORD kMissileVtable = 0x2f68c;
+constexpr DWORD kMissileMasksRva[2] = {0x40588, 0x4058c};  // FRIENDLY, ENEMY (no NEUTRAL in this module)
+// Aircraft: name pointer (wide string), data record pointer (type name at +0x04), object id.
+constexpr size_t kOffAirName = 0x2c, kOffAirData = 0x380, kOffObjectId = 0x08;
+// Missile: shooter object pointer, weapon data pointer, shooter id (-1 until released).
+constexpr size_t kOffMissileShooter = 0x100, kOffMissileData = 0x14c, kOffMissileShooterId = 0x15c;
+constexpr size_t kDataWeaponType = 0x298, kDataGuidance = 0x398;
+constexpr uint32_t kStockWeaponInFlightMask = 0x80000;
+
+constexpr size_t kMaxLive = 256;  // aircraft and weapons a walk returns; more are skipped and counted
+constexpr size_t kAirNameChars = 63, kAirTypeChars = 31, kWeaponNameChars = 63;
+
+acmi::ObjectIds g_ids;                          // game thread only
+uint32_t g_player_id = 0xffffffffu;             // group<<24 | slot, -1 = none
+uint32_t g_flight_mask = kStockWeaponInFlightMask;
+// Storage the returned records point into: valid until the next walk of the same kind.
+wchar_t g_air_names[kMaxLive][kAirNameChars + 1];
+char g_air_types[kMaxLive][kAirTypeChars + 1];
+char g_weapon_names[kMaxLive][kWeaponNameChars + 1];
+// Per-record data kept for the second pass of a walk (ids allocate, so they are made outside the read loops).
+uint32_t g_air_slot[kMaxLive];
+uint32_t g_weapon_slot[kMaxLive];
+int32_t g_weapon_shooter_id[kMaxLive];
+uintptr_t g_weapon_shooter_obj[kMaxLive];
+
+void reset_live_walks() {
+    g_ids.reset();
+    g_player_id = 0xffffffffu;
+    g_flight_mask = kStockWeaponInFlightMask;
+}
+
+struct LiveGroups {
+    uintptr_t air = 0, missile = 0;  // group pointers
+    uint32_t air_index = 0, missile_index = 0;
+};
+
+// The aircraft and missile groups, by name each walk. False if the manager is not what we expect.
+bool find_live_groups(const Modules& mods, LiveGroups* out) {
+    __try {
+        const uintptr_t mgr = mods.manager + kManagerRva;
+        if (*reinterpret_cast<const uintptr_t*>(mgr) != mods.manager + kManagerVtableRva) return false;
+        const uint32_t n = *reinterpret_cast<const uint32_t*>(mgr + kMgrGroupCount);
+        const uintptr_t arr = *reinterpret_cast<const uintptr_t*>(mgr + kMgrGroups);
+        if (!arr || n > kMaxGroups) return false;
+        *out = LiveGroups{};
+        for (uint32_t i = 0; i < n; ++i) {
+            const uintptr_t grp = arr + i * kGroupStride;
+            const wchar_t* nm = *reinterpret_cast<const wchar_t* const*>(grp);
+            if (!nm) continue;
+            if (name_is(nm, L"Aircraft")) {
+                out->air = grp;
+                out->air_index = i;
+            } else if (name_is(nm, L"Missile")) {
+                out->missile = grp;
+                out->missile_index = i;
+            }
+        }
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Reads n (at most 3) flag masks of a module; an unreadable one stays 0.
+void read_masks(uintptr_t base, const DWORD* rvas, size_t n, uint32_t* out) {
+    for (size_t i = 0; i < n; ++i) {
+        out[i] = 0;
+        __try {
+            out[i] = *reinterpret_cast<const uint32_t*>(base + rvas[i]);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            out[i] = 0;
+        }
+    }
+}
+
+// The name and type name of an aircraft, ASCII-narrowed for the type. Empty strings on failure.
+void read_aircraft_strings(uintptr_t obj, wchar_t* name, char* type) {
+    name[0] = L'\0';
+    type[0] = '\0';
+    __try {
+        const char* b = reinterpret_cast<const char*>(obj);
+        const wchar_t* w = *reinterpret_cast<const wchar_t* const*>(b + kOffAirName);
+        if (w) {
+            size_t k = 0;
+            for (; k < kAirNameChars && w[k]; ++k) name[k] = w[k];
+            name[k] = L'\0';
+        }
+        const char* rec = *reinterpret_cast<const char* const*>(b + kOffAirData);
+        if (rec) {
+            const wchar_t* t = reinterpret_cast<const wchar_t*>(rec + kTypeRecName);
+            size_t k = 0;
+            for (; k < kAirTypeChars && t[k]; ++k) type[k] = (t[k] >= 0x20 && t[k] < 0x7f) ? static_cast<char>(t[k]) : '?';
+            type[k] = '\0';
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        name[0] = L'\0';
+        type[0] = '\0';
+    }
+}
+
+struct MissileRead {
+    int32_t shooter_id = -1;
+    uintptr_t shooter_ptr = 0;
+    int32_t data_type = 0, guidance = 0;
+};
+// False if unreadable or the weapon has no data record. Fills name (ASCII, at most kWeaponNameChars).
+bool read_missile(uintptr_t obj, MissileRead* r, char* name) {
+    name[0] = '\0';
+    __try {
+        const char* b = reinterpret_cast<const char*>(obj);
+        r->shooter_ptr = *reinterpret_cast<const uintptr_t*>(b + kOffMissileShooter);
+        r->shooter_id = *reinterpret_cast<const int32_t*>(b + kOffMissileShooterId);
+        const char* data = *reinterpret_cast<const char* const*>(b + kOffMissileData);
+        if (!data) return false;
+        r->data_type = *reinterpret_cast<const int32_t*>(data + kDataWeaponType);
+        r->guidance = *reinterpret_cast<const int16_t*>(data + kDataGuidance);
+        const wchar_t* w = reinterpret_cast<const wchar_t*>(data);
+        size_t k = 0;
+        for (; k < kWeaponNameChars && w[k]; ++k) name[k] = (w[k] >= 0x20 && w[k] < 0x7f) ? static_cast<char>(w[k]) : '?';
+        name[k] = '\0';
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        name[0] = '\0';
+        return false;
+    }
+}
+
+// The object id (+0x08) of the shooter a pointer names, or -1 if unreadable.
+int32_t read_object_id(uintptr_t obj) {
+    __try {
+        return *reinterpret_cast<const int32_t*>(obj + kOffObjectId);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+}
+
+// True if obj is a live AircraftObject (primary vtable, active), not a cruise missile proxy.
+bool is_live_aircraft(const Modules& mods, uintptr_t obj) {
+    __try {
+        const char* o = reinterpret_cast<const char*>(obj);
+        return *reinterpret_cast<const uintptr_t*>(o) == mods.aircraft + kAircraftVtable &&
+               *reinterpret_cast<const int*>(o + kOffActive) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The aircraft that fired a weapon, as the object found in its slot; 0 if none or it is not a live aircraft. The id
+// written at release is used when set, else the shooter pointer's own id; the pointer must match the slot's object.
+uintptr_t shooter_aircraft(const Modules& mods, const LiveGroups& lg, const MissileRead& r, int32_t* id_out) {
+    int32_t id = r.shooter_id;
+    if (id == -1 && r.shooter_ptr) id = read_object_id(r.shooter_ptr);
+    if (id == -1) return 0;
+    uintptr_t group = 0, obj = 0;
+    uint32_t slot = 0;
+    if (!resolve_shooter(mods, static_cast<uint32_t>(id), &group, &slot, &obj) || group != lg.air) return 0;
+    if (r.shooter_id == -1 && obj != r.shooter_ptr) return 0;
+    if (!is_live_aircraft(mods, obj)) return 0;
+    *id_out = id;
+    return obj;
+}
+
+}  // namespace
+
+void world_walk_set_player_id(uint32_t id) { g_player_id = id; }
+void world_walk_set_weapon_in_flight_mask(uint32_t mask) { g_flight_mask = mask; }
+
+size_t world_walk_aircraft(LiveAircraft* out, size_t cap) {
+    if (!g.mods.manager || !g.mods.aircraft) return 0;
+    if (cap > kMaxLive) cap = kMaxLive;
+    LiveGroups lg;
+    GroupView v;
+    if (!find_live_groups(g.mods, &lg) || !lg.air || !read_group(lg.air, &v)) {
+        ++g.stats.bad_walks;
+        return 0;
+    }
+    uint32_t masks[3];
+    read_masks(g.mods.aircraft, kAircraftMasksRva, 3, masks);
+    size_t n = 0;
+    for (uint32_t i = 0; i < v.count; ++i) {  // read pass: no allocation
+        Head h;
+        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse || !h.active) continue;
+        if (h.vtable != g.mods.aircraft + kAircraftVtable) continue;
+        if (n >= cap) {
+            ++g.stats.aircraft_capped;
+            continue;
+        }
+        read_aircraft_strings(h.obj, g_air_names[n], g_air_types[n]);
+        g_air_slot[n] = i;
+        out[n] = {reinterpret_cast<void*>(h.obj), g_air_names[n], 0, false,
+                  classify_side(h.flags, masks[0], masks[1], masks[2]), 0, g_air_types[n]};
+        ++n;
+    }
+    for (size_t k = 0; k < n; ++k) {  // id pass: ObjectIds allocates
+        const uint32_t slot = g_air_slot[k];
+        out[k].seq = g_ids.id_for({static_cast<uint8_t>(lg.air_index), slot, out[k].obj});
+        out[k].is_player = g_player_id != 0xffffffffu && ((lg.air_index << 24) | slot) == g_player_id;
+    }
+    return n;
+}
+
+size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
+    if (!g.mods.manager || !g.mods.missile) return 0;
+    if (cap > kMaxLive) cap = kMaxLive;
+    LiveGroups lg;
+    GroupView v;
+    if (!find_live_groups(g.mods, &lg) || !lg.missile || !read_group(lg.missile, &v)) {
+        ++g.stats.bad_walks;
+        return 0;
+    }
+    uint32_t masks[2];
+    read_masks(g.mods.missile, kMissileMasksRva, 2, masks);
+    size_t n = 0;
+    for (uint32_t i = 0; i < v.count; ++i) {  // read pass: no allocation
+        Head h;
+        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse || !h.active) continue;
+        if (h.vtable != g.mods.missile + kMissileVtable || !(h.flags & g_flight_mask)) continue;  // pylon stores
+        MissileRead r;
+        if (!read_missile(h.obj, &r, g_weapon_names[n < kMaxLive ? n : 0])) continue;
+        if (n >= cap) {
+            ++g.stats.weapons_capped;
+            continue;
+        }
+        int32_t shooter_id = -1;
+        const uintptr_t shooter = shooter_aircraft(g.mods, lg, r, &shooter_id);
+        g_weapon_slot[n] = i;
+        g_weapon_shooter_id[n] = shooter ? shooter_id : -1;
+        g_weapon_shooter_obj[n] = shooter;
+        out[n] = {reinterpret_cast<void*>(h.obj), g_weapon_names[n], 0,
+                  static_cast<unsigned char>(classify_weapon(r.data_type, r.guidance)), 0,
+                  classify_side(h.flags, masks[0], masks[1], 0)};
+        ++n;
+    }
+    for (size_t k = 0; k < n; ++k) {  // id pass: ObjectIds allocates
+        out[k].seq = g_ids.id_for({static_cast<uint8_t>(lg.missile_index), g_weapon_slot[k], out[k].obj});
+        out[k].parent_seq = parent_seq_for_shooter(g_ids, g_weapon_shooter_id[k], static_cast<uint8_t>(lg.air_index),
+                                                   reinterpret_cast<const void*>(g_weapon_shooter_obj[k]));
+    }
+    return n;
+}
+
+void world_walk_end_sample(void (*gone)(uint64_t id, void* ctx), void* ctx) {
+    g_ids.end_sample([&](uint64_t id) {
+        if (gone) gone(id, ctx);
+    });
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

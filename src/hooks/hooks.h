@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "acmi/live_objects.h"
 #include "hooks/aircraft_side.h"
 
 struct ID3D10Device;
@@ -207,17 +208,8 @@ void tacview_destroy_nearest_request();
 bool sim_install(HMODULE aircraft_dll);
 void sim_remove(HMODULE aircraft_dll);
 
-/// <summary>One live aircraft object, as seen by probe_with_aircraft(). Pointers are valid only inside the callback.</summary>
-struct LiveAircraft {
-    void* obj;
-    const wchar_t* name;     // the constructor's name argument, at most 63 characters
-    unsigned long long seq;  // construction sequence number: unique, increasing, never reused (an address can be)
-    bool is_player;          // the first aircraft constructed since the table was last empty; at most one entry, and
-                             // none once the player is destroyed. The only "which is the player" test to use.
-    AircraftSide side;       // FRIENDLY/ENEMY/NEUTRAL flag bit read when sampled; Unknown if the masks are not known
-    unsigned long long created_ms;  // GetTickCount64() at construction: diagnostics only, never identity
-    const char* type_name;   // aircraft type as ASCII (e.g. "F-100D"), at most 31 characters; empty when unknown
-};
+using acmi::LiveAircraft;
+using acmi::LiveWeapon;
 /// <summary>
 /// The tracker's sequence number of the live aircraft at obj, or 0 if none or tracking is off. Takes the
 /// table lock shared; the caller must not hold the weapon table's lock.
@@ -230,15 +222,6 @@ bool aircraft_side_masks(uint32_t* friendly, uint32_t* enemy, uint32_t* neutral)
 /// returns. The callback must not log or do file I/O. The table is empty unless tracking is active.
 /// </summary>
 void probe_with_aircraft(void (*callback)(const LiveAircraft* list, size_t count, void* ctx), void* ctx);
-/// <summary>One live weapon (missile, bomb or rocket in flight), as seen by probe_with_weapons().</summary>
-struct LiveWeapon {
-    void* obj;
-    const char* name;                // weapon type name as ASCII, at most 63 characters (may be empty)
-    unsigned long long seq;          // the weapon tracker's own sequence number: unique, increasing, never reused
-    unsigned char weapon_class;      // WeaponClass
-    unsigned long long parent_seq;   // the shooting aircraft's seq (LiveAircraft::seq), or 0 if unknown
-    AircraftSide side;               // Unknown if neither flag bit is set or masks are unknown
-};
 /// <summary>
 /// Weapon tracker (weapon_track.cpp): follows weapons from release, under the same enable rule and calling
 /// pattern as the aircraft tracker (module watch; reevaluate is called by aircraft_track_reevaluate()).

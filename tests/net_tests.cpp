@@ -5826,6 +5826,30 @@ void test_object_ids() {
     }
 }
 
+void test_parent_seq_for_shooter() {
+    using namespace LazyWorks::SF2Patch;
+    using hooks::parent_seq_for_shooter;
+    int a = 0, b = 0;
+    const uint8_t kAir = 3;
+    const auto id = [](uint32_t group, uint32_t slot) { return static_cast<int32_t>((group << 24) | slot); };
+    {
+        acmi::ObjectIds ids;
+        expect(parent_seq_for_shooter(ids, -1, kAir, &a) == 0, "parent seq: -1 is no shooter");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, nullptr) == 0, "parent seq: no object, no parent");
+        expect(parent_seq_for_shooter(ids, id(kAir + 1, 5), kAir, &a) == 0, "parent seq: other group is no aircraft");
+        expect(ids.id_for({kAir, 9, &b}) == 1, "parent seq: rejected shooters allocate no ids");
+    }
+    {
+        acmi::ObjectIds ids;
+        const uint64_t own = ids.id_for({kAir, 5, &a});
+        expect(own == 1 && parent_seq_for_shooter(ids, id(kAir, 5), kAir, &a) == own,
+               "parent seq: the shooter's own id");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, &b) != own, "parent seq: other object in the slot");
+        const uint64_t late = parent_seq_for_shooter(ids, id(kAir, 0xffffff), kAir, &a);
+        expect(late != 0 && ids.id_for({kAir, 0xffffff, &a}) == late, "parent seq: slot is the low 24 bits");
+    }
+}
+
 void test_exporter_key() {
     using namespace LazyWorks::SF2Patch;
     expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
@@ -5852,6 +5876,7 @@ int main() {
     mod_screen_splice_tests();
     test_smart_scale_logic();
     test_object_ids();
+    test_parent_seq_for_shooter();
     test_exporter_key();
     test_log_file_path();
     test_bench_lineup_logic();
