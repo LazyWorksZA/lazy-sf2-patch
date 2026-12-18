@@ -717,6 +717,8 @@ char g_air_types[kMaxLive][kAirTypeChars + 1];
 char g_weapon_names[kMaxLive][kWeaponNameChars + 1];
 // Per-record data kept for the second pass of a walk (ids allocate, so they are made outside the read loops).
 uint32_t g_air_slot[kMaxLive];
+bool g_air_inactive[kMaxLive];
+bool g_weapon_inactive[kMaxLive];
 uint32_t g_weapon_slot[kMaxLive];
 int32_t g_weapon_shooter_id[kMaxLive];
 uintptr_t g_weapon_shooter_obj[kMaxLive];
@@ -891,22 +893,26 @@ size_t world_walk_aircraft(LiveAircraft* out, size_t cap) {
     size_t n = 0;
     for (uint32_t i = 0; i < v.count; ++i) {  // read pass: no allocation
         Head h;
-        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse || !h.active) continue;
+        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse) continue;
         if (h.vtable != g.mods.aircraft + kAircraftVtable) continue;
+        if (!h.active && !g_ids.find({static_cast<uint8_t>(lg.air_index), i, reinterpret_cast<const void*>(h.obj)})) continue;
         if (n >= cap) {
             ++g.stats.aircraft_capped;
             continue;
         }
         read_aircraft_strings(h.obj, g_air_names[n], g_air_types[n]);
         g_air_slot[n] = i;
+        g_air_inactive[n] = !h.active;
         out[n] = {reinterpret_cast<void*>(h.obj), g_air_names[n], 0, false,
                   classify_side(h.flags, masks[0], masks[1], masks[2]), 0, g_air_types[n]};
         ++n;
     }
     for (size_t k = 0; k < n; ++k) {  // id pass: ObjectIds allocates
         const uint32_t slot = g_air_slot[k];
-        out[k].seq = g_ids.id_for({static_cast<uint8_t>(lg.air_index), slot, out[k].obj});
-        out[k].is_player = g_player_id != 0xffffffffu && ((lg.air_index << 24) | slot) == g_player_id;
+        bool inactive = false;
+        out[k].seq = walk_slot_id(g_ids, {static_cast<uint8_t>(lg.air_index), slot, out[k].obj}, !g_air_inactive[k], &inactive);
+        out[k].inactive = inactive;
+        out[k].is_player = !inactive && g_player_id != 0xffffffffu && ((lg.air_index << 24) | slot) == g_player_id;
     }
     return n;
 }
@@ -932,8 +938,12 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
     size_t n = 0;
     for (uint32_t i = 0; i < v.count; ++i) {  // read pass: no allocation
         Head h;
-        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse || !h.active) continue;
-        if (h.vtable != g.mods.missile + kMissileVtable || !(h.flags & g_flight_mask)) continue;  // pylon stores
+        if (!read_head(v, i, &h) || !h.obj || h.state != kSlotInUse) continue;
+        if (h.vtable != g.mods.missile + kMissileVtable) continue;
+        // A finished weapon is kept only if it was seen in flight before (its in-flight flag may already be clear).
+        const bool seen = g_ids.find({static_cast<uint8_t>(lg.missile_index), i, reinterpret_cast<const void*>(h.obj)}) != 0;
+        if (!h.active && !seen) continue;
+        if (!seen && !(h.flags & g_flight_mask)) continue;  // pylon stores
         MissileRead r;
         char name[kWeaponNameChars + 1];
         if (!read_missile(h.obj, &r, name)) continue;
@@ -945,6 +955,7 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
         int32_t shooter_id = -1;
         const uintptr_t shooter = shooter_aircraft(g.mods, lg, r, &shooter_id);
         g_weapon_slot[n] = i;
+        g_weapon_inactive[n] = !h.active;
         g_weapon_shooter_id[n] = shooter ? shooter_id : -1;
         g_weapon_shooter_obj[n] = shooter;
         out[n] = {reinterpret_cast<void*>(h.obj), g_weapon_names[n], 0,
@@ -953,7 +964,11 @@ size_t world_walk_weapons(LiveWeapon* out, size_t cap) {
         ++n;
     }
     for (size_t k = 0; k < n; ++k) {  // id pass: ObjectIds allocates
-        out[k].seq = g_ids.id_for({static_cast<uint8_t>(lg.missile_index), g_weapon_slot[k], out[k].obj});
+        bool inactive = false;
+        out[k].seq = walk_slot_id(g_ids, {static_cast<uint8_t>(lg.missile_index), g_weapon_slot[k], out[k].obj},
+                                  !g_weapon_inactive[k], &inactive);
+        out[k].inactive = inactive;
+        if (inactive) continue;
         out[k].parent_seq = parent_seq_for_shooter(g_ids, g_weapon_shooter_id[k], static_cast<uint8_t>(lg.air_index),
                                                    reinterpret_cast<const void*>(g_weapon_shooter_obj[k]));
     }

@@ -222,7 +222,7 @@ void write_snapshot(double t, const LiveAircraft* list, size_t n, const LiveWeap
         r.destroyed = 0;
         r.lock_mode = 0;  // ring slots are reused
         r.lock_seq = 0;
-        if (!read_active(list[i].obj)) {
+        if (list[i].inactive || !read_active(list[i].obj)) {
             // Finished (destroyed): left out of the frame, so the core removes it; the marker adds the Destroyed event,
             // once per aircraft (a full list just repeats it, which the core ignores).
             bool sent = false;
@@ -261,7 +261,7 @@ void write_snapshot(double t, const LiveAircraft* list, size_t n, const LiveWeap
     }
     size_t live_weapons = 0;
     for (size_t i = 0; i < nw; ++i) {
-        if (!read_active(wl[i].obj)) {
+        if (wl[i].inactive || !read_active(wl[i].obj)) {
             // Detonated or burnt out: the core removes it and writes an explosion (no Destroyed event), once.
             bool sent = false;
             for (size_t k = 0; k < g_wdead_n && !sent; ++k) sent = g_wdead_sent[k] == wl[i].seq;

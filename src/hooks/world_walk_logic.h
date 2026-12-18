@@ -21,6 +21,19 @@ struct SlotMem {
     double t = 0;
 };
 
+/// <summary>
+/// The id for one slot of the aircraft or weapon walk. An active object gets its id (allocated if new). An inactive one
+/// gets it only if the walk gave it an id in an earlier sample, and only once: it is not marked seen, so end_sample
+/// drops it, and the next walk finds nothing. Returns 0 to skip the object. Sets *inactive for a finished object.
+/// </summary>
+inline uint64_t walk_slot_id(acmi::ObjectIds& ids, const acmi::SlotKey& k, bool active, bool* inactive) {
+    *inactive = false;
+    if (active) return ids.id_for(k);
+    const uint64_t id = ids.find(k);
+    *inactive = id != 0;
+    return id;
+}
+
 /// <summary>The damage level of a destroyed ground object, vehicle or ship.</summary>
 constexpr int kDamageDestroyed = 5;
 

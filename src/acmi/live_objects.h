@@ -29,6 +29,7 @@ struct LiveAircraft {
     AircraftSide side;       // FRIENDLY/ENEMY/NEUTRAL flag bit read when sampled; Unknown if the masks are not known
     unsigned long long created_ms;  // GetTickCount64() at construction: diagnostics only, never identity (0 from a walk)
     const char* type_name;   // aircraft type as ASCII (e.g. "F-100D"), at most 31 characters; empty when unknown
+    bool inactive = false;   // finished (destroyed): reported once by a walk, after it was live in an earlier sample
 };
 
 /// <summary>One live weapon (missile, bomb or rocket in flight).</summary>
@@ -39,6 +40,7 @@ struct LiveWeapon {
     unsigned char weapon_class;      // WeaponClass
     unsigned long long parent_seq;   // the shooting aircraft's seq (LiveAircraft::seq), or 0 if unknown
     AircraftSide side;               // Unknown if neither flag bit is set or masks are unknown
+    bool inactive = false;           // finished (detonated or burnt out): reported once, after it was live in an earlier sample
 };
 
 }  // namespace LazyWorks::SF2Patch::acmi

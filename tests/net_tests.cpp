@@ -2816,6 +2816,28 @@ void tacview_tests() {
         s = ground_step(m, 0x3000, false, 5, next);
         expect(!s.destroyed && !m.live, "ground identity: a replaced object gives no event");
 
+        {  // a finished object is reported once, only if the walk gave it an id before
+            using LazyWorks::SF2Patch::acmi::ObjectIds;
+            using LazyWorks::SF2Patch::acmi::SlotKey;
+            ObjectIds ids;
+            int dummy1 = 0, dummy2 = 0;
+            const SlotKey k{1, 4, &dummy1};
+            bool inactive = false;
+            const uint64_t id = walk_slot_id(ids, k, true, &inactive);
+            expect(id == 1 && !inactive, "walk inactive: an active object gets an id");
+            ids.end_sample([](uint64_t) {});
+            const uint64_t again = walk_slot_id(ids, k, false, &inactive);
+            expect(again == id && inactive, "walk inactive: seen then inactive reports the same id, marked inactive");
+            ids.end_sample([](uint64_t) {});
+            expect(walk_slot_id(ids, k, false, &inactive) == 0, "walk inactive: nothing after the one report");
+            ids.end_sample([](uint64_t) {});
+            ObjectIds fresh;
+            expect(walk_slot_id(fresh, k, false, &inactive) == 0, "walk inactive: never seen and inactive gives nothing");
+            const uint64_t reuse = walk_slot_id(ids, k, true, &inactive);
+            expect(reuse != 0 && reuse != id && !inactive, "walk inactive: active again in the same slot gets a new id");
+            (void)dummy2;
+        }
+
         uint64_t cm_next = 1;
         SlotMem c;
         CounterMeasureStep cs = counter_measure_step(c, true, 3.5f, cm_next);
