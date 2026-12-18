@@ -141,7 +141,7 @@ add_library(lazysf2 SHARED
     src/hooks/options_gameplay_splice.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
-    src/hooks/tacview_recorder.cpp
+    src/hooks/tacview_recorder_stub.cpp
     src/hooks/probe_hooks.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
@@ -175,6 +175,7 @@ target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
 # The Tacview exporter: the game loads this DLL itself (Options.ini [MotionExporter] ExporterDLL). No MinHook.
 add_library(lazysf2_exporter SHARED
     src/exporter/exporter_main.cpp
+    src/exporter/recorder.cpp
     src/exporter/exporter.def
 )
 set_target_properties(lazysf2_exporter PROPERTIES OUTPUT_NAME LazySF2PatchTacview)

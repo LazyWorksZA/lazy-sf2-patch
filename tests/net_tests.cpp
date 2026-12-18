@@ -39,6 +39,7 @@
 #include "hooks/probe_snap_logic.h"
 #include "hooks/world_walk_logic.h"
 #include "exporter_key.h"
+#include "exporter/recorder_session_logic.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
@@ -5863,6 +5864,18 @@ void test_object_ids_skipped_sample() {
     expect(gone_count == 0, "ids skipped sample: nothing reported gone");
 }
 
+void test_object_ids_find() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0;
+    ObjectIds ids;
+    expect(ids.find({1, 3, &a}) == 0, "ids find: unknown slot has no id");
+    const uint64_t id = ids.id_for({1, 3, &a});
+    expect(ids.find({1, 3, &a}) == id, "ids find: known object returns its id");
+    expect(ids.find({1, 3, &b}) == 0, "ids find: another object in the slot has no id");
+    expect(ids.find({1, 4, &a}) == 0, "ids find: another slot has no id");
+    expect(ids.id_for({1, 3, &a}) == id, "ids find: does not change the ids");
+}
+
 void test_exporter_key() {
     using namespace LazyWorks::SF2Patch;
     expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
@@ -5879,6 +5892,25 @@ void test_exporter_key() {
     expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
 }
 
+void test_recorder_session() {
+    using namespace LazyWorks::SF2Patch::exporter;
+    RecorderSession s;
+    expect(s.state() == SessionState::Idle, "recorder session: starts idle");
+    expect(!s.end(), "recorder session: end_without_start_is_noop");
+    expect(s.state() == SessionState::Idle, "recorder session: end_without_start stays idle");
+    SessionBegin a = s.begin();
+    expect(!a.close_first && s.state() == SessionState::Recording, "recorder session: first start opens");
+    SessionBegin b = s.begin();
+    expect(b.close_first && s.state() == SessionState::Recording, "recorder session: start_twice_closes_first");
+    expect(s.end() && s.state() == SessionState::Closing, "recorder session: end closes");
+    expect(!s.end(), "recorder session: second end is a no-op");
+    s.closed();
+    expect(s.state() == SessionState::Idle, "recorder session: idle after closed");
+    expect(!s.begin().close_first, "recorder session: start after close does not close again");
+    expect(s.end(), "recorder session: ends after restart");
+    expect(!s.begin().close_first, "recorder session: start while closing does not close again");
+}
+
 void test_log_file_path() {
     using LazyWorks::SF2Patch::log::log_file_path;
     expect(log_file_path(L"C:\\Game\\StrikeFighters2.exe", L"lazysf2-tacview.log") == L"C:\\Game\\lazysf2-tacview.log", "log file path: next to the module");
@@ -5891,7 +5923,9 @@ int main() {
     test_object_ids();
     test_parent_seq_for_shooter();
     test_object_ids_skipped_sample();
+    test_object_ids_find();
     test_exporter_key();
+    test_recorder_session();
     test_log_file_path();
     test_bench_lineup_logic();
     object_type_tests();

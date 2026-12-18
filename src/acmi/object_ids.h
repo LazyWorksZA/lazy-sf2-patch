@@ -39,6 +39,12 @@ public:
         return e.id;
     }
 
+    /// The id of the object in this slot, or 0 when it has none (unknown slot, or another object in it). Never allocates.
+    uint64_t find(const SlotKey& k) const {
+        const auto it = entries_.find(pack(k));
+        return it != entries_.end() && it->second.obj == k.obj ? it->second.id : 0;
+    }
+
     /// Calls gone(id) once for each id not seen since the last end_sample, then starts the next sample.
     template <class F>
     void end_sample(F&& gone) {

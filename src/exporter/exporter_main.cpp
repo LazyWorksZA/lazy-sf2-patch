@@ -2,6 +2,7 @@
 // See lazy-sf2-recon: recon-notes 18.1, 18.2 (ISystem and EXP).
 #include <windows.h>
 
+#include "exporter/recorder.h"
 #include "hooks/hook_util.h"
 #include "log.h"
 
@@ -19,8 +20,53 @@ struct ISystem {
     virtual int FlagUnloading(HMODULE m) = 0;
 };
 
+constexpr uint32_t kNoPlayer = 0xffffffff, kDefaultInFlightMask = 0x80000;
+
 int g_ticks = 0;
 bool g_logged_start = false, g_logged_tick = false, g_logged_end = false;
+bool g_build_ok = false;
+bool g_active = false;         // a flight is running and MSN is held
+void* g_msn = nullptr;         // the mission object (clock, player id); held from flight start to end
+void* g_obj = nullptr;         // the object manager (flag masks); same lifetime
+double g_last_clock = 0;
+
+// Virtual calls into the game. thiscall, vtable in the first word; no C++ objects (SEH). See lazy-sf2-recon: recon-notes 18.
+bool read_mission_clock(void* msn, double* out) {
+    __try {
+        void** vt = *static_cast<void***>(msn);
+        *out = static_cast<double>(reinterpret_cast<float(__thiscall*)(void*)>(vt[18])(msn));  // +0x48, game seconds
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+uint32_t read_player_id(void* msn) {
+    __try {
+        void** vt = *static_cast<void***>(msn);
+        return static_cast<uint32_t>(reinterpret_cast<int(__thiscall*)(void*)>(vt[37])(msn));  // +0x94
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return kNoPlayer;
+    }
+}
+
+uint32_t read_flag_mask(void* obj, const wchar_t* name) {
+    __try {
+        void** vt = *static_cast<void***>(obj);
+        return reinterpret_cast<uint32_t(__thiscall*)(void*, const wchar_t*)>(vt[11])(obj, name);  // +0x2c, mask by name
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+void release_services(ISystem* sys) {
+    if (g_msn) sys->Release(L"MSN", &g_msn);
+    if (g_obj) sys->Release(L"OBJ", &g_obj);
+    g_msn = g_obj = nullptr;
+}
+
+ISystem* g_system = nullptr;
+bool g_registered = false;
 
 void exporter_flight_start() {
     g_ticks = 0;
@@ -28,6 +74,22 @@ void exporter_flight_start() {
         g_logged_start = true;
         LOG("tacview exporter: flight start (SetActive 1)");
     }
+    if (g_active || !g_build_ok || !g_system) return;
+    g_system->Get(L"MSN", &g_msn);
+    g_system->Get(L"OBJ", &g_obj);
+    if (!g_msn || !g_obj) {
+        LOG("tacview exporter: no MSN or OBJ service (MSN %p, OBJ %p); no recording this flight", g_msn, g_obj);
+        release_services(g_system);
+        return;
+    }
+    uint32_t mask = read_flag_mask(g_obj, L"WEAPON_IN_FLIGHT");
+    if (mask == 0 || (mask & (mask - 1)) != 0) {
+        LOG("tacview exporter: WEAPON_IN_FLIGHT mask read as %#x; using the stock %#x", mask, kDefaultInFlightMask);
+        mask = kDefaultInFlightMask;
+    }
+    g_active = true;
+    g_last_clock = 0;
+    recorder_flight_start(mask);
 }
 
 void exporter_flight_end() {
@@ -36,6 +98,12 @@ void exporter_flight_end() {
         LOG("tacview exporter: flight end (SetActive 0)");
     }
     LOG("tacview exporter: flight summary: %d ticks", g_ticks);
+    if (!g_active) return;
+    double t = g_last_clock;
+    read_mission_clock(g_msn, &t);
+    recorder_flight_end(t);
+    g_active = false;
+    release_services(g_system);
 }
 
 void exporter_tick(float) {
@@ -44,6 +112,11 @@ void exporter_tick(float) {
         g_logged_tick = true;
         LOG("tacview exporter: first tick");
     }
+    if (!g_active) return;
+    double t = 0;
+    if (!read_mission_clock(g_msn, &t)) return;
+    g_last_clock = t;
+    recorder_tick(t, read_player_id(g_msn));
 }
 
 /// <summary>The EXP object FlightEngine, aircraft and missile objects call. Slot order is fixed by the exe.</summary>
@@ -64,8 +137,6 @@ public:
 };
 
 ExpSink g_exp;
-ISystem* g_system = nullptr;
-bool g_registered = false;
 
 }  // namespace
 }  // namespace LazyWorks::SF2Patch::exporter
@@ -75,8 +146,12 @@ using namespace LazyWorks::SF2Patch;
 extern "C" void __cdecl InitDLL(HMODULE self, void* system) {
     log::open(L"lazysf2-tacview.log");
     LOG("tacview exporter: loaded, build " __DATE__ " " __TIME__);
-    hooks::is_expected_build(GetModuleHandleW(nullptr), exporter::kExeTimestamp, exporter::kExeImageSize,
-                             "StrikeFighters2.exe");
+    exporter::g_build_ok = hooks::is_expected_build(GetModuleHandleW(nullptr), exporter::kExeTimestamp,
+                                                    exporter::kExeImageSize, "StrikeFighters2.exe");
+    if (!exporter::g_build_ok) {
+        LOG("tacview exporter: not the expected game build; EXP not registered, no recording");
+        return;
+    }
     exporter::g_system = static_cast<exporter::ISystem*>(system);
     if (!exporter::g_system) {
         LOG("tacview exporter: no system object passed; EXP not registered");
@@ -92,6 +167,12 @@ extern "C" void __cdecl ExitDLL() {
         LOG("tacview exporter: unregister EXP: %d", r);
     }
     exporter::g_registered = false;
+    if (exporter::g_active) {
+        exporter::g_active = false;
+        exporter::recorder_flight_end(exporter::g_last_clock);
+    }
+    if (exporter::g_system) exporter::release_services(exporter::g_system);
+    exporter::recorder_shutdown();
     exporter::g_system = nullptr;
     LOG("tacview exporter: unloading");
     log::close();

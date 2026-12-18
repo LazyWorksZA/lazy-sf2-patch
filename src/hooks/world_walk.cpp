@@ -119,7 +119,12 @@ bool name_is(const wchar_t* w, const wchar_t* base) {
 
 struct Groups {
     uintptr_t ground = 0, cm = 0, bullet = 0, aircraft = 0;
+    uint32_t aircraft_index = 0;  // the aircraft group's index, for the ids the aircraft walk made
 };
+
+// The id the aircraft walk gave this object, 0 if it has none (yet). Defined with the ids below; never allocates.
+uint64_t live_aircraft_id(uint32_t group_index, uint32_t slot, const void* obj);
+void load_aircraft_side_masks(uintptr_t aircraft_base, uint32_t* out);
 
 // Finds the groups by name each walk (a handful of compares). False if the manager is not what we expect.
 bool find_groups(const Modules& mods, Groups* out) {
@@ -137,7 +142,10 @@ bool find_groups(const Modules& mods, Groups* out) {
             if (name_is(nm, L"GroundObject")) out->ground = grp;
             else if (name_is(nm, L"CounterMeasure")) out->cm = grp;
             else if (name_is(nm, L"Bullet")) out->bullet = grp;
-            else if (name_is(nm, L"Aircraft")) out->aircraft = grp;
+            else if (name_is(nm, L"Aircraft")) {
+                out->aircraft = grp;
+                out->aircraft_index = i;
+            }
         }
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -269,7 +277,7 @@ uint64_t shooter_seq(const Groups& gr, uint32_t id, uint8_t* cls) {
     if (!resolve_shooter(g.mods, id, &group, &slot, &obj)) return 0;
     if (group == gr.aircraft) {
         *cls = TacviewRec::kAircraft;
-        return aircraft_seq_for_object(reinterpret_cast<const void*>(obj));
+        return live_aircraft_id(gr.aircraft_index, slot, reinterpret_cast<const void*>(obj));
     }
     if (group == gr.ground && slot < g.ground.size()) {
         const SlotMem& m = g.ground[slot];
@@ -469,11 +477,6 @@ bool world_walk_start() {
     g.next_ground = g.next_cm = g.next_bullet = 1;
     g.n_pending = 0;
     for (double& l : g.last) l = -1e300;
-    uint32_t f = 0, e = 0, nt = 0;
-    aircraft_side_masks(&f, &e, &nt);
-    g.side_masks[0] = f;
-    g.side_masks[1] = e;
-    g.side_masks[2] = nt;
     g.mods.manager = resolve(kObjectManager);
     g.mods.ground = resolve(kGroundObject);
     g.mods.mobile = resolve(kGroundMobile);
@@ -482,6 +485,7 @@ bool world_walk_start() {
     g.mods.bullet = resolve(kBullet);
     g.mods.aircraft = resolve(kAircraft);
     g.mods.missile = resolve(kMissile);
+    if (g.mods.aircraft) load_aircraft_side_masks(g.mods.aircraft, g.side_masks);
     reset_live_walks();
     if (!g.mods.manager) {
         LOG("world: ObjectManager.dll is missing or not the expected build; ground objects, flares and chaff are not recorded");
@@ -766,6 +770,12 @@ void read_masks(uintptr_t base, const DWORD* rvas, size_t n, uint32_t* out) {
             out[i] = 0;
         }
     }
+}
+
+void load_aircraft_side_masks(uintptr_t aircraft_base, uint32_t* out) { read_masks(aircraft_base, kAircraftMasksRva, 3, out); }
+
+uint64_t live_aircraft_id(uint32_t group_index, uint32_t slot, const void* obj) {
+    return g_ids.find({static_cast<uint8_t>(group_index), slot, obj});
 }
 
 // The name and type name of an aircraft, ASCII-narrowed for the type. Empty strings on failure.

@@ -1,5 +1,7 @@
-// Tacview recorder (player-facing): with Options > Other > Tacview Recording On, writes one recording per flight (.acmi, packed to .zip.acmi afterwards).
-// Inert while Off (no hooks, thread, memory or file). Game thread only copies into a ring: no allocation, I/O or logging.
+// Tacview recorder (player-facing), in the exporter DLL: with Options > Other > Tacview Recording On, writes one recording
+// per flight (.acmi, packed to .zip.acmi afterwards). Inert while Off (no thread, memory or file). The game thread only
+// copies into a ring: no allocation, I/O or logging. Its inputs are the exporter's flight start, end and tick, and the
+// hook-free world walks; nothing here patches game code.
 #include <windows.h>
 
 #include <algorithm>
@@ -17,8 +19,9 @@
 #include "acmi/ground_table.h"
 #include "acmi/tacview_writer.h"
 #include "config.h"
+#include "exporter/recorder.h"
+#include "exporter/recorder_session_logic.h"
 #include "hooks/ground_roles.h"
-#include "hooks/hooks.h"
 #include "hooks/mission_areas.h"
 #include "hooks/terrain_export.h"
 #include "hooks/weapon_class.h"
@@ -26,7 +29,11 @@
 #include "log.h"
 #include "tacview_ground_ini.h"
 
-namespace LazyWorks::SF2Patch::hooks {
+namespace LazyWorks::SF2Patch::exporter {
+
+using namespace hooks;
+using acmi::LiveAircraft;
+using acmi::LiveWeapon;
 
 namespace {
 
@@ -61,6 +68,7 @@ constexpr size_t kMaxPlacedPerArea = 4096;
 constexpr double kPlacedMatchMetres = 2.0;
 // Placed structures the game drew are checked for destruction this often (game seconds), at most this many per frame.
 constexpr double kDestroyedPollSeconds = 1.0;
+constexpr size_t kMaxWalkAircraft = 256, kMaxWalkWeapons = 256;
 constexpr size_t kMaxDestroyedPerFrame = 256;
 
 static_assert(static_cast<uint8_t>(WeaponClass::Missile) == acmi::TacviewRec::kMissile &&
@@ -72,10 +80,12 @@ acmi::TacviewWriter* g_writer = nullptr;  // allocated at the first recording (g
 std::wstring g_dir;                       // ...\Tacview, resolved once
 bool g_dir_tried = false;
 bool g_recording = false;
-uint32_t g_epoch = 0;        // sim_player_epoch() at the start
-std::atomic<DWORD> g_thread{0};  // the game thread that started the recording (read by the tracker on any thread)
-bool g_skip_valid = false;   // a start failed or the writer failed during this player's flight: do not retry it
-uint32_t g_skip_epoch = 0;
+RecorderSession g_session;   // the exporter's flight start and end
+bool g_start_wanted = false;  // the flight began with the setting On and no recording is open yet (a busy writer retries)
+uint32_t g_in_flight_mask = 0x80000;  // WEAPON_IN_FLIGHT, from the flight start
+double g_last_t = 0;         // game time of the last tick
+LiveAircraft g_air[kMaxWalkAircraft];  // the current tick's walks
+LiveWeapon g_wpn[kMaxWalkWeapons];
 double g_last_snapshot = 0;
 std::unique_ptr<acmi::TacviewRec[]> g_walk_buf;  // the world walker's records, copied into the ring as one frame
 uint64_t g_dead_sent[64];  // aircraft seqs whose Destroyed marker was sent this recording
@@ -121,8 +131,6 @@ uint8_t g_destroy_skip[kMaxStructures];
 int g_placed_index[kMaxPlacedPerArea];  // the game's index of g_placed[k]
 std::atomic<bool> g_destroy_request{false};  // set by the probe hotkey thread
 bool g_weapons_live = false;  // the last snapshot held a weapon: snapshot at the faster rate
-std::atomic<bool> g_registered{false};
-std::atomic<bool> g_table_empty{false};  // set by the tracker when the table empties; cleared at a start
 
 void writer_log(const char* line) { LOG("%s", line); }
 
@@ -185,13 +193,6 @@ void set_lock(acmi::TacviewRec& r, const void* target, const LiveAircraft* list,
     }
 }
 
-struct SnapCtx {
-    double t = 0;
-    bool wrote = false;
-    const LiveAircraft* air = nullptr;  // valid inside the aircraft callback, where the weapon callback runs
-    size_t n_air = 0;
-};
-
 /// Aircraft names are UTF-16: stored as UTF-8, cut before a character that would not fit.
 void copy_name(char* dst, const wchar_t* src) {
     std::string u;
@@ -209,12 +210,9 @@ void copy_name(char* dst, const wchar_t* src) {
     dst[n] = '\0';
 }
 
-// Under both tables' shared locks (the weapons' nested in the aircraft's): no allocation, I/O or logging.
-// Writes the whole frame, aircraft first (a weapon's parent must be known to the core before the weapon).
-void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
-    auto& c = *static_cast<SnapCtx*>(vctx);
-    const LiveAircraft* list = c.air;
-    const size_t n = c.n_air;
+// One frame of this tick's walks: aircraft first (a weapon's parent must be known to the core before the weapon).
+// No allocation, I/O or logging.
+void write_snapshot(double t, const LiveAircraft* list, size_t n, const LiveWeapon* wl, size_t nw) {
     if (!g_writer->begin_frame(n + nw)) return;
     size_t used = 0;
     for (size_t i = 0; i < n; ++i) {
@@ -235,7 +233,7 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
             r.destroyed = acmi::TacviewRec::kDestroyed;
             r.is_player = list[i].is_player ? 1 : 0;
             r.seq = list[i].seq;
-            r.t = c.t;
+            r.t = t;
             ++used;
             continue;
         }
@@ -244,7 +242,7 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
             // and skips the transform.
             r.kind = acmi::TacviewRec::kObject;
             r.seq = list[i].seq;
-            r.t = c.t;
+            r.t = t;
             r.pos[0] = r.pos[1] = r.pos[2] = std::nan("");
             ++used;
             continue;
@@ -253,11 +251,11 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
         r.side = static_cast<uint8_t>(list[i].side);
         r.is_player = list[i].is_player ? 1 : 0;
         r.seq = list[i].seq;
-        r.t = c.t;
+        r.t = t;
         copy_name(r.name, list[i].name);
-        size_t t = 0;
-        for (; t < acmi::kRecTypeChars && list[i].type_name[t]; ++t) r.type[t] = list[i].type_name[t];
-        r.type[t] = '\0';
+        size_t ti = 0;
+        for (; ti < acmi::kRecTypeChars && list[i].type_name[ti]; ++ti) r.type[ti] = list[i].type_name[ti];
+        r.type[ti] = '\0';
         set_lock(r, read_radar_target(list[i].obj), list, n);
         ++used;
     }
@@ -276,7 +274,7 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
             m.obj_class = wl[i].weapon_class;
             m.destroyed = acmi::TacviewRec::kDetonated;
             m.seq = wl[i].seq;
-            m.t = c.t;
+            m.t = t;
             ++used;
             continue;
         }
@@ -292,7 +290,7 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
         r.type[0] = '\0';  // weapons have no type field (ring slots are reused)
         r.seq = wl[i].seq;
         r.parent_seq = wl[i].parent_seq;
-        r.t = c.t;
+        r.t = t;
         if (!read_pose(wl[i].obj, kOffWeaponPos, kOffWeaponAngles, r.pos, r.ang)) {
             r.pos[0] = r.pos[1] = r.pos[2] = std::nan("");  // seen, but no transform (see above)
             r.side = 0;
@@ -312,17 +310,7 @@ void weapon_cb(const LiveWeapon* wl, size_t nw, void* vctx) {
         ++used;
     }
     g_weapons_live = live_weapons != 0;
-    g_writer->commit_frame(used, c.t, acmi::TacviewRec::kSeriesAircraft | acmi::TacviewRec::kSeriesWeapon);
-    c.wrote = true;
-}
-
-// Under the aircraft table's shared lock.
-void snapshot_cb(const LiveAircraft* list, size_t n, void* vctx) {
-    auto& c = *static_cast<SnapCtx*>(vctx);
-    if (n == 0) return;
-    c.air = list;
-    c.n_air = n;
-    probe_with_weapons(weapon_cb, &c);
+    g_writer->commit_frame(used, t, acmi::TacviewRec::kSeriesAircraft | acmi::TacviewRec::kSeriesWeapon);
 }
 
 // One last frame with no objects, so the file gets a removal line for every object (the player's -1 included).
@@ -335,7 +323,7 @@ void stop_recording(const char* why, bool final_frame = false) {
     g_struct_pending = false;
     g_struct_list.reset();  // never the last owner: the export's map keeps the list
     g_watch_n = 0;          // the mission's records are not read after the recording
-    if (final_frame && g_writer->accepting() && g_writer->begin_frame(0)) g_writer->commit_frame(0, sim_game_time());
+    if (final_frame && g_writer->accepting() && g_writer->begin_frame(0)) g_writer->commit_frame(0, g_last_t);
     g_writer->close(false, why);  // the thread logs the summary
 }
 
@@ -391,7 +379,7 @@ static std::shared_ptr<const acmi::GroundTable> load_ground_table() {
     return table;
 }
 
-StartResult start_recording(uint32_t epoch) {
+StartResult start_recording() {
     if (!g_dir_tried) {
         g_dir_tried = true;
         const std::wstring base = config::game_data_dir();  // the shell: game thread, once
@@ -459,17 +447,14 @@ StartResult start_recording(uint32_t epoch) {
         g_active_xy[i][0] = g_game_areas[i].x;
         g_active_xy[i][1] = g_game_areas[i].y;
     }
-    g_table_empty.store(false, std::memory_order_relaxed);
     g_recording = true;
-    g_epoch = epoch;
-    g_thread.store(GetCurrentThreadId(), std::memory_order_relaxed);
     g_last_snapshot = -1e300;
     g_weapons_live = false;
-    weapon_track_new_flight();
     g_dead_n = 0;
     g_wdead_n = 0;
     if (!g_walk_buf) g_walk_buf.reset(new (std::nothrow) acmi::TacviewRec[kWorldWalkMaxRecords]);
     g_walk_on = g_walk_buf && world_walk_start();
+    if (g_walk_on) world_walk_set_weapon_in_flight_mask(g_in_flight_mask);
     if (!g_walk_buf) LOG("tacview: out of memory for the world walker; only aircraft and weapons are recorded");
     return StartResult::Started;
 }
@@ -758,48 +743,80 @@ void destroy_nearest(const void* player, double t) {
         kDestroyedPollSeconds, t);
 }
 
-// A start waits (retries each player step) while the previous writer drains, so the game thread never blocks.
-void on_step(void* aircraft, float /*dt*/, bool is_player) {
-    if (g_recording) {
-        if (sim_player_epoch() != g_epoch) {
-            stop_recording("player lost", true);
-        } else if (g_table_empty.exchange(false, std::memory_order_acq_rel)) {
-            stop_recording("table empty", true);
-        } else if (!g_writer->accepting()) {
-            g_skip_valid = true;  // the writer already logged why (write failure, size cap, no file)
-            g_skip_epoch = g_epoch;
-            stop_recording("writer stopped");
-        }
+/// <summary>The setting read from the player's Options.ini, read-only (the exporter has no settings loader).</summary>
+bool setting_on() {
+    const std::wstring base = config::game_data_dir();
+    if (base.empty()) return false;
+    const std::wstring path = base + L"\\Options.ini";
+    return GetPrivateProfileIntW(L"OtherOptions", L"TacviewRecording", 0, path.c_str()) == 1;
+}
+
+void aircraft_gone(uint64_t, void*) {}  // an object missing from a frame is removed by the core
+
+}  // namespace
+
+void recorder_flight_start(uint32_t weapon_in_flight_mask) {
+    const SessionBegin b = g_session.begin();
+    if (b.close_first) {
+        LOG("tacview: a flight started with the last recording still open; closing it");
+        stop_recording("flight restarted", true);
     }
-    if (!is_player) return;
+    g_in_flight_mask = weapon_in_flight_mask;
+    g_start_wanted = setting_on();
+    g_destroy_request.store(false, std::memory_order_relaxed);
+    g_last_t = 0;
+    LOG("tacview: flight start, Tacview Recording is %s", g_start_wanted ? "on" : "off");
+}
+
+void recorder_flight_end(double t) {
+    if (!g_session.end()) return;
+    if (g_recording) g_last_t = t;
+    g_start_wanted = false;
+    stop_recording("flight end", true);
+    g_session.closed();
+}
+
+// A start waits (retries each tick) while the previous writer drains, so the game thread never blocks.
+void recorder_tick(double t, uint32_t player_id) {
+    if (g_session.state() != SessionState::Recording) return;
+    g_last_t = t;
+    if (g_recording && !g_writer->accepting()) {
+        g_start_wanted = false;  // the writer already logged why (write failure, size cap, no file); no retry this flight
+        stop_recording("writer stopped");
+    }
     const bool destroy = g_destroy_request.exchange(false, std::memory_order_relaxed);
     if (destroy && !g_recording) LOG("tacview destroy test: ignored, no Tacview recording is running");
     if (!g_recording) {
-        if (config::tacview_recording_peek() != 1) return;
-        const uint32_t ep = sim_player_epoch();
-        if (g_skip_valid && g_skip_epoch == ep) return;
-        const StartResult sr = start_recording(ep);
-        if (sr == StartResult::Retry) return;  // not marked: tried again at the next player step
+        if (!g_start_wanted) return;
+        const StartResult sr = start_recording();
+        if (sr == StartResult::Retry) return;
         if (sr == StartResult::Failed) {
-            g_skip_valid = true;
-            g_skip_epoch = ep;
+            g_start_wanted = false;
             return;
         }
+        g_start_wanted = false;
     }
-    const double t = sim_game_time();
+    size_t n_air = 0, n_wpn = 0;
+    if (g_walk_on) {
+        world_walk_set_player_id(player_id);
+        n_air = world_walk_aircraft(g_air, kMaxWalkAircraft);
+        n_wpn = world_walk_weapons(g_wpn, kMaxWalkWeapons);
+        world_walk_end_sample(aircraft_gone, nullptr);
+    }
     if (g_aero_pending) write_aerodromes(t);
     const double interval = g_weapons_live ? kSnapshotIntervalWeapons : kSnapshotInterval;
-    if (!(t >= g_last_snapshot && t - g_last_snapshot < interval - 1e-9)) {
+    if (n_air > 0 && !(t >= g_last_snapshot && t - g_last_snapshot < interval - 1e-9)) {
         g_last_snapshot = t;
-        SnapCtx c;
-        c.t = t;
-        probe_with_aircraft(snapshot_cb, &c);
+        write_snapshot(t, g_air, n_air, g_wpn, n_wpn);
     }
     write_world_frame(t);
-    if (g_struct_pending && !g_player_known) {
+    const void* player = nullptr;
+    for (size_t i = 0; i < n_air; ++i)
+        if (g_air[i].is_player) player = g_air[i].obj;
+    if (g_struct_pending && !g_player_known && player) {
         double pos[3];
         float ang[3];
-        if (read_pose(aircraft, kOffPos, kOffAngles, pos, ang) && std::isfinite(pos[0]) && std::isfinite(pos[1])) {
+        if (read_pose(player, kOffPos, kOffAngles, pos, ang) && std::isfinite(pos[0]) && std::isfinite(pos[1])) {
             g_player_known = true;
             g_player_xy[0] = pos[0];
             g_player_xy[1] = pos[1];
@@ -807,59 +824,19 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     }
     if (g_struct_pending) write_structures(t);
     poll_destroyed_structures(t);
-    if (destroy) destroy_nearest(aircraft, t);
+    if (destroy && player) destroy_nearest(player, t);
+    else if (destroy) LOG("tacview destroy test: ignored, the player's aircraft is not in the world");
 }
 
-}  // namespace
+void recorder_request_destroy_test() { g_destroy_request.store(true, std::memory_order_relaxed); }
 
-void tacview_recorder_on_modules_loaded() {
-    if (g_registered.load(std::memory_order_relaxed) || g_registered.exchange(true)) return;
-    if (!sim_register_step_callback(on_step)) LOG("tacview: no free step callback slot; the recorder is off");
-}
-
-void tacview_recorder_table_empty() {
-    // On the recording's thread, close now: no aircraft update follows a flight's end, and the next menu moment may
-    // be the next flight. Elsewhere, leave it to the next step or menu moment.
-    if (GetCurrentThreadId() == g_thread.load(std::memory_order_relaxed) && g_recording) {  // thread first
-        g_table_empty.store(false, std::memory_order_relaxed);
-        stop_recording("table empty", true);
-        return;
-    }
-    g_table_empty.store(true, std::memory_order_release);
-}
-
-namespace {
-void count_cb(const LiveAircraft*, size_t n, void* ctx) { *static_cast<size_t*>(ctx) = n; }
-}  // namespace
-
-void tacview_recorder_menu_moment() {
-    if (!g_recording) return;
-    if (config::tacview_recording_peek() != 1) {  // the setting was turned Off: never leave a file open
-        stop_recording("setting off", true);
-        return;
-    }
-    if (sim_player_epoch() != g_epoch) {
-        stop_recording("player lost", true);
-        return;
-    }
-    size_t live = 1;
-    probe_with_aircraft(count_cb, &live);
-    if (live == 0 || g_table_empty.exchange(false, std::memory_order_acq_rel)) {
-        stop_recording("table empty", true);
-        return;
-    }
-    if (!g_writer->accepting()) stop_recording("writer stopped");
-}
-
-void tacview_destroy_nearest_request() { g_destroy_request.store(true, std::memory_order_relaxed); }
-
-void tacview_recorder_shutdown(bool process_exit) {
+void recorder_shutdown() {
+    if (g_session.state() == SessionState::Recording) stop_recording("exporter unloading", true);
     terrain_export_shutdown();
-    // At process exit the compressor thread is already gone, possibly holding its lock: leave the plain file.
-    if (!process_exit) acmi::zip_queue_shutdown();
+    acmi::zip_queue_shutdown();
     if (!g_writer) return;
     g_recording = false;
-    g_writer->close(true, "process exit");
+    g_writer->close(true, "exporter unloading");
 }
 
-}  // namespace LazyWorks::SF2Patch::hooks
+}  // namespace LazyWorks::SF2Patch::exporter
