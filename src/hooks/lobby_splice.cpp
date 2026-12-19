@@ -76,33 +76,45 @@ bool splice_main_screen_button(std::wstring& text) {
     return true;
 }
 
-bool wrap_single_mission_dll(std::wstring& text, const std::wstring& replacement) {
-    std::wstring out;
-    out.reserve(text.size() + replacement.size());
-    bool in_control = false, any = false;
-    for (size_t p = 0; p < text.size();) {
-        size_t eol = text.find(L'\n', p);
-        eol = (eol == std::wstring::npos) ? text.size() : eol + 1;
-        std::wstring line = text.substr(p, eol - p);
-        const std::wstring low = lower(line);
-        if (!low.empty() && low[0] == L'[') {
-            in_control = low.rfind(L"[missioncontrol", 0) == 0;
-        } else if (in_control && low.rfind(L"dllname", 0) == 0) {
-            const size_t eq = low.find(L'=');
-            const size_t last = low.find_last_not_of(L" \t\r\n");
-            if (eq != std::wstring::npos && last != std::wstring::npos && last > eq) {
-                size_t vb = low.find_first_not_of(L" \t", eq + 1);
-                if (vb != std::wstring::npos && low.substr(vb, last + 1 - vb) == L"singlemission") {
-                    line.replace(vb, last + 1 - vb, replacement);
-                    any = true;
-                }
-            }
+bool wrap_main_screen_mission(std::wstring& text, const std::wstring& replacement) {
+    std::wstring t = text;
+    size_t b = 0, e = 0;
+    if (!section_range(t, L"MissionControl", b, e)) return false;
+    for (size_t p = b; p < e;) {
+        size_t eol = t.find(L'\n', p);
+        if (eol == std::wstring::npos || eol > e) eol = e;
+        const std::wstring line = lower(t.substr(p, eol - p));
+        const size_t eq = line.find(L'=');
+        if (line.rfind(L"singlemission", 0) == 0 && eq != std::wstring::npos &&
+            line.find_first_not_of(L" \t", 13) == eq) {
+            const size_t vb = line.find_first_not_of(L" \t", eq + 1);
+            const size_t last = line.find_last_not_of(L" \t\r\n");
+            if (vb == std::wstring::npos || last == std::wstring::npos || line.substr(vb, last + 1 - vb) != L"singlemission")
+                return false;
+            t.replace(p + vb, last + 1 - vb, replacement);
+            text = std::move(t);
+            return true;
         }
-        out += line;
-        p = eol;
+        p = eol + 1;
     }
-    if (!any) return false;
-    text = std::move(out);
+    return false;
+}
+
+bool add_mission_control_entry(std::wstring& text, const std::wstring& dll) {
+    const std::wstring low = lower(text);
+    if (low.find(L"dllname=" + lower(dll)) != std::wstring::npos) return false;
+    int top = 0;
+    for (size_t p = low.find(L"[missioncontrol"); p != std::wstring::npos; p = low.find(L"[missioncontrol", p + 1)) {
+        int n = 0;
+        for (size_t i = p + 15; i < low.size() && low[i] >= L'0' && low[i] <= L'9'; ++i) n = n * 10 + (low[i] - L'0');
+        if (n > top) top = n;
+    }
+    wchar_t head[32];
+    swprintf_s(head, L"[MissionControl%03d]", top + 1);
+    std::wstring t = text;
+    if (!t.empty() && t.back() != L'\n') t += L"\r\n";
+    t += std::wstring(head) + L"\r\nDLLName=" + dll + L"\r\n";
+    text = std::move(t);
     return true;
 }
 

@@ -96,9 +96,15 @@ bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw R
 int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 
 // Menu inis we edit as the file service reads them.
-enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, Hangar, Debrief };
+enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, Hangar, Debrief, MissionList };
 std::atomic<int> g_debrief_return{0};  // the session Debrief's hidden way back while it is the open screen (0: none)
 std::atomic<int> g_hangar_return{0};  // the Hangar's hidden back-to-lobby item in this menu session (0: none)
+
+/// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
+bool msn_wrap_enabled() {
+    wchar_t v[8];
+    return GetEnvironmentVariableW(L"LAZYSF2_MSN_WRAP", v, 8) > 0 && v[0] == L'1';
+}
 
 bool ends_with_file(const wchar_t* name, const wchar_t* file) {
     const size_t n = wcslen(name), k = wcslen(file);
@@ -119,6 +125,7 @@ MenuFile menu_file(const wchar_t* name) {
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
     if (ends_with_file(name, L"MenuSystem.ini")) return MenuFile::MenuSystem;
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
+    if (ends_with_file(name, L"MissionControlList.ini") && msn_wrap_enabled()) return MenuFile::MissionList;
     // Only while a lobby session is open: otherwise these screens stay stock.
     if (net_session_role() != NetRole::None) {
         if (ends_with_file(name, L"SingleMissionScreen.ini") && net_session_role() == NetRole::Host)
@@ -557,12 +564,6 @@ bool lobby_splice_disabled() {
     return off;
 }
 
-/// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
-bool msn_wrap_enabled() {
-    wchar_t v[8];
-    return GetEnvironmentVariableW(L"LAZYSF2_MSN_WRAP", v, 8) > 0 && v[0] == L'1';
-}
-
 // MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
 int splice_menu_system_file(char* buf, int n, unsigned bytes) {
     g_lobby_spliced = false;
@@ -629,10 +630,22 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         return static_cast<int>(need);
     }
     if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
-    const bool wrapped = msn_wrap_enabled() && wrap_single_mission_dll(text, L"LazySF2NetMsn");
+    if (kind == MenuFile::MissionList) {
+        if (!add_mission_control_entry(text, L"LazySF2NetMsn")) return n;
+        const size_t need = encode_ini(text, wide, buf, bytes);
+        if (!need) {
+            LOG("menu: no room to add LazySF2NetMsn to MissionControlList.ini (%u bytes)", bytes);
+            return n;
+        }
+        static bool logged = false;
+        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: MissionControlList.ini gets an entry for LazySF2NetMsn");
+        logged = true;
+        return static_cast<int>(need);
+    }
+    const bool wrapped = msn_wrap_enabled() && wrap_main_screen_mission(text, L"LazySF2NetMsn");
     if (wrapped) {
         static bool logged = false;
-        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: Single Mission runs through LazySF2NetMsn (MAINSCREEN.INI DLLName)");
+        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: Single Mission runs through LazySF2NetMsn (MAINSCREEN.INI [MissionControl])");
         logged = true;
     }
     const bool button = g_lobby_spliced.load() || lobby_splice_disabled();

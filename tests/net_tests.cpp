@@ -4055,15 +4055,17 @@ void lobby_ini_tests() {
     for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
         other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
     expect(count(other, L"MenuCodeDLL=X\r\n") == 4, "the override carries its own MenuCodeDLL in all four screens");
-    // Dev wrap: only the SingleMission entry of the mission control sections is renamed.
-    std::wstring mc = L"[MissionControl001]\r\nDLLName=Campaign\r\n\r\n[MissionControl002]\r\nName=x\r\ndllname = SingleMission\r\n"
-                      L"\r\n[MissionControl003]\r\nDLLName=SingleMissionEx\r\n[Other]\r\nDLLName=SingleMission\r\n";
-    expect(wrap_single_mission_dll(mc, L"LazySF2NetMsn") &&
-               mc == L"[MissionControl001]\r\nDLLName=Campaign\r\n\r\n[MissionControl002]\r\nName=x\r\ndllname = LazySF2NetMsn\r\n"
-                     L"\r\n[MissionControl003]\r\nDLLName=SingleMissionEx\r\n[Other]\r\nDLLName=SingleMission\r\n",
-           "SingleMission DLLName renamed, others untouched");
-    std::wstring mc2 = L"[MissionControl001]\r\nDLLName=Campaign\r\n";
-    expect(!wrap_single_mission_dll(mc2, L"X") && mc2 == L"[MissionControl001]\r\nDLLName=Campaign\r\n", "no SingleMission entry: unchanged");
+    // Dev wrap: MAINSCREEN.INI's [MissionControl] SingleMission key, and the new entry in MissionControlList.ini.
+    std::wstring mc = L"[MissionControl]\r\nSingleMission=SingleMission\r\nInstantAction=InstantAction\r\nCampaign=Campaign\r\n\r\n[Other]\r\nSingleMission=SingleMission\r\n";
+    const std::wstring mc_want = L"[MissionControl]\r\nSingleMission=LazySF2NetMsn\r\nInstantAction=InstantAction\r\nCampaign=Campaign\r\n\r\n[Other]\r\nSingleMission=SingleMission\r\n";
+    expect(wrap_main_screen_mission(mc, L"LazySF2NetMsn") && mc == mc_want, "main screen SingleMission key renamed, others untouched");
+    expect(!wrap_main_screen_mission(mc, L"LazySF2NetMsn") && mc == mc_want, "second call changes nothing");
+    std::wstring mc2 = L"[MissionControl]\r\nInstantAction=InstantAction\r\n";
+    expect(!wrap_main_screen_mission(mc2, L"X") && mc2 == L"[MissionControl]\r\nInstantAction=InstantAction\r\n", "no SingleMission key: unchanged");
+    std::wstring list = L"[MissionControl001]\r\nDLLName=InstantAction\r\n\r\n[MissionControl002]\r\nDLLName=SingleMission\r\n\r\n[MissionControl003]\r\nDLLName=Campaign";
+    const std::wstring list_want = list + L"\r\n[MissionControl004]\r\nDLLName=LazySF2NetMsn\r\n";
+    expect(add_mission_control_entry(list, L"LazySF2NetMsn") && list == list_want, "entry appended with the next free number");
+    expect(!add_mission_control_entry(list, L"LazySF2NetMsn") && list == list_want, "second call changes nothing");
 
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
     std::wstring s = sys, why;
