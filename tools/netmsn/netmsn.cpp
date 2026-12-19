@@ -33,7 +33,7 @@ constexpr int kTypes = 32;  // object event types; a larger one counts in the la
 volatile long g_type_counts[kTypes];
 constexpr long kEventFullLog = 30;
 constexpr DWORD kOmStamp = 0x51d21fa8, kOmSize = 0x28000, kAoStamp = 0x51d220bd, kAoSize = 0xc2000;
-constexpr DWORD kRvaManager = 0x234d0, kRvaManagerVtable = 0x1d55c, kRvaNetMask = 0xb7b24;
+constexpr DWORD kRvaManager = 0x234d0, kRvaManagerVtable = 0x1d55c, kRvaNetMask = 0xb7b24, kRvaAoNet = 0xb7b84;
 constexpr size_t kMgrGroupCount = 0x14, kMgrGroups = 0x18, kGroupStride = 0x54, kGrpCount = 0x30, kGrpSlots = 0x3c, kObjFlags = 0x0c;
 constexpr int kPlayerIdSlot = 37, kFrameSlot = 18;
 
@@ -94,6 +94,15 @@ void mark_player_net() {
         mask = *reinterpret_cast<const uint32_t*>(ao + kRvaNetMask);
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
+    // Spike check: the NET pointer AircraftObject took at its init (global +0xb7b84); logged whenever it changes.
+    static uintptr_t last_net = 1;
+    uintptr_t ao_net = 0;
+    __try {
+        ao_net = *reinterpret_cast<const uintptr_t*>(ao + kRvaAoNet);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+    if (ao_net != last_net) logf("netmsn: AircraftObject's NET pointer (+0xb7b84) is %p", reinterpret_cast<void*>(ao_net));
+    last_net = ao_net;
     if (!mask) {
         if (!refused_logged) logf("netmsn: NETOBJECT mask not available yet");
         refused_logged = true;
