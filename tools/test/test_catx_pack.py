@@ -3,6 +3,7 @@
 Run: python -I tools/test/test_catx_pack.py   (from the repo root)
 """
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -26,6 +27,9 @@ class PackRoundTrip(unittest.TestCase):
             catx.pack(src, cat)
             data = open(cat, 'rb').read()
             entries = catx.read_entries(data)
+            # Header fields seen in the same way in stock cats (values only, no game bytes): 0x14 = total entry data size, 0x28 = 35.
+            self.assertEqual(struct.unpack_from('<I', data, 0x14)[0], sum(len(c) for c in files.values()))
+            self.assertEqual(struct.unpack_from('<I', data, 0x28)[0], 35)
             self.assertEqual(sorted(e[0] for e in entries), sorted(files))
             for name, offset, size in entries:
                 self.assertEqual(data[offset:offset + size], files[name])

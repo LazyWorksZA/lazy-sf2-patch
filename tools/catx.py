@@ -11,7 +11,7 @@ Entry data is stored uncompressed at the absolute file offset.
 Usage:
   python tools/catx.py list    <file.cat> [substring]
   python tools/catx.py extract <file.cat> <out_dir> [substring]
-  python tools/catx.py pack    <in_dir> <file.cat>     (our own files only: plain, unprotected; header fields 0x10.. are zero)
+  python tools/catx.py pack    <in_dir> <file.cat>     (our own files only: plain, unprotected; header 0x14 = data size, 0x28 = 35, the rest zero)
 
 Extracted game data must stay outside the repository (EULA 3(d)).
 """
@@ -47,7 +47,11 @@ def pack(in_dir, cat_path):
     encoded = [(n + '\0').encode('utf-16-le') for n in names]
     table = sum(12 + len(e) for e in encoded)
     out = bytearray('CAT\0'.encode('utf-16-le'))
-    out += struct.pack('<II', 4, len(names)) + bytes(HEADER_SIZE - len(out) - 8)
+    # 0x14 and 0x28 hold, in stock cats, the total entry data size and a constant 35; the other fields are not understood.
+    fields = bytearray(HEADER_SIZE - len(out) - 8)
+    struct.pack_into('<I', fields, 0x14 - 0x10, sum(len(b) for b in blobs))
+    struct.pack_into('<I', fields, 0x28 - 0x10, 35)
+    out += struct.pack('<II', 4, len(names)) + fields
     offset = HEADER_SIZE + table
     for e, b in zip(encoded, blobs):
         out += struct.pack('<III', offset, len(b), len(e)) + e
