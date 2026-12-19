@@ -4378,6 +4378,9 @@ void netmsn_summary_tests() {
     const long some[6] = {3, 0, 0, 12, 0, 1};
     expect(netmsn::format_slot_summary("unload", some, 6) == "summary (unload), calls per slot: 0:3 3:12 5:1",
            "only called slots, in order");
+    const long types[4] = {0, 0, 5, 2};
+    expect(netmsn::format_type_summary("10 s", types, 4) == "net events (10 s), count per type: 2:5 3:2", "event counts per type");
+    expect(netmsn::format_type_summary("10 s", none, 4) == "net events (10 s), count per type: none", "no events: none");
 }
 
 void lobby_splice_tests() {
