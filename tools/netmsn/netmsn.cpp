@@ -1,5 +1,5 @@
 // Throwaway spike (not shipped): a mission DLL that wraps SingleMission.dll. It registers our own MSN object in front of the real one
-// (forwarding every slot, logging each call, answering slot 20 "network mission" with 1) and the logging NET service, so the game
+// (forwarding every slot, logging each call, answering slot 20 "network mission" with 1, or 0 with LAZYSF2_MSN_NETFLAG=0) and the logging NET service, so the game
 // flies a normal Single Mission with its network path on. See lazy-sf2-recon: kb/network-layer.md, kb/addon-dlls.md.
 #include <windows.h>
 
@@ -20,6 +20,10 @@ constexpr DWORD kExeTimestamp = 0x51d22110, kExeImageSize = 0x62000;
 constexpr int kMsnSlots = 191;
 constexpr long kMsnFullLog = 10;
 constexpr int kNetworkMissionSlot = 20;
+
+// Spike switches, read once at InitDLL. LAZYSF2_MSN_NETFLAG=0 answers slot 20 with the stock 0; LAZYSF2_MSN_MARK=0 skips NETOBJECT.
+int g_net_answer = 1;
+bool g_mark = true;
 
 volatile long g_msn_counts[kMsnSlots];
 void* g_real = nullptr;  // the real MSN object (ecx for every forwarded call)
@@ -170,11 +174,11 @@ public:
 /// <summary>Called from every stub (cdecl): counts the call and logs the first few per slot with the caller's module and RVA.</summary>
 void __cdecl msn_log(int slot, void* ret) {
     const long n = InterlockedIncrement(&g_msn_counts[slot]);
-    if (slot == kFrameSlot) mark_player_net();
+    if (slot == kFrameSlot && g_mark) mark_player_net();
     if (n > kMsnFullLog && slot != kNetworkMissionSlot) return;
     char who[MAX_PATH + 32];
     describe(ret, who, sizeof who);
-    if (slot == kNetworkMissionSlot) logf("msn: slot 20 (network mission) call %ld from %s: answering 1", n, who);
+    if (slot == kNetworkMissionSlot) logf("msn: slot 20 (network mission) call %ld from %s: answering %d", n, who, g_net_answer);
     else logf("msn: slot %d call %ld from %s", slot, n, who);
 }
 
@@ -207,7 +211,7 @@ __declspec(naked) void stub20() {
     __asm { add esp, 8 }
     __asm { popad }
     __asm { popfd }
-    __asm { mov eax, 1 }
+    __asm { mov eax, g_net_answer }
     __asm { ret }
 }
 
@@ -266,6 +270,10 @@ extern "C" __declspec(dllexport) void __cdecl InitDLL(HMODULE self, void* system
     if (slash) wcscpy_s(slash + 1, static_cast<size_t>(exe + MAX_PATH - (slash + 1)), L"lazysf2-netmsn.log");
     g_log = _wfsopen(exe, L"a", _SH_DENYNO);
     logf("netmsn: loaded, build " __DATE__ " " __TIME__ ", module %p, system %p", static_cast<void*>(self), system);
+    char sw[8] = {};
+    if (GetEnvironmentVariableA("LAZYSF2_MSN_NETFLAG", sw, sizeof sw) && sw[0] == '0') g_net_answer = 0;
+    if (GetEnvironmentVariableA("LAZYSF2_MSN_MARK", sw, sizeof sw) && sw[0] == '0') g_mark = false;
+    logf("netmsn: switches: slot 20 answers %d, NETOBJECT marking %s", g_net_answer, g_mark ? "on" : "off");
 
     auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(GetModuleHandleW(nullptr));
     auto* nt = reinterpret_cast<IMAGE_NT_HEADERS32*>(reinterpret_cast<BYTE*>(dos) + dos->e_lfanew);
