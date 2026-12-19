@@ -76,6 +76,36 @@ bool splice_main_screen_button(std::wstring& text) {
     return true;
 }
 
+bool wrap_single_mission_dll(std::wstring& text, const std::wstring& replacement) {
+    std::wstring out;
+    out.reserve(text.size() + replacement.size());
+    bool in_control = false, any = false;
+    for (size_t p = 0; p < text.size();) {
+        size_t eol = text.find(L'\n', p);
+        eol = (eol == std::wstring::npos) ? text.size() : eol + 1;
+        std::wstring line = text.substr(p, eol - p);
+        const std::wstring low = lower(line);
+        if (!low.empty() && low[0] == L'[') {
+            in_control = low.rfind(L"[missioncontrol", 0) == 0;
+        } else if (in_control && low.rfind(L"dllname", 0) == 0) {
+            const size_t eq = low.find(L'=');
+            const size_t last = low.find_last_not_of(L" \t\r\n");
+            if (eq != std::wstring::npos && last != std::wstring::npos && last > eq) {
+                size_t vb = low.find_first_not_of(L" \t", eq + 1);
+                if (vb != std::wstring::npos && low.substr(vb, last + 1 - vb) == L"singlemission") {
+                    line.replace(vb, last + 1 - vb, replacement);
+                    any = true;
+                }
+            }
+        }
+        out += line;
+        p = eol;
+    }
+    if (!any) return false;
+    text = std::move(out);
+    return true;
+}
+
 bool splice_single_mission_for_lobby(std::wstring& text) {
     std::wstring t = text;
     size_t b = 0, e = 0;

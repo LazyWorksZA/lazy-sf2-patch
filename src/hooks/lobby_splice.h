@@ -316,6 +316,10 @@ inline constexpr int kLobbyPasswordChars = 31;
 /// </summary>
 bool splice_main_screen_button(std::wstring& text);
 
+/// <summary>Dev only (LAZYSF2_MSN_WRAP): in every [MissionControlNNN] section of MAINSCREEN.INI whose DLLName is SingleMission,
+/// sets DLLName to `replacement`. Returns false and leaves `text` untouched if there is no such entry.</summary>
+bool wrap_single_mission_dll(std::wstring& text, const std::wstring& replacement);
+
 /// <summary>The lobby's MenuItemNNN numbers, resolved by item name from the lobby ini (the menu code addresses items by number).
 /// Field names are those of lobby_item, session_item and brief_item (the compiled defaults); a field is 0 until resolved. host and
 /// join share one struct: kHostBriefing and the kDiff toggle items are set on host only, kReadyLabel, kReadyOn and kDiffLine on join only.</summary>

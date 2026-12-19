@@ -346,3 +346,10 @@ target_compile_features(lazysf2-netprobe PRIVATE cxx_std_20)
 target_compile_options(lazysf2-netprobe PRIVATE /W4 /permissive-)
 set_target_properties(lazysf2-netprobe PROPERTIES OUTPUT_NAME LazySF2NetProbe
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# Throwaway spike (not shipped): a mission DLL that wraps SingleMission.dll, forwarding and logging every MSN call.
+add_library(lazysf2-netmsn SHARED tools/netmsn/netmsn.cpp)
+target_compile_features(lazysf2-netmsn PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netmsn PRIVATE /W4 /permissive-)
+set_target_properties(lazysf2-netmsn PROPERTIES OUTPUT_NAME LazySF2NetMsn
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")

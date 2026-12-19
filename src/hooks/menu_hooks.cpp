@@ -557,6 +557,12 @@ bool lobby_splice_disabled() {
     return off;
 }
 
+/// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
+bool msn_wrap_enabled() {
+    wchar_t v[8];
+    return GetEnvironmentVariableW(L"LAZYSF2_MSN_WRAP", v, 8) > 0 && v[0] == L'1';
+}
+
 // MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
 int splice_menu_system_file(char* buf, int n, unsigned bytes) {
     g_lobby_spliced = false;
@@ -623,20 +629,23 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         return static_cast<int>(need);
     }
     if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
-    if (!g_lobby_spliced.load() && !lobby_splice_disabled()) {
-        LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
-        return n;
+    const bool wrapped = msn_wrap_enabled() && wrap_single_mission_dll(text, L"LazySF2NetMsn");
+    if (wrapped) {
+        static bool logged = false;
+        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: Single Mission runs through LazySF2NetMsn (MAINSCREEN.INI DLLName)");
+        logged = true;
     }
-    if (!splice_main_screen_button(text)) {
-        LOG("menu: MAINSCREEN.INI has no usable [MultiplayerHotspot]; Multiplayer button left hidden");
-        return n;
-    }
+    const bool button = g_lobby_spliced.load() || lobby_splice_disabled();
+    if (!button) LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
+    const bool shown = button && splice_main_screen_button(text);
+    if (button && !shown) LOG("menu: MAINSCREEN.INI has no usable [MultiplayerHotspot]; Multiplayer button left hidden");
+    if (!shown && !wrapped) return n;
     const size_t need = encode_ini(text, wide, buf, bytes);
     if (!need) {
-        LOG("menu: no room to show the Multiplayer button (%u bytes)", bytes);
+        LOG("menu: no room to edit MAINSCREEN.INI (%u bytes)", bytes);
         return n;
     }
-    LOG("menu: Multiplayer button shown on the main menu (%d -> %zu bytes)", n, need);
+    if (shown) LOG("menu: Multiplayer button shown on the main menu (%d -> %zu bytes)", n, need);
     return static_cast<int>(need);
 }
 

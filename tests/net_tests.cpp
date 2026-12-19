@@ -51,6 +51,7 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "netmsn/slot_summary.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -4054,6 +4055,16 @@ void lobby_ini_tests() {
     for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
         other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
     expect(count(other, L"MenuCodeDLL=X\r\n") == 4, "the override carries its own MenuCodeDLL in all four screens");
+    // Dev wrap: only the SingleMission entry of the mission control sections is renamed.
+    std::wstring mc = L"[MissionControl001]\r\nDLLName=Campaign\r\n\r\n[MissionControl002]\r\nName=x\r\ndllname = SingleMission\r\n"
+                      L"\r\n[MissionControl003]\r\nDLLName=SingleMissionEx\r\n[Other]\r\nDLLName=SingleMission\r\n";
+    expect(wrap_single_mission_dll(mc, L"LazySF2NetMsn") &&
+               mc == L"[MissionControl001]\r\nDLLName=Campaign\r\n\r\n[MissionControl002]\r\nName=x\r\ndllname = LazySF2NetMsn\r\n"
+                     L"\r\n[MissionControl003]\r\nDLLName=SingleMissionEx\r\n[Other]\r\nDLLName=SingleMission\r\n",
+           "SingleMission DLLName renamed, others untouched");
+    std::wstring mc2 = L"[MissionControl001]\r\nDLLName=Campaign\r\n";
+    expect(!wrap_single_mission_dll(mc2, L"X") && mc2 == L"[MissionControl001]\r\nDLLName=Campaign\r\n", "no SingleMission entry: unchanged");
+
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
     std::wstring s = sys, why;
     LobbyItemNumbers got;
@@ -4356,6 +4367,15 @@ void lobby_geometry_tests() {
                "deco_map_frame: the frame covers x40..660, y72..636 around the map, in MapFrameColour, and contains the baked frame x45..586, y83..624");
         expect(deco::map_frame(47, 79, 606, 550, 0, 1).empty(), "deco_map_frame: MapFrame 0 draws no frame");
     }
+}
+
+void netmsn_summary_tests() {
+    tprintf("netmsn slot summary\n");
+    const long none[4] = {0, 0, 0, 0};
+    expect(netmsn::format_slot_summary("10 s", none, 4) == "summary (10 s), calls per slot: none", "no calls: none");
+    const long some[6] = {3, 0, 0, 12, 0, 1};
+    expect(netmsn::format_slot_summary("unload", some, 6) == "summary (unload), calls per slot: 0:3 3:12 5:1",
+           "only called slots, in order");
 }
 
 void lobby_splice_tests() {
@@ -19820,6 +19840,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
+        netmsn_summary_tests();
         lobby_ini_tests();
         lobby_geometry_tests();
         lobby_brief_tests();
@@ -19915,6 +19936,7 @@ int main(int argc, char** argv) {
     client_logic_tests();
     gameplay_row_splice_tests();
     lobby_splice_tests();
+    netmsn_summary_tests();
     lobby_ini_tests();
     lobby_geometry_tests();
     lobby_logic_tests();
