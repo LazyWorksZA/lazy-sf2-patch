@@ -195,7 +195,7 @@ function Get-Screen {   # 'main', 'single', 'hangar', 'debrief' or 'other'
     $f = Get-Frame
     try {
         if ((Count-Tan $f 850 215 1130 260) -gt 150) { return 'main' }       # "Instant Action"
-        if ((Count-Tan $f 1040 100 1165 125) -gt 60) { return 'single' }     # "Load Mission" tab
+        if ((Count-Tan $f 1040 100 1165 125) -gt 60 -or (Count-Tan $f 750 100 885 125) -gt 60) { return 'single' }   # "Load Mission" or "Create Mission" tab (the selected one is blue)
         if ((Count-Tan $f 100 565 180 588) -gt 60) { return 'hangar' }       # "Loadout"
         if ((Count-Tan $f 520 100 580 125) -gt 8 -or (Count-Tan $f 55 640 110 662) -gt 30) { return 'debrief' }   # "Stats" tab or "Refly" (Exit shares Refly's spot, but its screens match first)
         return 'other'
