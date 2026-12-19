@@ -545,12 +545,24 @@ bool splice_lobby_into(std::wstring& text, bool wide) {
     return true;
 }
 
+/// <summary>Dev only: LAZYSF2_LOBBY_SPLICE=0 keeps the lobby screens out of MenuSystem.ini (and shows the Multiplayer button anyway), so a screen
+/// from an archive can be tried. Logged once.</summary>
+bool lobby_splice_disabled() {
+    static const bool off = [] {
+        wchar_t v[8];
+        const bool o = GetEnvironmentVariableW(L"LAZYSF2_LOBBY_SPLICE", v, 8) > 0 && v[0] == L'0';
+        if (o) LOG("menu: LAZYSF2_LOBBY_SPLICE=0: lobby screens not added to MenuSystem.ini; Multiplayer button still shown");
+        return o;
+    }();
+    return off;
+}
+
 // MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
 int splice_menu_system_file(char* buf, int n, unsigned bytes) {
     g_lobby_spliced = false;
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    const bool lobby = splice_lobby_into(text, wide);
+    const bool lobby = !lobby_splice_disabled() && splice_lobby_into(text, wide);
     const bool popups = mod_screen::has_popups() && mod_screen::splice_menu_system(text, wide);
     if (!lobby && !popups) return n;
     const size_t need = encode_ini(text, wide, buf, bytes);
@@ -611,7 +623,7 @@ int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
         return static_cast<int>(need);
     }
     if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
-    if (!g_lobby_spliced.load()) {
+    if (!g_lobby_spliced.load() && !lobby_splice_disabled()) {
         LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
         return n;
     }

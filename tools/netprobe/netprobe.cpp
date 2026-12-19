@@ -32,6 +32,52 @@ ULONGLONG g_t0 = 0;
 HANDLE g_stop = nullptr, g_thread = nullptr;
 ISystem* g_system = nullptr;
 bool g_registered = false;
+void logf(const char* fmt, ...);
+wchar_t g_cat[MAX_PATH] = L"";
+bool g_cat_mounted = false;
+constexpr int kCatPriority = 2;  // 2 goes to the front of the archive list (recon: kb/file-lookup.md)
+
+using AddCat_t = int(__fastcall*)(void* fmg, void* edx, const wchar_t* path, int prio);
+using RemoveCat_t = void(__fastcall*)(void* fmg, void* edx, const wchar_t* path);
+
+/// <summary>Calls file manager vtable slot `slot` (+0x08 AddCat, +0x0c RemoveCat; recon-notes: the file manager's vtable).</summary>
+void* fmg_method(void* fmg, int slot) { return (*static_cast<void***>(fmg))[slot]; }
+
+/// <summary>Cat spike: mounts Menu\LazySF2PatchLobby.cat next to the exe through the game's file manager.</summary>
+void mount_cat(const wchar_t* exe_path) {
+    wcscpy_s(g_cat, exe_path);
+    wchar_t* slash = wcsrchr(g_cat, L'\\');
+    if (!slash) return;
+    wcscpy_s(slash + 1, static_cast<size_t>(g_cat + MAX_PATH - (slash + 1)), L"Menu\\LazySF2PatchLobby.cat");
+    void* fmg = nullptr;
+    const int got = g_system->Get(L"FMG", &fmg);
+    logf("netprobe: get FMG: %d, object %p", got, fmg);
+    if (!fmg) return;
+    __try {
+        const int r = reinterpret_cast<AddCat_t>(fmg_method(fmg, 2))(fmg, nullptr, g_cat, kCatPriority);
+        g_cat_mounted = true;
+        logf("netprobe: AddCat(vtable slot 2, prio %d) returned %d", kCatPriority, r);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("netprobe: AddCat raised an exception");
+    }
+}
+
+void unmount_cat() {
+    if (!g_cat_mounted || !g_system) return;
+    void* fmg = nullptr;
+    g_system->Get(L"FMG", &fmg);
+    if (!fmg) {
+        logf("netprobe: FMG gone at exit; cat left mounted");
+        return;
+    }
+    __try {
+        reinterpret_cast<RemoveCat_t>(fmg_method(fmg, 3))(fmg, nullptr, g_cat);
+        logf("netprobe: RemoveCat called (vtable slot 3)");
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        logf("netprobe: RemoveCat raised an exception");
+    }
+    g_cat_mounted = false;
+}
 
 void logf(const char* fmt, ...) {
     if (!g_lock_ready) return;
@@ -136,6 +182,9 @@ extern "C" __declspec(dllexport) void __cdecl InitDLL(HMODULE self, void* system
     }
     g_registered = g_system->Register(L"NET", &g_net, self) != 0;
     logf("netprobe: register NET: %s", g_registered ? "ok" : "failed (tag exists)");
+    wchar_t exe_path[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+    mount_cat(exe_path);
     g_stop = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (g_stop) g_thread = CreateThread(nullptr, 0, summary_thread, nullptr, 0, nullptr);
 }
@@ -146,6 +195,7 @@ extern "C" __declspec(dllexport) void __cdecl ExitDLL() {
         logf("netprobe: unregister NET: %d", r);
     }
     g_registered = false;
+    unmount_cat();
     if (g_stop) SetEvent(g_stop);
     if (g_thread) {
         WaitForSingleObject(g_thread, 2000);

@@ -11,6 +11,7 @@ Entry data is stored uncompressed at the absolute file offset.
 Usage:
   python tools/catx.py list    <file.cat> [substring]
   python tools/catx.py extract <file.cat> <out_dir> [substring]
+  python tools/catx.py pack    <in_dir> <file.cat>     (our own files only: plain, unprotected; header fields 0x10.. are zero)
 
 Extracted game data must stay outside the repository (EULA 3(d)).
 """
@@ -39,7 +40,29 @@ def read_entries(data):
     return entries
 
 
+def pack(in_dir, cat_path):
+    """Writes every file directly in `in_dir` into a plain .cat that read_entries reads back."""
+    names = sorted(n for n in os.listdir(in_dir) if os.path.isfile(os.path.join(in_dir, n)))
+    blobs = [open(os.path.join(in_dir, n), 'rb').read() for n in names]
+    encoded = [(n + '\0').encode('utf-16-le') for n in names]
+    table = sum(12 + len(e) for e in encoded)
+    out = bytearray('CAT\0'.encode('utf-16-le'))
+    out += struct.pack('<II', 4, len(names)) + bytes(HEADER_SIZE - len(out) - 8)
+    offset = HEADER_SIZE + table
+    for e, b in zip(encoded, blobs):
+        out += struct.pack('<III', offset, len(b), len(e)) + e
+        offset += len(b)
+    for b in blobs:
+        out += b
+    with open(cat_path, 'wb') as f:
+        f.write(out)
+
+
 def main(argv):
+    if len(argv) == 4 and argv[1] == 'pack':
+        pack(argv[2], argv[3])
+        print(f'packed {argv[2]} into {argv[3]}')
+        return
     if len(argv) < 3 or argv[1] not in ('list', 'extract'):
         sys.exit(__doc__)
     data = open(argv[2], 'rb').read()
