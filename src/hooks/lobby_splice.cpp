@@ -1,5 +1,7 @@
 #include "hooks/lobby_splice.h"
 
+#include "hooks/lobby_cat.h"
+
 #include "lobby_ini.h"
 #include "lobby_popups_ini.h"
 
@@ -529,7 +531,7 @@ const LobbyItemNumbers& lobby_items() { return items_store(); }
 void set_lobby_items(const LobbyItemNumbers& items) { items_store() = items; }
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
-                         std::wstring* why) {
+                         std::wstring* why, bool connect_screen) {
     auto fail = [&](const std::wstring& reason) {
         if (why) *why = reason;
         return false;
@@ -600,6 +602,7 @@ bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, 
         }
     }
     if (add.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
+    if (!connect_screen) strip_connect_screen(add);
     if (!text.empty() && text.back() != L'\n') text += L"\r\n";
     text += add;
     if (items) *items = found;

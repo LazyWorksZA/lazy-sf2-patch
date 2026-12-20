@@ -508,7 +508,7 @@ bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wid
         why = L"the file has characters outside Latin-1, and MenuSystem.ini is 8-bit";
     }
     const std::wstring prepared = lobby_ini_prepare(raw);
-    if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why)) {
+    if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why, false)) {
         used_ini = prepared;
         last_failure.clear();
         return true;
@@ -535,7 +535,7 @@ bool splice_lobby_into(std::wstring& text, bool wide) {
     std::wstring used_ini;
     const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
     if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
-    if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why)) {
+    if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why, false)) {
         if (!refusal_logged) {
             LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
         }

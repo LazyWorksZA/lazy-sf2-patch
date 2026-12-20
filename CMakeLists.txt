@@ -213,6 +213,7 @@ add_library(lazysf2 SHARED
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/lobby_screen.cpp
     src/hooks/host_difficulty.cpp
@@ -294,6 +295,7 @@ add_executable(lazysf2-net-tests
     src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/jet_census.cpp
     src/hooks/jet_mirror_core.cpp
@@ -304,6 +306,25 @@ target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/
 target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# Build step: the lobby archive. lazysf2-lobbycat writes the connect screen's files from the embedded layout and text table, and
+# tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
+add_executable(lazysf2-lobbycat tools/lobbycat/lobbycat.cpp src/hooks/lobby_cat.cpp src/hooks/lobby_splice.cpp)
+target_compile_features(lazysf2-lobbycat PRIVATE cxx_std_20)
+target_compile_definitions(lazysf2-lobbycat PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(lazysf2-lobbycat PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-lobbycat PRIVATE src "${CMAKE_BINARY_DIR}/generated")
+set_target_properties(lazysf2-lobbycat PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(LAZYSF2_LOBBY_CAT_STAGE "${CMAKE_BINARY_DIR}/lobbycat-stage/$<CONFIG>")
+add_custom_target(lazysf2-lobby-cat ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${LAZYSF2_LOBBY_CAT_STAGE}"
+    COMMAND lazysf2-lobbycat "${LAZYSF2_LOBBY_CAT_STAGE}"
+    COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/tools/catx.py" pack "${LAZYSF2_LOBBY_CAT_STAGE}" "${CMAKE_BINARY_DIR}/$<CONFIG>/LazySF2PatchLobby.cat"
+    DEPENDS lazysf2-lobbycat "${CMAKE_SOURCE_DIR}/tools/catx.py"
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/$<CONFIG>/LazySF2PatchLobby.cat"
+    COMMENT "Packing LazySF2PatchLobby.cat"
+    VERBATIM)
 
 # The synthetic client, and synthetic host with --serve (console, developer tool, not shipped). A normal exe, so it
 # links winmm and ws2_32 as usual.

@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Lobby connect screen loaded from `LazySF2PatchLobby.cat`.** The multiplayer connect screen is now built at build time into `Menu\LazySF2PatchLobby.cat`, which the netcode DLL mounts at start (log: `netdll: lobby cat mounted`) and removes at exit. `winmm.dll` no longer adds that screen to `MenuSystem.ini`. The screen looks the same. A loose `Menu\NetworkConnectScreen.INI` in the mod folder replaces it.
+
 - **Installer: netcode DLL.** Install copies `LazySF2PatchNet.dll` to the game's `Core` folder (and the lobby archive to `Menu` once it exists) and sets `[System] NetworkLayerDLL=LazySF2PatchNet` in `StrikeFighters2.ini`, keeping the file's other bytes. A key that names another DLL is left alone and multiplayer stays off (logged). Uninstall removes the files and empties the key only if it still names our DLL.
 
 - **Developer change:** the `LAZYSF2_HOST` and `LAZYSF2_CONNECT` developer network modes are removed. Setting them does nothing now. Use the lobby, `lazysf2-bot` and `lazysf2-net-tests botloop`. `LAZYSF2_PASSWORD` stays for the bot.
