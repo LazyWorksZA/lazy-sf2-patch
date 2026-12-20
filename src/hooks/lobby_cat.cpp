@@ -152,6 +152,8 @@ bool connect_screen_ini(const std::wstring& layout, std::wstring& out, std::wstr
         }
         text += c.text;
     }
+    // A screen file sees only its own sections (a MenuSystem.ini section sees that file's includes), so it includes the shared styles itself.
+    for (const wchar_t* inc : {L"MenuSetting.ini", L"InfoTextSetting.ini", L"MouseAnimation.ini"}) text += std::wstring(L"#include \"") + inc + L"\"\r\n";
     out = text;
     return true;
 }

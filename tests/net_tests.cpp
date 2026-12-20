@@ -18996,6 +18996,10 @@ void lobby_cat_tests() {
                has(ini, L"[LazyLobbySystemMenu]\r\n") && has(ini, L"[LazyLobbySystemMenuSelectedAnimation]\r\n") &&
                !has(ini, L"[LazySF2LobbyLayout]"),
            "lobby_cat: the items and the styles and animations they name, not the layout block");
+    // A screen file, unlike a MenuSystem.ini section, sees no styles but its own: the stock files include the shared style files themselves.
+    expect(has(ini, L"#include \"MenuSetting.ini\"\r\n") && has(ini, L"#include \"InfoTextSetting.ini\"\r\n") &&
+               has(ini, L"#include \"MouseAnimation.ini\"\r\n"),
+           "lobby_cat: the file includes the shared styles its items name (text, button, edit field, info text, mouse)");
     // Every MenuItem line names a section of the file.
     bool sections = true;
     int items = 0;
