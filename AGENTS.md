@@ -110,6 +110,16 @@ Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format 
 - `net-repro`: reproduce a network bug on one PC (latency relay test, the bot, the game against the bot) before fixing it.
 - `cut-release`: the release checklist, from release branch to tagged GitHub release.
 
+## Agent skills
+
+### Issue tracker
+
+Local markdown in the private `lazy-sf2-recon` repo (`issues/`), never in this public repo. See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `docs/agents/domain.md`.
+
 ## Workflow
 
 - **Branches, without pull requests.**
