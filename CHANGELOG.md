@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Installer: netcode DLL.** Install copies `LazySF2PatchNet.dll` to the game's `Core` folder (and the lobby archive to `Menu` once it exists) and sets `[System] NetworkLayerDLL=LazySF2PatchNet` in `StrikeFighters2.ini`, keeping the file's other bytes. A key that names another DLL is left alone and multiplayer stays off (logged). Uninstall removes the files and empties the key only if it still names our DLL.
+
 - **Developer change:** the `LAZYSF2_HOST` and `LAZYSF2_CONNECT` developer network modes are removed. Setting them does nothing now. Use the lobby, `lazysf2-bot` and `lazysf2-net-tests botloop`. `LAZYSF2_PASSWORD` stays for the bot.
 
 - **Tacview recording now runs as an add-on the game loads itself.** The recorder moved out of `winmm.dll` into `LazySF2PatchTacview.dll`, which the installer puts in the game's `Core` folder. The mod sets the game's `[MotionExporter] ExporterDLL` setting in `Options.ini` to load it, and the game calls it at flight start, every frame and flight end. The recorder no longer patches game code. Recordings have the same content. If another tool already uses `ExporterDLL` (a motion-rig exporter, for example), the mod leaves it alone and Tacview recording stays off. The log then says `tacview: ExporterDLL is taken by <name>; recording is off`. Uninstall clears the setting if it names our DLL. The new DLL writes its own log, `lazysf2-tacview.log`, in the game folder. A manual install needs both files: `winmm.dll` in the game folder and `LazySF2PatchTacview.dll` in its `Core` folder. Without the second file the log says `tacview: Core\LazySF2PatchTacview.dll is missing; Tacview recording is off`.

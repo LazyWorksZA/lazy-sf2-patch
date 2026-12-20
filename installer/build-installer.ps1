@@ -41,6 +41,10 @@ Remove-Item (Join-Path $publish '*.pdb') -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $publish 'payload') | Out-Null
 Copy-Item (Join-Path $root 'build\Release\winmm.dll') (Join-Path $publish 'payload\winmm.dll')
 Copy-Item (Join-Path $root 'build\Release\LazySF2PatchTacview.dll') (Join-Path $publish 'payload\LazySF2PatchTacview.dll')
+Copy-Item (Join-Path $root 'build\Release\net\LazySF2PatchNet.dll') (Join-Path $publish 'payload\LazySF2PatchNet.dll')
+# The lobby archive is built by a later step; shipped when the build has it.
+$lobbyCat = Join-Path $root 'build\Release\LazySF2PatchLobby.cat'
+if (Test-Path $lobbyCat) { Copy-Item $lobbyCat (Join-Path $publish 'payload\LazySF2PatchLobby.cat') }
 # Our license and the third-party notices (MinHook and ENet in winmm.dll, Velopack) travel with the install.
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $publish 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $publish 'THIRD_PARTY_NOTICES.md')
