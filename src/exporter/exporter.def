@@ -1,0 +1,4 @@
+LIBRARY LazySF2PatchTacview
+EXPORTS
+    InitDLL
+    ExitDLL

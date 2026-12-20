@@ -4,18 +4,11 @@
 #include <string>
 #include <utility>
 
+#include "acmi/live_objects.h"
+
 namespace LazyWorks::SF2Patch::hooks {
 
-/// <summary>
-/// An aircraft's side, from the object's side flag bits (FRIENDLY, ENEMY, NEUTRAL): the object manager hands out
-/// one flag bit for each, and they live in the object's flag word.
-/// </summary>
-enum class AircraftSide : uint8_t {
-    Unknown = 0,  // none of the three bits is set, or the masks are not known yet
-    Friendly,
-    Enemy,
-    Neutral,
-};
+using acmi::AircraftSide;
 
 /// <summary>Classifies a flag word against the three masks. A mask of 0 (not filled in yet) never matches.</summary>
 inline AircraftSide classify_side(uint32_t flags, uint32_t friendly, uint32_t enemy, uint32_t neutral) {
@@ -26,13 +19,12 @@ inline AircraftSide classify_side(uint32_t flags, uint32_t friendly, uint32_t en
 }
 
 /// <summary>The enable rule: the tracking hooks are installed only if a client needs them.</summary>
-inline bool tracking_wanted(bool probe_on, bool tacview_recording_on) { return probe_on || tacview_recording_on; }
-/// <summary>Why the trackers are on, for their log line: "probe", "Tacview Recording setting", "network session",
+inline bool tracking_wanted(bool probe_on) { return probe_on; }
+/// <summary>Why the trackers are on, for their log line: "probe", "network session",
 /// joined by " and ".</summary>
-inline std::string tracking_reasons(bool probe, bool tacview, bool session) {
+inline std::string tracking_reasons(bool probe, bool session) {
     std::string s;
-    for (auto [on, name] : {std::pair{probe, "probe"}, std::pair{tacview, "Tacview Recording setting"},
-                            std::pair{session, "network session"}}) {
+    for (auto [on, name] : {std::pair{probe, "probe"}, std::pair{session, "network session"}}) {
         if (!on) continue;
         if (!s.empty()) s += " and ";
         s += name;

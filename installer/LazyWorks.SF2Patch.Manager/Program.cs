@@ -27,6 +27,7 @@ static class Program
     [STAThread]  // the folder picker is a COM dialog
     static int Main(string[] args)
     {
+        ModInstaller.LogSink = Log;
         // Must run first: handles --veloapp-* hook invocations (which exit inside Run()).
         VelopackApp.Build()
             .OnAfterInstallFastCallback(_ => HookInstall("install"))
@@ -265,7 +266,7 @@ static class Program
     static void UninstallFrom(string game)
     {
         if (ModInstaller.HasReparsePoint(game)) Log("uninstall hook: refused, reparse point in game path");
-        var r = ModInstaller.Uninstall(game);
+        var r = ModInstaller.Uninstall(game, ModInstaller.DefaultOptionsIni(), Log);
         Log($"uninstall hook: game={game} -> {r}");
         if (r != ModInstaller.Result.AccessDenied) return;
 

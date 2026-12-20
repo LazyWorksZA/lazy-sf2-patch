@@ -137,22 +137,30 @@ std::wstring log_path(const std::wstring& path) {
     return L"%USERPROFILE%" + path.substr(n);
 }
 
-void open() {
+std::wstring log_file_path(const std::wstring& module_path, const wchar_t* name) {
+    const size_t slash = module_path.find_last_of(L'\\');
+    return slash == std::wstring::npos ? std::wstring(name) : module_path.substr(0, slash + 1) + name;
+}
+
+void open(const wchar_t* name) {
     InitializeCriticalSection(&g_lock);
 
     wchar_t path[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
+    DWORD n = GetModuleFileNameW(name ? nullptr : reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return;
-    wchar_t* slash = wcsrchr(path, L'\\');
-    if (!slash) return;
-    wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"lazysf2.log");
+    const std::wstring file = log_file_path(path, name ? name : L"lazysf2.log");
+
+    if (name) {  // the exporter DLL: its own log in the exe folder, no history, no fallback
+        g_file = _wfsopen(file.c_str(), L"w", _SH_DENYNO);
+        return;
+    }
 
     // Keep history only for the log this run will truncate: the game-folder one when it can be written.
-    const DWORD pa = GetFileAttributesW(path);
-    const bool game_log_kept = pa != INVALID_FILE_ATTRIBUTES && !(pa & FILE_ATTRIBUTE_READONLY) && can_write_existing(path);
-    if (game_log_kept) keep_history(path);
+    const DWORD pa = GetFileAttributesW(file.c_str());
+    const bool game_log_kept = pa != INVALID_FILE_ATTRIBUTES && !(pa & FILE_ATTRIBUTE_READONLY) && can_write_existing(file.c_str());
+    if (game_log_kept) keep_history(file.c_str());
 
-    g_file = _wfsopen(path, L"w", _SH_DENYNO);  // truncate on every start; readable while running
+    g_file = _wfsopen(file.c_str(), L"w", _SH_DENYNO);  // truncate on every start; readable while running
     if (g_file) {
         flush_history_note();
         return;
@@ -172,11 +180,12 @@ void open() {
     g_file = _wfsopen(fallback.c_str(), L"w", _SH_DENYNO);
     if (!g_file) return;
     char why[512];
-    std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead", log_path(path).c_str(),
+    std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead", log_path(file).c_str(),
                   static_cast<unsigned long>(err), log_path(fallback).c_str());
     std::fprintf(g_file, "%s\n", why);
     std::fflush(g_file);
     flush_history_note();
+
 }
 
 void close() {
