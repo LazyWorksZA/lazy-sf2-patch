@@ -20,6 +20,7 @@ constexpr DWORD kExeTimestamp = 0x51d22110, kExeImageSize = 0x62000;
 constexpr int kMsnSlots = 191;
 constexpr long kMsnFullLog = 10;
 constexpr int kNetworkMissionSlot = 20;
+constexpr int kCreateObjectSlot = 34;
 
 // Spike switches, read once at InitDLL. LAZYSF2_MSN_NETFLAG=0 answers slot 20 with the stock 0; LAZYSF2_MSN_MARK=0 skips NETOBJECT.
 int g_net_answer = 1;
@@ -175,9 +176,11 @@ public:
 void __cdecl msn_log(int slot, void* ret) {
     const long n = InterlockedIncrement(&g_msn_counts[slot]);
     if (slot == kFrameSlot && g_mark) mark_player_net();
-    if (n > kMsnFullLog && slot != kNetworkMissionSlot) return;
+    if (n > kMsnFullLog && slot != kNetworkMissionSlot && slot != kCreateObjectSlot) return;
     char who[MAX_PATH + 32];
     describe(ret, who, sizeof who);
+    // Spike: slot 34 (create object) is logged past the cap when AircraftObject calls it, to catch the fire path's NET-record missile.
+    if (n > kMsnFullLog && slot == kCreateObjectSlot && _strnicmp(who, "AircraftObject", 14) != 0) return;
     if (slot == kNetworkMissionSlot) logf("msn: slot 20 (network mission) call %ld from %s: answering %d", n, who, g_net_answer);
     else logf("msn: slot %d call %ld from %s", slot, n, who);
 }
