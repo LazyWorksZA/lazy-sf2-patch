@@ -188,6 +188,7 @@ public sealed class ModInstallerTests : IDisposable
         Assert.Equal("exp1", File.ReadAllText(Path.Combine(dir, CoreDll)));
         Assert.Contains(CoreDll, File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
         Assert.Contains("lazysf2-tacview.log", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
+        Assert.Contains("lazysf2-net.log", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
         // A second install replaces it.
         Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter("exp2")));
         Assert.Equal("exp2", File.ReadAllText(Path.Combine(dir, CoreDll)));

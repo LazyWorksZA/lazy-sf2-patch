@@ -21,7 +21,7 @@ public static class ModInstaller
     public const string LobbyCatRelPath = @"Menu\LazySF2PatchLobby.cat";
     const string NetDllName = "LazySF2PatchNet";
     const string GameIniName = "StrikeFighters2.ini";
-    static readonly string[] ManagedFiles = [DllName, ExporterRelPath, NetDllRelPath, LobbyCatRelPath, "lazysf2.ini", "lazysf2.log", "lazysf2-tacview.log", ManifestName];
+    static readonly string[] ManagedFiles = [DllName, ExporterRelPath, NetDllRelPath, LobbyCatRelPath, "lazysf2.ini", "lazysf2.log", "lazysf2-tacview.log", "lazysf2-net.log", ManifestName];
 
     public enum State { GameNotFound, NotInstalled, Installed, Outdated, Foreign }
     public enum Result { Ok, AccessDenied, Foreign, GameNotFound, Failed }

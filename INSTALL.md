@@ -41,6 +41,7 @@ All eight are stored in your own `Saved Games\ThirdWire\StrikeFighters2\Options.
 | `Core\LazySF2PatchTacview.dll` | The Tacview recorder. The game loads it through the `ExporterDLL` setting. If another tool already uses that setting, the mod leaves it alone and recording stays off. |
 | `lazysf2.log` | A log, rewritten each time the game starts. |
 | `lazysf2-tacview.log` | The recorder's own log. |
+| `lazysf2-net.log` | The network add-on's own log. |
 | `lazysf2.manifest.txt` | The list of files to remove when uninstalling. |
 
 The mod changes no game files and no registry keys. It does set `[MotionExporter] ExporterDLL` in your own `Options.ini` (when empty), and uninstall clears it. Removing these files returns the game to stock. (The installer also sets Tacview's on/off switch for the mod's add-on once; see [Tacview terrain](#tacview-terrain).)
