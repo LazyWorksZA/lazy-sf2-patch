@@ -54,6 +54,7 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "netmsn/slot_summary.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -4079,6 +4080,18 @@ void lobby_ini_tests() {
     for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
         other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
     expect(count(other, L"MenuCodeDLL=X\r\n") == 4, "the override carries its own MenuCodeDLL in all four screens");
+    // Dev wrap: MAINSCREEN.INI's [MissionControl] SingleMission key, and the new entry in MissionControlList.ini.
+    std::wstring mc = L"[MissionControl]\r\nSingleMission=SingleMission\r\nInstantAction=InstantAction\r\nCampaign=Campaign\r\n\r\n[Other]\r\nSingleMission=SingleMission\r\n";
+    const std::wstring mc_want = L"[MissionControl]\r\nSingleMission=LazySF2NetMsn\r\nInstantAction=InstantAction\r\nCampaign=Campaign\r\n\r\n[Other]\r\nSingleMission=SingleMission\r\n";
+    expect(wrap_main_screen_mission(mc, L"LazySF2NetMsn") && mc == mc_want, "main screen SingleMission key renamed, others untouched");
+    expect(!wrap_main_screen_mission(mc, L"LazySF2NetMsn") && mc == mc_want, "second call changes nothing");
+    std::wstring mc2 = L"[MissionControl]\r\nInstantAction=InstantAction\r\n";
+    expect(!wrap_main_screen_mission(mc2, L"X") && mc2 == L"[MissionControl]\r\nInstantAction=InstantAction\r\n", "no SingleMission key: unchanged");
+    std::wstring list = L"[MissionControl001]\r\nDLLName=InstantAction\r\n\r\n[MissionControl002]\r\nDLLName=SingleMission\r\n\r\n[MissionControl003]\r\nDLLName=Campaign";
+    const std::wstring list_want = list + L"\r\n[MissionControl004]\r\nDLLName=LazySF2NetMsn\r\n";
+    expect(add_mission_control_entry(list, L"LazySF2NetMsn") && list == list_want, "entry appended with the next free number");
+    expect(!add_mission_control_entry(list, L"LazySF2NetMsn") && list == list_want, "second call changes nothing");
+
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
     std::wstring s = sys, why;
     LobbyItemNumbers got;
@@ -4381,6 +4394,18 @@ void lobby_geometry_tests() {
                "deco_map_frame: the frame covers x40..660, y72..636 around the map, in MapFrameColour, and contains the baked frame x45..586, y83..624");
         expect(deco::map_frame(47, 79, 606, 550, 0, 1).empty(), "deco_map_frame: MapFrame 0 draws no frame");
     }
+}
+
+void netmsn_summary_tests() {
+    tprintf("netmsn slot summary\n");
+    const long none[4] = {0, 0, 0, 0};
+    expect(netmsn::format_slot_summary("10 s", none, 4) == "summary (10 s), calls per slot: none", "no calls: none");
+    const long some[6] = {3, 0, 0, 12, 0, 1};
+    expect(netmsn::format_slot_summary("unload", some, 6) == "summary (unload), calls per slot: 0:3 3:12 5:1",
+           "only called slots, in order");
+    const long types[4] = {0, 0, 5, 2};
+    expect(netmsn::format_type_summary("10 s", types, 4) == "net events (10 s), count per type: 2:5 3:2", "event counts per type");
+    expect(netmsn::format_type_summary("10 s", none, 4) == "net events (10 s), count per type: none", "no events: none");
 }
 
 void lobby_splice_tests() {
@@ -20024,6 +20049,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
         lobby_splice_tests();
+        netmsn_summary_tests();
         lobby_ini_tests();
         lobby_geometry_tests();
         lobby_brief_tests();
@@ -20119,6 +20145,7 @@ int main(int argc, char** argv) {
     client_logic_tests();
     gameplay_row_splice_tests();
     lobby_splice_tests();
+    netmsn_summary_tests();
     lobby_ini_tests();
     lobby_geometry_tests();
     lobby_logic_tests();
