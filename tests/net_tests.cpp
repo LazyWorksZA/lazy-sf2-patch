@@ -18915,6 +18915,8 @@ void netdll_logic_tests() {
     expect(std::string(nd::event_line(nd::Event::InitDLL)) == "netdll: InitDLL", "netdll: InitDLL line");
     expect(std::string(nd::event_line(nd::Event::ExitDLL)) == "netdll: ExitDLL", "netdll: ExitDLL line");
     expect(std::string(nd::event_line(nd::Event::Unload)) == "netdll: DLL_PROCESS_DETACH (unload)", "netdll: unload line");
+    expect(nd::log_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\lazysf2-net.log", "netdll: log sits in the exe's folder");
+    expect(nd::log_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no log path");
 }
 
 void device_slots_tests() {
