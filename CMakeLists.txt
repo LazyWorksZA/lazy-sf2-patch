@@ -137,6 +137,7 @@ add_library(lazysf2_shared STATIC
     src/log.cpp
     src/config.cpp
     src/hooks/game_files.cpp
+    src/hooks/opt_ini.cpp
     src/hooks/wic_jpeg.cpp
     src/hooks/terrain_export.cpp
     src/hooks/mission_areas.cpp
@@ -159,6 +160,31 @@ target_compile_options(lazysf2_shared PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2_shared PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_include_directories(lazysf2_shared PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(lazysf2_shared PUBLIC miniz::miniz ole32 uuid shell32)
+
+# The netcode proper (protocol, host and client cores, ENet use, streams). Linked by winmm.dll, the bot and the net tests.
+# The ENet winmm shim stays in winmm.dll, where it stands in for the system import.
+add_library(lazysf2_net STATIC
+    src/net/protocol.cpp
+    src/net/auth.cpp
+    src/net/aead.cpp
+    src/net/world_proto.cpp
+    src/net/handover_format.cpp
+    src/net/mission_fetch.cpp
+    src/net/name_lookup.cpp
+    src/net/host_core.cpp
+    src/net/host_session.cpp
+    src/net/client_core.cpp
+    src/net/host.cpp
+    src/net/client.cpp
+    src/net/remote_jet.cpp
+    src/net/stream_format.cpp
+    src/net/stream_record.cpp
+)
+target_compile_features(lazysf2_net PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_net PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(lazysf2_net PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_net PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2_net PUBLIC unofficial::enet::enet miniz::miniz bcrypt)
 
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
@@ -189,7 +215,6 @@ add_library(lazysf2 SHARED
     src/hooks/lobby_splice.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/lobby_screen.cpp
-    src/hooks/opt_ini.cpp
     src/hooks/host_difficulty.cpp
     src/hooks/lobby_brief_screen.cpp
     src/hooks/brief_map.cpp
@@ -233,21 +258,6 @@ add_library(lazysf2 SHARED
     src/hooks/seat_takeover.cpp
     src/hooks/handover.cpp
     src/hooks/world_sync.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/client_core.cpp
-    src/net/host.cpp
-    src/net/client.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
     src/net/enet_winmm_shim.cpp
     ${LAZYSF2_SHADER_HEADERS}
 )
@@ -258,7 +268,7 @@ target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
 # are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
-target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_libraries(lazysf2 PRIVATE lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
 # ws2_32 is delay-loaded: it is only touched by ENet (enet_initialize, on the network thread, which only exists in
 # host mode), so a player with host mode off never has it loaded into the game.
 target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
@@ -277,34 +287,10 @@ target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 # Network protocol and host-core tests (console, not shipped, no game needed). ENet comes from vcpkg.
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
-    src/log.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/client_core.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
     tools/acmi/acmi_convert.cpp
     tools/acmi/net_report.cpp
-    src/acmi/acmi_format.cpp
-    src/acmi/tacview_core.cpp
-    src/acmi/object_types.cpp
-    src/acmi/tacview_terrain.cpp
-    src/acmi/tacview_writer.cpp
-    src/acmi/acmi_zip.cpp
-    src/acmi/terrain_texture.cpp
-    src/acmi/airfields.cpp
-    src/acmi/ini.cpp
-    src/acmi/ground_table.cpp
     src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
@@ -315,7 +301,7 @@ add_executable(lazysf2-net-tests
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
+target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
@@ -325,26 +311,12 @@ add_executable(lazysf2-bot
     tools/bot/main.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
-    src/acmi/ini.cpp
-    src/acmi/acmi_format.cpp
 )
 target_compile_features(lazysf2-bot PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2-bot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(lazysf2-bot PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-bot PRIVATE src tools/bot)
-target_link_libraries(lazysf2-bot PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
+target_link_libraries(lazysf2-bot PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 set_target_properties(lazysf2-bot PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # Converts a recorded host stream to Tacview ACMI text (console, developer tool, not shipped).
