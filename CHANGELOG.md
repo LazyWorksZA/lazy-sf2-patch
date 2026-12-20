@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Developer change:** the `LAZYSF2_HOST` and `LAZYSF2_CONNECT` developer network modes are removed. Setting them does nothing now. Use the lobby, `lazysf2-bot` and `lazysf2-net-tests botloop`. `LAZYSF2_PASSWORD` stays for the bot.
+
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.

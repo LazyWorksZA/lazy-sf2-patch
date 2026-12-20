@@ -64,7 +64,7 @@ struct HostCounters {
 };
 
 /// <summary>
-/// Parses LAZYSF2_HOST: "port" or "address:port", the address a numeric IPv4 one (default 127.0.0.1) and the port
+/// Parses a host spec: "port" or "address:port", the address a numeric IPv4 one (default 127.0.0.1) and the port
 /// 1..65535. Writes the address to addr (cap bytes) and the port to *port. False for anything else.
 /// </summary>
 bool parse_host_spec(const char* spec, char* addr, size_t cap, uint16_t* port);

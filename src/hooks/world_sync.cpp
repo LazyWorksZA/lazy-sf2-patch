@@ -118,7 +118,7 @@ std::wstring g_session_dir;       // lobby session: where the world files go whe
 char g_lobby_callsign[16] = {};   // a joined lobby session: this pilot's callsign for the roster
 uint32_t g_lobby_hash = 0;        // ... and its content hash (0: no lobby)
 std::wstring g_load_path;         // LAZYSF2_WORLD_LOAD, full path
-bool g_join = false;              // LAZYSF2_WORLD_JOIN=1 (with LAZYSF2_CONNECT): fetch the host's mission in menus
+bool g_join = false;              // a joined lobby session: fetch the host's mission in menus
 bool g_seat_from_env = false;     // LAZYSF2_WORLD_SEAT was given: it wins over the host's seat
 uint32_t g_tag = 0;               // join: this launch's world tag (the host keys our seat by it)
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
@@ -4270,26 +4270,6 @@ void world_install() {
             "and local damage to REMOTEOBJECT objects is blocked");
     }
     install_save_load();
-    if (env_set(L"LAZYSF2_WORLD_JOIN")) {
-        char host[64] = {};
-        uint16_t port = 0;
-        if (g_mode != Mode::Off) {
-            LOG("world: join off (LAZYSF2_WORLD_SAVE or LAZYSF2_WORLD_LOAD is set too)");
-        } else if (!client_connect_target(host, sizeof(host), &port)) {
-            LOG("world: join off (it needs client mode: LAZYSF2_CONNECT)");
-        } else {
-            g_join = true;
-            LARGE_INTEGER qpc{};
-            QueryPerformanceCounter(&qpc);
-            g_tag = (static_cast<uint32_t>(qpc.QuadPart) ^ static_cast<uint32_t>(qpc.QuadPart >> 32) ^
-                     (GetCurrentProcessId() << 12)) | 1u;  // never 0
-            g_mode = Mode::Load;  // the fetched file is loaded at the New page's Accept, as for LAZYSF2_WORLD_LOAD
-            if (g_seat < 0) g_seat = 1;  // until the host suggests one
-            g_remote = true;  // the host owns the world: every other object is a remote copy (T4), driven by the stream
-            LOG("world: join mode: the host's mission is fetched from %s:%u in menus and flown at the next Accept",
-                host, static_cast<unsigned>(port));
-        }
-    }
 }
 
 void install_save_load() {

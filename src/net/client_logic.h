@@ -150,7 +150,7 @@ inline float heading_like(float original, double target) {
 constexpr bool may_send(bool welcomed, bool have_pong, bool on_hold) { return welcomed && have_pong && !on_hold; }
 
 /// <summary>
-/// Parses LAZYSF2_CONNECT, "host:port": the host a numeric IPv4 address or a name (letters, digits, '.', '-', at most
+/// Parses "host:port" (the lobby address): the host a numeric IPv4 address or a name (letters, digits, '.', '-', at most
 /// cap - 1 characters), the port 1..65535. False for anything else.
 /// </summary>
 inline bool parse_connect_spec(const char* spec, char* host, size_t cap, uint16_t* port) {

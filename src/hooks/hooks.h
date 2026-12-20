@@ -630,31 +630,14 @@ void lock_probe_request(int what);
 /// <summary>Step order (developer tool, step_order.cpp): logs once per player whether it steps before the other aircraft in a frame.</summary>
 void step_order_on_modules_loaded();
 
-/// <summary>
-/// Host mode (developer tool; src/net/host.cpp): LAZYSF2_HOST=port or address:port (default 127.0.0.1) makes the
-/// mod listen for clients over UDP (ENet) and drive one AI aircraft per client as its avatar. The variable needs the
-/// probe; a lobby session (host_session_start) does not. host_install() reads the variable once (DllMain, after
-/// install_probe_hooks());
-/// host_on_modules_loaded() starts the network thread and registers the step callback; host_shutdown() stops the
-/// thread and returns every avatar to the AI (DLL unload only).
-/// </summary>
-void host_install();
-void host_on_modules_loaded();
+/// <summary>Host session (src/net/host.cpp; started by the lobby through host_session_start). host_shutdown() stops the
+/// thread and returns every avatar to the AI (DLL unload only).</summary>
 void host_shutdown();
 /// <summary>True while any client holds an avatar. Puppet and replay refuse to start then, and the host refuses clients while one runs.</summary>
 bool host_has_clients();
 
-/// <summary>
-/// Client mode (developer tool; src/net/client.cpp): LAZYSF2_CONNECT=host:port makes the mod join a host once the
-/// player is airborne, move the own jet onto the host's wing (LAZYSF2_NET_JOIN=move, the default, or none), send its
-/// State at 20 Hz of host time and show the host and the other clients on AI aircraft. LAZYSF2_CALLSIGN names the
-/// player (default PLAYER). The variables need the probe (with LAZYSF2_HOST also set, both stay off); a lobby session
-/// (client_session_start) does not.
-/// client_install() reads the variables (DllMain, after host_install()); client_on_modules_loaded() registers the
-/// step callback; client_shutdown() ends the connection and gives the avatars back (DLL unload only).
-/// </summary>
-void client_install();
-void client_on_modules_loaded();
+/// <summary>Client session (src/net/client.cpp; started by the lobby through client_session_start). client_shutdown() ends
+/// the connection and gives the avatars back (DLL unload only).</summary>
 void client_shutdown();
 /// <summary>True from the client's Welcome until its session ends. Any thread.</summary>
 bool client_welcomed();
@@ -667,8 +650,7 @@ bool client_welcomed();
 /// LAZYSF2_WORLD_SEED=n fixes the seed for a save. LAZYSF2_WORLD_SEAT=n puts the player in seat byte n (flight * 4 +
 /// member; n = 1 is "x-2" of the first flight) in every single mission. LAZYSF2_WORLD_REMOTE=1 makes every mission object but the player's
 /// REMOTEOBJECT after the start and blocks local damage to REMOTEOBJECT objects (the client's world).
-/// LAZYSF2_WORLD_JOIN=1 (client mode) fetches the host's mission in menus and flies it at the next Accept; a host
-/// with LAZYSF2_WORLD_SAVE serves the mission it flies. world_install() reads the variables (DllMain, after
+/// A lobby host with LAZYSF2_WORLD_SAVE serves the mission it flies. world_install() reads the variables (DllMain, after
 /// install_probe_hooks()); world_on_modules_loaded() hooks SingleMissionScreen.dll and SingleMission.dll images.
 /// </summary>
 void world_install();
@@ -676,7 +658,7 @@ void world_on_modules_loaded();
 
 /// <summary>
 /// Lobby sessions (net_session.cpp; menus only, the menu thread): start a host or a client and the shared world at run
-/// time, without the probe, and close them again. The variables (LAZYSF2_HOST, LAZYSF2_CONNECT, LAZYSF2_WORLD_*) win:
+/// time, without the probe, and close them again. The variables LAZYSF2_WORLD_* win:
 /// with them set, a start is refused with the reason in why.
 /// </summary>
 enum class NetRole { None, Host, Client };
@@ -821,7 +803,7 @@ void world_session_end();
 
 /// <summary>
 /// Host mode: the mission package (net/world_proto.h) to serve to clients that ask for it (T5). Any thread; kept
-/// until replaced, and handed to the network core once it runs. No-op without LAZYSF2_HOST.
+/// until replaced, and handed to the network core once it runs. No-op without a host session.
 /// </summary>
 /// flight, members and host_member describe the host's own flight, for the seat rule (net/world_proto.h assign_seat);
 /// flights are the mission's friendly flights, the lobby's seats.
@@ -1078,7 +1060,7 @@ int weapon_id_by_hash(uint16_t hash);
 int aircraft_remote_event(void* obj, int type, void* payload);
 /// <summary>An avatar was given back: no native fire on it is awaited any more.</summary>
 void weapons_forget_avatar(const void* avatar);
-/// <summary>Client mode: the host address and port from LAZYSF2_CONNECT; false when client mode is off.</summary>
+/// <summary>Client mode: the host address and port of the running client session; false when there is none.</summary>
 bool client_connect_target(char* host, size_t cap, uint16_t* port);
 /// <summary>True if the environment variable is set to a non-empty value (an empty one counts as unset).</summary>
 inline bool env_set(const wchar_t* name) {

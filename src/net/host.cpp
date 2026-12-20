@@ -1,5 +1,4 @@
-// Host mode (developer tool, part of the probe): remote clients drive AI aircraft as avatars. Inert unless
-// LAZYSF2_HOST is set and the probe is on. Runs on the game thread; the network thread (host_core.cpp) owns ENet.
+// Host session (started by the lobby): remote clients drive AI aircraft as avatars. Runs on the game thread; the network thread (host_core.cpp) owns ENet.
 // The avatars themselves (taking, writing, giving back) are in hooks/remote_avatar.cpp, the smoothing in RemoteJet.
 #include <windows.h>
 
@@ -43,17 +42,16 @@ enum ByeReason : uint8_t { kByeNone = 0, kByeBusy = 1, kByeNoAvatar = 2, kByeSes
 
 using avatar_logic::dist3;
 
-// Set by host_install() (LAZYSF2_HOST, for the process) or by a lobby session (host_session_start/stop, menus only:
+// Set by a lobby session (host_session_start/stop, menus only:
 // no step runs then, and the network thread copies the address at its start).
 std::atomic<bool> g_enabled{false};
-bool g_from_env = false;
 uint32_t g_lobby_hash = 0;  // a lobby session: the content hash (0: no lobby, the variables' flows)
 net::AuthKey g_key;  // the session's key (PBKDF2 of LAZYSF2_PASSWORD or the lobby's password over a fresh salt)
 char g_addr[48] = {};
 uint16_t g_port = 0;
 char g_callsign[17] = "HOST";  // LAZYSF2_CALLSIGN, printable ASCII; the wire field keeps 15 characters
 
-// The big objects live on the heap, created in host_on_modules_loaded() only when host mode is on (as globals
+// The big objects live on the heap, created by the first lobby session (as globals
 // they would bloat the DLL's .data). Never freed: a destructor at DLL unload could join a thread under the loader lock.
 net::HostCore* g_core = nullptr;
 // The published mission (T5), kept here because it can come before the core exists.
@@ -940,59 +938,6 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
 
 }  // namespace
 
-// LAZYSF2_PASSWORD as UTF-8 (the developer flows' session password), or empty.
-static std::string env_password() {
-    wchar_t w[128] = {};
-    const DWORD n = GetEnvironmentVariableW(L"LAZYSF2_PASSWORD", w, 128);
-    if (n == 0 || n >= 128) return {};
-    char u[512] = {};
-    const int m = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), u, sizeof(u) - 1, nullptr, nullptr);
-    std::string s = m > 0 ? std::string(u, static_cast<size_t>(m)) : std::string();
-    net::auth_wipe(w, sizeof(w));
-    net::auth_wipe(u, sizeof(u));
-    return s;
-}
-
-void host_install() {
-    wchar_t w[96] = {};
-    const DWORD n = GetEnvironmentVariableW(L"LAZYSF2_HOST", w, 96);
-    if (n == 0) {
-        LOG("net: host off");
-        return;
-    }
-    if (env_set(L"LAZYSF2_CONNECT")) {
-        LOG("net: host and client off (LAZYSF2_HOST and LAZYSF2_CONNECT are both set; set one)");
-        return;
-    }
-    if (!probe_output_dir()) {
-        LOG("net: host off (the probe is off: LAZYSF2_PROBE_DIR is not set or not valid)");
-        return;
-    }
-    char spec[96] = {};
-    bool ascii = n < 96;
-    for (DWORD i = 0; ascii && i < n; ++i) {
-        if (w[i] > 0x7e || w[i] < 0x20) ascii = false;
-        spec[i] = static_cast<char>(w[i]);
-    }
-    if (!ascii || !net::parse_host_spec(spec, g_addr, sizeof(g_addr), &g_port)) {
-        LOG("net: host off (LAZYSF2_HOST must be a port, or a numeric IPv4 address and a port: 127.0.0.1:7777)");
-        return;
-    }
-    wchar_t cs[32] = {};
-    const DWORD nc = GetEnvironmentVariableW(L"LAZYSF2_CALLSIGN", cs, 32);
-    if (nc > 0 && nc < 32) avatar_logic::to_ascii(g_callsign, sizeof(g_callsign), cs);
-    if (!g_callsign[0]) std::snprintf(g_callsign, sizeof(g_callsign), "HOST");
-    std::string password = env_password();
-    const bool keyed = net::make_host_key(password, &g_key);
-    net::auth_wipe(password);
-    if (!keyed) {
-        LOG("net: host off (a session password is required: set LAZYSF2_PASSWORD)");
-        return;
-    }
-    g_from_env = true;
-    g_enabled = true;
-}
-
 namespace {
 
 // Creates the per-session objects (a fresh core each session: its queues and mission start empty) and registers
@@ -1048,12 +993,6 @@ bool start_running() {
 }
 
 }  // namespace
-
-void host_on_modules_loaded() {
-    static std::atomic<bool> once{false};
-    if (!g_from_env || once.exchange(true)) return;
-    start_running();
-}
 
 bool host_configured() { return g_enabled.load(); }
 
@@ -1150,10 +1089,6 @@ void host_lobby_launch(uint32_t launch_seq) {
 
 bool host_session_start(const char* addr, uint16_t port, const char* callsign, const std::string& password,
                         uint32_t content_hash, const char** why) {
-    if (g_from_env) {
-        *why = "LAZYSF2_HOST is set for this launch";
-        return false;
-    }
     if (g_enabled.load() || g_running.load()) {
         *why = "a host session is already running";
         return false;
@@ -1186,7 +1121,7 @@ bool host_session_port(uint16_t* port, bool* failed) {
 }
 
 void host_session_stop() {
-    if (g_from_env || !g_running.exchange(false)) return;
+    if (!g_running.exchange(false)) return;
     g_core->stop(false);  // joins the network thread: it disconnects every peer and stops ENet
     // Menus: no step runs, and the aircraft of the last flight are gone (check_live finds none), so the avatars are
     // only forgotten.

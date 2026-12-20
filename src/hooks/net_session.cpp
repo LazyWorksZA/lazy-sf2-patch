@@ -1,5 +1,5 @@
 // Network sessions started and stopped at run time by the lobby (menus only): the host or client, the shared world,
-// and the trackers they need. LAZYSF2_HOST/CONNECT and the LAZYSF2_WORLD_* variables still configure a launch and win
+// and the trackers they need. The LAZYSF2_WORLD_* variables still configure a launch and win
 // over the lobby. World files go to %LOCALAPPDATA%\LazySF2Patch\Session (the probe folder while the probe is on) and are
 // deleted when the session closes.
 #include <windows.h>
@@ -98,23 +98,11 @@ bool net_session_wrong_password() { return g_role.load() == NetRole::Client && w
 bool net_session_host_unknown() { return g_role.load() == NetRole::Client && world_fetch_host_unknown(); }
 bool net_session_wanted() { return g_role.load() != NetRole::None; }
 
-// The variables configured host or client mode for this launch: the lobby stays out of it.
-static bool env_session(std::string* why) {
-    char host[64];
-    uint16_t port = 0;
-    if (host_configured() || client_connect_target(host, sizeof(host), &port)) {
-        *why = "LAZYSF2_HOST or LAZYSF2_CONNECT is set for this launch";
-        return true;
-    }
-    return false;
-}
-
 bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why) {
     if (g_role.load() != NetRole::None) {
         *why = "a session is already open";
         return false;
     }
-    if (env_session(why)) return false;
     if (!prepare_dir(why)) return false;
     const char* reason = "";
     if (!host_session_start("0.0.0.0", port, callsign, password, content_hash(), &reason)) {
@@ -138,7 +126,6 @@ bool net_session_join(const char* host, uint16_t port, const char* callsign, con
         *why = "a session is already open";
         return false;
     }
-    if (env_session(why)) return false;
     if (!prepare_dir(why)) return false;
     const char* reason = "";
     if (!client_session_start(host, port, callsign, password, &reason)) {

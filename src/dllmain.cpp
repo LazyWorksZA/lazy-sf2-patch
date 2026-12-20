@@ -62,8 +62,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             ok &= LazyWorks::SF2Patch::hooks::install_menu_hooks();
             ok &= LazyWorks::SF2Patch::hooks::install_focus_hooks();
             LazyWorks::SF2Patch::hooks::install_probe_hooks();  // reads LAZYSF2_PROBE_DIR once; no hooks yet
-            LazyWorks::SF2Patch::hooks::host_install();         // reads LAZYSF2_HOST once; no threads yet
-            LazyWorks::SF2Patch::hooks::client_install();       // reads LAZYSF2_CONNECT once; no threads yet
             LazyWorks::SF2Patch::hooks::world_install();        // reads LAZYSF2_WORLD_SAVE/LOAD once; no hooks yet
             ok &= LazyWorks::SF2Patch::hooks::install_module_watch();
             s = MH_EnableHook(MH_ALL_HOOKS);
