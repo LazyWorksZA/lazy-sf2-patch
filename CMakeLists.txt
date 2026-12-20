@@ -292,7 +292,7 @@ add_executable(lazysf2-net-tests
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
-target_include_directories(lazysf2-net-tests PRIVATE src tools tools/bot "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
@@ -339,3 +339,15 @@ target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
 target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# The netcode DLL, loaded by the game through [System] NetworkLayerDLL. Not next to the winmm proxy, and it must not import winmm.
+add_library(lazysf2-netdll SHARED
+    src/netdll/netdll_main.cpp
+    src/netdll/netdll_log.cpp
+)
+target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
+target_link_libraries(lazysf2-netdll PRIVATE minhook::minhook)
+set_target_properties(lazysf2-netdll PROPERTIES OUTPUT_NAME LazySF2PatchNet
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/net")

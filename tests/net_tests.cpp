@@ -27,6 +27,7 @@
 
 #include "hooks/player_epoch.h"
 #include "log_history_logic.h"
+#include "netdll_logic.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
@@ -18908,6 +18909,14 @@ void mod_screen_splice_tests() {
     expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
 }
 
+void netdll_logic_tests() {
+    tprintf("netdll logic\n");
+    namespace nd = LazyWorks::SF2Patch::netdll;
+    expect(std::string(nd::event_line(nd::Event::InitDLL)) == "netdll: InitDLL", "netdll: InitDLL line");
+    expect(std::string(nd::event_line(nd::Event::ExitDLL)) == "netdll: ExitDLL", "netdll: ExitDLL line");
+    expect(std::string(nd::event_line(nd::Event::Unload)) == "netdll: DLL_PROCESS_DETACH (unload)", "netdll: unload line");
+}
+
 void device_slots_tests() {
     using namespace LazyWorks::SF2Patch::hooks::devslots;
     namespace acmi = LazyWorks::SF2Patch::acmi;
@@ -20000,6 +20009,7 @@ int main(int argc, char** argv) {
     lobby_fetch_under_latency();
     player_epoch_tests();
     host_difficulty_tests();
+    netdll_logic_tests();
     device_slots_tests();
     joy_proxy_tests();
     device_hotplug_tests();
