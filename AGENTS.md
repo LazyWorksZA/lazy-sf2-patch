@@ -17,7 +17,7 @@ These locations differ per machine, so this repo doesn't name them: the game ins
 1. **Never put game files in the repo.** That includes ThirdWire binaries, `.cat` contents, extracted inis, STR files, textures, the EULA text and decompiled game code.
    - `.gitignore` covers the common cases, but check `git status` before every commit.
    - Notes describe behaviour and give RVAs. Paraphrase instead of pasting decompiled code (EULA 3(d)).
-2. **Never patch the game on disk.** No byte patches to the exe or DLLs, and no edits to game ini or cat files that you leave behind.
+2. **Never patch the game on disk.** No byte patches to the exe or DLLs, and no edits to game ini or cat files that you leave behind. The one exception: the installer (`scripts/install.ps1` and the helper) may set keys in game ini files, such as `[System] NetworkLayerDLL` in `StrikeFighters2.ini`, when it records them and undoes them on uninstall (only while the key still holds our value; a key naming another DLL is left alone).
    - The mod may only add its own files to the game folder, and must list them in `lazysf2.manifest.txt` (see `scripts/install.ps1`). Running `scripts/uninstall.ps1` must return the folder to stock.
    - Temporary experiments on a game file must be restored from the game backup, then hash-checked.
 3. **Test against the original install. Don't run a copy of the game.** EULA 3(b) allows copies only as backups. The game backup exists only to restore files.

@@ -17,7 +17,11 @@ public static class ModInstaller
     // uninstall also removes one left by an older version.
     public const string ExporterRelPath = @"Core\LazySF2PatchTacview.dll";
     const string ExporterName = "LazySF2PatchTacview";
-    static readonly string[] ManagedFiles = [DllName, ExporterRelPath, "lazysf2.ini", "lazysf2.log", "lazysf2-tacview.log", ManifestName];
+    public const string NetDllRelPath = @"Core\LazySF2PatchNet.dll";
+    public const string LobbyCatRelPath = @"Menu\LazySF2PatchLobby.cat";
+    const string NetDllName = "LazySF2PatchNet";
+    const string GameIniName = "StrikeFighters2.ini";
+    static readonly string[] ManagedFiles = [DllName, ExporterRelPath, NetDllRelPath, LobbyCatRelPath, "lazysf2.ini", "lazysf2.log", "lazysf2-tacview.log", ManifestName];
 
     public enum State { GameNotFound, NotInstalled, Installed, Outdated, Foreign }
     public enum Result { Ok, AccessDenied, Foreign, GameNotFound, Failed }
@@ -29,6 +33,12 @@ public static class ModInstaller
     /// <summary>The exporter DLL shipped with this version of the manager.</summary>
     public static string PayloadExporterDll => Path.Combine(AppContext.BaseDirectory, "payload", "LazySF2PatchTacview.dll");
 
+    /// <summary>The netcode DLL shipped with this version of the manager.</summary>
+    public static string PayloadNetDll => Path.Combine(AppContext.BaseDirectory, "payload", NetDllName + ".dll");
+
+    /// <summary>The lobby archive shipped with this version of the manager; it may not exist yet.</summary>
+    public static string PayloadLobbyCat => Path.Combine(AppContext.BaseDirectory, "payload", "LazySF2PatchLobby.cat");
+
     /// <summary>The current user's game Options.ini (Saved Games), or null if the folder is unknown.</summary>
     public static string? DefaultOptionsIni()
     {
@@ -39,23 +49,24 @@ public static class ModInstaller
     /// <summary>The game folder (see <see cref="GameLocator"/> for the places and their order), or null. Logs each place tried.</summary>
     public static string? FindGameDir(Action<string> log) => GameLocator.Find(new SystemGameEnvironment(), log);
 
-    public static State GetState(string? gameDir) => GetState(gameDir, PayloadDll, PayloadExporterDll);
+    public static State GetState(string? gameDir) => GetState(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll);
 
-    internal static State GetState(string? gameDir, string payloadDll, string payloadExporter)
+    internal static State GetState(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null)
     {
         if (gameDir == null) return State.GameNotFound;
         string dll = Path.Combine(gameDir, DllName);
         bool ours = File.Exists(Path.Combine(gameDir, ManifestName));
         if (!File.Exists(dll)) return State.NotInstalled;
         if (!ours) return State.Foreign;
-        bool current = SameContent(dll, payloadDll) && SameContent(Path.Combine(gameDir, ExporterRelPath), payloadExporter);
+        bool current = SameContent(dll, payloadDll) && SameContent(Path.Combine(gameDir, ExporterRelPath), payloadExporter)
+            && (payloadNet == null || SameContent(Path.Combine(gameDir, NetDllRelPath), payloadNet));
         return current ? State.Installed : State.Outdated;
     }
 
-    public static Result Install(string? gameDir) => Install(gameDir, PayloadDll, PayloadExporterDll);
+    public static Result Install(string? gameDir) => Install(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll, PayloadLobbyCat);
 
     // The payload path is a parameter so tests can run Install without the shipped payload folder.
-    internal static Result Install(string? gameDir, string payloadDll, string payloadExporter)
+    internal static Result Install(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null, string? payloadCat = null)
     {
         if (gameDir == null) return Result.GameNotFound;
         if (HasReparsePoint(gameDir)) return Result.Failed;
@@ -89,7 +100,18 @@ public static class ModInstaller
             Directory.CreateDirectory(core);
             if (HasReparsePoint(gameDir)) return Result.Failed;
             BeforeCoreWrite?.Invoke(core);
-            return ReplaceFile(Path.Combine(gameDir, ExporterRelPath), exporter, core, Path.Combine(realGame, "Core")) ? Result.Ok : Result.Failed;
+            if (!ReplaceFile(Path.Combine(gameDir, ExporterRelPath), exporter, core, Path.Combine(realGame, "Core"))) return Result.Failed;
+            if (payloadNet != null && !ReplaceFile(Path.Combine(gameDir, NetDllRelPath), File.ReadAllBytes(payloadNet), core, Path.Combine(realGame, "Core"))) return Result.Failed;
+            // The lobby archive is built by a later step; without one in the payload nothing is made or logged.
+            if (payloadCat != null && File.Exists(payloadCat))
+            {
+                string menu = Path.Combine(gameDir, "Menu");
+                Directory.CreateDirectory(menu);
+                if (HasReparsePoint(gameDir)) return Result.Failed;
+                if (!ReplaceFile(Path.Combine(gameDir, LobbyCatRelPath), File.ReadAllBytes(payloadCat), menu, Path.Combine(realGame, "Menu"))) return Result.Failed;
+            }
+            if (payloadNet != null) SetNetworkKey(gameDir, realGame, LogSink);
+            return Result.Ok;
         }
         catch (UnauthorizedAccessException) { return Result.AccessDenied; }
         catch (IOException) { return Result.Failed; }  // e.g. someone recreated the name, or the game holds the file
@@ -173,7 +195,8 @@ public static class ModInstaller
             if (managed == null) continue;
             string path = Path.GetFullPath(Path.Combine(gameDir, managed));
             string? parent = Path.GetDirectoryName(path);
-            string expectedParent = managed.Equals(ExporterRelPath, StringComparison.OrdinalIgnoreCase) ? Path.Combine(root, "Core") : root;
+            string? sub = Path.GetDirectoryName(managed);
+            string expectedParent = string.IsNullOrEmpty(sub) ? root : Path.Combine(root, sub);
             if (parent == null || !TrimSeparators(parent).Equals(expectedParent, StringComparison.OrdinalIgnoreCase)) continue;
             if (File.Exists(path) && !result.Contains(path, StringComparer.OrdinalIgnoreCase)) result.Add(path);
         }
@@ -197,8 +220,11 @@ public static class ModInstaller
                 if (TrimSeparators(d).Equals(root, StringComparison.OrdinalIgnoreCase)) break;
                 if (Directory.Exists(d) && new DirectoryInfo(d).Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
             }
-            var core = new DirectoryInfo(Path.Combine(full, "Core"));
-            if (core.Exists && core.Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+            foreach (string sub in new[] { "Core", "Menu" })
+            {
+                var d = new DirectoryInfo(Path.Combine(full, sub));
+                if (d.Exists && d.Attributes.HasFlag(FileAttributes.ReparsePoint)) return true;
+            }
             foreach (string name in ManagedFiles)
             {
                 var fi = new FileInfo(Path.Combine(full, name));
@@ -235,7 +261,66 @@ public static class ModInstaller
         catch (IOException) { result = Result.Failed; }
         // Also when a file is left (an elevated delete may follow): the key must not name a missing DLL.
         if (optionsIni != null) ClearExporterKey(optionsIni, log ?? (_ => { }));
+        ClearNetworkKey(gameDir, log ?? LogSink);
         return result;
+    }
+
+    /// <summary>
+    /// Sets <c>[System] NetworkLayerDLL</c> in the game folder's StrikeFighters2.ini to our DLL when it is empty
+    /// or missing. A key naming another DLL is left alone and logged as "multiplayer off". The write goes through
+    /// the same handle-checked replace as the files. Never throws.
+    /// </summary>
+    static void SetNetworkKey(string gameDir, string realGame, Action<string> log)
+    {
+        string ini = Path.Combine(gameDir, GameIniName);
+        try
+        {
+            if (!File.Exists(ini)) { log($"network key: {GameIniName} not found, multiplayer off"); return; }
+            if (new FileInfo(ini).Attributes.HasFlag(FileAttributes.ReparsePoint)) { log($"network key: {GameIniName} is a link, multiplayer off"); return; }
+            byte[] bytes = File.ReadAllBytes(ini);
+            var o = GameIni.SetKey(bytes, "System", "NetworkLayerDLL", NetDllName, NetKeyIsOurs, out byte[] output);
+            switch (o)
+            {
+                case GameIni.Outcome.Foreign: log("network key: [System] NetworkLayerDLL names another DLL, left alone; multiplayer off"); return;
+                case GameIni.Outcome.AlreadySet: log("network key: [System] NetworkLayerDLL already names our DLL"); return;
+            }
+            if (!ReplaceFile(ini, output, gameDir, realGame)) { log($"network key: could not write {GameIniName}, multiplayer off"); return; }
+            log("network key: set [System] NetworkLayerDLL");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log($"network key: could not set NetworkLayerDLL: {e.GetType().Name}: {e.Message}; multiplayer off");
+        }
+    }
+
+    /// <summary>Empties <c>[System] NetworkLayerDLL</c> when it still names our DLL. Never throws.</summary>
+    static void ClearNetworkKey(string gameDir, Action<string> log)
+    {
+        string ini = Path.Combine(gameDir, GameIniName);
+        try
+        {
+            if (!File.Exists(ini)) return;
+            if (new FileInfo(ini).Attributes.HasFlag(FileAttributes.ReparsePoint)) { log($"network key: {GameIniName} is a link, left alone"); return; }
+            string? realGame = Native.FinalDirectoryPath(gameDir);
+            if (realGame == null) { log("network key: game folder path not resolved, left alone"); return; }
+            var o = GameIni.ClearKey(File.ReadAllBytes(ini), "System", "NetworkLayerDLL", NetKeyIsOurs, out byte[] output);
+            if (o != GameIni.Outcome.Cleared) { log("network key: NetworkLayerDLL does not name our DLL, left as is"); return; }
+            log(ReplaceFile(ini, output, gameDir, realGame) ? "network key: cleared [System] NetworkLayerDLL" : $"network key: could not write {GameIniName}");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log($"network key: could not clear NetworkLayerDLL: {e.GetType().Name}: {e.Message}");
+        }
+    }
+
+    /// <summary>True if the NetworkLayerDLL value names our DLL: same rule as the exporter key.</summary>
+    public static bool NetKeyIsOurs(string value)
+    {
+        value = value.Trim(' ');
+        int slash = value.LastIndexOfAny(['\\', '/']);
+        if (slash >= 0) value = value[(slash + 1)..];
+        return value.Equals(NetDllName, StringComparison.OrdinalIgnoreCase)
+            || value.Equals(NetDllName + ".dll", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
