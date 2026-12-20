@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 
+#include "acmi/live_objects.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/brief_deco.h"
 #include "hooks/brief_map.h"
@@ -396,57 +397,25 @@ void probe_on_modules_loaded();
 
 /// <summary>
 /// Aircraft tracker (aircraft_track.cpp): runs on every module load and, whenever an AircraftObject.dll image
-/// appears, installs the constructor, destructor and Update hooks if a client needs them (the probe, or the
-/// Tacview Recording setting). Re-hooks after the DLL is reloaded.
+/// appears, installs the constructor, destructor and Update hooks if the probe needs them. Re-hooks after the DLL is reloaded.
 /// </summary>
 void aircraft_track_on_modules_loaded();
 /// <summary>
-/// Game thread, when an Options page is left: installs or removes the hooks as the setting and probe
-/// require. A setting change never applies mid-flight.
+/// Game thread, when an Options page is left: installs or removes the hooks as the probe
+/// requires. A setting change never applies mid-flight.
 /// </summary>
 void aircraft_track_reevaluate();
 /// <summary>True while the tracking hooks are installed.</summary>
 bool aircraft_track_active();
-/// <summary>Why the hooks are installed: the probe, the setting, or both. Meaningful only while active.</summary>
+/// <summary>Why the hooks are installed: only the probe needs them. Meaningful only while active.</summary>
 bool aircraft_track_for_probe();
-bool aircraft_track_for_tacview();
 
-/// <summary>
-/// Tacview recorder (tacview_recorder.cpp): with Options > Other > Tacview Recording On, writes each flight to
-/// Saved Games\ThirdWire\&lt;exe&gt;\Tacview\SF2 &lt;date time&gt;.acmi from a writer thread (packed to .zip.acmi afterwards). Registers the sim step
-/// callback once.
-/// </summary>
-void tacview_recorder_on_modules_loaded();
-/// <summary>Game thread, an Options page was left: closes the recording of a flight that has ended.</summary>
-void tacview_recorder_menu_moment();
-/// <summary>
-/// Called by the tracker (any thread, after releasing its lock) when the aircraft table has just become
-/// empty. On the recording's game thread it closes the recording at once (final frame, log line); on any other thread it sets a flag that
-/// the next step or menu moment acts on.
-/// </summary>
-void tacview_recorder_table_empty();
-/// <summary>DllMain detach: closes the file. At process exit it also writes what the dead writer left in its ring.</summary>
-void tacview_recorder_shutdown(bool process_exit);
-/// <summary>
-/// Developer (probe hotkey thread, Ctrl+Shift+X): asks the recorder to set the damage of the nearest structure it
-/// watches (drawn, not destroyed) to destroyed at the next player step, so the destruction poll records it.
-/// </summary>
-void tacview_destroy_nearest_request();
 /// <summary>Sim step hooks (sim_hooks.cpp); the tracker calls these after its own build check.</summary>
 bool sim_install(HMODULE aircraft_dll);
 void sim_remove(HMODULE aircraft_dll);
 
-/// <summary>One live aircraft object, as seen by probe_with_aircraft(). Pointers are valid only inside the callback.</summary>
-struct LiveAircraft {
-    void* obj;
-    const wchar_t* name;     // the constructor's name argument, at most 63 characters
-    unsigned long long seq;  // construction sequence number: unique, increasing, never reused (an address can be)
-    bool is_player;          // the first aircraft constructed since the table was last empty; at most one entry, and
-                             // none once the player is destroyed. The only "which is the player" test to use.
-    AircraftSide side;       // FRIENDLY/ENEMY/NEUTRAL flag bit read when sampled; Unknown if the masks are not known
-    unsigned long long created_ms;  // GetTickCount64() at construction: diagnostics only, never identity
-    const char* type_name;   // aircraft type as ASCII (e.g. "F-100D"), at most 31 characters; empty when unknown
-};
+using acmi::LiveAircraft;
+using acmi::LiveWeapon;
 /// <summary>
 /// The tracker's sequence number of the live aircraft at obj, or 0 if none or tracking is off. Takes the
 /// table lock shared; the caller must not hold the weapon table's lock.
@@ -459,15 +428,6 @@ bool aircraft_side_masks(uint32_t* friendly, uint32_t* enemy, uint32_t* neutral)
 /// returns. The callback must not log or do file I/O. The table is empty unless tracking is active.
 /// </summary>
 void probe_with_aircraft(void (*callback)(const LiveAircraft* list, size_t count, void* ctx), void* ctx);
-/// <summary>One live weapon (missile, bomb or rocket in flight), as seen by probe_with_weapons().</summary>
-struct LiveWeapon {
-    void* obj;
-    const char* name;                // weapon type name as ASCII, at most 63 characters (may be empty)
-    unsigned long long seq;          // the weapon tracker's own sequence number: unique, increasing, never reused
-    unsigned char weapon_class;      // WeaponClass
-    unsigned long long parent_seq;   // the shooting aircraft's seq (LiveAircraft::seq), or 0 if unknown
-    AircraftSide side;               // Unknown if neither flag bit is set or masks are unknown
-};
 /// <summary>
 /// Weapon tracker (weapon_track.cpp): follows weapons from release, under the same enable rule and calling
 /// pattern as the aircraft tracker (module watch; reevaluate is called by aircraft_track_reevaluate()).

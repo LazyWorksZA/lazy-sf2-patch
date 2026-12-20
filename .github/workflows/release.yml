@@ -109,6 +109,7 @@ jobs:
         run: |
           $out = New-Item -ItemType Directory -Force dist
           Copy-Item build/Release/winmm.dll $out
+          Copy-Item build/Release/LazySF2PatchTacview.dll $out
           # Velopack names its files after the package id; publish them under the product name and version.
           Copy-Item installer/Releases/LazySF2Patch-win.msi (Join-Path $out 'Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi')
           Copy-Item installer/Releases/LazySF2Patch-win-Setup.exe (Join-Path $out 'Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe')
@@ -128,6 +129,7 @@ jobs:
         with:
           subject-path: |
             dist/winmm.dll
+            dist/LazySF2PatchTacview.dll
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip
@@ -162,4 +164,4 @@ jobs:
           $pre = if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '--latest' }
           gh release create '${{ steps.ver.outputs.tag }}' --title 'Lazy SF2 Patch ${{ steps.ver.outputs.version }}' `
             --notes-file notes.md --verify-tag $pre `
-            dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip dist/winmm.dll dist/SHA256SUMS.txt
+            dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip dist/winmm.dll dist/LazySF2PatchTacview.dll dist/SHA256SUMS.txt

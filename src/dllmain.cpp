@@ -51,6 +51,8 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
                 LOG("LAZYSF2_DISABLE=1: hooks not installed");
                 return TRUE;
             }
+            // Before the game reads Options.ini (it builds its settings tree before it creates the window).
+            LazyWorks::SF2Patch::config::apply_exporter_key_early();
             make_dpi_aware();  // before the game creates any window
             MH_STATUS s = MH_Initialize();
             if (s != MH_OK) {
@@ -72,7 +74,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             LazyWorks::SF2Patch::hooks::cursor_clip_release_at_exit();
             LazyWorks::SF2Patch::hooks::probe_shutdown();
             LazyWorks::SF2Patch::hooks::device_bindings_shutdown(reserved != nullptr);
-            LazyWorks::SF2Patch::hooks::tacview_recorder_shutdown(reserved != nullptr);  // also at process exit: the file stays readable
             if (reserved == nullptr) {  // FreeLibrary, not process exit
                 LazyWorks::SF2Patch::hooks::host_difficulty_restore("exit");
                 LazyWorks::SF2Patch::hooks::host_shutdown();

@@ -131,11 +131,38 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_vs_full.h" VsFull vs_
 lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_mask.h" PsMask ps_4_0 g_ps_mask)
 lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsRestore ps_4_0 g_ps_restore)
 
+# Code shared by winmm.dll and the Tacview exporter DLL (LazySF2PatchTacview.dll): the log, settings, the ACMI writer and
+# the game-side readers. MinHook is only on the include path for hook_util.h's is_expected_build; nothing here links it.
+add_library(lazysf2_shared STATIC
+    src/log.cpp
+    src/config.cpp
+    src/hooks/game_files.cpp
+    src/hooks/wic_jpeg.cpp
+    src/hooks/terrain_export.cpp
+    src/hooks/mission_areas.cpp
+    src/hooks/ground_roles.cpp
+    src/hooks/world_walk.cpp
+    src/acmi/acmi_format.cpp
+    src/acmi/tacview_core.cpp
+    src/acmi/object_types.cpp
+    src/acmi/tacview_terrain.cpp
+    src/acmi/tacview_writer.cpp
+    src/acmi/acmi_zip.cpp
+    src/acmi/terrain_texture.cpp
+    src/acmi/airfields.cpp
+    src/acmi/ini.cpp
+    src/acmi/ground_table.cpp
+)
+target_compile_features(lazysf2_shared PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_shared PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(lazysf2_shared PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_shared PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_include_directories(lazysf2_shared PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(lazysf2_shared PUBLIC miniz::miniz ole32 uuid shell32)
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
-    src/config.cpp
-    src/log.cpp
     src/monitors.cpp
     src/proxy/proxy.cpp
     src/proxy/winmm.def
@@ -180,23 +207,6 @@ add_library(lazysf2 SHARED
     src/hooks/msn_units.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
-    src/hooks/tacview_recorder.cpp
-    src/hooks/terrain_export.cpp
-    src/hooks/game_files.cpp
-    src/hooks/wic_jpeg.cpp
-    src/hooks/world_walk.cpp
-    src/hooks/ground_roles.cpp
-    src/hooks/mission_areas.cpp
-    src/acmi/acmi_format.cpp
-    src/acmi/tacview_core.cpp
-    src/acmi/object_types.cpp
-    src/acmi/tacview_terrain.cpp
-    src/acmi/tacview_writer.cpp
-    src/acmi/acmi_zip.cpp
-    src/acmi/terrain_texture.cpp
-    src/acmi/airfields.cpp
-    src/acmi/ini.cpp
-    src/acmi/ground_table.cpp
     src/hooks/probe_hooks.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
@@ -248,14 +258,26 @@ target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
 # are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
-target_link_libraries(lazysf2 PRIVATE minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
 # ws2_32 is delay-loaded: it is only touched by ENet (enet_initialize, on the network thread, which only exists in
 # host mode), so a player with host mode off never has it loaded into the game.
 target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
 
+# The Tacview exporter: the game loads this DLL itself (Options.ini [MotionExporter] ExporterDLL). No MinHook.
+add_library(lazysf2_exporter SHARED
+    src/exporter/exporter_main.cpp
+    src/exporter/recorder.cpp
+    src/exporter/exporter.def
+)
+set_target_properties(lazysf2_exporter PROPERTIES OUTPUT_NAME LazySF2PatchTacview)
+target_compile_options(lazysf2_exporter PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_exporter PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
+target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
+
 # Network protocol and host-core tests (console, not shipped, no game needed). ENet comes from vcpkg.
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
+    src/log.cpp
     src/net/protocol.cpp
     src/net/auth.cpp
     src/net/aead.cpp

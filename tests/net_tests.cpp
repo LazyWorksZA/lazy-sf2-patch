@@ -38,9 +38,11 @@
 #include "text_codec.h"
 #include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
+#include "acmi/object_ids.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
+#include "log.h"
 #include "acmi/terrain_texture.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/traffic_line.h"
@@ -74,6 +76,8 @@
 #include "hooks/world_walk_logic.h"
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
+#include "exporter_key.h"
+#include "exporter/recorder_session_logic.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
@@ -2726,11 +2730,9 @@ void tracker_logic_tests() {
     using LazyWorks::SF2Patch::hooks::classify_side;
     using LazyWorks::SF2Patch::hooks::tracking_wanted;
     tprintf("tracker logic\n");
-    // The enable rule: hooks only if the probe is on or Tacview Recording is on.
-    expect(!tracking_wanted(false, false), "enable rule: neither client -> nothing hooked");
-    expect(tracking_wanted(true, false), "enable rule: probe -> hooked");
-    expect(tracking_wanted(false, true), "enable rule: Tacview Recording -> hooked");
-    expect(tracking_wanted(true, true), "enable rule: both -> hooked");
+    // The enable rule: hooks only if the probe is on.
+    expect(!tracking_wanted(false), "enable rule: no probe -> nothing hooked");
+    expect(tracking_wanted(true), "enable rule: probe -> hooked");
     // Side classification against three single-bit masks.
     const uint32_t fr = 0x100, en = 0x200, ne = 0x400;
     expect(classify_side(0x1 | fr, fr, en, ne) == AircraftSide::Friendly, "side: friendly bit");
@@ -3366,6 +3368,28 @@ void tacview_tests() {
         s = ground_step(m, 0x2000, true, -1, next);
         s = ground_step(m, 0x3000, false, 5, next);
         expect(!s.destroyed && !m.live, "ground identity: a replaced object gives no event");
+
+        {  // a finished object is reported once, only if the walk gave it an id before
+            using LazyWorks::SF2Patch::acmi::ObjectIds;
+            using LazyWorks::SF2Patch::acmi::SlotKey;
+            ObjectIds ids;
+            int dummy1 = 0, dummy2 = 0;
+            const SlotKey k{1, 4, &dummy1};
+            bool inactive = false;
+            const uint64_t id = walk_slot_id(ids, k, true, &inactive);
+            expect(id == 1 && !inactive, "walk inactive: an active object gets an id");
+            ids.end_sample([](uint64_t) {});
+            const uint64_t again = walk_slot_id(ids, k, false, &inactive);
+            expect(again == id && inactive, "walk inactive: seen then inactive reports the same id, marked inactive");
+            ids.end_sample([](uint64_t) {});
+            expect(walk_slot_id(ids, k, false, &inactive) == 0, "walk inactive: nothing after the one report");
+            ids.end_sample([](uint64_t) {});
+            ObjectIds fresh;
+            expect(walk_slot_id(fresh, k, false, &inactive) == 0, "walk inactive: never seen and inactive gives nothing");
+            const uint64_t reuse = walk_slot_id(ids, k, true, &inactive);
+            expect(reuse != 0 && reuse != id && !inactive, "walk inactive: active again in the same slot gets a new id");
+            (void)dummy2;
+        }
 
         uint64_t cm_next = 1;
         SlotMem c;
@@ -19786,6 +19810,168 @@ void test_smart_scale_logic() {
     expect(farlist.size() == 0, "far list clear");
 }
 
+
+void test_object_ids() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0, c = 0;
+    auto no_gone = [](uint64_t) { expect(false, "ids: nothing should be gone"); };
+    {
+        ObjectIds ids;
+        uint64_t first = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        expect(first == 1, "ids_stable: first id is 1");
+        expect(ids.id_for({1, 7, &a}) == first, "ids_stable: same key, same id");
+        ids.end_sample(no_gone);
+    }
+    {
+        ObjectIds ids;
+        uint64_t old_id = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        uint64_t new_id = ids.id_for({1, 7, &b});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(new_id > old_id, "ids_new_object_in_reused_slot: new id");
+        expect(gone_count == 1 && gone_id == old_id, "ids_new_object_in_reused_slot: old id gone");
+    }
+    {
+        ObjectIds ids;
+        uint64_t x = ids.id_for({1, 1, &a});
+        uint64_t y = ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(x != y, "ids: group is part of the key");
+        ids.id_for({2, 1, &c});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(gone_count == 1 && gone_id == x, "ids_gone: reported once");
+        ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({1, 1, &a}) > y, "ids_gone: id never reused");
+        ids.end_sample([](uint64_t) {});
+    }
+    {
+        ObjectIds ids;
+        for (uint32_t i = 0; i < 1000; ++i) ids.id_for({0, i, &a});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({0, 1000, &a}) == 1001, "ids: grows without a cap");
+        ids.reset();
+        expect(ids.id_for({0, 0, &a}) == 1, "ids_reset: first id is 1 again");
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: no stale gone reports");
+    }
+    {
+        ObjectIds ids;
+        ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        ids.id_for({1, 7, &b});
+        ids.reset();
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: replaced slot is forgotten");
+    }
+}
+
+void test_parent_seq_for_shooter() {
+    using namespace LazyWorks::SF2Patch;
+    using hooks::parent_seq_for_shooter;
+    int a = 0, b = 0;
+    const uint8_t kAir = 3;
+    const auto id = [](uint32_t group, uint32_t slot) { return static_cast<int32_t>((group << 24) | slot); };
+    {
+        acmi::ObjectIds ids;
+        expect(parent_seq_for_shooter(ids, -1, kAir, &a) == 0, "parent seq: -1 is no shooter");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, nullptr) == 0, "parent seq: no object, no parent");
+        expect(parent_seq_for_shooter(ids, id(kAir + 1, 5), kAir, &a) == 0, "parent seq: other group is no aircraft");
+        expect(ids.id_for({kAir, 9, &b}) == 1, "parent seq: rejected shooters allocate no ids");
+    }
+    {
+        acmi::ObjectIds ids;
+        const uint64_t own = ids.id_for({kAir, 5, &a});
+        expect(own == 1 && parent_seq_for_shooter(ids, id(kAir, 5), kAir, &a) == own,
+               "parent seq: the shooter's own id");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, &b) != own, "parent seq: other object in the slot");
+        const uint64_t late = parent_seq_for_shooter(ids, id(kAir, 0xffffff), kAir, &a);
+        expect(late != 0 && ids.id_for({kAir, 0xffffff, &a}) == late, "parent seq: slot is the low 24 bits");
+    }
+}
+
+void test_object_ids_skipped_sample() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0;
+    ObjectIds ids;
+    const uint64_t first = ids.id_for({1, 3, &a});
+    ids.end_sample([](uint64_t) {});
+    // A failed walk: no id_for, and the caller skips end_sample. The next sample sees the object again.
+    int gone_count = 0;
+    expect(ids.id_for({1, 3, &a}) == first, "ids skipped sample: same id after a skipped sample");
+    ids.end_sample([&](uint64_t) { ++gone_count; });
+    expect(gone_count == 0, "ids skipped sample: nothing reported gone");
+}
+
+void test_object_ids_find() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0;
+    ObjectIds ids;
+    expect(ids.find({1, 3, &a}) == 0, "ids find: unknown slot has no id");
+    const uint64_t id = ids.id_for({1, 3, &a});
+    expect(ids.find({1, 3, &a}) == id, "ids find: known object returns its id");
+    expect(ids.find({1, 3, &b}) == 0, "ids find: another object in the slot has no id");
+    expect(ids.find({1, 4, &a}) == 0, "ids find: another slot has no id");
+    expect(ids.id_for({1, 3, &a}) == id, "ids find: does not change the ids");
+}
+
+void test_exporter_key() {
+    using namespace LazyWorks::SF2Patch;
+    expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
+    expect(exporter_key_action(L"   ") == ExporterKey::SetOurs, "exporter key: blank is set");
+    expect(exporter_key_action(L"LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: bare name");
+    expect(exporter_key_action(L"lazysf2patchtacview.DLL") == ExporterKey::AlreadyOurs, "exporter key: dll, any case");
+    expect(exporter_key_action(L"C:\\x\\LazySF2PatchTacview.dll") == ExporterKey::AlreadyOurs, "exporter key: path");
+    expect(exporter_key_action(L" LazySF2PatchTacview ") == ExporterKey::AlreadyOurs, "exporter key: spaces trimmed");
+    expect(exporter_key_action(L"C:/x/LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: forward slash");
+    expect(exporter_key_action(L"SimTools") == ExporterKey::Taken, "exporter key: other is taken");
+    expect(exporter_key_action(L"xLazySF2PatchTacview") == ExporterKey::Taken, "exporter key: prefix is taken");
+    expect(!exporter_key_is_ours(L"SimTools"), "exporter key: other is not ours");
+    expect(exporter_key_is_ours(L"LazySF2PatchTacview.dll"), "exporter key: dll is ours");
+    expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
+
+    expect(early_options_ini_path(L"C:\\Users\\Sas", L"C:\\Games\\SF2\\StrikeFighters2.exe") ==
+               L"C:\\Users\\Sas\\Saved Games\\ThirdWire\\StrikeFighters2\\Options.ini",
+           "early ini path: profile and exe name");
+    expect(early_options_ini_path(L"C:\\Users\\Sas\\", L"D:\\x\\SF2_Mod.EXE") ==
+               L"C:\\Users\\Sas\\Saved Games\\ThirdWire\\SF2_Mod\\Options.ini",
+           "early ini path: trailing slash, other exe, upper-case extension");
+    expect(early_options_ini_path(L"", L"C:\\a\\StrikeFighters2.exe").empty(), "early ini path: no profile is empty");
+    expect(early_options_ini_path(L"C:\\Users\\Sas", L"").empty(), "early ini path: no exe is empty");
+}
+
+void test_recorder_session() {
+    using namespace LazyWorks::SF2Patch::exporter;
+    RecorderSession s;
+    expect(s.state() == SessionState::Idle, "recorder session: starts idle");
+    expect(!s.end(), "recorder session: end_without_start_is_noop");
+    expect(s.state() == SessionState::Idle, "recorder session: end_without_start stays idle");
+    SessionBegin a = s.begin();
+    expect(!a.close_first && s.state() == SessionState::Recording, "recorder session: first start opens");
+    SessionBegin b = s.begin();
+    expect(b.close_first && s.state() == SessionState::Recording, "recorder session: start_twice_closes_first");
+    expect(s.end() && s.state() == SessionState::Closing, "recorder session: end closes");
+    expect(!s.end(), "recorder session: second end is a no-op");
+    s.closed();
+    expect(s.state() == SessionState::Idle, "recorder session: idle after closed");
+    expect(!s.begin().close_first, "recorder session: start after close does not close again");
+    expect(s.end(), "recorder session: ends after restart");
+    expect(!s.begin().close_first, "recorder session: start while closing does not close again");
+}
+
+void test_log_file_path() {
+    using LazyWorks::SF2Patch::log::log_file_path;
+    expect(log_file_path(L"C:\\Game\\StrikeFighters2.exe", L"lazysf2-tacview.log") == L"C:\\Game\\lazysf2-tacview.log", "log file path: next to the module");
+    expect(log_file_path(L"x.dll", L"a.log") == L"a.log", "log file path: no folder");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -19798,6 +19984,13 @@ int main(int argc, char** argv) {
     }
     mod_screen_splice_tests();
     test_smart_scale_logic();
+    test_object_ids();
+    test_parent_seq_for_shooter();
+    test_object_ids_skipped_sample();
+    test_object_ids_find();
+    test_exporter_key();
+    test_recorder_session();
+    test_log_file_path();
     test_bench_lineup_logic();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
