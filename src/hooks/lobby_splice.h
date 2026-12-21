@@ -388,11 +388,11 @@ bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
 /// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the four screens, and returns their item numbers in `items`
 /// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
 /// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
-/// With `connect_screen` false the connect screen and its own items are left out of `text` (the lobby archive carries them, see
-/// lobby_cat.h); the shared styles stay and its item numbers are still returned.
+/// With `archive_screens` false the connect, host and join screens and their own items are left out of `text` (the lobby archive carries
+/// them, see lobby_cat.h); the shared styles and the briefing stay and the item numbers are still returned.
 /// </summary>
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
-                         std::wstring* why, bool connect_screen = true);
+                         std::wstring* why, bool archive_screens = true);
 
 /// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
 inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";

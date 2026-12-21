@@ -13,6 +13,14 @@ import catx  # noqa: E402
 
 CAT = os.path.join(ROOT, 'build', 'Release', 'LazySF2PatchLobby.cat')
 
+# screen section, its screen file, its text file
+SCREENS = [
+    ('NetworkConnectScreen', 'NetworkConnectScreen.INI', 'LazySF2PatchConnect.STR'),
+    ('LazyLobbyHostScreen', 'LazyLobbyHostScreen.INI', 'LazySF2PatchHost.STR'),
+    ('LazyLobbyJoinScreen', 'LazyLobbyJoinScreen.INI', 'LazySF2PatchJoin.STR'),
+]
+GLOBAL_KEYS = {'TXT_MENU_BACK', 'TXT_MENU_BACK_MAIN_INFO', 'TXT_MENU_SYSTEMMENU_INFO'}
+
 
 def parse_str(data):
     """The stock .STR form: u32 value bytes, u32 count, 32-byte key slots, NUL-ended 8-bit values."""
@@ -29,31 +37,50 @@ class BuiltLobbyCat(unittest.TestCase):
         self.data = open(CAT, 'rb').read()
         self.files = {n: self.data[o:o + s] for n, o, s in catx.read_entries(self.data)}
 
-    def test_holds_the_connect_screen_and_its_text(self):
-        self.assertEqual(sorted(self.files), ['LazySF2PatchConnect.STR', 'NetworkConnectScreen.INI'])
+    def ini(self, name):
+        raw = self.files[name]
+        self.assertEqual(raw[:2], b'\xff\xfe')
+        return raw[2:].decode('utf-16-le')
+
+    def test_holds_the_screens_and_their_texts(self):
+        want = sorted(f for _, ini, text in SCREENS for f in (ini, text))
+        self.assertEqual(sorted(self.files), want)
 
     def test_lists_the_extensions_the_game_searches_for(self):
         self.assertEqual(sorted(catx.read_extensions(self.data)), ['INI', 'STR'])
 
-    def test_ini_is_utf16_with_a_bom_and_names_its_code_and_text(self):
-        raw = self.files['NetworkConnectScreen.INI']
-        self.assertEqual(raw[:2], b'\xff\xfe')
-        ini = raw[2:].decode('utf-16-le')
-        self.assertIn('[NetworkConnectScreen]\r\n', ini)
-        self.assertIn('MenuCodeDLL=..\\winmm.dll\r\n', ini)
-        self.assertIn('TextFilename=LazySF2PatchConnect.str\r\n', ini)
+    def test_each_ini_is_utf16_with_a_bom_and_names_its_code_and_text(self):
+        for screen, ini_file, text_file in SCREENS:
+            ini = self.ini(ini_file)
+            self.assertIn('[%s]\r\n' % screen, ini)
+            self.assertIn('MenuCodeDLL=..\\winmm.dll\r\n', ini)
+            self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), ini)
 
-    def test_every_text_key_of_the_ini_is_in_the_str(self):
-        ini = self.files['NetworkConnectScreen.INI'][2:].decode('utf-16-le')
-        rows = parse_str(self.files['LazySF2PatchConnect.STR'])
-        keys = set()
-        for line in ini.split('\r\n'):
-            k, _, v = line.partition('=')
-            if k in ('TextStringID', 'InfoTextStringID', 'DefaultTextStringID') and v:
-                keys.add(v)
-        global_keys = {'TXT_MENU_BACK', 'TXT_MENU_BACK_MAIN_INFO', 'TXT_MENU_SYSTEMMENU_INFO'}
-        self.assertEqual(keys - global_keys, set(rows))
-        self.assertTrue(all(rows.values()))
+    def test_each_ini_ends_with_the_shared_style_includes(self):
+        for _, ini_file, _ in SCREENS:
+            ini = self.ini(ini_file)
+            for inc in ('MenuSetting.ini', 'InfoTextSetting.ini', 'MouseAnimation.ini'):
+                self.assertIn('#include "%s"\r\n' % inc, ini)
+
+    def test_each_ini_holds_only_its_own_screen(self):
+        for screen, ini_file, _ in SCREENS:
+            ini = self.ini(ini_file)
+            for other, _, _ in SCREENS:
+                if other != screen:
+                    self.assertNotIn('[%s]' % other, ini)
+            self.assertNotIn('[LazyLobbyBriefScreen]', ini)
+
+    def test_every_text_key_of_each_ini_is_in_its_str_or_global(self):
+        for _, ini_file, text_file in SCREENS:
+            ini = self.ini(ini_file)
+            rows = parse_str(self.files[text_file])
+            keys = set()
+            for line in ini.split('\r\n'):
+                k, _, v = line.partition('=')
+                if k in ('TextStringID', 'InfoTextStringID', 'DefaultTextStringID') and v:
+                    keys.add(v)
+            self.assertEqual(keys - GLOBAL_KEYS, set(rows), ini_file)
+            self.assertTrue(all(rows.values()))
 
 
 if __name__ == '__main__':

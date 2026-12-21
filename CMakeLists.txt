@@ -307,7 +307,7 @@ target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unoff
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
-# Build step: the lobby archive. lazysf2-lobbycat writes the connect screen's files from the embedded layout and text table, and
+# Build step: the lobby archive. lazysf2-lobbycat writes the screens' files from the embedded layout and text table, and
 # tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
 add_executable(lazysf2-lobbycat tools/lobbycat/lobbycat.cpp src/hooks/lobby_cat.cpp src/hooks/lobby_splice.cpp)
 target_compile_features(lazysf2-lobbycat PRIVATE cxx_std_20)

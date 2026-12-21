@@ -115,15 +115,15 @@ bool is_global_menu_key(const char* key) {
            std::strcmp(key, "TXT_MENU_SYSTEMMENU_INFO") == 0;
 }
 
-bool connect_screen_ini(const std::wstring& layout, std::wstring& out, std::wstring* why) {
+bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why) {
     auto fail = [&](const std::wstring& reason) {
         if (why) *why = reason;
         return false;
     };
     const std::vector<Section> all = parse_sections(layout);
-    const Section* screen = find_section(all, kLobbyScreen);
-    if (!screen) return fail(L"the layout has no [NetworkConnectScreen]");
-    std::vector<std::wstring> wanted = {kLobbyScreen};
+    const Section* screen = find_section(all, screen_name);
+    if (!screen) return fail(L"the layout has no [" + std::wstring(screen_name) + L"]");
+    std::vector<std::wstring> wanted = {screen_name};
     auto add = [&](const std::wstring& name) {
         for (const std::wstring& w : wanted) {
             if (lower(w) == lower(name)) return;
@@ -146,9 +146,9 @@ bool connect_screen_ini(const std::wstring& layout, std::wstring& out, std::wstr
         for (const std::wstring& w : wanted) in = in || lower(w) == lower(s.name);
         if (!in) continue;
         Section c = s;
-        if (lower(s.name) == lower(kLobbyScreen)) {
+        if (lower(s.name) == lower(screen_name)) {
             set_value(c, L"MenuCodeDLL", kConnectMenuCode);
-            set_value(c, L"TextFilename", kConnectTextFile);
+            set_value(c, L"TextFilename", text_file);
         }
         text += c.text;
     }
@@ -158,7 +158,7 @@ bool connect_screen_ini(const std::wstring& layout, std::wstring& out, std::wstr
     return true;
 }
 
-std::vector<std::string> connect_screen_keys(const std::wstring& ini) {
+std::vector<std::string> screen_keys(const std::wstring& ini) {
     std::vector<std::string> keys;
     for (const std::wstring& line : split_lines(ini)) {
         std::wstring k, v;
@@ -173,7 +173,7 @@ std::vector<std::string> connect_screen_keys(const std::wstring& ini) {
     return keys;
 }
 
-bool connect_screen_str(const std::vector<std::string>& keys, std::string& out, std::wstring* why) {
+bool screen_str(const std::vector<std::string>& keys, std::string& out, std::wstring* why) {
     auto fail = [&](const std::string& key, const wchar_t* reason) {
         if (why) *why = std::wstring(key.begin(), key.end()) + L": " + reason;
         return false;
@@ -215,19 +215,29 @@ bool connect_screen_str(const std::vector<std::string>& keys, std::string& out, 
     return true;
 }
 
-void strip_connect_screen(std::wstring& text) {
+void strip_archive_screens(std::wstring& text) {
     std::wstring head;
     const std::vector<Section> all = parse_sections(text, &head);
-    const Section* screen = find_section(all, kLobbyScreen);
-    if (!screen) return;
-    std::vector<std::wstring> drop = {kLobbyScreen};
-    for (const std::wstring& item : menu_items(*screen)) {
-        bool shared = false;
-        for (const Section& s : all) {
-            if (lower(s.name) == lower(kLobbyScreen)) continue;
-            for (const std::wstring& other : menu_items(s)) shared = shared || lower(other) == lower(item);
+    auto archived = [](const std::wstring& name) {
+        for (const CatScreen& c : kCatScreens) {
+            if (lower(c.screen) == lower(name)) return true;
         }
-        if (!shared) drop.push_back(item);
+        return false;
+    };
+    std::vector<std::wstring> drop;
+    for (const Section& s : all) {
+        if (archived(s.name)) drop.push_back(s.name);
+    }
+    for (const Section& s : all) {
+        if (!archived(s.name)) continue;
+        for (const std::wstring& item : menu_items(s)) {
+            bool shared = false;
+            for (const Section& o : all) {
+                if (archived(o.name)) continue;
+                for (const std::wstring& other : menu_items(o)) shared = shared || lower(other) == lower(item);
+            }
+            if (!shared) drop.push_back(item);
+        }
     }
     std::wstring out = head;
     for (const Section& s : all) {

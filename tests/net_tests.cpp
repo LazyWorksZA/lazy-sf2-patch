@@ -18984,7 +18984,7 @@ void lobby_cat_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
     const std::wstring layout = lobby_ini_prepare(lobby_ini_default());
     std::wstring ini, why;
-    expect(connect_screen_ini(layout, ini, &why), "lobby_cat: the connect screen ini is generated");
+    expect(screen_ini(layout, kLobbyScreen, kConnectTextFile, ini, &why), "lobby_cat: the connect screen ini is generated");
     auto has = [&](const std::wstring& t, const std::wstring& what) { return t.find(what) != std::wstring::npos; };
     expect(has(ini, L"[NetworkConnectScreen]\r\n") && has(ini, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
                has(ini, L"TextFilename=LazySF2PatchConnect.str\r\n") && has(ini, L"MenuType=NORMAL_MENU\r\n"),
@@ -19016,14 +19016,14 @@ void lobby_cat_tests() {
                screen_item_number(ini, kLobbyScreen, kLobbySystemMenuItem) == lobby_item::kCount + 1,
            "lobby_cat: item numbers match the menu code's");
 
-    const std::vector<std::string> keys = connect_screen_keys(ini);
+    const std::vector<std::string> keys = screen_keys(ini);
     auto in = [&](const char* k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); };
     expect(in("TXT_LAZY_LOBBY_STATUS") && in("TXT_MENU_HOST") && in("TXT_MENU_ADDRESS_TEXT") && in("TXT_LAZY_LOBBY_PASS_HINT") &&
                !in("TXT_LAZY_BRIEF_TITLE") && !in("TXT_LAZY_LOBBY_LAUNCH") && std::count(keys.begin(), keys.end(), "TXT_LAZY_LOBBY_BLANK") == 1,
            "lobby_cat: the keys of the connect screen, once each, none of the other screens'");
 
     std::string str;
-    expect(connect_screen_str(keys, str, &why), "lobby_cat: the text file is generated");
+    expect(screen_str(keys, str, &why), "lobby_cat: the text file is generated");
     std::vector<std::pair<std::string, std::string>> rows;
     expect(parse_str(str, rows), "lobby_cat: the text file is in stock form");
     bool all = true, short_keys = true, ascii = true;
@@ -19046,23 +19046,89 @@ void lobby_cat_tests() {
     expect(is_global_menu_key("TXT_MENU_BACK") && !is_global_menu_key("TXT_MENU_HOST"), "lobby_cat: the global keys");
     std::vector<std::string> bad = {"TXT_LAZY_NOT_A_KEY"};
     std::string junk;
-    expect(!connect_screen_str(bad, junk, &why) && why.find(L"TXT_LAZY_NOT_A_KEY") != std::wstring::npos, "lobby_cat: a key with no text fails the build and is named");
+    expect(!screen_str(bad, junk, &why) && why.find(L"TXT_LAZY_NOT_A_KEY") != std::wstring::npos, "lobby_cat: a key with no text fails the build and is named");
 
-    // The splice leaves the connect screen to the archive.
+    // The host and join screens come out of the same pipeline: their own file and text file each, the layout's item numbers.
+    struct Own {
+        const wchar_t* screen;
+        const wchar_t* text_file;
+    };
+    for (const Own& o : {Own{kLobbyHostScreen, kHostTextFile}, Own{kLobbyJoinScreen, kJoinTextFile}}) {
+        const std::wstring tag = std::wstring(L"lobby_cat: ") + o.screen + L": ";
+        auto ok = [&](bool v, const wchar_t* what) {
+            const std::wstring w = tag + what;
+            std::string n;
+            for (wchar_t c : w) n += static_cast<char>(c);
+            expect(v, n.c_str());
+        };
+        std::wstring sc;
+        ok(screen_ini(layout, o.screen, o.text_file, sc, &why), L"the screen ini is generated");
+        ok(has(sc, L"[" + std::wstring(o.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+               has(sc, L"TextFilename=" + std::wstring(o.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%"),
+           L"screen section with the module that holds the menu code and its own text file");
+        ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
+               has(sc, L"#include \"MouseAnimation.ini\"\r\n"),
+           L"the file includes the shared styles");
+        const wchar_t* other = std::wstring(o.screen) == kLobbyHostScreen ? kLobbyJoinScreen : kLobbyHostScreen;
+        ok(!has(sc, L"[NetworkConnectScreen]") && !has(sc, L"[LazyLobbyBriefScreen]") && !has(sc, L"[LazyLobbyBackButton]") &&
+               !has(sc, L"[" + std::wstring(other) + L"]") && !has(sc, L"[LazySF2LobbyLayout]"),
+           L"nothing of the other screens");
+        // Every item keeps its number, and names a section of the file.
+        bool numbers = true, own_sections = true;
+        int count = 0;
+        for (size_t p = sc.find(L"\r\nMenuItem"); p != std::wstring::npos; p = sc.find(L"\r\nMenuItem", p + 2)) {
+            if (!std::iswdigit(sc[p + 10])) continue;
+            const size_t v = sc.find(L'=', p) + 1, e = sc.find(L"\r\n", v);
+            const std::wstring name = sc.substr(v, e - v);
+            own_sections &= has(sc, L"[" + name + L"]\r\n");
+            const int n = screen_item_number(sc, o.screen, name.c_str());
+            numbers &= n > 0 && n == screen_item_number(layout, o.screen, name.c_str());
+            ++count;
+        }
+        ok(own_sections && numbers && count >= 50, L"every item names a section and keeps the number the menu code uses");
+        ok(screen_item_number(sc, o.screen, kLobbySystemMenuItem) == count, L"the system menu icon stays the last item");
+        const std::vector<std::string> ks = screen_keys(sc);
+        std::string st;
+        std::vector<std::pair<std::string, std::string>> rs;
+        ok(screen_str(ks, st, &why) && parse_str(st, rs), L"the text file is generated, in stock form");
+        size_t globals = 0;
+        bool covered = true;
+        for (const std::string& k : ks) {
+            if (is_global_menu_key(k.c_str())) {
+                ++globals;
+                continue;
+            }
+            const auto it = std::find_if(rs.begin(), rs.end(), [&](const auto& r) { return r.first == k; });
+            covered &= it != rs.end() && !it->second.empty();
+        }
+        ok(covered && rs.size() == ks.size() - globals && ks.size() > 5, L"every key the screen uses is in its text file or left to the game's global table");
+        ok(std::count(ks.begin(), ks.end(), "TXT_LAZY_LOBBY_BLANK") == 1, L"the keys are listed once each");
+    }
+    expect(std::wstring(kHostTextFile) != kJoinTextFile && std::wstring(kHostTextFile) != kConnectTextFile && std::wstring(kJoinTextFile) != kConnectTextFile,
+           "lobby_cat: one text file per screen");
+    expect(std::wstring(kCatScreens[0].ini_file) == L"NetworkConnectScreen.INI" && std::wstring(kCatScreens[1].ini_file) == L"LazyLobbyHostScreen.INI" &&
+               std::wstring(kCatScreens[2].ini_file) == L"LazyLobbyJoinScreen.INI",
+           "lobby_cat: each screen file is named for its screen");
+
+    // The splice leaves the connect, host and join screens to the archive.
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
     const std::wstring dll = L"C:\\Games\\SF2\\winmm.dll";
     std::wstring t = sys;
     LobbyItemNumbers got;
-    expect(splice_lobby_screen(t, dll, layout, &got, &why, false), "lobby_cat: splice without the connect screen");
+    expect(splice_lobby_screen(t, dll, layout, &got, &why, false), "lobby_cat: splice without the archive's screens");
     expect(!has(t, L"[NetworkConnectScreen]") && !has(t, L"[LazyLobbyBackButton]") && !has(t, L"[LazyLobbyAddress]") &&
-               has(t, L"[LazyLobbyHostScreen]") && has(t, L"[LazyLobbyJoinScreen]") && has(t, L"[LazyLobbyBriefScreen]") &&
-               has(t, L"[LazyLobbyTitleText]") && has(t, L"DestinationMenu=NetworkConnectScreen\r\n"),
-           "lobby_cat: the connect screen and its own items are out, the other screens and shared styles stay, Leave still goes to the connect screen");
-    expect(got.connect.kAddress == lobby_item::kAddress && got.host.kLeave == session_item::kLeave, "lobby_cat: the item numbers still resolve");
+               !has(t, L"[LazyLobbyHostScreen]") && !has(t, L"[LazyLobbyJoinScreen]") && !has(t, L"[LazyHostLeaveButton]") &&
+               !has(t, L"[LazyJoinList]") && !has(t, L"[LazyHostRowButton4]") && has(t, L"[LazyLobbyBriefScreen]") &&
+               has(t, L"[LazyBriefV2Back]") && has(t, L"[LazyLobbyTitleText]") && has(t, L"[LazyLobbySystemMenu]\r\n"),
+           "lobby_cat: the three screens and their own items are out, the briefing and the shared styles stay");
+    expect(got.connect.kAddress == lobby_item::kAddress && got.host.kLeave == session_item::kLeave && got.join.kAction == session_item::kAction,
+           "lobby_cat: the item numbers still resolve");
     std::wstring u = sys;
-    expect(splice_lobby_screen(u, dll, layout, nullptr, nullptr, true) && has(u, L"[NetworkConnectScreen]"), "lobby_cat: with the connect screen it is still spliced");
+    expect(splice_lobby_screen(u, dll, layout, nullptr, nullptr, true) && has(u, L"[NetworkConnectScreen]") && has(u, L"[LazyLobbyHostScreen]") &&
+               has(u, L"[LazyLobbyJoinScreen]"),
+           "lobby_cat: with the archive's screens switched back on they are still spliced");
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
-    expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && has(w, L"[LazyLobbySystemMenu]\r\n"), "lobby_cat: the shared system menu icon section stays for the other screens");
+    expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && has(w, L"[LazyLobbySystemMenu]\r\n"), "lobby_cat: the shared system menu icon section stays for the briefing");
 }
 
 void netdll_logic_tests() {

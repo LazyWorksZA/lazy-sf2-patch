@@ -1306,8 +1306,9 @@ void log_overridden_screen_files() {
     std::wstring game = (n && n < MAX_PATH) ? exe : L"";
     game = game.substr(0, game.find_last_of(L'\\') + 1);
     const std::wstring data = config::game_data_dir();
-    // The connect screen is not spliced: a loose NetworkConnectScreen.ini is read before the lobby archive's copy (see lobby_cat.h).
-    for (const wchar_t* screen : {kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen}) {
+    // The briefing is still spliced into MenuSystem.ini, which is looked up first. The archive's screens are not spliced: a loose file of
+    // their name is read before the archive's copy (see lobby_cat.h).
+    for (const wchar_t* screen : {kLobbyBriefScreen}) {
         for (const std::wstring& dir : {game, game + L"Menu\\", data.empty() ? data : data + L"\\Menu\\"}) {
             if (dir.empty()) continue;
             const std::wstring file = dir + screen + L".ini";
