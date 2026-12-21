@@ -12,12 +12,24 @@ inline constexpr wchar_t kConnectMenuCode[] = L"..\\winmm.dll";
 /// <summary>The connect screen's own text file (not the stock NetworkConnectScreen.str, which the host and join screens still read).</summary>
 inline constexpr wchar_t kConnectTextFile[] = L"LazySF2PatchConnect.str";
 
-/// <summary>Keys the game answers from its global text table (every stock TXT_MENU_ key, as in 1.3, where only TXT_LAZY_ keys came from us), so our text file leaves them out.</summary>
-bool is_global_menu_key(const char* key);
+/// <summary>Our wording for the stock-named keys the connect screen uses. Keys that live in the game's global text table are not listed.</summary>
+struct ConnectStockText {
+    const char* key;
+    const char* text;
+};
+inline constexpr ConnectStockText kConnectStockTexts[] = {
+    {"TXT_MENU_MULTIPLAYER_TITLE", "MULTIPLAYER"},
+    {"TXT_MENU_HOST", "Host"},
+    {"TXT_MENU_HOST_INFO", "Host a game for other pilots."},
+    {"TXT_MENU_JOIN", "Join"},
+    {"TXT_MENU_TYPE_MISSION", "Co-op Mission"},
+    {"TXT_MENU_CALLSIGNTEXT", "Callsign"},
+    {"TXT_MENU_ADDRESS_TEXT", "Address"},
+    {"TXT_MENU_TCPIP_INFO", "Type in the TCP/IP address of the host."},
+};
 
-/// <summary>The game's own text file for the stock connect screen: the stock keys our text file leaves out are answered from it at run time, so the
-/// wording is the game's and none of it is in this repository. Null unless `file` is our connect text file and `key` is a stock TXT_MENU_ key.</summary>
-const wchar_t* connect_stock_text_file(const wchar_t* file, const wchar_t* key);
+/// <summary>Keys the game answers from its global text table, so our text file leaves them out.</summary>
+bool is_global_menu_key(const char* key);
 
 /// <summary>The connect screen's ini for the archive, from the prepared layout text (lobby_ini_prepare): the [NetworkConnectScreen] section
 /// with MenuCodeDLL and TextFilename set, its items, and the styles and animations they name. False, `*why` set, if a section is missing.</summary>

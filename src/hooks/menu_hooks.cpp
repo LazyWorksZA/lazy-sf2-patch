@@ -2,8 +2,6 @@
 // (Gameplay). Splices menu text as the file service reads it; hooks the OptionsScreen sub-menu classes at fixed RVAs.
 // Also splices the multiplayer lobby screen and button (lobby_splice.h, lobby_screen.cpp).
 // See lazy-sf2-recon: option-trace.md, recon-notes §28.
-#include <map>
-#include "hooks/lobby_cat.h"
 #include <windows.h>
 
 #include <atomic>
@@ -1301,25 +1299,9 @@ const wchar_t* our_text(const wchar_t* key) {
 
 void* g_text_self = nullptr;  // the text service object the game last called GetText on (menu thread)
 
-/// <summary>The stock connect screen's text for a stock key our connect text file leaves out: read from the game's own file, copied (the file is
-/// released at once) and kept, so the pointer stays valid. Null if the game has no such text.</summary>
-const wchar_t* connect_stock_text(void* self, void* edx, const wchar_t* stock_file, const wchar_t* key) {
-    static std::map<std::wstring, std::wstring> cache;
-    if (auto it = cache.find(key); it != cache.end()) return it->second.c_str();
-    const bool loaded = game_text_file(stock_file, true);
-    const wchar_t* t = o_GetText(self, edx, stock_file, key);
-    if (t && wcscmp(t, key) != 0 && *t) t = cache.emplace(key, t).first->second.c_str();
-    else t = nullptr;
-    if (loaded) game_text_file(stock_file, false);
-    return t;
-}
-
 const wchar_t* __fastcall h_GetText(void* self, void* edx, const wchar_t* file, const wchar_t* key) {
     g_text_self = self;
     if (const wchar_t* t = our_text(key)) return t;
-    if (const wchar_t* stock = connect_stock_text_file(file, key)) {
-        if (const wchar_t* t = connect_stock_text(self, edx, stock, key)) return t;
-    }
     return o_GetText(self, edx, file, key);
 }
 
@@ -1327,12 +1309,6 @@ int __fastcall h_CopyText(void* self, void* edx, const wchar_t* file, const wcha
     if (const wchar_t* t = our_text(key); t && buf && n) {
         wcsncpy_s(buf, n, t, _TRUNCATE);
         return 1;
-    }
-    if (const wchar_t* stock = connect_stock_text_file(file, key); stock && buf && n) {
-        if (const wchar_t* t = connect_stock_text(self, edx, stock, key)) {
-            wcsncpy_s(buf, n, t, _TRUNCATE);
-            return 1;
-        }
     }
     return o_CopyText(self, edx, file, key, buf, n);
 }

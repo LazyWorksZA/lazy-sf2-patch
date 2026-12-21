@@ -19042,18 +19042,8 @@ void lobby_cat_tests() {
         }
     }
     for (const auto& r : rows) short_keys &= r.first.size() <= 31;
-    size_t stock = 0, ours = 0;
-    for (const std::string& k : keys) (k.rfind("TXT_MENU_", 0) == 0 ? stock : ours)++;
-    bool only_ours = true;
-    for (const auto& r : rows) only_ours &= r.first.rfind("TXT_LAZY_", 0) == 0;
-    expect(all && ascii && short_keys && only_ours && stock > 3 && rows.size() == ours,
-           "lobby_cat: only our TXT_LAZY_ keys are written, every stock TXT_MENU_ key is left to the game's global text table");
-    expect(is_global_menu_key("TXT_MENU_BACK") && is_global_menu_key("TXT_MENU_HOST") && is_global_menu_key("TXT_MENU_TCPIP_INFO") && !is_global_menu_key("TXT_LAZY_LOBBY_STATUS"), "lobby_cat: the global keys");
-    expect(std::wstring(connect_stock_text_file(kConnectTextFile, L"TXT_MENU_HOST")) == L"NetworkConnectScreen.str" &&
-               std::wstring(connect_stock_text_file(L"lazysf2patchconnect.STR", L"TXT_MENU_TCPIP_INFO")) == L"NetworkConnectScreen.str" &&
-               !connect_stock_text_file(kConnectTextFile, L"TXT_LAZY_LOBBY_STATUS") && !connect_stock_text_file(L"MenuSystem.str", L"TXT_MENU_HOST") &&
-               !connect_stock_text_file(nullptr, L"TXT_MENU_HOST"),
-           "lobby_cat: a stock key asked of our connect text file is read from the game's own connect screen text file");
+    expect(all && ascii && short_keys && rows.size() == keys.size() - 3, "lobby_cat: every key has text (our table's for ours), keys fit a slot, three global keys are left to the game");
+    expect(is_global_menu_key("TXT_MENU_BACK") && !is_global_menu_key("TXT_MENU_HOST"), "lobby_cat: the global keys");
     std::vector<std::string> bad = {"TXT_LAZY_NOT_A_KEY"};
     std::string junk;
     expect(!connect_screen_str(bad, junk, &why) && why.find(L"TXT_LAZY_NOT_A_KEY") != std::wstring::npos, "lobby_cat: a key with no text fails the build and is named");
