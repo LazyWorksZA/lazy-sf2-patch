@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
 #include <cwctype>
 
 #include "hooks/lobby_splice.h"
@@ -111,8 +112,14 @@ std::string narrow_ascii(const std::wstring& w) {
 }  // namespace
 
 bool is_global_menu_key(const char* key) {
-    return std::strcmp(key, "TXT_MENU_BACK") == 0 || std::strcmp(key, "TXT_MENU_BACK_MAIN_INFO") == 0 ||
-           std::strcmp(key, "TXT_MENU_SYSTEMMENU_INFO") == 0;
+    return std::strncmp(key, "TXT_MENU_", 9) == 0;
+}
+
+const wchar_t* connect_stock_text_file(const wchar_t* file, const wchar_t* key) {
+    if (!file || !key || std::wcsncmp(key, L"TXT_MENU_", 9) != 0) return nullptr;
+    const size_t n = std::wcslen(file), m = std::wcslen(kConnectTextFile);
+    if (n < m || _wcsicmp(file + n - m, kConnectTextFile) != 0) return nullptr;
+    return L"NetworkConnectScreen.str";
 }
 
 bool connect_screen_ini(const std::wstring& layout, std::wstring& out, std::wstring* why) {
@@ -184,18 +191,13 @@ bool connect_screen_str(const std::vector<std::string>& keys, std::string& out, 
         if (key.size() > 31) return fail(key, L"the key is over 31 characters");
         const char* found = nullptr;
         std::string own;
-        for (const ConnectStockText& t : kConnectStockTexts) {
-            if (key == t.key) found = t.text;
-        }
-        if (!found) {
-            for (const LobbyText& t : kLobbyTexts) {
-                if (key == narrow_ascii(t.key)) {
-                    own = narrow_ascii(t.text);
-                    for (const wchar_t* c = t.text; *c; ++c) {
-                        if (*c >= 0x80) return fail(key, L"the text is not ASCII");
-                    }
-                    found = own.c_str();
+        for (const LobbyText& t : kLobbyTexts) {
+            if (key == narrow_ascii(t.key)) {
+                own = narrow_ascii(t.text);
+                for (const wchar_t* c = t.text; *c; ++c) {
+                    if (*c >= 0x80) return fail(key, L"the text is not ASCII");
                 }
+                found = own.c_str();
             }
         }
         if (!found || !*found) return fail(key, L"no text for this key");

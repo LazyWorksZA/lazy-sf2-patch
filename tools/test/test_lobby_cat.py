@@ -51,9 +51,10 @@ class BuiltLobbyCat(unittest.TestCase):
             k, _, v = line.partition('=')
             if k in ('TextStringID', 'InfoTextStringID', 'DefaultTextStringID') and v:
                 keys.add(v)
-        global_keys = {'TXT_MENU_BACK', 'TXT_MENU_BACK_MAIN_INFO', 'TXT_MENU_SYSTEMMENU_INFO'}
+        global_keys = {k for k in keys if k.startswith('TXT_MENU_')}  # the game's global text table answers every stock key
         self.assertEqual(keys - global_keys, set(rows))
         self.assertTrue(all(rows.values()))
+        self.assertTrue(all(k.startswith('TXT_LAZY_') for k in rows))
 
 
 if __name__ == '__main__':
