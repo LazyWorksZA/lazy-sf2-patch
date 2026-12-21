@@ -1,5 +1,5 @@
-// The lobby's way through the stock screens: the menu system's screen open and ini loader detours, and the redirect of the
-// session Debrief's Accept to the lobby. See lazy-sf2-recon: §28.5.
+// The lobby's way through the stock screens: the menu system's screen open and ini loader detours, and the turn of the stock
+// Debrief's open into the lobby's own Debrief. See lazy-sf2-recon: §28.5 and kb/lobby-debrief.md.
 #include <windows.h>
 
 #include <cstring>
@@ -7,6 +7,7 @@
 #include "hooks/gen_filter.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/lobby_cat.h"
 #include "hooks/lobby_splice.h"
 #include "log.h"
 
@@ -21,10 +22,8 @@ constexpr BYTE kOpenPrologue[] = {0x55, 0x8b, 0xec, 0x64, 0xa1, 0x00, 0x00, 0x00
 using Open_t = int(__fastcall*)(void* mnu, void* edx, const wchar_t* name, int remember);
 Open_t o_open = nullptr;
 
-// The session Debrief's Accept: its screen code sends it to the screen the flight came from (Single Mission) or the
-// main menu, never through a command we see; the open itself is turned to the host's or the pilot's lobby screen.
-// Whether the Debrief is the open screen is our own record (its ini was read, no other screen's since): MNU's own
-// current name still holds the screen before the flight then.
+// After a flight the exe opens the stock Debrief by a name from the game's data; in a lobby session that open becomes the
+// lobby's own Debrief (host or pilot), whose [Navigation] sends Exit, Refly and the Award screen back to the lobby.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
     static const bool log_names = [] {  // dev only: LAZYSF2_LOBBY_SPLICE=0, the cat spike
         wchar_t v[8];
@@ -33,16 +32,11 @@ int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
     if (log_names) LOG("menu: screen open: %ls (remember %d)", name ? name : L"(null)", remember);
     lobby_screen_opening(name);  // the lobby's menu code reads it on the screen's first frame: it tells an alias from the screen it stands for
     loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
-    // The host's flight came from Single Mission; a pilot's from its join screen (perhaps by the Hangar): any stock
-    // screen the Debrief returns to becomes the lobby.
-    if (name && lobby_debrief_return_item() > 0 &&
-        (_wcsicmp(name, L"SingleMissionScreen") == 0 || _wcsicmp(name, L"MainScreen") == 0 ||
-         _wcsicmp(name, L"HangarScreen") == 0)) {
-        const wchar_t* lobby = net_session_role() == NetRole::Host ? kLobbyHostScreen : kLobbyJoinScreen;
-        LOG("lobby: Debrief Accept: %ls opens instead of %ls", lobby, name);
-        lobby_debrief_closed();
-        briefing_seat_screen(lobby);  // the lobby is no briefing screen: the mission's own player flight is back
-        return o_open(mnu, edx, lobby, remember);
+    const NetRole role = net_session_role();
+    if (const wchar_t* debrief = lobby_debrief_screen(name, role != NetRole::None, role == NetRole::Host)) {
+        LOG("lobby: Debrief: %ls opens instead of %ls", debrief, name);
+        briefing_seat_screen(debrief);  // no briefing screen: the mission's own player flight
+        return o_open(mnu, edx, debrief, remember);
     }
     briefing_seat_screen(name);  // a briefing screen shows the pilot's seat; any other the mission's own player flight
     return o_open(mnu, edx, name, remember);
@@ -116,7 +110,7 @@ void hook_screen_open() {
     if (!is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll") ||
         std::memcmp(target, kOpenPrologue, sizeof(kOpenPrologue)) != 0) {
         bad = m;
-        LOG("lobby: MenuSystem screen open not hooked (build or prologue); the debrief's Accept stays stock");
+        LOG("lobby: MenuSystem screen open not hooked (build or prologue); the flight's Debrief stays stock");
         return;
     }
     (void)MH_RemoveHook(at_rva(m, kMnuOpenRva));  // an entry left by an earlier image at this base

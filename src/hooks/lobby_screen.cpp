@@ -1522,8 +1522,7 @@ namespace {
 int g_in_loadout = 0;  // menu thread: inside the Loadout screen's event handler
 PostCommand_t g_post = nullptr;  // MNU's own PostCommand, once guard_fly has replaced its vtable slot
 
-// The menu system's command, while the Loadout screen's handler runs: its fly command goes back instead. (The Debrief's
-// Accept posts nothing here: lobby_flow.cpp turns the screen it opens instead.)
+// The menu system's command, while the Loadout screen's handler runs: its fly command goes back instead.
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
     if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && net_session_role() != NetRole::None) {
         static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
@@ -1669,7 +1668,6 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
     pin_this_module();
     guard_fly(g_mnu);  // before any session
     host_difficulty_restore("lobby screen");  // a flight that never started leaves the host's values in the tree
-    lobby_debrief_closed();
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {
         init_connect_screen();

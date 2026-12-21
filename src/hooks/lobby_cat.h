@@ -20,6 +20,10 @@ inline constexpr wchar_t kBriefEditTextFile[] = L"LazySF2PatchBriefEdit.str";
 inline constexpr wchar_t kBriefChangesTextFile[] = L"LazySF2PatchBriefChanges.str";
 inline constexpr wchar_t kHangarTextFile[] = L"LazySF2PatchHangar.str";
 inline constexpr wchar_t kHostDoneTextFile[] = L"LazySF2PatchHostDone.str";
+inline constexpr wchar_t kDebriefHostTextFile[] = L"LazySF2PatchDebriefHost.str";
+inline constexpr wchar_t kDebriefJoinTextFile[] = L"LazySF2PatchDebriefJoin.str";
+/// <summary>MenuCodeDLL of the lobby's Debrief: the stock Debrief's own menu code (a stub that asks the mission control for the handler).</summary>
+inline constexpr wchar_t kDebriefMenuCode[] = L"DebriefScreen";
 /// <summary>MenuCodeDLL of the lobby's Hangar: the stock Hangar's own menu code (it fills the summary and starts or leaves by fixed item numbers).</summary>
 inline constexpr wchar_t kHangarMenuCode[] = L"HangarScreen";
 
@@ -27,7 +31,7 @@ inline constexpr wchar_t kHangarMenuCode[] = L"HangarScreen";
 /// (the game finds a screen's file by the screen's name), its text file, and the stock include files besides the shared styles that its
 /// items' animations come from (null-ended). `source` is the layout section the screen is written from when that is not its own name (an
 /// alias of another screen), `menu_code` replaces the default MenuCodeDLL, and `sections` are plain layout sections (no items) the
-/// screen's file carries besides its items (null-ended).</summary>
+/// screen's file carries besides its items (null-ended). A section named "Header.Suffix" is written as [Header].</summary>
 struct CatScreen {
     const wchar_t* screen;
     const wchar_t* ini_file;
@@ -52,12 +56,22 @@ inline constexpr CatScreen kCatScreens[] = {
     {kLobbyBriefChanges, L"LazyLobbyBriefChanges.INI", kBriefChangesTextFile, true, {L"menu_close_button.ini"}},
     {kLobbyHangarScreen, L"LazyLobbyHangarScreen.INI", kHangarTextFile, false, {L"TitleTextSetting.ini"}, nullptr, kHangarMenuCode, {L"SummaryText"}},
     {kLobbyHostDoneScreen, L"LazyLobbyHostDoneScreen.INI", kHostDoneTextFile, false, {}, kLobbyHostScreen},
+    {kLobbyDebriefHostScreen, L"LazyLobbyDebriefHostScreen.INI", kDebriefHostTextFile, false,
+     {L"TitleTextSetting.ini", L"menu_save_button.ini", L"menu_delete_button.ini"}, nullptr, kDebriefMenuCode,
+     {L"DebriefText", L"RosterText", L"Navigation.Host"}},
+    {kLobbyDebriefJoinScreen, L"LazyLobbyDebriefJoinScreen.INI", kDebriefJoinTextFile, false,
+     {L"TitleTextSetting.ini", L"menu_save_button.ini", L"menu_delete_button.ini"}, kLobbyDebriefHostScreen, kDebriefMenuCode,
+     {L"DebriefText", L"RosterText", L"Navigation.Join"}},
 };
 
 /// <summary>The screens that are another screen's alias: the lobby menu code runs the step the alias stands for when it opens under that name.</summary>
 enum class LobbyAlias { None, HostDone };
 /// <summary>Which alias a screen name (as the menu system opened it, any case) is; None for any other name or null.</summary>
 LobbyAlias lobby_alias_of(const wchar_t* name);
+
+/// <summary>The screen the lobby's flight Debrief opens as: our host or pilot Debrief when `name` (any case) is the stock "DebriefScreen" and a
+/// lobby session is open; null for any other name or outside a session (the stock Debrief stays).</summary>
+const wchar_t* lobby_debrief_screen(const wchar_t* name, bool in_session, bool host);
 
 /// <summary>Our wording for the stock-named keys the archive's screens use. Keys that live in the game's global text table are not listed.</summary>
 struct ConnectStockText {

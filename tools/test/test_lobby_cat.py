@@ -23,9 +23,12 @@ SCREENS = [
     ('LazyLobbyBriefChanges', 'LazyLobbyBriefChanges.INI', 'LazySF2PatchBriefChanges.STR'),
     ('LazyLobbyHangarScreen', 'LazyLobbyHangarScreen.INI', 'LazySF2PatchHangar.STR'),
     ('LazyLobbyHostDoneScreen', 'LazyLobbyHostDoneScreen.INI', 'LazySF2PatchHostDone.STR'),
+    ('LazyLobbyDebriefHostScreen', 'LazyLobbyDebriefHostScreen.INI', 'LazySF2PatchDebriefHost.STR'),
+    ('LazyLobbyDebriefJoinScreen', 'LazyLobbyDebriefJoinScreen.INI', 'LazySF2PatchDebriefJoin.STR'),
 ]
 # screens whose menu code is the stock one, not the proxy
-STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen'}
+STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen', 'LazyLobbyDebriefHostScreen.INI': 'DebriefScreen',
+              'LazyLobbyDebriefJoinScreen.INI': 'DebriefScreen'}
 HANGAR_ITEMS = ['LazyLobbySystemMenu', 'LazyHangarSummary', 'LazyHangarHeading', 'LazyHangarDate', 'LazyHangarBriefings', 'LazyHangarLoadout',
                 'LazyHangarMap', 'LazyHangarRoster', 'LazyHangarFly', 'LazyHangarBack', 'LazyHangarTitle', 'LazyHangarDone']
 # stock include files a screen needs besides the three shared style files
@@ -94,6 +97,17 @@ class BuiltLobbyCat(unittest.TestCase):
         self.assertIn('[SummaryText]\r\nRightColPosition=', ini)
         self.assertIn('#include "TitleTextSetting.ini"\r\n', ini)
         self.assertNotIn('DestinationMenu=HangarScreen', ini)
+
+    def test_debrief_screens_lead_every_exit_to_the_lobby(self):
+        for ini_file, lobby in (('LazyLobbyDebriefHostScreen.INI', 'LazyLobbyHostScreen'), ('LazyLobbyDebriefJoinScreen.INI', 'LazyLobbyJoinScreen')):
+            ini = self.ini(ini_file)
+            nav = ini[ini.index('[Navigation]\r\n'):]
+            nav = nav[:nav.index('\r\n\r\n')]
+            for key in ('SingleMissionScreen', 'AwardScreen', 'HangarScreen', 'MainMenu'):
+                self.assertIn('%s=%s' % (key, lobby), nav)
+            self.assertIn('MenuItem013=LazyDebriefTitle\r\n', ini)
+            self.assertIn('[LazyDebriefRefly]\r\nMenuItemType=INACTIVE\r\n', ini)
+            self.assertNotIn('DestinationMenu=MainScreen', ini)
 
     def test_done_alias_is_the_host_screen_under_its_own_name(self):
         host = self.ini('LazyLobbyHostScreen.INI')

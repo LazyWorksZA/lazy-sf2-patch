@@ -131,31 +131,6 @@ bool splice_single_mission_for_lobby(std::wstring& text) {
     return true;
 }
 
-namespace {
-int add_return_item(std::wstring& t, const wchar_t* screen, bool host);  // below
-}  // namespace
-
-int splice_debrief_for_lobby(std::wstring& text, bool host) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"ExitButton", b, e) || !section_range(t, L"ReflyButton", b, e)) return 0;  // Refly must hide
-    const int id = add_return_item(t, L"DebriefScreen", host);
-    if (!id || !section_range(t, L"ExitButton", b, e)) return 0;
-    set_key(t, b, e, L"DestinationMenu", host ? kLobbyHostScreen : kLobbyJoinScreen);
-    section_range(t, L"ReflyButton", b, e);
-    set_key(t, b, e, L"Active", L"FALSE");
-    set_key(t, b, e, L"Enabled", L"FALSE");
-    set_key(t, b, e, L"TextPosition", L"4000,4000");
-    if (section_range(t, L"MissionEditorButton", b, e)) {
-        set_key(t, b, e, L"Active", L"FALSE");
-        set_key(t, b, e, L"Enabled", L"FALSE");
-        set_key(t, b, e, L"Position", L"4000,4000");
-        set_key(t, b, e, L"DestinationMenu", L"DebriefScreen");
-    }
-    text = std::move(t);
-    return id;
-}
-
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item) {
     size_t b = 0, e = 0;
     if (!section_range(text, screen, b, e)) return 0;
@@ -172,45 +147,6 @@ int screen_item_number(const std::wstring& text, const wchar_t* screen, const wc
     return 0;
 }
 
-namespace {
-
-// Adds the hidden [LazyLobbyReturn] TEXTBUTTON (to the host or join screen) as the screen's next MenuItem; returns
-// its number, or 0 (t untouched) if the screen section is not as expected.
-int add_return_item(std::wstring& t, const wchar_t* screen, bool host) {
-    size_t b = 0, e = 0;
-    if (!section_range(t, screen, b, e) || lower(t).find(L"[lazylobbyreturn]") != std::wstring::npos) return 0;
-    // The next free MenuItem number of the screen, and the line after its last MenuItem line.
-    int max_id = 0;
-    size_t ins = b;
-    for (size_t p = t.find(L"MenuItem", b); p != std::wstring::npos && p < e; p = t.find(L"MenuItem", p + 8)) {
-        if (p > 0 && t[p - 1] != L'\n') continue;
-        int id = 0;
-        if (swscanf_s(t.c_str() + p, L"MenuItem%d=", &id) != 1) continue;
-        if (id > max_id) max_id = id;
-        const size_t eol = t.find(L'\n', p);
-        ins = (eol == std::wstring::npos) ? t.size() : eol + 1;
-    }
-    if (max_id <= 0 || max_id > 998) return 0;
-    const int id = max_id + 1;
-    wchar_t line[64];
-    swprintf_s(line, L"MenuItem%03d=LazyLobbyReturn\r\n", id);
-    t.insert(ins, line);
-    if (!t.empty() && t.back() != L'\n') t += L"\r\n";
-    t += L"\r\n[LazyLobbyReturn]\r\n"
-         L"MenuItemType=TEXTBUTTON\r\n"
-         L"DestinationMenu=";
-    t += host ? kLobbyHostScreen : kLobbyJoinScreen;
-    t += L"\r\n"
-         L"TextSetting=LargerTextLeft\r\n"
-         L"ButtonSetting=MenuButtonSetting\r\n"
-         L"TextStringID=TXT_LAZY_LOBBY_BLANK\r\n"
-         L"TextPosition=-200,-200\r\n"
-         L"Active=FALSE\r\n"
-         L"Enabled=FALSE\r\n";
-    return id;
-}
-
-}  // namespace
 
 static std::wstring widen_crlf(const char* text) {
     std::wstring out;

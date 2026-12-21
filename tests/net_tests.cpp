@@ -4107,9 +4107,9 @@ void lobby_ini_tests() {
         LobbyItemNumbers w, wo;
         expect(splice_lobby_screen(with, dll, prepared, &w, nullptr) && splice_lobby_screen(without, dll, prepared, &wo, nullptr),
                "lobby_system_menu_conditional: both splice");
-        // The Hangar (archive only, item 1 is the icon always) is in the text when the archive's screens are switched on.
-        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 5 && count(without, L"=LazyLobbySystemMenu\r\n") == 1,
-               "the four full screens list the icon with the popup section, and none without it (the archive's Hangar keeps its own)");
+        // The Hangar and the Debrief (archive only, item 1 is the icon always) are in the text when the archive's screens are switched on.
+        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 6 && count(without, L"=LazyLobbySystemMenu\r\n") == 2,
+               "the four full screens list the icon with the popup section, and none without it (the archive's Hangar and Debrief keep their own)");
         expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kDiffOn + 1 &&
                    w.join.kSysMenu == session_item::kDiffLine + 1 && w.brief.kSysMenu == BI::kCount + 1,
                "the icon is last on each screen, so no other number moves");
@@ -16577,43 +16577,8 @@ void gen_filter_tests() {
 }
 
 void lobby_flow_splice_tests() {
-    tprintf("lobby flow splices (L5: Single Mission and Hangar in a session; L8: Debrief)\n");
+    tprintf("lobby flow splices (L5: Single Mission and Hangar in a session)\n");
     using namespace LazyWorks::SF2Patch::hooks;
-    {
-        const std::wstring stock =
-            L"[DebriefScreen]\r\nMenuItem004=ReflyButton\r\nMenuItem005=ExitButton\r\nMenuItem011=MissionEditorButton\r\n\r\n"
-            L"[ReflyButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=\r\nTextPosition=48,694\r\n\r\n"
-            L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\nTextPosition=976,694\r\n\r\n"
-            L"[MissionEditorButton]\r\nMenuItemType=HOTSPOT\r\nPosition=729,588\r\nDestinationMenu=MissionEditor\r\n"
-            L"Active=FALSE\r\nEnabled=FALSE\r\n";
-        std::wstring h = stock, c = stock;
-        expect(screen_item_number(stock, L"DebriefScreen", L"ExitButton") == 5 &&
-                   screen_item_number(stock, L"DebriefScreen", L"NoSuchButton") == 0,
-               "Debrief: Exit's item number from the screen's list");
-        expect(splice_debrief_for_lobby(h, true) == 12 && h.find(L"MenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
-                   h.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") !=
-                       std::wstring::npos,
-               "Debrief: a hidden way back to the lobby as the next item");
-        expect(splice_debrief_for_lobby(c, false) &&
-                   h.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-                   c.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos,
-               "Debrief: Exit returns to the host or join screen");
-        auto section = [](const std::wstring& s, const wchar_t* name) {
-            const size_t b = s.find(name);
-            if (b == std::wstring::npos) return std::wstring();
-            const size_t e = s.find(L"\n[", b);
-            return s.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b);
-        };
-        const std::wstring refly = section(h, L"[ReflyButton]"), editor = section(h, L"[MissionEditorButton]");
-        expect(refly.find(L"TextPosition=4000,4000\r\n") != std::wstring::npos && refly.find(L"Active=FALSE") != std::wstring::npos &&
-                   refly.find(L"Enabled=FALSE") != std::wstring::npos &&
-                   editor.find(L"Position=4000,4000\r\nDestinationMenu=DebriefScreen\r\nActive=FALSE\r\nEnabled=FALSE\r\n") !=
-                       std::wstring::npos,
-               "Debrief: Refly and the Mission Editor off the screen");
-        std::wstring bad = L"[DebriefScreen]\r\n[ExitButton]\r\nDestinationMenu=MainScreen\r\n";
-        const std::wstring before = bad;
-        expect(!splice_debrief_for_lobby(bad, true) && bad == before, "Debrief without a Refly section: left stock");
-    }
     std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem005=AcceptButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
                       L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n\r\n"
                       L"[AcceptButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=HangarScreen\r\n\r\n"
@@ -19294,6 +19259,77 @@ void lobby_cat_tests() {
         expect(splice_lobby_screen(ms, dll, layout, nullptr, nullptr, false) && !has(ms, L"[LazyLobbyHangarScreen]") && !has(ms, L"[LazyHangarFly]") &&
                    !has(ms, L"[LazyHangarSummary]") && !has(ms, L"[SummaryText]") && !has(ms, L"[LazyLobbyHostDoneScreen]") && has(ms, L"[LazyLobbyTitleText]"),
                "lobby_hangar: the splice into MenuSystem.ini leaves the Hangar, its items and its summary section to the archive");
+    }
+    {   // The lobby's Debrief: our own screens (host and pilot) on the stock Debrief code, which sends Exit, Refly and the Award screen by [Navigation].
+        expect(std::wstring(kCatScreens[8].screen) == kLobbyDebriefHostScreen && std::wstring(kCatScreens[8].ini_file) == L"LazyLobbyDebriefHostScreen.INI" &&
+                   std::wstring(kCatScreens[9].screen) == kLobbyDebriefJoinScreen && std::wstring(kCatScreens[9].ini_file) == L"LazyLobbyDebriefJoinScreen.INI" &&
+                   !kCatScreens[8].popup && !kCatScreens[9].popup,
+               "lobby_debrief: the host's and the pilot's Debrief are cat screens, each file named for its screen");
+        std::wstring dh, dj, dwhy;
+        expect(cat_screen_ini(layout, kCatScreens[8], dh, &dwhy) && cat_screen_ini(layout, kCatScreens[9], dj, &dwhy), "lobby_debrief: the screen inis are generated");
+        expect(has(dh, L"[LazyLobbyDebriefHostScreen]\r\n") && has(dh, L"MenuCodeDLL=DebriefScreen\r\n") && !has(dh, L"winmm") &&
+                   has(dh, L"TextFilename=LazySF2PatchDebriefHost.str\r\n") && has(dh, L"RememberMenu=TRUE\r\n") &&
+                   has(dj, L"[LazyLobbyDebriefJoinScreen]\r\n") && has(dj, L"MenuCodeDLL=DebriefScreen\r\n") && has(dj, L"TextFilename=LazySF2PatchDebriefJoin.str\r\n"),
+               "lobby_debrief: the stock Debrief's menu code, an own text file for each");
+        const wchar_t* const dnames[] = {L"LazyLobbySystemMenu", L"LazyDebriefText", L"LazyDebriefHeading", L"LazyDebriefRefly", L"LazyDebriefExit",
+                                         L"LazyDebriefPage", L"LazyDebriefStats", L"LazyDebriefLog", L"LazyDebriefRoster", L"LazyDebriefSave",
+                                         L"LazyDebriefEditor", L"LazyDebriefDelete", L"LazyDebriefTitle"};
+        bool dnum = true;
+        for (int i = 0; i < 13; ++i) dnum &= screen_item_number(dh, kLobbyDebriefHostScreen, dnames[i]) == i + 1 && screen_item_number(dj, kLobbyDebriefJoinScreen, dnames[i]) == i + 1;
+        expect(dnum && !has(dh, L"MenuItem014="), "lobby_debrief: the items sit at the stock Debrief code's numbers (4 Refly, 5 Exit, 6 to 8 pages, 10 Save, 11 Editor, 12 Delete)");
+        auto dsec = [&](const std::wstring& t, const wchar_t* name) {
+            const size_t b = t.find(std::wstring(L"[") + name + L"]\r\n");
+            if (b == std::wstring::npos) return std::wstring();
+            const size_t e = t.find(L"\r\n\r\n", b);
+            return t.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b);
+        };
+        expect(has(dsec(dh, L"LazyDebriefRefly"), L"MenuItemType=INACTIVE") && has(dsec(dh, L"LazyDebriefEditor"), L"MenuItemType=INACTIVE") &&
+                   has(dsec(dh, L"LazyDebriefExit"), L"MenuItemType=TEXTBUTTON") && has(dsec(dh, L"LazyDebriefText"), L"MenuItemType=TEXTAREA"),
+               "lobby_debrief: Refly and the Mission Editor are parked inactive, Exit is a button, item 2 the text area");
+        const wchar_t* const nav_keys[] = {L"SingleMissionScreen", L"AwardScreen", L"HangarScreen", L"MainMenu"};
+        bool nav = has(dsec(dh, L"Navigation"), L"[Navigation]") && has(dsec(dj, L"Navigation"), L"[Navigation]");
+        for (const wchar_t* k : nav_keys) {
+            nav &= has(dsec(dh, L"Navigation"), std::wstring(k) + L"=LazyLobbyHostScreen") && has(dsec(dj, L"Navigation"), std::wstring(k) + L"=LazyLobbyJoinScreen");
+        }
+        expect(nav, "lobby_debrief: Exit, the Award screen and Refly all lead back to the host or the pilot's lobby screen");
+        expect(!has(dh, L"DestinationMenu=HangarScreen") && !has(dh, L"DestinationMenu=SingleMissionScreen") && !has(dh, L"DestinationMenu=MainScreen") &&
+                   !has(dh, L"DestinationMenu=AwardScreen") && !has(dj, L"DestinationMenu=MainScreen"),
+               "lobby_debrief: no item names a stock screen to leave to");
+        expect(has(dh, L"[DebriefText]\r\n") && has(dh, L"[RosterText]\r\n") && has(dj, L"[DebriefText]\r\n") && !has(dh, L"[LazySF2LobbyLayout]") && !has(dh, L"Navigation."),
+               "lobby_debrief: the report's column section is in the screen file, the layout's own sections are not");
+        expect(has(dh, L"#include \"TitleTextSetting.ini\"\r\n") && has(dh, L"#include \"menu_save_button.ini\"\r\n") && has(dh, L"#include \"menu_delete_button.ini\"\r\n") &&
+                   has(dh, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_debrief: the file includes the shared styles, the title style and the Save and Delete animations");
+        const size_t dhb = dh.find(L"\r\nMenuItem001="), djb = dj.find(L"\r\nMenuItem001=");
+        expect(dhb != std::wstring::npos && djb != std::wstring::npos &&
+                   dh.substr(dhb, dh.find(L"\r\n\r\n", dhb) - dhb) == dj.substr(djb, dj.find(L"\r\n\r\n", djb) - djb),
+               "lobby_debrief: the pilot's Debrief has the host's items at the same numbers");
+        for (const std::wstring* d : {&dh, &dj}) {
+            std::vector<std::string> dk = screen_keys(*d);
+            std::string dstr;
+            std::vector<std::pair<std::string, std::string>> drows;
+            bool dcovered = screen_str(dk, dstr, &dwhy) && parse_str(dstr, drows);
+            size_t dglobals = 0;
+            for (const std::string& k : dk) {
+                if (is_global_menu_key(k.c_str())) {
+                    ++dglobals;
+                    continue;
+                }
+                const auto it = std::find_if(drows.begin(), drows.end(), [&](const auto& r) { return r.first == k; });
+                dcovered &= it != drows.end() && !it->second.empty();
+            }
+            expect(dcovered && drows.size() == dk.size() - dglobals && dk.size() >= 10, "lobby_debrief: every key the Debrief uses is in its own text file or left to the game's global table");
+        }
+        expect(std::wstring(lobby_debrief_screen(L"DebriefScreen", true, true)) == kLobbyDebriefHostScreen &&
+                   std::wstring(lobby_debrief_screen(L"debriefscreen", true, false)) == kLobbyDebriefJoinScreen &&
+                   lobby_debrief_screen(L"DebriefScreen", false, false) == nullptr && lobby_debrief_screen(L"SingleMissionScreen", true, true) == nullptr &&
+                   lobby_debrief_screen(L"AwardScreen", true, false) == nullptr && lobby_debrief_screen(nullptr, true, true) == nullptr &&
+                   lobby_debrief_screen(kLobbyDebriefHostScreen, true, true) == nullptr,
+               "lobby_debrief: in a session only the stock Debrief's open turns into our host or pilot screen");
+        std::wstring dms = sys;
+        expect(splice_lobby_screen(dms, dll, layout, nullptr, nullptr, false) && !has(dms, L"[LazyLobbyDebriefHostScreen]") && !has(dms, L"[LazyDebriefExit]") &&
+                   !has(dms, L"Navigation"),
+               "lobby_debrief: the splice into MenuSystem.ini leaves the Debrief screens, their items and their sections to the archive");
     }
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
     expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && !has(w, L"[LazyLobbyBriefScreen]"), "lobby_cat: with a system popup menu present the briefing is still left to the archive");

@@ -161,6 +161,11 @@ static bool build_screen(const std::wstring& layout, const wchar_t* source, cons
             set_value(c, L"TextFilename", text_file);
             if (lower(header) != lower(screen_name)) c.text = L"[" + std::wstring(header) + L"]" + c.text.substr(c.text.find(L"\r\n"));
         }
+        for (const std::wstring& pl : plain) {  // "Navigation.Host": the section's file name has a suffix so one layout holds both variants
+            const size_t dot = pl.find(L'.');
+            if (dot != std::wstring::npos && lower(pl) == lower(s.name))
+                c.text = L"[" + pl.substr(0, dot) + L"]" + c.text.substr(c.text.find(L"\r\n"));
+        }
         text += c.text;
     }
     // A screen file sees only its own sections (a MenuSystem.ini section sees that file's includes), so it includes the shared styles itself.
@@ -182,6 +187,11 @@ bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::ws
 
 LobbyAlias lobby_alias_of(const wchar_t* name) {
     return name && lower(name) == lower(kLobbyHostDoneScreen) ? LobbyAlias::HostDone : LobbyAlias::None;
+}
+
+const wchar_t* lobby_debrief_screen(const wchar_t* name, bool in_session, bool host) {
+    if (!in_session || !name || lower(name) != L"debriefscreen") return nullptr;
+    return host ? kLobbyDebriefHostScreen : kLobbyDebriefJoinScreen;
 }
 
 std::vector<std::string> screen_keys(const std::wstring& ini) {

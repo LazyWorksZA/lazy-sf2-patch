@@ -374,11 +374,6 @@ uint32_t lobby_flown_launch();
 /// <summary>lobby_screen.cpp, menu thread, with a lobby screen open: makes theatre the next flight's terrain (TER slot
 /// 9, as the New page and the Briefing do), which mounts its cat. False when not possible here.</summary>
 bool lobby_select_theatre(const std::string& theatre);
-/// <summary>Menu thread: the session Debrief's hidden way back to the lobby while it is the open screen (0: none). The
-/// screen open (lobby_flow.cpp) uses it as the record that the session Debrief is open.</summary>
-int lobby_debrief_return_item();
-/// <summary>Menu thread: one of our screens opened (the Debrief is closed).</summary>
-void lobby_debrief_closed();
 /// <summary>Join: the id of the host's mission the next load flies (0: none).</summary>
 uint32_t world_lobby_fetched_id();
 

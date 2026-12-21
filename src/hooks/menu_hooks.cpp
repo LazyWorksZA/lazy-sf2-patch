@@ -96,8 +96,7 @@ bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw R
 int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 
 // Menu inis we edit as the file service reads them.
-enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, Debrief, MissionList };
-std::atomic<int> g_debrief_return{0};  // the session Debrief's hidden way back while it is the open screen (0: none)
+enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, MissionList };
 
 /// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
 bool msn_wrap_enabled() {
@@ -113,12 +112,6 @@ bool ends_with_file(const wchar_t* name, const wchar_t* file) {
 
 MenuFile menu_file(const wchar_t* name) {
     if (!name) return MenuFile::None;
-    {
-        // Another screen opens: the Debrief's way back no longer applies (its item numbers mean other buttons there).
-        const size_t n = wcslen(name);
-        if (n >= 10 && _wcsicmp(name + n - 10, L"Screen.ini") == 0 && !ends_with_file(name, L"DebriefScreen.ini"))
-            g_debrief_return = 0;
-    }
     // The host's briefing Hangar must not outlive its way back: the Single Mission screen and the main menu are stock.
     if (ends_with_file(name, L"SingleMissionScreen.ini") || ends_with_file(name, L"MainScreen.ini")) lobby_host_briefing_end();
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
@@ -126,13 +119,7 @@ MenuFile menu_file(const wchar_t* name) {
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
     if (ends_with_file(name, L"MissionControlList.ini") && msn_wrap_enabled()) return MenuFile::MissionList;
     // Only while a lobby session is open: otherwise these screens stay stock.
-    if (net_session_role() != NetRole::None) {
-        if (ends_with_file(name, L"SingleMissionScreen.ini") && net_session_role() == NetRole::Host)
-            return MenuFile::SingleMission;
-        if (ends_with_file(name, L"DebriefScreen.ini")) return MenuFile::Debrief;
-    } else if (ends_with_file(name, L"DebriefScreen.ini")) {
-        g_debrief_return = 0;
-    }
+    if (net_session_role() == NetRole::Host && ends_with_file(name, L"SingleMissionScreen.ini")) return MenuFile::SingleMission;
     return MenuFile::None;
 }
 
@@ -585,26 +572,12 @@ int splice_menu_system_file(char* buf, int n, unsigned bytes) {
 int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    if ((kind == MenuFile::Debrief || kind == MenuFile::SingleMission) && !g_lobby_spliced.load()) {
-        // The lobby screens these point back to are not in this menu session's MenuSystem.ini.
+    if (kind == MenuFile::SingleMission && !g_lobby_spliced.load()) {
+        // The lobby screens this points back to are not in this menu session's MenuSystem.ini.
         static bool logged = false;
-        if (!logged) LOG("menu: no lobby screens in this menu session; Single Mission and Debrief stay stock");
+        if (!logged) LOG("menu: no lobby screens in this menu session; Single Mission stays stock");
         logged = true;
         return n;
-    }
-    if (kind == MenuFile::Debrief) {
-        const bool host = net_session_role() == NetRole::Host;
-        g_debrief_return = 0;
-        const int exit_item = screen_item_number(text, L"DebriefScreen", L"ExitButton");
-        const int item = exit_item ? splice_debrief_for_lobby(text, host) : 0;
-        const size_t need = item ? encode_ini(text, wide, buf, bytes) : 0;
-        if (!need) {
-            LOG("menu: DEBRIEFSCREEN.INI left stock in the lobby session (not as expected, or no room)");
-            return n;
-        }
-        g_debrief_return = item;
-        LOG("menu: Debrief set for the lobby session (Exit returns to the %s screen, no Refly)", host ? "host" : "join");
-        return static_cast<int>(need);
     }
     if (kind == MenuFile::SingleMission) {
         const bool ok = splice_single_mission_for_lobby(text);
@@ -1273,7 +1246,7 @@ const wchar_t* our_text(const wchar_t* key) {
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
     // The host's Done button on the brief shares the Ready button's items: its tooltip is the hangar Done one.
     if (wcscmp(key, L"TXT_LAZY_BRIEF_READY_INFO") == 0 && net_session_role() == NetRole::Host) return lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO");
-    // The briefing and its popups read their text from their own .STR files in the lobby archive; this is for the stock screen we change (Debrief).
+    // The briefing and its popups read their text from their own .STR files in the lobby archive; this answers a key read through the game's own text service.
     if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0) {
         for (const LobbyText& t : kLobbyTexts) {
             if (wcscmp(key, t.key) == 0) return t.text;
@@ -1406,8 +1379,6 @@ const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
     return !t || wcscmp(t, key) == 0 ? nullptr : t;
 }
 
-int lobby_debrief_return_item() { return g_debrief_return.load(); }
-void lobby_debrief_closed() { g_debrief_return = 0; }
 
 bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines) {
     std::lock_guard<std::mutex> lock(g_pane_mutex);

@@ -20,6 +20,10 @@ inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
 /// menu code tells the alias from the host screen by the name it was opened under (lobby_alias_of).</summary>
 inline constexpr wchar_t kLobbyHangarScreen[] = L"LazyLobbyHangarScreen";
 inline constexpr wchar_t kLobbyHostDoneScreen[] = L"LazyLobbyHostDoneScreen";
+/// <summary>The lobby's Debrief after a flight: our own screens (host and pilot) on the stock Debrief's menu code, whose [Navigation] leads
+/// Exit, Refly and the Award screen back to the lobby. The stock Debrief's open turns into one of them (lobby_debrief_screen).</summary>
+inline constexpr wchar_t kLobbyDebriefHostScreen[] = L"LazyLobbyDebriefHostScreen";
+inline constexpr wchar_t kLobbyDebriefJoinScreen[] = L"LazyLobbyDebriefJoinScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
@@ -77,6 +81,20 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_DONE_INFO", L"Back to the lobby: the players get this mission."},
     {L"TXT_LAZY_HANGAR_TITLE", L"HANGAR"},
     {L"TXT_LAZY_HANGAR_BACK_INFO", L"Back to the previous screen."},
+    {L"TXT_LAZY_DEBRIEF_TITLE", L"DEBRIEF"},
+    {L"TXT_LAZY_DEBRIEF_HEAD", L"Mission debrief"},
+    {L"TXT_LAZY_DEBRIEF_PAGE", L"Debrief"},
+    {L"TXT_LAZY_DEBRIEF_PAGE_INFO", L"Show the debrief."},
+    {L"TXT_LAZY_DEBRIEF_STATS", L"Stats"},
+    {L"TXT_LAZY_DEBRIEF_STATS_INFO", L"Show the weapon statistics."},
+    {L"TXT_LAZY_DEBRIEF_LOG", L"Log"},
+    {L"TXT_LAZY_DEBRIEF_LOG_INFO", L"Show the log of events."},
+    {L"TXT_LAZY_DEBRIEF_ROSTER", L"Roster"},
+    {L"TXT_LAZY_DEBRIEF_ROSTER_INFO", L"Show the pilot roster."},
+    {L"TXT_LAZY_DEBRIEF_ACCEPT", L"Accept"},
+    {L"TXT_LAZY_DEBRIEF_ACCEPT_INFO", L"Back to the lobby."},
+    {L"TXT_LAZY_DEBRIEF_SAVE_INFO", L"Save this mission."},
+    {L"TXT_LAZY_DEBRIEF_DELETE_INFO", L"Delete this mission."},
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
     {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
@@ -424,11 +442,6 @@ bool brief_has_info_text(int item);
 /// </summary>
 bool splice_single_mission_for_lobby(std::wstring& text);
 
-/// <summary>DEBRIEFSCREEN.INI in a lobby session (L8): Exit (the Accept button) goes back to the host or join screen,
-/// also through a hidden [LazyLobbyReturn] item (the screen's code sets Exit's destination itself); Refly and the
-/// Mission Editor are moved off the screen. Returns the hidden item's number, or 0 (text untouched) if the file is not
-/// as expected.</summary>
-int splice_debrief_for_lobby(std::wstring& text, bool host);
 /// <summary>The MenuItem number under which [screen] lists item, or 0.</summary>
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item);
 
