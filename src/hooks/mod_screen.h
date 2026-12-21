@@ -20,7 +20,11 @@ struct Popup {
 /// A null `ini_text` means the sections are in the text of an earlier entry (one text, two popups).</summary>
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p);
 
-/// <summary>True once any popup is registered (MenuSystem.ini reads then need the splice).</summary>
+/// <summary>Registers a popup whose screen file the lobby archive serves (LazySF2PatchLobby.cat): it adds nothing to MenuSystem.ini and opens
+/// without that splice.</summary>
+void register_archive_popup(const wchar_t* section, Popup* p);
+
+/// <summary>True once a popup that needs the MenuSystem.ini splice is registered (MenuSystem.ini reads then need the splice).</summary>
 bool has_popups();
 
 /// <summary>Splices the registered popups into a MenuSystem.ini text; false (text untouched) if refused. Logs once.</summary>

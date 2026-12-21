@@ -19127,8 +19127,108 @@ void lobby_cat_tests() {
     expect(splice_lobby_screen(u, dll, layout, nullptr, nullptr, true) && has(u, L"[NetworkConnectScreen]") && has(u, L"[LazyLobbyHostScreen]") &&
                has(u, L"[LazyLobbyJoinScreen]"),
            "lobby_cat: with the archive's screens switched back on they are still spliced");
+    expect(!has(t, L"[LazyLobbyBriefScreen]") && !has(t, L"[LazyBriefV2Back]") && !has(t, L"[LazyBriefV2Leg3Btn]") && !has(t, L"[LazyLobbySystemMenu]\r\n") &&
+               has(t, L"[LazyLobbyTitleText]") && got.brief.kBack == brief_item::v2::kBack,
+           "lobby_cat: the briefing and its items are out of the splice too, the shared styles stay, the item numbers still resolve");
+    {   // The briefing and its two popups come out of the same pipeline: own file and text file each, the source's item numbers.
+        const std::wstring popups = lobby_popups_ini();
+        expect(std::size(kCatScreens) == 6 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
+                   std::wstring(kCatScreens[4].ini_file) == L"LazyLobbyBriefPopup.INI" && std::wstring(kCatScreens[5].ini_file) == L"LazyLobbyBriefChanges.INI" &&
+                   !kCatScreens[3].popup && kCatScreens[4].popup && kCatScreens[5].popup,
+               "lobby_cat: the briefing and the two popups are cat screens, each file named for its screen");
+        std::set<std::wstring> texts;
+        for (const CatScreen& c : kCatScreens) texts.insert(c.text_file);
+        expect(texts.size() == std::size(kCatScreens), "lobby_cat: one text file per screen, none shared");
+        for (size_t i = 3; i < std::size(kCatScreens); ++i) {
+            const CatScreen& c = kCatScreens[i];
+            const std::wstring tag = std::wstring(L"lobby_cat: ") + c.screen + L": ";
+            auto ok = [&](bool v, const wchar_t* what) {
+                const std::wstring w = tag + what;
+                std::string n;
+                for (wchar_t ch : w) n += static_cast<char>(ch);
+                expect(v, n.c_str());
+            };
+            const std::wstring& source = c.popup ? popups : layout;
+            std::wstring sc;
+            ok(cat_screen_ini(layout, c, sc, &why), L"the screen ini is generated");
+            ok(has(sc, L"[" + std::wstring(c.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+                   has(sc, L"TextFilename=" + std::wstring(c.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%") && !has(sc, L"NetworkConnectScreen.str"),
+               L"screen section with the module that holds the menu code and its own text file");
+            ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
+                   has(sc, L"#include \"MouseAnimation.ini\"\r\n"),
+               L"the file includes the shared styles");
+            if (!c.popup) {
+                bool toolbar = true;
+                for (const wchar_t* f : {L"menu_new_wp_button.ini", L"menu_delete_button.ini", L"menu_edit_button.ini", L"menu_prev_button.ini",
+                                         L"menu_next_button.ini", L"menu_zoom_in_button.ini", L"menu_zoom_out_button.ini"})
+                    toolbar &= has(sc, std::wstring(L"#include \"") + f + L"\"\r\n");
+                ok(toolbar, L"the file includes the stock toolbar button files its animations come from");
+            } else {
+                ok(has(sc, L"#include \"menu_close_button.ini\"\r\n") &&
+                       (std::wstring(c.screen) != kLobbyBriefPopup || has(sc, L"#include \"menu_accept_button.ini\"\r\n")),
+                   L"the file includes the stock close (and accept) button files");
+            }
+            bool others = true;
+            for (const CatScreen& o : kCatScreens)
+                if (std::wstring(o.screen) != c.screen) others &= !has(sc, L"[" + std::wstring(o.screen) + L"]");
+            ok(others && !has(sc, L"[LazySF2LobbyLayout]"), L"nothing of the other screens");
+            bool numbers = true, own_sections = true;
+            int count = 0;
+            for (size_t p = sc.find(L"\r\nMenuItem"); p != std::wstring::npos; p = sc.find(L"\r\nMenuItem", p + 2)) {
+                if (!std::iswdigit(sc[p + 10])) continue;
+                const size_t v = sc.find(L'=', p) + 1, e = sc.find(L"\r\n", v);
+                const std::wstring name = sc.substr(v, e - v);
+                own_sections &= has(sc, L"[" + name + L"]\r\n");
+                const int n = screen_item_number(sc, c.screen, name.c_str());
+                numbers &= n > 0 && n == screen_item_number(source, c.screen, name.c_str());
+                ++count;
+            }
+            ok(own_sections && numbers && count >= 30, L"every item names a section and keeps the number the menu code uses");
+            const std::vector<std::string> ks = screen_keys(sc);
+            std::string st;
+            std::vector<std::pair<std::string, std::string>> rs;
+            ok(screen_str(ks, st, &why) && parse_str(st, rs), L"the text file is generated, in stock form");
+            size_t globals = 0;
+            bool covered = true, ours = true;
+            for (const std::string& k : ks) {
+                if (is_global_menu_key(k.c_str())) {
+                    ++globals;
+                    continue;
+                }
+                ours &= k.rfind("TXT_LAZY_", 0) == 0;
+                const auto it = std::find_if(rs.begin(), rs.end(), [&](const auto& r) { return r.first == k; });
+                covered &= it != rs.end() && !it->second.empty();
+            }
+            ok(covered && ours && rs.size() == ks.size() - globals && ks.size() > 5, L"every key is ours and in its text file, or left to the game's global table");
+        }
+        std::wstring brief_ini;
+        cat_screen_ini(layout, kCatScreens[3], brief_ini, &why);
+        expect(brief_item::v2::kCount == screen_item_number(brief_ini, kLobbyBriefScreen, L"LazyBriefV2ZoomOut") &&
+                   screen_item_number(brief_ini, kLobbyBriefScreen, kLobbySystemMenuItem) > brief_item::v2::kCount,
+               "lobby_cat: the briefing keeps the toolbar item numbers and the system menu icon comes last");
+        std::wstring pop_ini;
+        cat_screen_ini(layout, kCatScreens[4], pop_ini, &why);
+        expect(screen_item_number(pop_ini, kLobbyBriefPopup, L"LazyBriefPopupSpeed") == brief_item::popup::kSpeed &&
+                   screen_item_number(pop_ini, kLobbyBriefPopup, L"LazyBriefPopupAccept") == brief_item::popup::kAccept,
+               "lobby_cat: the edit popup keeps its item numbers");
+        std::wstring chg_ini;
+        cat_screen_ini(layout, kCatScreens[5], chg_ini, &why);
+        expect(screen_item_number(chg_ini, kLobbyBriefChanges, L"LazyChgProbe") == brief_item::changes::kProbe &&
+                   screen_item_number(chg_ini, kLobbyBriefChanges, L"LazyChgClose") == brief_item::changes::kClose,
+               "lobby_cat: the changes popup keeps its item numbers");
+    }
+    {   // mod_screen's MenuSystem.ini splice: archive popups add nothing, the head tracking popup (a normal entry) does.
+        using LazyWorks::SF2Patch::hooks::mod_screen::detail::PopupText;
+        using LazyWorks::SF2Patch::hooks::mod_screen::detail::splice_text;
+        const std::vector<PopupText> entries = {{L"LazyHeadTrackingPopup", L"[LazyHeadTrackingPopup]\r\nMenuType=POPUP_MENU\r\n", false},
+                                                {kLobbyBriefPopup, L"", true},
+                                                {kLobbyBriefChanges, L"", true}};
+        const std::wstring spliced = splice_text(entries);
+        expect(has(spliced, L"[LazyHeadTrackingPopup]") && !has(spliced, L"LazyLobbyBrief"), "lobby_cat: the splice text holds the head tracking popup and no lobby popup");
+        expect(splice_text({{kLobbyBriefPopup, L"", true}}).empty(), "lobby_cat: archive popups alone leave nothing to splice");
+    }
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
-    expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && has(w, L"[LazyLobbySystemMenu]\r\n"), "lobby_cat: the shared system menu icon section stays for the briefing");
+    expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && !has(w, L"[LazyLobbyBriefScreen]"), "lobby_cat: with a system popup menu present the briefing is still left to the archive");
 }
 
 void netdll_logic_tests() {

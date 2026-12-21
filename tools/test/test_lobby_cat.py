@@ -18,7 +18,17 @@ SCREENS = [
     ('NetworkConnectScreen', 'NetworkConnectScreen.INI', 'LazySF2PatchConnect.STR'),
     ('LazyLobbyHostScreen', 'LazyLobbyHostScreen.INI', 'LazySF2PatchHost.STR'),
     ('LazyLobbyJoinScreen', 'LazyLobbyJoinScreen.INI', 'LazySF2PatchJoin.STR'),
+    ('LazyLobbyBriefScreen', 'LazyLobbyBriefScreen.INI', 'LazySF2PatchBrief.STR'),
+    ('LazyLobbyBriefPopup', 'LazyLobbyBriefPopup.INI', 'LazySF2PatchBriefEdit.STR'),
+    ('LazyLobbyBriefChanges', 'LazyLobbyBriefChanges.INI', 'LazySF2PatchBriefChanges.STR'),
 ]
+# stock include files a screen needs besides the three shared style files
+EXTRA_INCLUDES = {
+    'LazyLobbyBriefScreen.INI': ['menu_new_wp_button.ini', 'menu_delete_button.ini', 'menu_edit_button.ini', 'menu_prev_button.ini',
+                                 'menu_next_button.ini', 'menu_zoom_in_button.ini', 'menu_zoom_out_button.ini'],
+    'LazyLobbyBriefPopup.INI': ['menu_close_button.ini', 'menu_accept_button.ini'],
+    'LazyLobbyBriefChanges.INI': ['menu_close_button.ini'],
+}
 GLOBAL_KEYS = {'TXT_MENU_BACK', 'TXT_MENU_BACK_MAIN_INFO', 'TXT_MENU_SYSTEMMENU_INFO'}
 
 
@@ -62,13 +72,24 @@ class BuiltLobbyCat(unittest.TestCase):
             for inc in ('MenuSetting.ini', 'InfoTextSetting.ini', 'MouseAnimation.ini'):
                 self.assertIn('#include "%s"\r\n' % inc, ini)
 
+    def test_screens_with_stock_button_files_include_them(self):
+        for ini_file, files in EXTRA_INCLUDES.items():
+            ini = self.ini(ini_file)
+            for f in files:
+                self.assertIn('#include "%s"\r\n' % f, ini)
+
+    def test_every_screen_has_its_own_text_file(self):
+        self.assertEqual(len({t for _, _, t in SCREENS}), len(SCREENS))
+        for _, ini_file, text_file in SCREENS:
+            self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), self.ini(ini_file))
+            self.assertNotIn('NetworkConnectScreen.str', self.ini(ini_file))
+
     def test_each_ini_holds_only_its_own_screen(self):
         for screen, ini_file, _ in SCREENS:
             ini = self.ini(ini_file)
             for other, _, _ in SCREENS:
                 if other != screen:
                     self.assertNotIn('[%s]' % other, ini)
-            self.assertNotIn('[LazyLobbyBriefScreen]', ini)
 
     def test_every_text_key_of_each_ini_is_in_its_str_or_global(self):
         for _, ini_file, text_file in SCREENS:

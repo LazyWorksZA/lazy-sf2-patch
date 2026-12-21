@@ -1,6 +1,6 @@
 #pragma once
-// The lobby archive's screens (connect, host, join): each screen file and its text file, written from the lobby layout (LazySF2Lobby.ini) and our own
-// text table at build time (tools/lobbycat), packed into Menu\LazySF2PatchLobby.cat. Pure text work, no game calls, unit tested.
+// The lobby archive's screens (connect, host, join, briefing and its two popups): each screen file and its text file, written from the lobby layout
+// (LazySF2Lobby.ini), the popups' text (LazySF2LobbyPopups.ini) and our own text table at build time (tools/lobbycat), packed into Menu\LazySF2PatchLobby.cat. Pure text work, no game calls, unit tested.
 // See lazy-sf2-recon: issues/netcode-dll/spec.md (our own archive).
 #include <string>
 #include <vector>
@@ -15,18 +15,32 @@ inline constexpr wchar_t kConnectMenuCode[] = L"..\\winmm.dll";
 inline constexpr wchar_t kConnectTextFile[] = L"LazySF2PatchConnect.str";
 inline constexpr wchar_t kHostTextFile[] = L"LazySF2PatchHost.str";
 inline constexpr wchar_t kJoinTextFile[] = L"LazySF2PatchJoin.str";
+inline constexpr wchar_t kBriefTextFile[] = L"LazySF2PatchBrief.str";
+inline constexpr wchar_t kBriefEditTextFile[] = L"LazySF2PatchBriefEdit.str";
+inline constexpr wchar_t kBriefChangesTextFile[] = L"LazySF2PatchBriefChanges.str";
 
-/// <summary>A screen the archive carries: its section in the lobby layout, its file name in the archive (the game finds a screen's file by
-/// the screen's name) and its text file.</summary>
+/// <summary>A screen the archive carries: its section in the lobby layout (or, for a popup, in the popups' text), its file name in the archive
+/// (the game finds a screen's file by the screen's name), its text file, and the stock include files besides the shared styles that its
+/// items' animations come from (null-ended).</summary>
 struct CatScreen {
     const wchar_t* screen;
     const wchar_t* ini_file;
     const wchar_t* text_file;
+    bool popup;
+    const wchar_t* includes[8];
 };
 inline constexpr CatScreen kCatScreens[] = {
-    {kLobbyScreen, L"NetworkConnectScreen.INI", kConnectTextFile},
-    {kLobbyHostScreen, L"LazyLobbyHostScreen.INI", kHostTextFile},
-    {kLobbyJoinScreen, L"LazyLobbyJoinScreen.INI", kJoinTextFile},
+    {kLobbyScreen, L"NetworkConnectScreen.INI", kConnectTextFile, false, {}},
+    {kLobbyHostScreen, L"LazyLobbyHostScreen.INI", kHostTextFile, false, {}},
+    {kLobbyJoinScreen, L"LazyLobbyJoinScreen.INI", kJoinTextFile, false, {}},
+    {kLobbyBriefScreen,
+     L"LazyLobbyBriefScreen.INI",
+     kBriefTextFile,
+     false,
+     {L"menu_new_wp_button.ini", L"menu_delete_button.ini", L"menu_edit_button.ini", L"menu_prev_button.ini", L"menu_next_button.ini",
+      L"menu_zoom_in_button.ini", L"menu_zoom_out_button.ini"}},
+    {kLobbyBriefPopup, L"LazyLobbyBriefPopup.INI", kBriefEditTextFile, true, {L"menu_close_button.ini", L"menu_accept_button.ini"}},
+    {kLobbyBriefChanges, L"LazyLobbyBriefChanges.INI", kBriefChangesTextFile, true, {L"menu_close_button.ini"}},
 };
 
 /// <summary>Our wording for the stock-named keys the archive's screens use. Keys that live in the game's global text table are not listed.</summary>
@@ -50,7 +64,12 @@ bool is_global_menu_key(const char* key);
 
 /// <summary>A screen's ini for the archive, from the prepared layout text (lobby_ini_prepare): the screen's section with MenuCodeDLL and
 /// `text_file` set, its items in their order, and the styles and animations they name. False, `*why` set, if a section is missing.</summary>
-bool screen_ini(const std::wstring& layout, const wchar_t* screen, const wchar_t* text_file, std::wstring& out, std::wstring* why);
+bool screen_ini(const std::wstring& layout, const wchar_t* screen, const wchar_t* text_file, std::wstring& out, std::wstring* why,
+                const wchar_t* const* extra_includes = nullptr);
+
+/// <summary>The archive's file of one screen: screen_ini from the layout, or from the popups' text (lobby_popups_ini) for a popup, with the
+/// screen's own extra includes.</summary>
+bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::wstring& out, std::wstring* why);
 
 /// <summary>The text keys (TextStringID, InfoTextStringID, DefaultTextStringID) of the ini, each once, in file order.</summary>
 std::vector<std::string> screen_keys(const std::wstring& ini);

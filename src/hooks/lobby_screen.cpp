@@ -1299,31 +1299,10 @@ void init_session_screen() {
     LOG("lobby: %s screen opened", host ? "host" : "join");
 }
 
-/// <summary>Logs loose screen files our MenuSystem.ini sections override (MenuSystem.ini is looked up first).</summary>
-void log_overridden_screen_files() {
-    wchar_t exe[MAX_PATH] = {};
-    const DWORD n = GetModuleFileNameW(nullptr, exe, MAX_PATH);
-    std::wstring game = (n && n < MAX_PATH) ? exe : L"";
-    game = game.substr(0, game.find_last_of(L'\\') + 1);
-    const std::wstring data = config::game_data_dir();
-    // The briefing is still spliced into MenuSystem.ini, which is looked up first. The archive's screens are not spliced: a loose file of
-    // their name is read before the archive's copy (see lobby_cat.h).
-    for (const wchar_t* screen : {kLobbyBriefScreen}) {
-        for (const std::wstring& dir : {game, game + L"Menu\\", data.empty() ? data : data + L"\\Menu\\"}) {
-            if (dir.empty()) continue;
-            const std::wstring file = dir + screen + L".ini";
-            if (GetFileAttributesW(file.c_str()) != INVALID_FILE_ATTRIBUTES) {
-                LOG("lobby: %ls exists; the lobby's own [%ls] is used instead", file.c_str(), screen);
-            }
-        }
-    }
-}
-
 void pin_this_module() {
     static bool done = false;
     if (done) return;
     done = true;
-    log_overridden_screen_files();  // here, not in the file-read hook: a shell call, outside the file service's lock
     HMODULE self = nullptr;
     const BOOL ok = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                                        reinterpret_cast<LPCWSTR>(&pin_this_module), &self);
@@ -1698,9 +1677,9 @@ std::wstring lobby_menu_code_path() {
 }
 
 void install_lobby_popups() {
-    static const std::wstring ini = lobby_popups_ini();
-    ms::register_popup(kLobbyBriefPopup, ini.c_str(), &g_edit_popup);
-    ms::register_popup(kLobbyBriefChanges, nullptr, &g_changes_popup);
+    // Both popups' screen files come from LazySF2PatchLobby.cat: nothing of them goes into MenuSystem.ini.
+    ms::register_archive_popup(kLobbyBriefPopup, &g_edit_popup);
+    ms::register_archive_popup(kLobbyBriefChanges, &g_changes_popup);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

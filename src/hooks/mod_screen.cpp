@@ -44,6 +44,7 @@ struct Entry {
     std::wstring section;
     std::wstring ini;
     Popup* popup;
+    bool archive;  // its screen file comes from the lobby archive: no splice
 };
 std::vector<Entry> g_entries;  // filled at startup, read on the menu thread
 
@@ -135,7 +136,12 @@ void pin_this_module() {
 
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p) {
     if (!section || !p) return;
-    g_entries.push_back({section, ini_text ? ini_text : L"", p});
+    g_entries.push_back({section, ini_text ? ini_text : L"", p, false});
+}
+
+void register_archive_popup(const wchar_t* section, Popup* p) {
+    if (!section || !p) return;
+    g_entries.push_back({section, L"", p, true});
 }
 
 namespace {
@@ -144,12 +150,14 @@ ULONGLONG g_closed_at = 0;
 
 bool recently_active() { return g_live || (g_closed_at && GetTickCount64() - g_closed_at < 500); }
 
-bool has_popups() { return !g_entries.empty(); }
+bool has_popups() {
+    return std::any_of(g_entries.begin(), g_entries.end(), [](const Entry& e) { return !e.archive; });
+}
 
 void splice_not_delivered() { g_spliced = false; }
 
 bool splice_menu_system(std::wstring& text, bool wide) {
-    if (g_entries.empty()) return false;
+    if (!has_popups()) return false;
     static bool refusal_logged = false;  // MenuSystem.ini is read on every return to the menus
     auto refuse = [&](const std::wstring& why) {
         g_spliced = false;
@@ -165,19 +173,17 @@ bool splice_menu_system(std::wstring& text, bool wide) {
     // An 8-bit file can't carry a non-ASCII path: the truncated MenuCodeDLL would give a screen with no way out.
     if (!wide && std::any_of(dll.begin(), dll.end(), [](wchar_t ch) { return ch > 0x7f; }))
         return refuse(L"MenuSystem.ini is 8-bit and the mod path is not ASCII");
-    std::wstring all;
-    for (const Entry& e : g_entries) {
-        if (e.ini.empty()) continue;
-        all += e.ini;
-        if (all.back() != L'\n') all += L"\r\n";
-    }
+    std::vector<detail::PopupText> texts;
+    for (const Entry& e : g_entries) texts.push_back({e.section, e.ini, e.archive});
+    const std::wstring all = detail::splice_text(texts);
     std::wstring why;
     std::wstring t = text;
     if (!splice_popups(t, all, dll, &why)) return refuse(why);
     text = std::move(t);
     g_spliced = true;
     static bool logged = false;
-    if (!logged) LOG("mod screen: %zu popup screen(s) added to MenuSystem.ini", g_entries.size());
+    if (!logged) LOG("mod screen: %zu popup screen(s) added to MenuSystem.ini",
+                    static_cast<size_t>(std::count_if(g_entries.begin(), g_entries.end(), [](const Entry& e) { return !e.archive; })));
     logged = true;
     return true;
 }
@@ -191,10 +197,11 @@ bool open(void* mnu, const wchar_t* section) {
         stale_logged = true;
         g_pending.clear();
     }
-    bool known = false;
-    for (const Entry& e : g_entries) known = known || _wcsicmp(e.section.c_str(), section) == 0;
-    if (!known) return false;
-    if (!g_spliced) {
+    const Entry* entry = nullptr;
+    for (const Entry& e : g_entries)
+        if (_wcsicmp(e.section.c_str(), section) == 0) entry = &e;
+    if (!entry) return false;
+    if (!entry->archive && !g_spliced) {
         static bool unspliced_logged = false;
         if (!unspliced_logged) LOG("mod screen: popup %ls is not in MenuSystem.ini; it does not open", section);
         unspliced_logged = true;

@@ -1,4 +1,4 @@
-// Build step: writes the lobby archive's screens (connect, host, join: each a UTF-16 screen INI and its own .STR) into a folder,
+// Build step: writes the lobby archive's screens (connect, host, join, briefing and its two popups: each a UTF-16 screen INI and its own .STR) into a folder,
 // from the same layout and text table the mod embeds. tools/catx.py pack then packs the folder into LazySF2PatchLobby.cat.
 #include <windows.h>
 
@@ -29,7 +29,7 @@ int wmain(int argc, wchar_t** argv) {
     const std::wstring layout = lobby_ini_prepare(lobby_ini_default());
     for (const CatScreen& c : kCatScreens) {
         std::wstring ini, why;
-        if (!screen_ini(layout, c.screen, c.text_file, ini, &why)) {
+        if (!cat_screen_ini(layout, c, ini, &why)) {
             std::fwprintf(stderr, L"lobbycat: %ls: %ls\n", c.screen, why.c_str());
             return 1;
         }

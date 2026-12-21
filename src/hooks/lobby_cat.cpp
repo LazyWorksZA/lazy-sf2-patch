@@ -115,7 +115,8 @@ bool is_global_menu_key(const char* key) {
            std::strcmp(key, "TXT_MENU_SYSTEMMENU_INFO") == 0;
 }
 
-bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why) {
+bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why,
+                const wchar_t* const* extra_includes) {
     auto fail = [&](const std::wstring& reason) {
         if (why) *why = reason;
         return false;
@@ -154,8 +155,13 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
     }
     // A screen file sees only its own sections (a MenuSystem.ini section sees that file's includes), so it includes the shared styles itself.
     for (const wchar_t* inc : {L"MenuSetting.ini", L"InfoTextSetting.ini", L"MouseAnimation.ini"}) text += std::wstring(L"#include \"") + inc + L"\"\r\n";
+    for (; extra_includes && *extra_includes; ++extra_includes) text += std::wstring(L"#include \"") + *extra_includes + L"\"\r\n";
     out = text;
     return true;
+}
+
+bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::wstring& out, std::wstring* why) {
+    return screen_ini(screen.popup ? lobby_popups_ini() : layout, screen.screen, screen.text_file, out, why, screen.includes);
 }
 
 std::vector<std::string> screen_keys(const std::wstring& ini) {
