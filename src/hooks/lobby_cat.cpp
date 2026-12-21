@@ -115,8 +115,11 @@ bool is_global_menu_key(const char* key) {
            std::strcmp(key, "TXT_MENU_SYSTEMMENU_INFO") == 0;
 }
 
-bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why,
-                const wchar_t* const* extra_includes) {
+/// <summary>One screen's file: the layout's `source` section and its items, written under the section name `header`, with `menu_code`, plus
+/// the plain `sections` and the includes.</summary>
+static bool build_screen(const std::wstring& layout, const wchar_t* source, const wchar_t* header, const wchar_t* text_file, const wchar_t* menu_code,
+                  const wchar_t* const* extra_includes, const wchar_t* const* sections, std::wstring& out, std::wstring* why) {
+    const wchar_t* screen_name = source;
     auto fail = [&](const std::wstring& reason) {
         if (why) *why = reason;
         return false;
@@ -125,6 +128,11 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
     const Section* screen = find_section(all, screen_name);
     if (!screen) return fail(L"the layout has no [" + std::wstring(screen_name) + L"]");
     std::vector<std::wstring> wanted = {screen_name};
+    std::vector<std::wstring> plain;
+    for (; sections && *sections; ++sections) {
+        if (!find_section(all, *sections)) return fail(L"the layout has no [" + std::wstring(*sections) + L"]");
+        plain.push_back(*sections);
+    }
     auto add = [&](const std::wstring& name) {
         for (const std::wstring& w : wanted) {
             if (lower(w) == lower(name)) return;
@@ -135,6 +143,7 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
         if (!find_section(all, item)) return fail(L"item " + item + L" has no section");
         add(item);
     }
+    for (const std::wstring& p : plain) add(p);
     for (size_t i = 1; i < wanted.size(); ++i) {  // the styles and animations the items name (the list grows while it is read)
         for (const std::wstring& line : split_lines(find_section(all, wanted[i])->text)) {
             std::wstring k, v;
@@ -148,8 +157,9 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
         if (!in) continue;
         Section c = s;
         if (lower(s.name) == lower(screen_name)) {
-            set_value(c, L"MenuCodeDLL", kConnectMenuCode);
+            set_value(c, L"MenuCodeDLL", menu_code);
             set_value(c, L"TextFilename", text_file);
+            if (lower(header) != lower(screen_name)) c.text = L"[" + std::wstring(header) + L"]" + c.text.substr(c.text.find(L"\r\n"));
         }
         text += c.text;
     }
@@ -160,8 +170,18 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
     return true;
 }
 
+bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why,
+                const wchar_t* const* extra_includes) {
+    return build_screen(layout, screen_name, screen_name, text_file, kConnectMenuCode, extra_includes, nullptr, out, why);
+}
+
 bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::wstring& out, std::wstring* why) {
-    return screen_ini(screen.popup ? lobby_popups_ini() : layout, screen.screen, screen.text_file, out, why, screen.includes);
+    return build_screen(screen.popup ? lobby_popups_ini() : layout, screen.source ? screen.source : screen.screen, screen.screen, screen.text_file,
+                        screen.menu_code ? screen.menu_code : kConnectMenuCode, screen.includes, screen.sections, out, why);
+}
+
+LobbyAlias lobby_alias_of(const wchar_t* name) {
+    return name && lower(name) == lower(kLobbyHostDoneScreen) ? LobbyAlias::HostDone : LobbyAlias::None;
 }
 
 std::vector<std::string> screen_keys(const std::wstring& ini) {
@@ -227,6 +247,9 @@ void strip_archive_screens(std::wstring& text) {
     auto archived = [](const std::wstring& name) {
         for (const CatScreen& c : kCatScreens) {
             if (lower(c.screen) == lower(name)) return true;
+            for (const wchar_t* const* x = c.sections; *x; ++x) {
+                if (lower(*x) == lower(name)) return true;
+            }
         }
         return false;
     };

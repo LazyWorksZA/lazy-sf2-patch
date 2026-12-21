@@ -16,6 +16,10 @@ inline constexpr wchar_t kLobbyScreen[] = L"NetworkConnectScreen";
 /// <summary>The lobby's screens while hosting and while joined (same menu code, see lobby_screen.cpp).</summary>
 inline constexpr wchar_t kLobbyHostScreen[] = L"LazyLobbyHostScreen";
 inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
+/// <summary>The lobby's Hangar (own screen on the stock Hangar's menu code), and the alias of the host screen its Done button opens: the
+/// menu code tells the alias from the host screen by the name it was opened under (lobby_alias_of).</summary>
+inline constexpr wchar_t kLobbyHangarScreen[] = L"LazyLobbyHangarScreen";
+inline constexpr wchar_t kLobbyHostDoneScreen[] = L"LazyLobbyHostDoneScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
@@ -71,7 +75,8 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_PASS_HINT", L"Required. The host sets it; players type the same."},
     {L"TXT_LAZY_LOBBY_DONE", L"Done"},
     {L"TXT_LAZY_LOBBY_DONE_INFO", L"Back to the lobby: the players get this mission."},
-    {L"TXT_LAZY_LOBBY_HANGAR_READY", L"Ready: back to the lobby."},
+    {L"TXT_LAZY_HANGAR_TITLE", L"HANGAR"},
+    {L"TXT_LAZY_HANGAR_BACK_INFO", L"Back to the previous screen."},
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
     {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
@@ -413,19 +418,12 @@ void set_lobby_items(const LobbyItemNumbers& items);
 bool brief_has_info_text(int item);
 
 /// <summary>
-/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor
-/// button stays: world_sync shares the edited mission at the editor's Accept. False (text untouched) if the file is
-/// not as expected.
+/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen, and Accept opens the lobby's own
+/// Hangar (kLobbyHangarScreen) instead of the stock one. The Mission Editor button stays: world_sync shares the edited mission at the
+/// editor's Accept. False (text untouched) if the file is not as expected.
 /// </summary>
 bool splice_single_mission_for_lobby(std::wstring& text);
 
-/// <summary>
-/// HANGARSCREEN.INI in a lobby session (L5, L6): Fly reads Done (host) or Ready (client), Loadout is kept,
-/// and a hidden button going back to the lobby screen is added as the next MenuItem. Returns that item's
-/// number (the Hangar hook posts it instead of Fly), or 0 and leaves the text untouched if the file is not as expected.
-/// Loadout stays, for the host and the pilots: the briefing seat (briefing_seat.cpp) points it at the pilot's flight.
-/// </summary>
-int splice_hangar_for_lobby(std::wstring& text, bool host);
 /// <summary>DEBRIEFSCREEN.INI in a lobby session (L8): Exit (the Accept button) goes back to the host or join screen,
 /// also through a hidden [LazyLobbyReturn] item (the screen's code sets Exit's destination itself); Refly and the
 /// Mission Editor are moved off the screen. Returns the hidden item's number, or 0 (text untouched) if the file is not

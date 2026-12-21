@@ -21,6 +21,7 @@
 #include "hooks/lobby_logic.h"
 #include "hooks/lobby_menu.h"
 #include "hooks/lobby_picker.h"
+#include "hooks/lobby_cat.h"
 #include "hooks/lobby_splice.h"
 #include "hooks/mission_content.h"
 #include "hooks/mod_screen.h"
@@ -74,7 +75,6 @@ constexpr int kCmdLeave = 0;        // leave the menus: (0,1) flies the selected
 constexpr DWORD kMmgStamp = 0x51d21faa, kMmgSize = 0x25000;  // Core\MissionManager.dll
 constexpr DWORD kMmgVtableRva = 0x1b2c4;
 constexpr int kMmgSelectMission = 0x14 / 4;  // SelectMission(name): loads SingleMission, Campaign or InstantAction
-constexpr int kHangarFly = 9;               // the Hangar's Fly button (HANGARSCREEN.INI MenuItem009)
 constexpr DWORD kTerStamp = 0x51d21fa0, kTerSize = 0x46000;  // Core\TerrainEngine.dll
 constexpr DWORD kTerVtableRva = 0x3543c;
 constexpr int kTerSelect = 0x24 / 4;  // bool SelectTerrain(name): the theatre the next flight loads (the New page's choice)
@@ -101,6 +101,7 @@ std::wstring g_saved_address;  // what Options.ini holds (as last read or writte
 std::wstring g_join_address;   // the address Join was clicked with
 bool g_ready = false;          // join screen: this pilot's Ready (sent with every status)
 uint32_t g_ready_mission = 0;  // ... and the host's mission it was pressed for
+std::wstring g_opening;  // the screen name the menu system last opened (lobby_screen_opening), until the lobby's menu code takes it
 std::wstring g_pending_status; // a status line for the next session screen (set where no lobby screen is open)
 int g_wished = -1;             // join screen: the seat asked for, until the roster answers
 uint32_t g_launches = 0;       // host: Launches in this session
@@ -117,7 +118,7 @@ Screen g_screen = Screen::Connect;
 const LobbyItemNumbers::Connect& CN() { return lobby_items().connect; }
 const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_items().host : lobby_items().join; }
 int g_stray_over_brief = 0;  // screens opened over the live brief that are not popups of the mod, until their ExitMenuCode ran
-std::atomic<bool> g_host_briefing{false};  // the Hangar the host opened with Briefing... (read by the menu-file hook)
+std::atomic<bool> g_host_briefing{false};  // the brief the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>Reads a string from the game's Options.ini object; false if it is not available.</summary>
 bool read_option(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
@@ -1518,37 +1519,12 @@ bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
 
 namespace {
 
-int g_in_hangar = 0;  // menu thread: inside the Hangar's event handler with the lobby's way back in it
 int g_in_loadout = 0;  // menu thread: inside the Loadout screen's event handler
 PostCommand_t g_post = nullptr;  // MNU's own PostCommand, once guard_fly has replaced its vtable slot
 
-// The Hangar's Fly, from the lobby: back to the lobby screen instead (a client's Ready through the lobby's checks).
-bool hangar_back(void* mnu, const char* how) {
-    const int back = lobby_hangar_return_item();
-    void* sel = nullptr;
-    if (back <= 0) return false;
-    reinterpret_cast<GetItem_t>(vtable_slot(mnu, kMnuGetItem))(mnu, nullptr, back, kIfaceSelection, &sel);
-    if (!sel) {
-        LOG("lobby: the Hangar's way back to the lobby is missing; Fly starts the flight");
-        return false;
-    }
-    const NetRole role = net_session_role();
-    lobby_briefing_closed();  // before Ready: closing the briefing never clears it
-    if (role == NetRole::Client && !g_ready) {
-        const wchar_t* why = try_ready();
-        g_pending_status = why ? why : L"Ready: the host can launch the mission.";
-    }
-    LOG("lobby: Hangar %s (%s): back to the lobby", role == NetRole::Host ? "Done" : role == NetRole::Client ? "Ready" : "Fly after the session ended", how);
-    const PostCommand_t post_cmd = g_post ? g_post : reinterpret_cast<PostCommand_t>(vtable_slot(mnu, kMnuPostCommand));
-    post_cmd(mnu, nullptr, kCmdGoTo, back, kCmdArg);
-    return true;
-}
-
-// The menu system's command, while the Hangar's handler runs: its fly command goes back to the lobby. (The Debrief's
+// The menu system's command, while the Loadout screen's handler runs: its fly command goes back instead. (The Debrief's
 // Accept posts nothing here: lobby_flow.cpp turns the screen it opens instead.)
 void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
-    if (g_in_hangar > 0 && cmd == kCmdLeave && a == 1 && lobby_hangar_return_item() > 0 && hangar_back(mnu, "fly command"))
-        return;
     if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && net_session_role() != NetRole::None) {
         static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
         if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
@@ -1574,13 +1550,13 @@ void guard_fly(void* mnu) {
     DWORD old = 0;
     if (*static_cast<void**>(mnu) != at_rva(mnu_dll, kMnuVtableRva) ||
         !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
-        LOG("lobby: the Hangar's fly command is not guarded (menu system not as expected)");
+        LOG("lobby: the Loadout's fly command is not guarded (menu system not as expected)");
         return;
     }
     g_post = reinterpret_cast<PostCommand_t>(*slot);
     *slot = reinterpret_cast<void*>(&guarded_post);
     VirtualProtect(slot, sizeof(void*), old, &old);
-    LOG("lobby: the Hangar's fly command is guarded (MenuSystem PostCommand slot)");
+    LOG("lobby: the Loadout's fly command is guarded (MenuSystem PostCommand slot)");
 }
 
 }  // namespace
@@ -1610,24 +1586,6 @@ void lobby_menus_entered() {
 
 uint32_t lobby_flown_launch() { return g_flown.load(); }
 
-bool lobby_hangar_event(void* self, const int* ev) {
-    if (!self || !ev) return false;
-    void* mnu = *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4);  // the menu-code base class keeps MNU there
-    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-    if (!mnu || !mnu_dll || *static_cast<void**>(mnu) != at_rva(mnu_dll, kMnuVtableRva)) return false;
-    if (ev[0] != 3 || (ev[3] & 0xf) != 0 || ev[2] != 0) return false;  // a left-button release
-    const int item = reinterpret_cast<ItemUnderPointer_t>(vtable_slot(mnu, kMnuItemUnderPointer))(mnu, nullptr);
-    if (item != kHangarFly) return false;
-    return hangar_back(mnu, "Fly");
-}
-
-void lobby_hangar_enter(void* self) {
-    void* mnu = self ? *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4) : nullptr;
-    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-    if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
-    ++g_in_hangar;
-}
-
 void lobby_loadout_event_enter(void* self) {
     void* mnu = self ? *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4) : nullptr;  // the menu-code base class keeps MNU there
     HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
@@ -1637,10 +1595,6 @@ void lobby_loadout_event_enter(void* self) {
 
 void lobby_loadout_event_leave() {
     if (g_in_loadout > 0) --g_in_loadout;
-}
-
-void lobby_hangar_leave() {
-    if (g_in_hangar > 0) --g_in_hangar;
 }
 
 std::wstring lobby_menu_code_path() {
@@ -1686,8 +1640,12 @@ void install_lobby_popups() {
 
 using namespace LazyWorks::SF2Patch::hooks;
 
+void LazyWorks::SF2Patch::hooks::lobby_screen_opening(const wchar_t* name) { g_opening = name ? name : L""; }
+
 void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler) {
     if (handler) *handler = nullptr;
+    const LobbyAlias alias = lobby_alias_of(g_opening.c_str());
+    g_opening.clear();
     if (!sys || !handler) return;
     if (g_screen == Screen::Brief && g_mnu && g_sys == sys) {
         // Not a popup of the mod (those go to mod_screen): close it, the brief under it lives on. See lazy-sf2-recon: recon-notes §42.1.
@@ -1718,6 +1676,10 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
     } else if (g_screen == Screen::Brief) {
         brief_screen_open();
     } else {
+        if (alias == LobbyAlias::HostDone && net_session_role() == NetRole::Host) {
+            lobby_briefing_closed();  // before anything else: the host leaves the Hangar for the lobby, as the Hangar's Fly did
+            LOG("lobby: Hangar Done: back to the host screen");
+        }
         init_session_screen();
     }
     *handler = &g_handler;

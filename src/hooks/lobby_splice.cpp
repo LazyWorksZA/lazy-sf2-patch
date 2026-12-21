@@ -125,6 +125,8 @@ bool splice_single_mission_for_lobby(std::wstring& text) {
     size_t b = 0, e = 0;
     if (!section_range(t, L"CancelButton", b, e)) return false;
     set_key(t, b, e, L"DestinationMenu", kLobbyHostScreen);
+    if (!section_range(t, L"AcceptButton", b, e)) return false;
+    set_key(t, b, e, L"DestinationMenu", kLobbyHangarScreen);
     text = std::move(t);
     return true;
 }
@@ -209,19 +211,6 @@ int add_return_item(std::wstring& t, const wchar_t* screen, bool host) {
 }
 
 }  // namespace
-
-int splice_hangar_for_lobby(std::wstring& text, bool host) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    const int id = add_return_item(t, L"HangarScreen", host);
-    if (!id) return 0;
-    if (section_range(t, L"FlyButton", b, e)) {
-        set_key(t, b, e, L"TextStringID", host ? L"TXT_LAZY_LOBBY_DONE" : L"TXT_LAZY_LOBBY_READY");
-        set_key(t, b, e, L"InfoTextStringID", host ? L"TXT_LAZY_LOBBY_DONE_INFO" : L"TXT_LAZY_LOBBY_HANGAR_READY");
-    }
-    text = std::move(t);
-    return id;
-}
 
 static std::wstring widen_crlf(const char* text) {
     std::wstring out;

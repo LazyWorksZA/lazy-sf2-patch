@@ -21,7 +21,13 @@ SCREENS = [
     ('LazyLobbyBriefScreen', 'LazyLobbyBriefScreen.INI', 'LazySF2PatchBrief.STR'),
     ('LazyLobbyBriefPopup', 'LazyLobbyBriefPopup.INI', 'LazySF2PatchBriefEdit.STR'),
     ('LazyLobbyBriefChanges', 'LazyLobbyBriefChanges.INI', 'LazySF2PatchBriefChanges.STR'),
+    ('LazyLobbyHangarScreen', 'LazyLobbyHangarScreen.INI', 'LazySF2PatchHangar.STR'),
+    ('LazyLobbyHostDoneScreen', 'LazyLobbyHostDoneScreen.INI', 'LazySF2PatchHostDone.STR'),
 ]
+# screens whose menu code is the stock one, not the proxy
+STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen'}
+HANGAR_ITEMS = ['LazyLobbySystemMenu', 'LazyHangarSummary', 'LazyHangarHeading', 'LazyHangarDate', 'LazyHangarBriefings', 'LazyHangarLoadout',
+                'LazyHangarMap', 'LazyHangarRoster', 'LazyHangarFly', 'LazyHangarBack', 'LazyHangarTitle', 'LazyHangarDone']
 # stock include files a screen needs besides the three shared style files
 EXTRA_INCLUDES = {
     'LazyLobbyBriefScreen.INI': ['menu_new_wp_button.ini', 'menu_delete_button.ini', 'menu_edit_button.ini', 'menu_prev_button.ini',
@@ -63,7 +69,7 @@ class BuiltLobbyCat(unittest.TestCase):
         for screen, ini_file, text_file in SCREENS:
             ini = self.ini(ini_file)
             self.assertIn('[%s]\r\n' % screen, ini)
-            self.assertIn('MenuCodeDLL=..\\winmm.dll\r\n', ini)
+            self.assertIn('MenuCodeDLL=%s\r\n' % STOCK_CODE.get(ini_file, '..\\winmm.dll'), ini)
             self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), ini)
 
     def test_each_ini_ends_with_the_shared_style_includes(self):
@@ -77,6 +83,22 @@ class BuiltLobbyCat(unittest.TestCase):
             ini = self.ini(ini_file)
             for f in files:
                 self.assertIn('#include "%s"\r\n' % f, ini)
+
+    def test_hangar_has_the_stock_item_numbers_and_the_done_button_opens_the_alias(self):
+        ini = self.ini('LazyLobbyHangarScreen.INI')
+        for i, name in enumerate(HANGAR_ITEMS, 1):
+            self.assertIn('MenuItem%03d=%s\r\n' % (i, name), ini)
+        self.assertNotIn('MenuItem013=', ini)
+        self.assertIn('[LazyHangarFly]\r\nMenuItemType=INACTIVE\r\n', ini)
+        self.assertIn('DestinationMenu=LazyLobbyHostDoneScreen\r\n', ini)
+        self.assertIn('[SummaryText]\r\nRightColPosition=', ini)
+        self.assertIn('#include "TitleTextSetting.ini"\r\n', ini)
+        self.assertNotIn('DestinationMenu=HangarScreen', ini)
+
+    def test_done_alias_is_the_host_screen_under_its_own_name(self):
+        host = self.ini('LazyLobbyHostScreen.INI')
+        alias = self.ini('LazyLobbyHostDoneScreen.INI')
+        self.assertEqual(alias.replace('[LazyLobbyHostDoneScreen]', '[LazyLobbyHostScreen]', 1).replace('LazySF2PatchHostDone.str', 'LazySF2PatchHost.str'), host)
 
     def test_every_screen_has_its_own_text_file(self):
         self.assertEqual(len({t for _, _, t in SCREENS}), len(SCREENS))

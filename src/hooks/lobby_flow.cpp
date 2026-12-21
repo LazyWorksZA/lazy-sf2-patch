@@ -1,7 +1,5 @@
-// The lobby's way through the stock screens (L5, L6): while the Hangar carries the lobby's way back (it was opened in a
-// session, even if the session has ended since), its Fly goes back to the lobby (Done for the host, Ready for a client)
-// instead of starting the flight. Hooks HangarScreen.dll's event handler each
-// time the screen's DLL is loaded (the menu system frees it when the screen closes). See lazy-sf2-recon: §28.5.
+// The lobby's way through the stock screens: the menu system's screen open and ini loader detours, and the redirect of the
+// session Debrief's Accept to the lobby. See lazy-sf2-recon: §28.5.
 #include <windows.h>
 
 #include <cstring>
@@ -14,27 +12,6 @@
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
-
-constexpr DWORD kHangarStamp = 0x51d220f0, kHangarSize = 0x23000;
-constexpr DWORD kHangarEventRva = 0x1060;  // HangarScreenClass handler slot 3: HandleEvent(event*)
-constexpr BYTE kPrologue[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x56, 0x50, 0x8b, 0xf1};
-
-using Event_t = void(__fastcall*)(void* self, void* edx, const int* ev);
-Event_t o_event = nullptr;
-HMODULE g_base = nullptr;
-SRWLOCK g_lock = SRWLOCK_INIT;
-
-void __fastcall h_event(void* self, void* edx, const int* ev) {
-    if (lobby_hangar_return_item() > 0) {
-        if (lobby_hangar_event(self, ev)) return;
-        // Any other way the handler flies (a key) is caught at the menu system's command (lobby_screen.cpp).
-        lobby_hangar_enter(self);
-        o_event(self, edx, ev);
-        lobby_hangar_leave();
-        return;
-    }
-    o_event(self, edx, ev);
-}
 
 // MenuSystem's screen open (MNU +0xd9e0, thiscall (name, remember)): every way to another screen ends here. See
 // lazy-sf2-recon: recon-notes §28.1.
@@ -54,6 +31,7 @@ int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
         return GetEnvironmentVariableW(L"LAZYSF2_LOBBY_SPLICE", v, 8) > 0 && v[0] == L'0';
     }();
     if (log_names) LOG("menu: screen open: %ls (remember %d)", name ? name : L"(null)", remember);
+    lobby_screen_opening(name);  // the lobby's menu code reads it on the screen's first frame: it tells an alias from the screen it stands for
     loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
     // The host's flight came from Single Mission; a pilot's from its join screen (perhaps by the Hangar): any stock
     // screen the Debrief returns to becomes the lobby.
@@ -164,34 +142,10 @@ bool still_module(HMODULE base, const wchar_t* file) {
 }  // namespace
 
 void lobby_flow_on_modules_loaded() {
-    if (!lobby_menu_code_path().empty()) {  // only where the lobby can exist at all
-        hook_ini_headroom();
-        hook_screen_open();
-        gen_filter_on_modules_loaded();
-    }
-    HMODULE m = GetModuleHandleW(L"HangarScreen.dll");
-    if (!m) return;
-    auto* target = static_cast<const BYTE*>(at_rva(m, kHangarEventRva));
-    if (m == g_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
-    AcquireSRWLockExclusive(&g_lock);
-    if (!(m == g_base && *target == 0xE9)) {
-        static HMODULE bad = nullptr;
-        if (m != bad) {
-            if (g_base && g_base != m && still_module(g_base, L"\\HangarScreen.dll")) (void)MH_RemoveHook(at_rva(g_base, kHangarEventRva));
-            g_base = nullptr;
-            if (!is_expected_build(m, kHangarStamp, kHangarSize, "HangarScreen.dll") ||
-                std::memcmp(target, kPrologue, sizeof(kPrologue)) != 0) {
-                bad = m;
-                LOG("lobby: HangarScreen.dll not hooked (build or prologue); in a session its Fly starts the flight");
-            } else {
-                (void)MH_RemoveHook(at_rva(m, kHangarEventRva));  // an entry left by an earlier image at this base
-                if (create_and_enable(at_rva(m, kHangarEventRva), reinterpret_cast<void*>(&h_event),
-                                      reinterpret_cast<void**>(&o_event), "HangarScreen event handler"))
-                    g_base = m;
-            }
-        }
-    }
-    ReleaseSRWLockExclusive(&g_lock);
+    if (lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all
+    hook_ini_headroom();
+    hook_screen_open();
+    gen_filter_on_modules_loaded();
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

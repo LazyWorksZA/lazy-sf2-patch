@@ -182,8 +182,9 @@ std::wstring lobby_menu_code_path();
 /// <summary>InitMenuCode and ExitMenuCode of the lobby screens and their popups; see menu_code.cpp.</summary>
 void lobby_init_menu_code(void* sys, void** handler);
 void lobby_exit_menu_code();
-/// <summary>menu_hooks.cpp: the Hangar's hidden back-to-lobby item number in this lobby session's Hangar (0: none).</summary>
-int lobby_hangar_return_item();
+/// <summary>lobby_flow.cpp, menu thread: the menu system is opening the screen `name`; the lobby's menu code reads it on that screen's
+/// first frame (lobby_alias_of), so an alias screen runs the step it stands for.</summary>
+void lobby_screen_opening(const wchar_t* name);
 /// <summary>loadout_sync.cpp: hooks SingleMission.dll's Loadout screen exit, so an aircraft the pilot edited there is sent. Module
 /// watch callback.</summary>
 void loadout_on_modules_loaded();
@@ -334,7 +335,7 @@ void lobby_briefing_closed();
 /// <summary>lobby_screen.cpp, menu thread: inside the Loadout screen's event handler (its Fly button goes back instead).</summary>
 void lobby_loadout_event_enter(void* self);
 void lobby_loadout_event_leave();
-/// <summary>lobby_flow.cpp: hooks HangarScreen.dll's event handler (Fly in a lobby session goes back to the lobby).</summary>
+/// <summary>lobby_flow.cpp: hooks the menu system's screen open and ini loader.</summary>
 void lobby_flow_on_modules_loaded();
 /// <summary>remote_wheels.cpp: AircraftObject.dll's wheel step, so a remote jet's wheels see the ground.</summary>
 void remote_wheels_on_modules_loaded();
@@ -366,13 +367,6 @@ const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
 bool game_text_file(const wchar_t* file, bool load);
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out);
-/// <summary>lobby_screen.cpp: the Hangar's handler (self) got an event in a lobby session; true if the lobby took it
-/// (Fly: back to the lobby).</summary>
-bool lobby_hangar_event(void* self, const int* ev);
-/// <summary>Menu thread: around the Hangar's own event handler while the lobby's way back is in it, so its fly
-/// command (from any input) goes back to the lobby instead.</summary>
-void lobby_hangar_enter(void* self);
-void lobby_hangar_leave();
 /// <summary>Menu thread: the menus start again (MenuSystem.ini read), as after a flight.</summary>
 void lobby_menus_entered();
 /// <summary>lobby_screen.cpp: the Launch number this client last followed into a flight (0: none).</summary>

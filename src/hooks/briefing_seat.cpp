@@ -143,7 +143,7 @@ bool in_lobby_session() {
 }
 
 bool is_briefing_screen(const wchar_t* name) {
-    for (const wchar_t* s : {L"HangarScreen", L"LoadoutScreen", L"PlanningMapScreen", L"BriefingScreen"})
+    for (const wchar_t* s : {L"HangarScreen", L"LazyLobbyHangarScreen", L"LoadoutScreen", L"PlanningMapScreen", L"BriefingScreen"})
         if (_wcsicmp(name, s) == 0) return true;
     return false;
 }

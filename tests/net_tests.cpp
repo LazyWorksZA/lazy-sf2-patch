@@ -4107,8 +4107,9 @@ void lobby_ini_tests() {
         LobbyItemNumbers w, wo;
         expect(splice_lobby_screen(with, dll, prepared, &w, nullptr) && splice_lobby_screen(without, dll, prepared, &wo, nullptr),
                "lobby_system_menu_conditional: both splice");
-        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
-               "the four full screens list the icon with the popup section, and none without it");
+        // The Hangar (archive only, item 1 is the icon always) is in the text when the archive's screens are switched on.
+        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 5 && count(without, L"=LazyLobbySystemMenu\r\n") == 1,
+               "the four full screens list the icon with the popup section, and none without it (the archive's Hangar keeps its own)");
         expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kDiffOn + 1 &&
                    w.join.kSysMenu == session_item::kDiffLine + 1 && w.brief.kSysMenu == BI::kCount + 1,
                "the icon is last on each screen, so no other number moves");
@@ -16613,36 +16614,23 @@ void lobby_flow_splice_tests() {
         const std::wstring before = bad;
         expect(!splice_debrief_for_lobby(bad, true) && bad == before, "Debrief without a Refly section: left stock");
     }
-    std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
+    std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem005=AcceptButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
                       L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n\r\n"
+                      L"[AcceptButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=HangarScreen\r\n\r\n"
                       L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n";
     expect(splice_single_mission_for_lobby(sm) &&
                sm.find(L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
+               sm.find(L"[AcceptButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHangarScreen\r\n") != std::wstring::npos &&
+               sm.find(L"DestinationMenu=HangarScreen") == std::wstring::npos &&
                sm.find(L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n") !=
                    std::wstring::npos &&
                sm.find(L"Active=FALSE") == std::wstring::npos && sm.find(L"4000,4000") == std::wstring::npos,
-           "Single Mission: Cancel back to the host screen, the editor's pencil left as it is");
+           "Single Mission: Cancel back to the host screen, Accept to the lobby's own Hangar, the editor's pencil left as it is");
     std::wstring none = L"[Other]\r\n";
     expect(!splice_single_mission_for_lobby(none) && none == L"[Other]\r\n", "an unexpected file stays stock");
-    const std::wstring hangar =
-        L"[HangarScreen]\r\nMenuItem006=LoadoutButton\r\nMenuItem009=FlyButton\r\nMenuItem011=HangarScreenTitle\r\n"
-        L"MenuCodeDLL=HangarScreen.dll\r\n\r\n"
-        L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n"
-        L"[FlyButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_FLY\r\nInfoTextStringID=TXT_MENU_FLY_INFO\r\n";
-    std::wstring hh = hangar;
-    const int hid = splice_hangar_for_lobby(hh, true);
-    expect(hid == 12 && hh.find(L"MenuItem011=HangarScreenTitle\r\nMenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
-               hh.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-               hh.find(L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") != std::wstring::npos &&
-               hh.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
-           "host Hangar: Fly reads Done, a hidden item 12 back to the host screen, Loadout kept");
-    std::wstring hc = hangar;
-    const int cid = splice_hangar_for_lobby(hc, false);
-    expect(cid == 12 && hc.find(L"DestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos &&
-               hc.find(L"TextStringID=TXT_LAZY_LOBBY_READY\r\n") != std::wstring::npos &&
-               hc.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
-           "client Hangar: Fly reads Ready, back to the join screen, Loadout kept");
-    expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
+    std::wstring no_accept = L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n";
+    const std::wstring no_accept_before = no_accept;
+    expect(!splice_single_mission_for_lobby(no_accept) && no_accept == no_accept_before, "Single Mission without an Accept button stays stock");
 }
 
 void sixteen_pilot_tests() {
@@ -19132,14 +19120,14 @@ void lobby_cat_tests() {
            "lobby_cat: the briefing and its items are out of the splice too, the shared styles stay, the item numbers still resolve");
     {   // The briefing and its two popups come out of the same pipeline: own file and text file each, the source's item numbers.
         const std::wstring popups = lobby_popups_ini();
-        expect(std::size(kCatScreens) == 6 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
+        expect(std::size(kCatScreens) == 8 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
                    std::wstring(kCatScreens[4].ini_file) == L"LazyLobbyBriefPopup.INI" && std::wstring(kCatScreens[5].ini_file) == L"LazyLobbyBriefChanges.INI" &&
                    !kCatScreens[3].popup && kCatScreens[4].popup && kCatScreens[5].popup,
                "lobby_cat: the briefing and the two popups are cat screens, each file named for its screen");
         std::set<std::wstring> texts;
         for (const CatScreen& c : kCatScreens) texts.insert(c.text_file);
         expect(texts.size() == std::size(kCatScreens), "lobby_cat: one text file per screen, none shared");
-        for (size_t i = 3; i < std::size(kCatScreens); ++i) {
+        for (size_t i = 3; i < 6; ++i) {
             const CatScreen& c = kCatScreens[i];
             const std::wstring tag = std::wstring(L"lobby_cat: ") + c.screen + L": ";
             auto ok = [&](bool v, const wchar_t* what) {
@@ -19226,6 +19214,86 @@ void lobby_cat_tests() {
         const std::wstring spliced = splice_text(entries);
         expect(has(spliced, L"[LazyHeadTrackingPopup]") && !has(spliced, L"LazyLobbyBrief"), "lobby_cat: the splice text holds the head tracking popup and no lobby popup");
         expect(splice_text({{kLobbyBriefPopup, L"", true}}).empty(), "lobby_cat: archive popups alone leave nothing to splice");
+    }
+    {   // The lobby's Hangar: our own screen on the stock Hangar's menu code, and the Done alias of the host screen its button opens.
+        expect(std::wstring(kCatScreens[6].screen) == kLobbyHangarScreen && std::wstring(kCatScreens[6].ini_file) == L"LazyLobbyHangarScreen.INI" &&
+                   std::wstring(kCatScreens[7].screen) == kLobbyHostDoneScreen && std::wstring(kCatScreens[7].ini_file) == L"LazyLobbyHostDoneScreen.INI" &&
+                   !kCatScreens[6].popup && !kCatScreens[7].popup,
+               "lobby_hangar: the Hangar and the host's Done alias are cat screens, each file named for its screen");
+        std::wstring hg, hwhy;
+        expect(cat_screen_ini(layout, kCatScreens[6], hg, &hwhy), "lobby_hangar: the screen ini is generated");
+        expect(has(hg, L"[LazyLobbyHangarScreen]\r\n") && has(hg, L"MenuCodeDLL=HangarScreen\r\n") && !has(hg, L"winmm") &&
+                   has(hg, L"TextFilename=LazySF2PatchHangar.str\r\n") && has(hg, L"RememberMenu=TRUE\r\n") && !has(hg, L"%LAZYSF2_MENU_CODE%"),
+               "lobby_hangar: the stock Hangar's menu code, our own text file, remembered for Back");
+        expect(has(hg, L"#include \"MenuSetting.ini\"\r\n") && has(hg, L"#include \"InfoTextSetting.ini\"\r\n") &&
+                   has(hg, L"#include \"MouseAnimation.ini\"\r\n") && has(hg, L"#include \"TitleTextSetting.ini\"\r\n"),
+               "lobby_hangar: the file includes the shared styles and the title style");
+        const wchar_t* const names[] = {L"LazyLobbySystemMenu", L"LazyHangarSummary", L"LazyHangarHeading", L"LazyHangarDate", L"LazyHangarBriefings",
+                                        L"LazyHangarLoadout", L"LazyHangarMap", L"LazyHangarRoster", L"LazyHangarFly", L"LazyHangarBack",
+                                        L"LazyHangarTitle", L"LazyHangarDone"};
+        bool numbered = true;
+        for (int i = 0; i < 12; ++i) numbered &= screen_item_number(hg, kLobbyHangarScreen, names[i]) == i + 1;
+        expect(numbered && !has(hg, L"MenuItem013="), "lobby_hangar: the items sit at the stock Hangar code's numbers (1 system menu, 2 text area, 3 and 4 lines, 5 to 8 buttons, 9 Fly, 10 Back) and ours at 11 and 12");
+        auto section = [&](const std::wstring& t, const wchar_t* name) {
+            const size_t b = t.find(std::wstring(L"[") + name + L"]\r\n");
+            if (b == std::wstring::npos) return std::wstring();
+            const size_t e = t.find(L"\r\n\r\n", b);
+            return t.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b);
+        };
+        expect(has(section(hg, L"LazyHangarFly"), L"MenuItemType=INACTIVE") && has(section(hg, L"LazyHangarBriefings"), L"MenuItemType=INACTIVE"),
+               "lobby_hangar: Fly (9) is parked inactive, so the stock code's flight start cannot be reached");
+        expect(has(section(hg, L"LazyHangarSummary"), L"MenuItemType=TEXTAREA") && has(section(hg, L"LazyHangarHeading"), L"MenuItemType=TEXT\r\n") &&
+                   has(section(hg, L"LazyHangarDate"), L"MenuItemType=TEXT\r\n"),
+               "lobby_hangar: item 2 is the text area the summary fills, 3 and 4 its text lines");
+        expect(has(section(hg, L"LazyHangarLoadout"), L"DestinationMenu=LoadoutScreen\r\n") && has(section(hg, L"LazyHangarMap"), L"DestinationMenu=PlanningMapScreen\r\n") &&
+                   has(section(hg, L"LazyHangarRoster"), L"DestinationMenu=RosterScreen\r\n"),
+               "lobby_hangar: Loadout, Map and Roster open the stock screens");
+        const std::wstring done = section(hg, L"LazyHangarDone");
+        expect(has(done, L"MenuItemType=TEXTBUTTON") && has(done, L"DestinationMenu=LazyLobbyHostDoneScreen\r\n") && has(done, L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") &&
+                   has(done, L"InfoTextStringID=TXT_LAZY_LOBBY_DONE_INFO\r\n") && !has(hg, L"DestinationMenu=HangarScreen") && !has(hg, L"DestinationMenu=LazyLobbyHostScreen\r\n"),
+               "lobby_hangar: the lobby button reads Done and opens the Done alias, not the host screen itself");
+        expect(has(hg, L"[SummaryText]\r\nRightColPosition=") && !has(hg, L"[LazySF2LobbyLayout]"), "lobby_hangar: the summary's column section is in the screen file");
+        std::vector<std::string> hk = screen_keys(hg);
+        std::string hstr;
+        std::vector<std::pair<std::string, std::string>> hrows;
+        bool covered = screen_str(hk, hstr, &hwhy) && parse_str(hstr, hrows);
+        size_t globals = 0;
+        for (const std::string& k : hk) {
+            if (is_global_menu_key(k.c_str())) {
+                ++globals;
+                continue;
+            }
+            const auto it = std::find_if(hrows.begin(), hrows.end(), [&](const auto& r) { return r.first == k; });
+            covered &= it != hrows.end() && !it->second.empty();
+        }
+        expect(covered && hrows.size() == hk.size() - globals && hk.size() >= 8, "lobby_hangar: every key the Hangar uses is in its own text file or left to the game's global table");
+        std::wstring ha;
+        expect(cat_screen_ini(layout, kCatScreens[7], ha, &hwhy), "lobby_hangar: the Done alias ini is generated");
+        std::wstring host_ini;
+        cat_screen_ini(layout, kCatScreens[1], host_ini, &hwhy);
+        expect(has(ha, L"[LazyLobbyHostDoneScreen]\r\n") && !has(ha, L"[LazyLobbyHostScreen]") && has(ha, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+                   has(ha, L"TextFilename=LazySF2PatchHostDone.str\r\n") && has(ha, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_hangar: the alias is the host screen under its own name, with its own text file");
+        const size_t at = host_ini.find(L"\r\n\r\n"), ab = ha.find(L"\r\n\r\n");
+        bool same_items = true;
+        for (int i = 1; i <= 80; ++i) {
+            wchar_t key[16];
+            swprintf_s(key, L"\r\nMenuItem%03d=", i);
+            const size_t a = host_ini.find(key), b = ha.find(key);
+            if ((a == std::wstring::npos) != (b == std::wstring::npos)) same_items = false;
+            else if (a != std::wstring::npos)
+                same_items &= host_ini.substr(a, host_ini.find(L"\r\n", a + 2) - a) == ha.substr(b, ha.find(L"\r\n", b + 2) - b);
+        }
+        expect(same_items && at != std::wstring::npos && ab != std::wstring::npos, "lobby_hangar: the alias has the host screen's items at the same numbers");
+        expect(lobby_alias_of(kLobbyHostDoneScreen) == LobbyAlias::HostDone && lobby_alias_of(L"lazylobbyhostdonescreen") == LobbyAlias::HostDone &&
+                   lobby_alias_of(kLobbyHostScreen) == LobbyAlias::None && lobby_alias_of(kLobbyJoinScreen) == LobbyAlias::None &&
+                   lobby_alias_of(kLobbyHangarScreen) == LobbyAlias::None && lobby_alias_of(L"HangarScreen") == LobbyAlias::None &&
+                   lobby_alias_of(nullptr) == LobbyAlias::None && lobby_alias_of(L"") == LobbyAlias::None,
+               "lobby_hangar: only the Done alias's name is an alias");
+        std::wstring ms = sys;
+        expect(splice_lobby_screen(ms, dll, layout, nullptr, nullptr, false) && !has(ms, L"[LazyLobbyHangarScreen]") && !has(ms, L"[LazyHangarFly]") &&
+                   !has(ms, L"[LazyHangarSummary]") && !has(ms, L"[SummaryText]") && !has(ms, L"[LazyLobbyHostDoneScreen]") && has(ms, L"[LazyLobbyTitleText]"),
+               "lobby_hangar: the splice into MenuSystem.ini leaves the Hangar, its items and its summary section to the archive");
     }
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
     expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && !has(w, L"[LazyLobbyBriefScreen]"), "lobby_cat: with a system popup menu present the briefing is still left to the archive");
