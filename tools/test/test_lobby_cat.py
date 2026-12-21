@@ -106,6 +106,8 @@ class BuiltLobbyCat(unittest.TestCase):
             for key in ('SingleMissionScreen', 'AwardScreen', 'HangarScreen', 'MainMenu'):
                 self.assertIn('%s=%s' % (key, lobby), nav)
             self.assertIn('MenuItem013=LazyDebriefTitle\r\n', ini)
+            self.assertIn('BackgroundImage=DebriefScreen.JPG\r\n', ini)
+            self.assertNotIn('UseSetBackground', ini)
             self.assertIn('[LazyDebriefRefly]\r\nMenuItemType=INACTIVE\r\n', ini)
             self.assertNotIn('DestinationMenu=MainScreen', ini)
 

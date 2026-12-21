@@ -81,7 +81,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_DONE_INFO", L"Back to the lobby: the players get this mission."},
     {L"TXT_LAZY_HANGAR_TITLE", L"HANGAR"},
     {L"TXT_LAZY_HANGAR_BACK_INFO", L"Back to the previous screen."},
-    {L"TXT_LAZY_DEBRIEF_TITLE", L"DEBRIEF"},
+    {L"TXT_LAZY_DEBRIEF_TITLE", L"DEBRIEFING"},
     {L"TXT_LAZY_DEBRIEF_HEAD", L"Mission debrief"},
     {L"TXT_LAZY_DEBRIEF_PAGE", L"Debrief"},
     {L"TXT_LAZY_DEBRIEF_PAGE_INFO", L"Show the debrief."},

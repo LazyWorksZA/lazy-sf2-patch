@@ -19295,6 +19295,9 @@ void lobby_cat_tests() {
         expect(!has(dh, L"DestinationMenu=HangarScreen") && !has(dh, L"DestinationMenu=SingleMissionScreen") && !has(dh, L"DestinationMenu=MainScreen") &&
                    !has(dh, L"DestinationMenu=AwardScreen") && !has(dj, L"DestinationMenu=MainScreen"),
                "lobby_debrief: no item names a stock screen to leave to");
+        expect(has(dh, L"BackgroundImage=DebriefScreen.JPG\r\n") && has(dj, L"BackgroundImage=DebriefScreen.JPG\r\n") && !has(dh, L"UseSetBackground") && !has(dj, L"UseSetBackground") &&
+                   has(dh, L"TextPosition=290,120") && has(dh, L"TextPosition=734,120") && has(dh, L"Position=228,200"),
+               "lobby_debrief: the stock Debrief's background picture (it carries the panel and the tab underlines), no lobby panel, the stock tab and text positions");
         expect(has(dh, L"[DebriefText]\r\n") && has(dh, L"[RosterText]\r\n") && has(dj, L"[DebriefText]\r\n") && !has(dh, L"[LazySF2LobbyLayout]") && !has(dh, L"Navigation."),
                "lobby_debrief: the report's column section is in the screen file, the layout's own sections are not");
         expect(has(dh, L"#include \"TitleTextSetting.ini\"\r\n") && has(dh, L"#include \"menu_save_button.ini\"\r\n") && has(dh, L"#include \"menu_delete_button.ini\"\r\n") &&
