@@ -27,6 +27,7 @@
 
 #include "hooks/player_epoch.h"
 #include "log_history_logic.h"
+#include "log_shared_logic.h"
 #include "netdll_logic.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
@@ -20504,6 +20505,81 @@ void test_enet_shim_ms() {
     expect(ms_from_qpc(0, 12345) == 0u, "enet shim ms: a zero frequency gives zero");
 }
 
+void test_log_shared() {
+    using namespace LazyWorks::SF2Patch::log;
+    const auto yes = [](const std::wstring&) { return true; };
+    const auto no = [](const std::wstring&) { return false; };
+    const DWORD me = 4242;
+    // (a) the open decision and the published value
+    expect(make_env_value(me, L"C:\\g\\lazysf2.log") == L"4242|C:\\g\\lazysf2.log", "log shared: published value is pid|path");
+    OpenDecision d = decide_open(L"", me, yes);
+    expect(!d.append, "log shared: no variable means this opener truncates");
+    d = decide_open(make_env_value(me, L"C:\\g\\lazysf2.log"), me, yes);
+    expect(d.append && d.path == L"C:\\g\\lazysf2.log", "log shared: a value from this process means append to that path");
+    d = decide_open(make_env_value(me, L"C:\\g\\a|b.log"), me, yes);
+    expect(d.append && d.path == L"C:\\g\\a|b.log", "log shared: a bar inside the path is kept");
+    expect(!decide_open(make_env_value(me, L"C:\\g\\lazysf2.log"), me, no).append, "log shared: a published file that is gone is truncated again");
+    expect(!decide_open(make_env_value(me + 1, L"C:\\g\\lazysf2.log"), me, yes).append, "log shared: a value from another process counts as absent");
+    expect(!decide_open(L"C:\\g\\lazysf2.log", me, yes).append, "log shared: a value without a pid counts as absent");
+    expect(!decide_open(L"x|C:\\g\\lazysf2.log", me, yes).append, "log shared: a non-numeric pid counts as absent");
+    expect(!decide_open(L"4242|", me, yes).append, "log shared: an empty path counts as absent");
+    expect(!decide_open(L"4242", me, yes).append, "log shared: a value with no bar counts as absent");
+    expect(!decide_open(L"4242x|C:\\g\\l.log", me, yes).append, "log shared: a pid with trailing text counts as absent");
+    // (c) a line over the buffer is cut, not split
+    {
+        SYSTEMTIME t{};
+        t.wHour = 1; t.wMinute = 2; t.wSecond = 3; t.wMilliseconds = 4;
+        char buf[64];
+        const std::string big(500, 'x');
+        const size_t n = format_line_args(buf, sizeof(buf), t, 7, "%s", big.c_str());
+        expect(n <= sizeof(buf) && n >= 2 && buf[n - 1] == '\n' && std::memchr(buf, '\n', n) == buf + n - 1,
+               "log shared: a long line is cut and still ends in one newline");
+        expect(std::strncmp(buf, "01:02:03.004 [    7] xxx", 24) == 0, "log shared: the line starts with the usual time and thread prefix");
+        char shortbuf[256];
+        const size_t m = format_line_args(shortbuf, sizeof(shortbuf), t, 7, "a %d b", 5);
+        expect(std::string(shortbuf, m) == "01:02:03.004 [    7] a 5 b\n", "log shared: a short line is exact");
+    }
+    // (b) two handles on one file, interleaved from four threads: every line whole, none lost
+    {
+        const std::wstring path = (std::filesystem::temp_directory_path() / L"lazysf2-log-shared-test.log").wstring();
+        HANDLE h1 = create_truncated_append(path.c_str());
+        HANDLE h2 = open_append(path.c_str());
+        expect(h1 != INVALID_HANDLE_VALUE && h2 != INVALID_HANDLE_VALUE, "log shared: both handles open");
+        constexpr int kPer = 1000;
+        const auto worker = [&](HANDLE h, char tag) {
+            for (int i = 0; i < kPer; ++i) {
+                char buf[256];
+                SYSTEMTIME t{};
+                const size_t n = format_line_args(buf, sizeof(buf), t, 1, "%c %04d %s", tag, i, "payload-payload-payload");
+                write_whole(h, buf, n);
+            }
+        };
+        std::thread a(worker, h1, 'A'), b(worker, h1, 'B'), c(worker, h2, 'C'), e(worker, h2, 'D');
+        a.join(); b.join(); c.join(); e.join();
+        CloseHandle(h1);
+        CloseHandle(h2);
+        std::ifstream in(path, std::ios::binary);
+        std::string line;
+        int count[4] = {0, 0, 0, 0}, bad = 0, total = 0;
+        while (std::getline(in, line)) {
+            ++total;
+            const bool ok = line.size() == 51 && line.compare(0, 21, "00:00:00.000 [    1] ") == 0 &&
+                            line[21] >= 'A' && line[21] <= 'D' && line.compare(line.size() - 23, 23, "payload-payload-payload") == 0;
+            if (!ok) { ++bad; continue; }
+            ++count[line[21] - 'A'];
+        }
+        expect(bad == 0 && total == 4 * kPer && count[0] == kPer && count[1] == kPer && count[2] == kPer && count[3] == kPer,
+               "log shared: 4000 lines from two handles are all whole and none is lost");
+        // a second opener that truncates makes an empty file; appenders after it write at the new end
+        HANDLE h3 = create_truncated_append(path.c_str());
+        write_whole(h3, "x\n", 2);
+        CloseHandle(h3);
+        expect(std::filesystem::file_size(path) == 2, "log shared: truncating open starts the file again");
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20523,6 +20599,7 @@ int main(int argc, char** argv) {
     test_exporter_key();
     test_recorder_session();
     test_log_file_path();
+    test_log_shared();
     test_enet_shim_ms();
     test_bench_lineup_logic();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
