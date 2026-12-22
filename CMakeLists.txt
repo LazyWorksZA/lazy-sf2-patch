@@ -162,7 +162,8 @@ target_include_directories(lazysf2_shared PRIVATE $<TARGET_PROPERTY:minhook::min
 target_link_libraries(lazysf2_shared PUBLIC miniz::miniz ole32 uuid shell32)
 
 # The netcode proper (protocol, host and client cores, ENet use, streams). Linked by winmm.dll, the bot and the net tests.
-# The ENet winmm shim stays in winmm.dll, where it stands in for the system import.
+# The ENet winmm shim stays in winmm.dll, where it stands in for the system import. host.cpp and client.cpp are in
+# lazysf2_mp: they call into hooks/.
 add_library(lazysf2_net STATIC
     src/net/protocol.cpp
     src/net/auth.cpp
@@ -174,8 +175,6 @@ add_library(lazysf2_net STATIC
     src/net/host_core.cpp
     src/net/host_session.cpp
     src/net/client_core.cpp
-    src/net/host.cpp
-    src/net/client.cpp
     src/net/remote_jet.cpp
     src/net/stream_format.cpp
     src/net/stream_record.cpp
@@ -186,6 +185,63 @@ target_compile_options(lazysf2_net PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2_net PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2_net PUBLIC unofficial::enet::enet miniz::miniz bcrypt)
 
+# The multiplayer source group. For now it is linked into winmm.dll, so nothing changes at run time; the netcode DLL takes
+# it over at the switch (ticket 05). An OBJECT library, so every object is linked whether or not something refers to it
+# (a static library would let the linker drop objects that only register themselves).
+set(LAZYSF2_MP_SOURCES
+    src/hooks/lobby_screen.cpp
+    src/hooks/lobby_brief_screen.cpp
+    src/hooks/lobby_cat.cpp
+    src/hooks/lobby_geometry.cpp
+    src/hooks/lobby_splice.cpp
+    src/hooks/lobby_flow.cpp
+    src/hooks/gen_filter.cpp
+    src/hooks/briefing_seat.cpp
+    src/hooks/loadout_sync.cpp
+    src/hooks/stores_sync.cpp
+    src/hooks/route_sync.cpp
+    src/hooks/brief_map.cpp
+    src/hooks/brief_deco.cpp
+    src/hooks/msn_units.cpp
+    src/hooks/perf_data.cpp
+    src/hooks/mission_content.cpp
+    src/hooks/content_hash.cpp
+    src/hooks/mission_clock.cpp
+    src/hooks/flight_msg.cpp
+    src/hooks/host_difficulty.cpp
+    src/hooks/host_exit_gate.cpp
+    src/hooks/net_session.cpp
+    src/hooks/world_sync.cpp
+    src/hooks/seat_takeover.cpp
+    src/hooks/handover.cpp
+    src/hooks/hit_claims.cpp
+    src/hooks/damage_sync.cpp
+    src/hooks/weapon_net.cpp
+    src/hooks/remote_avatar.cpp
+    src/hooks/remote_ground.cpp
+    src/hooks/remote_wheels.cpp
+    src/hooks/pilot_head.cpp
+    src/hooks/jet_census.cpp
+    src/hooks/jet_mirror.cpp
+    src/hooks/jet_mirror_core.cpp
+    src/hooks/dsp_api.cpp
+    src/net/host.cpp
+    src/net/client.cpp
+)
+# The aircraft and weapon trackers and the sim step hooks. Their only users are multiplayer and the developer probe tools,
+# which stay in winmm until the switch deletes them, so they are their own list: the switch moves it with the group.
+set(LAZYSF2_TRACKER_SOURCES
+    src/hooks/aircraft_track.cpp
+    src/hooks/weapon_track.cpp
+    src/hooks/sim_hooks.cpp
+)
+add_library(lazysf2_mp OBJECT ${LAZYSF2_MP_SOURCES})
+target_compile_features(lazysf2_mp PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_mp PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(lazysf2_mp PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_mp PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2_mp PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
@@ -193,13 +249,13 @@ add_library(lazysf2 SHARED
     src/proxy/proxy.cpp
     src/proxy/winmm.def
     src/hooks/module_watch.cpp
+    ${LAZYSF2_TRACKER_SOURCES}
     src/hooks/window_hooks.cpp
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp
     src/hooks/joy_proxy.cpp
     src/hooks/device_bindings.cpp
     src/hooks/pilot_twist.cpp
-    src/hooks/pilot_head.cpp
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
     src/hooks/draw_range.cpp
@@ -212,53 +268,15 @@ add_library(lazysf2 SHARED
     src/hooks/focus_hooks.cpp
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
-    src/hooks/lobby_splice.cpp
-    src/hooks/lobby_cat.cpp
-    src/hooks/lobby_geometry.cpp
-    src/hooks/lobby_screen.cpp
-    src/hooks/host_difficulty.cpp
-    src/hooks/lobby_brief_screen.cpp
-    src/hooks/brief_map.cpp
-    src/hooks/brief_deco.cpp
-    src/hooks/dsp_api.cpp
-    src/hooks/net_session.cpp
-    src/hooks/content_hash.cpp
-    src/hooks/mission_content.cpp
-    src/hooks/perf_data.cpp
-    src/hooks/gen_filter.cpp
-    src/hooks/lobby_flow.cpp
-    src/hooks/loadout_sync.cpp
-    src/hooks/route_sync.cpp
-    src/hooks/briefing_seat.cpp
-    src/hooks/msn_units.cpp
-    src/hooks/aircraft_track.cpp
-    src/hooks/weapon_track.cpp
     src/hooks/probe_hooks.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
-    src/hooks/sim_hooks.cpp
     src/hooks/recorder.cpp
     src/hooks/replay.cpp
     src/hooks/player_jump.cpp
     src/hooks/lock_probe.cpp
     src/hooks/bench_lineup.cpp
     src/hooks/step_order.cpp
-    src/hooks/remote_avatar.cpp
-    src/hooks/jet_census.cpp
-    src/hooks/jet_mirror.cpp
-    src/hooks/jet_mirror_core.cpp
-    src/hooks/hit_claims.cpp
-    src/hooks/weapon_net.cpp
-    src/hooks/stores_sync.cpp
-    src/hooks/damage_sync.cpp
-    src/hooks/mission_clock.cpp
-    src/hooks/flight_msg.cpp
-    src/hooks/host_exit_gate.cpp
-    src/hooks/remote_wheels.cpp
-    src/hooks/remote_ground.cpp
-    src/hooks/seat_takeover.cpp
-    src/hooks/handover.cpp
-    src/hooks/world_sync.cpp
     src/net/enet_winmm_shim.cpp
     ${LAZYSF2_SHADER_HEADERS}
 )
@@ -269,10 +287,18 @@ target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
 # are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
-target_link_libraries(lazysf2 PRIVATE lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_libraries(lazysf2 PRIVATE lazysf2_mp lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
 # ws2_32 is delay-loaded: it is only touched by ENet (enet_initialize, on the network thread, which only exists in
 # host mode), so a player with host mode off never has it loaded into the game.
 target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
+
+# Link check for the split (ticket 05, not part of the default build): the multiplayer group on its own, none of winmm's
+# files. Its unresolved symbols are what multiplayer still takes from winmm; tools/test/netdll-undefined.ps1 builds it and
+# lists them. The link is expected to fail until the switch.
+add_library(lazysf2-netdll-link-check SHARED EXCLUDE_FROM_ALL $<TARGET_OBJECTS:lazysf2_mp>)
+set_target_properties(lazysf2-netdll-link-check PROPERTIES LINKER_LANGUAGE CXX
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+target_link_libraries(lazysf2-netdll-link-check PRIVATE lazysf2_mp ws2_32 delayimp shell32 ole32 uuid bcrypt)
 
 # The Tacview exporter: the game loads this DLL itself (Options.ini [MotionExporter] ExporterDLL). No MinHook.
 add_library(lazysf2_exporter SHARED
