@@ -20054,6 +20054,31 @@ void test_brief_leave_once() {
     expect(!launch_waiting.posted() && launch_waiting.take() && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
 }
 
+// Ticket 16 A: two threads start one fetch together; exactly one wins and nothing aborts.
+void test_mission_fetch_single_start() {
+    int bad = 0;
+    for (int i = 0; i < 300; ++i) {
+        MissionFetch f;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<int> wins{0};
+        auto body = [&] {
+            ready.fetch_add(1);
+            while (!go.load()) std::this_thread::yield();
+            if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) wins.fetch_add(1);
+        };
+        std::thread a(body), b(body);
+        while (ready.load() < 2) std::this_thread::yield();
+        go.store(true);
+        a.join();
+        b.join();
+        if (wins.load() != 1) ++bad;
+        f.stop();
+        if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) ++bad;  // not restartable
+    }
+    expect(bad == 0, "mission fetch: exactly one of two racing starts wins, and a stopped fetch is not restarted");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20075,6 +20100,7 @@ int main(int argc, char** argv) {
     test_log_file_path();
     test_bench_lineup_logic();
     test_brief_leave_once();
+    test_mission_fetch_single_start();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();

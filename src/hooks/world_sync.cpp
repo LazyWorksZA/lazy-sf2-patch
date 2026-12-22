@@ -131,7 +131,9 @@ net::client_logic::HandBack g_hand_kind = net::client_logic::HandBack::None;  //
 double g_hand_next_try = 0;        // wall seconds: a failed hand-back is retried at most every 2 s
 uint32_t g_flying_id = 0;         // join: the mission id of the flight under way (0: not the host's)
 int g_host_seat = 0;              // join: the member the host flies
-net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload)
+net::MissionFetch* g_fetch = nullptr;  // freed at a lobby session's end only (no join at DLL unload); set once, after start(), with a release store
+std::atomic<bool> g_fetch_claimed{false};  // join: one caller makes and starts this session's fetch
+std::atomic<DWORD> g_menu_tid{0};          // the thread that began the lobby session (the menu thread); 0: none, as with LAZYSF2_WORLD_JOIN
 std::atomic<bool> g_world_host{false};  // a mission was published: this host streams its world to clients
 uint32_t g_published_id = 0;  // the mission this host serves (game thread)
 std::string g_published_theatre;  // its theatre (game thread)
@@ -4333,14 +4335,16 @@ namespace {
 void fetch_log(const char* line) { LOG("%s", line); }
 
 void start_fetch() {
+    if (g_fetch_claimed.exchange(true)) return;  // another caller made it
     char host[64] = {};
     uint16_t port = 0;
-    if (!g_fetch) g_fetch = new (std::nothrow) net::MissionFetch;
-    if (g_fetch && g_lobby_hash) g_fetch->enable_lobby(g_lobby_callsign, g_lobby_hash);  // a lobby session: 1 s rounds
+    net::MissionFetch* f = new (std::nothrow) net::MissionFetch;
+    if (f && g_lobby_hash) f->enable_lobby(g_lobby_callsign, g_lobby_hash);  // a lobby session: 1 s rounds
     net::AuthClient auth;
-    if (!g_fetch || !client_connect_target(host, sizeof(host), &port) || !client_auth(&auth) ||
-        !g_fetch->start(host, port, g_tag, auth, fetch_log, g_lobby_hash ? 1000 : 5000))
+    if (!f || !client_connect_target(host, sizeof(host), &port) || !client_auth(&auth) ||
+        !f->start(host, port, g_tag, auth, fetch_log, g_lobby_hash ? 1000 : 5000))
         LOG("world: join: could not start the mission fetch");
+    std::atomic_ref<net::MissionFetch*>(g_fetch).store(f, std::memory_order_release);  // other threads see it started, never half made
 }
 
 uint32_t new_tag() {
@@ -4372,6 +4376,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
         g_mode = Mode::Save;
         LOG("world: session: each New- or Load-page Accept saves the mission to %ls and serves it", dir.c_str());
     } else {
+        g_menu_tid.store(GetCurrentThreadId());  // the only thread that starts this session's fetch
         g_join = true;
         g_tag = new_tag();
         std::snprintf(g_lobby_callsign, sizeof(g_lobby_callsign), "%s", callsign ? callsign : "");
@@ -4387,8 +4392,7 @@ bool world_session_begin(bool host, const std::wstring& dir, const char* callsig
 }
 
 void world_session_end() {
-    if (net::MissionFetch* f = g_fetch) {
-        g_fetch = nullptr;
+    if (net::MissionFetch* f = std::atomic_ref<net::MissionFetch*>(g_fetch).exchange(nullptr, std::memory_order_acq_rel)) {
         // Off the menu thread: the fetch tells the host this pilot left (the host drops its row at once), then stops
         // and joins its thread, which never waits for the resolver. A fetch cannot be restarted, so the next session
         // makes a new one.
@@ -4401,6 +4405,7 @@ void world_session_end() {
             delete f;
         }
     }
+    g_fetch_claimed.store(false);
     AcquireSRWLockExclusive(&g_lock);
     g_armed = Armed{};  // an Accept in the session that was never flown: its seed and files do not reach a later mission
     ReleaseSRWLockExclusive(&g_lock);
@@ -4678,7 +4683,12 @@ void world_client_session_end() {
 }
 
 void world_on_modules_loaded() {
-    if (g_join && !g_fetch) start_fetch();
+    // Modules load on any thread (also loader threads): a lobby session starts its fetch in world_session_begin, on the
+    // menu thread; only the developer join (LAZYSF2_WORLD_JOIN, no session, no menu thread known) starts it here.
+    if (g_join && !g_fetch_claimed.load()) {
+        const DWORD menu = g_menu_tid.load();
+        if (menu == GetCurrentThreadId() || menu == 0) start_fetch();
+    }
     if (g_mode == Mode::Off && g_seat < 0 && !g_remote) return;
     static const HookDef kSms[] = {
         {kRvaNewEvent, reinterpret_cast<void*>(&h_NewEvent), reinterpret_cast<void**>(&o_NewEvent),
