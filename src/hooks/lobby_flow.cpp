@@ -30,6 +30,7 @@ unsigned g_open_entered = 0;              // the image count the menus-entered s
 // stock Single Mission's open becomes ours (Cancel to the host screen, Accept to the lobby's Hangar). The menus start by opening a screen through
 // here, right after MenuSystem.ini was read, so the first open of each image is the moment the menus are entered.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
+    host_difficulty_screen_opening(name);  // the Options screen must never see the host's borrowed difficulty
     lobby_screen_opening(name);  // the lobby's menu code reads it on the screen's first frame: it tells an alias from the screen it stands for
     loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
     if (const unsigned image = g_open_image.load(); g_open_entered != image) {

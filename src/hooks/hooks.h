@@ -347,6 +347,10 @@ void host_difficulty_apply_for_flight();
 /// one of: flight unload, options, lobby address, lobby screen, session end, exit. Off the menu thread the restore waits for
 /// the next call on it (except "exit").</summary>
 void host_difficulty_restore(const char* where);
+/// <summary>lobby_flow.cpp, menu thread, MenuSystem's screen open (the one way into any screen): opening the Options screen while a pilot flies
+/// with the host's borrowed difficulty puts the pilot's own values back first, before any Options page reads or saves them. Also notes the
+/// menu thread for the host's save refresh.</summary>
+void host_difficulty_screen_opening(const wchar_t* name);
 /// <summary>host_difficulty.cpp, host, menu thread: reads the toggle, Simulation and the ten keys from the Options.ini tree, keeps
 /// them and hands them to the lobby host. Called when hosting starts and after an Options page is left; never per frame.</summary>
 void host_difficulty_host_refresh();

@@ -18862,6 +18862,18 @@ void lobby_brief_tests() {
 
 void host_difficulty_tests() {
     namespace hd = LazyWorks::SF2Patch::hooks::hostdiff;
+    {  // Options without menu_hooks calling in: the difficulty code notices Options itself
+        expect(hd::options_open_restores(L"OptionsScreen", true) && hd::options_open_restores(L"optionsscreen", true) &&
+                   hd::options_open_restores(L"OPTIONSSCREEN", true) && !hd::options_open_restores(L"OptionsScreen", false) &&
+                   !hd::options_open_restores(L"HangarScreen", true) && !hd::options_open_restores(L"LazyLobbyDebriefScreen", true) &&
+                   !hd::options_open_restores(L"OptionsScreenX", true) && !hd::options_open_restores(L"", true) && !hd::options_open_restores(nullptr, true),
+               "hostdiff: opening the Options screen while a swap is active asks for the pilot's own values back; no other screen does");
+        const hd::SaveAction pilot = hd::save_action(true, false, true), host = hd::save_action(false, true, true), none = hd::save_action(false, false, true);
+        expect(pilot.restore_own && !pilot.refresh_host && !host.restore_own && host.refresh_host && !none.restore_own && !none.refresh_host &&
+                   hd::save_action(true, true, true).restore_own && hd::save_action(true, true, true).refresh_host &&
+                   !hd::save_action(false, true, false).refresh_host,
+               "hostdiff: a save writes the pilot's own values first when swapped, and hands a host's saved values to the lobby, on the menu thread only");
+    }
     {
         LobbyRosterMsg r{}, back{};
         r.difficulty_flags = 1;
