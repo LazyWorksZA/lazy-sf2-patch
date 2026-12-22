@@ -74,6 +74,7 @@
 #include "hooks/route_wire.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
+#include "hooks/loadout_stores_logic.h"
 #include "hooks/probe_snap_logic.h"
 #include "hooks/world_walk_logic.h"
 #include "hooks/world_files.h"
@@ -14483,6 +14484,82 @@ AircraftLoadout laircraft(uint32_t mission, int flight, int member, std::vector<
     return a;
 }
 
+// A weapon registry as the game has it: the type name (record +0, what the ini and slot +0xc use) and the full name (the
+// display name slot +0x4 returns).
+struct FakeWeaponRegistry {
+    struct Row { std::string type, full; };
+    std::vector<Row> rows;
+    bool type_name(int id, std::string* out) const {
+        if (id < 0 || id >= static_cast<int>(rows.size())) return false;
+        *out = rows[static_cast<size_t>(id)].type;
+        return true;
+    }
+    int id_of(const std::string& name) const {  // case-insensitive, first match, as the game
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].type.size() != name.size()) continue;
+            bool same = true;
+            for (size_t c = 0; c < name.size(); ++c)
+                if (std::tolower(static_cast<unsigned char>(rows[i].type[c])) != std::tolower(static_cast<unsigned char>(name[c]))) same = false;
+            if (same) return static_cast<int>(i);
+        }
+        return -1;
+    }
+};
+
+void loadout_names_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    tprintf("aircraft loadouts: names and stores\n");
+    FakeWeaponRegistry reg;
+    reg.rows = {{"Mk82", "Mk 82 500-lb Bomb"}, {"LAU-7", "LAU-7 Rail"}, {"AIM-9", "AIM-9B"}, {"AIM-9", "AIM-9B copy"},
+                {"A_type_name_that_is_much_too_long_for_the_wire", "x"}, {"Tank300", "300-gal Drop Tank"}};
+    std::string n;
+    expect(loadout_name(reg, 0, &n) && n == "Mk82" && reg.id_of(n) == 0 && loadout_name(reg, 1, &n) && n == "LAU-7" && reg.id_of(n) == 1 &&
+               loadout_name(reg, 5, &n) && n == "Tank300" && reg.id_of(n) == 5,
+           "loadout names: a weapon and a rack are sent by their type name, which resolves back to the same id");
+    expect(!loadout_name(reg, 3, &n) && loadout_name(reg, 2, &n) && n == "AIM-9" && !loadout_name(reg, 4, &n) && !loadout_name(reg, 99, &n) &&
+               !loadout_name(reg, -1, &n),
+           "loadout names: a type name that resolves to another id, does not fit the wire or has no record is not sent");
+
+    Stores cur;
+    cur.s[1] = Station{2, -1, 1};
+    cur.s[2] = Station{0, 1, 2};
+    cur.s[3] = Station{5, -1, 1};
+    AircraftLoadout m = laircraft(1, 0, 0, {lstation(0, 2, "MK82", "LAU-7"), lstation(1, 1, "AN/ALQ-71 ECM Pod"),
+                                               lstation(3, 1, "Tank300", "Unknown Rack"), lstation(4, 1, "Another Unknown")});
+    std::vector<std::string> unknown;
+    const Stores got = loadout_stores(reg, m, cur, &unknown);
+    expect((got.s[0] == Station{0, 1, 2}) && (got.s[1] == cur.s[1]) && (got.s[3] == cur.s[3]) && got.s[2] == Station{} && got.s[4] == Station{} &&
+               unknown.size() == 3 && unknown[0] == "AN/ALQ-71 ECM Pod" && unknown[1] == "Unknown Rack" && unknown[2] == "Another Unknown",
+           "loadout stores: a station whose weapon or rack is unknown here keeps this PC's store (empty if it had none), the rest follow the message, and the unknown names are listed");
+    expect(loadout_stores(reg, m, got, nullptr) == got,
+           "loadout stores: applying the same edit again changes nothing, so the read-back baseline matches and nothing is sent back");
+
+    // A station with no sendable name goes out with the placeholder: it keeps its store on every PC, the sender's too.
+    Stores mine;
+    mine.s[0] = Station{0, 1, 2};   // fine
+    mine.s[1] = Station{3, -1, 1};  // weapon: its type name resolves to another id
+    mine.s[2] = Station{5, 4, 1};   // rack: its type name is too long for the wire
+    mine.s[3] = Station{2, -1, 4};  // fine
+    const AircraftLoadout sent = loadout_message(reg, 1, 2, mine);
+    uint8_t wire[kAircraftLoadoutMax];
+    AircraftLoadout back;
+    const size_t wn = encode(sent, wire, sizeof(wire));
+    expect(sent.stations.size() == 4 && sent.stations[1].weapon == kUnsendableName && sent.stations[2].weapon == "Tank300" &&
+               sent.stations[2].rack == kUnsendableName && wn != 0 && decode(wire, wn, back) == Status::Ok && back.stations == sent.stations,
+           "loadout message: a weapon or rack with no sendable name goes out as the placeholder, which the wire accepts");
+    expect(loadout_stores(reg, back, mine, nullptr) == mine,
+           "loadout message: on the sender's own PC the round trip gives exactly the same stores");
+    FakeWeaponRegistry other;
+    other.rows = {{"AIM-9", "x"}, {"Tank300", "x"}, {"Mk82", "x"}, {"LAU-7", "x"}};
+    Stores there;
+    there.s[0] = Station{1, -1, 1};
+    there.s[1] = Station{0, -1, 3};
+    there.s[2] = Station{0, -1, 1};
+    const Stores moved = loadout_stores(other, back, there, nullptr);
+    expect(moved.s[0] == Station{2, 3, 2} && moved.s[1] == there.s[1] && moved.s[2] == there.s[2] && moved.s[3] == Station{0, -1, 4},
+           "loadout message: on another PC the unsendable stations keep its stores and the others change");
+}
+
 void briefing_seat_tests() {
     tprintf("briefing seat\n");
     using namespace LazyWorks::SF2Patch::hooks;
@@ -20441,6 +20518,7 @@ int main(int argc, char** argv) {
     }
     if (argc > 1 && std::strcmp(argv[1], "loadout") == 0) {  // the aircraft loadout tests alone
         loadout_codec_tests();
+        loadout_names_tests();
         loadout_table_tests();
         loadout_loopback_tests();
         return finish();
@@ -20588,6 +20666,7 @@ int main(int argc, char** argv) {
     brief_map_tests();
     route_wire_tests();
     loadout_codec_tests();
+    loadout_names_tests();
     loadout_table_tests();
     loadout_loopback_tests();
     route_edit_codec_tests();
