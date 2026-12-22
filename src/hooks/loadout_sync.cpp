@@ -29,7 +29,7 @@ constexpr DWORD kRvaLoadoutExit = 0x56730;  // LoadoutScreenClass slot 6 (thisca
 constexpr DWORD kRvaRegistry = 0xb5ce0;     // global: the weapon registry service object
 // Its vtable slots (WeaponDataManagerClass in MissileObject.dll): +0x4 id -> the record's full (display) name, +0x8 id ->
 // the record (null past the table), +0xc type name -> id (case-insensitive, first match, -1 if none). The record starts
-// with its type name, wchar[64]. See lazy-sf2-recon: recon-notes ง37.3.
+// with its type name, wchar[64]. See lazy-sf2-recon: recon-notes ยง37.3.
 constexpr size_t kRegIdToRecord = 2, kRegNameToId = 3;
 constexpr size_t kTypeNameChars = 64;
 constexpr BYTE kExitPrologue[] = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x50, 0x34, 0xff};
@@ -195,27 +195,6 @@ struct Registry {
     }
 };
 
-/// <summary>The message for one aircraft's stores, in names. A station whose weapon or rack has no usable name is left out
-/// (said once).</summary>
-net::AircraftLoadout to_message(const Registry& reg, int flight, int member, const Stores& st) {
-    net::AircraftLoadout m;
-    m.flight = static_cast<uint8_t>(flight);
-    m.member = static_cast<uint8_t>(member);
-    for (int i = 0; i < net::kLoadoutStations; ++i) {
-        if (st.s[i].weapon == -1) continue;
-        net::LoadoutStation out;
-        out.station = static_cast<uint8_t>(i);
-        out.quantity = static_cast<uint8_t>(st.s[i].quantity < 0 ? 0 : st.s[i].quantity > net::kLoadoutMaxQuantity ? net::kLoadoutMaxQuantity : st.s[i].quantity);
-        if (!loadout_name(reg, st.s[i].weapon, &out.weapon) || (st.s[i].rack != -1 && !loadout_name(reg, st.s[i].rack, &out.rack))) {
-            log_once("a weapon or rack id (" + std::to_string(st.s[i].weapon) + ", " + std::to_string(st.s[i].rack) +
-                     ") has no name that can be sent; that station is left out");
-            continue;
-        }
-        m.stations.push_back(std::move(out));
-    }
-    return m;
-}
-
 /// <summary>This PC's stores for a message: names to ids. A station whose weapon or rack this PC does not know keeps what
 /// it has (said once), so an edit from an install with other content cannot empty a station that was fine.</summary>
 Stores from_message(const Registry& reg, const net::AircraftLoadout& m, const Stores& current) {
@@ -336,7 +315,11 @@ void capture(const Registry& reg, const std::vector<FlightRef>& flights) {
             if (base != g_base.end() && base->second == now) continue;
             g_base[key] = now;
             if (base == g_base.end()) continue;  // not in the mission as loaded: nothing to measure against
-            net::AircraftLoadout msg = to_message(reg, static_cast<int>(f), m, now);
+            net::AircraftLoadout msg = loadout_message(reg, static_cast<int>(f), m, now);
+            for (const net::LoadoutStation& st : msg.stations)
+                if (st.weapon == kUnsendableName || st.rack == kUnsendableName)
+                    log_once("flight " + std::to_string(f) + " aircraft " + std::to_string(m) + " station " + std::to_string(st.station) +
+                             " has a weapon or rack with no name that can be sent; it is sent as unknown and every PC keeps its own store there");
             msg.mission_id = g_loaded_id;
             msg.flight_key = flights[f].key;
             uint8_t probe[net::kAircraftLoadoutMax];
@@ -428,7 +411,7 @@ bool loadout_flight_stations(int flight, std::vector<net::LoadoutStation>* out) 
     const auto it = g_base.find(key_of(flight, 0));
     void* raw = it == g_base.end() ? nullptr : registry();
     if (!raw) return false;
-    *out = to_message(Registry{raw}, flight, 0, it->second).stations;
+    *out = loadout_message(Registry{raw}, flight, 0, it->second).stations;
     return true;
 }
 

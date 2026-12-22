@@ -41,6 +41,31 @@ bool loadout_name(const Reg& reg, int id, std::string* out) {
     return true;
 }
 
+/// <summary>The name sent for a weapon or rack that has no sendable name. No type has it, so every PC (the sender too)
+/// finds it unknown and keeps its own store at that station. The brief's performance data finds no weapon of that name:
+/// no mass or drag for it.</summary>
+inline constexpr const char* kUnsendableName = "?";
+
+/// <summary>The message for one aircraft's stores, in names. A station with a weapon or rack that has no sendable name is
+/// sent with kUnsendableName for it, never left out (that would empty it on every PC, the sender's included).</summary>
+template <class Reg>
+net::AircraftLoadout loadout_message(const Reg& reg, int flight, int member, const Stores& st) {
+    net::AircraftLoadout m;
+    m.flight = static_cast<uint8_t>(flight);
+    m.member = static_cast<uint8_t>(member);
+    for (int i = 0; i < net::kLoadoutStations; ++i) {
+        if (st.s[i].weapon == -1) continue;
+        net::LoadoutStation out;
+        out.station = static_cast<uint8_t>(i);
+        const int q = st.s[i].quantity;
+        out.quantity = static_cast<uint8_t>(q < 0 ? 0 : q > net::kLoadoutMaxQuantity ? net::kLoadoutMaxQuantity : q);
+        if (!loadout_name(reg, st.s[i].weapon, &out.weapon)) out.weapon = kUnsendableName;
+        if (st.s[i].rack != -1 && !loadout_name(reg, st.s[i].rack, &out.rack)) out.rack = kUnsendableName;
+        m.stations.push_back(std::move(out));
+    }
+    return m;
+}
+
 /// <summary>This PC's stores for a received edit. A station named in the edit whose weapon or rack this PC does not know
 /// keeps what this PC has there (its names go to `unknown`, if given); a station the edit does not name is empty.</summary>
 template <class Reg>

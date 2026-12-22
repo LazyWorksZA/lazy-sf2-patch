@@ -14505,6 +14505,31 @@ void loadout_names_tests() {
            "loadout stores: a station whose weapon or rack is unknown here keeps this PC's store (empty if it had none), the rest follow the message, and the unknown names are listed");
     expect(loadout_stores(reg, m, got, nullptr) == got,
            "loadout stores: applying the same edit again changes nothing, so the read-back baseline matches and nothing is sent back");
+
+    // A station with no sendable name goes out with the placeholder: it keeps its store on every PC, the sender's too.
+    Stores mine;
+    mine.s[0] = Station{0, 1, 2};   // fine
+    mine.s[1] = Station{3, -1, 1};  // weapon: its type name resolves to another id
+    mine.s[2] = Station{5, 4, 1};   // rack: its type name is too long for the wire
+    mine.s[3] = Station{2, -1, 4};  // fine
+    const AircraftLoadout sent = loadout_message(reg, 1, 2, mine);
+    uint8_t wire[kAircraftLoadoutMax];
+    AircraftLoadout back;
+    const size_t wn = encode(sent, wire, sizeof(wire));
+    expect(sent.stations.size() == 4 && sent.stations[1].weapon == kUnsendableName && sent.stations[2].weapon == "Tank300" &&
+               sent.stations[2].rack == kUnsendableName && wn != 0 && decode(wire, wn, back) == Status::Ok && back.stations == sent.stations,
+           "loadout message: a weapon or rack with no sendable name goes out as the placeholder, which the wire accepts");
+    expect(loadout_stores(reg, back, mine, nullptr) == mine,
+           "loadout message: on the sender's own PC the round trip gives exactly the same stores");
+    FakeWeaponRegistry other;
+    other.rows = {{"AIM-9", "x"}, {"Tank300", "x"}, {"Mk82", "x"}, {"LAU-7", "x"}};
+    Stores there;
+    there.s[0] = Station{1, -1, 1};
+    there.s[1] = Station{0, -1, 3};
+    there.s[2] = Station{0, -1, 1};
+    const Stores moved = loadout_stores(other, back, there, nullptr);
+    expect(moved.s[0] == Station{2, 3, 2} && moved.s[1] == there.s[1] && moved.s[2] == there.s[2] && moved.s[3] == Station{0, -1, 4},
+           "loadout message: on another PC the unsendable stations keep its stores and the others change");
 }
 
 void briefing_seat_tests() {
