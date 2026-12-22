@@ -46,20 +46,60 @@ OpenDecision decide_open(std::wstring_view env, DWORD pid, Exists&& exists) {
 }
 
 /// <summary>
-/// Formats "hh:mm:ss.mmm [tid] text\n" into buf (cap bytes, no terminator needed). A line that does not fit is cut and still ends
-/// in one newline, never split. Returns the length, newline included.
+/// Formats "hh:mm:ss.mmm [tid] text\r\n" into buf (cap bytes, no terminator needed). Lines end in CRLF, as the CRT's text
+/// mode wrote them: a bare newline inside the text becomes CRLF too (a CRLF already there stays one pair). A line that does not
+/// fit is cut and still ends in one CRLF, never split: a cut never leaves a lone CR. Returns the length, CRLF included.
 /// </summary>
 inline size_t format_line_v(char* buf, size_t cap, const SYSTEMTIME& t, unsigned long tid, const char* fmt, va_list args) {
-    if (cap < 2) return 0;
-    int n = std::snprintf(buf, cap, "%02u:%02u:%02u.%03u [%5lu] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, tid);
-    size_t len = n < 0 ? 0 : (static_cast<size_t>(n) >= cap ? cap - 1 : static_cast<size_t>(n));
-    if (len + 1 < cap) {
-        n = std::vsnprintf(buf + len, cap - len, fmt, args);
-        if (n > 0) len += (static_cast<size_t>(n) >= cap - len ? cap - len - 1 : static_cast<size_t>(n));
+    if (cap < 3) return 0;
+    const size_t room = cap - 2;  // the text, before the closing CRLF
+    int n = std::snprintf(buf, room + 1, "%02u:%02u:%02u.%03u [%5lu] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, tid);
+    size_t len = n < 0 ? 0 : (static_cast<size_t>(n) > room ? room : static_cast<size_t>(n));
+    bool cut = n >= 0 && static_cast<size_t>(n) > room;
+    if (len < room) {
+        n = std::vsnprintf(buf + len, room + 1 - len, fmt, args);
+        if (n > 0) {
+            cut = static_cast<size_t>(n) > room - len;
+            len += cut ? room - len : static_cast<size_t>(n);
+        }
     }
-    if (len >= cap) len = cap - 1;
-    buf[len++] = '\n';
-    return len;
+    // Count how much of the text fits once its bare newlines grow to CRLF (room bytes at most), then expand from the back.
+    const auto bare = [&](size_t i) { return buf[i] == '\n' && (i == 0 || buf[i - 1] != '\r'); };
+    size_t kept = 0, out = 0;
+    for (; kept < len; ++kept) {
+        const size_t add = bare(kept) ? 2 : 1;
+        if (out + add > room) break;
+        out += add;
+    }
+    if ((cut || kept < len) && kept > 0 && buf[kept - 1] == '\r') {  // cut between the halves of a CRLF: drop the CR
+        --kept;
+        --out;
+    }
+    if (out != kept) {
+        size_t j = out;
+        for (size_t i = kept; i-- > 0;) {
+            if (bare(i)) {
+                buf[--j] = '\n';
+                buf[--j] = '\r';
+            } else {
+                buf[--j] = buf[i];
+            }
+        }
+    }
+    buf[out++] = '\r';
+    buf[out++] = '\n';
+    return out;
+}
+
+/// <summary>text with every bare newline turned into CRLF (a CRLF already there is kept as one pair).</summary>
+inline std::string to_crlf(std::string_view text) {
+    std::string out;
+    out.reserve(text.size() + 8);
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '\n' && (i == 0 || text[i - 1] != '\r')) out += '\r';
+        out += text[i];
+    }
+    return out;
 }
 
 inline size_t format_line_args(char* buf, size_t cap, const SYSTEMTIME& t, unsigned long tid, const char* fmt, ...) {

@@ -122,7 +122,8 @@ bool can_write_existing(const wchar_t* path) {
 
 void flush_history_note() {
     if (g_handle == INVALID_HANDLE_VALUE || !g_history_note[0]) return;
-    write_whole(g_handle, g_history_note, std::strlen(g_history_note));
+    const std::string note_text = to_crlf(g_history_note);
+    write_whole(g_handle, note_text.data(), note_text.size());
 }
 
 bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
@@ -203,7 +204,7 @@ void open(const wchar_t* name) {
     if (g_handle == INVALID_HANDLE_VALUE) return;
     publish(fallback);
     char why[512];
-    const int wn = std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead\n",
+    const int wn = std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead\r\n",
                                  log_path(file).c_str(), static_cast<unsigned long>(err), log_path(fallback).c_str());
     write_whole(g_handle, why, wn < 0 ? 0 : (static_cast<size_t>(wn) >= sizeof(why) ? sizeof(why) - 1 : static_cast<size_t>(wn)));
     flush_history_note();

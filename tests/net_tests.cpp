@@ -20532,12 +20532,29 @@ void test_log_shared() {
         char buf[64];
         const std::string big(500, 'x');
         const size_t n = format_line_args(buf, sizeof(buf), t, 7, "%s", big.c_str());
-        expect(n <= sizeof(buf) && n >= 2 && buf[n - 1] == '\n' && std::memchr(buf, '\n', n) == buf + n - 1,
-               "log shared: a long line is cut and still ends in one newline");
+        expect(n <= sizeof(buf) && n >= 2 && buf[n - 2] == '\r' && buf[n - 1] == '\n' && std::memchr(buf, '\n', n) == buf + n - 1,
+               "log shared: a long line is cut and still ends in one CRLF");
         expect(std::strncmp(buf, "01:02:03.004 [    7] xxx", 24) == 0, "log shared: the line starts with the usual time and thread prefix");
         char shortbuf[256];
         const size_t m = format_line_args(shortbuf, sizeof(shortbuf), t, 7, "a %d b", 5);
-        expect(std::string(shortbuf, m) == "01:02:03.004 [    7] a 5 b\n", "log shared: a short line is exact");
+        expect(std::string(shortbuf, m) == "01:02:03.004 [    7] a 5 b\r\n", "log shared: a short line is exact, ending in CRLF");
+        // An embedded bare newline comes out as CRLF like the CRT's text mode wrote it; a CRLF already there is kept as one pair.
+        const size_t e = format_line_args(shortbuf, sizeof(shortbuf), t, 7, "one\ntwo\r\nthree");
+        expect(std::string(shortbuf, e) == "01:02:03.004 [    7] one\r\ntwo\r\nthree\r\n", "log shared: an embedded newline becomes CRLF, a CRLF stays one pair");
+        // Whatever the cap, every line ends in CRLF, every LF has its CR and every CR its LF: no lone CR, no half pair.
+        bool all_ok = true;
+        for (size_t cap = 3; cap < 60; ++cap) {
+            char cutbuf[64];
+            const size_t k = format_line_args(cutbuf, cap, t, 7, "ab\r\ncd\nef\r\n\ngh");
+            bool ok = k >= 2 && k <= cap && cutbuf[k - 2] == '\r' && cutbuf[k - 1] == '\n';
+            for (size_t i = 0; ok && i < k; ++i) {
+                if (cutbuf[i] == '\n' && (i == 0 || cutbuf[i - 1] != '\r')) ok = false;
+                if (cutbuf[i] == '\r' && (i + 1 >= k || cutbuf[i + 1] != '\n')) ok = false;
+            }
+            if (!ok) all_ok = false;
+        }
+        expect(all_ok, "log shared: a line cut at any length ends in CRLF with no lone CR or LF");
+        expect(to_crlf("a\nb\r\nc\n") == "a\r\nb\r\nc\r\n" && to_crlf("") == "", "log shared: to_crlf turns bare LF into CRLF and keeps CRLF");
     }
     // (b) two handles on one file, interleaved from four threads: every line whole, none lost
     {
@@ -20563,8 +20580,8 @@ void test_log_shared() {
         int count[4] = {0, 0, 0, 0}, bad = 0, total = 0;
         while (std::getline(in, line)) {
             ++total;
-            const bool ok = line.size() == 51 && line.compare(0, 21, "00:00:00.000 [    1] ") == 0 &&
-                            line[21] >= 'A' && line[21] <= 'D' && line.compare(line.size() - 23, 23, "payload-payload-payload") == 0;
+            const bool ok = line.size() == 52 && line.back() == '\r' && line.compare(0, 21, "00:00:00.000 [    1] ") == 0 &&
+                            line[21] >= 'A' && line[21] <= 'D' && line.compare(line.size() - 24, 23, "payload-payload-payload") == 0;
             if (!ok) { ++bad; continue; }
             ++count[line[21] - 'A'];
         }
@@ -20572,9 +20589,9 @@ void test_log_shared() {
                "log shared: 4000 lines from two handles are all whole and none is lost");
         // a second opener that truncates makes an empty file; appenders after it write at the new end
         HANDLE h3 = create_truncated_append(path.c_str());
-        write_whole(h3, "x\n", 2);
+        write_whole(h3, "x\r\n", 3);
         CloseHandle(h3);
-        expect(std::filesystem::file_size(path) == 2, "log shared: truncating open starts the file again");
+        expect(std::filesystem::file_size(path) == 3, "log shared: truncating open starts the file again");
         std::error_code ec;
         std::filesystem::remove(path, ec);
     }
