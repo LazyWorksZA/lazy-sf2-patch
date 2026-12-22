@@ -61,6 +61,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/brief_leave.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/map_tips.h"
@@ -20038,6 +20039,21 @@ void test_log_file_path() {
     expect(log_file_path(L"x.dll", L"a.log") == L"a.log", "log file path: no folder");
 }
 
+// The brief posts go-back once per open (ticket 16 B).
+void test_brief_leave_once() {
+    using LazyWorks::SF2Patch::brief::LeaveOnce;
+    LeaveOnce l;
+    expect(l.take(), "brief leave: the first go-back of an open is posted");
+    expect(!l.take() && !l.take(), "brief leave: a launch seen again on the next frames posts nothing more");
+    l.reset();
+    expect(l.take(), "brief leave: a new open posts its go-back again");
+    LeaveOnce click_then_launch;
+    expect(click_then_launch.take(), "brief leave: a Back click posts");
+    expect(!click_then_launch.take(), "brief leave: a launch right after it adds no second go-back");
+    LeaveOnce launch_waiting;  // a popup was open: nothing was posted yet, so the launch still leaves afterwards
+    expect(!launch_waiting.posted() && launch_waiting.take() && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20058,6 +20074,7 @@ int main(int argc, char** argv) {
     test_recorder_session();
     test_log_file_path();
     test_bench_lineup_logic();
+    test_brief_leave_once();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();

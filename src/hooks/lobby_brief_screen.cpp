@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "hooks/brief_glyphs.h"
+#include "hooks/brief_leave.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
@@ -110,7 +111,10 @@ bool valid_flight(int f) { return f >= 0 && static_cast<size_t>(f) < g_plan.flig
 const route::Flight& flight_at(int f) { return g_plan.flights[static_cast<size_t>(f)]; }
 
 /// <summary>Back to the lobby screen the session is on (the hidden go-to items hold the destinations).</summary>
+brief::LeaveOnce g_leave;  // one go-back per open: the launch follow repeats every frame until the posted go-to runs
+
 void go_back() {
+    if (!g_leave.take()) return;
     LOG("brief: going back to the lobby screen");
     M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? BR().kToHost : BR().kToJoin);
 }
@@ -1162,6 +1166,7 @@ void brief_popup_refused() {
 
 void brief_screen_open() {
     g_open = true;
+    g_leave.reset();
     g_popup_up = false;
     g_popup_open = false;
     g_modal = Modal{};     // no popup state survives from an earlier briefing
