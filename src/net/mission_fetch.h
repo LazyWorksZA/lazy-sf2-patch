@@ -35,7 +35,8 @@ public:
     /// Starts the thread and returns at once. host is a name or numeric IPv4 address; tag is the client's world tag
     /// (not 0), which the host keys its seat by; auth answers the host's password challenge on each connection (no
     /// request goes out before it) and checks the host's proof (nothing from the host is used before it); poll_ms is
-    /// the time between asks.
+    /// the time between asks. Only one call ever succeeds on an object (any thread, atomically): a fetch that has run, failed or
+    /// been stopped is not restarted.
     /// </summary>
     bool start(const char* host, uint16_t port, uint32_t tag, const AuthClient& auth, LogFn log, uint32_t poll_ms = 5000);
     /// <summary>Ends the thread (joins it). Safe to call twice.</summary>
@@ -100,6 +101,7 @@ public:
 private:
     void run();
 
+    std::mutex thread_mx_;  // start() and stop() on the thread_ object
     std::thread thread_;
     std::string host_;
     uint16_t port_ = 0;

@@ -67,6 +67,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/brief_leave.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/map_tips.h"
@@ -20706,6 +20707,55 @@ void test_lobby_layout() {
     }
 }
 
+// The brief posts go-back once per open (ticket 16 B).
+void test_brief_leave_once() {
+    using LazyWorks::SF2Patch::brief::LeaveOnce;
+    LeaveOnce l;
+    expect(l.take(0), "brief leave: the first go-back of an open is posted");
+    expect(!l.take(1) && !l.take(2), "brief leave: a launch seen again on the next frames posts nothing more");
+    l.reset();
+    expect(l.take(5), "brief leave: a new open posts its go-back again");
+    LeaveOnce click_then_launch;
+    expect(click_then_launch.take(0), "brief leave: a Back click posts");
+    expect(!click_then_launch.take(1), "brief leave: a launch right after it adds no second go-back");
+    LeaveOnce stuck;  // the posted go-to was dropped and the brief is still open: it may post again after 2 s
+    expect(stuck.take(1000) && !stuck.take(1000) && !stuck.take(2999), "brief leave: no second post within 2 s");
+    expect(stuck.take(3000) && !stuck.take(4999), "brief leave: a post that did nothing is repeated after 2 s, then waits 2 s again");
+    stuck.reset();
+    expect(stuck.take(3001), "brief leave: reset clears the wait");
+    LeaveOnce wrap;  // a large tick count, and a clock that went back, never lock the latch
+    expect(wrap.take(0xfffffff0ull) && !wrap.take(0xfffffff0ull + 100) && wrap.take(0xfffffff0ull + 2000), "brief leave: large tick values");
+    LeaveOnce back;
+    expect(back.take(10000) && back.take(0) , "brief leave: a clock that went back counts as elapsed");
+    LeaveOnce launch_waiting;  // a popup was open: nothing was posted yet, so the launch still leaves afterwards
+    expect(!launch_waiting.posted() && launch_waiting.take(0) && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
+}
+
+// Ticket 16 A: two threads start one fetch together; exactly one wins and nothing aborts.
+void test_mission_fetch_single_start() {
+    int bad = 0;
+    for (int i = 0; i < 300; ++i) {
+        MissionFetch f;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<int> wins{0};
+        auto body = [&] {
+            ready.fetch_add(1);
+            while (!go.load()) std::this_thread::yield();
+            if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) wins.fetch_add(1);
+        };
+        std::thread a(body), b(body);
+        while (ready.load() < 2) std::this_thread::yield();
+        go.store(true);
+        a.join();
+        b.join();
+        if (wins.load() != 1) ++bad;
+        f.stop();
+        if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) ++bad;  // not restartable
+    }
+    expect(bad == 0, "mission fetch: exactly one of two racing starts wins, and a stopped fetch is not restarted");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20729,6 +20779,8 @@ int main(int argc, char** argv) {
     test_lobby_layout();
     test_enet_shim_ms();
     test_bench_lineup_logic();
+    test_brief_leave_once();
+    test_mission_fetch_single_start();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
         print_failures();
