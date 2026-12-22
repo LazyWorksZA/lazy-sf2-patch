@@ -26,10 +26,14 @@ SCREENS = [
     ('LazyLobbyDebriefHostScreen', 'LazyLobbyDebriefHostScreen.INI', 'LazySF2PatchDebriefHost.STR'),
     ('LazyLobbyDebriefJoinScreen', 'LazyLobbyDebriefJoinScreen.INI', 'LazySF2PatchDebriefJoin.STR'),
     ('LazyLobbyLoadoutScreen', 'LazyLobbyLoadoutScreen.INI', None),  # stock text file: none of ours
+    ('LazyLobbySingleMissionScreen', 'LazyLobbySingleMissionScreen.INI', None),
 ]
 # screens whose menu code is the stock one, not the proxy
 STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen', 'LazyLobbyDebriefHostScreen.INI': 'DebriefScreen',
-              'LazyLobbyDebriefJoinScreen.INI': 'DebriefScreen', 'LazyLobbyLoadoutScreen.INI': 'LoadoutScreen'}
+              'LazyLobbyDebriefJoinScreen.INI': 'DebriefScreen', 'LazyLobbyLoadoutScreen.INI': 'LoadoutScreen',
+              'LazyLobbySingleMissionScreen.INI': 'SingleMissionScreen'}
+# screens that use a stock text file: its name
+STOCK_TEXT = {'LazyLobbyLoadoutScreen.INI': 'LoadoutScreen.str', 'LazyLobbySingleMissionScreen.INI': 'SingleMissionScreen.str'}
 HANGAR_ITEMS = ['LazyLobbySystemMenu', 'LazyHangarSummary', 'LazyHangarHeading', 'LazyHangarDate', 'LazyHangarBriefings', 'LazyHangarLoadout',
                 'LazyHangarMap', 'LazyHangarRoster', 'LazyHangarFly', 'LazyHangarBack', 'LazyHangarTitle', 'LazyHangarDone']
 # stock include files a screen needs besides the three shared style files
@@ -74,7 +78,7 @@ class BuiltLobbyCat(unittest.TestCase):
             ini = self.ini(ini_file)
             self.assertIn('[%s]\r\n' % screen, ini)
             self.assertIn('MenuCodeDLL=%s\r\n' % STOCK_CODE.get(ini_file, '..\\winmm.dll'), ini)
-            self.assertIn('TextFilename=%s\r\n' % (text_file.replace('.STR', '.str') if text_file else 'LoadoutScreen.str'), ini)
+            self.assertIn('TextFilename=%s\r\n' % (text_file.replace('.STR', '.str') if text_file else STOCK_TEXT[ini_file]), ini)
 
     def test_each_ini_ends_with_the_shared_style_includes(self):
         for _, ini_file, _ in SCREENS:
@@ -118,7 +122,8 @@ class BuiltLobbyCat(unittest.TestCase):
         self.assertEqual(alias.replace('[LazyLobbyHostDoneScreen]', '[LazyLobbyHostScreen]', 1).replace('LazySF2PatchHostDone.str', 'LazySF2PatchHost.str'), host)
 
     def test_every_screen_has_its_own_text_file(self):
-        self.assertEqual(len({t for _, _, t in SCREENS}), len(SCREENS))
+        own = [t for _, _, t in SCREENS if t]
+        self.assertEqual(len(set(own)), len(own))
         for _, ini_file, text_file in [x for x in SCREENS if x[2]]:
             self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), self.ini(ini_file))
             self.assertNotIn('NetworkConnectScreen.str', self.ini(ini_file))
@@ -157,6 +162,25 @@ class BuiltLobbyLoadout(unittest.TestCase):
         self.assertIn('#include "LoadoutScreen.ini"\r\n', ini)
         self.assertLess(ini.index('[LazyLoadoutFly]'), ini.index('#include "LoadoutScreen.ini"'))
         self.assertNotIn('[FlyButton]', ini)
+
+
+@unittest.skipUnless(os.path.exists(CAT), 'build the mod first (.\\build.ps1)')
+class BuiltLobbySingleMission(unittest.TestCase):
+    def test_single_mission_includes_the_stock_file_and_keeps_its_numbers(self):
+        data = open(CAT, 'rb').read()
+        files = {n: data[o:o + s] for n, o, s in catx.read_entries(data)}
+        ini = files['LazyLobbySingleMissionScreen.INI'][2:].decode('utf-16-le')
+        names = ['SystemMenuHotspot', 'NewMissionButton', 'LoadMissionButton', 'LazySingleMissionCancel', 'LazySingleMissionAccept',
+                 'NewMissionSubMenu', 'LoadMissionSubMenu', 'DeleteButton', 'MissionEditorButton', 'SingleMissionScreenTitle']
+        for i, name in enumerate(names, 1):
+            self.assertIn('MenuItem%03d=%s\r\n' % (i, name), ini)
+        self.assertNotIn('MenuItem011=', ini)
+        self.assertIn('[LazySingleMissionCancel]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n', ini)
+        self.assertIn('[LazySingleMissionAccept]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHangarScreen\r\n', ini)
+        self.assertIn('#include "SingleMissionScreen.ini"\r\n', ini)
+        self.assertLess(ini.index('[LazySingleMissionAccept]'), ini.index('#include "SingleMissionScreen.ini"'))
+        for stock in ('[CancelButton]', '[AcceptButton]', 'DestinationMenu=MainScreen', 'DestinationMenu=HangarScreen'):
+            self.assertNotIn(stock, ini)
 
 
 if __name__ == '__main__':

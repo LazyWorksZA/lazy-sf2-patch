@@ -27,6 +27,9 @@ inline constexpr wchar_t kLobbyDebriefJoinScreen[] = L"LazyLobbyDebriefJoinScree
 /// <summary>The lobby's Loadout: our own screen on the stock Loadout's menu code and the stock screen file's items, Fly parked. The Hangar and the
 /// briefing open it by name.</summary>
 inline constexpr wchar_t kLobbyLoadoutScreen[] = L"LazyLobbyLoadoutScreen";
+/// <summary>The host's Single Mission: our own screen on the stock screen's menu code and items, Cancel back to the host screen and Accept to the
+/// lobby's Hangar. The stock Single Mission's open turns into it while a lobby is hosted (lobby_single_mission_screen).</summary>
+inline constexpr wchar_t kLobbySingleMissionScreen[] = L"LazyLobbySingleMissionScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
@@ -440,13 +443,6 @@ void set_lobby_layout_loader(void (*loader)());
 /// <summary>Whether the brief screen's item (by lobby_items()) has an InfoTextStringID: the game then draws that text on the bottom
 /// line while the pointer is over it.</summary>
 bool brief_has_info_text(int item);
-
-/// <summary>
-/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen, and Accept opens the lobby's own
-/// Hangar (kLobbyHangarScreen) instead of the stock one. The Mission Editor button stays: world_sync shares the edited mission at the
-/// editor's Accept. False (text untouched) if the file is not as expected.
-/// </summary>
-bool splice_single_mission_for_lobby(std::wstring& text);
 
 /// <summary>The MenuItem number under which [screen] lists item, or 0.</summary>
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item);

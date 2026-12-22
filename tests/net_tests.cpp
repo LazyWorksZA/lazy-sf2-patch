@@ -4600,8 +4600,8 @@ void lobby_splice_tests() {
                    section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
                "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes list spliced as its own screen");
         const size_t v2_added = s.size() - sys.size();
-        expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
-               "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
+        expect(v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
+               "v2_splice_budget: this all-screens text (the production splice leaves the archive's screens out) is inside the budget and the raised headroom");
 
         // Every item number is used once: the groups tile 1..kCount, and the spliced names are all different.
         bool tiled = true;
@@ -16655,28 +16655,6 @@ void gen_filter_tests() {
     expect(w == -1 && cand == std::vector<int>{1}, "fallback: weighted candidates of the category only; hidden ones never");
 }
 
-void lobby_flow_splice_tests() {
-    tprintf("lobby flow splices (L5: Single Mission and Hangar in a session)\n");
-    using namespace LazyWorks::SF2Patch::hooks;
-    std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem005=AcceptButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
-                      L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n\r\n"
-                      L"[AcceptButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=HangarScreen\r\n\r\n"
-                      L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n";
-    expect(splice_single_mission_for_lobby(sm) &&
-               sm.find(L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-               sm.find(L"[AcceptButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHangarScreen\r\n") != std::wstring::npos &&
-               sm.find(L"DestinationMenu=HangarScreen") == std::wstring::npos &&
-               sm.find(L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n") !=
-                   std::wstring::npos &&
-               sm.find(L"Active=FALSE") == std::wstring::npos && sm.find(L"4000,4000") == std::wstring::npos,
-           "Single Mission: Cancel back to the host screen, Accept to the lobby's own Hangar, the editor's pencil left as it is");
-    std::wstring none = L"[Other]\r\n";
-    expect(!splice_single_mission_for_lobby(none) && none == L"[Other]\r\n", "an unexpected file stays stock");
-    std::wstring no_accept = L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n";
-    const std::wstring no_accept_before = no_accept;
-    expect(!splice_single_mission_for_lobby(no_accept) && no_accept == no_accept_before, "Single Mission without an Accept button stays stock");
-}
-
 void sixteen_pilot_tests() {
     tprintf("16 pilots (v14)\n");
     static_assert(kMaxPilots == 16 && kMaxClients == kMaxPilots - 1 && kLobbyRows == kMaxPilots && LobbyBook::kMax == kMaxPilots);
@@ -19440,6 +19418,46 @@ void lobby_cat_tests() {
         expect(splice_lobby_screen(lms, dll, layout, nullptr, nullptr, false) && !has(lms, L"[LazyLobbyLoadoutScreen]") && !has(lms, L"[LazyLoadoutFly]"),
                "lobby_loadout: the splice into MenuSystem.ini leaves the Loadout screen and its section to the archive");
     }
+    {   // The host's Single Mission: our own screen on the stock screen's menu code and file, Cancel and Accept ours, a stock-named open turns into it.
+        const CatScreen& sm_cat = kCatScreens[11];
+        expect(std::wstring(sm_cat.screen) == kLobbySingleMissionScreen && std::wstring(sm_cat.ini_file) == L"LazyLobbySingleMissionScreen.INI" && !sm_cat.popup &&
+                   sm_cat.stock_ini && std::wstring(sm_cat.stock_ini) == L"SingleMissionScreen.ini",
+               "lobby_single_mission: the host's Single Mission is a cat screen that includes the stock screen file");
+        std::wstring sm, smwhy;
+        expect(cat_screen_ini(layout, sm_cat, sm, &smwhy), "lobby_single_mission: the screen ini is generated");
+        expect(has(sm, L"[LazyLobbySingleMissionScreen]\r\n") && has(sm, L"MenuCodeDLL=SingleMissionScreen\r\n") && !has(sm, L"winmm") &&
+                   has(sm, L"TextFilename=SingleMissionScreen.str\r\n") && has(sm, L"RememberMenu=TRUE\r\n") &&
+                   has(sm, L"BackgroundImage=SingleMissionScreen.JPG\r\n") && has(sm, L"DefaultSelection=2\r\n") && !has(sm, L"UseSetBackground"),
+               "lobby_single_mission: the stock screen's menu code, text file and background picture");
+        const wchar_t* const smnames[] = {L"SystemMenuHotspot", L"NewMissionButton", L"LoadMissionButton", L"LazySingleMissionCancel", L"LazySingleMissionAccept",
+                                          L"NewMissionSubMenu", L"LoadMissionSubMenu", L"DeleteButton", L"MissionEditorButton", L"SingleMissionScreenTitle"};
+        bool smnum = true;
+        for (int i = 0; i < 10; ++i) smnum &= screen_item_number(sm, kLobbySingleMissionScreen, smnames[i]) == i + 1;
+        expect(smnum && !has(sm, L"MenuItem011="), "lobby_single_mission: the ten items sit at the stock screen code's numbers (4 Cancel, 5 Accept ours)");
+        expect(has(sm, L"[LazySingleMissionCancel]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") &&
+                   has(sm, L"[LazySingleMissionAccept]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHangarScreen\r\n") &&
+                   !has(sm, L"[CancelButton]") && !has(sm, L"[AcceptButton]") && !has(sm, L"DestinationMenu=HangarScreen") && !has(sm, L"DestinationMenu=MainScreen") &&
+                   !has(sm, L"[NewMissionButton]") && !has(sm, L"[MissionEditorButton]") && !has(sm, L"[NewMissionSubMenu]"),
+               "lobby_single_mission: Cancel to the host screen and Accept to the lobby's Hangar are ours; every other item is the stock file's own");
+        const size_t smcancel = sm.find(L"[LazySingleMissionCancel]"), sminc = sm.find(L"#include \"SingleMissionScreen.ini\"\r\n");
+        expect(smcancel != std::wstring::npos && sminc != std::wstring::npos && smcancel < sminc && has(sm, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_single_mission: our two sections come before the include of the stock file, which comes last");
+        expect(std::wstring(lobby_single_mission_screen(L"SingleMissionScreen", true, true)) == kLobbySingleMissionScreen &&
+                   std::wstring(lobby_single_mission_screen(L"SINGLEMISSIONSCREEN", true, true)) == kLobbySingleMissionScreen &&
+                   lobby_single_mission_screen(L"SingleMissionScreen", true, false) == nullptr && lobby_single_mission_screen(L"SingleMissionScreen", false, false) == nullptr &&
+                   lobby_single_mission_screen(L"SingleMissionScreen", false, true) == nullptr && lobby_single_mission_screen(L"DebriefScreen", true, true) == nullptr &&
+                   lobby_single_mission_screen(kLobbySingleMissionScreen, true, true) == nullptr && lobby_single_mission_screen(nullptr, true, true) == nullptr,
+               "lobby_single_mission: only the hosting session turns the stock name into our screen; a pilot, no session and our own name stay as they are");
+        expect(lobby_name_ends_host_briefing(L"SingleMissionScreen") && lobby_name_ends_host_briefing(L"singlemissionscreen") &&
+                   lobby_name_ends_host_briefing(kLobbySingleMissionScreen) && lobby_name_ends_host_briefing(L"MainScreen") && lobby_name_ends_host_briefing(L"MAINSCREEN") &&
+                   !lobby_name_ends_host_briefing(L"HangarScreen") && !lobby_name_ends_host_briefing(kLobbyHangarScreen) && !lobby_name_ends_host_briefing(L"DebriefScreen") &&
+                   !lobby_name_ends_host_briefing(nullptr),
+               "lobby_single_mission: the host's briefing ends on the screens the stock file opens did (Single Mission, main menu), not on the Hangar");
+        std::wstring sms = sys;
+        expect(splice_lobby_screen(sms, dll, layout, nullptr, nullptr, false) && !has(sms, L"[LazyLobbySingleMissionScreen]") && !has(sms, L"[LazySingleMissionCancel]") &&
+                   !has(sms, L"[LazySingleMissionAccept]"),
+               "lobby_single_mission: the splice into MenuSystem.ini leaves the screen and its two sections to the archive");
+    }
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
     expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && !has(w, L"[LazyLobbyBriefScreen]"), "lobby_cat: with a system popup menu present the briefing is still left to the archive");
 }
@@ -20866,7 +20884,6 @@ int main(int argc, char** argv) {
     perf_card_tests();
     perf_climb_tests();
     route_loopback_tests();
-    lobby_flow_splice_tests();
     mission_content_tests();
     gen_filter_tests();
     fetch_lookup_tests();

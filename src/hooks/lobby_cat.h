@@ -30,6 +30,10 @@ inline constexpr wchar_t kHangarMenuCode[] = L"HangarScreen";
 inline constexpr wchar_t kLoadoutMenuCode[] = L"LoadoutScreen";
 inline constexpr wchar_t kLoadoutTextFile[] = L"LoadoutScreen.str";
 inline constexpr wchar_t kLoadoutStockIni[] = L"LoadoutScreen.ini";
+/// <summary>The same for the host's Single Mission: the stock screen's menu code, text file and screen file.</summary>
+inline constexpr wchar_t kSingleMissionMenuCode[] = L"SingleMissionScreen";
+inline constexpr wchar_t kSingleMissionTextFile[] = L"SingleMissionScreen.str";
+inline constexpr wchar_t kSingleMissionStockIni[] = L"SingleMissionScreen.ini";
 
 /// <summary>A screen the archive carries: its section in the lobby layout (or, for a popup, in the popups' text), its file name in the archive
 /// (the game finds a screen's file by the screen's name), its text file, and the stock include files besides the shared styles that its
@@ -70,6 +74,8 @@ inline constexpr CatScreen kCatScreens[] = {
      {L"TitleTextSetting.ini", L"menu_save_button.ini", L"menu_delete_button.ini"}, kLobbyDebriefHostScreen, kDebriefMenuCode,
      {L"DebriefText", L"RosterText", L"Navigation.Join"}},
     {kLobbyLoadoutScreen, L"LazyLobbyLoadoutScreen.INI", kLoadoutTextFile, false, {}, nullptr, kLoadoutMenuCode, {}, kLoadoutStockIni},
+    {kLobbySingleMissionScreen, L"LazyLobbySingleMissionScreen.INI", kSingleMissionTextFile, false, {}, nullptr, kSingleMissionMenuCode, {},
+     kSingleMissionStockIni},
 };
 
 /// <summary>The screens that are another screen's alias: the lobby menu code runs the step the alias stands for when it opens under that name.</summary>
@@ -80,6 +86,13 @@ LobbyAlias lobby_alias_of(const wchar_t* name);
 /// <summary>The screen the lobby's flight Debrief opens as: our host or pilot Debrief when `name` (any case) is the stock "DebriefScreen" and a
 /// lobby session is open; null for any other name or outside a session (the stock Debrief stays).</summary>
 const wchar_t* lobby_debrief_screen(const wchar_t* name, bool in_session, bool host);
+
+/// <summary>The host's Single Mission as the stock "SingleMissionScreen" open turns into it: our screen when `name` (any case) is the stock name and
+/// this process hosts a lobby; null for any other name, a joined pilot, no session or our own name (the stock screen stays).</summary>
+const wchar_t* lobby_single_mission_screen(const wchar_t* name, bool in_session, bool host);
+
+/// <summary>Whether opening the screen `name` (any case) ends the host's briefing Hangar: the Single Mission screen (stock or ours) and the main menu.</summary>
+bool lobby_name_ends_host_briefing(const wchar_t* name);
 
 /// <summary>Our wording for the stock-named keys the archive's screens use. Keys that live in the game's global text table are not listed.</summary>
 struct ConnectStockText {

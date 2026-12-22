@@ -120,17 +120,6 @@ bool add_mission_control_entry(std::wstring& text, const std::wstring& dll) {
     return true;
 }
 
-bool splice_single_mission_for_lobby(std::wstring& text) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"CancelButton", b, e)) return false;
-    set_key(t, b, e, L"DestinationMenu", kLobbyHostScreen);
-    if (!section_range(t, L"AcceptButton", b, e)) return false;
-    set_key(t, b, e, L"DestinationMenu", kLobbyHangarScreen);
-    text = std::move(t);
-    return true;
-}
-
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item) {
     size_t b = 0, e = 0;
     if (!section_range(text, screen, b, e)) return 0;

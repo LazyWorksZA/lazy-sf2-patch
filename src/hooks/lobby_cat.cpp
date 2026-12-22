@@ -198,6 +198,17 @@ const wchar_t* lobby_debrief_screen(const wchar_t* name, bool in_session, bool h
     return host ? kLobbyDebriefHostScreen : kLobbyDebriefJoinScreen;
 }
 
+const wchar_t* lobby_single_mission_screen(const wchar_t* name, bool in_session, bool host) {
+    if (!in_session || !host || !name || lower(name) != L"singlemissionscreen") return nullptr;
+    return kLobbySingleMissionScreen;
+}
+
+bool lobby_name_ends_host_briefing(const wchar_t* name) {
+    if (!name) return false;
+    const std::wstring n = lower(name);
+    return n == L"singlemissionscreen" || n == lower(kLobbySingleMissionScreen) || n == L"mainscreen";
+}
+
 std::vector<std::string> screen_keys(const std::wstring& ini) {
     std::vector<std::string> keys;
     for (const std::wstring& line : split_lines(ini)) {

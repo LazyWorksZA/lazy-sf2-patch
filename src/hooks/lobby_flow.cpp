@@ -2,6 +2,7 @@
 // Debrief's open into the lobby's own Debrief. See lazy-sf2-recon: §28.5 and kb/lobby-debrief.md.
 #include <windows.h>
 
+#include <atomic>
 #include <cstring>
 
 #include "hooks/gen_filter.h"
@@ -21,9 +22,13 @@ constexpr DWORD kMnuOpenRva = 0xd9e0;
 constexpr BYTE kOpenPrologue[] = {0x55, 0x8b, 0xec, 0x64, 0xa1, 0x00, 0x00, 0x00, 0x00, 0x6a, 0xff, 0x68};
 using Open_t = int(__fastcall*)(void* mnu, void* edx, const wchar_t* name, int remember);
 Open_t o_open = nullptr;
+std::atomic<unsigned> g_open_image{0};    // counts the MenuSystem images whose screen open was hooked (set by the module watch)
+unsigned g_open_entered = 0;              // the image count the menus-entered step ran for (menu thread)
 
 // After a flight the exe opens the stock Debrief by a name from the game's data; in a lobby session that open becomes the
-// lobby's own Debrief (host or pilot), whose [Navigation] sends Exit, Refly and the Award screen back to the lobby.
+// lobby's own Debrief (host or pilot), whose [Navigation] sends Exit, Refly and the Award screen back to the lobby. While a lobby is hosted the
+// stock Single Mission's open becomes ours (Cancel to the host screen, Accept to the lobby's Hangar). The menus start by opening a screen through
+// here, right after MenuSystem.ini was read, so the first open of each image is the moment the menus are entered.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
     static const bool log_names = [] {  // dev only: LAZYSF2_LOBBY_SPLICE=0, the cat spike
         wchar_t v[8];
@@ -32,7 +37,17 @@ int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
     if (log_names) LOG("menu: screen open: %ls (remember %d)", name ? name : L"(null)", remember);
     lobby_screen_opening(name);  // the lobby's menu code reads it on the screen's first frame: it tells an alias from the screen it stands for
     loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
+    if (const unsigned image = g_open_image.load(); g_open_entered != image) {
+        g_open_entered = image;
+        lobby_menus_entered();  // the host's flight is over once the menus start again
+    }
+    if (lobby_name_ends_host_briefing(name)) lobby_host_briefing_end();  // the briefing Hangar must not outlive its way back
     const NetRole role = net_session_role();
+    if (const wchar_t* single_mission = lobby_single_mission_screen(name, role != NetRole::None, role == NetRole::Host)) {
+        LOG("lobby: Single Mission: %ls opens instead of %ls", single_mission, name);
+        briefing_seat_screen(single_mission);
+        return o_open(mnu, edx, single_mission, remember);
+    }
     if (const wchar_t* debrief = lobby_debrief_screen(name, role != NetRole::None, role == NetRole::Host)) {
         LOG("lobby: Debrief: %ls opens instead of %ls", debrief, name);
         briefing_seat_screen(debrief);  // no briefing screen: the mission's own player flight
@@ -110,14 +125,16 @@ void hook_screen_open() {
     if (!is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll") ||
         std::memcmp(target, kOpenPrologue, sizeof(kOpenPrologue)) != 0) {
         bad = m;
-        LOG("lobby: MenuSystem screen open not hooked (build or prologue); the flight's Debrief stays stock");
+        LOG("lobby: MenuSystem screen open not hooked (build or prologue); the flight's Debrief and the host's Single Mission stay stock");
         return;
     }
     (void)MH_RemoveHook(at_rva(m, kMnuOpenRva));  // an entry left by an earlier image at this base
     if (again) LOG("lobby: MenuSystem.dll was loaded again (at %p); its screen open is hooked again", static_cast<void*>(m));
     if (create_and_enable(at_rva(m, kMnuOpenRva), reinterpret_cast<void*>(&h_open), reinterpret_cast<void**>(&o_open),
-                          "MenuSystem screen open"))
+                          "MenuSystem screen open")) {
         g_mnu_base = m;
+        ++g_open_image;
+    }
 }
 
 bool still_module(HMODULE base, const wchar_t* file) {

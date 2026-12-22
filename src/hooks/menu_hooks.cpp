@@ -96,7 +96,7 @@ bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw R
 int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 
 // Menu inis we edit as the file service reads them.
-enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, MissionList };
+enum class MenuFile : int { None, Options, MenuSystem, MainScreen, MissionList };
 
 /// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
 bool msn_wrap_enabled() {
@@ -112,14 +112,10 @@ bool ends_with_file(const wchar_t* name, const wchar_t* file) {
 
 MenuFile menu_file(const wchar_t* name) {
     if (!name) return MenuFile::None;
-    // The host's briefing Hangar must not outlive its way back: the Single Mission screen and the main menu are stock.
-    if (ends_with_file(name, L"SingleMissionScreen.ini") || ends_with_file(name, L"MainScreen.ini")) lobby_host_briefing_end();
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
     if (ends_with_file(name, L"MenuSystem.ini")) return MenuFile::MenuSystem;
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
     if (ends_with_file(name, L"MissionControlList.ini") && msn_wrap_enabled()) return MenuFile::MissionList;
-    // Only while a lobby session is open: otherwise these screens stay stock.
-    if (net_session_role() == NetRole::Host && ends_with_file(name, L"SingleMissionScreen.ini")) return MenuFile::SingleMission;
     return MenuFile::None;
 }
 
@@ -471,7 +467,6 @@ bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wid
 
 // MenuSystem.ini: adds the lobby screens to `text`; false (text untouched) if they are not added, logged once.
 bool splice_lobby_into(std::wstring& text, bool wide) {
-    lobby_menus_entered();
     const std::wstring dll = lobby_menu_code_path();
     if (dll.empty()) return false;
     static bool refusal_logged = false;  // menu thread; MenuSystem.ini is read on every return to the menus
@@ -536,23 +531,6 @@ int splice_menu_system_file(char* buf, int n, unsigned bytes) {
 int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    if (kind == MenuFile::SingleMission && !g_lobby_spliced.load()) {
-        // The lobby screens this points back to are not in this menu session's MenuSystem.ini.
-        static bool logged = false;
-        if (!logged) LOG("menu: no lobby screens in this menu session; Single Mission stays stock");
-        logged = true;
-        return n;
-    }
-    if (kind == MenuFile::SingleMission) {
-        const bool ok = splice_single_mission_for_lobby(text);
-        const size_t need = ok ? encode_ini(text, wide, buf, bytes) : 0;
-        if (!need) {
-            LOG("menu: SINGLEMISSIONSCREEN.INI left stock in the lobby session (not as expected, or no room)");
-            return n;
-        }
-        LOG("menu: Single Mission set for the lobby session (Cancel returns to the lobby, Accept opens the lobby's Hangar)");
-        return static_cast<int>(need);
-    }
     if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
     if (kind == MenuFile::MissionList) {
         if (!add_mission_control_entry(text, L"LazySF2NetMsn")) return n;
