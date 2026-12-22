@@ -4810,7 +4810,7 @@ void lobby_splice_tests() {
         for (const std::wstring& screen : {h, j})
             for (int n = 1; n <= items(screen); ++n) brief_only &= !has(screen, n, L"TextStringID=TXT_LAZY_LOBBY_BRIEF");
         expect(has(j, session_item::kMissionButton, L"DestinationMenu=" + scr) && has(j, session_item::kMissionButton, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
-                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + scr) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + std::wstring(kLobbyBriefHostScreen)) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
                    has(h, session_item::kMissionButton, L"DestinationMenu=SingleMissionScreen") && brief_only &&
                    session_item::kHostBriefing == session_item::kCount + 1 &&
                    section(item_name(h, session_item::kHostBriefing)).find(L"Hangar") == std::wstring::npos,
@@ -4825,12 +4825,25 @@ void lobby_splice_tests() {
     }
     for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
     expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
-    // The brief's Ready button is shared by host (Done) and pilot (Ready): the game's own tooltip for it is blank and the screen code
-    // shows the tip on the hint strip, so no text hook has to tell the two apart.
-    expect(std::wstring(brief_ready_tip(true)) == lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") && std::wstring(brief_ready_tip(false)) != brief_ready_tip(true) &&
-               std::wstring(brief_ready_tip(false)).find(L"ready to fly") != std::wstring::npos && !brief_has_info_text(lobby_items().brief.kReady) &&
-               std::wstring(lobby_text(L"TXT_LAZY_BRIEF_READY_INFO")) == L" ",
-           "brief_ready_tip: host and pilot differ, the Ready item has no game tooltip (its info key is blank)");
+    // The brief's Ready button is Done for the host: the host's brief is its own cat screen, whose Ready item names its own info key, so the
+    // game draws each tip itself (no text hook, no hint-strip text).
+    expect(std::wstring(lobby_text(L"TXT_LAZY_BRIEF_DONE_INFO")) == lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") &&
+               std::wstring(lobby_text(L"TXT_LAZY_BRIEF_READY_INFO")).find(L"ready to fly") != std::wstring::npos &&
+               brief_has_info_text(lobby_items().brief.kReady),
+           "brief ready tips: the host's Done and the pilot's Ready have their own game tooltip texts");
+    {
+        const std::wstring hs = kLobbyBriefHostScreen;
+        std::wstring host_ini, pilot_ini, why2;
+        const std::wstring layout2 = lobby_ini_prepare(lobby_ini_default());
+        expect(cat_screen_ini(layout2, kCatScreens[12], host_ini, &why2) && cat_screen_ini(layout2, kCatScreens[3], pilot_ini, &why2) &&
+                   std::wstring(kCatScreens[12].screen) == hs && hs != kLobbyBriefScreen &&
+                   host_ini.find(L"[" + hs + L"]\r\n") != std::wstring::npos && host_ini.find(L"[" + std::wstring(kLobbyBriefScreen) + L"]") == std::wstring::npos &&
+                   host_ini.find(L"InfoTextStringID=TXT_LAZY_BRIEF_DONE_INFO\r\n") != std::wstring::npos &&
+                   host_ini.find(L"TXT_LAZY_BRIEF_READY_INFO") == std::wstring::npos &&
+                   pilot_ini.find(L"InfoTextStringID=TXT_LAZY_BRIEF_READY_INFO\r\n") != std::wstring::npos &&
+                   pilot_ini.find(L"TXT_LAZY_BRIEF_DONE_INFO") == std::wstring::npos,
+               "brief host screen: the same layout under its own name, whose Ready item has the Done tip");
+    }
 
     const std::wstring once = s;
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
@@ -19003,7 +19016,7 @@ void lobby_cat_tests() {
         };
         const wchar_t* const named[] = {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyHangarScreen, kLobbyHostDoneScreen,
                                         kLobbyDebriefHostScreen, kLobbyDebriefJoinScreen, kLobbyLoadoutScreen, kLobbySingleMissionScreen,
-                                        kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges};
+                                        kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges, kLobbyBriefHostScreen};
         bool every = true;
         for (const wchar_t* n : named) every &= in_archive(n);
         expect(every && std::size(named) == std::size(kCatScreens), "lobby_screens_all_in_archive: every screen constant of the code is in kCatScreens, and nothing else is");
@@ -19161,7 +19174,7 @@ void lobby_cat_tests() {
 
     {   // The briefing and its two popups come out of the same pipeline: own file and text file each, the source's item numbers.
         const std::wstring popups = lobby_popups_ini();
-        expect(std::size(kCatScreens) == 12 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
+        expect(std::size(kCatScreens) == 13 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
                    std::wstring(kCatScreens[4].ini_file) == L"LazyLobbyBriefPopup.INI" && std::wstring(kCatScreens[5].ini_file) == L"LazyLobbyBriefChanges.INI" &&
                    !kCatScreens[3].popup && kCatScreens[4].popup && kCatScreens[5].popup,
                "lobby_cat: the briefing and the two popups are cat screens, each file named for its screen");

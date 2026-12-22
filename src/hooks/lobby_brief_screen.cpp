@@ -528,10 +528,7 @@ void render(const M::Who& who, bool have) {
         LOG("brief: game tooltip shown, hint hidden (item %d)", tip);
     }
     g_map_tip = tip != 0 ? std::wstring() : brief_map_tip();
-    // The Ready button has no game tooltip (host and pilot share the item): its tip takes the strip while the pointer is on it.
-    const bool on_ready = tip == 0 && M::hovered_item() == BR().kReady;
-    txt(BR().kHint, tip != 0 ? std::wstring() : on_ready ? picker::fit(brief_ready_tip(who.host), GB().kHintChars)
-                                                         : picker::fit(g_map_tip.empty() ? hint : g_map_tip, GB().kHintChars));
+    txt(BR().kHint, tip != 0 ? std::wstring() : picker::fit(g_map_tip.empty() ? hint : g_map_tip, GB().kHintChars));
     brief_deco_set(boxes);
 }
 
@@ -1274,7 +1271,7 @@ void brief_screen_frame() {
     const ULONGLONG now = GetTickCount64();
     static M::Who who;
     static bool have = false;
-    const int hover = M::hovered_item_where(brief_has_info_text, I::kCount) + (M::hovered_item() == BR().kReady ? 1000 : 0);  // the Ready tip is ours: a change redraws the strip
+    const int hover = M::hovered_item_where(brief_has_info_text, I::kCount);
     if (hover != g_hover) {
         g_hover = hover;
         g_dirty = true;

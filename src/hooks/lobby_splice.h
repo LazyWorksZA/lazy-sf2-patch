@@ -33,6 +33,8 @@ inline constexpr wchar_t kLobbySingleMissionScreen[] = L"LazyLobbySingleMissionS
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
+/// <summary>The host's briefing: the same layout under its own name, so the game draws the Ready item's tooltip as Done (own text file, own info key).</summary>
+inline constexpr wchar_t kLobbyBriefHostScreen[] = L"LazyLobbyBriefHostScreen";
 /// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
@@ -103,7 +105,8 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_BACK", L"Back"},
     {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
     {L"TXT_LAZY_BRIEF_ROW_INFO", L"Click to choose."},
-    {L"TXT_LAZY_BRIEF_READY_INFO", L" "},  // blank: the brief screen shows brief_ready_tip on its hint strip (host and pilot differ)
+    {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly. Click again to cancel."},
+    {L"TXT_LAZY_BRIEF_DONE_INFO", L"Back to the lobby: the players get this mission."},  // the host's briefing names it for the Ready item
     {L"TXT_LAZY_BRIEF_READY_ON", brief::kReadyOn},
     {L"TXT_LAZY_BRIEF_HINT", L"Click a leg to select it. EDIT changes its speed, altitude or hold."},
     {L"TXT_LAZY_BRIEF_TAB_INFO", L"Show this objective's flights on the map."},
@@ -161,12 +164,6 @@ inline const wchar_t* lobby_text(const wchar_t* key) {
     for (const LobbyText& t : kLobbyTexts)
         if (wcscmp(key, t.key) == 0) return t.text;
     return L"";
-}
-
-/// <summary>The tooltip of the briefing's Ready button, which the host sees as Done: the two share one item, so the game's own tooltip for
-/// it is blank and the brief screen draws this on its hint strip while the pointer is on the button.</summary>
-inline const wchar_t* brief_ready_tip(bool host) {
-    return host ? lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") : L"Tell the host you are ready to fly. Click again to cancel.";
 }
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>

@@ -185,8 +185,14 @@ bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wc
 }
 
 bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::wstring& out, std::wstring* why) {
-    return build_screen(screen.popup ? lobby_popups_ini() : layout, screen.source ? screen.source : screen.screen, screen.screen, screen.text_file,
-                        screen.menu_code ? screen.menu_code : kConnectMenuCode, screen.includes, screen.sections, screen.stock_ini, out, why);
+    if (!build_screen(screen.popup ? lobby_popups_ini() : layout, screen.source ? screen.source : screen.screen, screen.screen, screen.text_file,
+                      screen.menu_code ? screen.menu_code : kConnectMenuCode, screen.includes, screen.sections, screen.stock_ini, out, why))
+        return false;
+    if (screen.key_from && screen.key_to) {
+        const std::wstring from = std::wstring(L"=") + screen.key_from + L"\r\n", to = std::wstring(L"=") + screen.key_to + L"\r\n";
+        for (size_t p = out.find(from); p != std::wstring::npos; p = out.find(from, p + to.size())) out.replace(p, from.size(), to);
+    }
+    return true;
 }
 
 LobbyAlias lobby_alias_of(const wchar_t* name) {

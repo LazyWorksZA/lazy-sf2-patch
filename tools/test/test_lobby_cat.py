@@ -27,6 +27,7 @@ SCREENS = [
     ('LazyLobbyDebriefJoinScreen', 'LazyLobbyDebriefJoinScreen.INI', 'LazySF2PatchDebriefJoin.STR'),
     ('LazyLobbyLoadoutScreen', 'LazyLobbyLoadoutScreen.INI', None),  # stock text file: none of ours
     ('LazyLobbySingleMissionScreen', 'LazyLobbySingleMissionScreen.INI', None),
+    ('LazyLobbyBriefHostScreen', 'LazyLobbyBriefHostScreen.INI', 'LazySF2PatchBriefHost.STR'),
 ]
 # screens whose menu code is the stock one, not the proxy
 STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen', 'LazyLobbyDebriefHostScreen.INI': 'DebriefScreen',
@@ -40,6 +41,8 @@ HANGAR_ITEMS = ['LazyLobbySystemMenu', 'LazyHangarSummary', 'LazyHangarHeading',
 EXTRA_INCLUDES = {
     'LazyLobbyBriefScreen.INI': ['menu_new_wp_button.ini', 'menu_delete_button.ini', 'menu_edit_button.ini', 'menu_prev_button.ini',
                                  'menu_next_button.ini', 'menu_zoom_in_button.ini', 'menu_zoom_out_button.ini'],
+    'LazyLobbyBriefHostScreen.INI': ['menu_new_wp_button.ini', 'menu_delete_button.ini', 'menu_edit_button.ini', 'menu_prev_button.ini',
+                                     'menu_next_button.ini', 'menu_zoom_in_button.ini', 'menu_zoom_out_button.ini'],
     'LazyLobbyBriefPopup.INI': ['menu_close_button.ini', 'menu_accept_button.ini'],
     'LazyLobbyBriefChanges.INI': ['menu_close_button.ini'],
 }

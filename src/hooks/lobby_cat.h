@@ -16,6 +16,7 @@ inline constexpr wchar_t kConnectTextFile[] = L"LazySF2PatchConnect.str";
 inline constexpr wchar_t kHostTextFile[] = L"LazySF2PatchHost.str";
 inline constexpr wchar_t kJoinTextFile[] = L"LazySF2PatchJoin.str";
 inline constexpr wchar_t kBriefTextFile[] = L"LazySF2PatchBrief.str";
+inline constexpr wchar_t kBriefHostTextFile[] = L"LazySF2PatchBriefHost.str";
 inline constexpr wchar_t kBriefEditTextFile[] = L"LazySF2PatchBriefEdit.str";
 inline constexpr wchar_t kBriefChangesTextFile[] = L"LazySF2PatchBriefChanges.str";
 inline constexpr wchar_t kHangarTextFile[] = L"LazySF2PatchHangar.str";
@@ -52,6 +53,9 @@ struct CatScreen {
     const wchar_t* menu_code;
     const wchar_t* sections[4];
     const wchar_t* stock_ini = nullptr;
+    /// <summary>When set, every `=key_from` value in the generated file reads `key_to` instead (the host's brief names its own tooltip key).</summary>
+    const wchar_t* key_from = nullptr;
+    const wchar_t* key_to = nullptr;
 };
 inline constexpr CatScreen kCatScreens[] = {
     {kLobbyScreen, L"NetworkConnectScreen.INI", kConnectTextFile, false, {}},
@@ -76,6 +80,18 @@ inline constexpr CatScreen kCatScreens[] = {
     {kLobbyLoadoutScreen, L"LazyLobbyLoadoutScreen.INI", kLoadoutTextFile, false, {}, nullptr, kLoadoutMenuCode, {}, kLoadoutStockIni},
     {kLobbySingleMissionScreen, L"LazyLobbySingleMissionScreen.INI", kSingleMissionTextFile, false, {}, nullptr, kSingleMissionMenuCode, {},
      kSingleMissionStockIni},
+    {kLobbyBriefHostScreen,
+     L"LazyLobbyBriefHostScreen.INI",
+     kBriefHostTextFile,
+     false,
+     {L"menu_new_wp_button.ini", L"menu_delete_button.ini", L"menu_edit_button.ini", L"menu_prev_button.ini", L"menu_next_button.ini",
+      L"menu_zoom_in_button.ini", L"menu_zoom_out_button.ini"},
+     kLobbyBriefScreen,
+     nullptr,
+     {},
+     nullptr,
+     L"TXT_LAZY_BRIEF_READY_INFO",
+     L"TXT_LAZY_BRIEF_DONE_INFO"},
 };
 
 /// <summary>The screens that are another screen's alias: the lobby menu code runs the step the alias stands for when it opens under that name.</summary>
