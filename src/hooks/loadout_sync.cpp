@@ -16,6 +16,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/loadout_stores_logic.h"
 #include "log.h"
 #include "net/world_proto.h"
 
@@ -26,7 +27,11 @@ constexpr DWORD kSmStamp = 0x51d220e5, kSmSize = 0xc1000;
 constexpr DWORD kRvaMsn = 0xa67c0, kRvaMsnVtable = 0x8b924;
 constexpr DWORD kRvaLoadoutExit = 0x56730;  // LoadoutScreenClass slot 6 (thiscall, no arguments)
 constexpr DWORD kRvaRegistry = 0xb5ce0;     // global: the weapon registry service object
-constexpr size_t kRegIdToName = 1, kRegNameToId = 3;  // its vtable slots (0x4 and 0xc)
+// Its vtable slots (WeaponDataManagerClass in MissileObject.dll): +0x4 id -> the record's full (display) name, +0x8 id ->
+// the record (null past the table), +0xc type name -> id (case-insensitive, first match, -1 if none). The record starts
+// with its type name, wchar[64]. See lazy-sf2-recon: recon-notes §37.3.
+constexpr size_t kRegIdToRecord = 2, kRegNameToId = 3;
+constexpr size_t kTypeNameChars = 64;
 constexpr BYTE kExitPrologue[] = {0x56, 0x8b, 0xf1, 0x8b, 0x06, 0x8b, 0x50, 0x34, 0xff};
 // The mission: its flight list (node +0x00 next, +0x08 record), count, and the flight record's member count and member
 // records (each with its station table).
@@ -35,20 +40,6 @@ constexpr size_t kFlightMembers = 0xe8, kFlightMemberArr = 0x938, kMemberBytes =
 constexpr size_t kMemberLoadoutIndex = 0x146, kMemberStations = 0x148, kStationBytes = 0xc;
 constexpr int kMaxFlights = 4096;
 
-struct Station {
-    int32_t weapon = -1, rack = -1;
-    int16_t quantity = 0;
-    bool operator==(const Station& o) const { return weapon == o.weapon && rack == o.rack && quantity == o.quantity; }
-};
-/// <summary>A member record's stores in this PC's ids; an empty station is always (-1, -1, 0).</summary>
-struct Stores {
-    Station s[net::kLoadoutStations];
-    bool operator==(const Stores& o) const {
-        for (int i = 0; i < net::kLoadoutStations; ++i)
-            if (!(s[i] == o.s[i])) return false;
-        return true;
-    }
-};
 struct FlightRef {
     BYTE* rec = nullptr;
     int members = 0;
@@ -168,41 +159,45 @@ void* registry() {
     }
 }
 
-/// <summary>The ASCII name the registry holds for a weapon or rack id; false when it has none or it does not fit the wire.
-/// </summary>
-bool id_to_name(void* reg, int id, std::string* out) {
-    using IdToName_t = const wchar_t* (__fastcall*)(void*, void*, int);
-    __try {
-        auto fn = reinterpret_cast<IdToName_t>((*static_cast<void***>(reg))[kRegIdToName]);
-        const wchar_t* w = fn(reg, nullptr, id);
-        if (!w) return false;
-        out->clear();
-        for (size_t i = 0; w[i]; ++i) {
-            if (i >= net::kLoadoutMaxName || w[i] < 0x20 || w[i] > 0x7e) return false;
-            out->push_back(static_cast<char>(w[i]));
+/// <summary>The weapon registry as loadout_stores_logic.h wants it. The type name is the one the game's own lookup
+/// takes (the display name is not).</summary>
+struct Registry {
+    void* reg;
+    /// <summary>The ASCII type name of a weapon or rack id; false when it has no record or the name is not ASCII. SEH only.
+    /// </summary>
+    bool type_name(int id, std::string* out) const {
+        using IdToRecord_t = const wchar_t* (__fastcall*)(void*, void*, int);
+        __try {
+            auto fn = reinterpret_cast<IdToRecord_t>((*static_cast<void***>(reg))[kRegIdToRecord]);
+            const wchar_t* w = fn(reg, nullptr, id);
+            if (!w) return false;
+            out->clear();
+            for (size_t i = 0; w[i]; ++i) {
+                if (i >= kTypeNameChars || w[i] < 0x20 || w[i] > 0x7e) return false;
+                out->push_back(static_cast<char>(w[i]));
+            }
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
         }
-        return !out->empty();
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
     }
-}
-
-/// <summary>The id the registry gives a name (-1: it has none on this PC). SEH only.</summary>
-int name_to_id(void* reg, const std::string& name) {
-    using NameToId_t = int(__fastcall*)(void*, void*, const wchar_t*);
-    wchar_t w[net::kLoadoutMaxName + 1] = {};
-    for (size_t i = 0; i < name.size() && i < net::kLoadoutMaxName; ++i) w[i] = static_cast<unsigned char>(name[i]);
-    __try {
-        auto fn = reinterpret_cast<NameToId_t>((*static_cast<void***>(reg))[kRegNameToId]);
-        return fn(reg, nullptr, w);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return -1;
+    /// <summary>The id the registry gives a type name (-1: it has none on this PC). SEH only.</summary>
+    int id_of(const std::string& name) const {
+        using NameToId_t = int(__fastcall*)(void*, void*, const wchar_t*);
+        wchar_t w[net::kLoadoutMaxName + 1] = {};
+        for (size_t i = 0; i < name.size() && i < net::kLoadoutMaxName; ++i) w[i] = static_cast<unsigned char>(name[i]);
+        __try {
+            auto fn = reinterpret_cast<NameToId_t>((*static_cast<void***>(reg))[kRegNameToId]);
+            return fn(reg, nullptr, w);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return -1;
+        }
     }
-}
+};
 
 /// <summary>The message for one aircraft's stores, in names. A station whose weapon or rack has no usable name is left out
 /// (said once).</summary>
-net::AircraftLoadout to_message(void* reg, int flight, int member, const Stores& st) {
+net::AircraftLoadout to_message(const Registry& reg, int flight, int member, const Stores& st) {
     net::AircraftLoadout m;
     m.flight = static_cast<uint8_t>(flight);
     m.member = static_cast<uint8_t>(member);
@@ -211,7 +206,7 @@ net::AircraftLoadout to_message(void* reg, int flight, int member, const Stores&
         net::LoadoutStation out;
         out.station = static_cast<uint8_t>(i);
         out.quantity = static_cast<uint8_t>(st.s[i].quantity < 0 ? 0 : st.s[i].quantity > net::kLoadoutMaxQuantity ? net::kLoadoutMaxQuantity : st.s[i].quantity);
-        if (!id_to_name(reg, st.s[i].weapon, &out.weapon) || (st.s[i].rack != -1 && !id_to_name(reg, st.s[i].rack, &out.rack))) {
+        if (!loadout_name(reg, st.s[i].weapon, &out.weapon) || (st.s[i].rack != -1 && !loadout_name(reg, st.s[i].rack, &out.rack))) {
             log_once("a weapon or rack id (" + std::to_string(st.s[i].weapon) + ", " + std::to_string(st.s[i].rack) +
                      ") has no name that can be sent; that station is left out");
             continue;
@@ -221,20 +216,12 @@ net::AircraftLoadout to_message(void* reg, int flight, int member, const Stores&
     return m;
 }
 
-/// <summary>This PC's stores for a message: names to ids; a station with a name this PC does not know stays empty (said
-/// once).</summary>
-Stores from_message(void* reg, const net::AircraftLoadout& m) {
-    Stores st;
-    for (const net::LoadoutStation& s : m.stations) {
-        const int w = name_to_id(reg, s.weapon);
-        const int r = s.rack.empty() ? -1 : name_to_id(reg, s.rack);
-        if (w == -1 || (!s.rack.empty() && r == -1)) {
-            log_once("this PC does not know " + std::string(w == -1 ? "the weapon " + s.weapon : "the rack " + s.rack) +
-                     "; that station stays empty");
-            continue;
-        }
-        st.s[s.station] = Station{w, r, static_cast<int16_t>(s.quantity)};
-    }
+/// <summary>This PC's stores for a message: names to ids. A station whose weapon or rack this PC does not know keeps what
+/// it has (said once), so an edit from an install with other content cannot empty a station that was fine.</summary>
+Stores from_message(const Registry& reg, const net::AircraftLoadout& m, const Stores& current) {
+    std::vector<std::string> unknown;
+    const Stores st = loadout_stores(reg, m, current, &unknown);
+    for (const std::string& name : unknown) log_once("this PC does not know " + name + "; that station keeps what it has");
     return st;
 }
 
@@ -253,17 +240,18 @@ void snapshot(const std::vector<FlightRef>& flights) {
 
 /// <summary>Applies one edit to this PC's aircraft; the baseline follows what is read back. 0: not applied (no such
 /// aircraft here, or the flight at that index is another one), 1: the stores were already these, 2: written.</summary>
-int apply_one(void* reg, const std::vector<FlightRef>& flights, const net::AircraftLoadout& e) {
+int apply_one(const Registry& reg, const std::vector<FlightRef>& flights, const net::AircraftLoadout& e) {
     if (e.flight >= flights.size() || e.member >= flights[e.flight].members || e.flight_key != flights[e.flight].key) {
         log_once("no aircraft " + std::to_string(e.member) + " of the same flight " + std::to_string(e.flight) +
                  " on this PC; that edit is not applied");
         return 0;
     }
     const FlightRef& f = flights[e.flight];
-    const Stores want = from_message(reg, e);
     Stores now;
     const unsigned key = key_of(e.flight, e.member);
-    if (read_stores(f, e.member, &now) && now == want) {
+    const bool have_now = read_stores(f, e.member, &now);
+    const Stores want = from_message(reg, e, now);  // read_stores failing leaves it empty: nothing to keep
+    if (have_now && now == want) {
         g_base[key] = now;
         return 1;
     }
@@ -287,7 +275,7 @@ bool fetch_table(uint32_t after, std::vector<net::AircraftLoadout>* out, uint32_
 }
 
 /// <summary>Applies the table's edits numbered after g_applied_seq. all: the ones this PC made too (after a load).</summary>
-void apply_table(void* reg, const std::vector<FlightRef>& flights, bool all) {
+void apply_table(const Registry& reg, const std::vector<FlightRef>& flights, bool all) {
     std::vector<net::AircraftLoadout> edits;
     uint32_t mission = 0, seq = 0;
     if (g_loaded_id == 0) return;
@@ -330,7 +318,7 @@ void apply_table(void* reg, const std::vector<FlightRef>& flights, bool all) {
 
 /// <summary>Sends the aircraft that differ from the baseline: the host's (all flights) or a pilot's (its own flight).
 /// </summary>
-void capture(void* reg, const std::vector<FlightRef>& flights) {
+void capture(const Registry& reg, const std::vector<FlightRef>& flights) {
     const NetRole role = net_session_role();
     int only_flight = -1;
     if (role == NetRole::Client && !own_edits_only(&only_flight)) return;
@@ -413,16 +401,16 @@ void loadout_loaded(uint32_t mission_id) {
     for (auto it = g_mine.begin(); it != g_mine.end();) it = it->second.mission_id == mission_id ? std::next(it) : g_mine.erase(it);
     if (!msn || !read_flights(msn, &flights)) return;
     snapshot(flights);
-    void* reg = registry();
-    if (mission_id && reg && net_session_role() != NetRole::None) apply_table(reg, flights, true);
+    void* raw = registry();
+    if (mission_id && raw && net_session_role() != NetRole::None) apply_table(Registry{raw}, flights, true);
 }
 
 void loadout_moment(const char* why, bool send) {
     if (net_session_role() == NetRole::None || !g_loaded_id || !g_have_base) return;
     BYTE* msn = msn_object();
-    void* reg = registry();
+    void* raw = registry();
     std::vector<FlightRef> flights;
-    if (!msn || !reg || !read_flights(msn, &flights)) {
+    if (!msn || !raw || !read_flights(msn, &flights)) {
         log_once(std::string("the mission's flights or the weapon registry could not be read (") + why + "); nothing sent or applied");
         return;
     }
@@ -431,15 +419,16 @@ void loadout_moment(const char* why, bool send) {
         uint32_t mission = 0, seq = 0;
         if (!host_loadouts(UINT32_MAX, &none, &mission, &seq) || mission != g_loaded_id) return;
     }
+    const Registry reg{raw};
     if (send) capture(reg, flights);
     apply_table(reg, flights, false);
 }
 
 bool loadout_flight_stations(int flight, std::vector<net::LoadoutStation>* out) {
     const auto it = g_base.find(key_of(flight, 0));
-    void* reg = it == g_base.end() ? nullptr : registry();
-    if (!reg) return false;
-    *out = to_message(reg, flight, 0, it->second).stations;
+    void* raw = it == g_base.end() ? nullptr : registry();
+    if (!raw) return false;
+    *out = to_message(Registry{raw}, flight, 0, it->second).stations;
     return true;
 }
 

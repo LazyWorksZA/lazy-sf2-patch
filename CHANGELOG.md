@@ -5,6 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **A weapon changed in the lobby Loadout no longer comes back as empty stations.** Edits are now sent by the weapon's type name, which every install resolves, instead of its display name, which never resolved. A station whose weapon or rack this PC does not know keeps what it has instead of going empty.
 - **Tacview recording now runs as an add-on the game loads itself.** The recorder moved out of `winmm.dll` into `LazySF2PatchTacview.dll`, which the installer puts in the game's `Core` folder. The mod sets the game's `[MotionExporter] ExporterDLL` setting in `Options.ini` to load it, and the game calls it at flight start, every frame and flight end. The recorder no longer patches game code. Recordings have the same content. If another tool already uses `ExporterDLL` (a motion-rig exporter, for example), the mod leaves it alone and Tacview recording stays off. The log then says `tacview: ExporterDLL is taken by <name>; recording is off`. Uninstall clears the setting if it names our DLL. The new DLL writes its own log, `lazysf2-tacview.log`, in the game folder. A manual install needs both files: `winmm.dll` in the game folder and `LazySF2PatchTacview.dll` in its `Core` folder. Without the second file the log says `tacview: Core\LazySF2PatchTacview.dll is missing; Tacview recording is off`.
 
 ## 1.3.0-alpha
