@@ -25,10 +25,11 @@ SCREENS = [
     ('LazyLobbyHostDoneScreen', 'LazyLobbyHostDoneScreen.INI', 'LazySF2PatchHostDone.STR'),
     ('LazyLobbyDebriefHostScreen', 'LazyLobbyDebriefHostScreen.INI', 'LazySF2PatchDebriefHost.STR'),
     ('LazyLobbyDebriefJoinScreen', 'LazyLobbyDebriefJoinScreen.INI', 'LazySF2PatchDebriefJoin.STR'),
+    ('LazyLobbyLoadoutScreen', 'LazyLobbyLoadoutScreen.INI', None),  # stock text file: none of ours
 ]
 # screens whose menu code is the stock one, not the proxy
 STOCK_CODE = {'LazyLobbyHangarScreen.INI': 'HangarScreen', 'LazyLobbyDebriefHostScreen.INI': 'DebriefScreen',
-              'LazyLobbyDebriefJoinScreen.INI': 'DebriefScreen'}
+              'LazyLobbyDebriefJoinScreen.INI': 'DebriefScreen', 'LazyLobbyLoadoutScreen.INI': 'LoadoutScreen'}
 HANGAR_ITEMS = ['LazyLobbySystemMenu', 'LazyHangarSummary', 'LazyHangarHeading', 'LazyHangarDate', 'LazyHangarBriefings', 'LazyHangarLoadout',
                 'LazyHangarMap', 'LazyHangarRoster', 'LazyHangarFly', 'LazyHangarBack', 'LazyHangarTitle', 'LazyHangarDone']
 # stock include files a screen needs besides the three shared style files
@@ -62,7 +63,7 @@ class BuiltLobbyCat(unittest.TestCase):
         return raw[2:].decode('utf-16-le')
 
     def test_holds_the_screens_and_their_texts(self):
-        want = sorted(f for _, ini, text in SCREENS for f in (ini, text))
+        want = sorted(f for _, ini, text in SCREENS for f in (ini, text) if f)
         self.assertEqual(sorted(self.files), want)
 
     def test_lists_the_extensions_the_game_searches_for(self):
@@ -73,7 +74,7 @@ class BuiltLobbyCat(unittest.TestCase):
             ini = self.ini(ini_file)
             self.assertIn('[%s]\r\n' % screen, ini)
             self.assertIn('MenuCodeDLL=%s\r\n' % STOCK_CODE.get(ini_file, '..\\winmm.dll'), ini)
-            self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), ini)
+            self.assertIn('TextFilename=%s\r\n' % (text_file.replace('.STR', '.str') if text_file else 'LoadoutScreen.str'), ini)
 
     def test_each_ini_ends_with_the_shared_style_includes(self):
         for _, ini_file, _ in SCREENS:
@@ -118,7 +119,7 @@ class BuiltLobbyCat(unittest.TestCase):
 
     def test_every_screen_has_its_own_text_file(self):
         self.assertEqual(len({t for _, _, t in SCREENS}), len(SCREENS))
-        for _, ini_file, text_file in SCREENS:
+        for _, ini_file, text_file in [x for x in SCREENS if x[2]]:
             self.assertIn('TextFilename=%s\r\n' % text_file.replace('.STR', '.str'), self.ini(ini_file))
             self.assertNotIn('NetworkConnectScreen.str', self.ini(ini_file))
 
@@ -130,7 +131,7 @@ class BuiltLobbyCat(unittest.TestCase):
                     self.assertNotIn('[%s]' % other, ini)
 
     def test_every_text_key_of_each_ini_is_in_its_str_or_global(self):
-        for _, ini_file, text_file in SCREENS:
+        for _, ini_file, text_file in [x for x in SCREENS if x[2]]:
             ini = self.ini(ini_file)
             rows = parse_str(self.files[text_file])
             keys = set()
@@ -142,5 +143,23 @@ class BuiltLobbyCat(unittest.TestCase):
             self.assertTrue(all(rows.values()))
 
 
+
+@unittest.skipUnless(os.path.exists(CAT), 'build the mod first (.\\build.ps1)')
+class BuiltLobbyLoadout(unittest.TestCase):
+    def test_loadout_includes_the_stock_file_and_parks_fly(self):
+        data = open(CAT, 'rb').read()
+        files = {n: data[o:o + s] for n, o, s in catx.read_entries(data)}
+        ini = files['LazyLobbyLoadoutScreen.INI'][2:].decode('utf-16-le')
+        self.assertIn('MenuItem026=CancelButton\r\n', ini)
+        self.assertIn('MenuItem027=LazyLoadoutFly\r\n', ini)
+        self.assertIn('MenuItem062=InvoiceTitle\r\n', ini)
+        self.assertIn('[LazyLoadoutFly]\r\nMenuItemType=INACTIVE\r\n', ini)
+        self.assertIn('#include "LoadoutScreen.ini"\r\n', ini)
+        self.assertLess(ini.index('[LazyLoadoutFly]'), ini.index('#include "LoadoutScreen.ini"'))
+        self.assertNotIn('[FlyButton]', ini)
+
+
 if __name__ == '__main__':
     unittest.main()
+
+

@@ -24,6 +24,9 @@ inline constexpr wchar_t kLobbyHostDoneScreen[] = L"LazyLobbyHostDoneScreen";
 /// Exit, Refly and the Award screen back to the lobby. The stock Debrief's open turns into one of them (lobby_debrief_screen).</summary>
 inline constexpr wchar_t kLobbyDebriefHostScreen[] = L"LazyLobbyDebriefHostScreen";
 inline constexpr wchar_t kLobbyDebriefJoinScreen[] = L"LazyLobbyDebriefJoinScreen";
+/// <summary>The lobby's Loadout: our own screen on the stock Loadout's menu code and the stock screen file's items, Fly parked. The Hangar and the
+/// briefing open it by name.</summary>
+inline constexpr wchar_t kLobbyLoadoutScreen[] = L"LazyLobbyLoadoutScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";

@@ -1517,49 +1517,6 @@ bool game_option_int(const wchar_t* section, const wchar_t* key, int* out) {
     return read_option(section, key, buf, _countof(buf)) && parse_int(buf, out);
 }
 
-namespace {
-
-int g_in_loadout = 0;  // menu thread: inside the Loadout screen's event handler
-PostCommand_t g_post = nullptr;  // MNU's own PostCommand, once guard_fly has replaced its vtable slot
-
-// The menu system's command, while the Loadout screen's handler runs: its fly command goes back instead.
-void __fastcall guarded_post(void* mnu, void* edx, int cmd, int a, int b) {
-    if (g_in_loadout > 0 && cmd == kCmdLeave && a == 1 && net_session_role() != NetRole::None) {
-        static bool logged = false;  // the Loadout screen's Fly starts the flight at once: here it is Back
-        if (!logged) LOG("lobby: the Loadout screen's Fly goes back to the briefing instead of starting the flight");
-        logged = true;
-        g_post(mnu, edx, kCmdBack, 0, kCmdArg);
-        return;
-    }
-    g_post(mnu, edx, cmd, a, b);
-}
-
-/// <summary>Replaces MNU's PostCommand vtable slot with guarded_post, once per MenuSystem.dll image.</summary>
-void guard_fly(void* mnu) {
-    // Once per MenuSystem.dll image: the game loads it again after each flight, with a stock vtable.
-    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-    static HMODULE bad = nullptr;
-    if (!mnu_dll || mnu_dll == bad) return;
-    if (!is_expected_build(mnu_dll, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll")) {
-        bad = mnu_dll;
-        return;
-    }
-    void** slot = static_cast<void**>(at_rva(mnu_dll, kMnuVtableRva)) + kMnuPostCommand;
-    if (*slot == reinterpret_cast<void*>(&guarded_post)) return;
-    DWORD old = 0;
-    if (*static_cast<void**>(mnu) != at_rva(mnu_dll, kMnuVtableRva) ||
-        !VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &old)) {
-        LOG("lobby: the Loadout's fly command is not guarded (menu system not as expected)");
-        return;
-    }
-    g_post = reinterpret_cast<PostCommand_t>(*slot);
-    *slot = reinterpret_cast<void*>(&guarded_post);
-    VirtualProtect(slot, sizeof(void*), old, &old);
-    LOG("lobby: the Loadout's fly command is guarded (MenuSystem PostCommand slot)");
-}
-
-}  // namespace
-
 void lobby_menus_entered() {
     // The host's flight is over once the menus start again (the debrief comes first): no late joins into it.
     if (!g_launches || g_closed == g_launches || net_session_role() != NetRole::Host) return;
@@ -1584,17 +1541,6 @@ void lobby_menus_entered() {
 }
 
 uint32_t lobby_flown_launch() { return g_flown.load(); }
-
-void lobby_loadout_event_enter(void* self) {
-    void* mnu = self ? *reinterpret_cast<void**>(static_cast<BYTE*>(self) + 4) : nullptr;  // the menu-code base class keeps MNU there
-    HMODULE mnu_dll = GetModuleHandleW(L"MenuSystem.dll");
-    if (mnu && mnu_dll && *static_cast<void**>(mnu) == at_rva(mnu_dll, kMnuVtableRva)) guard_fly(mnu);
-    ++g_in_loadout;
-}
-
-void lobby_loadout_event_leave() {
-    if (g_in_loadout > 0) --g_in_loadout;
-}
 
 std::wstring lobby_menu_code_path() {
     // Asked from the loading thread (module watch) and the menu thread: decided once, under a lock, as soon as
@@ -1666,7 +1612,6 @@ void LazyWorks::SF2Patch::hooks::lobby_init_menu_code(void* sys, void** handler)
         return;
     }
     pin_this_module();
-    guard_fly(g_mnu);  // before any session
     host_difficulty_restore("lobby screen");  // a flight that never started leaves the host's values in the tree
     g_screen = identify_screen();
     if (g_screen == Screen::Connect) {

@@ -27,7 +27,6 @@ void notify() {
     hud_clip_on_modules_loaded();  // hooks created disabled; enabled only while HUD Clip is on
     menu_on_modules_loaded();  // the Display Mode option is offered in every mode
     lobby_flow_on_modules_loaded();  // MenuSystem.dll: the screen open and ini loader detours
-    briefing_seat_on_modules_loaded();  // SingleMission.dll: the Loadout screen's Fly button in a lobby session
     loadout_on_modules_loaded();  // SingleMission.dll: the Loadout screen's exit sends the aircraft the pilot edited
     remote_wheels_on_modules_loaded();  // remote jets: their wheel step sees the ground
     aircraft_track_on_modules_loaded();  // hooks only if the probe needs it

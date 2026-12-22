@@ -26,12 +26,18 @@ inline constexpr wchar_t kDebriefJoinTextFile[] = L"LazySF2PatchDebriefJoin.str"
 inline constexpr wchar_t kDebriefMenuCode[] = L"DebriefScreen";
 /// <summary>MenuCodeDLL of the lobby's Hangar: the stock Hangar's own menu code (it fills the summary and starts or leaves by fixed item numbers).</summary>
 inline constexpr wchar_t kHangarMenuCode[] = L"HangarScreen";
+/// <summary>MenuCodeDLL, text file and screen file of the stock Loadout, which the lobby's Loadout uses by name (it has no text of its own).</summary>
+inline constexpr wchar_t kLoadoutMenuCode[] = L"LoadoutScreen";
+inline constexpr wchar_t kLoadoutTextFile[] = L"LoadoutScreen.str";
+inline constexpr wchar_t kLoadoutStockIni[] = L"LoadoutScreen.ini";
 
 /// <summary>A screen the archive carries: its section in the lobby layout (or, for a popup, in the popups' text), its file name in the archive
 /// (the game finds a screen's file by the screen's name), its text file, and the stock include files besides the shared styles that its
 /// items' animations come from (null-ended). `source` is the layout section the screen is written from when that is not its own name (an
 /// alias of another screen), `menu_code` replaces the default MenuCodeDLL, and `sections` are plain layout sections (no items) the
-/// screen's file carries besides its items (null-ended). A section named "Header.Suffix" is written as [Header].</summary>
+/// screen's file carries besides its items (null-ended). A section named "Header.Suffix" is written as [Header]. `stock_ini` names a stock
+/// screen file the screen includes (after its own sections): items whose section the layout lacks are that file's own, the text file is the
+/// stock one and the archive carries no .STR for it.</summary>
 struct CatScreen {
     const wchar_t* screen;
     const wchar_t* ini_file;
@@ -41,6 +47,7 @@ struct CatScreen {
     const wchar_t* source;
     const wchar_t* menu_code;
     const wchar_t* sections[4];
+    const wchar_t* stock_ini = nullptr;
 };
 inline constexpr CatScreen kCatScreens[] = {
     {kLobbyScreen, L"NetworkConnectScreen.INI", kConnectTextFile, false, {}},
@@ -62,6 +69,7 @@ inline constexpr CatScreen kCatScreens[] = {
     {kLobbyDebriefJoinScreen, L"LazyLobbyDebriefJoinScreen.INI", kDebriefJoinTextFile, false,
      {L"TitleTextSetting.ini", L"menu_save_button.ini", L"menu_delete_button.ini"}, kLobbyDebriefHostScreen, kDebriefMenuCode,
      {L"DebriefText", L"RosterText", L"Navigation.Join"}},
+    {kLobbyLoadoutScreen, L"LazyLobbyLoadoutScreen.INI", kLoadoutTextFile, false, {}, nullptr, kLoadoutMenuCode, {}, kLoadoutStockIni},
 };
 
 /// <summary>The screens that are another screen's alias: the lobby menu code runs the step the alias stands for when it opens under that name.</summary>

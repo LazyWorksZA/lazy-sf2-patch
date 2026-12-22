@@ -34,7 +34,7 @@ int wmain(int argc, wchar_t** argv) {
             return 1;
         }
         std::string str;
-        if (!screen_str(screen_keys(ini), str, &why)) {
+        if (!c.stock_ini && !screen_str(screen_keys(ini), str, &why)) {
             std::fwprintf(stderr, L"lobbycat: %ls text: %ls\n", c.screen, why.c_str());
             return 1;
         }
@@ -42,7 +42,7 @@ int wmain(int argc, wchar_t** argv) {
         bytes.append(reinterpret_cast<const char*>(ini.data()), ini.size() * sizeof(wchar_t));
         std::wstring str_file = c.text_file;
         str_file.replace(str_file.size() - 3, 3, L"STR");
-        if (!write_file(dir + c.ini_file, bytes) || !write_file(dir + str_file, str)) {
+        if (!write_file(dir + c.ini_file, bytes) || (!c.stock_ini && !write_file(dir + str_file, str))) {
             std::fputs("lobbycat: cannot write the output files\n", stderr);
             return 1;
         }

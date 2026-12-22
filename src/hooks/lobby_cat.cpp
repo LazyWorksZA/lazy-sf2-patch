@@ -118,7 +118,7 @@ bool is_global_menu_key(const char* key) {
 /// <summary>One screen's file: the layout's `source` section and its items, written under the section name `header`, with `menu_code`, plus
 /// the plain `sections` and the includes.</summary>
 static bool build_screen(const std::wstring& layout, const wchar_t* source, const wchar_t* header, const wchar_t* text_file, const wchar_t* menu_code,
-                  const wchar_t* const* extra_includes, const wchar_t* const* sections, std::wstring& out, std::wstring* why) {
+                  const wchar_t* const* extra_includes, const wchar_t* const* sections, const wchar_t* stock_ini, std::wstring& out, std::wstring* why) {
     const wchar_t* screen_name = source;
     auto fail = [&](const std::wstring& reason) {
         if (why) *why = reason;
@@ -140,7 +140,10 @@ static bool build_screen(const std::wstring& layout, const wchar_t* source, cons
         wanted.push_back(name);
     };
     for (const std::wstring& item : menu_items(*screen)) {
-        if (!find_section(all, item)) return fail(L"item " + item + L" has no section");
+        if (!find_section(all, item)) {
+            if (stock_ini) continue;  // the stock screen file's own item
+            return fail(L"item " + item + L" has no section");
+        }
         add(item);
     }
     for (const std::wstring& p : plain) add(p);
@@ -171,18 +174,19 @@ static bool build_screen(const std::wstring& layout, const wchar_t* source, cons
     // A screen file sees only its own sections (a MenuSystem.ini section sees that file's includes), so it includes the shared styles itself.
     for (const wchar_t* inc : {L"MenuSetting.ini", L"InfoTextSetting.ini", L"MouseAnimation.ini"}) text += std::wstring(L"#include \"") + inc + L"\"\r\n";
     for (; extra_includes && *extra_includes; ++extra_includes) text += std::wstring(L"#include \"") + *extra_includes + L"\"\r\n";
+    if (stock_ini) text += std::wstring(L"#include \"") + stock_ini + L"\"\r\n";
     out = text;
     return true;
 }
 
 bool screen_ini(const std::wstring& layout, const wchar_t* screen_name, const wchar_t* text_file, std::wstring& out, std::wstring* why,
                 const wchar_t* const* extra_includes) {
-    return build_screen(layout, screen_name, screen_name, text_file, kConnectMenuCode, extra_includes, nullptr, out, why);
+    return build_screen(layout, screen_name, screen_name, text_file, kConnectMenuCode, extra_includes, nullptr, nullptr, out, why);
 }
 
 bool cat_screen_ini(const std::wstring& layout, const CatScreen& screen, std::wstring& out, std::wstring* why) {
     return build_screen(screen.popup ? lobby_popups_ini() : layout, screen.source ? screen.source : screen.screen, screen.screen, screen.text_file,
-                        screen.menu_code ? screen.menu_code : kConnectMenuCode, screen.includes, screen.sections, out, why);
+                        screen.menu_code ? screen.menu_code : kConnectMenuCode, screen.includes, screen.sections, screen.stock_ini, out, why);
 }
 
 LobbyAlias lobby_alias_of(const wchar_t* name) {

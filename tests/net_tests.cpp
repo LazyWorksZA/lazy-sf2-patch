@@ -4799,7 +4799,7 @@ void lobby_splice_tests() {
                    has(scr, BI::kReady, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(scr, BI::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
                    has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kReadyOn, L"TextStringID=" + std::wstring(kLobbyBlankKey)) &&
                    s.find(L"ForegroundColor=232,176,74") != std::wstring::npos && s.find(L"ForegroundColor=243,201,110") == std::wstring::npos &&
-                   has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
+                   has(scr, BI::kLoadout, L"DestinationMenu=" + std::wstring(kLobbyLoadoutScreen)) &&
                    has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
@@ -4808,7 +4808,7 @@ void lobby_splice_tests() {
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
-               "the brief screen's frame buttons at the stock y, Loadout to the stock screen, one TEXTLIST probe, the styles");
+               "the brief screen's frame buttons at the stock y, Loadout to our own screen, one TEXTLIST probe, the styles");
         bool placed = true;
         for (int n = 1; n <= BI::kSplicedCount; ++n) {
             const std::wstring item = section(item_name(scr, n));
@@ -19333,6 +19333,33 @@ void lobby_cat_tests() {
         expect(splice_lobby_screen(dms, dll, layout, nullptr, nullptr, false) && !has(dms, L"[LazyLobbyDebriefHostScreen]") && !has(dms, L"[LazyDebriefExit]") &&
                    !has(dms, L"Navigation"),
                "lobby_debrief: the splice into MenuSystem.ini leaves the Debrief screens, their items and their sections to the archive");
+    }
+    {   // The lobby's Loadout: our own screen on the stock Loadout code and the stock screen file's items (included), Fly (item 27) parked.
+        expect(std::wstring(kCatScreens[10].screen) == kLobbyLoadoutScreen && std::wstring(kCatScreens[10].ini_file) == L"LazyLobbyLoadoutScreen.INI" &&
+                   !kCatScreens[10].popup && kCatScreens[10].stock_ini && std::wstring(kCatScreens[10].stock_ini) == L"LoadoutScreen.ini",
+               "lobby_loadout: the Loadout is a cat screen that includes the stock screen file");
+        std::wstring lo, lwhy;
+        expect(cat_screen_ini(layout, kCatScreens[10], lo, &lwhy), "lobby_loadout: the screen ini is generated");
+        expect(has(lo, L"[LazyLobbyLoadoutScreen]\r\n") && has(lo, L"MenuCodeDLL=LoadoutScreen\r\n") && !has(lo, L"winmm") &&
+                   has(lo, L"TextFilename=LoadoutScreen.str\r\n") && has(lo, L"RememberMenu=TRUE\r\n") && has(lo, L"BackgroundImage=LoadoutScreen.JPG\r\n") &&
+                   !has(lo, L"UseSetBackground"),
+               "lobby_loadout: the stock Loadout's menu code, text file and background picture");
+        const wchar_t* const lnames[] = {L"SystemMenuHotspot", L"StationGroupList1", L"StationGroupList2", L"StationGroupList3", L"StationGroupList4", L"StationGroupList5", L"StationGroupList6", L"CleanWeightDisplay", L"FuelList", L"AmmoList", L"FuelWeightDisplay", L"AmmoWeightDisplay", L"GroupWeightDisplay1", L"GroupWeightDisplay2", L"GroupWeightDisplay3", L"GroupWeightDisplay4", L"GroupWeightDisplay5", L"GroupWeightDisplay6", L"PylonWeightDisplay1", L"PylonWeightDisplay2", L"PylonWeightDisplay3", L"PylonWeightDisplay4", L"PylonWeightDisplay5", L"PylonWeightDisplay6", L"TotalWeightDisplay", L"CancelButton", L"LazyLoadoutFly", L"CleanWeightText", L"FuelText", L"AmmoText", L"TotalWeightText", L"PylonText1", L"PylonText2", L"PylonText3", L"PylonText4", L"PylonText5", L"PylonText6", L"AircraftImage", L"AircraftList", L"TextureSetList", L"CallsignList", L"InsigniaList", L"SquadronList", L"AircraftNumberList", L"AircraftText", L"TextureSetText", L"CallsignText", L"InsigniaText", L"SquadronText", L"AircraftNumberText", L"TextureSetImage", L"AvailableStoresText", L"ItemText", L"QuantityText", L"PriceText", L"SupplyTextArea", L"DateText", L"LoadoutScreenTitle", L"HangarNoise", L"InvoiceImage", L"InvoiceTextArea", L"InvoiceTitle"};
+        bool lnum = true;
+        for (int i = 0; i < 62; ++i) lnum &= screen_item_number(lo, kLobbyLoadoutScreen, lnames[i]) == i + 1;
+        expect(lnum && !has(lo, L"MenuItem063="), "lobby_loadout: the 62 items sit at the stock Loadout code's numbers (26 Cancel, 27 Fly parked)");
+        const size_t fly = lo.find(L"[LazyLoadoutFly]\r\nMenuItemType=INACTIVE\r\n"), inc = lo.find(L"#include \"LoadoutScreen.ini\"\r\n");
+        expect(fly != std::wstring::npos && inc != std::wstring::npos && fly < inc && !has(lo, L"[FlyButton]") && !has(lo, L"[CancelButton]"),
+               "lobby_loadout: Fly is our own inactive section, written before the include; no stock section is copied");
+        expect(!has(lo, L"TextPosition") && !has(lo, L"DestinationMenu") && has(lo, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_loadout: no stock item text in the file, only names and the includes");
+        std::vector<std::string> lk = screen_keys(lo);
+        expect(lk.empty(), "lobby_loadout: our file uses no text key, so it needs no text file of its own");
+        expect(has(layout, L"DestinationMenu=LazyLobbyLoadoutScreen") && !has(layout, L"DestinationMenu=LoadoutScreen"),
+               "lobby_loadout: the Hangar's and the briefing's Loadout buttons open our screen");
+        std::wstring lms = sys;
+        expect(splice_lobby_screen(lms, dll, layout, nullptr, nullptr, false) && !has(lms, L"[LazyLobbyLoadoutScreen]") && !has(lms, L"[LazyLoadoutFly]"),
+               "lobby_loadout: the splice into MenuSystem.ini leaves the Loadout screen and its section to the archive");
     }
     std::wstring w = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n";
     expect(splice_lobby_screen(w, dll, layout, nullptr, nullptr, false) && !has(w, L"[LazyLobbyBriefScreen]"), "lobby_cat: with a system popup menu present the briefing is still left to the archive");

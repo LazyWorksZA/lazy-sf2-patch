@@ -326,15 +326,10 @@ void briefing_seat_screen(const wchar_t* name);
 /// <summary>briefing_seat.cpp, menu thread: puts the mission's own player flight back if the briefing moved it. Before a start,
 /// a Save, a Launch and wherever the mission is read as shared.</summary>
 void briefing_seat_restore(const char* why);
-/// <summary>briefing_seat.cpp: hooks the Loadout screen's event handler (module watch callback).</summary>
-void briefing_seat_on_modules_loaded();
 /// <summary>lobby_screen.cpp, menu thread: a briefing screen opens (Ready is kept; the roster says "In briefing" for a pilot not Ready), and the
 /// lobby is back (the roster says it no more).</summary>
 void lobby_briefing_opened();
 void lobby_briefing_closed();
-/// <summary>lobby_screen.cpp, menu thread: inside the Loadout screen's event handler (its Fly button goes back instead).</summary>
-void lobby_loadout_event_enter(void* self);
-void lobby_loadout_event_leave();
 /// <summary>lobby_flow.cpp: hooks the menu system's screen open and ini loader.</summary>
 void lobby_flow_on_modules_loaded();
 /// <summary>remote_wheels.cpp: AircraftObject.dll's wheel step, so a remote jet's wheels see the ground.</summary>
