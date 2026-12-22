@@ -118,7 +118,6 @@ Screen g_screen = Screen::Connect;
 const LobbyItemNumbers::Connect& CN() { return lobby_items().connect; }
 const LobbyItemNumbers::Session& SS() { return g_screen == Screen::Host ? lobby_items().host : lobby_items().join; }
 int g_stray_over_brief = 0;  // screens opened over the live brief that are not popups of the mod, until their ExitMenuCode ran
-std::atomic<bool> g_host_briefing{false};  // the brief the host opened with Briefing... (read by the menu-file hook)
 
 /// <summary>Reads a string from the game's Options.ini object; false if it is not available.</summary>
 bool read_option(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
@@ -1107,7 +1106,6 @@ void session_click(int item) {
             break;
         case Click::Mission:
             if (host) {
-                g_host_briefing = false;
                 if (!select_single_mission()) {
                     LOG("lobby: Set up mission: the mission manager is not as expected");
                     set_status(L"The Single Mission screen cannot be opened from here.");
@@ -1279,7 +1277,6 @@ void init_session_screen() {
     g_list_sel = -1;
     g_model = P::Model();
     g_logged_flights = ~size_t(0);
-    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: back on the host screen");
     lobby_briefing_closed();
     if (role != (host ? NetRole::Host : NetRole::Client)) {
         set_text(SS().kHeader, L"Not in a session");
@@ -1479,12 +1476,6 @@ bool toggle_ready(std::wstring* message) {
 
 }  // namespace lobby_menu
 
-bool lobby_host_briefing() { return g_host_briefing.load(); }
-
-void lobby_host_briefing_end() {
-    if (g_host_briefing.exchange(false)) LOG("lobby: host Briefing: ended on another screen");
-}
-
 namespace {
 bool g_in_briefing = false;  // menu thread: a briefing screen is open (the roster says so)
 }
@@ -1542,37 +1533,27 @@ void lobby_menus_entered() {
 
 uint32_t lobby_flown_launch() { return g_flown.load(); }
 
-std::wstring lobby_menu_code_path() {
+bool lobby_build_ok() {
     // Asked from the loading thread (module watch) and the menu thread: decided once, under a lock, as soon as
     // MenuSystem.dll is loaded (the decision holds for its later images: same build).
     static SRWLOCK lock = SRWLOCK_INIT;
     static int state = 0;  // 0 = undecided, 1 = ok, -1 = not available
-    static std::wstring path;
     AcquireSRWLockExclusive(&lock);
     struct Unlock {
         ~Unlock() { ReleaseSRWLockExclusive(&lock); }
     } unlock;
-    if (state != 0) return path;
+    if (state != 0) return state > 0;
     HMODULE mnu = GetModuleHandleW(L"MenuSystem.dll");
-    if (!mnu) return {};  // not loaded yet: decide on a later read
+    if (!mnu) return false;  // not loaded yet: decide on a later read
     state = -1;
     if (!is_expected_build(GetModuleHandleW(nullptr), kExeTimestamp, kExeImageSize, "StrikeFighters2.exe") ||
         !is_expected_build(mnu, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll")) {
         LOG("lobby: not available (unexpected build); the Multiplayer button stays hidden");
-        return path;
+        return false;
     }
-    HMODULE self = nullptr;
-    wchar_t buf[MAX_PATH] = {};
-    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                            reinterpret_cast<LPCWSTR>(&lobby_menu_code_path), &self) ||
-        GetModuleFileNameW(self, buf, MAX_PATH) >= MAX_PATH) {
-        LOG("lobby: not available (mod DLL path unknown); the Multiplayer button stays hidden");
-        return path;
-    }
-    path = buf;
     state = 1;
-    LOG("lobby: available, menu code %ls", path.c_str());
-    return path;
+    LOG("lobby: available (expected game build)");
+    return true;
 }
 
 void install_lobby_popups() {

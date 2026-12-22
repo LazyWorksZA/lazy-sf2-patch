@@ -1,6 +1,6 @@
 // Options menu rows the mod adds: Display Mode and Screen (Graphics), Mouse Pointer and Pilot Twist (Controls), Tacview Recording
 // (Gameplay). Splices menu text as the file service reads it; hooks the OptionsScreen sub-menu classes at fixed RVAs.
-// Also splices the multiplayer lobby screen and button (lobby_splice.h, lobby_screen.cpp).
+// Also shows the multiplayer button (network_layer_logic.h).
 // See lazy-sf2-recon: option-trace.md, recon-notes §28.
 #include <windows.h>
 
@@ -20,8 +20,9 @@
 #include "hooks/draw_range_row.h"
 #include "hooks/aircraft_range_row.h"
 #include "hooks/hooks.h"
-#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/network_layer_logic.h"
+#include "netdll/netdll_logic.h"
 #include "hooks/draw_range_menu_logic.h"
 #include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
@@ -86,7 +87,6 @@ std::atomic<int> g_draw_list_id{0};  // Graphics page: Draw Range list ID (0 = n
 std::atomic<int> g_air_list_id{0};   // Graphics page: Aircraft Draw Range list ID (0 = not injected)
 std::atomic<int> g_smart_list_id{0}; // Gameplay page: Smart Scaling list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
-std::atomic<bool> g_lobby_spliced{false};  // the last MenuSystem.ini read got the lobby screen
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 int g_draw_selected = 0;             // Draw Range list index (UI thread)
 bool g_draw_ready = false;           // Init filled the Draw Range list for this page instance; Exit writes only then
@@ -96,13 +96,7 @@ bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw R
 int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 
 // Menu inis we edit as the file service reads them.
-enum class MenuFile : int { None, Options, MenuSystem, MainScreen, MissionList };
-
-/// <summary>Dev only: LAZYSF2_MSN_WRAP=1 makes MAINSCREEN.INI load the Single Mission through the wrapper DLL LazySF2NetMsn.</summary>
-bool msn_wrap_enabled() {
-    wchar_t v[8];
-    return GetEnvironmentVariableW(L"LAZYSF2_MSN_WRAP", v, 8) > 0 && v[0] == L'1';
-}
+enum class MenuFile : int { None, Options, MenuSystem, MainScreen };
 
 bool ends_with_file(const wchar_t* name, const wchar_t* file) {
     const size_t n = wcslen(name), k = wcslen(file);
@@ -115,7 +109,6 @@ MenuFile menu_file(const wchar_t* name) {
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
     if (ends_with_file(name, L"MenuSystem.ini")) return MenuFile::MenuSystem;
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
-    if (ends_with_file(name, L"MissionControlList.ini") && msn_wrap_enabled()) return MenuFile::MissionList;
     return MenuFile::None;
 }
 
@@ -442,125 +435,81 @@ size_t encode_ini(const std::wstring& out, bool wide, char* buf, unsigned bytes)
     return need;
 }
 
-// The player's lobby layout: LazySF2Lobby.ini in the mod's Menu folder, spliced into `text` when it is readable and complete.
-// False (text untouched) when there is none or it is not usable; an unusable one is logged (once per reason).
-bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wide, LobbyItemNumbers& items, std::wstring& used_ini) {
-    std::wstring why;
-    std::vector<uint8_t> bytes;
-    const OverrideRead read = read_lobby_override(bytes, why);
-    if (read == OverrideRead::Absent) return false;
-    std::wstring raw;
-    if (why.empty() && !lobby_ini_decode(bytes, raw)) why = L"the file is empty or not valid text";
-    if (why.empty() && !wide &&
-        std::any_of(raw.begin(), raw.end(), [](wchar_t ch) { return ch > 0xff; })) {
-        why = L"the file has characters outside Latin-1, and MenuSystem.ini is 8-bit";
-    }
-    const std::wstring prepared = lobby_ini_prepare(raw);
-    if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why, false)) {
-        used_ini = prepared;
-        log_lobby_override_failure(L"");  // a good file ends the last reason
-        return true;
-    }
-    log_lobby_override_failure(why);
-    return false;
-}
-
-// MenuSystem.ini: adds the lobby screens to `text`; false (text untouched) if they are not added, logged once.
-bool splice_lobby_into(std::wstring& text, bool wide) {
-    const std::wstring dll = lobby_menu_code_path();
-    if (dll.empty()) return false;
-    static bool refusal_logged = false;  // menu thread; MenuSystem.ini is read on every return to the menus
-    // An 8-bit file can't carry a non-ASCII path: the truncated MenuCodeDLL would give a screen with no way out.
-    if (!wide && std::any_of(dll.begin(), dll.end(), [](wchar_t ch) { return ch > 0x7f; })) {
-        if (!refusal_logged) LOG("menu: MenuSystem.ini is 8-bit and the mod path is not ASCII; lobby not added");
-        refusal_logged = true;
-        return false;
-    }
-    LobbyItemNumbers items;
-    std::wstring why;
-    std::wstring used_ini;
-    const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
-    if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
-    if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why, false)) {
-        if (!refusal_logged) {
-            LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
-        }
-        refusal_logged = true;
-        return false;
-    }
-    set_lobby_items(items);
-    set_lobby_geometry_from(used_ini);
-    log_lobby_layout_source(from_file);
-    return true;
-}
-
-/// <summary>Dev only: LAZYSF2_LOBBY_SPLICE=0 keeps the lobby screens out of MenuSystem.ini (and shows the Multiplayer button anyway), so a screen
-/// from an archive can be tried. Logged once.</summary>
-bool lobby_splice_disabled() {
-    static const bool off = [] {
-        wchar_t v[8];
-        const bool o = GetEnvironmentVariableW(L"LAZYSF2_LOBBY_SPLICE", v, 8) > 0 && v[0] == L'0';
-        if (o) LOG("menu: LAZYSF2_LOBBY_SPLICE=0: lobby screens not added to MenuSystem.ini; Multiplayer button still shown");
-        return o;
-    }();
-    return off;
-}
-
-// MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
+// MenuSystem.ini: the popups of the mod (mod_screen) go in with one write. The lobby screens are in LazySF2PatchLobby.cat.
 int splice_menu_system_file(char* buf, int n, unsigned bytes) {
-    g_lobby_spliced = false;
+    if (!mod_screen::has_popups()) return n;
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    const bool lobby = !lobby_splice_disabled() && splice_lobby_into(text, wide);
-    const bool popups = mod_screen::has_popups() && mod_screen::splice_menu_system(text, wide);
-    if (!lobby && !popups) return n;
+    if (!mod_screen::splice_menu_system(text, wide)) return n;
     const size_t need = encode_ini(text, wide, buf, bytes);
     if (!need) {
         LOG("menu: no room to add the mod's screens to MenuSystem.ini (%u bytes)", bytes);
-        if (popups) mod_screen::splice_not_delivered();
+        mod_screen::splice_not_delivered();
         return n;
     }
-    g_lobby_spliced = lobby;
-    LOG("menu: MenuSystem.ini %d -> %zu bytes (lobby screens %s, mod popups %s)", n, need, lobby ? "added" : "not added",
-        popups ? "added" : "not added");
+    LOG("menu: MenuSystem.ini %d -> %zu bytes (mod popups added)", n, need);
     return static_cast<int>(need);
 }
 
-// MenuSystem.ini: add the lobby screen. MAINSCREEN.INI (read after it): show the Multiplayer button, only while the
-// MenuSystem.ini the menus are running on carries the screen.
-int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
+/// <summary>The game folder's own file, read whole (at most 1 MB), or false.</summary>
+bool read_small_file(const std::wstring& path, std::vector<uint8_t>& out) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    DWORD got = 0;
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart <= (1 << 20);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        ok = out.empty() || (ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+/// <summary>Whether the Multiplayer button shows: StrikeFighters2.ini of the game folder names the netcode DLL in [System] NetworkLayerDLL, and
+/// the DLL and the lobby archive are installed. A reason it stays hidden is logged once per change (the file is read at each MAINSCREEN.INI read,
+/// that is each time the menus start).</summary>
+bool multiplayer_button_allowed() {
+    static NetworkGateLog gate_log;  // menu thread
+    wchar_t exe[MAX_PATH] = {};
+    NetworkGate gate{false, "the game folder is unknown"};
+    if (!lobby_build_ok()) {
+        gate.reason = "unexpected game build";
+    } else if (GetModuleFileNameW(nullptr, exe, MAX_PATH) < MAX_PATH) {
+        const std::wstring path = exe;
+        const size_t slash = path.find_last_of(L'\\');
+        if (slash != std::wstring::npos) {
+            const std::wstring dir = path.substr(0, slash + 1);
+            std::vector<uint8_t> bytes;
+            const bool readable = read_small_file(dir + L"StrikeFighters2.ini", bytes);
+            const bool dll = GetFileAttributesW((dir + L"Core\\LazySF2PatchNet.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+            const bool cat = GetFileAttributesW(netdll::lobby_cat_path_for_exe(path).c_str()) != INVALID_FILE_ATTRIBUTES;
+            gate = network_gate(readable, network_layer_ini_text(bytes), dll, cat);
+        }
+    }
+    if (gate_log.changed(gate.reason)) {
+        if (gate.show) LOG("menu: NetworkLayerDLL names the netcode DLL; Multiplayer button allowed");
+        else LOG("menu: Multiplayer button left hidden: %s", gate.reason.c_str());
+    }
+    return gate.show;
+}
+
+// MenuSystem.ini: the mod's popups. MAINSCREEN.INI (read after it): show the Multiplayer button, only where multiplayer is installed.
+int splice_menu_file(MenuFile kind, char* buf, int n, unsigned bytes) {
+    if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
+    if (!multiplayer_button_allowed()) return n;
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
-    if (kind == MenuFile::MissionList) {
-        if (!add_mission_control_entry(text, L"LazySF2NetMsn")) return n;
-        const size_t need = encode_ini(text, wide, buf, bytes);
-        if (!need) {
-            LOG("menu: no room to add LazySF2NetMsn to MissionControlList.ini (%u bytes)", bytes);
-            return n;
-        }
-        static bool logged = false;
-        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: MissionControlList.ini gets an entry for LazySF2NetMsn");
-        logged = true;
-        return static_cast<int>(need);
+    if (!splice_main_screen_button(text)) {
+        LOG("menu: MAINSCREEN.INI has no usable [MultiplayerHotspot]; Multiplayer button left hidden");
+        return n;
     }
-    const bool wrapped = msn_wrap_enabled() && wrap_main_screen_mission(text, L"LazySF2NetMsn");
-    if (wrapped) {
-        static bool logged = false;
-        if (!logged) LOG("menu: LAZYSF2_MSN_WRAP=1: Single Mission runs through LazySF2NetMsn (MAINSCREEN.INI [MissionControl])");
-        logged = true;
-    }
-    const bool button = g_lobby_spliced.load() || lobby_splice_disabled();
-    if (!button) LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
-    const bool shown = button && splice_main_screen_button(text);
-    if (button && !shown) LOG("menu: MAINSCREEN.INI has no usable [MultiplayerHotspot]; Multiplayer button left hidden");
-    if (!shown && !wrapped) return n;
     const size_t need = encode_ini(text, wide, buf, bytes);
     if (!need) {
         LOG("menu: no room to edit MAINSCREEN.INI (%u bytes)", bytes);
         return n;
     }
-    if (shown) LOG("menu: Multiplayer button shown on the main menu (%d -> %zu bytes)", n, need);
+    LOG("menu: Multiplayer button shown on the main menu (%d -> %zu bytes)", n, need);
     return static_cast<int>(need);
 }
 
@@ -575,13 +524,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: menu ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
-        if (kind == MenuFile::MenuSystem) {
-            g_lobby_spliced = false;
-            mod_screen::splice_not_delivered();
-        }
+        if (kind == MenuFile::MenuSystem) mod_screen::splice_not_delivered();
         return n;
     }
-    if (kind != MenuFile::Options) return splice_lobby_file(kind, buf, n, bytes);
+    if (kind != MenuFile::Options) return splice_menu_file(kind, buf, n, bytes);
 
     bool wide = false;
     const std::wstring text = decode_ini(buf, n, wide);

@@ -91,9 +91,6 @@ const wchar_t* lobby_debrief_screen(const wchar_t* name, bool in_session, bool h
 /// this process hosts a lobby; null for any other name, a joined pilot, no session or our own name (the stock screen stays).</summary>
 const wchar_t* lobby_single_mission_screen(const wchar_t* name, bool in_session, bool host);
 
-/// <summary>Whether opening the screen `name` (any case) ends the host's briefing Hangar: the Single Mission screen (stock or ours) and the main menu.</summary>
-bool lobby_name_ends_host_briefing(const wchar_t* name);
-
 /// <summary>Our wording for the stock-named keys the archive's screens use. Keys that live in the game's global text table are not listed.</summary>
 struct ConnectStockText {
     const char* key;
@@ -135,8 +132,5 @@ std::vector<std::string> screen_keys(const std::wstring& ini);
 /// <summary>The text file in stock form (u32 value bytes, u32 count, 32-byte key slots, NUL-ended 8-bit values) for the keys, minus the global ones.
 /// False, `*why` set, if a key has no text, a key is over 31 characters or a text is not ASCII.</summary>
 bool screen_str(const std::vector<std::string>& keys, std::string& out, std::wstring* why);
-
-/// <summary>Removes the archive's screens (kCatScreens) and the items only they use from MenuSystem.ini text built from the layout.</summary>
-void strip_archive_screens(std::wstring& text);
 
 }  // namespace LazyWorks::SF2Patch::hooks

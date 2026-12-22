@@ -36,13 +36,8 @@ inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
 /// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
-/// <summary>The system-menu icon: the last item of the four full screens, dropped when MenuSystem.ini has no [SystemPopupMenu].</summary>
+/// <summary>The system-menu icon: the last item of the full screens; it opens the stock [SystemPopupMenu].</summary>
 inline constexpr wchar_t kLobbySystemMenuItem[] = L"LazyLobbySystemMenu";
-
-/// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
-/// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
-inline constexpr int kLobbyIniHeadroom = 0x1e000;
-inline constexpr int kLobbySpliceBudget = 100000;
 
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
@@ -345,14 +340,6 @@ inline constexpr int kLobbyPasswordChars = 31;
 /// </summary>
 bool splice_main_screen_button(std::wstring& text);
 
-/// <summary>Dev only (LAZYSF2_MSN_WRAP): in MAINSCREEN.INI's [MissionControl] section, changes the value of the key SingleMission
-/// from SingleMission to `replacement`. Returns false and leaves `text` untouched if it is not that (so a second call does nothing).</summary>
-bool wrap_main_screen_mission(std::wstring& text, const std::wstring& replacement);
-
-/// <summary>Dev only (LAZYSF2_MSN_WRAP): appends a [MissionControlNNN] section (the next free number) with DLLName=`dll` to
-/// MissionControlList.ini. Returns false and leaves `text` untouched if a section already names that DLL.</summary>
-bool add_mission_control_entry(std::wstring& text, const std::wstring& dll);
-
 /// <summary>The lobby's MenuItemNNN numbers, resolved by item name from the lobby ini (the menu code addresses items by number).
 /// Field names are those of lobby_item, session_item and brief_item (the compiled defaults); a field is 0 until resolved. host and
 /// join share one struct: kHostBriefing and the kDiff toggle items are set on host only, kReadyLabel, kReadyOn and kDiffLine on join only.</summary>
@@ -411,20 +398,6 @@ std::wstring lobby_ini_prepare(const std::wstring& raw);
 /// <summary>Decodes a lobby ini file: UTF-16 LE (with its BOM), UTF-8 (with or without a BOM), else the bytes as Latin-1.
 /// False for an empty file or UTF-16 of odd length.</summary>
 bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
-
-/// <summary>
-/// Appends the lobby's screens (from `lobby_ini`, prepared text: see lobby_ini_prepare) to MenuSystem.ini text, with
-/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the four screens, and returns their item numbers in `items`
-/// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
-/// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
-/// With `archive_screens` false the connect, host and join screens and their own items are left out of `text` (the lobby archive carries
-/// them, see lobby_cat.h); the shared styles and the briefing stay and the item numbers are still returned.
-/// </summary>
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
-                         std::wstring* why, bool archive_screens = true);
-
-/// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
-inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
 
 /// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
 std::wstring lobby_ini_default();

@@ -203,12 +203,6 @@ const wchar_t* lobby_single_mission_screen(const wchar_t* name, bool in_session,
     return kLobbySingleMissionScreen;
 }
 
-bool lobby_name_ends_host_briefing(const wchar_t* name) {
-    if (!name) return false;
-    const std::wstring n = lower(name);
-    return n == L"singlemissionscreen" || n == lower(kLobbySingleMissionScreen) || n == L"mainscreen";
-}
-
 std::vector<std::string> screen_keys(const std::wstring& ini) {
     std::vector<std::string> keys;
     for (const std::wstring& line : split_lines(ini)) {
@@ -264,42 +258,6 @@ bool screen_str(const std::vector<std::string>& keys, std::string& out, std::wst
     }
     out += values;
     return true;
-}
-
-void strip_archive_screens(std::wstring& text) {
-    std::wstring head;
-    const std::vector<Section> all = parse_sections(text, &head);
-    auto archived = [](const std::wstring& name) {
-        for (const CatScreen& c : kCatScreens) {
-            if (lower(c.screen) == lower(name)) return true;
-            for (const wchar_t* const* x = c.sections; *x; ++x) {
-                if (lower(*x) == lower(name)) return true;
-            }
-        }
-        return false;
-    };
-    std::vector<std::wstring> drop;
-    for (const Section& s : all) {
-        if (archived(s.name)) drop.push_back(s.name);
-    }
-    for (const Section& s : all) {
-        if (!archived(s.name)) continue;
-        for (const std::wstring& item : menu_items(s)) {
-            bool shared = false;
-            for (const Section& o : all) {
-                if (archived(o.name)) continue;
-                for (const std::wstring& other : menu_items(o)) shared = shared || lower(other) == lower(item);
-            }
-            if (!shared) drop.push_back(item);
-        }
-    }
-    std::wstring out = head;
-    for (const Section& s : all) {
-        bool gone = false;
-        for (const std::wstring& d : drop) gone = gone || lower(d) == lower(s.name);
-        if (!gone) out += s.text;
-    }
-    text = out;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

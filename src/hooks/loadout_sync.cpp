@@ -356,7 +356,7 @@ void* sm_msn_object() { return msn_object(); }
 
 void loadout_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"SingleMission.dll");
-    if (!m || lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all
+    if (!m || !lobby_build_ok()) return;  // only where the lobby can exist at all
     const auto* target = static_cast<const BYTE*>(at_rva(m, kRvaLoadoutExit));
     if (m == g_exit_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
     static HMODULE bad = nullptr;

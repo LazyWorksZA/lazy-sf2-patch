@@ -247,32 +247,27 @@ void set_lobby_geometry(const LobbyGeometry& g) {
 
 LobbyLayout lobby_layout_resolve(const std::vector<uint8_t>* override_file, std::vector<std::wstring>* defaulted) {
     LobbyLayout out;
-    // The splice's own checks, against a stock-like MenuSystem.ini (it has [SystemPopupMenu]) and a mod path of a typical length.
-    static const std::wstring kDll = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Strike Fighters 2\\winmm.dll";
-    auto accept = [&](const std::wstring& ini, std::wstring* why) {
-        std::wstring text = L"[SystemPopupMenu]\r\n";
-        LobbyItemNumbers items;
-        if (!splice_lobby_screen(text, kDll, ini, &items, why, false)) return false;
-        out.items = items;
-        out.ini = ini;
-        return true;
-    };
+    const std::wstring def = lobby_ini_prepare(lobby_ini_default());
+    // The screens are in LazySF2PatchLobby.cat, generated from the built-in layout: the item numbers are its, whatever a file says.
+    std::wstring missing;
+    resolve_lobby_items(def, out.items, &missing);  // cannot fail: the built-in ini resolves (a unit test holds it)
     std::wstring why;
-    bool used = false;
     if (override_file) {
         std::wstring raw;
         if (!lobby_ini_decode(*override_file, raw)) why = L"the file is empty or not valid text";
-        else used = accept(lobby_ini_prepare(raw), &why);
-        if (!used && why.empty()) why = L"the file is not usable";
-    }
-    out.from_file = used;
-    if (!used) {
-        out.failure = why;
-        const std::wstring def = lobby_ini_prepare(lobby_ini_default());
-        if (!accept(def, nullptr)) {  // cannot happen: the built-in ini splices
-            resolve_lobby_items(def, out.items, nullptr);
-            out.ini = def;
+        else {
+            const std::wstring prepared = lobby_ini_prepare(raw);
+            if (lobby_geometry_has_section(prepared)) {
+                out.from_file = true;
+                out.ini = prepared;
+            } else {
+                why = L"the file has no [LazySF2LobbyLayout] section";
+            }
         }
+    }
+    if (!out.from_file) {
+        out.failure = why;
+        out.ini = def;
     }
     out.geometry = parse_lobby_geometry(out.ini, defaulted);
     return out;

@@ -175,10 +175,10 @@ bool head_tracking_open(void* page);
 /// <summary>Hooks OptionsScreen.dll once it is loaded.</summary>
 void menu_on_modules_loaded();
 /// <summary>
-/// This DLL's absolute path, for the lobby screen's MenuCodeDLL, or empty while the lobby can't run (MenuSystem.dll not
-/// loaded yet, an unexpected build, an unknown path). Decides once and logs it. Menu thread.
+/// Whether the lobby can run: MenuSystem.dll is loaded and the exe and MenuSystem.dll are the expected build. Decides once and logs it.
+/// False while MenuSystem.dll is not loaded yet (asked again later). Menu thread or the loading thread.
 /// </summary>
-std::wstring lobby_menu_code_path();
+bool lobby_build_ok();
 /// <summary>InitMenuCode and ExitMenuCode of the lobby screens and their popups; see menu_code.cpp.</summary>
 void lobby_init_menu_code(void* sys, void** handler);
 void lobby_exit_menu_code();
@@ -689,10 +689,6 @@ std::string world_host_mission_theatre();
 /// <summary>world_sync.cpp, menu thread: the shared mission's start time of day in seconds (host: the armed mission; client: the
 /// fetched one), or -1 when this PC does not know it.</summary>
 int world_mission_clock();
-/// <summary>lobby_screen.cpp: the host's Briefing... opened the Hangar (read-only: Loadout hidden, Done returns).</summary>
-bool lobby_host_briefing();
-/// <summary>menu_hooks.cpp: a screen other than the lobby or the Hangar opened: the host's briefing is over.</summary>
-void lobby_host_briefing_end();
 /// <summary>content_hash.cpp: the build check (the exe's build and the mod's protocol) host and clients compare.
 /// </summary>
 uint32_t content_hash();
