@@ -125,6 +125,7 @@
 #include "net/client_core.h"
 #include "net/client_logic.h"
 #include "hooks/esc_gate.h"
+#include "hooks/text_service_logic.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
@@ -4824,6 +4825,12 @@ void lobby_splice_tests() {
     }
     for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
     expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
+    // The brief's Ready button is shared by host (Done) and pilot (Ready): the game's own tooltip for it is blank and the screen code
+    // shows the tip on the hint strip, so no text hook has to tell the two apart.
+    expect(std::wstring(brief_ready_tip(true)) == lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") && std::wstring(brief_ready_tip(false)) != brief_ready_tip(true) &&
+               std::wstring(brief_ready_tip(false)).find(L"ready to fly") != std::wstring::npos && !brief_has_info_text(lobby_items().brief.kReady) &&
+               std::wstring(lobby_text(L"TXT_LAZY_BRIEF_READY_INFO")) == L" ",
+           "brief_ready_tip: host and pilot differ, the Ready item has no game tooltip (its info key is blank)");
 
     const std::wstring once = s;
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
@@ -4837,6 +4844,17 @@ void lobby_splice_tests() {
 
 void lobby_logic_tests() {
     tprintf("lobby logic\n");
+    {  // the text service reached through ISystem (no text hook)
+        using namespace LazyWorks::SF2Patch::hooks;
+        const uintptr_t base = 0x10000000;
+        expect(text_service_vtable_ok(base, base + kTextVtableRva) && !text_service_vtable_ok(base, base + kTextVtableRva + 4) &&
+                   !text_service_vtable_ok(base, 0) && !text_service_vtable_ok(0, kTextVtableRva),
+               "text service: the object's vtable must be the one in TextUSEnglish.dll");
+        const wchar_t key[] = L"TXT_FOO";
+        expect(game_text_answer(L"Hello", key) != nullptr && game_text_answer(key, key) == nullptr && game_text_answer(nullptr, key) == nullptr,
+               "text service: an answer that is the key itself (or none) means not found");
+        expect(kTextSlotLoad == 0 && kTextSlotRelease == 1 && kTextSlotGetText == 7, "text service: slots 0 load, 1 release, 7 GetText");
+    }
     {
         using namespace LazyWorks::SF2Patch::hooks;
         const uint32_t fly = kLaunchFlying;

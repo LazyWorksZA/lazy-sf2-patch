@@ -29,6 +29,7 @@
 #include "hooks/options_pane.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
+#include "hooks/text_service_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -73,7 +74,6 @@ constexpr wchar_t kSection[] = L"GraphicsOptions";
 constexpr wchar_t kKey[] = L"DisplayMode";
 
 // Text service (Core\TextUSEnglish.dll, July 2013).
-constexpr DWORD kTextTimestamp = 0x51d21fb5, kTextImageSize = 0x1e000;
 constexpr DWORD kGetTextRva = 0x1f50;   // const wchar_t* GetText(file, key)   (returns key if unknown)
 constexpr DWORD kCopyTextRva = 0x1ed0;  // int CopyText(file, key, wchar_t* buf, size_t n) (1 = found)
 constexpr wchar_t kHintKey[] = L"TXT_LAZY_DISPLAYMODE_INFO";
@@ -1132,24 +1132,13 @@ const wchar_t* our_text(const wchar_t* key) {
     }
     if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
-    // The host's Done button on the brief shares the Ready button's items: its tooltip is the hangar Done one.
-    if (wcscmp(key, L"TXT_LAZY_BRIEF_READY_INFO") == 0 && net_session_role() == NetRole::Host) return lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO");
-    // The briefing and its popups read their text from their own .STR files in the lobby archive; this answers a key read through the game's own text service.
-    if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0) {
-        for (const LobbyText& t : kLobbyTexts) {
-            if (wcscmp(key, t.key) == 0) return t.text;
-        }
-    }
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";
     // ~70 characters, like the longer stock hints; one line.
     if (wcscmp(key, L"TXT_LAZY_MOUSE_INFO") == 0) return L"Match Windows puts the game's pointer exactly on the Windows cursor.";
     return nullptr;
 }
 
-void* g_text_self = nullptr;  // the text service object the game last called GetText on (menu thread)
-
 const wchar_t* __fastcall h_GetText(void* self, void* edx, const wchar_t* file, const wchar_t* key) {
-    g_text_self = self;
     if (const wchar_t* t = our_text(key)) return t;
     return o_GetText(self, edx, file, key);
 }
@@ -1248,24 +1237,6 @@ bool old_opts_still_loaded(HMODULE base) {
 }
 
 }  // namespace
-
-bool game_text_file(const wchar_t* file, bool load) {
-    if (!g_text_self || !file) return false;
-    using File_t = int(__fastcall*)(void*, void*, const wchar_t*);
-    __try {
-        void* const* vt = *static_cast<void* const* const*>(g_text_self);
-        reinterpret_cast<File_t>(vt[load ? 0 : 1])(g_text_self, nullptr, file);  // slot 0 loads a .str, slot 1 (+0x04) releases it
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
-    if (!o_GetText || !g_text_self || !file || !key) return nullptr;
-    const wchar_t* t = o_GetText(g_text_self, nullptr, file, key);
-    return !t || wcscmp(t, key) == 0 ? nullptr : t;
-}
 
 
 bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines) {

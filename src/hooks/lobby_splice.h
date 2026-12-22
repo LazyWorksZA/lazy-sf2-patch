@@ -43,7 +43,7 @@ inline constexpr wchar_t kLobbySystemMenuItem[] = L"LazyLobbySystemMenu";
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
 inline constexpr wchar_t kLobbyBlankKey[] = L"TXT_LAZY_LOBBY_BLANK";
 
-/// <summary>Our English strings, answered by the text hook (menu_hooks.cpp). Keys stay under ~31 characters.</summary>
+/// <summary>Our English strings, written into the lobby cat's .STR files by tools/lobbycat. Keys stay under ~31 characters.</summary>
 struct LobbyText {
     const wchar_t* key;
     const wchar_t* text;
@@ -103,7 +103,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_BACK", L"Back"},
     {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
     {L"TXT_LAZY_BRIEF_ROW_INFO", L"Click to choose."},
-    {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly. Click again to cancel."},
+    {L"TXT_LAZY_BRIEF_READY_INFO", L" "},  // blank: the brief screen shows brief_ready_tip on its hint strip (host and pilot differ)
     {L"TXT_LAZY_BRIEF_READY_ON", brief::kReadyOn},
     {L"TXT_LAZY_BRIEF_HINT", L"Click a leg to select it. EDIT changes its speed, altitude or hold."},
     {L"TXT_LAZY_BRIEF_TAB_INFO", L"Show this objective's flights on the map."},
@@ -161,6 +161,12 @@ inline const wchar_t* lobby_text(const wchar_t* key) {
     for (const LobbyText& t : kLobbyTexts)
         if (wcscmp(key, t.key) == 0) return t.text;
     return L"";
+}
+
+/// <summary>The tooltip of the briefing's Ready button, which the host sees as Done: the two share one item, so the game's own tooltip for
+/// it is blank and the brief screen draws this on its hint strip while the pointer is on the button.</summary>
+inline const wchar_t* brief_ready_tip(bool host) {
+    return host ? lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") : L"Tell the host you are ready to fly. Click again to cancel.";
 }
 
 /// <summary>MenuItemNNN numbers of the connect screen's items (the menu code addresses them by number).</summary>

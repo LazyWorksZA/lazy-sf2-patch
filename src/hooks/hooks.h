@@ -354,11 +354,12 @@ void host_difficulty_host_refresh();
 bool host_difficulty_host_flag();
 /// <summary>host_difficulty.cpp, host, menu thread: the toggle was flipped and written; caches it and hands it to the lobby host.</summary>
 void host_difficulty_host_set_flag(bool on);
-/// <summary>menu_hooks.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the text
-/// service the game last used; menu thread only. Null before the game used it, or when the key is unknown.</summary>
+/// <summary>lobby_screen.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the TXT service of the open
+/// screen's ISystem (checked against TextUSEnglish.dll's vtable); menu thread, a lobby screen open. Null when the service is not
+/// the expected one, or the key is unknown.</summary>
 const wchar_t* game_text(const wchar_t* file, const wchar_t* key);
-/// <summary>menu_hooks.cpp: loads (or releases) a .str file in the game's text service, as a stock screen does around its texts
-/// (see lazy-sf2-recon: recon-notes §40.7.9). Menu thread only; false before the game used the service.</summary>
+/// <summary>lobby_screen.cpp: loads (or releases) a .str file in the game's text service, as a stock screen does around its texts
+/// (see lazy-sf2-recon: recon-notes §40.7.9). Menu thread only; false when the service is not the expected one.</summary>
 bool game_text_file(const wchar_t* file, bool load);
 /// <summary>lobby_screen.cpp: an int from the game's Options.ini object; false if it is not there.</summary>
 bool game_option_int(const wchar_t* section, const wchar_t* key, int* out);

@@ -26,6 +26,7 @@
 #include "hooks/mission_content.h"
 #include "hooks/mod_screen.h"
 #include "hooks/opt_ini.h"
+#include "hooks/text_service_logic.h"
 #include "log.h"
 #include "text_codec.h"
 
@@ -1475,6 +1476,72 @@ bool toggle_ready(std::wstring* message) {
 }
 
 }  // namespace lobby_menu
+
+// ---- the game's text service, through ISystem (no text hook) ----
+namespace {
+using TextFile_t = int(__fastcall*)(void*, void*, const wchar_t*);
+using TextGet_t = const wchar_t*(__fastcall*)(void*, void*, const wchar_t*, const wchar_t*);
+
+/// <summary>True when `svc` is the text service object of TextUSEnglish.dll in the expected build (the vtable is read under SEH).</summary>
+bool text_service_is_ours(void* svc) {
+    HMODULE dll = GetModuleHandleW(L"TextUSEnglish.dll");
+    if (!svc || !is_expected_build(dll, kTextTimestamp, kTextImageSize, "TextUSEnglish.dll")) return false;
+    __try {
+        return text_service_vtable_ok(reinterpret_cast<uintptr_t>(dll), reinterpret_cast<uintptr_t>(*static_cast<void**>(svc)));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+/// <summary>The TXT service from the open screen's system, or null; give it back with lobby_menu::release_service(L"TXT", ...).</summary>
+void* take_text_service() {
+    void* svc = lobby_menu::service(L"TXT");
+    if (svc && text_service_is_ours(svc)) return svc;
+    if (svc) lobby_menu::release_service(L"TXT", svc);
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        LOG("text service: not the expected object, game texts are not read");
+    }
+    return nullptr;
+}
+
+/// <summary>Alone in a function so the exception handler holds no C++ objects.</summary>
+bool call_text_file(void* svc, int slot, const wchar_t* file) {
+    __try {
+        reinterpret_cast<TextFile_t>(vtable_slot(svc, slot))(svc, nullptr, file);
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+const wchar_t* call_get_text(void* svc, const wchar_t* file, const wchar_t* key) {
+    __try {
+        return reinterpret_cast<TextGet_t>(vtable_slot(svc, kTextSlotGetText))(svc, nullptr, file, key);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return nullptr;
+    }
+}
+}  // namespace
+
+bool game_text_file(const wchar_t* file, bool load) {
+    if (!file) return false;
+    void* svc = take_text_service();
+    if (!svc) return false;
+    const bool ok = call_text_file(svc, load ? kTextSlotLoad : kTextSlotRelease, file);  // slot 0 loads a .str, slot 1 releases it
+    lobby_menu::release_service(L"TXT", svc);
+    return ok;
+}
+
+const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
+    if (!file || !key) return nullptr;
+    void* svc = take_text_service();
+    if (!svc) return nullptr;
+    const wchar_t* t = game_text_answer(call_get_text(svc, file, key), key);
+    lobby_menu::release_service(L"TXT", svc);
+    return t;
+}
 
 namespace {
 bool g_in_briefing = false;  // menu thread: a briefing screen is open (the roster says so)
