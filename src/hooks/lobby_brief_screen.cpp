@@ -110,11 +110,11 @@ int display_unit() {
 bool valid_flight(int f) { return f >= 0 && static_cast<size_t>(f) < g_plan.flights.size(); }
 const route::Flight& flight_at(int f) { return g_plan.flights[static_cast<size_t>(f)]; }
 
-/// <summary>Back to the lobby screen the session is on (the hidden go-to items hold the destinations).</summary>
-brief::LeaveOnce g_leave;  // one go-back per open: the launch follow repeats every frame until the posted go-to runs
+brief::LeaveOnce g_leave;  // one go-back per open (a dropped one is repeated after 2 s): the launch follow repeats every frame until the go-to runs
 
+/// <summary>Back to the lobby screen the session is on (the hidden go-to items hold the destinations).</summary>
 void go_back() {
-    if (!g_leave.take()) return;
+    if (!g_leave.take(GetTickCount64())) return;
     LOG("brief: going back to the lobby screen");
     M::post(M::kCmdGoTo, net_session_role() == NetRole::Host ? BR().kToHost : BR().kToJoin);
 }

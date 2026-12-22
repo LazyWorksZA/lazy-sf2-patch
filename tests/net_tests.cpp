@@ -20043,15 +20043,24 @@ void test_log_file_path() {
 void test_brief_leave_once() {
     using LazyWorks::SF2Patch::brief::LeaveOnce;
     LeaveOnce l;
-    expect(l.take(), "brief leave: the first go-back of an open is posted");
-    expect(!l.take() && !l.take(), "brief leave: a launch seen again on the next frames posts nothing more");
+    expect(l.take(0), "brief leave: the first go-back of an open is posted");
+    expect(!l.take(1) && !l.take(2), "brief leave: a launch seen again on the next frames posts nothing more");
     l.reset();
-    expect(l.take(), "brief leave: a new open posts its go-back again");
+    expect(l.take(5), "brief leave: a new open posts its go-back again");
     LeaveOnce click_then_launch;
-    expect(click_then_launch.take(), "brief leave: a Back click posts");
-    expect(!click_then_launch.take(), "brief leave: a launch right after it adds no second go-back");
+    expect(click_then_launch.take(0), "brief leave: a Back click posts");
+    expect(!click_then_launch.take(1), "brief leave: a launch right after it adds no second go-back");
+    LeaveOnce stuck;  // the posted go-to was dropped and the brief is still open: it may post again after 2 s
+    expect(stuck.take(1000) && !stuck.take(1000) && !stuck.take(2999), "brief leave: no second post within 2 s");
+    expect(stuck.take(3000) && !stuck.take(4999), "brief leave: a post that did nothing is repeated after 2 s, then waits 2 s again");
+    stuck.reset();
+    expect(stuck.take(3001), "brief leave: reset clears the wait");
+    LeaveOnce wrap;  // a large tick count, and a clock that went back, never lock the latch
+    expect(wrap.take(0xfffffff0ull) && !wrap.take(0xfffffff0ull + 100) && wrap.take(0xfffffff0ull + 2000), "brief leave: large tick values");
+    LeaveOnce back;
+    expect(back.take(10000) && back.take(0) , "brief leave: a clock that went back counts as elapsed");
     LeaveOnce launch_waiting;  // a popup was open: nothing was posted yet, so the launch still leaves afterwards
-    expect(!launch_waiting.posted() && launch_waiting.take() && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
+    expect(!launch_waiting.posted() && launch_waiting.take(0) && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
 }
 
 // Ticket 16 A: two threads start one fetch together; exactly one wins and nothing aborts.
