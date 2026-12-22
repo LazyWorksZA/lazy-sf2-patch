@@ -452,7 +452,12 @@ bool brief_has_info_text(int item) {
     return item >= b.kNewWp && item <= b.kZoomOut;
 }
 
-const LobbyItemNumbers& lobby_items() { return items_store(); }
+static void (*g_layout_loader)() = nullptr;
+void set_lobby_layout_loader(void (*loader)()) { g_layout_loader = loader; }
+const LobbyItemNumbers& lobby_items() {
+    if (g_layout_loader) g_layout_loader();
+    return items_store();
+}
 void set_lobby_items(const LobbyItemNumbers& items) { items_store() = items; }
 
 bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,

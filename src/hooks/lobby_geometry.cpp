@@ -1,7 +1,15 @@
 #include "hooks/lobby_geometry.h"
 
+#include <windows.h>
+
+#include <atomic>
 #include <cwctype>
 #include <map>
+#include <mutex>
+#include <set>
+
+#include "config.h"
+#include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -224,7 +232,127 @@ std::wstring lobby_geometry_section(const LobbyGeometry& g) {
     return w.out;
 }
 
-const LobbyGeometry& lobby_geometry() { return geometry_store(); }
-void set_lobby_geometry(const LobbyGeometry& g) { geometry_store() = g; }
+namespace {
+std::atomic<bool> g_layout_ready{false};
+}  // namespace
+
+const LobbyGeometry& lobby_geometry() {
+    lobby_layout_ensure();
+    return geometry_store();
+}
+void set_lobby_geometry(const LobbyGeometry& g) {
+    geometry_store() = g;
+    g_layout_ready = true;  // a splice has set the layout: the first-use read is not needed
+}
+
+LobbyLayout lobby_layout_resolve(const std::vector<uint8_t>* override_file, std::vector<std::wstring>* defaulted) {
+    LobbyLayout out;
+    // The splice's own checks, against a stock-like MenuSystem.ini (it has [SystemPopupMenu]) and a mod path of a typical length.
+    static const std::wstring kDll = L"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Strike Fighters 2\\winmm.dll";
+    auto accept = [&](const std::wstring& ini, std::wstring* why) {
+        std::wstring text = L"[SystemPopupMenu]\r\n";
+        LobbyItemNumbers items;
+        if (!splice_lobby_screen(text, kDll, ini, &items, why, false)) return false;
+        out.items = items;
+        out.ini = ini;
+        return true;
+    };
+    std::wstring why;
+    bool used = false;
+    if (override_file) {
+        std::wstring raw;
+        if (!lobby_ini_decode(*override_file, raw)) why = L"the file is empty or not valid text";
+        else used = accept(lobby_ini_prepare(raw), &why);
+        if (!used && why.empty()) why = L"the file is not usable";
+    }
+    out.from_file = used;
+    if (!used) {
+        out.failure = why;
+        const std::wstring def = lobby_ini_prepare(lobby_ini_default());
+        if (!accept(def, nullptr)) {  // cannot happen: the built-in ini splices
+            resolve_lobby_items(def, out.items, nullptr);
+            out.ini = def;
+        }
+    }
+    out.geometry = parse_lobby_geometry(out.ini, defaulted);
+    return out;
+}
+
+OverrideRead read_lobby_override(std::vector<uint8_t>& bytes, std::wstring& why) {
+    const std::wstring dir = config::game_data_dir();  // the shell: fine here, once per read
+    if (dir.empty()) return OverrideRead::Absent;
+    const HANDLE h = CreateFileW((dir + L"\\Menu\\LazySF2Lobby.ini").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return OverrideRead::Absent;
+    LARGE_INTEGER size{};
+    DWORD got = 0;
+    OverrideRead r = OverrideRead::Ok;
+    if (!GetFileSizeEx(h, &size) || size.QuadPart > (1 << 20)) {
+        why = L"the file is too large or unreadable";
+        r = OverrideRead::Failed;
+    } else {
+        bytes.resize(static_cast<size_t>(size.QuadPart));
+        if (!bytes.empty() && (!ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size())) {
+            why = L"the file could not be read";
+            r = OverrideRead::Failed;
+        }
+    }
+    CloseHandle(h);
+    return r;
+}
+
+void log_lobby_override_failure(const std::wstring& why) {
+    static std::wstring last_failure;  // menu thread; MenuSystem.ini is read on every return to the menus
+    if (why.empty()) {  // a good file ends the last reason
+        last_failure.clear();
+        return;
+    }
+    if (why != last_failure) LOG("menu: LazySF2Lobby.ini in the mod Menu folder not used: %ls; using the built-in layout", why.c_str());
+    last_failure = why;
+}
+
+void log_lobby_layout_source(bool from_file) {
+    static int last_source = -1;  // menu thread
+    if (last_source != (from_file ? 1 : 0)) {
+        last_source = from_file ? 1 : 0;
+        LOG("menu: lobby layout from %s", from_file ? "the mod Menu folder" : "the built-in default");
+    }
+}
+
+void set_lobby_geometry_from(const std::wstring& ini) {
+    static std::set<std::wstring> logged;  // menu thread
+    std::vector<std::wstring> defaulted;
+    set_lobby_geometry(parse_lobby_geometry(ini, &defaulted));
+    if (!lobby_geometry_has_section(ini)) {  // an override without the section: one line, not one per key
+        static bool logged_section = false;
+        if (!logged_section) LOG("menu: lobby layout section missing, built-in sizes used");
+        logged_section = true;
+        return;
+    }
+    for (const std::wstring& key : defaulted) {
+        if (logged.insert(key).second) LOG("menu: lobby layout key %ls missing or bad, default used", key.c_str());
+    }
+}
+
+void lobby_layout_ensure() {
+    static std::once_flag once;
+    if (g_layout_ready) return;
+    std::call_once(once, [] {
+        if (g_layout_ready) return;
+        std::vector<uint8_t> bytes;
+        std::wstring why;
+        const OverrideRead r = read_lobby_override(bytes, why);
+        const LobbyLayout l = lobby_layout_resolve(r == OverrideRead::Ok ? &bytes : nullptr);
+        if (r == OverrideRead::Failed) log_lobby_override_failure(why);
+        else if (r == OverrideRead::Ok && !l.from_file) log_lobby_override_failure(l.failure);
+        set_lobby_items(l.items);
+        set_lobby_geometry_from(l.ini);  // sets g_layout_ready
+        log_lobby_layout_source(l.from_file);
+    });
+}
+
+namespace {
+const bool g_registered = (set_lobby_layout_loader(&lobby_layout_ensure), true);
+}  // namespace
 
 }  // namespace LazyWorks::SF2Patch::hooks

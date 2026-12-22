@@ -20580,6 +20580,85 @@ void test_log_shared() {
     }
 }
 
+void test_lobby_layout() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    static_assert(std::is_trivially_copyable_v<LobbyItemNumbers>);
+    const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+    auto bytes_of = [](const std::wstring& w) {
+        std::vector<uint8_t> b;
+        for (wchar_t c : w) b.push_back(static_cast<uint8_t>(c));
+        return b;
+    };
+    auto same_items = [](const LobbyItemNumbers& a, const LobbyItemNumbers& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
+    auto same_geometry = [](const LobbyGeometry& a, const LobbyGeometry& b) { return lobby_geometry_section(a) == lobby_geometry_section(b); };
+
+    // What the file-hook splice yields for the default layout: the layout without any file must be exactly that.
+    LobbyItemNumbers spliced;
+    std::wstring text = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n[SystemPopupMenu]\r\n";
+    expect(splice_lobby_screen(text, L"C:\\Games\\Strike Fighters 2\\winmm.dll", prepared, &spliced, nullptr), "lobby layout: the default splices");
+    const LobbyLayout def = lobby_layout_resolve(nullptr);
+    expect(!def.from_file && def.failure.empty(), "lobby layout: no override file means the built-in layout, no failure");
+    expect(same_items(def.items, spliced), "lobby layout: default items equal the splice's");
+    expect(same_geometry(def.geometry, parse_lobby_geometry(prepared, nullptr)), "lobby layout: default geometry equals the parsed default ini");
+
+    // Complete override, identical to the built-in text: same layout, marked as from a file.
+    const LobbyLayout same = lobby_layout_resolve(&(const std::vector<uint8_t>&)bytes_of(lobby_ini_default()));
+    expect(same.from_file && same_items(same.items, def.items) && same_geometry(same.geometry, def.geometry),
+           "lobby layout: an override equal to the default gives the same layout");
+
+    // Complete override with one geometry value changed.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"SessionRowStep=22");
+        expect(at != std::wstring::npos, "lobby layout: the default ini has SessionRowStep=22");
+        edited.replace(at, 17, L"SessionRowStep=24");
+        const std::vector<uint8_t> b = bytes_of(edited);
+        const LobbyLayout l = lobby_layout_resolve(&b);
+        expect(l.from_file && l.geometry.session.kRowStep == 24 && same_items(l.items, def.items), "lobby layout: a changed key is used, items unchanged");
+    }
+    // Partial override: a key missing keeps its default and is reported.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"SessionRowStep=22");
+        edited.erase(at, edited.find(L'\n', at) + 1 - at);
+        const std::vector<uint8_t> b = bytes_of(edited);
+        std::vector<std::wstring> defaulted;
+        const LobbyLayout l = lobby_layout_resolve(&b, &defaulted);
+        expect(l.from_file && same_geometry(l.geometry, def.geometry) && same_items(l.items, def.items) &&
+                   std::find(defaulted.begin(), defaulted.end(), L"SessionRowStep") != defaulted.end(),
+               "lobby layout: a missing key keeps its default and is reported");
+    }
+    // Partial override: no layout section at all.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"[LazySF2LobbyLayout]");
+        expect(at != std::wstring::npos, "lobby layout: the default ini has the layout section");
+        edited.replace(at, 20, L"[SomethingElse]");
+        const std::vector<uint8_t> b = bytes_of(edited);
+        const LobbyLayout l = lobby_layout_resolve(&b);
+        expect(l.from_file && same_geometry(l.geometry, def.geometry) && same_items(l.items, def.items), "lobby layout: no layout section keeps the built-in sizes");
+    }
+    // Broken overrides: the built-in layout, with the reason.
+    {
+        const std::wstring full = lobby_ini_default();
+        const std::vector<std::vector<uint8_t>> broken = {
+            {},                                                     // empty file
+            {0x01, 0x02, 0x00, 0xff, 0xfe, 0x03},                   // not text
+            bytes_of(full.substr(0, full.size() / 2)),              // cut off
+            bytes_of(L"[LazySF2LobbyLayout]\r\nSessionRowStep=24\r\n"),  // layout only, no screens
+        };
+        int n = 0;
+        for (const auto& b : broken) {
+            const LobbyLayout l = lobby_layout_resolve(&b);
+            expect(!l.from_file && !l.failure.empty() && same_items(l.items, def.items) && same_geometry(l.geometry, def.geometry),
+                   ("lobby layout: a broken override falls back to the built-in layout (case " + std::to_string(n) + ")").c_str());
+            ++n;
+        }
+    }
+    // The accessors give the layout without a MenuSystem.ini splice having run (no file in the test's game folder).
+    expect(same_items(lobby_items(), def.items) && same_geometry(lobby_geometry(), def.geometry), "lobby layout: the accessors are ready at first use");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20600,6 +20679,7 @@ int main(int argc, char** argv) {
     test_recorder_session();
     test_log_file_path();
     test_log_shared();
+    test_lobby_layout();
     test_enet_shim_ms();
     test_bench_lineup_logic();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {

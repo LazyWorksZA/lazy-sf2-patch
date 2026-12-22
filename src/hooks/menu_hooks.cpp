@@ -446,44 +446,13 @@ size_t encode_ini(const std::wstring& out, bool wide, char* buf, unsigned bytes)
     return need;
 }
 
-// Reads [LazySF2LobbyLayout] of the ini that was spliced; a key that is missing or bad keeps its default, logged once per key per process.
-void set_lobby_geometry_from(const std::wstring& ini) {
-    static std::set<std::wstring> logged;  // menu thread
-    std::vector<std::wstring> defaulted;
-    set_lobby_geometry(parse_lobby_geometry(ini, &defaulted));
-    if (!lobby_geometry_has_section(ini)) {  // an override without the section: one line, not one per key
-        static bool logged_section = false;
-        if (!logged_section) LOG("menu: lobby layout section missing, built-in sizes used");
-        logged_section = true;
-        return;
-    }
-    for (const std::wstring& key : defaulted) {
-        if (logged.insert(key).second) LOG("menu: lobby layout key %ls missing or bad, default used", key.c_str());
-    }
-}
-
 // The player's lobby layout: LazySF2Lobby.ini in the mod's Menu folder, spliced into `text` when it is readable and complete.
 // False (text untouched) when there is none or it is not usable; an unusable one is logged (once per reason).
 bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wide, LobbyItemNumbers& items, std::wstring& used_ini) {
-    static std::wstring last_failure;  // menu thread; MenuSystem.ini is read on every return to the menus
-    const std::wstring dir = config::game_data_dir();  // the shell: fine here, once per MenuSystem.ini read
-    if (dir.empty()) return false;
-    const HANDLE h = CreateFileW((dir + L"\\Menu\\LazySF2Lobby.ini").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
     std::wstring why;
     std::vector<uint8_t> bytes;
-    LARGE_INTEGER size{};
-    DWORD got = 0;
-    if (!GetFileSizeEx(h, &size) || size.QuadPart > (1 << 20)) {
-        why = L"the file is too large or unreadable";
-    } else {
-        bytes.resize(static_cast<size_t>(size.QuadPart));
-        if (!bytes.empty() && (!ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size())) {
-            why = L"the file could not be read";
-        }
-    }
-    CloseHandle(h);
+    const OverrideRead read = read_lobby_override(bytes, why);
+    if (read == OverrideRead::Absent) return false;
     std::wstring raw;
     if (why.empty() && !lobby_ini_decode(bytes, raw)) why = L"the file is empty or not valid text";
     if (why.empty() && !wide &&
@@ -493,11 +462,10 @@ bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wid
     const std::wstring prepared = lobby_ini_prepare(raw);
     if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why, false)) {
         used_ini = prepared;
-        last_failure.clear();
+        log_lobby_override_failure(L"");  // a good file ends the last reason
         return true;
     }
-    if (why != last_failure) LOG("menu: LazySF2Lobby.ini in the mod Menu folder not used: %ls; using the built-in layout", why.c_str());
-    last_failure = why;
+    log_lobby_override_failure(why);
     return false;
 }
 
@@ -527,11 +495,7 @@ bool splice_lobby_into(std::wstring& text, bool wide) {
     }
     set_lobby_items(items);
     set_lobby_geometry_from(used_ini);
-    static int last_source = -1;  // menu thread
-    if (last_source != (from_file ? 1 : 0)) {
-        last_source = from_file ? 1 : 0;
-        LOG("menu: lobby layout from %s", from_file ? "the mod Menu folder" : "the built-in default");
-    }
+    log_lobby_layout_source(from_file);
     return true;
 }
 

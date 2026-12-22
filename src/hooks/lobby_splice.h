@@ -433,6 +433,9 @@ std::wstring lobby_popups_ini();
 /// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
 const LobbyItemNumbers& lobby_items();
 void set_lobby_items(const LobbyItemNumbers& items);
+/// <summary>Registers the function lobby_items() calls before it answers, so the layout is ready at first use (lobby_geometry.cpp
+/// registers lobby_layout_ensure). Not set in programs that do not link it (the cat generator): they get the built-in numbers.</summary>
+void set_lobby_layout_loader(void (*loader)());
 
 /// <summary>Whether the brief screen's item (by lobby_items()) has an InfoTextStringID: the game then draws that text on the bottom
 /// line while the pointer is over it.</summary>
