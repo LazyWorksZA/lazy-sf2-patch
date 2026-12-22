@@ -46,6 +46,7 @@
 #include "acmi/terrain_texture.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/traffic_line.h"
+#include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
@@ -20487,6 +20488,22 @@ void test_log_file_path() {
     expect(log_file_path(L"x.dll", L"a.log") == L"a.log", "log file path: no folder");
 }
 
+void test_enet_shim_ms() {
+    using LazyWorks::SF2Patch::enet_shim::ms_from_qpc;
+    constexpr long long f = 10'000'000;  // a common QueryPerformanceFrequency
+    expect(ms_from_qpc(f, 0) == 0u, "enet shim ms: zero count is zero");
+    expect(ms_from_qpc(f, f) == 1000u, "enet shim ms: one second is 1000 ms");
+    expect(ms_from_qpc(f, 9'999) == 0u && ms_from_qpc(f, 10'000) == 1u, "enet shim ms: rounds down to whole ms");
+    expect(ms_from_qpc(f, 15'009'999) == 1500u, "enet shim ms: 1.5 s");
+    expect(ms_from_qpc(3'000'000, 4'500'000) == 1500u, "enet shim ms: other frequency");
+    const long long wrap = (1LL << 32) * (f / 1000);  // 2^32 ms
+    expect(ms_from_qpc(f, wrap + 1234 * (f / 1000)) == 1234u, "enet shim ms: wraps at 32 bits like timeGetTime");
+    const long long big = 1LL << 60;
+    expect(ms_from_qpc(f, big) == static_cast<unsigned long>((big / f * 1000 + (big % f) * 1000 / f) & 0xFFFFFFFFLL),
+           "enet shim ms: a huge count does not overflow");
+    expect(ms_from_qpc(0, 12345) == 0u, "enet shim ms: a zero frequency gives zero");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20506,6 +20523,7 @@ int main(int argc, char** argv) {
     test_exporter_key();
     test_recorder_session();
     test_log_file_path();
+    test_enet_shim_ms();
     test_bench_lineup_logic();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
         bot_lobby_loop_test();
