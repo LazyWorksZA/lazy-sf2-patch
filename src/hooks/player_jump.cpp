@@ -11,6 +11,7 @@
 
 #include "hooks/draw_range_logic.h"
 #include "hooks/hooks.h"
+#include "hooks/session_probe.h"
 #include "hooks/mission_areas.h"
 #include "hooks/replay_math.h"
 #include "log.h"
@@ -230,7 +231,7 @@ void on_step(void* aircraft, float, bool is_player) {
         LOG("jump: ignored, the last jump is still being watched");
         return;
     }
-    if (net_session_active() || replay_active()) {
+    if (session_live() || replay_active()) {
         LOG("jump: ignored while a network session or replay runs");
         return;
     }

@@ -91,6 +91,7 @@
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
+#include "hooks/session_probe.h"
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/modal_pump_logic.h"
@@ -2712,6 +2713,10 @@ void cursor_clip_tests() {
     expect(clipping == 1, "clip: exactly one of 32 combinations clips");
 }
 
+namespace LazyWorks::SF2Patch::hooks {
+bool default_session_provider() { return false; }  // the winmm default needs the multiplayer group; the test never uses it
+}
+
 void focus_session_tests() {
     using LazyWorks::SF2Patch::config::DisplayMode;
     namespace h = LazyWorks::SF2Patch::hooks;
@@ -2731,6 +2736,16 @@ void focus_session_tests() {
         if (v) expect(m == 1 + 2 + 4, "bg sim: only one input combination keeps running");
     }
     expect(keeping == 1, "bg sim: exactly one of 8 combinations keeps running (BackgroundMode Pause)");
+
+    // The decision follows the injected session provider (session_live), the way focus_keep_running_reason uses it.
+    static bool g_fake = false;
+    const auto prev = h::set_session_provider([]() { return g_fake; });
+    g_fake = false;
+    expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::NoReason, "session probe: provider false -> stock pause");
+    g_fake = true;
+    expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::KeepRunning, "session probe: provider true -> keep running");
+    h::set_session_provider(prev);
+    expect(h::set_session_provider(prev) == prev, "session probe: provider restored");
 }
 
 void tracker_logic_tests() {

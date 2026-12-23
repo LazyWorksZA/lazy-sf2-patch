@@ -9,6 +9,7 @@
 #include <cwchar>
 
 #include "hooks/hooks.h"
+#include "hooks/session_probe.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -139,7 +140,7 @@ void start_cb(const LiveAircraft* list, size_t n, void* vctx) {
 }
 
 void start_run() {
-    if (net_session_active()) {
+    if (session_live()) {
         LOG("puppet: not started, a network session is running");
         g_puppet_state.store(kIdle);
         return;

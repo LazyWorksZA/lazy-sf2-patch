@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "hooks/hooks.h"
+#include "hooks/session_probe.h"
 #include "hooks/replay_math.h"
 #include "log.h"
 
@@ -247,7 +248,7 @@ void start_cb(const LiveAircraft* list, size_t n, void* vctx) {  // under the sh
 }
 
 void try_start(void* player) {
-    if (net_session_active()) {
+    if (session_live()) {
         LOG("replay: not started, a network session is running");
         return;
     }

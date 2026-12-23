@@ -11,6 +11,7 @@
 #include "hooks/bench_lineup_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/session_probe.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -197,7 +198,7 @@ void on_step(void* aircraft, float, bool is_player) {
         }
         return;
     }
-    if (net_session_active() || replay_active()) {
+    if (session_live() || replay_active()) {
         LOG("bench line-up: ignored while a network session or replay runs");
         return;
     }

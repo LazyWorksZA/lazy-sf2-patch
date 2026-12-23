@@ -277,6 +277,8 @@ add_library(lazysf2 SHARED
     src/hooks/lock_probe.cpp
     src/hooks/bench_lineup.cpp
     src/hooks/step_order.cpp
+    src/hooks/session_probe.cpp
+    src/hooks/session_default.cpp
     src/net/enet_winmm_shim.cpp
     ${LAZYSF2_SHADER_HEADERS}
 )
@@ -323,6 +325,7 @@ add_executable(lazysf2-net-tests
     src/hooks/lobby_splice.cpp
     src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
+    src/hooks/session_probe.cpp
     src/hooks/jet_census.cpp
     src/hooks/jet_mirror_core.cpp
 )
