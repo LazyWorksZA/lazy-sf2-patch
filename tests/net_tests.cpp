@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "test_runner.h"
 #include "hooks/mp_hooks.h"
 #include "hooks/session_pin.h"
 #include "hooks/player_epoch.h"
@@ -174,6 +175,7 @@ AuthClient test_auth() { return AuthClient(kTestPassword); }
 namespace {
 
 int g_fail = 0;
+int g_checks = 0;                    // every check made, passed or not
 const auto g_run_start = std::chrono::steady_clock::now();
 // LAZYSF2_TEST_VERBOSE=1 prints the context notes as they are taken; otherwise only a failed check shows them.
 const bool g_verbose = [] {
@@ -253,6 +255,7 @@ void root_cause(const char* fmt, ...) {
 }
 
 void expect(bool ok, const char* what, std::source_location loc = std::source_location::current()) {
+    ++g_checks;
     if (ok) {
         std::printf("  [ok] %s\n", what);
         return;
@@ -283,6 +286,7 @@ void print_failures() {
 
 int finish() {
     print_failures();
+    std::printf("%d checks, %.1f s\n", g_checks, run_seconds());
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
@@ -7407,6 +7411,7 @@ struct FakeHost {
     bool keep_frames = false;                        // keep every jet frame sent, for checks on the wire
     std::vector<JetFrame> frames_sent;
     std::vector<double> frame_wall;                  // wall time of each of those (seconds since the host started)
+    std::vector<double> frame_host_time;             // the exact host time each of those was flown to (its ms stamp is this, rounded)
     double pump_prev = -1, max_pump_gap = 0, max_pump_gap_at = 0;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
@@ -7483,6 +7488,7 @@ struct FakeHost {
                 if (keep_frames) {
                     frames_sent.push_back(jf);
                     frame_wall.push_back(wall_now);
+                    frame_host_time.push_back(now);
                 }
                 peers.set_host_frame(jf);
             }
@@ -9008,15 +9014,21 @@ void bot_formation_tests() {
         bot::Flight wire_truth;
         wire_truth.start(hs, spawn, kFhHeading, 1000.0);
         std::vector<double> wire_err;
-        size_t worst_frame = 0, over_bound = 0;
+        size_t worst_frame = 0, over_bound = 0, stamp_off = 0;
         double worst_wire = -1, max_frame_gap = 0, gap_before_worst = 0;
         for (size_t fi = 0; fi < h.frames_sent.size(); ++fi) {
             const JetFrame& jf = h.frames_sent[fi];
             const double gap = fi ? h.frame_wall[fi] - h.frame_wall[fi - 1] : 0.0;
             max_frame_gap = std::fmax(max_frame_gap, gap);
             const StateMsg fs = state_from_frame(jf, jf.seq, 1000.0);
-            if (fs.game_time < wire_truth.time()) continue;
-            wire_truth.advance_to(fs.game_time);
+            // The truth is flown to the host time the frame was made at, not to its ms stamp: Flight evaluates the script at the
+            // start of each 5 ms step, so a reversal falls on one step or the next depending on where the steps start, and a
+            // truth that starts them from the rounded stamp (up to 0.5 ms off) can put the Breaks reversal one step (5 ms,
+            // about 0.58 m/s of velocity) away from the host's. The stamp has its own check below.
+            const double at = h.frame_host_time[fi];
+            if (at < wire_truth.time()) continue;
+            wire_truth.advance_to(at);
+            if (std::fabs(fs.game_time - at) > 0.0005 + 1e-9) ++stamp_off;
             const bot::Flight::Sample t = wire_truth.sample();
             const double we = std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]);
             if (we > 0.1) ++over_bound;
@@ -9065,6 +9077,8 @@ void bot_formation_tests() {
         std::snprintf(what, sizeof(what), "%s: the wire carries the host's velocity (p95 %.3f m/s <= 0.1)", bot::script_name(hs),
                       pct(wire_err, 0.95));
         expect(wire_err.size() > duration * 10 && pct(wire_err, 0.95) <= 0.1, what);
+        expect(stamp_off == 0 && h.frame_host_time.size() == h.frames_sent.size(),
+               "the frames' millisecond stamps are the host time they were flown to, to half a millisecond");
         if (k == 1) {
             std::snprintf(what, sizeof(what), "straight: the bot's velocity, averaged over 0.5 s, is the formation point's (p95 %.2f m/s <= 0.5)",
                           pct(mean_err, 0.95));
@@ -9369,15 +9383,6 @@ void bot_serve_tests() {
                       "dropped by the client's 1 s guard)", c.welcomes.size());
         expect(joins && !s.res.join_confirmed && s.res.welcomes == c.welcomes.size(), what);
     }
-}
-
-void bot_two_player_tests() {
-    bot_formation_logic_tests();
-    bot_host_traffic_tests();
-    bot_relay_tests();
-    host_batches_one_datagram_per_client_per_tick();
-    bot_formation_tests();
-    bot_serve_tests();
 }
 
 void remote_avatar_tests() {
@@ -22236,268 +22241,628 @@ void netdll_mp_tests() {
     if (win) DestroyWindow(win);
 }
 
-int main(int argc, char** argv) {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
-    if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
-        lobby_fetch_under_latency();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "simclock") == 0) {  // the sim-locked host clock alone
-        sim_host_clock_tests();
-        return finish();
-    }
-    mod_screen_splice_tests();
-    netdll_lifecycle_tests();
-    netdll_release_gate_tests();
-    netdll_modules_tests();
-    netdll_lifetime_tests();
-    netdll_batch_hooks_tests();
-    menu_code_stack_tests();
-    netdll_menucode_tests();
-    netdll_real_dll_tests();
-    netdll_mp_tests();
-    test_smart_scale_logic();
-    test_object_ids();
-    test_parent_seq_for_shooter();
-    test_object_ids_skipped_sample();
-    test_object_ids_find();
-    test_exporter_key();
-    test_recorder_session();
-    test_log_file_path();
-    test_log_shared();
-    test_lobby_layout();
-    test_enet_shim_ms();
-    test_brief_leave_once();
-    test_mission_fetch_single_start();
-    if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
-        bot_lobby_loop_test();
-        print_failures();
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "fetch16") == 0) {  // 15 sessions and their fetches
-        full_session_fetch_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "loadout") == 0) {  // the aircraft loadout tests alone
-        loadout_codec_tests();
-        loadout_names_tests();
-        loadout_table_tests();
-        loadout_loopback_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
-        route_plan_tests();
-        route_absorb_tests();
-        route_check_tests();
-        route_check_ceiling_climb_tests();
-        route_edit_tests();
-        route_lineup_tests();
-        route_text_tests();
-        brief_map_tests();
-        route_wire_tests();
-        route_edit_codec_tests();
-        route_table_tests();
-        route_loopback_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
-        lobby_splice_tests();
-        network_layer_tests();
-        lobby_cat_tests();
-        netdll_logic_tests();
-        netmsn_summary_tests();
-        lobby_ini_tests();
-        lobby_geometry_tests();
-        lobby_brief_tests();
-        brief_v2_state_tests();
-        brief_modal_tests();
-        map_units_tests();
-        map_tips_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
-        perf_card_tests();
-        perf_climb_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
-        lobby_loopback_tests();
-        lobby_launch_tests();
-        lobby_brief_tests();
-        return finish();
-    }
-    traffic_line_format();
-    object_type_tests();
-    tprintf("protocol_selftest\n");
-    const char* why = nullptr;
-    bool ok = protocol_selftest(&why);
-    expect(ok, ok ? "round trips and rejections" : why);
+// --- The groups, and how they run: one process (--serial, --group), or the runner and its children (no argument) ---
 
-    {  // protocol v2 helpers
-        static_assert(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u);
-        expect(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u &&
-                   fnv1a(nullptr) == 0 && fnv1a("Korea") != fnv1a("korea"),
-               "fnv1a of known strings");
-        char f[8];
-        std::memset(f, 'z', sizeof(f));
-        set_str(f, "abc");
-        expect(std::memcmp(f, "abc\0\0\0\0\0", 8) == 0, "set_str zero-pads the field");
-        set_str(f, "0123456789");
-        expect(std::memcmp(f, "0123456\0", 8) == 0, "set_str truncates to N-1 and terminates");
-        set_str(f, nullptr);
-        expect(std::all_of(f, f + 8, [](char ch) { return ch == 0; }), "set_str(null) clears the field");
-        uint8_t b[96];
-        HelloMsg v1{};
-        const size_t n = encode(v1, b, sizeof(b));
-        b[2] = 1;
-        MsgType t{};
-        expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
-                   decode(b, n, v1) == Status::BadVersion,
-               "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
-                   sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
-               "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
-    }
-
-    loopback();
-    parse_tests();
-    host_session_logic_tests();
-
+void with_enet(void (*fn)()) {
     if (enet_initialize() == 0) {
-        host_core_tests();
-        client_core_tests();
+        fn();
         enet_deinitialize();
     } else {
         expect(false, "enet_initialize");
     }
+}
+void host_core_group() { with_enet(host_core_tests); }
+void client_core_group() { with_enet(client_core_tests); }
 
-    bot_loopback_tests();
-    bot_two_player_tests();
-    stream_tests();
-    acmi_tests();
-    stream_kinds_tests();
-    net_report_tests();
-    acmi_ghost_tests();
-    tracker_logic_tests();
-    cursor_clip_tests();
-    log_history_tests();
-    focus_logic_tests();
-    focus_session_tests();
-    draw_range_row_tests();
-    draw_range_logic_tests();
-    tile_caps_tests();
-    draw_range_menu_tests();
-    modal_pump_logic_tests();
-    flip_logic_tests();
-    tacview_tests();
-    terrain_tests();
-    texture_tests();
-    aerodrome_core_tests();
-    structure_tests();
-    placement_tests();
-    remote_jet_tests();
-    sim_host_clock_tests();
-    remote_avatar_tests();
-    client_logic_tests();
-    gameplay_row_splice_tests();
-    lobby_splice_tests();
-    network_layer_tests();
-    lobby_cat_tests();
-    netmsn_summary_tests();
-    lobby_ini_tests();
-    lobby_geometry_tests();
-    lobby_logic_tests();
-    session_lifecycle_tests();
-    session_password_tests();
-    fake_host_proof_tests();
-    encryption_tests();
-    flood_limit_tests();
-    lobby_book_tests();
-    lobby_loopback_tests();
-    lobby_launch_tests();
-    lobby_brief_tests();
-    brief_v2_state_tests();
-    brief_modal_tests();
-    map_units_tests();
-    map_tips_tests();
-    briefing_seat_tests();
-    route_plan_tests();
-    route_absorb_tests();
-    route_check_tests();
-    route_check_ceiling_climb_tests();
-    route_edit_tests();
-    route_lineup_tests();
-    route_text_tests();
-    brief_map_tests();
-    route_wire_tests();
-    loadout_codec_tests();
-    loadout_names_tests();
-    loadout_table_tests();
-    loadout_loopback_tests();
-    route_edit_codec_tests();
-    route_table_tests();
-    perf_card_tests();
-    perf_climb_tests();
-    route_loopback_tests();
-    mission_content_tests();
-    gen_filter_tests();
-    fetch_lookup_tests();
-    pilot_twist_tests();
-    probe_keys_tests();
-    probe_dir_tests();
-    world_files_tests();
-    world_seat_tests();
-    world_remote_tests();
-    world_mission_tests();
-    world_key_table_same_order();
-    worldobj2_roundtrip();
-    parked_object_sent_every_5s_only();
-    world_catch_up_tests();
-    spawn_slots_match();
-    world_table_resend_tests();
-    world_stream_tests();
-    world_seat_rule_tests();
-    world_avatar_tests();
-    world_snapshot_tests();
-    pilot_twist_settings_tests();
-    hud_clip_logic_tests();
-    options_pane_tests();
-    options_pane_splice_tests();
-    head_fov_tests();
-    head_tracking_fields_tests();
-    jet_controls_tests();
-    jet_anim_tests();
-    jet_frame_tests();
-    peerframes_tests();
-    jet_mirror_tests();
-    hit_claim_tests();
-    weapon_launch_tests();
-    stores_tests();
-    damage_tests();
-    clock_ground_tests();
-    world_end_tests();
-    world_end_applies_tests();
-    esc_gate_tests();
-    seat_takeover_tests();
-    handover_tests();
-    bot_world_join_tests();
-    sixteen_pilot_tests();
-    friendly_flight_seat_tests();
-    seat_picker_tests();
-    text_codec_tests();
-    full_session_fetch_tests();
-    lobby_fetch_under_latency();
-    player_epoch_tests();
-    host_difficulty_tests();
-    netdll_logic_tests();
-    device_slots_tests();
-    joy_proxy_tests();
-    device_hotplug_tests();
-    remote_wheels_tests();
-    ground_table_tests();
-    ground_proof_recording();
-    ground_choice_tests();
-    bot_look_log_tests();
+void protocol_selftest_group() {
+    tprintf("protocol_selftest\n");
+    const char* why = nullptr;
+    bool ok = protocol_selftest(&why);
+    expect(ok, ok ? "round trips and rejections" : why);
+}
 
+void protocol_v2_helpers_group() {
+    static_assert(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u);
+    expect(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u &&
+               fnv1a(nullptr) == 0 && fnv1a("Korea") != fnv1a("korea"),
+           "fnv1a of known strings");
+    char f[8];
+    std::memset(f, 'z', sizeof(f));
+    set_str(f, "abc");
+    expect(std::memcmp(f, "abc\0\0\0\0\0", 8) == 0, "set_str zero-pads the field");
+    set_str(f, "0123456789");
+    expect(std::memcmp(f, "0123456\0", 8) == 0, "set_str truncates to N-1 and terminates");
+    set_str(f, nullptr);
+    expect(std::all_of(f, f + 8, [](char ch) { return ch == 0; }), "set_str(null) clears the field");
+    uint8_t b[96];
+    HelloMsg v1{};
+    const size_t n = encode(v1, b, sizeof(b));
+    b[2] = 1;
+    MsgType t{};
+    expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
+               decode(b, n, v1) == Status::BadVersion,
+           "a v1 Hello is rejected with BadVersion");
+    expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+               sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
+           "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
+}
+
+namespace testrun = LazyWorks::SF2Patch::testrun;
+
+void runner_logic_tests();
+
+constexpr unsigned kAlone = 1;  // runs by itself after the parallel part: its checks are about timing
+constexpr unsigned kOptIn = 2;  // only when named (--group, or its old argument); not in the full run
+
+struct Group {
+    const char* name;
+    void (*fn)();
+    int est_s;  // about how long it takes, for sharing the groups out
+    unsigned flags;
+};
+
+#define LZ_GROUP(fn, est, flags) {#fn, fn, est, flags}
+// The default order: the order the groups ran in before the runner.
+const Group kGroups[] = {
+    LZ_GROUP(mod_screen_splice_tests, 1, 0),
+    LZ_GROUP(netdll_lifecycle_tests, 1, 0),
+    LZ_GROUP(netdll_release_gate_tests, 1, 0),
+    LZ_GROUP(netdll_modules_tests, 1, 0),
+    LZ_GROUP(netdll_lifetime_tests, 13, 0),
+    LZ_GROUP(netdll_batch_hooks_tests, 1, 0),
+    LZ_GROUP(menu_code_stack_tests, 1, 0),
+    LZ_GROUP(netdll_menucode_tests, 1, 0),
+    LZ_GROUP(netdll_real_dll_tests, 1, 0),
+    LZ_GROUP(netdll_mp_tests, 15, 0),
+    LZ_GROUP(test_smart_scale_logic, 1, 0),
+    LZ_GROUP(test_object_ids, 1, 0),
+    LZ_GROUP(test_parent_seq_for_shooter, 1, 0),
+    LZ_GROUP(test_object_ids_skipped_sample, 1, 0),
+    LZ_GROUP(test_object_ids_find, 1, 0),
+    LZ_GROUP(test_exporter_key, 1, 0),
+    LZ_GROUP(test_recorder_session, 1, 0),
+    LZ_GROUP(test_log_file_path, 1, 0),
+    LZ_GROUP(test_log_shared, 1, 0),
+    LZ_GROUP(test_lobby_layout, 1, 0),
+    LZ_GROUP(test_enet_shim_ms, 1, 0),
+    LZ_GROUP(test_brief_leave_once, 1, 0),
+    LZ_GROUP(test_mission_fetch_single_start, 1, 0),
+    LZ_GROUP(traffic_line_format, 1, 0),
+    LZ_GROUP(object_type_tests, 1, 0),
+    LZ_GROUP(protocol_selftest_group, 1, 0),
+    LZ_GROUP(protocol_v2_helpers_group, 1, 0),
+    LZ_GROUP(loopback, 1, 0),
+    LZ_GROUP(parse_tests, 1, 0),
+    LZ_GROUP(host_session_logic_tests, 1, 0),
+    LZ_GROUP(host_core_group, 13, 0),
+    LZ_GROUP(client_core_group, 25, 0),
+    LZ_GROUP(bot_loopback_tests, 51, 0),
+    LZ_GROUP(bot_formation_logic_tests, 1, 0),
+    LZ_GROUP(bot_host_traffic_tests, 2, 0),
+    LZ_GROUP(bot_relay_tests, 4, 0),
+    LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
+    LZ_GROUP(bot_formation_tests, 18, kAlone),
+    LZ_GROUP(bot_serve_tests, 16, 0),
+    LZ_GROUP(stream_tests, 1, 0),
+    LZ_GROUP(acmi_tests, 1, 0),
+    LZ_GROUP(stream_kinds_tests, 1, 0),
+    LZ_GROUP(net_report_tests, 1, 0),
+    LZ_GROUP(acmi_ghost_tests, 1, 0),
+    LZ_GROUP(tracker_logic_tests, 1, 0),
+    LZ_GROUP(cursor_clip_tests, 1, 0),
+    LZ_GROUP(log_history_tests, 1, 0),
+    LZ_GROUP(focus_logic_tests, 1, 0),
+    LZ_GROUP(focus_session_tests, 1, 0),
+    LZ_GROUP(draw_range_row_tests, 1, 0),
+    LZ_GROUP(draw_range_logic_tests, 1, 0),
+    LZ_GROUP(tile_caps_tests, 1, 0),
+    LZ_GROUP(draw_range_menu_tests, 1, 0),
+    LZ_GROUP(modal_pump_logic_tests, 1, 0),
+    LZ_GROUP(flip_logic_tests, 1, 0),
+    LZ_GROUP(tacview_tests, 1, 0),
+    LZ_GROUP(terrain_tests, 1, 0),
+    LZ_GROUP(texture_tests, 1, 0),
+    LZ_GROUP(aerodrome_core_tests, 1, 0),
+    LZ_GROUP(structure_tests, 1, 0),
+    LZ_GROUP(placement_tests, 1, 0),
+    LZ_GROUP(remote_jet_tests, 20, 0),
+    LZ_GROUP(sim_host_clock_tests, 1, 0),
+    LZ_GROUP(remote_avatar_tests, 1, 0),
+    LZ_GROUP(client_logic_tests, 1, 0),
+    LZ_GROUP(gameplay_row_splice_tests, 1, 0),
+    LZ_GROUP(lobby_splice_tests, 1, 0),
+    LZ_GROUP(network_layer_tests, 1, 0),
+    LZ_GROUP(lobby_cat_tests, 1, 0),
+    LZ_GROUP(netmsn_summary_tests, 1, 0),
+    LZ_GROUP(lobby_ini_tests, 1, 0),
+    LZ_GROUP(lobby_geometry_tests, 1, 0),
+    LZ_GROUP(lobby_logic_tests, 1, 0),
+    LZ_GROUP(session_lifecycle_tests, 2, 0),
+    LZ_GROUP(session_password_tests, 7, kAlone),
+    LZ_GROUP(fake_host_proof_tests, 1, 0),
+    LZ_GROUP(encryption_tests, 58, 0),
+    LZ_GROUP(flood_limit_tests, 2, kAlone),
+    LZ_GROUP(lobby_book_tests, 1, 0),
+    LZ_GROUP(lobby_loopback_tests, 4, 0),
+    LZ_GROUP(lobby_launch_tests, 11, 0),
+    LZ_GROUP(lobby_brief_tests, 1, 0),
+    LZ_GROUP(brief_v2_state_tests, 1, 0),
+    LZ_GROUP(brief_modal_tests, 1, 0),
+    LZ_GROUP(map_units_tests, 1, 0),
+    LZ_GROUP(map_tips_tests, 1, 0),
+    LZ_GROUP(briefing_seat_tests, 1, 0),
+    LZ_GROUP(route_plan_tests, 1, 0),
+    LZ_GROUP(route_absorb_tests, 1, 0),
+    LZ_GROUP(route_check_tests, 1, 0),
+    LZ_GROUP(route_check_ceiling_climb_tests, 1, 0),
+    LZ_GROUP(route_edit_tests, 1, 0),
+    LZ_GROUP(route_lineup_tests, 1, 0),
+    LZ_GROUP(route_text_tests, 1, 0),
+    LZ_GROUP(brief_map_tests, 1, 0),
+    LZ_GROUP(route_wire_tests, 1, 0),
+    LZ_GROUP(loadout_codec_tests, 1, 0),
+    LZ_GROUP(loadout_names_tests, 1, 0),
+    LZ_GROUP(loadout_table_tests, 1, 0),
+    LZ_GROUP(loadout_loopback_tests, 1, 0),
+    LZ_GROUP(route_edit_codec_tests, 1, 0),
+    LZ_GROUP(route_table_tests, 1, 0),
+    LZ_GROUP(perf_card_tests, 1, 0),
+    LZ_GROUP(perf_climb_tests, 1, 0),
+    LZ_GROUP(route_loopback_tests, 3, 0),
+    LZ_GROUP(mission_content_tests, 1, 0),
+    LZ_GROUP(gen_filter_tests, 1, 0),
+    LZ_GROUP(fetch_lookup_tests, 2, 0),
+    LZ_GROUP(pilot_twist_tests, 1, 0),
+    LZ_GROUP(probe_keys_tests, 1, 0),
+    LZ_GROUP(probe_dir_tests, 1, 0),
+    LZ_GROUP(world_files_tests, 1, 0),
+    LZ_GROUP(world_seat_tests, 1, 0),
+    LZ_GROUP(world_remote_tests, 1, 0),
+    LZ_GROUP(world_mission_tests, 1, 0),
+    LZ_GROUP(world_key_table_same_order, 1, 0),
+    LZ_GROUP(worldobj2_roundtrip, 1, 0),
+    LZ_GROUP(parked_object_sent_every_5s_only, 1, 0),
+    LZ_GROUP(world_catch_up_tests, 1, 0),
+    LZ_GROUP(spawn_slots_match, 1, 0),
+    LZ_GROUP(world_table_resend_tests, 1, 0),
+    LZ_GROUP(world_stream_tests, 1, 0),
+    LZ_GROUP(world_seat_rule_tests, 1, 0),
+    LZ_GROUP(world_avatar_tests, 1, 0),
+    LZ_GROUP(world_snapshot_tests, 1, 0),
+    LZ_GROUP(pilot_twist_settings_tests, 1, 0),
+    LZ_GROUP(hud_clip_logic_tests, 1, 0),
+    LZ_GROUP(options_pane_tests, 1, 0),
+    LZ_GROUP(options_pane_splice_tests, 1, 0),
+    LZ_GROUP(head_fov_tests, 1, 0),
+    LZ_GROUP(head_tracking_fields_tests, 1, 0),
+    LZ_GROUP(jet_controls_tests, 7, 0),
+    LZ_GROUP(jet_anim_tests, 1, 0),
+    LZ_GROUP(jet_frame_tests, 1, 0),
+    LZ_GROUP(peerframes_tests, 1, 0),
+    LZ_GROUP(jet_mirror_tests, 1, 0),
+    LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(weapon_launch_tests, 4, 0),
+    LZ_GROUP(stores_tests, 5, 0),
+    LZ_GROUP(damage_tests, 7, 0),
+    LZ_GROUP(clock_ground_tests, 5, 0),
+    LZ_GROUP(world_end_tests, 1, 0),
+    LZ_GROUP(world_end_applies_tests, 1, 0),
+    LZ_GROUP(esc_gate_tests, 1, 0),
+    LZ_GROUP(seat_takeover_tests, 1, 0),
+    LZ_GROUP(handover_tests, 1, 0),
+    LZ_GROUP(bot_world_join_tests, 4, 0),
+    LZ_GROUP(sixteen_pilot_tests, 1, 0),
+    LZ_GROUP(friendly_flight_seat_tests, 1, 0),
+    LZ_GROUP(seat_picker_tests, 1, 0),
+    LZ_GROUP(text_codec_tests, 1, 0),
+    LZ_GROUP(full_session_fetch_tests, 17, 0),
+    LZ_GROUP(lobby_fetch_under_latency, 1, 0),
+    LZ_GROUP(player_epoch_tests, 1, 0),
+    LZ_GROUP(host_difficulty_tests, 1, 0),
+    LZ_GROUP(netdll_logic_tests, 1, 0),
+    LZ_GROUP(device_slots_tests, 1, 0),
+    LZ_GROUP(joy_proxy_tests, 1, 0),
+    LZ_GROUP(device_hotplug_tests, 1, 0),
+    LZ_GROUP(remote_wheels_tests, 1, 0),
+    LZ_GROUP(ground_table_tests, 1, 0),
+    LZ_GROUP(ground_proof_recording, 1, 0),
+    LZ_GROUP(ground_choice_tests, 1, 0),
+    LZ_GROUP(bot_look_log_tests, 1, 0),
+    LZ_GROUP(runner_logic_tests, 5, 0),
+    LZ_GROUP(bot_lobby_loop_test, 1, kOptIn),
+};
+#undef LZ_GROUP
+constexpr size_t kGroupCount = sizeof(kGroups) / sizeof(kGroups[0]);
+
+/// <summary>The old command-line modes, each a list of groups, run in this order.</summary>
+struct Mode {
+    const char* arg;
+    std::vector<const char*> names;
+};
+const std::vector<Mode>& modes() {
+    static const std::vector<Mode> m = {
+        {"latency", {"lobby_fetch_under_latency"}},
+        {"simclock", {"sim_host_clock_tests"}},
+        {"botloop", {"bot_lobby_loop_test"}},
+        {"fetch16", {"full_session_fetch_tests"}},
+        {"loadout", {"loadout_codec_tests", "loadout_names_tests", "loadout_table_tests", "loadout_loopback_tests"}},
+        {"route",
+         {"route_plan_tests", "route_absorb_tests", "route_check_tests", "route_check_ceiling_climb_tests", "route_edit_tests",
+          "route_lineup_tests", "route_text_tests", "brief_map_tests", "route_wire_tests", "route_edit_codec_tests", "route_table_tests",
+          "route_loopback_tests"}},
+        {"briefv2",
+         {"lobby_splice_tests", "network_layer_tests", "lobby_cat_tests", "netdll_logic_tests", "netmsn_summary_tests", "lobby_ini_tests",
+          "lobby_geometry_tests", "lobby_brief_tests", "brief_v2_state_tests", "brief_modal_tests", "map_units_tests", "map_tips_tests"}},
+        {"perf", {"perf_card_tests", "perf_climb_tests"}},
+        {"lobby", {"lobby_loopback_tests", "lobby_launch_tests", "lobby_brief_tests"}},
+    };
+    return m;
+}
+
+bool find_group(const char* name, size_t* id) {
+    for (size_t i = 0; i < kGroupCount; ++i)
+        if (std::strcmp(kGroups[i].name, name) == 0) {
+            *id = i;
+            return true;
+        }
+    return false;
+}
+
+/// <summary>One group in this process. With markers (a child of the runner) its output is framed for the runner to sort out.</summary>
+void run_group(size_t id, bool markers) {
+    const int fails0 = g_fail, checks0 = g_checks;
+    const double t0 = run_seconds();
+    if (markers) std::printf("\n@@begin %zu\n", id);
+    kGroups[id].fn();
+    const double secs = run_seconds() - t0;
+    std::printf("  [time] %s %.1f s\n", kGroups[id].name, secs);
+    if (markers) std::printf("\n@@end %zu %d %d %.1f\n", id, g_fail - fails0, g_checks - checks0, secs);
+}
+
+int run_serial(const std::vector<size_t>& ids) {
+    for (const size_t id : ids) run_group(id, false);
     return finish();
+}
+
+/// <summary>A child of the runner: the groups of its share, then the failed checks and the closing line.</summary>
+int run_child(const char* list) {
+    for (const char* p = list; *p;) {
+        char* end = nullptr;
+        const unsigned long id = std::strtoul(p, &end, 10);
+        if (end == p || id >= kGroupCount) return 2;
+        run_group(id, true);
+        p = *end == ',' ? end + 1 : end;
+    }
+    for (const std::string& r : g_roots) std::printf("\n@@root %s\n", r.c_str());
+    for (const std::string& f : g_failed) std::printf("\n@@failed %s\n", f.c_str());
+    std::printf("\n@@done %d %d\n", g_fail, g_checks);
+    return g_fail ? 1 : 0;
+}
+
+std::wstring exe_path() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return exe;
+}
+
+constexpr DWORD kChildLimitMs = 300000;  // a child that has not ended after this is hung
+
+/// <summary>The runner: the groups that may overlap go to `jobs` children at once, then each group that must run alone gets a child
+/// of its own. Prints the groups in table order, then the failures of all children, the checks, the time and the last line.</summary>
+int run_parallel(size_t jobs) {
+    const double t0 = run_seconds();
+    std::vector<int> est(kGroupCount);
+    std::vector<size_t> parallel, alone;
+    for (size_t i = 0; i < kGroupCount; ++i) {
+        est[i] = kGroups[i].est_s;
+        if (kGroups[i].flags & kOptIn) continue;
+        (kGroups[i].flags & kAlone ? alone : parallel).push_back(i);
+    }
+    HANDLE job = testrun::make_kill_on_close_job();
+    if (!job) {
+        std::printf("runner: cannot create the job object (error %lu)\n", GetLastError());
+        return 1;
+    }
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring root = std::wstring(tmp) + L"lzs" + std::to_wstring(GetCurrentProcessId());
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+
+    struct Run {
+        std::vector<size_t> ids;
+        testrun::ChildResult res;
+        testrun::Transcript tr;
+        std::string problem;
+    };
+    std::vector<Run> runs;
+    const auto spec_for = [&](const std::vector<size_t>& ids, size_t n) {
+        std::wstring list;
+        for (const size_t id : ids) list += (list.empty() ? L"" : L",") + std::to_wstring(id);
+        testrun::ChildSpec s;
+        s.cmdline = L"\"" + exe_path() + L"\" --child " + list;
+        s.dir = root + L"\\c" + std::to_wstring(n);
+        return s;
+    };
+    const auto settle = [&](Run& r) {
+        r.tr = testrun::parse_transcript(r.res.output);
+        r.problem = testrun::child_problem(r.res, r.tr);
+    };
+
+    const auto shares = testrun::plan_shares(parallel, est, jobs);
+    std::printf("runner: %zu groups in %zu children at once, then %zu alone\n", parallel.size(), shares.size(), alone.size());
+    {
+        std::vector<testrun::ChildSpec> specs;
+        for (size_t i = 0; i < shares.size(); ++i) specs.push_back(spec_for(shares[i], i));
+        std::vector<testrun::ChildResult> res = testrun::run_children(job, specs, kChildLimitMs);
+        for (size_t i = 0; i < shares.size(); ++i) {
+            runs.push_back({shares[i], std::move(res[i]), {}, {}});
+            settle(runs.back());
+        }
+    }
+    for (const size_t id : alone) {
+        std::vector<testrun::ChildResult> res = testrun::run_children(job, {spec_for({id}, runs.size())}, kChildLimitMs);
+        runs.push_back({{id}, std::move(res[0]), {}, {}});
+        settle(runs.back());
+    }
+
+    // Each group's output, in table order, whole.
+    int fails = 0, checks = 0;
+    std::vector<const testrun::GroupOut*> out(kGroupCount, nullptr);
+    for (const Run& r : runs) {
+        for (const testrun::GroupOut& g : r.tr.groups)
+            if (g.id < kGroupCount) {
+                out[g.id] = &g;
+                fails += g.fails;
+                checks += g.checks;
+            }
+    }
+    for (size_t i = 0; i < kGroupCount; ++i) {
+        if (kGroups[i].flags & kOptIn) continue;
+        if (out[i]) {
+            std::fputs(out[i]->text.c_str(), stdout);
+            if (!out[i]->ended) std::printf("  [NOT FINISHED] %s: its child stopped in it\n", kGroups[i].name);
+        } else {
+            std::printf("%s\n  [NOT RUN] its child failed before it\n", kGroups[i].name);
+        }
+    }
+    std::vector<std::string> problems;
+    for (const Run& r : runs) {
+        if (r.problem.empty()) continue;
+        std::string names;
+        for (const size_t id : r.ids) names += (names.empty() ? "" : ", ") + std::string(kGroups[id].name);
+        problems.push_back("child (" + names + ") " + r.problem);
+    }
+    fails += static_cast<int>(problems.size());
+    bool any_root = false;
+    for (const Run& r : runs) any_root = any_root || !r.tr.roots.empty();
+    if (any_root) {
+        std::printf("root causes:\n");
+        for (const Run& r : runs)
+            for (const std::string& s : r.tr.roots) std::printf("  - %s\n", s.c_str());
+    }
+    bool any_failed = !problems.empty();
+    for (const Run& r : runs) any_failed = any_failed || !r.tr.failed.empty();
+    if (any_failed) {
+        std::printf("failed checks:\n");
+        for (const Run& r : runs)
+            for (const std::string& s : r.tr.failed) std::printf("  - %s\n", s.c_str());
+        for (const std::string& s : problems) std::printf("  - %s\n", s.c_str());
+    }
+    std::printf("%d checks, %zu children, %.1f s\n", checks, runs.size(), run_seconds() - t0);
+    std::printf(fails ? "FAILED (%d)\n" : "ALL PASSED\n", fails);
+    std::error_code ec2;
+    std::filesystem::remove_all(root, ec2);
+    CloseHandle(job);
+    return fails ? 1 : 0;
+}
+
+/// <summary>A stand-in for a child of the runner, for runner_logic_tests: it ends well, crashes, hangs, stops without its closing
+/// line, ends with a failed check, or reports its folders.</summary>
+int fake_child(const char* mode) {
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    const auto env = [](const wchar_t* name) {
+        wchar_t v[MAX_PATH * 2] = {};
+        const DWORD n = GetEnvironmentVariableW(name, v, static_cast<DWORD>(std::size(v)));
+        return n > 0 && n < std::size(v) ? LazyWorks::SF2Patch::text::wide_to_utf8(v) : std::string();
+    };
+    std::printf("\n@@begin 0\n  [ok] fake group says %s\n", mode);
+    if (!std::strcmp(mode, "env"))
+        std::printf("  TEMP=%s\n  TMP=%s\n  LOCALAPPDATA=%s\n  APPDATA=%s\n", env(L"TEMP").c_str(), env(L"TMP").c_str(), env(L"LOCALAPPDATA").c_str(),
+                    env(L"APPDATA").c_str());
+    if (!std::strcmp(mode, "crash")) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+    if (!std::strcmp(mode, "hang")) Sleep(INFINITE);
+    const bool failed = !std::strcmp(mode, "failexit");
+    std::printf("\n@@end 0 %d 1 0.1\n", failed ? 1 : 0);
+    if (!std::strcmp(mode, "nodone")) return 0;
+    std::printf("\n@@done %d 1\n", failed ? 1 : 0);
+    return failed ? 1 : 0;
+}
+
+void runner_logic_tests() {
+    tprintf("test runner: sharing out, transcripts, children\n");
+    namespace tr = testrun;
+    {  // sharing out
+        const std::vector<int> est = {10, 9, 8, 7, 1, 1};
+        const std::vector<size_t> all = {0, 1, 2, 3, 4, 5};
+        const auto s = tr::plan_shares(all, est, 3);
+        std::vector<size_t> seen;
+        std::vector<int> load;
+        bool sorted = true;
+        for (const auto& share : s) {
+            int l = 0;
+            for (const size_t id : share) {
+                seen.push_back(id);
+                l += est[id];
+            }
+            load.push_back(l);
+            sorted = sorted && std::is_sorted(share.begin(), share.end());
+        }
+        std::sort(seen.begin(), seen.end());
+        expect(s.size() == 3 && seen == all, "sharing out: three children, every group exactly once");
+        expect(sorted, "sharing out: a share lists its groups in table order");
+        expect(*std::max_element(load.begin(), load.end()) <= 15 && *std::min_element(load.begin(), load.end()) >= 10,
+               "sharing out: longest first onto the least loaded child (10 / 11 / 15)");
+        const auto big = tr::plan_shares(all, est, 20);
+        expect(big.size() == 6 && std::all_of(big.begin(), big.end(), [](const auto& v) { return v.size() == 1; }),
+               "sharing out: more children than groups makes one group each, no empty child");
+        const auto one = tr::plan_shares(all, est, 1);
+        expect(one.size() == 1 && one[0] == all, "sharing out: one child gets all, in order");
+        const auto subset = tr::plan_shares({0, 2}, est, 4);
+        expect(subset.size() == 2 && subset[0].size() + subset[1].size() == 2 && (subset[0][0] == 0 || subset[1][0] == 0),
+               "sharing out: only the groups asked for are shared");
+        expect(tr::plan_shares({}, est, 4).empty() && tr::plan_shares(all, est, 0).empty(), "sharing out: nothing to share, no children: no shares");
+    }
+    {  // the transcript of a child
+        const std::string good =
+            "\n@@begin 3\nheading\n  [ok] a\n\n@@end 3 0 1 0.5\n"
+            "\n@@begin 4\npartial line without a newline\n  [FAIL] x\n\n@@end 4 1 2 0.2\n"
+            "\n@@root r1\n\n@@failed [g] x (f.cpp:1)\n\n@@done 1 3\n";
+        const tr::Transcript t = tr::parse_transcript(good);
+        expect(t.groups.size() == 2 && t.groups[0].id == 3 && t.groups[1].id == 4 && t.groups[0].ended && t.groups[1].ended,
+               "transcript: two groups with their ids");
+        expect(t.groups[0].text == "heading\n  [ok] a\n" && t.groups[1].text == "partial line without a newline\n  [FAIL] x\n",
+               "transcript: a group's text comes back whole, without the runner's own newlines");
+        expect(t.groups[1].fails == 1 && t.groups[1].checks == 2 && t.groups[0].fails == 0, "transcript: fails and checks of a group");
+        expect(t.done && t.fails == 1 && t.checks == 3 && t.failed.size() == 1 && t.failed[0] == "[g] x (f.cpp:1)" && t.roots.size() == 1,
+               "transcript: the closing line, the failed checks and the root causes");
+        const tr::Transcript crash = tr::parse_transcript("\n@@begin 7\nhalf a group\n");
+        expect(crash.groups.size() == 1 && !crash.groups[0].ended && !crash.done && crash.groups[0].text == "half a group\n",
+               "transcript: a child cut off in a group keeps what that group printed, not ended, not done");
+        expect(tr::parse_transcript("\r\n@@begin 1\r\nx\r\n\r\n@@end 1 0 1 0\r\n\r\n@@done 0 1\r\n").done, "transcript: CRLF line ends are read");
+        expect(tr::parse_transcript("").groups.empty() && !tr::parse_transcript("").done, "transcript: no output is no groups and not done");
+        tr::ChildResult ok;
+        ok.started = true;
+        tr::ChildResult hung = ok;
+        hung.timed_out = true;
+        hung.limit_ms = 300000;
+        tr::ChildResult crashed = ok;
+        crashed.exit_code = 0xC0000005;
+        tr::ChildResult failed_exit = ok;
+        failed_exit.exit_code = 1;
+        const tr::Transcript done_ok = tr::parse_transcript("\n@@done 0 5\n"), done_fail = tr::parse_transcript("\n@@done 2 5\n"), none;
+        expect(tr::child_problem(ok, done_ok).empty() && tr::child_problem(failed_exit, done_fail).empty(),
+               "verdict: a child that ended with its closing line and an exit code that agrees is fine, failed checks or not");
+        expect(tr::child_problem(hung, none).find("hung") == 0, "verdict: a hung child is named as hung");
+        expect(tr::child_problem(crashed, none).find("crashed: exit code 0xC0000005") == 0, "verdict: a crash gives its exit code");
+        expect(tr::child_problem(ok, none).find("without its closing line") != std::string::npos,
+               "verdict: an exit 0 without the closing line is a failure");
+        expect(!tr::child_problem(ok, done_fail).empty() && !tr::child_problem(failed_exit, done_ok).empty(),
+               "verdict: an exit code that disagrees with the closing line is a failure");
+        tr::ChildResult unstarted;
+        unstarted.error = "no such file";
+        expect(tr::child_problem(unstarted, none).find("did not start: no such file") == 0, "verdict: a child that did not start says why");
+    }
+    {  // real children: the same exe, in fake modes
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring root = std::wstring(tmp) + L"lzr" + std::to_wstring(GetCurrentProcessId());
+        const std::wstring exe = exe_path();
+        const auto spec = [&](const wchar_t* mode, int n) {
+            tr::ChildSpec s;
+            s.cmdline = L"\"" + exe + L"\" --fake-child " + mode;
+            s.dir = root + L"\\f" + std::to_wstring(n);
+            return s;
+        };
+        HANDLE job = tr::make_kill_on_close_job();
+        expect(job != nullptr, "children: the kill-on-close job is made");
+        if (job) {
+            const auto res = tr::run_children(job, {spec(L"ok", 0), spec(L"crash", 1), spec(L"nodone", 2), spec(L"failexit", 3), spec(L"env", 4)}, 60000);
+            std::vector<tr::Transcript> t;
+            std::vector<std::string> why;
+            for (const auto& r : res) {
+                t.push_back(tr::parse_transcript(r.output));
+                why.push_back(tr::child_problem(r, t.back()));
+            }
+            expect(res.size() == 5 && res[0].started && t[0].done && why[0].empty() && t[0].groups.size() == 1 && t[0].groups[0].ended,
+                   "children: a child that ends well is read back whole");
+            expect(!why[1].empty() && why[1].find("crashed") == 0 && !t[1].done && t[1].groups.size() == 1 && !t[1].groups[0].ended,
+                   "children: a child that crashes in a group is named as crashed and the group is not ended");
+            expect(why[2].find("without its closing line") != std::string::npos, "children: a child that stops without its closing line is a failure");
+            expect(why[3].empty() && res[3].exit_code == 1 && t[3].fails == 1, "children: the exit code and the failed checks are passed on");
+            const std::string env = t[4].groups.empty() ? std::string() : t[4].groups[0].text;
+            const std::string dir = LazyWorks::SF2Patch::text::wide_to_utf8(root);
+            const auto has = [&](const char* key) { return env.find(std::string(key) + "=" + dir + "\\f4\\") != std::string::npos; };
+            expect(has("TEMP") && has("TMP") && has("LOCALAPPDATA") && has("APPDATA"),
+                   "children: each has its own TEMP, TMP, LOCALAPPDATA and APPDATA folders, not the player's");
+
+            const DWORD t0 = GetTickCount();
+            const auto hang = tr::run_children(job, {spec(L"hang", 5)}, 1500);
+            const DWORD took = GetTickCount() - t0;
+            expect(hang.size() == 1 && hang[0].timed_out && took >= 1400 && took < 20000 &&
+                       tr::child_problem(hang[0], tr::parse_transcript(hang[0].output)).find("hung") == 0,
+                   "children: a child that hangs is killed at its limit and named as hung");
+            CloseHandle(job);
+        }
+        {  // the job ends its children with the runner
+            HANDLE job2 = tr::make_kill_on_close_job();
+            const tr::Spawned sp = job2 ? tr::spawn_child(job2, spec(L"hang", 6)) : tr::Spawned{};
+            expect(sp.ok, "children: a hanging child starts in a job of its own");
+            if (sp.ok) {
+                const bool alive = WaitForSingleObject(sp.process, 300) == WAIT_TIMEOUT;
+                CloseHandle(job2);
+                const bool gone = WaitForSingleObject(sp.process, 10000) == WAIT_OBJECT_0;
+                expect(alive && gone, "children: closing the job (the runner's end) kills the child");
+                CloseHandle(sp.process);
+            } else if (job2) {
+                CloseHandle(job2);
+            }
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+}
+
+int usage() {
+    std::printf("usage: lazysf2-net-tests [--serial | --group <text> | --list | --jobs <n>]\n"
+                "  no argument: the groups run in several child processes at once; --serial: all in this process;\n"
+                "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6).\n"
+                "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n");
+    return 2;
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    size_t jobs = 6;
+    std::vector<size_t> all;
+    for (size_t i = 0; i < kGroupCount; ++i)
+        if (!(kGroups[i].flags & kOptIn)) all.push_back(i);
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool has_next = i + 1 < argc;
+        if (a == "--fake-child" && has_next) return fake_child(argv[i + 1]);
+        if (a == "--child" && has_next) return run_child(argv[i + 1]);
+        if (a == "--jobs" && has_next) {
+            jobs = static_cast<size_t>(std::atoi(argv[++i]));
+            if (jobs == 0) return usage();
+        } else if (a == "--list") {
+            for (const Group& g : kGroups)
+                std::printf("%-48s ~%2d s%s%s\n", g.name, g.est_s, g.flags & kAlone ? "  alone" : "", g.flags & kOptIn ? "  only by name" : "");
+            return 0;
+        } else if (a == "--serial") {
+            return run_serial(all);
+        } else if (a == "--group" && has_next) {
+            const std::string text = argv[i + 1];
+            std::vector<size_t> ids;
+            for (size_t k = 0; k < kGroupCount; ++k)
+                if (std::string(kGroups[k].name).find(text) != std::string::npos) ids.push_back(k);
+            if (ids.empty()) {
+                std::printf("no group name contains '%s' (--list shows them)\n", text.c_str());
+                return 2;
+            }
+            return run_serial(ids);
+        } else {
+            for (const Mode& m : modes())
+                if (a == m.arg) {
+                    std::vector<size_t> ids;
+                    for (const char* n : m.names) {
+                        size_t id = 0;
+                        if (find_group(n, &id)) ids.push_back(id);
+                    }
+                    return run_serial(ids);
+                }
+            return usage();
+        }
+    }
+    return run_parallel(jobs);
 }

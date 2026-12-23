@@ -60,7 +60,7 @@ Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not n
 - Bot lobby host (one PC): `lazysf2-bot.exe --serve-lobby PORT --content HEX --mission world_NNN.msn [--world ...manifest.txt] [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1]` hosts a lobby on 127.0.0.1 that the game joins as a pilot; it launches 3 s after every pilot is Ready. `--lobby ADDR:PORT --content HEX` is the bot as a lobby pilot and logs the roster's difficulty.
 - Driving the briefing: its "Changes..." and "Loadout..." react only on their text, not on the button around it. Click the text (Changes: virtual 960,628). The host's Done is logged as `brief: item N clicked (Done)`, a pilot's Ready as `(Ready)`.
 - Ending a hosted flight: while pilots fly, press Esc twice within 3 seconds (the first press only shows a message and logs `host exit: Esc held`).
-- Unit tests: `build\Release\tools\lazysf2-net-tests.exe` (loopback tests are sometimes flaky; rerun once before calling a failure).
+- Unit tests: run `build\Release\tools\lazysf2-net-tests.exe` from `build\Release` (about a minute: it runs its groups in child processes at once; `--serial` runs them in one process, `--group <text>` and `--list` pick groups; loopback tests are sometimes flaky, so rerun once before calling a failure; `tools\test\net-tests-loop.ps1` repeats the run).
 
 ## Report
 
