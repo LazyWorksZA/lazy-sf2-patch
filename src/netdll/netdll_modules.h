@@ -62,7 +62,10 @@ public:
     HookTable(HookBackend& backend, BaseResolver resolver) : backend_(backend), resolver_(std::move(resolver)) {}
 
     bool initialize();
-    /// <summary>Creates and enables a hook and records it. module empty: the target is not in a game image and is always touched.</summary>
+    /// <summary>
+    /// Creates and enables a hook and records it. module empty: the target is not in a game image and is always touched.
+    /// A record of the same target is removed first (the module was loaded again at the same base).
+    /// </summary>
     bool add(const std::wstring& module, const void* base, void* target, void* detour, void** original, const char* what);
     /// <summary>Disables the hooks whose image is still the same one. Returns how many are stale (not touched).</summary>
     size_t disable_all();

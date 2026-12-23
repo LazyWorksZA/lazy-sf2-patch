@@ -62,4 +62,23 @@ private:
     volatile bool process_exiting_ = false;
 };
 
+/// <summary>
+/// The shape of the InitDLL export. No guard is held while init_dll() runs: the export's own frame would count as in flight,
+/// and a second visit (InitDLL again before the deferred unmap) would always be refused. The guard covers the rest of the call.
+/// </summary>
+template <class Body>
+bool run_init_export(Unloader& unloader, HookCounter& counter, Body&& body) {
+    if (!unloader.init_dll()) return false;
+    HookGuard guard(counter);
+    body();
+    return true;
+}
+
+/// <summary>The shape of ExitDLL and of every other export: a guard for the whole call.</summary>
+template <class Body>
+void run_guarded_export(HookCounter& counter, Body&& body) {
+    HookGuard guard(counter);
+    body();
+}
+
 }  // namespace LazyWorks::SF2Patch::netdll

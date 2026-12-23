@@ -49,6 +49,14 @@ bool HookTable::initialize() {
 bool HookTable::add(const std::wstring& module, const void* base, void* target, void* detour, void** original,
                     const char* what) {
     if (!initialized_ && !initialize()) return false;
+    // A module the game loaded again at the same base has fresh bytes but its old hook is still known to the hook library
+    // (it would answer "already created"): the old record goes first.
+    for (auto it = records_.begin(); it != records_.end(); ++it) {
+        if (it->target != target) continue;
+        backend_.remove(target);
+        records_.erase(it);
+        break;
+    }
     if (!backend_.create(target, detour, original)) {
         LOG("netdll: hook %s at %p: create failed", what, target);
         return false;

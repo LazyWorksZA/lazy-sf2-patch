@@ -358,7 +358,7 @@ target_compile_options(lazysf2-netdll-lifetime-test PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
 target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
-add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test)
+add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll)
 
 # Build step: the lobby archive. lazysf2-lobbycat writes the screens' files from the embedded layout and text table, and
 # tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
@@ -411,12 +411,15 @@ set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_
 # The netcode DLL, loaded by the game through [System] NetworkLayerDLL. Not next to the winmm proxy, and it must not import winmm.
 add_library(lazysf2-netdll SHARED
     src/netdll/netdll_main.cpp
-    src/netdll/netdll_log.cpp
+    src/netdll/netdll_modules.cpp
+    src/netdll/netdll_unload.cpp
+    src/netdll/netdll_minhook.cpp
+    src/netdll/netdll_trial.cpp
 )
 target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
 target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
-target_link_libraries(lazysf2-netdll PRIVATE minhook::minhook)
+target_link_libraries(lazysf2-netdll PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll PROPERTIES OUTPUT_NAME LazySF2PatchNet
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/net")
 

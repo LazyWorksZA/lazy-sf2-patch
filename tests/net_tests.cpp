@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -31,6 +32,7 @@
 #include "netdll_logic.h"
 #include "netdll_lifecycle.h"
 #include "netdll_modules.h"
+#include "netdll_trial.h"
 #include "net/module_thread.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
@@ -19614,8 +19616,43 @@ void netdll_logic_tests() {
     expect(std::string(nd::event_line(nd::Event::InitDLL)) == "netdll: InitDLL", "netdll: InitDLL line");
     expect(std::string(nd::event_line(nd::Event::ExitDLL)) == "netdll: ExitDLL", "netdll: ExitDLL line");
     expect(std::string(nd::event_line(nd::Event::Unload)) == "netdll: DLL_PROCESS_DETACH (unload)", "netdll: unload line");
-    expect(nd::log_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\lazysf2-net.log", "netdll: log sits in the exe's folder");
-    expect(nd::log_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no log path");
+    expect(nd::module_loaded_line(L"SingleMission.dll", reinterpret_cast<void*>(0x0d0f0000)) == "netdll: module loaded SingleMission.dll at 0x0d0f0000",
+           "netdll: the module line gives the name and the base");
+    expect(nd::module_loaded_line(L"Bad\u00e9.dll", reinterpret_cast<void*>(0x1000)) == "netdll: module loaded Bad?.dll at 0x00001000",
+           "netdll: a name outside ASCII is cut to a question mark");
+    expect(nd::stack_frame_line(0, "MenuSystem.dll", 0xd9e0) == "netdll: ExitDLL stack 00 MenuSystem.dll+0xd9e0" &&
+               nd::stack_frame_line(12, "", 0x1234) == "netdll: ExitDLL stack 12 ?+0x1234",
+           "netdll: a stack frame line gives the module and the offset in it, or a question mark for no module");
+    {
+        std::vector<std::wstring> seen;
+        for (const wchar_t* n : nd::kGameModules) {
+            std::wstring lower = n;
+            for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+            expect(std::find(seen.begin(), seen.end(), lower) == seen.end(), "netdll: no module is listed twice");
+            seen.push_back(lower);
+        }
+        const auto listed = [&](const wchar_t* n) { return nd::is_game_module(n); };
+        expect(sizeof(nd::kGameModules) / sizeof(nd::kGameModules[0]) == 13 && listed(L"MenuSystem.dll") && listed(L"menusystem.DLL") &&
+                   listed(L"C:\\Game\\Flight\\SingleMission.dll") && listed(L"FlightEngine.dll") && listed(L"ObjectManager.dll") &&
+                   listed(L"MissionEditor.dll") && listed(L"SingleMissionScreen.dll") && listed(L"AircraftFormation.dll") &&
+                   listed(L"GroundFormation.dll") && listed(L"NavalObject.dll") && listed(L"GroundMobileObject.dll"),
+               "netdll: the game modules multiplayer needs are listed, matched without case and folders");
+        expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"WreckObject.dll") && !listed(L"kernel32.dll") && !listed(L""),
+               "netdll: the modules only winmm needs, the trial module and the system DLLs are not listed");
+    }
+    {
+        namespace tr = nd::trial;
+        const unsigned char real[8] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x50, 0x68};
+        unsigned char other[8];
+        std::memcpy(other, real, 8);
+        other[7] = 0x6a;
+        unsigned char patched[8] = {0xe9, 0x10, 0x20, 0x30, 0x40, 0x08, 0x50, 0x68};
+        expect(tr::prologue_matches(real), "trial: the first bytes of InitObjectDLL are accepted");
+        expect(!tr::prologue_matches(other) && !tr::prologue_matches(patched) && !tr::prologue_matches(nullptr),
+               "trial: other bytes, a function that is already patched and no address are refused");
+        expect(std::wstring(tr::kModule) == L"WreckObject.dll" && tr::kStamp == 0x51d220ee && tr::kSize == 0x22000 && tr::kRva == 0x1430,
+               "trial: the target is WreckObject.dll+0x1430 of the July 2013 build");
+    }
     expect(nd::lobby_cat_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: the lobby cat is Menu\\LazySF2PatchLobby.cat in the exe's folder");
     expect(nd::lobby_cat_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no cat path");
     expect(nd::cat_line(nd::CatEvent::Mounted, L"F:\\Game\\Menu\\LazySF2PatchLobby.cat") == "netdll: lobby cat mounted: F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: mounted line");
@@ -21279,6 +21316,33 @@ void netdll_modules_tests() {
         be.calls.clear();
         expect(ht.disable_all() == 0 && be.calls.size() == 1, "hooks: a target outside any game image is always touched");
     }
+    {  // the game loads a module at the same base for each flight: its target is hooked again
+        loaded[L"a.dll"] = a;
+        loaded[L"b.dll"] = b;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"b.dll", b, t2, nullptr, &orig, "t2");
+        be.calls.clear();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 2, "hooks: the same target again replaces its record, it does not add one");
+        expect(be.calls.size() == 3 && be.calls[0] == "remove " + NdFakeBackend::t(t1) && be.calls[1] == "create " + NdFakeBackend::t(t1) &&
+                   be.calls[2] == "enable " + NdFakeBackend::t(t1),
+               "hooks: the old hook of that target is removed first, then the new one is created and enabled");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 5, "hooks: a replaced target is removed once at shutdown, the other target as well");
+        size_t removes_of_t1 = 0;
+        for (const auto& c : be.calls) if (c == "remove " + NdFakeBackend::t(t1)) ++removes_of_t1;
+        expect(removes_of_t1 == 1, "hooks: no record of the replaced hook is left to remove twice");
+    }
+    {  // the new hook cannot be made: the old record is gone too
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.fail_create = true;
+        be.calls.clear();
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 0 && be.calls[0].rfind("remove", 0) == 0,
+               "hooks: a failed replacement leaves no record of the removed hook");
+    }
     {
         ModuleHandlers h;
         int hits_a = 0, hits_b = 0;
@@ -21419,6 +21483,26 @@ void netdll_lifetime_tests() {
         FreeLibrary(h2);
         expect(ok && pump_until(gone, 8000) && bytes_restored(), "lifetime: the second visit leaves and the image goes once");
     }
+    {  // the export paths: ExitDLL holds a guard for its whole call, InitDLL holds none while init_dll runs
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto pending = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_release_pending"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        bool ok = init && exit_export && pending && hits && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        exit_export();  // a guarded export: the guard is gone when it has returned
+        ok = ok && pending() == 1 && bytes_restored();
+        FreeLibrary(h);  // no pumping: the release worker has not finished
+        HMODULE h2 = LoadLibraryW(dll.c_str());
+        ok = ok && h2 == h;
+        expect(ok && init(reinterpret_cast<void*>(&life_target_fn)) == 1 && pending() == 0,
+               "lifetime: a second visit through the export paths is accepted (InitDLL holds no guard while init_dll runs)");
+        const long h0 = ok ? hits() : 0;
+        expect(call(2) == 13 && hits() == h0 + 1, "lifetime: the second visit's hook runs");
+        exit_export();
+        FreeLibrary(h2);
+        expect(pump_until(gone, 8000) && bytes_restored(), "lifetime: the export-path visit leaves and the image goes once");
+    }
     int good = 0;
     for (int i = 0; i < 50; ++i) {
         all_ok = true;
@@ -21426,6 +21510,71 @@ void netdll_lifetime_tests() {
     }
     expect(good == 50, "lifetime: 50 visits in a row, no crash, no module left behind");
     if (win) DestroyWindow(win);
+}
+
+/// <summary>The real netcode DLL in this process: with a build that is not the game's (this program), InitDLL stays pass-through and
+/// ExitDLL lets the image go at once. The log lines are read back from the DLL's log.</summary>
+void netdll_real_dll_tests() {
+    tprintf("netdll (the real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L'\\'));
+    dir = dir.substr(0, dir.find_last_of(L'\\') + 1) + L"net\\";
+    const std::wstring dll = dir + L"LazySF2PatchNet.dll";
+    const std::wstring log = dir + L"lazysf2.log";
+    const wchar_t* kName = L"LazySF2PatchNet.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        expect(false, "real netdll: build the lazysf2-netdll target first");
+        return;
+    }
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    DeleteFileW(log.c_str());
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "real netdll: the DLL loads");
+    if (!h) return;
+    using InitFn = void(__cdecl*)(HMODULE, void*);
+    using VoidFn = void(__cdecl*)();
+    auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "InitDLL"));
+    auto exit_fn = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitDLL"));
+    auto live = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "LazySF2NetSessionLive"));
+    expect(init && exit_fn && live, "real netdll: InitDLL, ExitDLL and LazySF2NetSessionLive are exported");
+    expect(live && live() == 0, "real netdll: no session is live");
+    for (int visit = 0; visit < 2 && init && exit_fn; ++visit) {
+        init(h, nullptr);  // not the game's exe: stays pass-through, calls nothing in the system object (null)
+        expect(live() == 0, "real netdll: still no session after InitDLL");
+        exit_fn();
+    }
+    FreeLibrary(h);
+    expect(GetModuleHandleW(kName) == nullptr, "real netdll: with nothing hooked the image is unmapped by the game's FreeLibrary");
+    std::string text;
+    if (FILE* f = _wfsopen(log.c_str(), L"rb", _SH_DENYNO)) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    const auto count = [&](const char* s) {
+        size_t n = 0;
+        for (size_t at = text.find(s); at != std::string::npos; at = text.find(s, at + 1)) ++n;
+        return n;
+    };
+    expect(count("netdll: InitDLL") == 2 && count("netdll: ExitDLL") == 2 && count("unexpected build") == 2 && count("netdll: DLL_PROCESS_DETACH") == 1,
+           "real netdll: each visit logs InitDLL, the build refusal and ExitDLL, the unload once, all into lazysf2.log");
+    expect(count("netdll: ExitDLL stack") == 0, "real netdll: no stack trace for a visit that stayed pass-through");
+
+    SetEnvironmentVariableW(L"LAZYSF2_DISABLE", L"1");
+    h = LoadLibraryW(dll.c_str());
+    init = reinterpret_cast<InitFn>(GetProcAddress(h, "InitDLL"));
+    exit_fn = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitDLL"));
+    if (init && exit_fn) {
+        init(h, nullptr);
+        exit_fn();
+    }
+    SetEnvironmentVariableW(L"LAZYSF2_DISABLE", nullptr);
+    if (h) FreeLibrary(h);
+    expect(h != nullptr && GetModuleHandleW(kName) == nullptr, "real netdll: LAZYSF2_DISABLE=1 gives a pass-through that unloads cleanly");
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
 }
 
 int main(int argc, char** argv) {
@@ -21443,6 +21592,7 @@ int main(int argc, char** argv) {
     netdll_release_gate_tests();
     netdll_modules_tests();
     netdll_lifetime_tests();
+    netdll_real_dll_tests();
     test_smart_scale_logic();
     test_object_ids();
     test_parent_seq_for_shooter();

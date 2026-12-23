@@ -39,6 +39,19 @@ __declspec(dllexport) int __cdecl life_init(void* target) {
     return g_hooks.add(L"", nullptr, target, reinterpret_cast<void*>(&h_target), reinterpret_cast<void**>(&o_target), "life target") ? 1 : 0;
 }
 
+/// <summary>The InitDLL and ExitDLL export paths of the real DLL (netdll_unload.h): the second visit must be accepted.</summary>
+__declspec(dllexport) int __cdecl life_init_export(void* target) {
+    return nd::run_init_export(g_unloader, g_counter, [&] {
+               g_hooks.add(L"", nullptr, target, reinterpret_cast<void*>(&h_target), reinterpret_cast<void**>(&o_target), "life target");
+           })
+               ? 1
+               : 0;
+}
+
+__declspec(dllexport) void __cdecl life_exit_export() {
+    nd::run_guarded_export(g_counter, [] { g_unloader.exit_dll(false); });
+}
+
 __declspec(dllexport) void __cdecl life_arm_exit() { InterlockedExchange(&g_exit_inside, 1); }
 __declspec(dllexport) long __cdecl life_hits() { return g_hits; }
 __declspec(dllexport) int __cdecl life_release_pending() { return g_unloader.release_pending() ? 1 : 0; }
