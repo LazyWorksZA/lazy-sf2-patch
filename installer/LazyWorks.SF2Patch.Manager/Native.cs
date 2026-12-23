@@ -243,4 +243,34 @@ static class Native
         int flag = on ? 1 : 0;
         return SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, ref flag, 4);
     }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public long CreationTime, LastAccessTime, LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle h, out ByHandleFileInformation info);
+
+    /// <summary>True if the handle's file is a reparse point (a link); true too when that cannot be read.</summary>
+    public static bool IsReparsePoint(SafeFileHandle h) =>
+        !GetFileInformationByHandle(h, out var info) || (info.FileAttributes & 0x400) != 0;
+
+    /// <summary>
+    /// Opens an existing file for reading and writing, without following a link at its own name and
+    /// without letting anyone else write while it is open. Null if it does not exist.
+    /// </summary>
+    public static SafeFileHandle? OpenForEdit(string path)
+    {
+        var h = CreateFileW(path, 0x80000000 /* GENERIC_READ */ | 0x40000000 /* GENERIC_WRITE */ | FileReadAttributes, 1 /* share read */, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero);
+        if (!h.IsInvalid) return h;
+        int e = Marshal.GetLastWin32Error();
+        h.Dispose();
+        if (e is ErrorFileNotFound or ErrorPathNotFound) return null;
+        if (e == ErrorAccessDenied) throw new UnauthorizedAccessException();
+        throw new IOException($"open for edit failed ({e})", e);
+    }
 }

@@ -265,10 +265,63 @@ public static class ModInstaller
         return result;
     }
 
+    public enum EditResult { Written, Unchanged, Refused, Failed }
+
+    /// <summary>Test seam: runs after each step of an in-place write ("extend", "write", "flush", "truncate"); a throw simulates a failure there.</summary>
+    internal static Action<string>? InPlaceStep;
+
+    /// <summary>
+    /// Edits an existing file in place through one handle and never deletes it, so its ACL, attributes and
+    /// creation time stay. The handle is opened without following a link at the file's own name and with no
+    /// write sharing; its real parent folder must be <paramref name="expectedDir"/>. The bytes are read through the
+    /// same handle and given to <paramref name="transform"/> (null = nothing to write). A file that grows gets its new length
+    /// first, so a full disk fails before any byte changes. After a failed write the old bytes are written back.
+    /// </summary>
+    internal static EditResult EditInPlace(string path, string expectedDir, Func<byte[], byte[]?> transform, Action<string> log)
+    {
+        using var handle = Native.OpenForEdit(path);
+        if (handle == null) { log($"edit: {Path.GetFileName(path)} not found"); return EditResult.Failed; }
+        if (Native.IsReparsePoint(handle)) { log($"edit: {Path.GetFileName(path)} is a link, refused"); return EditResult.Refused; }
+        if (!InDir(Native.FinalPath(handle), expectedDir)) { log($"edit: {Path.GetFileName(path)} is not in the expected folder, refused"); return EditResult.Refused; }
+        using var fs = new FileStream(handle, FileAccess.ReadWrite, 1);
+        byte[] old = new byte[fs.Length];
+        fs.ReadExactly(old);
+        byte[]? output = transform(old);
+        if (output == null) return EditResult.Unchanged;
+        try
+        {
+            if (output.Length > old.Length) { fs.SetLength(output.Length); InPlaceStep?.Invoke("extend"); }
+            fs.Position = 0;
+            fs.Write(output);
+            InPlaceStep?.Invoke("write");
+            fs.Flush(true);
+            InPlaceStep?.Invoke("flush");
+            if (output.Length < old.Length) { fs.SetLength(output.Length); fs.Flush(true); InPlaceStep?.Invoke("truncate"); }
+            return EditResult.Written;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            try
+            {
+                fs.SetLength(Math.Max(old.Length, output.Length));
+                fs.Position = 0;
+                fs.Write(old);
+                fs.SetLength(old.Length);
+                fs.Flush(true);
+                log($"edit: writing {Path.GetFileName(path)} failed ({e.Message}); the old content was written back");
+            }
+            catch (Exception e2) when (e2 is IOException or UnauthorizedAccessException)
+            {
+                log($"edit: writing {Path.GetFileName(path)} failed ({e.Message}) and so did writing the old content back ({e2.Message})");
+            }
+            return EditResult.Failed;
+        }
+    }
+
     /// <summary>
     /// Sets <c>[System] NetworkLayerDLL</c> in the game folder's StrikeFighters2.ini to our DLL when it is empty
-    /// or missing. A key naming another DLL is left alone and logged as "multiplayer off". The write goes through
-    /// the same handle-checked replace as the files. Never throws.
+    /// or missing. A key naming another DLL is left alone and logged as "multiplayer off". The file is edited in
+    /// place (see <see cref="EditInPlace"/>). Never throws.
     /// </summary>
     static void SetNetworkKey(string gameDir, string realGame, Action<string> log)
     {
@@ -276,16 +329,19 @@ public static class ModInstaller
         try
         {
             if (!File.Exists(ini)) { log($"network key: {GameIniName} not found, multiplayer off"); return; }
-            if (new FileInfo(ini).Attributes.HasFlag(FileAttributes.ReparsePoint)) { log($"network key: {GameIniName} is a link, multiplayer off"); return; }
-            byte[] bytes = File.ReadAllBytes(ini);
-            var o = GameIni.SetKey(bytes, "System", "NetworkLayerDLL", NetDllName, NetKeyIsOurs, out byte[] output);
-            switch (o)
+            string? note = null;
+            var r = EditInPlace(ini, realGame, bytes =>
             {
-                case GameIni.Outcome.Foreign: log("network key: [System] NetworkLayerDLL names another DLL, left alone; multiplayer off"); return;
-                case GameIni.Outcome.AlreadySet: log("network key: [System] NetworkLayerDLL already names our DLL"); return;
-            }
-            if (!ReplaceFile(ini, output, gameDir, realGame)) { log($"network key: could not write {GameIniName}, multiplayer off"); return; }
-            log("network key: set [System] NetworkLayerDLL");
+                switch (GameIni.SetKey(bytes, "System", "NetworkLayerDLL", NetDllName, NetKeyIsOurs, out byte[] output))
+                {
+                    case GameIni.Outcome.Foreign: note = "network key: [System] NetworkLayerDLL names another DLL, left alone; multiplayer off"; return null;
+                    case GameIni.Outcome.AlreadySet: note = "network key: [System] NetworkLayerDLL already names our DLL"; return null;
+                }
+                return output;
+            }, log);
+            if (note != null) log(note);
+            else if (r == EditResult.Written) log("network key: set [System] NetworkLayerDLL");
+            else if (r != EditResult.Unchanged) log($"network key: could not write {GameIniName}, multiplayer off");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -300,12 +356,17 @@ public static class ModInstaller
         try
         {
             if (!File.Exists(ini)) return;
-            if (new FileInfo(ini).Attributes.HasFlag(FileAttributes.ReparsePoint)) { log($"network key: {GameIniName} is a link, left alone"); return; }
             string? realGame = Native.FinalDirectoryPath(gameDir);
             if (realGame == null) { log("network key: game folder path not resolved, left alone"); return; }
-            var o = GameIni.ClearKey(File.ReadAllBytes(ini), "System", "NetworkLayerDLL", NetKeyIsOurs, out byte[] output);
-            if (o != GameIni.Outcome.Cleared) { log("network key: NetworkLayerDLL does not name our DLL, left as is"); return; }
-            log(ReplaceFile(ini, output, gameDir, realGame) ? "network key: cleared [System] NetworkLayerDLL" : $"network key: could not write {GameIniName}");
+            bool notOurs = false;
+            var r = EditInPlace(ini, realGame, bytes =>
+            {
+                if (GameIni.ClearKey(bytes, "System", "NetworkLayerDLL", NetKeyIsOurs, out byte[] output) != GameIni.Outcome.Cleared) { notOurs = true; return null; }
+                return output;
+            }, log);
+            if (notOurs) log("network key: NetworkLayerDLL does not name our DLL, left as is");
+            else if (r == EditResult.Written) log("network key: cleared [System] NetworkLayerDLL");
+            else if (r != EditResult.Unchanged) log($"network key: could not write {GameIniName}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

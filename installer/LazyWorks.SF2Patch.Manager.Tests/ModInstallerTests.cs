@@ -499,4 +499,131 @@ public sealed class ModInstallerTests : IDisposable
         ModInstaller.Uninstall(dir, null, null);
         Assert.Equal(before, GameIniOf(dir));
     }
+
+    // --- StrikeFighters2.ini is edited in place through one handle, never deleted ---
+
+    static string Sddl(string path) => new FileInfo(path).GetAccessControl().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access);
+
+    [Fact]
+    public void Network_key_edit_keeps_creation_time_attributes_acl_and_the_other_bytes()
+    {
+        string dir = NetGame();
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        var fi = new FileInfo(ini);
+        var sec = fi.GetAccessControl();
+        sec.AddAccessRule(new System.Security.AccessControl.FileSystemAccessRule(
+            new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.BuiltinGuestsSid, null),
+            System.Security.AccessControl.FileSystemRights.ReadData, System.Security.AccessControl.AccessControlType.Allow));
+        fi.SetAccessControl(sec);
+        File.SetAttributes(ini, FileAttributes.Hidden | FileAttributes.Archive);
+        File.SetCreationTimeUtc(ini, new DateTime(2013, 7, 1, 12, 0, 0, DateTimeKind.Utc));
+        string aclBefore = Sddl(ini);
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat")));
+        Assert.Equal(StockGameIni.Replace("NetworkLayerDLL=", "NetworkLayerDLL=LazySF2PatchNet"), GameIniOf(dir));
+        Assert.Equal(new DateTime(2013, 7, 1, 12, 0, 0, DateTimeKind.Utc), File.GetCreationTimeUtc(ini));
+        Assert.True(File.GetAttributes(ini).HasFlag(FileAttributes.Hidden));
+        Assert.Equal(aclBefore, Sddl(ini));
+        ModInstaller.Uninstall(dir, null, null);
+        Assert.Equal(StockGameIni, GameIniOf(dir));
+        Assert.Equal(new DateTime(2013, 7, 1, 12, 0, 0, DateTimeKind.Utc), File.GetCreationTimeUtc(ini));
+        Assert.True(File.GetAttributes(ini).HasFlag(FileAttributes.Hidden));
+        Assert.Equal(aclBefore, Sddl(ini));
+    }
+
+    [Theory]
+    [InlineData("extend")]
+    [InlineData("write")]
+    [InlineData("flush")]
+    public void A_failing_ini_write_leaves_the_old_content_and_says_so(string failAt)
+    {
+        string dir = NetGame();
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        byte[] before = File.ReadAllBytes(ini);
+        var log = new List<string>();
+        var oldSink = ModInstaller.LogSink; ModInstaller.LogSink = log.Add;
+        ModInstaller.InPlaceStep = step => { if (step == failAt) throw new IOException("disk full"); };
+        try
+        {
+            Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat")));
+        }
+        finally { ModInstaller.LogSink = oldSink; ModInstaller.InPlaceStep = null; }
+        Assert.Equal(before, File.ReadAllBytes(ini));
+        Assert.Contains(log, l => l.Contains("could not set NetworkLayerDLL") || l.Contains("could not write"));
+    }
+
+    [Fact]
+    public void A_failing_ini_write_when_the_file_shrinks_leaves_the_old_content()
+    {
+        string dir = NetGame(StockGameIni.Replace("NetworkLayerDLL=", "NetworkLayerDLL=LazySF2PatchNet"));
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        byte[] before = File.ReadAllBytes(ini);
+        ModInstaller.InPlaceStep = step => { if (step == "flush") throw new IOException("disk full"); };
+        try { ModInstaller.Uninstall(dir, null, null); }
+        finally { ModInstaller.InPlaceStep = null; }
+        Assert.Equal(before, File.ReadAllBytes(ini));
+    }
+
+    [Fact]
+    public void EditInPlace_refuses_a_file_whose_real_parent_is_not_the_expected_folder()
+    {
+        string dir = NetGame();
+        string other = Path.Combine(_root, "other");
+        Directory.CreateDirectory(other);
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        byte[] before = File.ReadAllBytes(ini);
+        var log = new List<string>();
+        var r = ModInstaller.EditInPlace(ini, other, b => [1, 2, 3], log.Add);
+        Assert.Equal(ModInstaller.EditResult.Refused, r);
+        Assert.Equal(before, File.ReadAllBytes(ini));
+    }
+
+    [Fact]
+    public void EditInPlace_refuses_a_link_at_the_files_own_name()
+    {
+        string dir = NetGame();
+        string target = Path.Combine(_root, "target.ini");
+        File.WriteAllText(target, "target");
+        string link = Path.Combine(dir, "link.ini");
+        try { File.CreateSymbolicLink(link, target); }
+        catch (Exception e) when (e is UnauthorizedAccessException or IOException) { return; }  // no symlink right on this machine
+        var r = ModInstaller.EditInPlace(link, dir, b => [1, 2, 3], _ => { });
+        Assert.Equal(ModInstaller.EditResult.Refused, r);
+        Assert.Equal("target", File.ReadAllText(target));
+    }
+
+    [Fact]
+    public void EditInPlace_refuses_a_file_inside_a_linked_folder()
+    {
+        string dir = NetGame();
+        string elsewhere = Path.Combine(_root, "elsewhere");
+        Directory.CreateDirectory(elsewhere);
+        File.WriteAllText(Path.Combine(elsewhere, "StrikeFighters2.ini"), "x");
+        string link = MakeJunctionAt(Path.Combine(_root, "viajunction"), elsewhere);
+        var r = ModInstaller.EditInPlace(Path.Combine(link, "StrikeFighters2.ini"), dir, b => [1], _ => { });
+        Assert.Equal(ModInstaller.EditResult.Refused, r);
+        Assert.Equal("x", File.ReadAllText(Path.Combine(elsewhere, "StrikeFighters2.ini")));
+    }
+
+    [Fact]
+    public void A_read_only_ini_is_left_alone_and_logged()
+    {
+        string dir = NetGame();
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        File.SetAttributes(ini, FileAttributes.ReadOnly);
+        byte[] before = File.ReadAllBytes(ini);
+        var log = new List<string>();
+        var old = ModInstaller.LogSink; ModInstaller.LogSink = log.Add;
+        try { Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat"))); }
+        finally { ModInstaller.LogSink = old; File.SetAttributes(ini, FileAttributes.Normal); }
+        Assert.Equal(before, File.ReadAllBytes(ini));
+        Assert.Contains(log, l => l.Contains("multiplayer off"));
+    }
+
+    [Fact]
+    public void EditInPlace_returns_unchanged_when_the_transform_has_nothing_to_write()
+    {
+        string dir = NetGame();
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        Assert.Equal(ModInstaller.EditResult.Unchanged, ModInstaller.EditInPlace(ini, dir, b => null, _ => { }));
+    }
 }
