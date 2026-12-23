@@ -45,6 +45,10 @@ int __cdecl h_target(int x) {
 
 int __cdecl h_multi(int) { return 1000; }
 
+// A table whose module lookup the test program controls: the image of a stale record is "gone" or "back at the same base".
+const void* g_stale_base = nullptr;
+nd::HookTable g_stale_hooks(nd::minhook_backend(), [](const std::wstring&) { return g_stale_base; });
+
 }  // namespace
 
 extern "C" {
@@ -88,6 +92,14 @@ __declspec(dllexport) int __cdecl life_multi_on(void** targets, int n) {
 }
 __declspec(dllexport) int __cdecl life_multi_off() { return static_cast<int>(g_hooks.disable_all()); }
 __declspec(dllexport) int __cdecl life_multi_shutdown() { return static_cast<int>(g_hooks.shutdown()); }
+
+/// <summary>The stale-record exports: a table with a controlled module base (null = the image is gone).</summary>
+__declspec(dllexport) void __cdecl life_stale_set_base(void* base) { g_stale_base = base; }
+__declspec(dllexport) int __cdecl life_stale_add(void* target, void* base) {
+    void* orig = nullptr;
+    return g_stale_hooks.add(L"stale.dll", base, target, reinterpret_cast<void*>(&h_multi), &orig, "stale target") ? 1 : 0;
+}
+__declspec(dllexport) int __cdecl life_stale_shutdown() { return static_cast<int>(g_stale_hooks.shutdown()); }
 
 __declspec(dllexport) void __cdecl life_arm_exit() { InterlockedExchange(&g_exit_inside, 1); }
 __declspec(dllexport) long __cdecl life_hits() { return g_hits; }

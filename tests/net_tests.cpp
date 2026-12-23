@@ -21203,6 +21203,158 @@ struct NdFakeBackend final : LazyWorks::SF2Patch::netdll::HookBackend {
     bool remove(void* target) override { calls.push_back("remove " + t(target)); return true; }
 };
 
+/// <summary>MinHook as far as the table sees it: one entry per target, an entry made twice answers ALREADY_CREATED, removing or disabling an
+/// enabled entry writes to the target (counted in writes), a removal of a disabled one does not. The entries outlive the table's records.</summary>
+struct NdMinHookModel final : LazyWorks::SF2Patch::netdll::HookBackend {
+    std::map<void*, bool> entries;  // target -> enabled
+    std::vector<void*> writes;      // every target the library wrote to
+    bool is_init = false;
+    int inits = 0, uninits = 0;
+    const char* status = "MH_OK";
+    const char* last_status() const override { return status; }
+    bool ok() { status = "MH_OK"; return true; }
+    bool no(const char* s) { status = s; return false; }
+    bool initialize() override { if (is_init) return no("MH_ERROR_ALREADY_INITIALIZED"); is_init = true; ++inits; return ok(); }
+    bool uninitialize() override {
+        if (!is_init) return no("MH_ERROR_NOT_INITIALIZED");
+        for (auto& e : entries) if (e.second) writes.push_back(e.first);
+        entries.clear();
+        is_init = false;
+        ++uninits;
+        return ok();
+    }
+    bool create(void* target, void*, void**) override {
+        if (!is_init) return no("MH_ERROR_NOT_INITIALIZED");
+        if (entries.count(target)) return no("MH_ERROR_ALREADY_CREATED");
+        entries[target] = false;
+        return ok();
+    }
+    bool enable(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (!it->second) { writes.push_back(target); it->second = true; }
+        return ok();
+    }
+    bool disable(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (it->second) { writes.push_back(target); it->second = false; }
+        return ok();
+    }
+    bool disable_many(const std::vector<void*>& targets, std::vector<void*>& refused) override {
+        for (void* t : targets) if (!disable(t)) refused.push_back(t);
+        return true;
+    }
+    bool remove(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (it->second) writes.push_back(target);
+        entries.erase(it);
+        return ok();
+    }
+    size_t writes_to(void* t) const { return static_cast<size_t>(std::count(writes.begin(), writes.end(), t)); }
+};
+
+/// <summary>Stale hook records are kept across visits: MinHook still knows their targets, so a module that comes back at the old base finds its hook.</summary>
+void netdll_stale_records_tests() {
+    tprintf("netdll stale hook records\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    const void* a = reinterpret_cast<void*>(0x10000000);
+    auto* t1 = reinterpret_cast<void*>(0x10001000);
+    auto* t2 = reinterpret_cast<void*>(0x10002000);
+    void* orig = nullptr;
+    std::map<std::wstring, const void*> loaded;
+    auto resolver = [&](const std::wstring& n) -> const void* {
+        auto it = loaded.find(n);
+        return it == loaded.end() ? nullptr : it->second;
+    };
+    {  // visit 1 hooks, the module is unloaded, shutdown, visit 2: init, the module is back at the same base, add
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1"), "stale keep: the first hook is made");
+        loaded.clear();
+        expect(ht.shutdown() == 1, "stale keep: shutdown counts the record of the unloaded image");
+        expect(ht.size() == 1 && mh.is_init && mh.entries.count(t1) == 1 && mh.writes_to(t1) == 1 && mh.uninits == 0,
+               "stale keep: the record stays, the library stays initialised, nothing was written to the gone image");
+        expect(ht.initialize() && mh.inits == 1, "stale keep: the second visit's init finds the library running");
+        loaded = {{L"a.dll", a}};
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again"), "stale keep: the module back at the same base is hooked (no ALREADY_CREATED)");
+        expect(ht.size() == 1 && mh.entries.size() == 1 && mh.entries[t1], "stale keep: one record and one entry, enabled");
+        expect(ht.shutdown() == 0 && mh.uninits == 1 && mh.entries.empty() && ht.size() == 0, "stale keep: with nothing stale left the library is uninitialised");
+    }
+    {  // two shutdowns in a row, then the module is back
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        expect(ht.shutdown() == 1, "stale x2: the first shutdown keeps the record");
+        ht.initialize();
+        expect(ht.disable_all() == 1, "stale x2: the next visit's disable_all counts the kept record as stale");
+        expect(ht.shutdown() == 1 && ht.size() == 1 && mh.entries.count(t1) == 1 && mh.uninits == 0, "stale x2: the second shutdown keeps it again, still no write");
+        expect(mh.writes_to(t1) == 1, "stale x2: still only the write of the enable");
+        loaded = {{L"a.dll", a}};
+        ht.initialize();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 third visit") && ht.size() == 1, "stale x2: the third visit hooks the target");
+        expect(ht.shutdown() == 0 && mh.entries.empty(), "stale x2: and it is removed cleanly");
+    }
+    {  // a kept record whose module is back but not hooked again: shutdown removes it
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        loaded = {{L"a.dll", a}};
+        ht.initialize();
+        expect(ht.shutdown() == 0 && ht.size() == 0 && mh.entries.empty() && mh.uninits == 1, "stale back: the image is back, its record is removed and the library uninitialised");
+    }
+    {  // many visits: the records do not pile up
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        bool ok = true;
+        for (int visit = 0; visit < 200; ++visit) {
+            loaded = {{L"a.dll", a}};
+            ht.initialize();
+            ok = ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.add(L"a.dll", a, t2, nullptr, &orig, "t2") && ok;
+            ok = ht.size() == 2 && ok;
+            loaded.clear();
+            ok = ht.disable_all() == 2 && ok;
+            ok = ht.shutdown() == 2 && ok;
+            ok = ht.size() == 2 && mh.entries.size() == 2 && ok;
+        }
+        expect(ok, "stale visits: 200 visits of an unloaded module keep two records and two entries");
+    }
+    {  // the address now belongs to another module: the refusal stays, nothing is written (MinHook has no way to drop an enabled entry without writing)
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        ht.initialize();
+        loaded = {{L"other.dll", a}};
+        const size_t writes = mh.writes.size();
+        HookResult r = ht.add_quiet(L"other.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_ALREADY_CREATED" && mh.writes.size() == writes && ht.size() == 1,
+               "stale other: another module at the address is refused, the entry and the record stay, no write to its code");
+        expect(ht.add(L"other.dll", a, t2, nullptr, &orig, "t2 of the other module") && ht.size() == 2, "stale other: its other targets are hooked");
+    }
+    {  // remove() of a stale record keeps it too
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded[L"a.dll"] = reinterpret_cast<void*>(0x30000000);
+        const size_t writes = mh.writes.size();
+        ht.remove(L"a.dll", a, t1);
+        expect(mh.writes.size() == writes && ht.size() == 1 && mh.entries.count(t1) == 1, "stale remove: no write, and the record stays so a later add at the old base replaces it");
+        loaded[L"a.dll"] = a;
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1, "stale remove: the module back at the old base is hooked");
+    }
+}
+
 void netdll_modules_tests() {
     tprintf("netdll modules\n");
     using namespace LazyWorks::SF2Patch::netdll;
@@ -21230,7 +21382,7 @@ void netdll_modules_tests() {
         loaded.erase(L"b.dll");  // b.dll is gone
         be.calls.clear();
         expect(ht.disable_all() == 2 && be.calls.empty(), "hooks: disable touches neither a moved nor a freed image");
-        expect(ht.shutdown() == 2 && be.calls.empty() && ht.size() == 0, "hooks: shutdown touches no stale target and does not uninitialise the library");
+        expect(ht.shutdown() == 2 && be.calls.empty() && ht.size() == 2, "hooks: shutdown touches no stale target, keeps its record and does not uninitialise the library");
     }
     {
         NdFakeBackend be;
@@ -21409,12 +21561,12 @@ void netdll_modules_tests() {
         loaded[L"a.dll"] = b;  // the module was freed and loaded again elsewhere
         be.calls.clear();
         ht.remove(L"a.dll", a, t1);
-        expect(be.calls.empty() && ht.size() == 0, "remove: the base given is not the module's base now: the stale record is forgotten without a write");
+        expect(be.calls.empty() && ht.size() == 1, "remove: the base given is not the module's base now: no write, the stale record stays");
         loaded.erase(L"a.dll");
         ht.add(L"", nullptr, t3, nullptr, &orig, "own function");
         be.calls.clear();
         ht.remove(L"", nullptr, t3);
-        expect(be.calls.size() == 2 && ht.size() == 0, "remove: a target outside any game image is always touched");
+        expect(be.calls.size() == 2 && ht.size() == 1, "remove: a target outside any game image is always touched (only the stale record is left)");
         loaded[L"a.dll"] = a;
     }
     {  // a quiet add: no log of its own, the library's status text for the caller
@@ -21623,6 +21775,21 @@ void netdll_batch_hooks_tests() {
         const int want2[4] = {5, 8, 13, 18};
         for (int i = 0; i < 4; ++i) restored = restored && fn[i](2) == want2[i] && std::memcmp(before[i], targets[i], 16) == 0;
         expect(restored, "batch hooks: after the removal the targets are untouched");
+    }
+    // A stale record in the real MinHook: the image is gone at shutdown, comes back at the same base, and the target is hooked again.
+    auto st_base = reinterpret_cast<void(__cdecl*)(void*)>(GetProcAddress(h, "life_stale_set_base"));
+    auto st_add = reinterpret_cast<int(__cdecl*)(void*, void*)>(GetProcAddress(h, "life_stale_add"));
+    auto st_shut = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_stale_shutdown"));
+    expect(st_base && st_add && st_shut, "stale hooks (real MinHook): the exports are there");
+    if (st_base && st_add && st_shut) {
+        void* base = reinterpret_cast<void*>(0x10000000);
+        st_base(base);
+        expect(st_add(targets[0], base) == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): the hook is made");
+        st_base(nullptr);  // the image is gone
+        expect(st_shut() == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): shutdown keeps the stale record and writes nothing to the target");
+        st_base(base);  // back at the same base
+        expect(st_add(targets[0], base) == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): the same base again is hooked, MinHook does not answer ALREADY_CREATED");
+        expect(st_shut() == 0 && fn[0](1) == 3 && std::memcmp(before[0], targets[0], 16) == 0, "stale hooks (real MinHook): the removal restores the target");
     }
     FreeLibrary(h);
 }
@@ -22308,6 +22475,7 @@ const Group kGroups[] = {
     LZ_GROUP(netdll_lifecycle_tests, 1, 0),
     LZ_GROUP(netdll_release_gate_tests, 1, 0),
     LZ_GROUP(netdll_modules_tests, 1, 0),
+    LZ_GROUP(netdll_stale_records_tests, 1, 0),
     LZ_GROUP(netdll_lifetime_tests, 13, 0),
     LZ_GROUP(netdll_batch_hooks_tests, 1, 0),
     LZ_GROUP(menu_code_stack_tests, 1, 0),

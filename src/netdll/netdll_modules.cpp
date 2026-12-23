@@ -86,7 +86,9 @@ HookResult HookTable::add_impl(const std::wstring& module, const void* base, voi
     // (it would answer "already created"): the old record goes first.
     for (auto it = records_.begin(); it != records_.end(); ++it) {
         if (it->target != target) continue;
-        if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) {  // its image is gone and another module sits at the address
+        // Its image is gone and another module sits at the address. MinHook cannot drop an enabled entry without writing the
+        // original bytes back to the target, which would overwrite the other module's code: the refusal stays.
+        if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) {
             if (what) {
                 std::string old_name;
                 for (wchar_t c : it->module) old_name += c < 0x80 ? static_cast<char>(c) : '?';
@@ -132,8 +134,8 @@ void HookTable::remove(const std::wstring& module, const void* base, void* targe
         if (module.empty() || may_touch(classify_target(base, now))) {
             if (it->enabled) backend_.disable(target);
             backend_.remove(target);
-        }
-        records_.erase(it);
+            records_.erase(it);
+        }  // else the image is gone: no write, and the record stays because MinHook's entry does
         return;
     }
 }
@@ -175,25 +177,27 @@ size_t HookTable::disable_all() {
 }
 
 size_t HookTable::shutdown() {
-    size_t stale = 0;
+    size_t kept = 0;
     with_bases([&](const Bases& bases) {
         size_t stale_enabled = 0;
         disable_batch(bases, stale_enabled);  // the removal below then has nothing to suspend threads for
-        for (auto& r : records_) {
-            if (!may_touch(state_of(r, bases))) { ++stale; continue; }
+        // A record of an image that is gone or moved stays: MinHook still has its entry, and a module that comes back at the old
+        // base must find its record (add replaces it) instead of an ALREADY_CREATED answer.
+        std::erase_if(records_, [&](const HookRecord& r) {
+            if (!may_touch(state_of(r, bases))) { ++kept; return false; }
             backend_.remove(r.target);
-        }
-        records_.clear();
+            return true;
+        });
         if (initialized_) {
-            if (stale == 0) {
+            if (kept == 0) {
                 backend_.uninitialize();
                 initialized_ = false;
             } else {
-                LOG("netdll: %zu hook record(s) of unloaded images; the hook library is left initialised", stale);
+                LOG("netdll: %zu hook record(s) of unloaded images kept; the hook library is left initialised", kept);
             }
         }
     });
-    return stale;
+    return kept;
 }
 
 void ModuleHandlers::add(const std::wstring& name, Handler fn) {

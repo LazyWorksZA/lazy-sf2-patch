@@ -88,7 +88,8 @@ const void* loaded_base_of(const std::wstring& module);
 
 /// <summary>
 /// Every hook the DLL made, with the module and base it was made in. Disable, remove and uninitialise act only on
-/// targets whose module still has the same base; the others are forgotten without a write.
+/// targets whose module still has the same base. The record of an image that is gone or moved is kept without a write, because
+/// MinHook still has its entry (marked enabled): a module back at the same base replaces it on the next add.
 ///
 /// Lock order (a hook is made inside the module-load notification, which holds the loader lock; MinHook suspends other
 /// threads while it hooks): loader lock, then the handler mutex of netdll_main.cpp, then the unloader's mutex, then this
@@ -115,18 +116,21 @@ public:
     HookResult add_quiet(const std::wstring& module, const void* base, void* target, void* detour, void** original);
     /// <summary>
     /// Removes a hook left by an earlier image or call. base is the base the hook was made in; the hook is written to only
-    /// if the module is still loaded at that base. A stale record is forgotten without a write; no record: nothing happens, silently.
+    /// if the module is still loaded at that base. A stale record stays, without a write; no record: nothing happens, silently.
     /// </summary>
     void remove(const std::wstring& module, const void* base, void* target);
     /// <summary>
     /// Disables the hooks whose image is still the same one, all in one go (one suspension of the other threads), and logs
-    /// how many and how long. Returns how many are stale (not touched).
+    /// how many and how long. Returns how many are stale (not touched): records of images that are gone or moved, including those kept
+    /// from earlier visits; the same number is in the log line.
     /// </summary>
     size_t disable_all();
     /// <summary>
-    /// Removes the hooks of images that are still the same, forgets the others, and uninitialises the library only
-    /// when no stale record was left (the library would write to the stale targets while it uninitialises).
-    /// Returns the number of stale records.
+    /// Removes the hooks of images that are still the same, keeps the records of the others (see above), and uninitialises the library
+    /// only when no stale record is left (the library would write to the stale targets while it uninitialises).
+    /// Returns the number of stale records kept. A later add of a target with a kept record at the same module and base replaces it;
+    /// the records are one per target, so they do not grow over visits. A kept record's address that another module now holds
+    /// is refused by add (MinHook has no call that drops an enabled entry without writing to its target).
     /// </summary>
     size_t shutdown();
     size_t size() const;
