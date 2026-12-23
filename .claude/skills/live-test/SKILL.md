@@ -16,8 +16,8 @@ Rules first (see AGENTS.md): test on the original install only, never a copy; ne
 ## Build and install
 
 ```powershell
-.\build.ps1                       # output build\Release\winmm.dll, no warnings allowed
-.\scripts\install.ps1             # copies winmm.dll, writes lazysf2.manifest.txt
+.\build.ps1                       # output build\Release\winmm.dll and build\Release\net\LazySF2PatchNet.dll, no warnings allowed
+.\scripts\install.ps1             # copies winmm.dll, the exporter and the netcode DLL, writes lazysf2.manifest.txt
 ```
 
 Run `.\scripts\uninstall.ps1` when done unless the owner wants the mod left in place.
@@ -53,6 +53,7 @@ It exits 2 if Tacview is already running. It prints add-on lines from the newest
 
 Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not next to `winmm.dll`).
 
+- Multiplayer is in the netcode DLL (`Core\LazySF2PatchNet.dll`), which the game loads when Multiplayer is pressed and unloads at the main menu: its lines in `lazysf2.log` start with `netdll:` or are the group's own (`lobby:`, `world:`, `brief:`). winmm.dll logs only the Multiplayer button gate (`menu: ...`). A lobby that does not open: look for `netdll:` lines and `lobby: available ... in <dll>` first.
 - Host and client: use the Multiplayer screen (Host with a session password; Join with the same password). The old `LAZYSF2_HOST` and `LAZYSF2_CONNECT` modes are gone.
 - `lazysf2-bot` needs `--password TEXT` (or `LAZYSF2_PASSWORD` in its environment) in every mode from v5.
 - Synthetic peer: `build\Release\tools\lazysf2-bot.exe --host 127.0.0.1:7777 --script straight|orbit|breaks|climb [--duration S --loss P --jitter MS --config HEX --gear up|down]`. Use `--serve`, `--script formation` and `--lag` where `lazysf2-bot` usage lists them.
