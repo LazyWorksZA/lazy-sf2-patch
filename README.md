@@ -13,7 +13,7 @@ These are quality-of-life mods for **Strike Fighters 2**, the merged install wit
 - **Control bindings stay on their own device** (always on): a stick or HOTAS that is missing at start-up, or plugged into another port, no longer moves your bindings to the wrong device. A known device works as soon as you plug it in, also during a flight.
 - **Fixes:** Alt-Tab back into Fullscreen works again (a stock bug), display scaling other than 100% no longer breaks the picture, the Windows key works in Borderless, and lock/unlock recovers. Control bindings also stay on their own device when a stick is missing or plugged in later. Borderless also works with anti-aliasing and with OBS Game Capture, and does not hang while a campaign or mission is created or saved.
 - **Background mode** (Borderless only, set by hand in `Options.ini`, `[OtherOptions] BackgroundMode`): `1` keeps the game running when its window loses focus, `2` also keeps the sound. `0`, the default, pauses as stock.
-- **Installer:** a normal MSI wizard (license and third-party notices included) that copies two DLLs (`winmm.dll` into the game folder, `LazySF2PatchTacview.dll` into its `Core` folder) and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
+- **Installer:** a normal MSI wizard (license and third-party notices included) that copies the mod (`winmm.dll` into the game folder, `LazySF2PatchTacview.dll` and the multiplayer DLL `LazySF2PatchNet.dll` into its `Core` folder, and the lobby screens `LazySF2PatchLobby.cat` into its `Menu` folder) and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
 - **Coming: multiplayer.** Co-op single missions over the network, with a lobby, a shared briefing and seats in any friendly flight. It is in test as the 1.3.0 alphas (pre-releases on the [Releases](../../releases) page). See `docs/SF2 Network Layer — Claude Code Brief.md`.
 
 > **Status:** 1.2.5 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
@@ -22,7 +22,7 @@ This project is not affiliated with or endorsed by Third Wire Productions. It co
 
 ## How it works
 
-The mod is `winmm.dll`, placed next to `StrikeFighters2.exe`, plus the Tacview recorder `LazySF2PatchTacview.dll` in the game's `Core` folder, which the game loads itself.
+The mod is `winmm.dll`, placed next to `StrikeFighters2.exe`, plus two DLLs in the game's `Core` folder that the game loads itself: the Tacview recorder `LazySF2PatchTacview.dll`, and the multiplayer DLL `LazySF2PatchNet.dll` (with the lobby screens in `Menu\LazySF2PatchLobby.cat`), which the game loads when you press Multiplayer.
 - It forwards every `winmm` function to the real Windows DLL.
 - It uses [MinHook](https://github.com/TsudaKageyu/minhook) to adjust the game at runtime. The game's files on disk are never changed.
 - **Borderless.** SF2 already creates a monitor-sized popup window. It enters exclusive fullscreen only through DXGI (`SetFullscreenState`), and the mod suppresses that. It also removes the window's "always on top" flag and turns off Alt+Enter.
@@ -57,7 +57,7 @@ The release notes also list each file's SHA-256.
 
 | Path | Contents |
 |---|---|
-| `src/` | The mod: winmm proxy (`proxy/`), hooks (`hooks/`), config and logging |
+| `src/` | The mod: winmm proxy (`proxy/`), hooks (`hooks/`), the multiplayer DLL (`netdll/`, `net/`), the Tacview recorder (`exporter/`), config and logging |
 | `installer/` | The headless Lazy SF2 Patch helper (C#, Velopack install/uninstall hooks), installer texts, and `build-installer.ps1` |
 | `scripts/` | Install and uninstall for development, using a file manifest |
 | `tools/` | The winmm proxy generator, the `.cat` unpacker, Ghidra scripts, Process Monitor helpers, and the unattended test driver |

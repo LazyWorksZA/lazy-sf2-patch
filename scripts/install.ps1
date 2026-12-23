@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Development install: copies the built winmm.dll next to StrikeFighters2.exe and records every
+  Development install: copies the built winmm.dll next to StrikeFighters2.exe, the Tacview recorder and the netcode DLL into Core, the lobby archive into Menu, and records every
   file the mod may create in lazysf2.manifest.txt, so uninstall.ps1 can remove exactly those files.
   Players use the MSI from installer\build-installer.ps1 instead. All settings are in the game's
   Options (Graphics: Display Mode, Screen; Controls: Mouse Pointer).
@@ -33,7 +33,7 @@ if (-not (Test-Path (Split-Path $exporterDst))) { throw "$(Split-Path $exporterD
 
 $netSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\net\LazySF2PatchNet.dll"
 if (-not (Test-Path $netSrc)) { throw "Build output not found: $netSrc (run .\build.ps1 first)" }
-# The lobby archive is built by a later step; skipped quietly while the build has none.
+# The lobby archive is built with the mod; skipped quietly if a build has none.
 $catSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\LazySF2PatchLobby.cat"
 
 Copy-Item $src $dst -Force
