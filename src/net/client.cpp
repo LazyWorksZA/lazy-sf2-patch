@@ -833,8 +833,11 @@ void maybe_connect(void* /*player*/, double wall) {
 }
 
 // The shared world's stream (T6): applied on the player's step, after the session's own messages.
+net::WorldPacket* g_world_buf = nullptr;  // allocated on the first pump of a session, freed by client_free_objects()
+
 void pump_world() {
-    static net::WorldPacket* buf = new (std::nothrow) net::WorldPacket[16];
+    if (!g_world_buf) g_world_buf = new (std::nothrow) net::WorldPacket[16];
+    net::WorldPacket* const buf = g_world_buf;
     if (!buf || !g_snap_ok) return;
     for (int round = 0; round < 4; ++round) {
         const size_t n = g_core->poll_world(buf, 16);
@@ -1027,6 +1030,19 @@ bool client_connect_target(char* host, size_t cap, uint16_t* port) {
     std::snprintf(host, cap, "%s", g_host);
     *port = g_port;
     return true;
+}
+
+void client_free_objects() {
+    if (g_running.load()) return;  // a session is running: nothing to free
+    if (g_stream) g_stream->join();
+    delete g_core;  // joined by client_session_stop
+    delete g_stream;
+    delete[] g_rm;
+    delete[] g_world_buf;
+    g_core = nullptr;
+    g_stream = nullptr;
+    g_rm = nullptr;
+    g_world_buf = nullptr;
 }
 
 void client_shutdown() {

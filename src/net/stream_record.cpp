@@ -112,6 +112,11 @@ void StreamWriter::close(bool wait_and_detach) {
     thread_.detach();
 }
 
+void StreamWriter::join() {
+    close(false);
+    join_previous();
+}
+
 // The writer thread was killed (process exit). Appends the ring's records, up to the cap, and closes the file.
 // Bounded: the ring holds at most kRingCap records (about 1 MB). Whatever the dead thread had in its own buffer
 // (at most 32 KB, or 200 ms of records) is lost.

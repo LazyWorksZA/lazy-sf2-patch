@@ -52,7 +52,8 @@ uint16_t g_port = 0;
 char g_callsign[17] = "HOST";  // LAZYSF2_CALLSIGN, printable ASCII; the wire field keeps 15 characters
 
 // The big objects live on the heap, created by the first lobby session (as globals
-// they would bloat the DLL's .data). Never freed: a destructor at DLL unload could join a thread under the loader lock.
+// they would bloat the DLL's .data). Freed by host_free_objects(), after the session's threads are joined, never by a
+// destructor at DLL unload (that could join a thread under the loader lock).
 net::HostCore* g_core = nullptr;
 // The published mission (T5), kept here because it can come before the core exists.
 std::mutex g_mission_mx;
@@ -1166,6 +1167,20 @@ void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t
         "host flies member %d; %zu friendly flights with %zu seats",
         static_cast<unsigned long>(id), n, static_cast<unsigned long>(raw), flight, members, host_member,
         flights.size(), seats);
+}
+
+void host_free_objects() {
+    if (g_running.load()) return;  // a session is running: nothing to free
+    if (g_core) g_core->stop(false);  // joined already by host_session_stop; a second stop is a no-op
+    if (g_stream) g_stream->join();
+    delete g_peers;  // refers to the core
+    delete g_core;
+    delete g_stream;
+    delete[] g_av;
+    g_peers = nullptr;
+    g_core = nullptr;
+    g_stream = nullptr;
+    g_av = nullptr;
 }
 
 void host_shutdown() {

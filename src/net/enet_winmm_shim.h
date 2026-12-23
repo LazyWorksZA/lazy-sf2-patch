@@ -7,6 +7,10 @@ namespace LazyWorks::SF2Patch::enet_shim {
 /// enet_winmm_shim.cpp provides it: winmm.dll gives the proxy's handle, the netcode DLL loads the system copy by full path.</summary>
 HMODULE real_winmm();
 
+/// <summary>Drops the function addresses the shim looked up, so the next ENet call looks them up again. For a DLL that lets go of
+/// its real_winmm() handle (the netcode DLL, after its ENet threads are joined).</summary>
+void forget_real_winmm();
+
 /// <summary>Milliseconds from a performance counter reading, wrapping at 32 bits like timeGetTime. Used when there is no
 /// real winmm. Splits seconds and remainder so a large count does not overflow. A zero frequency gives 0.</summary>
 constexpr DWORD ms_from_qpc(long long freq, long long count) {

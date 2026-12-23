@@ -4,7 +4,10 @@
 // until the thread is gone, whatever the game does with the DLL meanwhile.
 #include <windows.h>
 
+#include <atomic>
+#include <chrono>
 #include <functional>
+#include <new>
 #include <utility>
 
 namespace LazyWorks::SF2Patch::module_thread {
@@ -19,6 +22,7 @@ struct Ops {
 namespace detail {
 
 inline void anchor() {}  // an address inside this image
+inline std::atomic<int> g_running{0};  // jobs started and not yet finished in this image
 
 struct Job {
     HMODULE module;
@@ -29,6 +33,8 @@ struct Job {
 __declspec(noinline) inline void run_job(Job* j) {
     std::function<void()> work = std::move(j->work);
     work();
+    work = nullptr;  // the captures are destroyed here, before the job counts as finished
+    g_running.fetch_sub(1, std::memory_order_release);
 }
 
 inline DWORD WINAPI thread_proc(void* arg) {
@@ -57,6 +63,19 @@ inline const Ops& real_ops() {
     return ops;
 }
 
+/// <summary>The jobs of this image that have not finished yet (their threads may still be leaving).</summary>
+inline int running() { return detail::g_running.load(std::memory_order_acquire); }
+
+/// <summary>Waits until no job of this image is running, at most max_ms. True if none is left. Tidiness only: every job holds its own reference.</summary>
+inline bool wait_idle(unsigned max_ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(max_ms);
+    while (running() > 0) {
+        if (std::chrono::steady_clock::now() >= until) return false;
+        Sleep(2);
+    }
+    return true;
+}
+
 /// <summary>
 /// Runs work on a new thread that holds its own reference to this DLL. Returns false, with the reference dropped and the
 /// work not run, if the reference or the thread could not be made.
@@ -64,8 +83,14 @@ inline const Ops& real_ops() {
 inline bool start(std::function<void()> work, const Ops& ops = real_ops()) {
     HMODULE m = nullptr;
     if (!ops.take_module(&m)) return false;
-    auto* job = new detail::Job{m, std::move(work)};
+    detail::Job* job = new (std::nothrow) detail::Job{m, std::move(work)};
+    if (!job) {
+        ops.drop_module(m);
+        return false;
+    }
+    detail::g_running.fetch_add(1, std::memory_order_relaxed);
     if (!ops.start(&detail::thread_proc, job)) {
+        detail::g_running.fetch_sub(1, std::memory_order_relaxed);
         delete job;
         ops.drop_module(m);
         return false;

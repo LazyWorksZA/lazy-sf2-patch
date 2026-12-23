@@ -7,6 +7,8 @@
 #include <new>
 #include <thread>
 
+#include "net/module_thread.h"
+
 namespace LazyWorks::SF2Patch::net {
 namespace {
 
@@ -47,9 +49,7 @@ LookupResult lookup_name(const char* name, uint32_t* ip, const std::atomic<bool>
     if (!l) return LookupResult::Failed;
     std::snprintf(l->name, sizeof(l->name), "%s", name);
     l->fn = fn;
-    try {
-        std::thread([l] { run_lookup(l); }).detach();
-    } catch (...) {
+    if (!module_thread::start([l] { run_lookup(l); })) {  // the thread holds its own reference to this DLL
         l->result.store(2);
         release(l);  // the thread's reference
     }
