@@ -89,7 +89,7 @@ public:
     /// <summary>
     /// Ends the thread and joins it (never under the loader lock).
     /// </summary>
-    void stop(bool in_loader_lock);
+    void stop();
     /// <summary>Limits on connections before their password answer (call before start(); tests shorten them).</summary>
     void set_auth_limits(const AuthLimits& limits) { auth_limits_ = limits; }
 

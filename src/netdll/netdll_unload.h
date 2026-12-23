@@ -19,7 +19,7 @@ namespace LazyWorks::SF2Patch::netdll {
 
 /// <summary>What the DLL does for the actions that need its own state. Each may be empty.</summary>
 struct UnloadSteps {
-    std::function<void()> close_session;           // joins; never the loader-lock path
+    std::function<void()> close_session;           // joins; never under the loader lock
     std::function<void()> unregister_notification;
     std::function<void()> unmount_cat;             // game thread
 };

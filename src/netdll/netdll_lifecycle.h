@@ -7,7 +7,7 @@
 namespace LazyWorks::SF2Patch::netdll {
 
 enum class Action {
-    CloseSession,            // a live session is closed first (joins; never the loader-lock path)
+    CloseSession,            // a live session is closed first (joins; never under the loader lock)
     UnregisterNotification,  // the module-load notification
     DisableHooks,            // at once; the detours then pass through
     UnmountCat,              // on the game thread

@@ -19,7 +19,7 @@ void mp_on_modules_loaded();
 
 /// <summary>
 /// Ends multiplayer completely, on the game thread, from ExitDLL, with the DLL's detours already passing through. In order: closes
-/// an open session with joins (never the loader-lock path; gives the pilot's own difficulty back; removes the trackers; drops the
+/// an open session with joins (never under the loader lock; gives the pilot's own difficulty back; removes the trackers; drops the
 /// session pin), closes open lobby screens and popups and gives their menu services back, clears the step and clock callbacks, waits
 /// for the DLL's own workers, then frees the objects kept for the next session (host, client, world streams) and forgets the hook
 /// markers that the removal of the hooks makes stale. Safe with no session and when called twice; multiplayer can start again in the

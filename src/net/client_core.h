@@ -107,7 +107,7 @@ public:
     /// <summary>
     /// Ends the thread and joins it (a Bye queued by bye() just before still gets a short chance to go out).
     /// </summary>
-    void stop(bool in_loader_lock);
+    void stop();
 
     Phase phase() const { return phase_.load(std::memory_order_acquire); }
     /// <summary>The network thread has cleaned up (after Disconnected): stop() then joins at once.</summary>
