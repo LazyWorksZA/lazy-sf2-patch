@@ -380,25 +380,18 @@ uint32_t world_lobby_fetched_id();
 
 /// <summary>Reads LAZYSF2_PROBE_DIR (probe_dir.h) and, when the probe is on, starts the hotkey thread. Call from DllMain.</summary>
 void install_probe_hooks();
-/// <summary>DLL detach: waits at most 1 s for an automatic snapshot's writer thread, then leaves it. Not under any lock of ours.</summary>
-void probe_shutdown();
-/// <summary>Starts the tracker-based developer tools once the aircraft tracker is active.</summary>
-void probe_on_modules_loaded();
 
 /// <summary>
 /// Aircraft tracker (aircraft_track.cpp): runs on every module load and, whenever an AircraftObject.dll image
-/// appears, installs the constructor, destructor and Update hooks if the probe needs them. Re-hooks after the DLL is reloaded.
+/// appears, installs the constructor, destructor and Update hooks while a lobby session is open. Re-hooks after the DLL is reloaded.
 /// </summary>
 void aircraft_track_on_modules_loaded();
 /// <summary>
-/// Game thread, when an Options page is left: installs or removes the hooks as the probe
-/// requires. A setting change never applies mid-flight.
+/// Game thread, menus only (a lobby session starts or ends): installs or removes the hooks as the session requires.
 /// </summary>
 void aircraft_track_reevaluate();
 /// <summary>True while the tracking hooks are installed.</summary>
 bool aircraft_track_active();
-/// <summary>Why the hooks are installed: only the probe needs them. Meaningful only while active.</summary>
-bool aircraft_track_for_probe();
 
 /// <summary>Sim step hooks (sim_hooks.cpp); the tracker calls these after its own build check.</summary>
 bool sim_install(HMODULE aircraft_dll);
@@ -452,31 +445,6 @@ void draw_range_present_leave();
 /// <summary>Starts the probe's frame window afresh (after a Draw Range switch).</summary>
 void draw_range_probe_reset_window();
 
-/// <summary>
-/// Puppet mode (developer tool): Ctrl+Shift+P drives one AI aircraft along a level path from the render
-/// thread for at most 120 s. puppet_toggle() is called by the hotkey thread; puppet_on_present() from
-/// IDXGISwapChain::Present and costs one relaxed atomic load while idle.
-/// </summary>
-void puppet_toggle();
-void puppet_run_frame();
-extern std::atomic<int> g_puppet_state;
-inline void puppet_on_present() {
-    if (g_puppet_state.load(std::memory_order_relaxed) != 0) puppet_run_frame();
-}
-
-/// <summary>
-/// Missile spawn test (developer tool): Ctrl+Shift+M creates one missile 200 m ahead of the player on the next
-/// Present and follows it for 20 s. missile_spawn_on_modules_loaded() hooks MissileObject's constructor to learn
-/// weapon ids.
-/// </summary>
-void missile_spawn_request();
-void missile_spawn_run_frame();
-void missile_spawn_on_modules_loaded();
-extern std::atomic<int> g_missile_state;
-inline void missile_spawn_on_present() {
-    if (g_missile_state.load(std::memory_order_relaxed) != 0) missile_spawn_run_frame();
-}
-
 // Simulation step (sim_hooks.cpp): hooks the aircraft's Update(dt), which runs once per simulation step on the
 // game thread and not while paused. The aircraft tracker installs it. The game clock advances on each step of
 // the player's aircraft. The readers below are valid on the game thread only (inside a step callback).
@@ -519,69 +487,13 @@ bool sim_register_step_callback(SimStepCallback cb);
 using SimClockCallback = void (*)(float dt);
 /// <summary>Registers a clock callback (12 slots; register once at install time). False if the set is full.</summary>
 bool sim_register_clock_callback(SimClockCallback cb);
-/// <summary>While a developer run (recording, replay) is active, logs one clock line per second of game time.</summary>
+/// <summary>While a host or client session runs, logs one clock line per second of game time.</summary>
 void sim_set_run_active(bool active);
-
-/// <summary>
-/// Recorder (developer tool): Ctrl+Shift+R records the player's aircraft state on every player step for at most
-/// 180 s and writes &lt;probe dir&gt;\rec_NNN.bin. recorder_toggle() is called by the hotkey thread and only sets a
-/// request; the game thread acts on it.
-/// File format (little endian, no padding): "LZRC", uint32 version (1), uint32 count, then count RecSample.
-/// </summary>
-#pragma pack(push, 1)
-struct RecSample {
-    double t;         // game time (sim_game_time()), seconds
-    double pos[3];    // world metres (x east, y north, z up)
-    float vel[3];     // world m/s
-    float ang[3];     // pitch, heading, roll, radians
-    float rate[3];    // angular rates
-};
-#pragma pack(pop)
-static_assert(sizeof(RecSample) == 68, "RecSample is part of the rec_NNN.bin file format");
-void recorder_on_modules_loaded();
-void recorder_toggle();
-/// <summary>
-/// The latest finished recording (game thread only), or nullptr with *count = 0 while none exists or one is
-/// being recorded. Valid until the next recording starts.
-/// </summary>
-const RecSample* recorder_latest(uint32_t* count);
-
-/// <summary>
-/// Replay (developer tool): Ctrl+Shift+T replays the latest recording onto the nearest AI aircraft with
-/// network-style smoothing; Ctrl+Shift+Y cycles the feed rate 60/10/5/2 Hz. The hotkey thread only sets
-/// requests; the game thread acts. See replay.cpp and replay_math.h.
-/// </summary>
-void replay_on_modules_loaded();
-void replay_toggle();
-void replay_cycle_rate();
-/// <summary>True while a replay runs. The recorder refuses to start then.</summary>
-bool replay_active();
-
-/// <summary>
-/// Player jump (developer tool, player_jump.cpp): Ctrl+Shift+J moves the player 1 km ahead and turns it 90 degrees
-/// (position, angles, matrix, world velocity); Ctrl+Shift+K moves it only. Then logs its state for 5 s. The hotkey
-/// thread only sets the request; the player's next step acts on it.
-/// </summary>
-void player_jump_on_modules_loaded();
-void player_jump_request(bool full);
-/// <summary>Ctrl+Shift+U: the player's next step moves it to the next vantage point over a target area, level and facing it.</summary>
-void player_vantage_request();
-/// <summary>Bench line-up (developer tool, bench_lineup.cpp): Ctrl+Shift+B places up to 8 AI aircraft ahead of the player at 2 to 38 km, coasting in step with it; a second press releases them.</summary>
-void bench_lineup_on_modules_loaded();
-void bench_lineup_request();
-/// <summary>
-/// Lock probe (developer tool, lock_probe.cpp): Ctrl+Shift+A places an AI 3 km ahead of the player, Ctrl+Shift+O
-/// locks it with the player's radar, Ctrl+Shift+I makes it lock the player. Requests: 1 place, 2 player lock, 3 AI lock.
-/// </summary>
-void lock_probe_on_modules_loaded();
-void lock_probe_request(int what);
-/// <summary>Step order (developer tool, step_order.cpp): logs once per player whether it steps before the other aircraft in a frame.</summary>
-void step_order_on_modules_loaded();
 
 /// <summary>Host session (src/net/host.cpp; started by the lobby through host_session_start). host_shutdown() stops the
 /// thread and returns every avatar to the AI (DLL unload only).</summary>
 void host_shutdown();
-/// <summary>True while any client holds an avatar. Puppet and replay refuse to start then, and the host refuses clients while one runs.</summary>
+/// <summary>True while any client holds an avatar.</summary>
 bool host_has_clients();
 
 /// <summary>Client session (src/net/client.cpp; started by the lobby through client_session_start). client_shutdown() ends
@@ -937,12 +849,9 @@ int world_set_mission_clock(float t10, float t14);
 /// <summary>The ground-contact step's detour (remote_ground.cpp, handover task 2).</summary>
 void __fastcall h_ground_contact(void* obj);
 extern void* g_o_ground_contact;
-/// <summary>Authority handover (handover.cpp, task 4): the probe's solo hand-back (Ctrl+Shift+C); the step callback;
+/// <summary>Authority handover (handover.cpp, task 4): the step callback;
 /// the client's offer when the host's session starts (if it loaded first); the host's handling of an offer; the
 /// client's handling of the answer.</summary>
-void handover_probe_request();
-/// <summary>From Present (game thread): runs a pending probe press even when no player step runs.</summary>
-void handover_on_present();
 void handover_on_modules_loaded();
 void handover_client_welcomed();
 void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt_s);

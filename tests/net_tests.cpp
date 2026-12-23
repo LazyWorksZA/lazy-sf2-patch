@@ -87,7 +87,6 @@
 #include "hooks/weapon_class.h"
 #include "hooks/loadout_stores_logic.h"
 #include "hooks/probe_keys_logic.h"
-#include "hooks/probe_snap_logic.h"
 #include "probe_dir.h"
 #include "hooks/world_walk_logic.h"
 #include "hooks/world_files.h"
@@ -100,7 +99,6 @@
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
-#include "hooks/probe_busy.h"
 #include "hooks/session_probe.h"
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
@@ -113,7 +111,6 @@
 #include "hooks/draw_range_logic.h"
 #include "hooks/tile_caps_logic.h"
 #include "hooks/smart_scale_logic.h"
-#include "hooks/bench_lineup_logic.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
 #include "hooks/head_fov_logic.h"
@@ -2257,22 +2254,6 @@ void draw_range_logic_tests() {
     using LazyWorks::SF2Patch::config::DrawRange;
     std::printf("draw range logic\n");
     const float focal = 2217.0f, fg = 12452.0f, cap = 55000.0f * 55000.0f;
-    {
-        const double pi = 3.14159265358979323846;
-        double xy[2], hd;
-        dr::vantage_point(0, 0, 15000, 0, xy, &hd);
-        expect(std::fabs(xy[0]) < 1e-6 && std::fabs(xy[1] - 15000) < 1e-6 && std::fabs(std::fabs(hd) - pi) < 1e-9,
-               "vantage: heading 0 -> north of the area, facing south");
-        dr::vantage_point(0, 0, 15000, pi / 2, xy, &hd);
-        expect(std::fabs(xy[0] - 15000) < 1e-6 && std::fabs(xy[1]) < 1e-6 && std::fabs(hd + pi / 2) < 1e-9,
-               "vantage: heading 90 -> east of the area, facing west");
-        dr::vantage_point(1000, 2000, 25000, pi, xy, &hd);
-        expect(std::fabs(xy[0] - 1000) < 1e-6 && std::fabs(xy[1] + 23000) < 1e-6 && std::fabs(hd) < 1e-9,
-               "vantage: offset area, heading 180 -> south, facing north");
-        expect(dr::kVantageDistances[0] == 15000.0 && dr::kVantageDistances[1] == 25000.0 && dr::kVantageDistances[2] == 40000.0 &&
-                   dr::kVantageAltitude == 3000.0,
-               "vantage: constants");
-    }
     expect(!dr::precheck(DrawRange::Stock, false, 1e6f, 1e12f, 10, focal, fg), "draw range: Stock, stock fails -> false");
     expect(dr::precheck(DrawRange::Stock, true, 1e12f, 0, 0, 0, fg), "draw range: Stock, stock passes -> true");
     expect(dr::precheck(DrawRange::Far, false, 14000.0f * 14000.0f, cap, 10, focal, fg), "draw range: Far 14 km r10 passes");
@@ -2758,19 +2739,6 @@ void focus_session_tests() {
     expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::KeepRunning, "session probe: provider true -> keep running");
     h::set_session_provider(prev);
     expect(h::set_session_provider(prev) == prev, "session probe: provider restored");
-
-    // Probe tools register a busy check; multiplayer asks probe_tool_busy().
-    static bool g_busy_a = false, g_busy_b = false;
-    expect(!h::probe_tool_busy(), "probe busy: none registered -> not busy");
-    expect(h::register_probe_busy([]() { return g_busy_a; }), "probe busy: first registers");
-    expect(h::register_probe_busy([]() { return g_busy_b; }), "probe busy: second registers");
-    expect(!h::probe_tool_busy(), "probe busy: all idle -> not busy");
-    g_busy_b = true;
-    expect(h::probe_tool_busy(), "probe busy: any busy -> busy");
-    g_busy_b = false;
-    g_busy_a = true;
-    expect(h::probe_tool_busy(), "probe busy: first busy -> busy");
-    g_busy_a = false;
 }
 
 void tracker_logic_tests() {
@@ -2778,9 +2746,9 @@ void tracker_logic_tests() {
     using LazyWorks::SF2Patch::hooks::classify_side;
     using LazyWorks::SF2Patch::hooks::tracking_wanted;
     tprintf("tracker logic\n");
-    // The enable rule: hooks only if the probe is on.
-    expect(!tracking_wanted(false), "enable rule: no probe -> nothing hooked");
-    expect(tracking_wanted(true), "enable rule: probe -> hooked");
+    // The enable rule: hooks only while a lobby session is open.
+    expect(!tracking_wanted(false), "enable rule: no session -> nothing hooked");
+    expect(tracking_wanted(true), "enable rule: session -> hooked");
     // Side classification against three single-bit masks.
     const uint32_t fr = 0x100, en = 0x200, ne = 0x400;
     expect(classify_side(0x1 | fr, fr, en, ne) == AircraftSide::Friendly, "side: friendly bit");
@@ -9668,9 +9636,8 @@ void client_logic_tests() {
                    !cl::connect_due(true, false, false, 10, 0) && !cl::connect_due(true, true, true, 10, 0) &&
                    !cl::connect_due(true, true, false, 9.9, 10.0),
                "connect: player known, no core, not blocked, retry time reached; airborne not needed");
-        expect(cl::wait_reason(true, true, false) && cl::wait_reason(true, false, true) &&
-                   !cl::wait_reason(true, false, false) &&
-                   std::string(cl::wait_reason(false, true, true)) == "player not known yet",
+        expect(cl::wait_reason(true, true) && !cl::wait_reason(true, false) &&
+                   std::string(cl::wait_reason(false, true)) == "player not known yet",
                "connect: the waiting reason names what holds it back");
     }
     {
@@ -11680,78 +11647,40 @@ void world_files_tests() {
            "world files: companion path");
 }
 
-void probe_snapshot_tests() {
-    using namespace LazyWorks::SF2Patch::hooks;
-    bool a = true;
-    expect(probe_snapshot_number(L"snap012_auto.txt", &a) == 12 && a, "probe snap: auto index file");
-    expect(probe_snapshot_number(L"snap012_auto_world.txt", &a) == 12 && a, "probe snap: auto world file");
-    expect(probe_snapshot_number(L"snap1000_auto_0a1b2c3d_f0010.bin", &a) == 1000 && a, "probe snap: auto dump");
-    expect(probe_snapshot_number(L"snap012_0a1b2c3d.bin", &a) == 12 && !a, "probe snap: manual dump is not auto");
-    expect(probe_snapshot_number(L"snap012.txt", &a) == 12 && !a, "probe snap: manual index is not auto");
-    expect(probe_snapshot_number(L"snap012_automatic.txt", &a) == 12 && !a, "probe snap: _automatic is not auto");
-    const wchar_t* const kNotOurs[] = {L"snap012_auto.bak",       L"snap012_auto_keep.txt",       L"snap012_auto.txt.old",
-                                       L"snap012_auto_world.txt.bak", L"snap012_auto_0a1b2c3.bin",  L"snap012_auto_0a1b2c3d.bin.old",
-                                       L"snap012_auto_0A1B2C3D.bin",  L"snap012_auto_0a1b2c3d_f001.bin", L"snap012_auto_0a1b2c3d_f00100.bin",
-                                       L"snap012_auto_0a1b2c3d_g0010.bin", L"snap012_auto_.bin", L"snap012_auto"};
-    for (const wchar_t* nm : kNotOurs) {
-        a = true;
-        expect(probe_snapshot_number(nm, &a) == 12 && !a, "probe snap: only the exact shapes we write are auto");
-    }
-    expect(probe_snapshot_number(L"snap012_auto_0a1b2c3d.bin", &a) == 12 && a, "probe snap: auto aircraft dump");
-    expect(probe_snapshot_number(L"snap12_auto.txt", &a) == -1 && !a, "probe snap: too few digits");
-    expect(probe_snapshot_number(L"rec_001.bin", &a) == -1 && !a, "probe snap: other files are not ours");
-    expect(probe_snapshot_number(L"xsnap012_auto.txt", &a) == -1, "probe snap: prefix must start the name");
-    const std::vector<long> del = probe_auto_numbers_to_delete({3, 9, 3, 1, 7, 5, 8, 2, 9}, 5);
-    expect(del.size() == 2 && del[0] == 2 && del[1] == 1, "probe snap: keeps the newest 5 flights");
-    expect(probe_auto_numbers_to_delete({4, 5}, 5).empty(), "probe snap: fewer than 5 deletes nothing");
-    expect(probe_auto_numbers_to_delete({}, 5).empty(), "probe snap: empty");
-}
-
 void probe_keys_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
     const uint32_t all = (1u << static_cast<int>(ProbeKey::Count)) - 1;
     {  // letters: the documented chords, each once
-        const char want[] = "DPMRTYJKWCHAOIGUVBS";
-        bool ok = static_cast<int>(ProbeKey::Count) == 19;
-        for (int i = 0; ok && i < 19; ++i) ok = probe_key_letter(static_cast<ProbeKey>(i)) == want[i];
+        const char want[] = "WHGVS";
+        bool ok = static_cast<int>(ProbeKey::Count) == 5;
+        for (int i = 0; ok && i < 5; ++i) ok = probe_key_letter(static_cast<ProbeKey>(i)) == want[i];
         expect(ok, "probe keys: every action has its documented letter");
         bool unique = true;
-        for (int i = 0; i < 19; ++i)
-            for (int j = i + 1; j < 19; ++j)
+        for (int i = 0; i < 5; ++i)
+            for (int j = i + 1; j < 5; ++j)
                 unique = unique && probe_key_letter(static_cast<ProbeKey>(i)) != probe_key_letter(static_cast<ProbeKey>(j));
         expect(unique, "probe keys: no letter is used twice");
         expect(probe_key_letter(ProbeKey::Count) == 0, "probe keys: Count has no letter");
-    }
-    {  // which actions need no tracker: V S G W H
-        const char free_keys[] = "VSGWH";
-        bool ok = true;
-        for (int i = 0; i < 19; ++i) {
-            const char c = probe_key_letter(static_cast<ProbeKey>(i));
-            bool is_free = false;
-            for (const char f : free_keys) is_free = is_free || (f && f == c);
-            ok = ok && (probe_key_needs_tracker(static_cast<ProbeKey>(i)) == !is_free);
-        }
-        expect(ok, "probe keys: only V, S, G, W and H work without the tracker");
     }
     {  // edge detection
         ProbeKeyState st;
         const auto only = [](char letter) { return [letter](char c) { return c == letter; }; };
         const auto none = [](char) { return false; };
-        const uint32_t d = 1u << static_cast<int>(ProbeKey::Snapshot);
-        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: Ctrl+Shift+D fires the snapshot");
-        expect(probe_keys_poll(st, true, true, true, only('D')) == 0, "probe keys: a held chord fires once");
+        const uint32_t d = 1u << static_cast<int>(ProbeKey::DrawRange);
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: Ctrl+Shift+V fires the draw range switch");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == 0, "probe keys: a held chord fires once");
         expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: release fires nothing");
-        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: a new press fires again");
-        expect(probe_keys_poll(st, false, true, true, only('D')) == 0, "probe keys: without Ctrl nothing fires");
-        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: the press counts again when the modifiers return");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: a new press fires again");
+        expect(probe_keys_poll(st, false, true, true, only('V')) == 0, "probe keys: without Ctrl nothing fires");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: the press counts again when the modifiers return");
         expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: released");
-        expect(probe_keys_poll(st, true, false, true, only('D')) == 0, "probe keys: without Shift nothing fires");
-        expect(probe_keys_poll(st, true, true, false, only('D')) == 0, "probe keys: with the game not in front nothing fires");
-        const uint32_t pv = probe_keys_poll(st, true, true, true, [](char c) { return c == 'P' || c == 'V'; });
-        expect(probe_key_fired(pv, ProbeKey::Puppet) && probe_key_fired(pv, ProbeKey::DrawRange) && !probe_key_fired(pv, ProbeKey::Snapshot) &&
-                   pv == ((1u << static_cast<int>(ProbeKey::Puppet)) | (1u << static_cast<int>(ProbeKey::DrawRange))),
+        expect(probe_keys_poll(st, true, false, true, only('V')) == 0, "probe keys: without Shift nothing fires");
+        expect(probe_keys_poll(st, true, true, false, only('V')) == 0, "probe keys: with the game not in front nothing fires");
+        const uint32_t pv = probe_keys_poll(st, true, true, true, [](char c) { return c == 'W' || c == 'V'; });
+        expect(probe_key_fired(pv, ProbeKey::PilotTwist) && probe_key_fired(pv, ProbeKey::DrawRange) && !probe_key_fired(pv, ProbeKey::SmartScale) &&
+                   pv == ((1u << static_cast<int>(ProbeKey::PilotTwist)) | (1u << static_cast<int>(ProbeKey::DrawRange))),
                "probe keys: two keys at once fire both and nothing else");
-        expect(probe_keys_poll(st, true, true, true, [](char c) { return c == 'P' || c == 'V' || c == 'S'; }) ==
+        expect(probe_keys_poll(st, true, true, true, [](char c) { return c == 'W' || c == 'V' || c == 'S'; }) ==
                    (1u << static_cast<int>(ProbeKey::SmartScale)),
                "probe keys: a third key joining fires only itself");
         ProbeKeyState st2;
@@ -11778,58 +11707,6 @@ void probe_dir_tests() {
     RemoveDirectoryW(inside.c_str());
     RemoveDirectoryW(game.c_str());
     RemoveDirectoryW(other.c_str());
-}
-
-namespace LazyWorks::SF2Patch::hooks {
-std::string jet_census(const void* object, uintptr_t ao);
-}
-
-void jet_census_tests() {
-    tprintf("jet census\n");
-    namespace jet = LazyWorks::SF2Patch::hooks::jet;
-    std::vector<uint8_t> image(jet::kAoSize), obj(0x9a8), eng(0x90), gun(0x6c), comp(0xe0);
-    const uintptr_t ao = reinterpret_cast<uintptr_t>(image.data());
-    auto put32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) { std::memcpy(b.data() + off, &v, 4); };
-    auto put16 = [](std::vector<uint8_t>& b, size_t off, int16_t v) { std::memcpy(b.data() + off, &v, 2); };
-    auto putf = [](std::vector<uint8_t>& b, size_t off, float v) { std::memcpy(b.data() + off, &v, 4); };
-    auto addr = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
-    put32(image, 0x93494 + 4 * jet::kEngSetRunningSlot, static_cast<uint32_t>(ao + jet::kRvaEngSetRunning));
-    put32(eng, 0, static_cast<uint32_t>(ao + 0x93494));
-    put16(eng, jet::kEngRunning, 1);
-    putf(eng, jet::kEngThrottle, 0.75f);
-    put16(eng, jet::kEngAb, 2);
-    put32(gun, 0, static_cast<uint32_t>(ao + 0x94bec));
-    put16(gun, jet::kGunRounds, 640);
-    float inputs[16] = {};
-    inputs[3] = 0.75f;
-    uint32_t systems[2] = {addr(eng.data()), addr(gun.data())};
-    put32(comp, 0, static_cast<uint32_t>(ao + 0x8c374));
-    put32(comp, jet::kCompSystems + jet::kListCount, 2);
-    put32(comp, jet::kCompSystems + jet::kListArray, addr(systems));
-    uint32_t comps[1] = {addr(comp.data())};
-    put32(obj, jet::kInputs, addr(inputs));
-    put16(obj, jet::kEngineCount, 1);
-    put32(obj, jet::kEngines, systems[0]);
-    put32(obj, jet::kComponents + jet::kListCount, 1);
-    put32(obj, jet::kComponents + jet::kListArray, addr(comps));
-    for (size_t i = 0; i < jet::kLoadoutStations; ++i) put32(obj, jet::kLoadout + jet::kLoadoutEntry * i, 0xffffffffu);
-    put32(obj, jet::kLoadout + jet::kLoadoutEntry * 2, 17);
-    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 8, 2);
-    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 10, 1);
-    putf(obj, jet::kFuelTotal, 3200.0f);
-    put16(obj, jet::kFlareTotal, 30);
-    const std::string c = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
-    auto has = [&](const char* t) { return c.find(t) != std::string::npos; };
-    expect(has("[3] 0.750") && has("[0] vt +0x93494 setter ok running 1 throttle 0.750 ab 2"),
-           "census: the input array and the engine (running, throttle, AB stage, slot 22 checked)");
-    expect(has("loadout: [2] id 17 x2 state 1\n") && has("fuel 3200.0 kg") && has("flares 30"),
-           "census: loaded stations only, fuel and countermeasure totals");
-    expect(has("comp 0") && has("systems 2") && has("(jet engine)") && has("(fixed gun)") && has("rounds 640"),
-           "census: components and their systems by class");
-    put32(obj, jet::kComponents + jet::kListArray, 0x20);  // a bad pointer: skipped, no fault
-    const std::string bad = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
-    expect(bad.find("components 1:") != std::string::npos && bad.find("comp 0") == std::string::npos,
-           "census: an unreadable pointer is skipped");
 }
 
 void jet_controls_tests() {
@@ -12990,9 +12867,9 @@ void world_end_applies_tests() {
                !cl::hand_back_retry_due(true, true, false, false, 20.0, 0) && !cl::hand_back_retry_due(true, true, true, true, 20.0, 0),
            "hand_back_retry_due: pending, flying, remote, not ended and the 2 s are up");
     expect(cl::session_end_hands_back(cl::SessionEnd::Disconnected) && cl::session_end_hands_back(cl::SessionEnd::HostBye), "session_end_hands_back: a lost session or the host's Bye hands back");
-    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) && !cl::session_end_hands_back(cl::SessionEnd::PuppetOrReplay) &&
+    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) &&
                !cl::session_end_hands_back(cl::SessionEnd::Left) && !cl::session_end_hands_back(cl::SessionEnd::Shutdown),
-           "session_end_no_hand_back: a new flight, a puppet or replay run, our leaving and the shutdown do not");
+           "session_end_no_hand_back: a new flight, our leaving and the shutdown do not");
 }
 
 void esc_gate_tests() {
@@ -20492,14 +20369,6 @@ void log_history_tests() {
     expect(to_prune(f, 3).size() == 9, "prune: custom keep");
 }
 
-void test_bench_lineup_logic() {
-    using namespace LazyWorks::SF2Patch::hooks::bench;
-    int a = 0, b = 0;
-    expect(!state_is_stale(nullptr, &a), "bench: nothing held is not stale");
-    expect(!state_is_stale(&a, &a), "bench: same player is not stale");
-    expect(state_is_stale(&a, &b), "bench: another player object is stale");
-}
-
 void test_smart_scale_logic() {
     using namespace LazyWorks::SF2Patch::hooks::smart;
     auto close_to = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
@@ -21910,7 +21779,6 @@ int main(int argc, char** argv) {
     test_log_shared();
     test_lobby_layout();
     test_enet_shim_ms();
-    test_bench_lineup_logic();
     test_brief_leave_once();
     test_mission_fetch_single_start();
     if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
@@ -22087,7 +21955,6 @@ int main(int argc, char** argv) {
     gen_filter_tests();
     fetch_lookup_tests();
     pilot_twist_tests();
-    probe_snapshot_tests();
     probe_keys_tests();
     probe_dir_tests();
     world_files_tests();
@@ -22110,7 +21977,6 @@ int main(int argc, char** argv) {
     options_pane_splice_tests();
     head_fov_tests();
     head_tracking_fields_tests();
-    jet_census_tests();
     jet_controls_tests();
     jet_anim_tests();
     jet_frame_tests();

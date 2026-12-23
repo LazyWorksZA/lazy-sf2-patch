@@ -14,7 +14,6 @@
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
-#include "hooks/probe_busy.h"
 #include "hooks/terrain_export.h"
 #include "log.h"
 #include "net/host_core.h"
@@ -70,7 +69,7 @@ uint32_t g_send_seq = 0;  // the host States sent to the clients (20 Hz); never 
 net::SendTicker g_tick;   // when the next host State is due, in host time
 unsigned g_tx_states = 0;  // since the last report: PeerFrames datagrams queued
 std::atomic<bool> g_running{false};      // the step callback is registered and the thread started
-std::atomic<bool> g_has_clients{false};  // mirrors g_nclients for other threads (puppet runs on the render thread)
+std::atomic<bool> g_has_clients{false};  // mirrors g_nclients for other threads (read from other threads)
 
 struct Avatar {
     bool active = false;
@@ -328,10 +327,6 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
     char callsign[17], aircraft[33];
     avatar_logic::to_ascii(callsign, sizeof(callsign), h.callsign);
     avatar_logic::to_ascii(aircraft, sizeof(aircraft), h.aircraft);
-    if (probe_tool_busy()) {
-        reject(slot, gen, kByeBusy, "a puppet or replay run is active", callsign);
-        return;
-    }
     std::string theatre;
     const uint32_t theatre_hash = terrain_theatre_id(theatre) ? net::fnv1a(theatre.c_str()) : 0;  // 0: unknown
     if (net::theatre_mismatch(theatre_hash, h.theatre_hash)) {

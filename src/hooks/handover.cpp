@@ -3,8 +3,7 @@
 // starts, it offers its world to the host as a snapshot (aircraft poses, state, throttle, fuel and stores; vehicles'
 // poses, speeds and headings; flights' waypoints; the mission clock) and marks its world remote. The host takes the
 // offer only if the client's mission clock is ahead of its own (the client loaded first), writes it into its world and
-// answers. The probe's Ctrl+Shift+C hands the local world over to "itself" for the solo test: capture and mark remote,
-// then rewind to the capture and hand every copy back to its AI. Weapons in flight stay with their launcher (their
+// answers. Weapons in flight stay with their launcher (their
 // later hits are blocked or claimed as before). Game thread. See lazy-sf2-recon: network-recon §12.
 #include <windows.h>
 
@@ -26,8 +25,7 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr size_t kObjPos = 0x38, kObjVel = 0x50, kObjRates = 0xd0, kObjAngles = 0x100, kObjHeading = 0x150,
-                 kObjSpeed = 0x154, kObjAi = 0x4b8;
-constexpr size_t kAiTask = 0x08, kAiManoeuvre = 0x0c, kAiWaypoint = 0x20;
+                 kObjSpeed = 0x154;
 constexpr uint32_t kStateKeep = 0x0080ff00u;  // airborne, and the configuration bits (gear, flaps, lights...)
 constexpr int kChunksPerStep = 16;          // the client core's out queue holds 64
 
@@ -349,68 +347,6 @@ void answer(int slot, uint32_t epoch, uint8_t code) {
     if (n) host_world_send_to(slot, buf, n, true);
 }
 
-// ---- the solo probe (Ctrl+Shift+C) ----
-
-std::atomic<bool> g_probe_request{false};
-net::HandoverSnapshot g_probe_snap;
-bool g_probe_marked = false;
-double g_probe_log_at = -1;
-uint32_t g_probe_epoch = 0;
-
-void log_ai(const char* when) {
-    struct Ctx {
-        int n = 0;
-        const char* when;
-    } c{0, when};
-    world_for_each_object(
-        [](uint8_t kind, uint16_t a, uint16_t b, void* obj, void* v) {
-            Ctx& x = *static_cast<Ctx*>(v);
-            if (kind != 1 || x.n >= 4) return;
-            const BYTE* ai = static_cast<const BYTE*>(obj) + kObjAi;
-            int32_t task = -1, man = -1, wp = -1;
-            rd(ai + kAiTask, &task);
-            rd(ai + kAiManoeuvre, &man);
-            rd(ai + kAiWaypoint, &wp);
-            int fwp = -1;
-            world_flight_waypoint(a, &fwp, false, 0);
-            LOG("handover probe %s: A %03u.%02u task %d manoeuvre %d waypoint %d (its flight's %d)", x.when,
-                static_cast<unsigned>(a), static_cast<unsigned>(b), task, man, wp, fwp);
-            ++x.n;
-        },
-        &c);
-}
-
-void probe_step() {
-    if (g_probe_epoch != sim_player_epoch()) {
-        if (g_probe_log_at >= 0) LOG("handover probe: the player changed; the 10 s line is dropped");
-        g_probe_epoch = sim_player_epoch();
-        g_probe_marked = false;
-        g_probe_log_at = -1;
-    }
-    if (g_probe_log_at >= 0 && wall_s() >= g_probe_log_at) {
-        g_probe_log_at = -1;
-        log_ai("10 s after the hand-back");
-    }
-    if (!g_probe_request.exchange(false)) return;
-    if (!g_probe_marked) {
-        g_probe_snap = build_snapshot(new_epoch());
-        const int r = world_set_remote_all(true);
-        g_probe_marked = r > 0;
-        LOG("handover probe: captured %zu aircraft, %zu vehicles, %zu flights, %zu routes at clock %.1f s; world marked remote: %s",
-            g_probe_snap.aircraft.size(), g_probe_snap.vehicles.size(), g_probe_snap.flights.size(), g_probe_snap.routes.size(),
-            g_probe_snap.head.clock_ms / 1000.0, g_probe_marked ? "yes" : "NO");
-        return;
-    }
-    const Applied a = apply_snapshot(g_probe_snap, 0.0);
-    const int n = world_set_remote_all(false);
-    g_probe_marked = false;
-    LOG("handover probe: rewound to the capture (%d aircraft, %d vehicles (%d damage raised), %d flights, %d routes, %d structures, "
-        "%d with fewer rounds, %d missing) and handed %d object(s) back to their AI",
-        a.aircraft, a.vehicles, a.damaged, a.flights, a.routes, a.structures, a.consumables, a.missing, n);
-    log_ai("at the hand-back");
-    g_probe_log_at = wall_s() + 10.0;
-}
-
 void clock_cb(float) {
     if (g_arbiter_epoch != sim_player_change_epoch()) {
         g_arbiter_epoch = sim_player_change_epoch();
@@ -432,19 +368,6 @@ void clock_cb(float) {
 }
 
 }  // namespace
-
-void handover_probe_request() { g_probe_request.store(true); }
-
-void handover_on_present() {
-    // The probe runs from Present, so a press is handled even if no player step runs (the player lost, the
-    // simulation paused); it only acts in a flight.
-    if (!g_probe_request.load(std::memory_order_relaxed) && g_probe_log_at < 0) return;
-    if (!sim_player_known()) {
-        if (g_probe_request.exchange(false)) LOG("handover probe: no player aircraft (not in a flight); ignored");
-        return;
-    }
-    probe_step();
-}
 
 void handover_on_modules_loaded() {
     static bool once = false;

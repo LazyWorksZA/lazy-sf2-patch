@@ -6,47 +6,19 @@
 namespace LazyWorks::SF2Patch::hooks {
 
 enum class ProbeKey : int {
-    Snapshot, Puppet, Missile, Recorder, Replay, ReplayRate, Jump, Nudge, PilotTwist, Handover, TwistHold,
-    LockPlace, LockOn, LockAi, HudMask, Vantage, DrawRange, Bench, SmartScale,
+    PilotTwist, TwistHold, HudMask, DrawRange, SmartScale,
     Count
 };
 
 /// <summary>The letter of an action's chord (upper case).</summary>
 inline char probe_key_letter(ProbeKey k) {
     switch (k) {
-        case ProbeKey::Snapshot: return 'D';
-        case ProbeKey::Puppet: return 'P';
-        case ProbeKey::Missile: return 'M';
-        case ProbeKey::Recorder: return 'R';
-        case ProbeKey::Replay: return 'T';
-        case ProbeKey::ReplayRate: return 'Y';
-        case ProbeKey::Jump: return 'J';
-        case ProbeKey::Nudge: return 'K';
         case ProbeKey::PilotTwist: return 'W';
-        case ProbeKey::Handover: return 'C';
         case ProbeKey::TwistHold: return 'H';
-        case ProbeKey::LockPlace: return 'A';
-        case ProbeKey::LockOn: return 'O';
-        case ProbeKey::LockAi: return 'I';
         case ProbeKey::HudMask: return 'G';
-        case ProbeKey::Vantage: return 'U';
         case ProbeKey::DrawRange: return 'V';
-        case ProbeKey::Bench: return 'B';
         case ProbeKey::SmartScale: return 'S';
         default: return 0;
-    }
-}
-
-/// <summary>True for the actions that read the aircraft and weapon trackers (they live in probe_tracker_tools.cpp).</summary>
-inline bool probe_key_needs_tracker(ProbeKey k) {
-    switch (k) {
-        case ProbeKey::PilotTwist:
-        case ProbeKey::TwistHold:
-        case ProbeKey::HudMask:
-        case ProbeKey::DrawRange:
-        case ProbeKey::SmartScale:
-        case ProbeKey::Count: return false;
-        default: return true;
     }
 }
 

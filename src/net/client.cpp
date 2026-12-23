@@ -14,7 +14,6 @@
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
-#include "hooks/probe_busy.h"
 #include "hooks/terrain_export.h"
 #include "log.h"
 #include "net/client_core.h"
@@ -411,13 +410,6 @@ void handle_welcome(void* player, const ClientEvent& e, double wall) {
     net::WelcomeMsg w;
     if (net::decode(e.data, e.len, w) != net::Status::Ok) return;
     const bool first = !g_session;
-    if (probe_tool_busy()) {
-        LOG("net: client: a puppet or replay run started; leaving the session (Bye 1)");
-        g_core->bye(1);  // busy
-        g_leaving = true;
-        end_session("a puppet or replay run is active");
-        return;
-    }
     if (first && net::theatre_mismatch(g_theatre_hash, w.theatre_hash)) {
         LOG("net: client: the host flies in another theatre (its hash %08x; ours %08x, %s); leaving (Bye 5), no retry "
             "until the player changes",
@@ -590,7 +582,7 @@ void handle_state(const ClientEvent& e, double wall) {
 void handle_end(const ClientEvent& e, double wall) {
     const auto why = static_cast<net::ClientEnd>(e.reason);
     if (why == net::ClientEnd::Refused) g_blocked = true;
-    // Our own Bye (a new flight, a puppet or replay run) comes back as Left: that world is not lost.
+    // Our own Bye (a new flight) comes back as Left: that world is not lost.
     if (cl::session_end_hands_back(why == net::ClientEnd::Left ? cl::SessionEnd::Left : cl::SessionEnd::Disconnected))
         world_client_session_lost("disconnected");
     end_session("disconnected");
@@ -800,14 +792,13 @@ void avatar_step(int id, double now, double wall) {
 
 /// <summary>On the player's step with no connection: start one if it is time.</summary>
 void maybe_connect(void* /*player*/, double wall) {
-    const bool busy = probe_tool_busy();
     const bool known = sim_player_known();
-    const char* why = cl::wait_reason(known, busy, g_blocked);
+    const char* why = cl::wait_reason(known, g_blocked);
     if (why != g_wait_logged) {
         g_wait_logged = why;
         if (why) LOG("net: client: waiting to connect: %s", why);
     }
-    if (!cl::connect_due(known, true, busy || g_blocked, wall, g_next_try)) return;
+    if (!cl::connect_due(known, true, g_blocked, wall, g_next_try)) return;
     g_next_try = wall + cl::kRetrySeconds;
     g_own_type[0] = 0;
     probe_with_aircraft(player_type_cb, g_own_type);

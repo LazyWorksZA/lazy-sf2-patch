@@ -136,7 +136,6 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsResto
 add_library(lazysf2_shared STATIC
     src/log.cpp
     src/probe_dir.cpp
-    src/hooks/probe_busy.cpp
     src/hooks/lobby_build.cpp
     src/config.cpp
     src/hooks/game_files.cpp
@@ -225,7 +224,6 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/remote_wheels.cpp
     src/hooks/pilot_head.cpp
     src/hooks/pilot_look.cpp
-    src/hooks/jet_census.cpp
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/dsp_api.cpp
@@ -275,15 +273,6 @@ add_library(lazysf2 SHARED
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/probe_hooks.cpp
-    src/hooks/probe_tracker_tools.cpp
-    src/hooks/puppet_hooks.cpp
-    src/hooks/missile_spawn.cpp
-    src/hooks/recorder.cpp
-    src/hooks/replay.cpp
-    src/hooks/player_jump.cpp
-    src/hooks/lock_probe.cpp
-    src/hooks/bench_lineup.cpp
-    src/hooks/step_order.cpp
     src/hooks/session_probe.cpp
     src/hooks/session_default.cpp
     src/net/enet_winmm_shim.cpp
@@ -334,7 +323,6 @@ add_executable(lazysf2-net-tests
     src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/session_probe.cpp
-    src/hooks/jet_census.cpp
     src/hooks/jet_mirror_core.cpp
     src/netdll/netdll_modules.cpp
     src/netdll/netdll_unload.cpp

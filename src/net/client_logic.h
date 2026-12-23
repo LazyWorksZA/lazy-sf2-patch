@@ -37,7 +37,7 @@ inline bool airborne(const double pos[3], const float vel[3]) {
     return pos[2] > kAirborneZ && norm3(vel) > kAirborneSpeed;
 }
 
-/// <summary>Whether to start a connection now. blocked: a puppet or replay run, or a refusal that retrying cannot fix.</summary>
+/// <summary>Whether to start a connection now. blocked: a refusal that retrying cannot fix.</summary>
 constexpr bool connect_due(bool player_known, bool core_idle, bool blocked, double wall, double next_try) {
     return player_known && core_idle && !blocked && wall >= next_try;
 }
@@ -45,9 +45,8 @@ constexpr bool connect_due(bool player_known, bool core_idle, bool blocked, doub
 inline constexpr double kStillTryingSeconds = 30.0;  // wall seconds between "still no answer" lines while retrying
 
 /// <summary>Why a connection does not start now, or nullptr when nothing but the retry timer holds it back.</summary>
-constexpr const char* wait_reason(bool player_known, bool busy, bool blocked) {
+constexpr const char* wait_reason(bool player_known, bool blocked) {
     if (!player_known) return "player not known yet";
-    if (busy) return "blocked: a puppet or replay run is active";
     if (blocked) return "blocked: refused until the player changes";
     return nullptr;
 }
@@ -253,8 +252,8 @@ constexpr bool world_end_applies(uint32_t msg_mission, uint32_t msg_launch, uint
 
 
 /// <summary>Why a client's session ended, for whether its world is handed back to its own AI.</summary>
-enum class SessionEnd { Disconnected, HostBye, PlayerChanged, PuppetOrReplay, Left, Shutdown };
-/// <summary>A lost or ended session hands the world back (the host is gone); a new flight, a puppet or replay run, our
+enum class SessionEnd { Disconnected, HostBye, PlayerChanged, Left, Shutdown };
+/// <summary>A lost or ended session hands the world back (the host is gone); a new flight, our
 /// own leaving and the DLL unload do not.</summary>
 constexpr bool session_end_hands_back(SessionEnd why) { return why == SessionEnd::Disconnected || why == SessionEnd::HostBye; }
 

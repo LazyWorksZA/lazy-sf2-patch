@@ -185,7 +185,7 @@ inline constexpr uint8_t kByeWrongPassword = 9;
 inline const char* bye_reason_name(uint8_t reason) {
     switch (reason) {
         case 0: return "no reason given";
-        case 1: return "the host is busy (a puppet or replay run, or no room)";
+        case 1: return "the host is busy (its jet is gone, or no room)";
         case 2: return "the host has no free friendly AI aircraft for our avatar";
         case 3: return "the host's session ended";
         case 4: return "the host lost our avatar";

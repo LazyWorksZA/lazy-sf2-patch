@@ -262,20 +262,4 @@ inline bool skip_off_screen(config::DrawRange mode, bool switch_off, bool model_
     return mode != config::DrawRange::Stock && !switch_off && model_ready && camera_ok && frustum_result == 0;
 }
 
-/// <summary>Probe vantage points (Ctrl+Shift+U): distances from a target area, and the altitude, in metres.</summary>
-constexpr double kVantageDistances[3] = {15000.0, 25000.0, 40000.0};
-constexpr double kVantageAltitude = 3000.0;
-/// <summary>The jet faces this many radians (20 degrees) left of the area.</summary>
-constexpr double kVantageLeftOffset = 0.35;
-
-/// <summary>
-/// The point dist metres from the area centre (ax, ay) along heading_from_area (radians; x += d sin h, y += d cos h),
-/// and the heading from that point back to the area, in (-pi, pi].
-/// </summary>
-inline void vantage_point(double ax, double ay, double dist, double heading_from_area, double out_xy[2], double* heading_to_area) {
-    out_xy[0] = ax + dist * std::sin(heading_from_area);
-    out_xy[1] = ay + dist * std::cos(heading_from_area);
-    *heading_to_area = std::atan2(ax - out_xy[0], ay - out_xy[1]);
-}
-
 }  // namespace LazyWorks::SF2Patch::draw_range

@@ -1,13 +1,11 @@
 // Developer hotkeys (inert unless LAZYSF2_PROBE_DIR names a folder). One thread polls every Ctrl+Shift chord while the
-// game is in front: the keys that need no tracker are handled here (W/H pilot twist, G HUD Clip glass mask, V Draw Range
-// switch, S Smart Scaling switch); the tracker-based tools are behind probe_tracker_tools.cpp. Nothing is written to
-// the game folder.
+// game is in front: W/H pilot twist, G HUD Clip glass mask, V Draw Range switch, S Smart Scaling switch. Nothing is
+// written to the game folder.
 #include <windows.h>
 
 #include "config.h"
 #include "hooks/hooks.h"
 #include "hooks/probe_keys_logic.h"
-#include "hooks/probe_tracker_tools.h"
 #include "hooks/smart_scale_logic.h"
 #include "log.h"
 
@@ -41,13 +39,10 @@ DWORD WINAPI hotkey_thread(LPVOID) {
         }
         if (probe_key_fired(fired, ProbeKey::SmartScale))
             config::set_smart_scaling_session(smart::next_mode(config::smart_scaling()));
-        probe_tracker_tools_poll(fired);
     }
 }
 
 }  // namespace
-
-void probe_shutdown() { probe_tracker_tools_shutdown(); }
 
 void install_probe_hooks() {
     if (!probe_output_dir()) return;  // reads and logs the variable (shared with the netcode code)
@@ -57,7 +52,5 @@ void install_probe_hooks() {
         LOG("probe: could not start the hotkey thread (error %lu)", GetLastError());
     }
 }
-
-void probe_on_modules_loaded() { probe_tracker_tools_on_modules_loaded(); }
 
 }  // namespace LazyWorks::SF2Patch::hooks

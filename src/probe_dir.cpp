@@ -48,7 +48,7 @@ void init() {
         LOG("probe: off (LAZYSF2_PROBE_DIR is not an existing directory outside the game folder)");
         return;
     }
-    LOG("probe: on, dumping to %ls (Ctrl+Shift+D takes a snapshot)", g_dir.c_str());
+    LOG("probe: on, dumping to %ls (Ctrl+Shift hotkeys)", g_dir.c_str());
 }
 
 }  // namespace
