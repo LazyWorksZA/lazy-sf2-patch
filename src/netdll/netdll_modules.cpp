@@ -86,9 +86,9 @@ HookResult HookTable::add_impl(const std::wstring& module, const void* base, voi
     // (it would answer "already created"): the old record goes first.
     for (auto it = records_.begin(); it != records_.end(); ++it) {
         if (it->target != target) continue;
-        // Its image is gone and another module sits at the address. MinHook cannot drop an enabled entry without writing the
-        // original bytes back to the target, which would overwrite the other module's code: the refusal stays.
-        if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) {
+        // Its image is gone and another module (or the same one at another base) sits at the address. MinHook cannot drop an enabled entry without writing the
+        // original bytes back to the target, which would overwrite the other code there: the refusal stays.
+        if (it->base != base || _wcsicmp(it->module.c_str(), module.c_str()) != 0) {
             if (what) {
                 std::string old_name;
                 for (wchar_t c : it->module) old_name += c < 0x80 ? static_cast<char>(c) : '?';

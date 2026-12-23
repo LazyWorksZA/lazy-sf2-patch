@@ -244,7 +244,7 @@ static class Native
         return SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, ref flag, 4);
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]  // FILETIME is two DWORDs
     struct ByHandleFileInformation
     {
         public uint FileAttributes;

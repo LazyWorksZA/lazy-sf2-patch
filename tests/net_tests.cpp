@@ -21337,6 +21337,20 @@ void netdll_stale_records_tests() {
                "stale other: another module at the address is refused, the entry and the record stay, no write to its code");
         expect(ht.add(L"other.dll", a, t2, nullptr, &orig, "t2 of the other module") && ht.size() == 2, "stale other: its other targets are hooked");
     }
+    {  // the same module is back at another base, and another function of it sits at the old address: refused, no write
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        ht.initialize();
+        const void* moved = reinterpret_cast<void*>(0x0FFF0000);
+        loaded = {{L"a.dll", moved}};
+        const size_t writes = mh.writes.size();
+        HookResult r = ht.add_quiet(L"a.dll", moved, t1, nullptr, &orig);
+        expect(!r.ok && mh.writes.size() == writes && ht.size() == 1, "stale moved: the old record's address in the moved image is refused, no write to its code");
+    }
     {  // remove() of a stale record keeps it too
         loaded = {{L"a.dll", a}};
         NdMinHookModel mh;
