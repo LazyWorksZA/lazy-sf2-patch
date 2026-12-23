@@ -29,6 +29,9 @@
 #include "log_history_logic.h"
 #include "log_shared_logic.h"
 #include "netdll_logic.h"
+#include "netdll_lifecycle.h"
+#include "netdll_modules.h"
+#include "net/module_thread.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
@@ -20942,6 +20945,489 @@ void bot_look_log_tests() {
     expect(l.feed(4.3, true, 63, 20) == A::Look, "look log: the look returning is logged at once");
 }
 
+// ---- netcode DLL lifecycle rules (src/netdll/netdll_lifecycle.h, netdll_modules.h, net/module_thread.h) ----
+
+std::string nd_names(const std::vector<LazyWorks::SF2Patch::netdll::Action>& a) {
+    using LazyWorks::SF2Patch::netdll::Action;
+    std::string s;
+    for (Action x : a) {
+        if (!s.empty()) s += ",";
+        switch (x) {
+            case Action::CloseSession: s += "close"; break;
+            case Action::WaitWorkers: s += "wait"; break;
+            case Action::UnregisterNotification: s += "unreg"; break;
+            case Action::DisableHooks: s += "disable"; break;
+            case Action::UnmountCat: s += "unmount"; break;
+            case Action::TakeSelfReference: s += "take"; break;
+            case Action::StartReleaseWorker: s += "worker"; break;
+            case Action::RemoveHooks: s += "remove"; break;
+            case Action::ReleaseSelfReference: s += "release"; break;
+            case Action::CancelRelease: s += "cancel"; break;
+            case Action::RefuseInit: s += "refuse"; break;
+        }
+    }
+    return s;
+}
+
+/// <summary>Executes actions on a model of the references: the pending reference is taken once and dropped once.</summary>
+struct NdRefModel {
+    int refs = 0;           // references the DLL itself holds
+    bool pending = false;
+    int removals = 0;
+    int drops_without_pending = 0;
+    void run(const std::vector<LazyWorks::SF2Patch::netdll::Action>& a) {
+        using LazyWorks::SF2Patch::netdll::Action;
+        for (Action x : a) {
+            if (x == Action::TakeSelfReference) { ++refs; pending = true; }
+            else if (x == Action::RemoveHooks) ++removals;
+            else if (x == Action::ReleaseSelfReference || x == Action::CancelRelease) {
+                if (pending) { --refs; pending = false; }
+                else if (x == Action::ReleaseSelfReference) ++drops_without_pending;
+            }
+        }
+    }
+};
+
+void netdll_lifecycle_tests() {
+    tprintf("netdll lifecycle\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        expect(lc.phase() == Phase::Running, "lifecycle: InitDLL starts running");
+        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,unmount,take,worker",
+               "lifecycle: ExitDLL without a session: workers, notification, hooks disabled, cat, reference, worker");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: seen past the call with nothing in flight: remove, then release");
+        lc.released();
+        expect(lc.phase() == Phase::Idle, "lifecycle: released ends idle");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        expect(nd_names(lc.exit_dll(true)) == "close,wait,unreg,disable,unmount,take,worker", "lifecycle: ExitDLL with a live session closes it first");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        const auto a = lc.exit_dll(false);
+        expect(nd_names(a).find("disable") != std::string::npos && nd_names(a).find("remove") == std::string::npos,
+               "lifecycle: with frames in flight the hooks are disabled at once, not removed");
+        expect(lc.game_thread_past(1).empty() && lc.phase() == Phase::Exiting, "lifecycle: a frame still in flight defers the removal and the unmap");
+        expect(lc.game_thread_past(3).empty(), "lifecycle: still deferred while frames remain");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: the removal follows when the count is zero");
+        expect(lc.game_thread_past(0).empty(), "lifecycle: the removal happens once");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.menu_opened();
+        lc.menu_opened();
+        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,take", "lifecycle: open menu code defers the cat and the worker");
+        expect(lc.game_thread_past(0).empty(), "lifecycle: no removal while menu code is open");
+        expect(lc.menu_closed().empty(), "lifecycle: the first of two ExitMenuCode changes nothing");
+        expect(nd_names(lc.menu_closed()) == "unmount,worker", "lifecycle: the last ExitMenuCode after ExitDLL goes on: cat, worker");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: then the removal is done");
+        expect(lc.menu_closed().empty() && lc.game_thread_past(0).empty(), "lifecycle: a stray ExitMenuCode or a late event removes nothing twice");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.menu_opened();
+        expect(lc.menu_closed().empty() && lc.phase() == Phase::Running, "lifecycle: ExitMenuCode while running only counts");
+        expect(lc.menu_closed().empty() && lc.menus() == 0, "lifecycle: ExitMenuCode without InitMenuCode stays at zero");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.exit_dll(false);
+        expect(lc.exit_dll(false).empty() && lc.exit_dll(true).empty(), "lifecycle: a second ExitDLL does nothing");
+        lc.game_thread_past(0);
+        lc.released();
+        expect(lc.exit_dll(false).empty(), "lifecycle: ExitDLL after a complete exit does nothing");
+        expect(lc.init_dll(0).empty() && lc.phase() == Phase::Running, "lifecycle: InitDLL after a complete exit starts clean, nothing to cancel");
+        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,unmount,take,worker", "lifecycle: the second visit exits like the first");
+    }
+    {
+        Lifecycle lc;
+        NdRefModel m;
+        lc.init_dll(0);
+        m.run(lc.exit_dll(false));
+        expect(m.refs == 1 && m.pending, "lifecycle: the exit holds one pending reference");
+        const auto a = lc.init_dll(0);
+        expect(nd_names(a) == "cancel" && lc.phase() == Phase::Running, "lifecycle: InitDLL while the unmap is pending cancels the release and runs");
+        m.run(a);
+        expect(m.refs == 0 && !m.pending, "lifecycle: the cancel gives the pending reference back");
+        m.run(lc.exit_dll(false));
+        m.run(lc.game_thread_past(0));
+        lc.released();
+        expect(m.refs == 0 && m.drops_without_pending == 0 && m.removals == 1, "lifecycle: after the second visit the reference is balanced, nothing released twice");
+    }
+    {
+        Lifecycle lc;
+        NdRefModel m;
+        lc.init_dll(0);
+        m.run(lc.exit_dll(false));
+        m.run(lc.game_thread_past(0));  // the worker released; it has not reported yet
+        const auto a = lc.init_dll(0);
+        m.run(a);
+        expect(nd_names(a) == "cancel" && m.refs == 0 && m.drops_without_pending == 0, "lifecycle: a cancel after the worker released drops nothing again");
+        lc.released();
+        expect(lc.phase() == Phase::Running, "lifecycle: a late released() does not stop the new visit");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.exit_dll(false);
+        expect(nd_names(lc.init_dll(2)) == "refuse" && lc.phase() == Phase::Exiting, "lifecycle: InitDLL under a running detour of the old visit is refused");
+        expect(lc.init_dll(0).size() == 1, "lifecycle: and accepted once the frames are gone");
+        Lifecycle again;
+        again.init_dll(0);
+        expect(again.init_dll(0).empty() && again.phase() == Phase::Running, "lifecycle: InitDLL twice without ExitDLL changes nothing");
+    }
+}
+
+struct NdFakeOps {
+    using RT = LazyWorks::SF2Patch::netdll::RoundTrip;
+    std::vector<long> in_flight_script;      // consumed one per in_flight() call; the last one repeats
+    std::vector<RT> rt_script;               // consumed one per round trip; the last repeats
+    std::vector<bool> foreign_script;        // same
+    unsigned long long entries_v = 0;
+    int bump_at_rt = -1;                     // a detour entry on another thread during this round trip (1 based)
+    long nested_in_flight = -1;              // a nested pump: the first round trip is answered with this many frames in flight
+    long in_flight_after_rt = -1;
+    bool exiting = false, superseded_v = false;
+    unsigned long long clock = 0;
+    int rts = 0, sleeps = 0;
+    size_t if_i = 0, rt_i = 0, f_i = 0;
+    long in_flight() {
+        if (in_flight_after_rt >= 0) { const long v = in_flight_after_rt; in_flight_after_rt = -1; return v; }
+        const long v = in_flight_script[std::min(if_i, in_flight_script.size() - 1)];
+        ++if_i;
+        return v;
+    }
+    unsigned long long entries() { return entries_v; }
+    RT round_trip() {
+        ++rts;
+        clock += 1;
+        if (bump_at_rt == rts) ++entries_v;
+        if (rts == 1 && nested_in_flight >= 0) in_flight_after_rt = nested_in_flight;
+        const RT r = rt_script[std::min(rt_i, rt_script.size() - 1)];
+        ++rt_i;
+        return r;
+    }
+    bool foreign_thread_in_image() {
+        if (foreign_script.empty()) return false;
+        const bool v = foreign_script[std::min(f_i, foreign_script.size() - 1)];
+        ++f_i;
+        return v;
+    }
+    bool superseded() { return superseded_v; }
+    bool process_exiting() { return exiting; }
+    unsigned long long now_ms() { return clock; }
+    void sleep_ms(unsigned ms) { clock += ms; ++sleeps; }
+};
+
+void netdll_release_gate_tests() {
+    tprintf("netdll release gate\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    using RT = RoundTrip;
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 1, "gate: nothing in flight and the round trip answered: proceed");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {2, 1, 0};
+        o.rt_script = {RT::Answered};
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 1 && o.sleeps >= 2, "gate: waits for the count to reach zero before the round trip");
+    }
+    {
+        NdFakeOps o;  // a nested message pump inside a detour answers the round trip while the frame is still there
+        o.in_flight_script = {0, 0};
+        o.nested_in_flight = 1;
+        o.rt_script = {RT::Answered};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::Proceed && o.rts == 2, "gate: an answer given while a frame is in flight does not count, the round trip is made again");
+    }
+    {
+        NdFakeOps o;  // a detour was entered on another thread between the checks
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.bump_at_rt = 1;
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 2, "gate: a detour entry during the round trip makes it start again");
+    }
+    {
+        NdFakeOps o;  // a detour running on another thread: its instruction pointer is in the image
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.foreign_script = {true, true, false};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::Proceed && o.f_i == 3, "gate: another thread executing in the image delays the release");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::NoWindow};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::StayMapped && std::string(r.why).find("window") != std::string::npos, "gate: no window to ask: the image stays mapped");
+    }
+    {
+        NdFakeOps o;  // a hung window: every round trip times out
+        o.in_flight_script = {0};
+        o.rt_script = {RT::TimedOut};
+        const auto r = run_release_gate(o, 2000);
+        expect(r.result == GateResult::StayMapped && std::string(r.why) == "timeout" && o.rts > 3, "gate: a hung window never lets the image go: tried again, then stays mapped");
+    }
+    {
+        NdFakeOps o;  // the window is destroyed while waiting
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Failed, RT::Failed, RT::NoWindow};
+        expect(run_release_gate(o).result == GateResult::StayMapped && o.rts == 3, "gate: a destroyed window ends in staying mapped");
+    }
+    {
+        NdFakeOps o;  // a frame that never returns
+        o.in_flight_script = {1};
+        o.rt_script = {RT::Answered};
+        const auto r = run_release_gate(o, 500);
+        expect(r.result == GateResult::StayMapped && o.rts == 0, "gate: a frame that never returns: no round trip, no unmap");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.exiting = true;
+        expect(run_release_gate(o).result == GateResult::StayMapped && o.rts == 0, "gate: the process is exiting: nothing is done");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.superseded_v = true;
+        expect(run_release_gate(o).result == GateResult::Superseded, "gate: a second InitDLL supersedes the release");
+    }
+}
+
+struct NdFakeBackend final : LazyWorks::SF2Patch::netdll::HookBackend {
+    std::vector<std::string> calls;
+    bool fail_create = false, fail_enable = false;
+    static std::string t(void* p) { return std::to_string(reinterpret_cast<uintptr_t>(p)); }
+    bool initialize() override { calls.push_back("init"); return true; }
+    bool uninitialize() override { calls.push_back("uninit"); return true; }
+    bool create(void* target, void*, void**) override { calls.push_back("create " + t(target)); return !fail_create; }
+    bool enable(void* target) override { calls.push_back("enable " + t(target)); return !fail_enable; }
+    bool disable(void* target) override { calls.push_back("disable " + t(target)); return true; }
+    bool remove(void* target) override { calls.push_back("remove " + t(target)); return true; }
+};
+
+void netdll_modules_tests() {
+    tprintf("netdll modules\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    const void* a = reinterpret_cast<void*>(0x10000000);
+    const void* b = reinterpret_cast<void*>(0x20000000);
+    expect(classify_target(a, a) == TargetState::SameBase && may_touch(TargetState::SameBase), "target: same base may be touched");
+    expect(classify_target(a, b) == TargetState::OtherBase && !may_touch(TargetState::OtherBase), "target: another base is not touched");
+    expect(classify_target(a, nullptr) == TargetState::Freed && !may_touch(TargetState::Freed), "target: a freed module is not touched");
+
+    auto* t1 = reinterpret_cast<void*>(0x10001000);
+    auto* t2 = reinterpret_cast<void*>(0x20002000);
+    auto* t3 = reinterpret_cast<void*>(0x30003000);
+    void* orig = nullptr;
+    std::map<std::wstring, const void*> loaded{{L"a.dll", a}, {L"b.dll", b}, {L"c.dll", reinterpret_cast<void*>(0x30000000)}};
+    auto resolver = [&](const std::wstring& n) -> const void* {
+        auto it = loaded.find(n);
+        return it == loaded.end() ? nullptr : it->second;
+    };
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.add(L"b.dll", b, t2, nullptr, &orig, "t2"), "hooks: two hooks are made");
+        expect(be.calls.size() == 5 && be.calls[0] == "init", "hooks: the library is initialised once, then create and enable for each");
+        loaded[L"a.dll"] = b;  // a.dll was freed and another image sits there
+        loaded.erase(L"b.dll");  // b.dll is gone
+        be.calls.clear();
+        expect(ht.disable_all() == 2 && be.calls.empty(), "hooks: disable touches neither a moved nor a freed image");
+        expect(ht.shutdown() == 2 && be.calls.empty() && ht.size() == 0, "hooks: shutdown touches no stale target and does not uninitialise the library");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"c.dll", reinterpret_cast<void*>(0x30000000), t3, nullptr, &orig, "t3");
+        loaded[L"a.dll"] = a;
+        be.calls.clear();
+        expect(ht.disable_all() == 0 && be.calls.size() == 2 && be.calls[0].rfind("disable", 0) == 0, "hooks: images that are still there are disabled");
+        be.calls.clear();
+        expect(ht.shutdown() == 0, "hooks: shutdown with nothing stale");
+        expect(be.calls.size() == 3 && be.calls[0].rfind("remove", 0) == 0 && be.calls.back() == "uninit",
+               "hooks: shutdown removes the hooks (already disabled) and uninitialises the library last");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        be.fail_create = true;
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.size() == 0, "hooks: a failed create is not recorded");
+        be.fail_create = false;
+        be.fail_enable = true;
+        be.calls.clear();
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.size() == 0 && be.calls.back().rfind("remove", 0) == 0,
+               "hooks: a failed enable removes the created hook and is not recorded");
+        be.fail_enable = false;
+        ht.add(L"", nullptr, t1, nullptr, &orig, "own function");
+        loaded.clear();
+        be.calls.clear();
+        expect(ht.disable_all() == 0 && be.calls.size() == 1, "hooks: a target outside any game image is always touched");
+    }
+    {
+        ModuleHandlers h;
+        int hits_a = 0, hits_b = 0;
+        h.add(L"MenuSystem.dll", [&](HMODULE) { ++hits_a; });
+        h.add(L"menusystem.DLL", [&](HMODULE) { ++hits_b; });
+        expect(h.on_loaded(L"C:\\Game\\Menu\\MENUSYSTEM.dll", nullptr) == 2 && hits_a == 1 && hits_b == 1, "handlers: names compare without case, folders ignored, all handlers run");
+        expect(h.on_loaded(L"Other.dll", nullptr) == 0, "handlers: an unrelated module runs none");
+        std::map<std::wstring, const void*> now{{L"menusystem.dll", a}};
+        const size_t n = h.scan([&](const std::wstring& nm) -> const void* {
+            auto it = now.find(nm);
+            return it == now.end() ? nullptr : it->second;
+        });
+        expect(n == 2 && hits_a == 2, "handlers: the scan runs the handlers of modules that are loaded already");
+    }
+    {
+        HookCounter c;
+        {
+            HookGuard g1(c);
+            HookGuard g2(c);
+            expect(c.in_flight() == 2 && c.entries() == 2 && !g1.closing(), "guard: nested frames are counted");
+            c.set_closing(true);
+            expect(g2.closing(), "guard: the closing flag is seen by a frame");
+        }
+        expect(c.in_flight() == 0 && c.entries() == 2, "guard: the count drops with the frames, the entries stay");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::module_thread;
+        static int takes, drops, starts;
+        static bool take_ok, start_ok;
+        takes = drops = starts = 0;
+        Ops ops{[](HMODULE* out) { ++takes; *out = reinterpret_cast<HMODULE>(0x10000000); return take_ok; },
+                [](HMODULE) { ++drops; },
+                [](LPTHREAD_START_ROUTINE, void*) { ++starts; return start_ok; }};
+        bool ran = false;
+        take_ok = true;
+        start_ok = false;
+        expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && takes == 1 && drops == 1 && starts == 1 && !ran, "module thread: a thread that cannot start gives its reference back and tells the caller");
+        take_ok = false;
+        expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && drops == 1 && starts == 1, "module thread: no reference, no thread, nothing to drop");
+    }
+}
+
+#pragma optimize("", off)
+extern "C" __declspec(noinline) int __cdecl life_target_fn(int x) {
+    int y = x * 3;
+    return y + 7;
+}
+#pragma optimize("", on)
+
+/// <summary>The unload rules in a real process: a test DLL hooks life_target_fn with MinHook, its exit runs inside the detour, and the
+/// image must go away after the program dropped its reference (netdll_unload.cpp).</summary>
+void netdll_lifetime_tests() {
+    tprintf("netdll lifetime (real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    const wchar_t* kName = L"LazySF2NetLifeTest.dll";
+    HWND win = CreateWindowExW(0, L"STATIC", L"life", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    expect(win != nullptr, "lifetime: a window for the game-thread round trip");
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    using InitFn = int(__cdecl*)(void*);
+    using VoidFn = void(__cdecl*)();
+    using LongFn = long(__cdecl*)();
+    using WorkerFn = int(__cdecl*)(volatile LONG*, int);
+    int (__cdecl* volatile call)(int) = &life_target_fn;
+    unsigned char before[16];
+    std::memcpy(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before));
+    auto bytes_restored = [&] { return std::memcmp(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before)) == 0; };
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+
+    bool all_ok = true;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { expect(false, what); all_ok = false; }
+    };
+    // One visit: load, hook, call through the hook, exit from inside the detour, drop the program's reference.
+    auto visit = [&](int repeat, bool with_worker) {
+        HMODULE h = LoadLibraryW(dll.c_str());
+        check(h != nullptr, "lifetime: the test DLL loads");
+        if (!h) return false;
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init"));
+        auto arm = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_arm_exit"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        auto worker = reinterpret_cast<WorkerFn>(GetProcAddress(h, "life_start_worker"));
+        check(init && arm && hits && worker, "lifetime: the exports are there");
+        check(init(reinterpret_cast<void*>(&life_target_fn)) == 1, "lifetime: the hook is made");
+        check(!bytes_restored(), "lifetime: the target is patched while hooked");
+        const long h0 = hits();
+        check(call(5) == 22 && hits() == h0 + 1, "lifetime: the detour runs and the result is the original's");
+        static volatile LONG worker_done;
+        worker_done = 0;
+        if (with_worker) check(worker(&worker_done, 400) == 1, "lifetime: the worker starts");
+        arm();
+        check(call(6) == 25, "lifetime: the call that runs ExitDLL inside its detour returns the original result");
+        check(bytes_restored(), "lifetime: the first bytes are restored at once, the detour is off");
+        check(call(7) == 28 && hits() == h0 + 2, "lifetime: after the exit the target runs without the detour");
+        FreeLibrary(h);  // the game drops its reference
+        check(!gone() || repeat < 0, "lifetime: the image is still mapped right after the game's FreeLibrary");
+        check(pump_until(gone, 8000), "lifetime: the image is gone after the round trip");
+        check(bytes_restored(), "lifetime: the first bytes are still the original's after the unmap");
+        if (with_worker) check(worker_done == 1, "lifetime: the worker ran to its end before the image went");
+        return all_ok;
+    };
+    expect(visit(0, false), "lifetime: one visit, exit inside a detour, then the module is gone");
+    expect(visit(0, true), "lifetime: a worker that outlives the exit keeps the image until it ends");
+
+    {  // the game loads the DLL again before the deferred unmap has run
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init"));
+        auto arm = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_arm_exit"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        auto pending = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && arm && hits && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        arm();
+        ok = ok && call(1) == 10;
+        ok = ok && pending() == 1;
+        FreeLibrary(h);  // no pumping: the worker cannot finish its round trip yet
+        HMODULE h2 = LoadLibraryW(dll.c_str());
+        ok = ok && h2 == h;
+        auto init2 = reinterpret_cast<InitFn>(GetProcAddress(h2, "life_init"));
+        ok = ok && init2 && init2(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        ok = ok && pending() == 0;
+        const long h0 = ok ? hits() : 0;
+        pump_until([] { return false; }, 300);  // the old worker has its chance to do the wrong thing
+        ok = ok && !gone() && call(2) == 13 && hits() == h0 + 1;
+        expect(ok, "lifetime: a second load before the deferred unmap cancels it and starts clean (hook active, image mapped)");
+        arm();
+        ok = ok && call(3) == 16;
+        FreeLibrary(h2);
+        expect(ok && pump_until(gone, 8000) && bytes_restored(), "lifetime: the second visit leaves and the image goes once");
+    }
+    int good = 0;
+    for (int i = 0; i < 50; ++i) {
+        all_ok = true;
+        if (visit(i, (i % 10) == 0)) ++good;
+    }
+    expect(good == 50, "lifetime: 50 visits in a row, no crash, no module left behind");
+    if (win) DestroyWindow(win);
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -20953,6 +21439,10 @@ int main(int argc, char** argv) {
         return finish();
     }
     mod_screen_splice_tests();
+    netdll_lifecycle_tests();
+    netdll_release_gate_tests();
+    netdll_modules_tests();
+    netdll_lifetime_tests();
     test_smart_scale_logic();
     test_object_ids();
     test_parent_seq_for_shooter();
