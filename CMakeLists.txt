@@ -230,6 +230,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
     src/hooks/sim_hooks.cpp
+    src/hooks/mp_lifecycle.cpp
     src/net/host.cpp
     src/net/client.cpp
 )
@@ -239,6 +240,18 @@ target_compile_definitions(lazysf2_mp PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICOD
 target_compile_options(lazysf2_mp PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2_mp PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2_mp PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
+
+# The same group compiled for the netcode DLL (and its test DLL). Two definitions differ from winmm's copy: the DLL unloads, so its menu code
+# does not pin it (src/hooks/menu_code_pin.h; the session pin of hooks/session_pin.h is taken instead), and its detours count on the
+# DLL's own HookCounter, which the unload rule reads (src/hooks/mp_hooks.h). hooks/mp_hooks_netdll.cpp is not in the group: it is the
+# netcode DLL's implementation of mp_hooks.h.
+add_library(lazysf2_mp_netdll OBJECT ${LAZYSF2_MP_SOURCES})
+target_compile_features(lazysf2_mp_netdll PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_mp_netdll PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
+                           PRIVATE LAZYSF2_NO_MENU_CODE_PIN LAZYSF2_MP_HOOK_COUNTER)
+target_compile_options(lazysf2_mp_netdll PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_mp_netdll PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2_mp_netdll PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
 
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
@@ -342,7 +355,7 @@ target_compile_options(lazysf2-netdll-lifetime-test PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
 target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
-add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll)
+add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll lazysf2-netdll-mp-test)
 
 # Build step: the lobby archive. lazysf2-lobbycat writes the screens' files from the embedded layout and text table, and
 # tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
@@ -393,23 +406,51 @@ target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # The netcode DLL, loaded by the game through [System] NetworkLayerDLL. Not next to the winmm proxy, and it must not import winmm.
-add_library(lazysf2-netdll SHARED
-    src/netdll/netdll_main.cpp
+set(LAZYSF2_NETDLL_BODY
+    src/netdll/netdll_core.cpp
+    src/netdll/netdll_state.cpp
+    src/netdll/netdll_enet_shim.cpp
     src/netdll/netdll_modules.cpp
     src/netdll/netdll_unload.cpp
     src/netdll/netdll_minhook.cpp
     src/netdll/netdll_trial.cpp
     src/netdll/netdll_menucode.cpp
+    src/hooks/mp_hooks_netdll.cpp
     src/hooks/mod_screen.cpp
+    src/net/enet_winmm_shim.cpp
+)
+add_library(lazysf2-netdll SHARED
+    src/netdll/netdll_main.cpp
+    ${LAZYSF2_NETDLL_BODY}
 )
 target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
 target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
 # This DLL unloads: its menu code must not pin it (src/hooks/menu_code_pin.h). winmm.dll keeps the pin.
-target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
-target_link_libraries(lazysf2-netdll PRIVATE lazysf2_shared minhook::minhook)
+target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN LAZYSF2_MP_HOOK_COUNTER)
+# The multiplayer group with ENet and its system libraries. ws2_32 stays delay-loaded; ENet's three winmm imports are satisfied by
+# src/net/enet_winmm_shim.cpp (the system winmm.dll loaded by full path, never the proxy), so the DLL imports no winmm.
+target_compile_definitions(lazysf2-netdll PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(lazysf2-netdll PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
+                      ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_options(lazysf2-netdll PRIVATE /DELAYLOAD:ws2_32.dll)
 set_target_properties(lazysf2-netdll PROPERTIES OUTPUT_NAME LazySF2PatchNet
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/net")
+
+# Developer test DLL (not shipped): the netcode DLL's own body and multiplayer group with a few test exports instead of the five of the
+# real DLL, so that tests can start and end multiplayer in-process without the game. Loaded by lazysf2-net-tests only.
+add_library(lazysf2-netdll-mp-test SHARED
+    tests/netdll_mp_test_dll.cpp
+    ${LAZYSF2_NETDLL_BODY}
+)
+target_compile_features(lazysf2-netdll-mp-test PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netdll-mp-test PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-netdll-mp-test PRIVATE src src/netdll)
+target_compile_definitions(lazysf2-netdll-mp-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE LAZYSF2_NO_MENU_CODE_PIN LAZYSF2_MP_HOOK_COUNTER)
+target_link_libraries(lazysf2-netdll-mp-test PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
+                      ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_options(lazysf2-netdll-mp-test PRIVATE /DELAYLOAD:ws2_32.dll)
+set_target_properties(lazysf2-netdll-mp-test PROPERTIES OUTPUT_NAME LazySF2NetMpTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # Throwaway spike (not shipped): a NET provider that logs every call the game makes into it.
 add_library(lazysf2-netprobe SHARED tools/netprobe/netprobe.cpp)

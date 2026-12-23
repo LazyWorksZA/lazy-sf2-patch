@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "hooks/mp_hooks.h"
+#include "hooks/session_pin.h"
 #include "hooks/player_epoch.h"
 #include "log_history_logic.h"
 #include "log_shared_logic.h"
@@ -1917,6 +1918,18 @@ void stream_tests() {
         StreamStatus end3 = StreamStatus::Ok;
         while ((end3 = r3.next(rc3)) == StreamStatus::Ok) ++n3;
         expect(ok3 && end3 == StreamStatus::End && n3 + dropped == 200000, "written + dropped = recorded; the file is valid");
+    }
+    {  // join(): the end of multiplayer closes the writer completely, so that it can be deleted without a detached thread
+        auto w4 = std::make_unique<StreamWriter>();
+        expect(w4->open(dir.c_str(), 0, nullptr, stream_log), "fourth open");
+        const StateMsg s = make_state(0, 1, 1);
+        const size_t n = encode(s, buf, sizeof(buf));
+        for (int i = 0; i < 100; ++i) w4->record(StreamKind::HostState, i, buf, n);
+        w4->join();
+        expect(!w4->is_open() && w4->bytes_written() > sizeof(StreamHeader), "join: the writer has drained and closed the file");
+        expect(DeleteFileW((dir + L"\\stream_004.lzst").c_str()) != 0, "join: the file is closed (it can be deleted)");
+        w4->join();  // again: nothing to do
+        w4.reset();  // the destructor finds no thread
     }
     remove_dir(dir);
 }
@@ -21153,10 +21166,21 @@ struct NdFakeBackend final : LazyWorks::SF2Patch::netdll::HookBackend {
     std::vector<std::string> calls;
     bool fail_create = false, fail_enable = false;
     static std::string t(void* p) { return std::to_string(reinterpret_cast<uintptr_t>(p)); }
-    bool initialize() override { calls.push_back("init"); return true; }
+    bool fail_init = false;
+    const char* status = "MH_OK";
+    const char* last_status() const override { return status; }
+    bool initialize() override { calls.push_back("init"); status = fail_init ? "MH_ERROR_NOT_INITIALIZED" : "MH_OK"; return !fail_init; }
     bool uninitialize() override { calls.push_back("uninit"); return true; }
-    bool create(void* target, void*, void**) override { calls.push_back("create " + t(target)); return !fail_create; }
-    bool enable(void* target) override { calls.push_back("enable " + t(target)); return !fail_enable; }
+    bool create(void* target, void*, void**) override {
+        calls.push_back("create " + t(target));
+        status = fail_create ? "MH_ERROR_UNSUPPORTED_FUNCTION" : "MH_OK";
+        return !fail_create;
+    }
+    bool enable(void* target) override {
+        calls.push_back("enable " + t(target));
+        status = fail_enable ? "MH_ERROR_MEMORY_PROTECT" : "MH_OK";
+        return !fail_enable;
+    }
     bool disable(void* target) override { calls.push_back("disable " + t(target)); return true; }
     bool remove(void* target) override { calls.push_back("remove " + t(target)); return true; }
 };
@@ -21291,6 +21315,91 @@ void netdll_modules_tests() {
         expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 0 && be.calls[0].rfind("remove", 0) == 0,
                "hooks: a failed replacement leaves no record of the removed hook");
     }
+    {  // remove(module, base, target): the caller's base decides whether the write is allowed
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.calls.clear();
+        ht.remove(L"a.dll", a, t2);
+        expect(be.calls.empty() && ht.size() == 1, "remove: no record of that target: silent, no write, nothing else touched");
+        ht.remove(L"a.dll", a, t1);
+        expect(be.calls.size() == 2 && be.calls[0] == "disable " + NdFakeBackend::t(t1) && be.calls[1] == "remove " + NdFakeBackend::t(t1) && ht.size() == 0,
+               "remove: the base given is the module's base now: the hook is disabled and removed, the record is gone");
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded[L"a.dll"] = b;  // the module was freed and loaded again elsewhere
+        be.calls.clear();
+        ht.remove(L"a.dll", a, t1);
+        expect(be.calls.empty() && ht.size() == 0, "remove: the base given is not the module's base now: the stale record is forgotten without a write");
+        loaded.erase(L"a.dll");
+        ht.add(L"", nullptr, t3, nullptr, &orig, "own function");
+        be.calls.clear();
+        ht.remove(L"", nullptr, t3);
+        expect(be.calls.size() == 2 && ht.size() == 0, "remove: a target outside any game image is always touched");
+        loaded[L"a.dll"] = a;
+    }
+    {  // a quiet add: no log of its own, the library's status text for the caller
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        HookResult r = ht.add_quiet(L"a.dll", a, t1, nullptr, &orig);
+        expect(r.ok && std::string(r.status) == "MH_OK" && ht.size() == 1, "quiet add: success gives MH_OK and a record");
+        be.fail_create = true;
+        r = ht.add_quiet(L"a.dll", a, t2, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_UNSUPPORTED_FUNCTION" && ht.size() == 1, "quiet add: a failed create gives the library's text, no record");
+        be.fail_create = false;
+        be.fail_enable = true;
+        be.calls.clear();
+        r = ht.add_quiet(L"a.dll", a, t2, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_MEMORY_PROTECT" && be.calls.back().rfind("remove", 0) == 0 && ht.size() == 1,
+               "quiet add: a failed enable gives its text and removes the created hook");
+        be.fail_enable = false;
+        r = ht.add_quiet(L"other.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_ALREADY_CREATED", "quiet add: the address of an unloaded module's hook gives ALREADY_CREATED");
+        NdFakeBackend bad;
+        bad.fail_init = true;
+        HookTable ht2(bad, resolver);
+        r = ht2.add_quiet(L"a.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_NOT_INITIALIZED", "quiet add: a library that does not initialise gives NOT_INITIALIZED");
+    }
+    {  // the table's lock is never held while a module is looked up (the lookup takes the loader lock), and many threads may add
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        bool free_while_resolving = true;
+        HookTable* self = nullptr;
+        HookTable ht(be, [&](const std::wstring& n) -> const void* {
+            std::atomic<bool> done{false};
+            std::thread other([&] {
+                (void)self->size();  // takes the table's lock
+                done = true;
+            });
+            for (int i = 0; i < 100 && !done; ++i) Sleep(10);
+            if (!done) free_while_resolving = false;
+            other.join();
+            return resolver(n);
+        });
+        self = &ht;
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.disable_all();
+        ht.remove(L"a.dll", a, t1);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.shutdown();
+        expect(free_while_resolving, "lock: add, remove, disable and shutdown look modules up with the table's lock released");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        std::vector<std::thread> ts;
+        for (int k = 0; k < 8; ++k)
+            ts.emplace_back([&, k] {
+                for (int i = 0; i < 50; ++i) {
+                    void* o = nullptr;
+                    ht.add(L"", nullptr, reinterpret_cast<void*>(0x40000000 + (k * 50 + i) * 16), nullptr, &o, "t");
+                }
+            });
+        for (auto& t : ts) t.join();
+        expect(ht.size() == 400, "lock: eight threads adding 400 distinct targets leave 400 records");
+    }
     {
         ModuleHandlers h;
         int hits_a = 0, hits_b = 0;
@@ -21339,6 +21448,42 @@ void netdll_modules_tests() {
         }
         expect(g_mp_guard.in_flight.load() == before, "mp guard: the count drops with the frames");
     }
+    {  // the pin of a live session (hooks/session_pin.h): taken at the start, dropped at the end, never the last reference
+        using namespace LazyWorks::SF2Patch::hooks;
+        static int takes, drops;
+        static bool take_ok, drop_ok;
+        takes = drops = 0;
+        take_ok = drop_ok = true;
+        const SessionPinOps ops{[](void** h) { ++takes; *h = reinterpret_cast<void*>(0x1234); return take_ok; },
+                                [](void* h) { ++drops; return drop_ok && h == reinterpret_cast<void*>(0x1234); }};
+        SessionPin off(ops, false);
+        expect(off.take() == PinResult::Off && takes == 0 && !off.held() && off.drop() == PinResult::Off && drops == 0, "pin: a DLL that never unloads (winmm) takes none");
+        SessionPin pin(ops, true);
+        expect(pin.drop() == PinResult::None && drops == 0, "pin: dropping with none held does nothing");
+        expect(pin.take() == PinResult::Taken && pin.held() && takes == 1, "pin: the first take holds one reference");
+        expect(pin.take() == PinResult::Held && takes == 1, "pin: a second take holds no second reference");
+        expect(pin.drop() == PinResult::Dropped && !pin.held() && drops == 1, "pin: the drop gives it back once");
+        expect(pin.drop() == PinResult::None && drops == 1, "pin: a second drop does nothing");
+        take_ok = false;
+        expect(pin.take() == PinResult::TakeFailed && !pin.held(), "pin: no reference, no pin, and the session goes on");
+        take_ok = true;
+        pin.take();
+        drop_ok = false;
+        expect(pin.drop() == PinResult::DropFailed && !pin.held(), "pin: a drop that cannot be made leaves the reference (the DLL stays mapped), it is not tried again");
+        expect(pin.drop() == PinResult::None, "pin: and nothing is dropped twice");
+    }
+    {  // the netcode DLL's detour guard: the same counter and the same closing flag that ExitDLL sets
+        using namespace LazyWorks::SF2Patch::hooks;
+        static HookCounter c;
+        {
+            CounterDetourGuard<c> g1;
+            CounterDetourGuard<c> g2;
+            expect(c.in_flight() == 2 && c.entries() == 2 && !g1.closing(), "netdll mp guard: nested detour frames are counted, entries too");
+            c.set_closing(true);
+            expect(g1.closing() && g2.closing(), "netdll mp guard: the flag the unloader sets is the one a detour reads");
+        }
+        expect(c.in_flight() == 0 && c.entries() == 2, "netdll mp guard: the count drops with the frames, the entries stay");
+    }
     {
         using namespace LazyWorks::SF2Patch::module_thread;
         static int takes, drops, starts;
@@ -21353,6 +21498,13 @@ void netdll_modules_tests() {
         expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && takes == 1 && drops == 1 && starts == 1 && !ran, "module thread: a thread that cannot start gives its reference back and tells the caller");
         take_ok = false;
         expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && drops == 1 && starts == 1, "module thread: no reference, no thread, nothing to drop");
+        expect(LazyWorks::SF2Patch::module_thread::running() == 0, "module thread: a job that did not start is not counted as running");
+        std::atomic<int> work_done{0};
+        const bool real = LazyWorks::SF2Patch::module_thread::start([&work_done] { Sleep(30); work_done = 1; });
+        expect(real && LazyWorks::SF2Patch::module_thread::running() == 1, "module thread: a started job counts as running");
+        expect(LazyWorks::SF2Patch::module_thread::wait_idle(5000) && work_done == 1 && LazyWorks::SF2Patch::module_thread::running() == 0,
+               "module thread: wait_idle returns when the job is done");
+        expect(LazyWorks::SF2Patch::module_thread::wait_idle(10), "module thread: nothing running: wait_idle returns at once");
     }
 }
 
@@ -21613,6 +21765,29 @@ void netdll_menucode_tests() {
     if (win) DestroyWindow(win);
 }
 
+// The DLL's log keeps the previous log under %LOCALAPPDATA%\LazySF2Patch\logs: point that at a folder of our own, so the
+// player's real history is never touched. Restored and removed on every path out of this function.
+struct TempLocalAppData {
+    std::wstring root, old_value;
+    bool had_old = false;
+    TempLocalAppData() {
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        root = std::wstring(tmp) + L"lazysf2-netdll-test-" + std::to_wstring(GetCurrentProcessId());
+        CreateDirectoryW(root.c_str(), nullptr);
+        wchar_t old[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", old, MAX_PATH);
+        had_old = n > 0 && n < MAX_PATH;
+        if (had_old) old_value = old;
+        SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str());
+    }
+    ~TempLocalAppData() {
+        SetEnvironmentVariableW(L"LOCALAPPDATA", had_old ? old_value.c_str() : nullptr);
+        std::error_code ec;
+        if (!root.empty() && root.find(L"lazysf2-netdll-test-") != std::wstring::npos) std::filesystem::remove_all(root, ec);
+    }
+};
+
 /// <summary>The real netcode DLL in this process: with a build that is not the game's (this program), InitDLL stays pass-through and
 /// ExitDLL lets the image go at once. The log lines are read back from the DLL's log.</summary>
 void netdll_real_dll_tests() {
@@ -21629,28 +21804,7 @@ void netdll_real_dll_tests() {
         expect(false, "real netdll: build the lazysf2-netdll target first");
         return;
     }
-    // The DLL's log keeps the previous log under %LOCALAPPDATA%\LazySF2Patch\logs: point that at a folder of our own, so the
-    // player's real history is never touched. Restored and removed on every path out of this function.
-    struct TempLocalAppData {
-        std::wstring root, old_value;
-        bool had_old = false;
-        TempLocalAppData() {
-            wchar_t tmp[MAX_PATH] = {};
-            GetTempPathW(MAX_PATH, tmp);
-            root = std::wstring(tmp) + L"lazysf2-netdll-test-" + std::to_wstring(GetCurrentProcessId());
-            CreateDirectoryW(root.c_str(), nullptr);
-            wchar_t old[MAX_PATH] = {};
-            const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", old, MAX_PATH);
-            had_old = n > 0 && n < MAX_PATH;
-            if (had_old) old_value = old;
-            SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str());
-        }
-        ~TempLocalAppData() {
-            SetEnvironmentVariableW(L"LOCALAPPDATA", had_old ? old_value.c_str() : nullptr);
-            std::error_code ec;
-            if (!root.empty() && root.find(L"lazysf2-netdll-test-") != std::wstring::npos) std::filesystem::remove_all(root, ec);
-        }
-    } local_app_data;
+    TempLocalAppData local_app_data;  // the DLL's log history goes to a folder of our own, never the player's
     SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
     DeleteFileW(log.c_str());
     HMODULE h = LoadLibraryW(dll.c_str());
@@ -21750,6 +21904,187 @@ void netdll_real_dll_tests() {
     }
 }
 
+/// <summary>The number of threads of this process (a snapshot).</summary>
+int process_thread_count() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    int n = 0;
+    THREADENTRY32 e{};
+    e.dwSize = sizeof(e);
+    for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e))
+        if (e.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
+/// <summary>
+/// The multiplayer side of the netcode DLL, in-process and without the game, through the test DLL (the DLL's own body and the multiplayer
+/// group compiled for it): start and end multiplayer, a second InitDLL in the same image, an end with a session open, the hook seam, ENet's
+/// clock, and 20 visits in a row with the image gone each time and no thread left. The probe folder and LOCALAPPDATA are temporary, so the
+/// session files and logs never touch the player's.
+/// </summary>
+void netdll_mp_tests() {
+    tprintf("netdll multiplayer side (test DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetMpTest.dll";
+    const wchar_t* kName = L"LazySF2NetMpTest.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        expect(false, "mp side: build the lazysf2-netdll-mp-test target first");
+        return;
+    }
+    TempLocalAppData temp;
+    const std::wstring probe = temp.root + L"\\probe";  // the session's world files go here, not to the player's LOCALAPPDATA
+    CreateDirectoryW(probe.c_str(), nullptr);
+    SetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", probe.c_str());
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    struct EnvRestore {
+        ~EnvRestore() { SetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", nullptr); }
+    } env_restore;
+    HWND win = CreateWindowExW(0, L"STATIC", L"mp", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+    using IntFn = int(__cdecl*)();
+    using IntIntFn = int(__cdecl*)(int);
+    struct Api {
+        IntIntFn init, host, join, probe_call;
+        void(__cdecl* exit_dll)();
+        void(__cdecl* close)();
+        void(__cdecl* probe_remove)();
+        IntFn live, role, phase, popups, workers, closing, enet_clock, probe_make, probe_make_quiet, hooks;
+        long(__cdecl* in_flight)();
+        unsigned long long(__cdecl* entries)();
+        bool ok = false;
+    };
+    auto bind = [&](HMODULE h) {
+        Api a{};
+        auto get = [&](const char* n) { return GetProcAddress(h, n); };
+        a.init = reinterpret_cast<IntIntFn>(get("mp_init"));
+        a.host = reinterpret_cast<IntIntFn>(get("mp_host"));
+        a.join = reinterpret_cast<IntIntFn>(get("mp_join"));
+        a.probe_call = reinterpret_cast<IntIntFn>(get("mp_probe_call"));
+        a.exit_dll = reinterpret_cast<void(__cdecl*)()>(get("mp_exit"));
+        a.close = reinterpret_cast<void(__cdecl*)()>(get("mp_close"));
+        a.probe_remove = reinterpret_cast<void(__cdecl*)()>(get("mp_probe_remove"));
+        a.live = reinterpret_cast<IntFn>(get("mp_live"));
+        a.role = reinterpret_cast<IntFn>(get("mp_role"));
+        a.phase = reinterpret_cast<IntFn>(get("mp_phase"));
+        a.popups = reinterpret_cast<IntFn>(get("mp_popups"));
+        a.workers = reinterpret_cast<IntFn>(get("mp_workers"));
+        a.closing = reinterpret_cast<IntFn>(get("mp_closing"));
+        a.enet_clock = reinterpret_cast<IntFn>(get("mp_enet_clock"));
+        a.probe_make = reinterpret_cast<IntFn>(get("mp_probe_make"));
+        a.probe_make_quiet = reinterpret_cast<IntFn>(get("mp_probe_make_quiet"));
+        a.hooks = reinterpret_cast<IntFn>(get("mp_hooks"));
+        a.in_flight = reinterpret_cast<long(__cdecl*)()>(get("mp_in_flight"));
+        a.entries = reinterpret_cast<unsigned long long(__cdecl*)()>(get("mp_entries"));
+        a.ok = a.init && a.host && a.join && a.probe_call && a.exit_dll && a.close && a.probe_remove && a.live && a.role && a.phase &&
+               a.popups && a.workers && a.closing && a.enet_clock && a.probe_make && a.probe_make_quiet && a.hooks && a.in_flight && a.entries;
+        return a;
+    };
+    const int base_threads = process_thread_count();
+    auto threads_settle = [&](int want) {
+        return pump_until([&] { return process_thread_count() <= want; }, 6000);
+    };
+    const int port0 = 20000 + static_cast<int>(GetTickCount() % 20000);
+
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "mp side: the test DLL loads");
+    if (!h) return;
+    Api a = bind(h);
+    expect(a.ok, "mp side: the test exports are there");
+    if (!a.ok) {
+        FreeLibrary(h);
+        return;
+    }
+    expect(a.live() == 0 && a.role() == 0, "mp side: before InitDLL no session is live (LazySF2NetSessionLive is safe at any time)");
+    expect(a.init(1) == 1 && a.popups() == 2 && a.closing() == 0, "mp side: InitDLL with multiplayer on registers the lobby's two popups");
+    expect(a.init(1) == 1 && a.popups() == 2, "mp side: a second InitDLL in the same image registers no popup twice");
+    expect(a.hooks() == 0, "mp side: no game module is loaded, so nothing is hooked");
+
+    // The hook seam on a function of the DLL itself.
+    const unsigned long long e0 = a.entries();
+    expect(a.probe_call(5) == 22, "mp side: before the hook the function is the original");
+    expect(a.probe_make() == 1 && a.hooks() == 1 && a.probe_call(5) == 1022, "mp side: mp_hook_create makes the hook through the DLL's table");
+    expect(a.entries() == e0 + 1 && a.in_flight() == 0, "mp side: the detour's guard is the DLL's counter: one entry, none in flight after it");
+    expect(a.probe_make_quiet() == 1 && a.hooks() == 1 && a.probe_call(5) == 1022, "mp side: mp_hook_create_quiet replaces the same target and reports MH_OK");
+    a.probe_remove();
+    expect(a.hooks() == 0 && a.probe_call(5) == 22, "mp side: mp_hook_remove removes it and the function is the original again");
+    a.probe_remove();
+    expect(a.hooks() == 0, "mp side: removing a hook that is not there is silent");
+    expect(a.enet_clock() == 1, "mp side: ENet's clock works through the shim (the system winmm.dll, or the performance counter)");
+
+    // A session open, ExitDLL with it open.
+    const int before_session = process_thread_count();
+    expect(a.host(port0) == 1 && a.role() == 1, "mp side: a host session on the loopback address opens");
+    expect(process_thread_count() > before_session, "mp side: it runs threads of its own");
+    a.exit_dll();
+    expect(a.role() == 0 && a.live() == 0, "mp side: ExitDLL with a session open ends it");
+    expect(a.closing() == 1 && a.popups() == 0, "mp side: and closes the detours and drops the popup registrations");
+    expect(threads_settle(before_session), "mp side: every thread of the session is gone (joined, none detached)");
+    a.exit_dll();  // twice: nothing happens
+    expect(a.role() == 0, "mp side: a second ExitDLL changes nothing");
+
+    // The game loads the DLL again before the deferred unmap: multiplayer starts again in the same image.
+    FreeLibrary(h);
+    HMODULE h2 = LoadLibraryW(dll.c_str());
+    expect(h2 == h, "mp side: a second load before the deferred unmap gives the same image");
+    a = bind(h2);
+    expect(a.init(1) == 1 && a.closing() == 0 && a.popups() == 2, "mp side: InitDLL again: open again, the popups are registered again");
+    expect(a.host(port0 + 1) == 1 && a.role() == 1, "mp side: a host session starts again in the same image");
+    a.close();
+    expect(a.role() == 0, "mp side: and closes by itself");
+    expect(a.join(port0 + 2) == 1 && a.role() == 2, "mp side: a client session starts in the same image");
+    a.exit_dll();
+    FreeLibrary(h2);
+    expect(pump_until(gone, 8000), "mp side: after the second visit the image goes");
+    expect(threads_settle(before_session), "mp side: and no thread is left");
+
+    // One visit without multiplayer: the group is linked but off.
+    {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        const bool ok = b.ok && b.init(0) == 1 && b.popups() == 0 && b.live() == 0;
+        expect(ok, "mp side: InitDLL with multiplayer off registers nothing");
+        if (b.ok) b.exit_dll();
+        FreeLibrary(m);
+        expect(pump_until(gone, 8000), "mp side: and the image goes");
+    }
+
+    // 20 visits: host or client, ExitDLL with the session open, the image gone, no thread left, nothing in flight.
+    int good = 0;
+    for (int i = 0; i < 20; ++i) {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        bool ok = m && b.ok && b.init(1) == 1 && b.popups() == 2;
+        ok = ok && (i % 2 == 0 ? b.host(port0 + 10 + i) : b.join(port0 + 10 + i)) == 1;
+        ok = ok && b.role() == (i % 2 == 0 ? 1 : 2);
+        if (i % 5 == 4 && ok) {  // some visits close the session before leaving
+            b.close();
+            ok = b.role() == 0;
+        }
+        if (b.ok) b.exit_dll();
+        ok = ok && b.role() == 0 && b.in_flight() == 0;
+        if (m) FreeLibrary(m);
+        ok = ok && pump_until(gone, 8000);
+        if (ok) ++good;
+    }
+    expect(good == 20, "mp side: 20 visits in a row, an end with a session open each time, no crash and the image gone");
+    expect(threads_settle(before_session), "mp side: no thread is left after the 20 visits");
+    expect(process_thread_count() <= base_threads + 1, "mp side: the process has the threads it had before");
+    if (win) DestroyWindow(win);
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -21768,6 +22103,7 @@ int main(int argc, char** argv) {
     menu_code_stack_tests();
     netdll_menucode_tests();
     netdll_real_dll_tests();
+    netdll_mp_tests();
     test_smart_scale_logic();
     test_object_ids();
     test_parent_seq_for_shooter();
