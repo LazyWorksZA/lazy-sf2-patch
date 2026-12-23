@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <cstdio>
 #include <functional>
 #include <string>
 #include <vector>
@@ -38,6 +39,18 @@ public:
     virtual bool remove(void* target) = 0;
 };
 
+/// <summary>How a handler came to see a module: the load notification (inside the loader lock) or the scan in InitDLL.</summary>
+enum class LoadOrigin { Notification, Scan };
+
+/// <summary>"netdll: hook <what> at 1D782DE0: ok", with " (<note>)" when note is not null: the line of a hook that was made.</summary>
+inline std::string hook_ok_line(const char* what, const void* target, const char* note) {
+    char buf[96];
+    std::snprintf(buf, sizeof(buf), " at %p: ok", target);
+    std::string line = std::string("netdll: hook ") + what + buf;
+    if (note) line += std::string(" (") + note + ")";
+    return line;
+}
+
 /// <summary>MinHook (netdll_minhook.cpp). One MinHook instance per DLL.</summary>
 HookBackend& minhook_backend();
 
@@ -65,8 +78,10 @@ public:
     /// <summary>
     /// Creates and enables a hook and records it. module empty: the target is not in a game image and is always touched.
     /// A record of the same target is removed first (the module was loaded again at the same base).
+    /// note, when given, ends the success line in brackets.
     /// </summary>
-    bool add(const std::wstring& module, const void* base, void* target, void* detour, void** original, const char* what);
+    bool add(const std::wstring& module, const void* base, void* target, void* detour, void** original, const char* what,
+             const char* note = nullptr);
     /// <summary>Disables the hooks whose image is still the same one. Returns how many are stale (not touched).</summary>
     size_t disable_all();
     /// <summary>
@@ -125,7 +140,10 @@ private:
 class ModuleHandlers {
 public:
     using Handler = std::function<void(HMODULE)>;
+    using OriginHandler = std::function<void(HMODULE, LoadOrigin)>;
     void add(const std::wstring& name, Handler fn);
+    /// <summary>Like add, for a handler that needs to know whether the notification or the scan found the module.</summary>
+    void add_with_origin(const std::wstring& name, OriginHandler fn);
     /// <summary>Calls every handler for name (a file name or a path). Returns how many ran.</summary>
     size_t on_loaded(const std::wstring& name, HMODULE base) const;
     /// <summary>Calls the handlers of every name whose module is loaded now (the modules loaded before InitDLL). Returns how many ran.</summary>
@@ -134,7 +152,7 @@ public:
     size_t size() const { return entries_.size(); }
 
 private:
-    struct Entry { std::wstring name; Handler fn; };
+    struct Entry { std::wstring name; OriginHandler fn; };
     std::vector<Entry> entries_;
 };
 

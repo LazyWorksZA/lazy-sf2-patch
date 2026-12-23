@@ -1,6 +1,7 @@
 #include "netdll_modules.h"
 
 #include <cwctype>
+#include <string>
 
 #include "log.h"
 
@@ -47,12 +48,18 @@ bool HookTable::initialize() {
 }
 
 bool HookTable::add(const std::wstring& module, const void* base, void* target, void* detour, void** original,
-                    const char* what) {
+                    const char* what, const char* note) {
     if (!initialized_ && !initialize()) return false;
     // A module the game loaded again at the same base has fresh bytes but its old hook is still known to the hook library
     // (it would answer "already created"): the old record goes first.
     for (auto it = records_.begin(); it != records_.end(); ++it) {
         if (it->target != target) continue;
+        if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) {  // its image is gone and another module sits at the address
+            std::string old_name;
+            for (wchar_t c : it->module) old_name += c < 0x80 ? static_cast<char>(c) : '?';
+            LOG("netdll: hook %s at %p: address still held by a hook of the unloaded %s; not made", what, target, old_name.c_str());
+            return false;
+        }
         backend_.remove(target);
         records_.erase(it);
         break;
@@ -67,7 +74,7 @@ bool HookTable::add(const std::wstring& module, const void* base, void* target, 
         return false;
     }
     records_.push_back({module, base, target, true});
-    LOG("netdll: hook %s at %p: ok", what, target);
+    LOG("%s", hook_ok_line(what, target, note).c_str());
     return true;
 }
 
@@ -100,14 +107,18 @@ size_t HookTable::shutdown() {
     return stale;
 }
 
-void ModuleHandlers::add(const std::wstring& name, Handler fn) { entries_.push_back({file_part_lower(name), std::move(fn)}); }
+void ModuleHandlers::add(const std::wstring& name, Handler fn) {
+    entries_.push_back({file_part_lower(name), [fn = std::move(fn)](HMODULE m, LoadOrigin) { fn(m); }});
+}
+
+void ModuleHandlers::add_with_origin(const std::wstring& name, OriginHandler fn) { entries_.push_back({file_part_lower(name), std::move(fn)}); }
 
 size_t ModuleHandlers::on_loaded(const std::wstring& name, HMODULE base) const {
     const std::wstring f = file_part_lower(name);
     size_t n = 0;
     for (const auto& e : entries_) {
         if (e.name != f) continue;
-        e.fn(base);
+        e.fn(base, LoadOrigin::Notification);
         ++n;
     }
     return n;
@@ -118,7 +129,7 @@ size_t ModuleHandlers::scan(const BaseResolver& resolver) const {
     for (const auto& e : entries_) {
         const void* b = resolver(e.name);
         if (!b) continue;
-        e.fn(static_cast<HMODULE>(const_cast<void*>(b)));
+        e.fn(static_cast<HMODULE>(const_cast<void*>(b)), LoadOrigin::Scan);
         ++n;
     }
     return n;

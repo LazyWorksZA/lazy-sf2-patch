@@ -62,15 +62,6 @@ inline std::string module_loaded_line(const std::wstring& name, const void* base
     return "netdll: module loaded " + ascii_only(name) + " at " + buf;
 }
 
-/// <summary>One frame of the stack trace ExitDLL logs once per process: "netdll: ExitDLL stack 03 MenuSystem.dll+0xd9e0".</summary>
-inline std::string stack_frame_line(int index, const std::string& module, unsigned rva) {
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "netdll: ExitDLL stack %02d ", index);
-    char tail[24];
-    std::snprintf(tail, sizeof(tail), "+0x%x", rva);
-    return std::string(buf) + (module.empty() ? "?" : module) + tail;
-}
-
 enum class CatEvent { Mounted, Missing, Failed, Removed };
 
 /// <summary>The log line for mounting or removing the lobby archive.</summary>

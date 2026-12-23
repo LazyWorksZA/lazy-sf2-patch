@@ -19620,9 +19620,6 @@ void netdll_logic_tests() {
            "netdll: the module line gives the name and the base");
     expect(nd::module_loaded_line(L"Bad\u00e9.dll", reinterpret_cast<void*>(0x1000)) == "netdll: module loaded Bad?.dll at 0x00001000",
            "netdll: a name outside ASCII is cut to a question mark");
-    expect(nd::stack_frame_line(0, "MenuSystem.dll", 0xd9e0) == "netdll: ExitDLL stack 00 MenuSystem.dll+0xd9e0" &&
-               nd::stack_frame_line(12, "", 0x1234) == "netdll: ExitDLL stack 12 ?+0x1234",
-           "netdll: a stack frame line gives the module and the offset in it, or a question mark for no module");
     {
         std::vector<std::wstring> seen;
         for (const wchar_t* n : nd::kGameModules) {
@@ -19637,21 +19634,56 @@ void netdll_logic_tests() {
                    listed(L"MissionEditor.dll") && listed(L"SingleMissionScreen.dll") && listed(L"AircraftFormation.dll") &&
                    listed(L"GroundFormation.dll") && listed(L"NavalObject.dll") && listed(L"GroundMobileObject.dll"),
                "netdll: the game modules multiplayer needs are listed, matched without case and folders");
-        expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"WreckObject.dll") && !listed(L"kernel32.dll") && !listed(L""),
-               "netdll: the modules only winmm needs, the trial module and the system DLLs are not listed");
+        expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"kernel32.dll") && !listed(L""),
+               "netdll: the modules only winmm needs and the system DLLs are not listed");
     }
     {
         namespace tr = nd::trial;
-        const unsigned char real[8] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x50, 0x68};
-        unsigned char other[8];
-        std::memcpy(other, real, 8);
-        other[7] = 0x6a;
-        unsigned char patched[8] = {0xe9, 0x10, 0x20, 0x30, 0x40, 0x08, 0x50, 0x68};
-        expect(tr::prologue_matches(real), "trial: the first bytes of InitObjectDLL are accepted");
-        expect(!tr::prologue_matches(other) && !tr::prologue_matches(patched) && !tr::prologue_matches(nullptr),
-               "trial: other bytes, a function that is already patched and no address are refused");
-        expect(std::wstring(tr::kModule) == L"WreckObject.dll" && tr::kStamp == 0x51d220ee && tr::kSize == 0x22000 && tr::kRva == 0x1430,
-               "trial: the target is WreckObject.dll+0x1430 of the July 2013 build");
+        expect(std::size(tr::kTargets) == 2 && std::wstring(tr::kTargets[0].module) == L"FlightEngine.dll" &&
+                   tr::kTargets[0].stamp == 0x51d22073 && tr::kTargets[0].size == 0x34000 && tr::kTargets[0].rva == 0x2de0 &&
+                   std::wstring(tr::kTargets[1].module) == L"SingleMission.dll" && tr::kTargets[1].stamp == 0x51d220e5 &&
+                   tr::kTargets[1].size == 0xc1000 && tr::kTargets[1].rva == 0x24130,
+               "trial: the targets are FlightEngine.dll+0x2de0 and SingleMission.dll+0x24130 of the July 2013 build");
+        // The RVAs of every other hook in these two modules (winmm.dll and the game log of 2026-12-23, 05-split.md section 3.1).
+        const std::uint32_t fe_other[] = {0x2c60, 0x59b0};
+        const std::uint32_t sm_other[] = {0x39250, 0x35520, 0x54ec0, 0x55280, 0x553e0, 0x13d10, 0x13b80, 0x46730,
+                                          0x85e0,  0x31a20, 0x14ae0, 0x16660, 0x312f0, 0x3a2c0, 0x516f0};
+        auto clear_of = [](const tr::Target& t, const std::uint32_t* v, size_t n) {
+            for (size_t i = 0; i < n; ++i) {
+                const std::uint32_t d = v[i] > t.rva ? v[i] - t.rva : t.rva - v[i];
+                if (d < 16) return false;
+            }
+            return true;
+        };
+        expect(clear_of(tr::kTargets[0], fe_other, std::size(fe_other)) && clear_of(tr::kTargets[1], sm_other, std::size(sm_other)),
+               "trial: no other hook lies within 16 bytes of a trial target");
+        for (const auto& t : tr::kTargets) {
+            const std::uint32_t base = 0x1d780000;
+            unsigned char code[8] = {0x8b, 0x0d, 0, 0, 0, 0, 0x8b, 0x01};
+            const std::uint32_t operand = base + t.global_rva;
+            std::memcpy(code + 2, &operand, 4);
+            const void* b = reinterpret_cast<void*>(static_cast<std::uintptr_t>(base));
+            expect(tr::check_prologue(code, b, t) == tr::Prologue::Match, "trial: the first bytes, with the operand moved by the load base, are accepted");
+            const std::uint32_t unmoved = 0x10000000u + t.global_rva;
+            unsigned char stale[8];
+            std::memcpy(stale, code, 8);
+            std::memcpy(stale + 2, &unmoved, 4);
+            unsigned char other[8];
+            std::memcpy(other, code, 8);
+            other[7] = 0x02;
+            unsigned char hooked[8];
+            std::memcpy(hooked, code, 8);
+            hooked[0] = 0xe9;
+            expect(tr::check_prologue(stale, b, t) == tr::Prologue::Unexpected && tr::check_prologue(other, b, t) == tr::Prologue::Unexpected &&
+                       tr::check_prologue(nullptr, b, t) == tr::Prologue::Unexpected,
+                   "trial: an operand of another image, other bytes and no address are refused");
+            expect(tr::check_prologue(hooked, b, t) == tr::Prologue::AlreadyHooked, "trial: a function that already starts with a jump is skipped as hooked");
+        }
+        expect(nd::hook_ok_line("trial FlightEngine.dll+0x2de0", reinterpret_cast<void*>(0x1d782de0), tr::origin_note(nd::LoadOrigin::Notification)) ==
+                       "netdll: hook trial FlightEngine.dll+0x2de0 at 1D782DE0: ok (from the notification)" &&
+                   nd::hook_ok_line("x", reinterpret_cast<void*>(0x1000), tr::origin_note(nd::LoadOrigin::Scan)) == "netdll: hook x at 00001000: ok (from the scan)" &&
+                   nd::hook_ok_line("x", reinterpret_cast<void*>(0x1000), nullptr) == "netdll: hook x at 00001000: ok",
+               "trial: the log line says whether the hook came from the notification or from the scan");
     }
     expect(nd::lobby_cat_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: the lobby cat is Menu\\LazySF2PatchLobby.cat in the exe's folder");
     expect(nd::lobby_cat_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no cat path");
@@ -21334,6 +21366,51 @@ void netdll_modules_tests() {
         for (const auto& c : be.calls) if (c == "remove " + NdFakeBackend::t(t1)) ++removes_of_t1;
         expect(removes_of_t1 == 1, "hooks: no record of the replaced hook is left to remove twice");
     }
+    {  // a flight's module is unloaded before ExitDLL (the normal case for FlightEngine), then visited again
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.erase(L"a.dll");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.empty(), "stale: at exit the hook of an unloaded module is not written to");
+        loaded[L"a.dll"] = a;  // the next visit: the module comes back at the same base
+        be.calls.clear();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1 && be.calls[0] == "remove " + NdFakeBackend::t(t1) &&
+                   be.calls.back() == "enable " + NdFakeBackend::t(t1),
+               "stale: the module again at the same base replaces the stale record and is hooked");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 3 && be.calls.back() == "uninit", "stale: the new hook is removed in the end and nothing stale is left");
+    }
+    {  // the same, but the module comes back at another base
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.erase(L"a.dll");
+        ht.disable_all();
+        loaded[L"a.dll"] = b;  // another base
+        auto* t1b = reinterpret_cast<void*>(0x20001000);
+        be.calls.clear();
+        expect(ht.add(L"a.dll", b, t1b, nullptr, &orig, "t1 at b") && ht.size() == 2 && be.calls.size() == 2 && be.calls[0] == "create " + NdFakeBackend::t(t1b),
+               "stale: the module at another base is hooked next to the stale record, which is not written to");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable " + NdFakeBackend::t(t1b), "stale: only the hook of the image that is there is disabled");
+        be.calls.clear();
+        expect(ht.shutdown() == 1 && be.calls.size() == 1 && be.calls[0] == "remove " + NdFakeBackend::t(t1b),
+               "stale: shutdown removes the live hook, leaves the stale one alone and keeps the library initialised");
+    }
+    {  // the address of an unloaded module's hook now belongs to another module: nothing is written there
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.calls.clear();
+        expect(!ht.add(L"other.dll", a, t1, nullptr, &orig, "t1 of another module") && ht.size() == 1 && be.calls.empty(),
+               "hooks: a record of another module at the same address is kept, and the backend is not called at all");
+        expect(ht.add(L"A.DLL", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1 && !be.calls.empty(),
+               "hooks: module names compare without case, so the same module replaces its own record");
+    }
     {  // the new hook cannot be made: the old record is gone too
         NdFakeBackend be;
         HookTable ht(be, resolver);
@@ -21356,6 +21433,16 @@ void netdll_modules_tests() {
             return it == now.end() ? nullptr : it->second;
         });
         expect(n == 2 && hits_a == 2, "handlers: the scan runs the handlers of modules that are loaded already");
+        LoadOrigin seen[2] = {LoadOrigin::Scan, LoadOrigin::Notification};
+        h.add_with_origin(L"Other.dll", [&](HMODULE, LoadOrigin o) { seen[0] = o; });
+        h.on_loaded(L"Other.dll", nullptr);
+        now[L"third.dll"] = a;
+        h.add_with_origin(L"Third.dll", [&](HMODULE, LoadOrigin o) { seen[1] = o; });
+        h.scan([&](const std::wstring& nm) -> const void* {
+            auto it = now.find(nm);
+            return it == now.end() ? nullptr : it->second;
+        });
+        expect(seen[0] == LoadOrigin::Notification && seen[1] == LoadOrigin::Scan, "handlers: a handler is told whether the notification or the scan found the module");
     }
     {
         HookCounter c;
@@ -21583,7 +21670,6 @@ void netdll_real_dll_tests() {
     };
     expect(count("netdll: InitDLL") == 2 && count("netdll: ExitDLL") == 2 && count("unexpected build") == 2 && count("netdll: DLL_PROCESS_DETACH") == 1,
            "real netdll: each visit logs InitDLL, the build refusal and ExitDLL, the unload once, all into lazysf2.log");
-    expect(count("netdll: ExitDLL stack") == 0, "real netdll: no stack trace for a visit that stayed pass-through");
 
     SetEnvironmentVariableW(L"LAZYSF2_DISABLE", L"1");
     h = LoadLibraryW(dll.c_str());

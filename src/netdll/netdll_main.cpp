@@ -5,7 +5,6 @@
 // See lazy-sf2-recon: issues/netcode-dll/05-split.md (sections 4 and 12), kb/file-lookup.md.
 #include <windows.h>
 
-#include <atomic>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -122,7 +121,7 @@ void add_log_handlers() {
 }
 
 bool handled_name(const std::wstring& name) {
-    return nd::is_game_module(name) || nd::module_file_lower(name) == nd::module_file_lower(nd::trial::kModule);
+    return nd::is_game_module(name);
 }
 
 void CALLBACK on_notification(ULONG reason, const LoadedNotification* data, PVOID) {
@@ -172,34 +171,12 @@ void scan_loaded_modules() {
     std::vector<std::pair<std::wstring, const void*>> loaded;
     for (const wchar_t* name : nd::kGameModules)
         if (const void* b = GetModuleHandleW(name)) loaded.emplace_back(nd::module_file_lower(name), b);
-    if (const void* b = GetModuleHandleW(nd::trial::kModule)) loaded.emplace_back(nd::module_file_lower(nd::trial::kModule), b);
     std::lock_guard<std::mutex> lock(g_handler_mutex);
     g_handlers.scan([&](const std::wstring& n) -> const void* {
         for (const auto& l : loaded)
             if (l.first == n) return l.second;
         return nullptr;
     });
-}
-
-/// <summary>One stack trace per process, as module+offset lines, to confirm which game frames ExitDLL runs under.</summary>
-void log_exit_stack_once() {
-    using namespace LazyWorks::SF2Patch;
-    static std::atomic<bool> done{false};
-    if (done.exchange(true)) return;
-    void* frames[40] = {};
-    const USHORT n = CaptureStackBackTrace(0, 40, frames, nullptr);
-    for (USHORT i = 0; i < n; ++i) {
-        HMODULE m = nullptr;
-        std::string name;
-        unsigned rva = static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(frames[i]));
-        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                               static_cast<LPCWSTR>(frames[i]), &m) && m) {
-            wchar_t path[MAX_PATH] = {};
-            if (GetModuleFileNameW(m, path, MAX_PATH) > 0) name = nd::ascii_only(nd::module_file_lower(path));
-            rva = static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(frames[i]) - reinterpret_cast<std::uintptr_t>(m));
-        }
-        LOG("%s", nd::stack_frame_line(i, name, rva).c_str());
-    }
 }
 
 nd::UnloadSteps make_steps() {
@@ -236,7 +213,6 @@ extern "C" __declspec(dllexport) void __cdecl ExitDLL() {
     using namespace LazyWorks::SF2Patch;
     netdll::run_guarded_export(g_counter, [] {
         LOG("%s", netdll::event_line(netdll::Event::ExitDLL));
-        if (g_unloader.phase() == netdll::Phase::Running) log_exit_stack_once();
         g_unloader.exit_dll(false);  // no session exists in this DLL yet
     });
 }
