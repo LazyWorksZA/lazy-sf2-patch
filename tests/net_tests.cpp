@@ -19577,9 +19577,13 @@ void netdll_logic_tests() {
     }
     expect(nd::lobby_cat_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: the lobby cat is Menu\\LazySF2PatchLobby.cat in the exe's folder");
     expect(LazyWorks::SF2Patch::hooks::lobby_build_line(true, "LazySF2PatchNet.dll") == "lobby: available (expected game build) in LazySF2PatchNet.dll" &&
+               LazyWorks::SF2Patch::hooks::lobby_build_line(false, "LazySF2PatchNet.dll") ==
+                   "lobby: not available (unexpected build) in LazySF2PatchNet.dll; the Multiplayer button stays hidden",
+           "lobby build: the netcode DLL's log line says the lobby is available or not");
+    expect(LazyWorks::SF2Patch::hooks::lobby_build_line(true, "WINMM.dll") == "menu: Multiplayer button: game build as expected" &&
                LazyWorks::SF2Patch::hooks::lobby_build_line(false, "winmm.dll") ==
-                   "lobby: not available (unexpected build) in winmm.dll; the Multiplayer button stays hidden",
-           "lobby build: the log line names the DLL that decided");
+                   "menu: Multiplayer button: unexpected game build; the button stays hidden",
+           "lobby build: winmm's log line speaks only of the Multiplayer button's build check");
     expect(nd::lobby_cat_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no cat path");
     expect(nd::cat_line(nd::CatEvent::Mounted, L"F:\\Game\\Menu\\LazySF2PatchLobby.cat") == "netdll: lobby cat mounted: F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: mounted line");
     expect(nd::cat_line(nd::CatEvent::Missing, L"F:\\x.cat") == "netdll: lobby cat not mounted (file not found): F:\\x.cat", "netdll: missing line");

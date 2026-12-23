@@ -1318,7 +1318,7 @@ void brief_screen_click(int item) {
         LOG("brief: item %d ignored (a click carried over from the Loadout screen)", item);
         return;
     }
-    if (item == BR().kBack || item == BR().kReady) LOG("brief: item %d clicked (%s)", item, item == BR().kBack ? "Back" : "Ready");
+    if (item == BR().kBack || item == BR().kReady) LOG("brief: item %d clicked (%s)", item, item == BR().kBack ? "Back" : M::who().host ? "Done" : "Ready");
     if (item == BR().kBack) {
         go_back();
     } else if (item == BR().kReady) {
