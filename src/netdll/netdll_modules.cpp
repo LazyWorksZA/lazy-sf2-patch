@@ -35,75 +35,137 @@ const void* loaded_base_of(const std::wstring& module) {
     return module.empty() ? nullptr : static_cast<const void*>(GetModuleHandleW(module.c_str()));
 }
 
-TargetState HookTable::state_of(const HookRecord& r) const {
+TargetState HookTable::state_of(const HookRecord& r, const Bases& bases) {
     if (r.module.empty()) return TargetState::SameBase;
-    return classify_target(r.base, resolver_(r.module));
+    const auto it = bases.find(r.module);
+    return classify_target(r.base, it == bases.end() ? nullptr : it->second);
 }
 
-bool HookTable::initialize() {
+template <class Act>
+void HookTable::with_bases(Act&& act) {
+    Bases bases;
+    for (;;) {
+        std::vector<std::wstring> missing;
+        {
+            std::lock_guard<std::mutex> g(lock_);
+            for (const auto& r : records_)
+                if (!r.module.empty() && bases.find(r.module) == bases.end()) missing.push_back(r.module);
+            if (missing.empty()) {
+                act(bases);
+                return;
+            }
+        }
+        for (const auto& m : missing) bases[m] = resolver_(m);  // the lock is not held: the lookup takes the loader lock
+    }
+}
+
+bool HookTable::initialize_locked() {
     if (initialized_) return true;
     initialized_ = backend_.initialize();
     if (!initialized_) LOG("netdll: hook library did not initialise");
     return initialized_;
 }
 
-bool HookTable::add(const std::wstring& module, const void* base, void* target, void* detour, void** original,
-                    const char* what, const char* note) {
-    if (!initialized_ && !initialize()) return false;
+bool HookTable::initialize() {
+    std::lock_guard<std::mutex> g(lock_);
+    return initialize_locked();
+}
+
+size_t HookTable::size() const {
+    std::lock_guard<std::mutex> g(lock_);
+    return records_.size();
+}
+
+HookResult HookTable::add_impl(const std::wstring& module, const void* base, void* target, void* detour, void** original,
+                               const char* what, const char* note) {
+    std::lock_guard<std::mutex> g(lock_);
+    if (!initialize_locked()) return {false, backend_.last_status()};
     // A module the game loaded again at the same base has fresh bytes but its old hook is still known to the hook library
     // (it would answer "already created"): the old record goes first.
     for (auto it = records_.begin(); it != records_.end(); ++it) {
         if (it->target != target) continue;
         if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) {  // its image is gone and another module sits at the address
-            std::string old_name;
-            for (wchar_t c : it->module) old_name += c < 0x80 ? static_cast<char>(c) : '?';
-            LOG("netdll: hook %s at %p: address still held by a hook of the unloaded %s; not made", what, target, old_name.c_str());
-            return false;
+            if (what) {
+                std::string old_name;
+                for (wchar_t c : it->module) old_name += c < 0x80 ? static_cast<char>(c) : '?';
+                LOG("netdll: hook %s at %p: address still held by a hook of the unloaded %s; not made", what, target, old_name.c_str());
+            }
+            return {false, "MH_ERROR_ALREADY_CREATED"};
         }
         backend_.remove(target);
         records_.erase(it);
         break;
     }
     if (!backend_.create(target, detour, original)) {
-        LOG("netdll: hook %s at %p: create failed", what, target);
-        return false;
+        const char* status = backend_.last_status();
+        if (what) LOG("netdll: hook %s at %p: create failed", what, target);
+        return {false, status};
     }
     if (!backend_.enable(target)) {
+        const char* status = backend_.last_status();
         backend_.remove(target);
-        LOG("netdll: hook %s at %p: enable failed", what, target);
-        return false;
+        if (what) LOG("netdll: hook %s at %p: enable failed", what, target);
+        return {false, status};
     }
     records_.push_back({module, base, target, true});
-    LOG("%s", hook_ok_line(what, target, note).c_str());
-    return true;
+    if (what) LOG("%s", hook_ok_line(what, target, note).c_str());
+    return {true, "MH_OK"};
+}
+
+bool HookTable::add(const std::wstring& module, const void* base, void* target, void* detour, void** original,
+                    const char* what, const char* note) {
+    return add_impl(module, base, target, detour, original, what ? what : "?", note).ok;
+}
+
+HookResult HookTable::add_quiet(const std::wstring& module, const void* base, void* target, void* detour, void** original) {
+    return add_impl(module, base, target, detour, original, nullptr, nullptr);
+}
+
+void HookTable::remove(const std::wstring& module, const void* base, void* target) {
+    const void* now = module.empty() ? nullptr : resolver_(module);  // before the lock: the lookup takes the loader lock
+    std::lock_guard<std::mutex> g(lock_);
+    for (auto it = records_.begin(); it != records_.end(); ++it) {
+        if (it->target != target) continue;
+        if (_wcsicmp(it->module.c_str(), module.c_str()) != 0) return;  // the record belongs to another module
+        if (module.empty() || may_touch(classify_target(base, now))) {
+            if (it->enabled) backend_.disable(target);
+            backend_.remove(target);
+        }
+        records_.erase(it);
+        return;
+    }
 }
 
 size_t HookTable::disable_all() {
     size_t stale = 0;
-    for (auto& r : records_) {
-        if (!r.enabled) continue;
-        if (!may_touch(state_of(r))) { ++stale; continue; }
-        if (backend_.disable(r.target)) r.enabled = false;
-    }
+    with_bases([&](const Bases& bases) {
+        for (auto& r : records_) {
+            if (!r.enabled) continue;
+            if (!may_touch(state_of(r, bases))) { ++stale; continue; }
+            if (backend_.disable(r.target)) r.enabled = false;
+        }
+    });
     return stale;
 }
 
 size_t HookTable::shutdown() {
     size_t stale = 0;
-    for (auto& r : records_) {
-        if (!may_touch(state_of(r))) { ++stale; continue; }
-        if (r.enabled) backend_.disable(r.target);
-        backend_.remove(r.target);
-    }
-    records_.clear();
-    if (initialized_) {
-        if (stale == 0) {
-            backend_.uninitialize();
-            initialized_ = false;
-        } else {
-            LOG("netdll: %zu hook record(s) of unloaded images; the hook library is left initialised", stale);
+    with_bases([&](const Bases& bases) {
+        for (auto& r : records_) {
+            if (!may_touch(state_of(r, bases))) { ++stale; continue; }
+            if (r.enabled) backend_.disable(r.target);
+            backend_.remove(r.target);
         }
-    }
+        records_.clear();
+        if (initialized_) {
+            if (stale == 0) {
+                backend_.uninitialize();
+                initialized_ = false;
+            } else {
+                LOG("netdll: %zu hook record(s) of unloaded images; the hook library is left initialised", stale);
+            }
+        }
+    });
     return stale;
 }
 

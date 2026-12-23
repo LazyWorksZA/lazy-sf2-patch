@@ -7,6 +7,8 @@
 #include <cstddef>
 #include <cstdio>
 #include <functional>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -37,6 +39,14 @@ public:
     virtual bool enable(void* target) = 0;
     virtual bool disable(void* target) = 0;
     virtual bool remove(void* target) = 0;
+    /// <summary>The library's own text for the result of its last call ("MH_OK", "MH_ERROR_ALREADY_CREATED"). Valid until the next call.</summary>
+    virtual const char* last_status() const { return "MH_ERROR_UNKNOWN"; }
+};
+
+/// <summary>Whether a hook was made, and the library's own words for a caller that logs it itself.</summary>
+struct HookResult {
+    bool ok;
+    const char* status;
 };
 
 /// <summary>How a handler came to see a module: the load notification (inside the loader lock) or the scan in InitDLL.</summary>
@@ -69,6 +79,14 @@ const void* loaded_base_of(const std::wstring& module);
 /// <summary>
 /// Every hook the DLL made, with the module and base it was made in. Disable, remove and uninitialise act only on
 /// targets whose module still has the same base; the others are forgotten without a write.
+///
+/// Lock order (a hook is made inside the module-load notification, which holds the loader lock; MinHook suspends other
+/// threads while it hooks): loader lock, then the handler mutex of netdll_main.cpp, then the unloader's mutex, then this
+/// table's lock. Under this table's lock nothing may be called that takes the loader lock: no GetModuleHandle, GetModuleFileName,
+/// LoadLibrary, FreeLibrary or CreateThread. Modules are therefore looked up before the lock is taken (resolve_modules), and the
+/// backend and the log are the only calls made under it. A thread that holds the table's lock never waits for the loader lock,
+/// so the notification thread (loader lock, then table lock) cannot deadlock with it, and a thread MinHook suspends can only be
+/// one that is waiting for this lock or is outside it.
 /// </summary>
 class HookTable {
 public:
@@ -82,6 +100,13 @@ public:
     /// </summary>
     bool add(const std::wstring& module, const void* base, void* target, void* detour, void** original, const char* what,
              const char* note = nullptr);
+    /// <summary>Like add, but logs nothing and gives the library's status text (the caller logs the outcome).</summary>
+    HookResult add_quiet(const std::wstring& module, const void* base, void* target, void* detour, void** original);
+    /// <summary>
+    /// Removes a hook left by an earlier image or call. base is the base the hook was made in; the hook is written to only
+    /// if the module is still loaded at that base. A stale record is forgotten without a write; no record: nothing happens, silently.
+    /// </summary>
+    void remove(const std::wstring& module, const void* base, void* target);
     /// <summary>Disables the hooks whose image is still the same one. Returns how many are stale (not touched).</summary>
     size_t disable_all();
     /// <summary>
@@ -90,13 +115,21 @@ public:
     /// Returns the number of stale records.
     /// </summary>
     size_t shutdown();
-    size_t size() const { return records_.size(); }
+    size_t size() const;
 
 private:
-    TargetState state_of(const HookRecord& r) const;
+    using Bases = std::map<std::wstring, const void*>;
+    HookResult add_impl(const std::wstring& module, const void* base, void* target, void* detour, void** original,
+                        const char* what, const char* note);
+    bool initialize_locked();
+    /// <summary>Calls act under the lock with the current bases of every recorded module; the lookups are made with the lock released.</summary>
+    template <class Act>
+    void with_bases(Act&& act);
+    static TargetState state_of(const HookRecord& r, const Bases& bases);
 
     HookBackend& backend_;
     BaseResolver resolver_;
+    mutable std::mutex lock_;
     std::vector<HookRecord> records_;
     bool initialized_ = false;
 };
@@ -134,6 +167,19 @@ public:
 
 private:
     HookCounter& c_;
+};
+
+/// <summary>
+/// The multiplayer files' DetourGuard in the netcode DLL (hooks/mp_hooks.h): a HookGuard on that DLL's one counter, so the
+/// unload rule sees every entry and the closing flag is the one ExitDLL sets. C is the DLL's counter (netdll_internal.h).
+/// </summary>
+template <HookCounter& C>
+class CounterDetourGuard {
+public:
+    bool closing() const { return guard_.closing(); }
+
+private:
+    HookGuard guard_{C};
 };
 
 /// <summary>Handlers called when a module with a given file name is loaded; names compare without case, folders ignored.</summary>

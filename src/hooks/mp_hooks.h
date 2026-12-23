@@ -7,6 +7,10 @@
 
 #include <atomic>
 
+#ifdef LAZYSF2_MP_HOOK_COUNTER
+#include "netdll/netdll_internal.h"
+#endif
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>Whether a hook was made, and the library's own words for the log of a caller that logs it itself.</summary>
@@ -30,7 +34,14 @@ HookResult mp_hook_create_quiet(const wchar_t* module, const void* base, void* t
 /// </summary>
 void mp_hook_remove(const wchar_t* module, const void* base, void* target);
 
-/// <summary>The detour frames in flight, and whether the owner is closing. Read by the owner's unload; one per DLL.</summary>
+#ifdef LAZYSF2_MP_HOOK_COUNTER
+/// <summary>
+/// The netcode DLL's guard (the group is compiled with LAZYSF2_MP_HOOK_COUNTER there): a HookGuard on the DLL's counter, which its
+/// unload rule reads (entries and frames in flight) and ExitDLL closes.
+/// </summary>
+using DetourGuard = netdll::CounterDetourGuard<netdll::g_counter>;
+#else
+/// <summary>The detour frames in flight, and whether the owner is closing. winmm.dll never unloads, so nobody reads them yet.</summary>
 struct MpGuardState {
     std::atomic<long> in_flight{0};
     std::atomic<bool> closing{false};
@@ -49,5 +60,6 @@ public:
     DetourGuard& operator=(const DetourGuard&) = delete;
     bool closing() const { return g_mp_guard.closing.load(std::memory_order_relaxed); }
 };
+#endif
 
 }  // namespace LazyWorks::SF2Patch::hooks
