@@ -253,6 +253,7 @@ add_library(lazysf2 SHARED
     src/proxy/proxy.cpp
     src/proxy/winmm.def
     src/hooks/module_watch.cpp
+    src/hooks/mp_hooks_winmm.cpp
     ${LAZYSF2_TRACKER_SOURCES}
     src/hooks/window_hooks.cpp
     src/hooks/dxgi_hooks.cpp

@@ -26,6 +26,7 @@
 #include <thread>
 #include <vector>
 
+#include "hooks/mp_hooks.h"
 #include "hooks/player_epoch.h"
 #include "log_history_logic.h"
 #include "log_shared_logic.h"
@@ -21455,6 +21456,19 @@ void netdll_modules_tests() {
             expect(g2.closing(), "guard: the closing flag is seen by a frame");
         }
         expect(c.in_flight() == 0 && c.entries() == 2, "guard: the count drops with the frames, the entries stay");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        const long before = g_mp_guard.in_flight.load();
+        {
+            DetourGuard g1;
+            DetourGuard g2;
+            expect(g_mp_guard.in_flight.load() == before + 2 && !g1.closing(), "mp guard: nested detour frames are counted");
+            g_mp_guard.closing.store(true);
+            expect(g1.closing() && g2.closing(), "mp guard: the closing flag is seen by a frame");
+            g_mp_guard.closing.store(false);
+        }
+        expect(g_mp_guard.in_flight.load() == before, "mp guard: the count drops with the frames");
     }
     {
         using namespace LazyWorks::SF2Patch::module_thread;

@@ -11,6 +11,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -80,7 +81,9 @@ void read_type_name(const void* obj, char* out) {
 }
 
 void* __fastcall h_Ctor(void* self, void* edx, const wchar_t* name) {
+    DetourGuard guard;
     void* r = o_Ctor(self, edx, name);
+    if (guard.closing()) return r;
     char type[kTypeChars + 1];
     read_type_name(self, type);  // before the lock: the constructor has set the data record pointer
     bool full = false, became_player = false;
@@ -135,6 +138,11 @@ void* __fastcall h_Ctor(void* self, void* edx, const wchar_t* name) {
 }
 
 void __fastcall h_Dtor(void* self, void* edx) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_Dtor(self, edx);
+        return;
+    }
     // Remove first, so a sampler (which holds the lock while it reads) never sees an object whose
     // destructor has started, and the object is never freed while listed.
     bool removed = false;
@@ -195,8 +203,7 @@ void clear_table() {
 
 void remove_track_hooks(HMODULE base) {
     for (DWORD rva : {kCtorRva, kDtorRva}) {
-        MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
-        (void)s;  // MH_ERROR_NOT_CREATED is expected
+        mp_hook_remove(L"AircraftObject.dll", base, at_rva(base, rva));  // not created is expected
     }
     sim_remove(base);
     pilot_head_remove(base);
@@ -230,10 +237,10 @@ bool install_for(HMODULE m) {
     // registered); remove them so MH_CreateHook doesn't fail with ALREADY_CREATED. Safe: m is a verified image.
     remove_track_hooks(m);
     clear_table();  // a new image, or the menus: no live aircraft; start from an empty table
-    bool ok = create_and_enable(at_rva(m, kCtorRva), reinterpret_cast<void*>(&h_Ctor),
-                                reinterpret_cast<void**>(&o_Ctor), "AircraftObject ctor");
-    ok = ok && create_and_enable(at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
-                                 reinterpret_cast<void**>(&o_Dtor), "AircraftObject dtor");
+    bool ok = mp_hook_create(L"AircraftObject.dll", m, at_rva(m, kCtorRva), reinterpret_cast<void*>(&h_Ctor),
+                             reinterpret_cast<void**>(&o_Ctor), "AircraftObject ctor");
+    ok = ok && mp_hook_create(L"AircraftObject.dll", m, at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
+                              reinterpret_cast<void**>(&o_Dtor), "AircraftObject dtor");
     ok = ok && sim_install(m);
     ok = ok && pilot_head_install(m);
     if (!ok) remove_track_hooks(m);

@@ -32,6 +32,7 @@
 #include "hooks/mission_content.h"
 #include "hooks/game_files.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/replay_math.h"
 #include "hooks/spawn_draws_logic.h"
@@ -1111,6 +1112,8 @@ void accept_load(const Ctx& c, void* page, bool new_page) {
 }
 
 int __fastcall h_NewEvent(void* page, void* edx, int ev) {
+    DetourGuard guard;
+    if (guard.closing()) return o_NewEvent(page, edx, ev);
     if (g_mode == Mode::Save && (ev == kEventAccept || ev == kEventFly) && net_session_role() == NetRole::Host)
         prepare_host_filter();  // before the page generates (inside the stock handler)
     const int r = o_NewEvent(page, edx, ev);
@@ -1133,6 +1136,8 @@ int __fastcall h_NewEvent(void* page, void* edx, int ev) {
 // one; a client in a world join flies the host's mission instead, as on the New page.
 NewEvent_t o_LoadEvent = nullptr;
 int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
+    DetourGuard guard;
+    if (guard.closing()) return o_LoadEvent(page, edx, ev);
     // Armed before the stock handler loads the file, as on the New page and on a client.
     const bool host_accept = g_mode == Mode::Save && (ev == kEventAccept || ev == kEventFly);
     if (host_accept) prepare_host_filter(true);
@@ -1170,6 +1175,8 @@ int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
 using EditorSave_t = int(__fastcall*)(void* editor, void* edx, int ask_name);
 EditorSave_t o_EditorSave = nullptr;
 int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
+    DetourGuard guard;
+    if (guard.closing()) return o_EditorSave(editor, edx, ask_name);
     briefing_seat_restore("before the editor saves the mission");
     const void* ret = _ReturnAddress();
     HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
@@ -1192,6 +1199,8 @@ int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
 }
 
 int __fastcall h_IniGetInt(void* ini, void* edx, const wchar_t* section, const wchar_t* key, int def) {
+    DetourGuard guard;
+    if (guard.closing()) return o_IniGetInt(ini, edx, section, key, def);
     const DWORD t = g_start_thread.load(std::memory_order_acquire);
     if (t == 0 || t != GetCurrentThreadId() || !section || !key) return o_IniGetInt(ini, edx, section, key, def);
     int* seen = nullptr;
@@ -1263,6 +1272,8 @@ bool cursor_slot(size_t cursor, int* slot) {
 }
 
 int __cdecl h_Chance(int pct) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Chance(pct);
     if (on_start_thread()) {
         const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_spawn.sm;
         const SpawnSite site = ret == kRetFillerDensity  ? SpawnSite::FillerDensity
@@ -1302,15 +1313,30 @@ bool placed_key(const void* rec, const double* area_pos, uint32_t* key) {
 using MsnVoid_t = void(__fastcall*)(void* msn);
 MsnVoid_t o_HelpSetup = nullptr, o_PlayerCalls = nullptr;
 void __fastcall h_HelpSetup(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_HelpSetup(msn);
+        return;
+    }
     if (on_start_thread() && !key_index(SpawnSite::HelpFlight, 0, -1)) ++g_spawn.faults;
     o_HelpSetup(msn);
 }
 void __fastcall h_PlayerCalls(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_PlayerCalls(msn);
+        return;
+    }
     if (on_start_thread() && !key_index(SpawnSite::PlayerCalls, 0, -1)) ++g_spawn.faults;
     o_PlayerCalls(msn);
 }
 
 void __fastcall h_PlacedSetup(void* rec, void* edx, double* area_pos, float* a2, int* a3, int a4, int a5) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_PlacedSetup(rec, edx, area_pos, a2, a3, a4, a5);
+        return;
+    }
     if (on_start_thread()) {
         uint32_t key = 0;
         if (!(placed_key(rec, area_pos, &key) && key_index(SpawnSite::Placed, key, -1))) ++g_spawn.faults;
@@ -1575,6 +1601,8 @@ void reset_world_end() {
 }
 
 int __fastcall h_Start(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Start(msn);
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     Armed a;
@@ -2035,6 +2063,8 @@ void host_lobby_seat(void* msn) {
 }
 
 int __fastcall h_Slot32(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Slot32(msn);
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const bool ours = sm && msn == at_rva(sm, kRvaMsn);
     if (ours) briefing_seat_restore("the flight starts");  // the start's player rules read the mission's own player flight
@@ -2261,6 +2291,8 @@ using Dmg6_t = int(__fastcall*)(void*, void*, uint32_t, uint32_t, uint32_t, uint
 // The originals are void; eax is passed through anyway. A blocked call returns 0 and pops the same arguments.
 template <int K>
 int __fastcall h_dmg5(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg5_t>(g_dmg_orig[K])(i, e, a, b, c, d, f);
     const uint32_t args[5] = {a, b, c, d, f};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg5_t>(g_dmg_orig[K])(i, e, a, b, c, d, f);
@@ -2268,12 +2300,16 @@ int __fastcall h_dmg5(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
 template <int K>
 int __fastcall h_dmg8(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f, uint32_t g,
                       uint32_t h, uint32_t j) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
     const uint32_t args[8] = {a, b, c, d, f, g, h, j};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
 }
 template <int K>
 int __fastcall h_dmg6(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f, uint32_t g) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
     const uint32_t args[6] = {a, b, c, d, f, g};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
@@ -4228,12 +4264,12 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
             LOG("world: %s not hooked; the world tooling stays off for it", label);
         } else {
             // Entries left by an earlier image at this base: removing them restores identical bytes (same build).
-            for (size_t i = 0; i < n; ++i) (void)MH_RemoveHook(at_rva(m, defs[i].rva));
+            for (size_t i = 0; i < n; ++i) mp_hook_remove(name, m, at_rva(m, defs[i].rva));
             bool all = true;
             for (size_t i = 0; i < n; ++i) all = prologue_ok(m, defs[i]) && all;
             if (all) {
                 for (size_t i = 0; i < n; ++i)
-                    create_and_enable(at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
+                    mp_hook_create(name, m, at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
             } else {
                 bad = m;
                 LOG("world: %s not hooked (prologue check); the world tooling stays off for it", label);

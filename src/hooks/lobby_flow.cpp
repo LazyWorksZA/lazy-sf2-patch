@@ -8,6 +8,7 @@
 #include "hooks/gen_filter.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/lobby_cat.h"
 #include "hooks/lobby_splice.h"
 #include "log.h"
@@ -30,6 +31,8 @@ unsigned g_open_entered = 0;              // the image count the menus-entered s
 // stock Single Mission's open becomes ours (Cancel to the host screen, Accept to the lobby's Hangar). The menus start by opening a screen through
 // here, right after MenuSystem.ini was read, so the first open of each image is the moment the menus are entered.
 int __fastcall h_open(void* mnu, void* edx, const wchar_t* name, int remember) {
+    DetourGuard guard;
+    if (guard.closing()) return o_open(mnu, edx, name, remember);
     host_difficulty_screen_opening(name);  // the Options screen must never see the host's borrowed difficulty
     lobby_screen_opening(name);  // the lobby's menu code reads it on the screen's first frame: it tells an alias from the screen it stands for
     loadout_moment("a screen opens", false);  // edits that arrived while the pilot was in the stock screens are applied between them
@@ -66,7 +69,7 @@ void hook_screen_open() {
     static HMODULE bad = nullptr;
     if (m == bad) return;
     if (g_mnu_base && g_mnu_base != m && still_module(g_mnu_base, L"\\MenuSystem.dll"))
-        (void)MH_RemoveHook(at_rva(g_mnu_base, kMnuOpenRva));
+        mp_hook_remove(L"MenuSystem.dll", g_mnu_base, at_rva(g_mnu_base, kMnuOpenRva));
     const bool again = g_mnu_base != nullptr;
     g_mnu_base = nullptr;
     if (!is_expected_build(m, kMnuStamp, kMnuSize, "MenuSystem.dll") ||
@@ -75,10 +78,10 @@ void hook_screen_open() {
         LOG("lobby: MenuSystem screen open not hooked (build or prologue); the flight's Debrief and the host's Single Mission stay stock");
         return;
     }
-    (void)MH_RemoveHook(at_rva(m, kMnuOpenRva));  // an entry left by an earlier image at this base
+    mp_hook_remove(L"MenuSystem.dll", m, at_rva(m, kMnuOpenRva));  // an entry left by an earlier image at this base
     if (again) LOG("lobby: MenuSystem.dll was loaded again (at %p); its screen open is hooked again", static_cast<void*>(m));
-    if (create_and_enable(at_rva(m, kMnuOpenRva), reinterpret_cast<void*>(&h_open), reinterpret_cast<void**>(&o_open),
-                          "MenuSystem screen open")) {
+    if (mp_hook_create(L"MenuSystem.dll", m, at_rva(m, kMnuOpenRva), reinterpret_cast<void*>(&h_open),
+                       reinterpret_cast<void**>(&o_open), "MenuSystem screen open")) {
         g_mnu_base = m;
         ++g_open_image;
     }

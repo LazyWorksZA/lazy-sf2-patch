@@ -8,6 +8,7 @@
 #include "hooks/flight_msg.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "log.h"
 #include "net/host_core.h"
 
@@ -33,6 +34,11 @@ SRWLOCK g_lock = SRWLOCK_INIT;
 EscGate g_gate;  // the game thread only
 
 void __stdcall h_exit(int command, int flags, void* ctx) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_exit(command, flags, ctx);
+        return;
+    }
     net::HostCore::LobbyView v;
     const bool armed = host_lobby_on() && host_has_clients() && host_lobby_view(&v);
     const double now = static_cast<double>(GetTickCount64()) / 1000.0;
@@ -64,9 +70,9 @@ void host_exit_on_modules_loaded() {
             if (g_base) LOG("host exit: FlightEngine.dll was reloaded%s; hooking the Esc callback again", m == g_base ? " at the same base" : "");
             g_base = nullptr;
             void* t = at_rva(m, kRvaExitFlight);
-            (void)MH_RemoveHook(t);  // an entry left by an earlier image at this base
-            if (create_and_enable(t, reinterpret_cast<void*>(&h_exit), reinterpret_cast<void**>(&o_exit),
-                                  "FlightEngine EXIT_FLIGHT callback"))
+            mp_hook_remove(L"FlightEngine.dll", m, t);  // an entry left by an earlier image at this base
+            if (mp_hook_create(L"FlightEngine.dll", m, t, reinterpret_cast<void*>(&h_exit),
+                               reinterpret_cast<void**>(&o_exit), "FlightEngine EXIT_FLIGHT callback"))
                 g_base = m;
         }
     }

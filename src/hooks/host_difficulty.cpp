@@ -10,6 +10,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/opt_ini.h"
 #include "log.h"
@@ -82,6 +83,8 @@ void refresh_host_from(void* ini) {
 
 /// <summary>OPT slot 4, Release and write the file: whoever saves, the pilot's own values go in first (menu thread only).</summary>
 int __fastcall h_save(void* opt, void* edx, void** p) {
+    DetourGuard guard;
+    if (guard.closing()) return o_save(opt, edx, p);
     const hd::SaveAction act = hd::save_action(g_active.load(), host_lobby_on(), GetCurrentThreadId() == g_menu_tid.load());
     if (act.refresh_host && p && *p) refresh_host_from(*p);  // the values being saved reach the pilots (a host changed them in Options)
     if (act.restore_own) {
@@ -120,14 +123,16 @@ bool save_hook_ready() {
         LOG("difficulty: Options.ini save function not as expected; host difficulty is off");
         return false;
     }
-    if (create_and_enable(at_rva(exe, opt::kOptSaveRva), reinterpret_cast<void*>(&h_save), reinterpret_cast<void**>(&o_save),
-                          "Options.ini save (own difficulty goes in first)"))
+    if (mp_hook_create(L"StrikeFighters2.exe", exe, at_rva(exe, opt::kOptSaveRva), reinterpret_cast<void*>(&h_save),
+                       reinterpret_cast<void**>(&o_save), "Options.ini save (own difficulty goes in first)"))
         state = 1;
     return state > 0;
 }
 
 void __fastcall h_unload(void* self, void* edx) {
+    DetourGuard guard;
     o_unload(self, edx);
+    if (guard.closing()) return;
     host_difficulty_restore("flight unload");
 }
 
@@ -234,9 +239,9 @@ void host_difficulty_on_modules_loaded() {
         } else {
             g_base = nullptr;
             void* t = at_rva(m, kRvaUnload);
-            (void)MH_RemoveHook(t);  // an entry left by an earlier image at this base
-            if (create_and_enable(t, reinterpret_cast<void*>(&h_unload), reinterpret_cast<void**>(&o_unload),
-                                  "FlightEngine flight unload"))
+            mp_hook_remove(L"FlightEngine.dll", m, t);  // an entry left by an earlier image at this base
+            if (mp_hook_create(L"FlightEngine.dll", m, t, reinterpret_cast<void*>(&h_unload),
+                               reinterpret_cast<void**>(&o_unload), "FlightEngine flight unload"))
                 g_base = m;
         }
     }

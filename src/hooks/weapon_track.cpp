@@ -10,6 +10,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/weapon_class.h"
 #include "log.h"
 
@@ -95,7 +96,9 @@ bool safe_read_u32(const void* p, uint32_t* out) {
 
 // Track only releases with no attached station, so pylon stores never enter the table.
 void __fastcall h_Release(void* self, void* edx, int* attached) {
+    DetourGuard guard;
     o_Release(self, edx, attached);
+    if (guard.closing()) return;
     if (attached) return;  // attached to a station: carried, not in flight
     void* obj = static_cast<char*>(self) - kInterfaceDelta;
     weapons_on_release(obj);  // the network layer (weapon_net.cpp); inert outside a shared-world session
@@ -141,6 +144,8 @@ void __fastcall h_Release(void* self, void* edx, int* attached) {
 
 // Remove the entry before the original runs, so the sampler (shared lock) never sees an object being freed.
 void* __fastcall h_Dtor(void* self, void* edx, uint32_t flags) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Dtor(self, edx, flags);
     size_t live = 0;
     bool removed = false;
     AcquireSRWLockExclusive(&g_lock);
@@ -165,8 +170,7 @@ void clear_table() {
 
 void remove_weapon_hooks(HMODULE base) {
     for (DWORD rva : {kReleaseRva, kDtorRva}) {
-        MH_STATUS s = MH_RemoveHook(at_rva(base, rva));
-        (void)s;  // MH_ERROR_NOT_CREATED is expected
+        mp_hook_remove(L"MissileObject.dll", base, at_rva(base, rva));  // not created is expected
     }
 }
 
@@ -195,10 +199,10 @@ bool hooks_carry_patch(HMODULE m) {
 bool install_for(HMODULE m) {
     remove_weapon_hooks(m);  // stale entries of an earlier load at this base
     clear_table();
-    bool ok = create_and_enable(at_rva(m, kReleaseRva), reinterpret_cast<void*>(&h_Release),
-                                reinterpret_cast<void**>(&o_Release), "MissileObject release");
-    ok = ok && create_and_enable(at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
-                                 reinterpret_cast<void**>(&o_Dtor), "MissileObject dtor");
+    bool ok = mp_hook_create(L"MissileObject.dll", m, at_rva(m, kReleaseRva), reinterpret_cast<void*>(&h_Release),
+                             reinterpret_cast<void**>(&o_Release), "MissileObject release");
+    ok = ok && mp_hook_create(L"MissileObject.dll", m, at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
+                              reinterpret_cast<void**>(&o_Dtor), "MissileObject dtor");
     if (!ok) remove_weapon_hooks(m);
     return ok;
 }
