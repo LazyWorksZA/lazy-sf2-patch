@@ -39,6 +39,7 @@
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
 #include "log.h"
+#include "net/module_thread.h"
 #include "text_codec.h"
 #include "net/client_logic.h"
 #include "net/mission_fetch.h"
@@ -4411,14 +4412,12 @@ void world_session_end() {
         // Off the menu thread: the fetch tells the host this pilot left (the host drops its row at once), then stops
         // and joins its thread, which never waits for the resolver. A fetch cannot be restarted, so the next session
         // makes a new one.
-        try {
-            std::thread([f] {
+        // The thread holds its own reference to this DLL (module_thread.h).
+        if (!module_thread::start([f] {
                 f->leave(600);
                 delete f;
-            }).detach();
-        } catch (...) {
+            }))
             delete f;
-        }
     }
     g_fetch_claimed.store(false);
     AcquireSRWLockExclusive(&g_lock);
@@ -4456,6 +4455,13 @@ void world_session_end() {
     route_session_end();
     brief_map_close();
     LOG("world: session ended; Single Mission is stock again");
+}
+
+void world_free_streams() {
+    delete g_hs;  // game thread; the session is over (world_session_end), nothing reads them
+    delete g_cs;
+    g_hs = nullptr;
+    g_cs = nullptr;
 }
 
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }

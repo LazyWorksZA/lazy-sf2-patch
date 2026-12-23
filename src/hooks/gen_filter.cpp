@@ -16,6 +16,7 @@
 #include "hooks/hooks.h"
 #include "hooks/mp_hooks.h"
 #include "log.h"
+#include "net/module_thread.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -310,8 +311,8 @@ void gen_inventory_start() {
         job->done = true;
         return;
     }
-    try {
-        std::thread([job, types = std::move(types)] {
+    // The worker holds its own reference to this DLL (module_thread.h): it may outlive a quick visit to the lobby.
+    if (!module_thread::start([job, types = std::move(types)] {
             const ULONGLONG t0 = GetTickCount64();
             std::string why;
             std::vector<ContentEntry> e = gen_hash_types(types);
@@ -330,8 +331,7 @@ void gen_inventory_start() {
             job->entries = std::move(e);
             job->why = why;
             job->done = true;
-        }).detach();
-    } catch (...) {
+        })) {
         std::lock_guard<std::mutex> lock(g_job->mx);
         g_job->why = "no thread";
         g_job->done = true;

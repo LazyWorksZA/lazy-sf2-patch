@@ -1666,3 +1666,13 @@ void LazyWorks::SF2Patch::hooks::lobby_exit_menu_code() {
     g_sys = nullptr;
     LOG("lobby: screen closed");
 }
+
+void LazyWorks::SF2Patch::hooks::lobby_screens_end() {
+    const bool open = g_mnu != nullptr || g_sys != nullptr || g_stray_over_brief > 0;
+    if (open) lobby_exit_menu_code();  // the game's own ExitMenuCode for it, if it comes later, finds nothing to release
+    session_tab_rules_close();         // its DSP node and service, whether or not a screen is still listed
+    g_stray_over_brief = 0;
+    g_in_briefing = false;
+    g_opening.clear();
+    g_screen = Screen::Connect;
+}

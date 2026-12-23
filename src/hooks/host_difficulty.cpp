@@ -110,9 +110,11 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
     return o_save(opt, edx, p);
 }
 
+int g_save_state = 0;  // 0 = not tried, 1 = hooked, -1 = not possible
+
 /// <summary>Hooks the saving release once; false when it cannot be done (then no swap is made).</summary>
 bool save_hook_ready() {
-    static int state = 0;  // 0 = not tried, 1 = hooked, -1 = not possible
+    int& state = g_save_state;
     if (state) return state > 0;
     HMODULE exe = GetModuleHandleW(nullptr);
     void* opt_obj = at_rva(exe, opt::kOptObjectRva);
@@ -222,6 +224,11 @@ void host_difficulty_restore(const char* where) {
     g_swap.restore(&own);
     g_active.store(false);
     LOG("difficulty: own values back (%s)", where);
+}
+
+void host_difficulty_forget_hooks() {
+    g_save_state = 0;  // the save hook on the exe and the unload hook are removed with the DLL's hooks: the next visit makes them again
+    g_base = nullptr;
 }
 
 void host_difficulty_on_modules_loaded() {

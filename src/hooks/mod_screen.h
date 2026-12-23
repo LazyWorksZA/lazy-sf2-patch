@@ -1,6 +1,7 @@
 #pragma once
 // Popup screens of the mod over stock menu screens. All calls on the menu thread.
 // See lazy-sf2-recon: recon-notes §42.1-42.2.
+#include <cstddef>
 #include <string>
 
 namespace LazyWorks::SF2Patch::hooks::mod_screen {
@@ -23,6 +24,12 @@ void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p);
 /// <summary>Registers a popup whose screen file the lobby archive serves (LazySF2PatchLobby.cat): it adds nothing to MenuSystem.ini and opens
 /// without that splice.</summary>
 void register_archive_popup(const wchar_t* section, Popup* p);
+
+/// <summary>The registered popups. A section registered twice counts once.</summary>
+size_t popup_count();
+/// <summary>The end of the DLL that owns the registry (the netcode DLL's ExitDLL; menu thread): closes an open popup, gives back its menu
+/// service and forgets every registration, which point into that image. The next InitDLL registers them again.</summary>
+void end();
 
 /// <summary>True once a popup that needs the MenuSystem.ini splice is registered (MenuSystem.ini reads then need the splice).</summary>
 bool has_popups();

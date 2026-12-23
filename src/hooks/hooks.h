@@ -183,6 +183,9 @@ bool lobby_build_ok();
 /// <summary>InitMenuCode and ExitMenuCode of the lobby screens and their popups; see menu_code.cpp.</summary>
 void lobby_init_menu_code(void* sys, void** handler);
 void lobby_exit_menu_code();
+/// <summary>The end of the netcode DLL (mp_end; menu thread): a lobby screen that is still open is closed as ExitMenuCode would (the brief's map and lines, the
+/// tab rules, the menu service), and the state the next screen would otherwise find is cleared. Safe with no screen open and twice.</summary>
+void lobby_screens_end();
 /// <summary>lobby_flow.cpp, menu thread: the menu system is opening the screen `name`; the lobby's menu code reads it on that screen's
 /// first frame (lobby_alias_of), so an alias screen runs the step it stands for.</summary>
 void lobby_screen_opening(const wchar_t* name);
@@ -348,6 +351,8 @@ void host_difficulty_apply_for_flight();
 /// one of: flight unload, options, lobby address, lobby screen, session end, exit. Off the menu thread the restore waits for
 /// the next call on it (except "exit").</summary>
 void host_difficulty_restore(const char* where);
+/// <summary>host_difficulty.cpp: the DLL's hooks are removed; the next visit makes the exe's save hook and the unload hook again.</summary>
+void host_difficulty_forget_hooks();
 /// <summary>lobby_flow.cpp, menu thread, MenuSystem's screen open (the one way into any screen): opening the Options screen while a pilot flies
 /// with the host's borrowed difficulty puts the pilot's own values back first, before any Options page reads or saves them. Also notes the
 /// menu thread for the host's save refresh.</summary>
@@ -489,6 +494,8 @@ using SimClockCallback = void (*)(float dt);
 bool sim_register_clock_callback(SimClockCallback cb);
 /// <summary>While a host or client session runs, logs one clock line per second of game time.</summary>
 void sim_set_run_active(bool active);
+/// <summary>Forgets every registered step and clock callback (they point into this image) and the run flag. The end of multiplayer (mp_end); game thread, while the detours pass through.</summary>
+void sim_clear_callbacks();
 
 /// <summary>Host session (src/net/host.cpp; started by the lobby through host_session_start). host_shutdown() stops the
 /// thread and returns every avatar to the AI (DLL unload only).</summary>
@@ -522,7 +529,8 @@ void world_on_modules_loaded();
 /// with them set, a start is refused with the reason in why.
 /// </summary>
 enum class NetRole { None, Host, Client };
-bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why);
+bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why,
+                      const char* bind_address = "0.0.0.0");
 bool net_session_join(const char* host, uint16_t port, const char* callsign, const std::string& password,
                       std::string* why);
 /// <summary>A joined session's mission fetch was refused for the password. Menus.</summary>
@@ -644,6 +652,8 @@ bool world_lobby_load();
 /// that mission (yet): the roster then lists flights it cannot name.</summary>
 bool world_lobby_flights(uint32_t mission_id, std::vector<net::SeatFlight>* out);
 void host_session_stop();
+/// <summary>host.cpp: after host_session_stop, deletes the objects kept for the next session (core, peers, stream writer, avatar slots). Nothing while a session runs. The end of multiplayer (mp_end); never the loader lock.</summary>
+void host_free_objects();
 /// <summary>host.cpp: the bound port once the network thread runs (false before); failed: it could not bind.</summary>
 bool host_session_port(uint16_t* port, bool* failed);
 /// <summary>client.cpp, menus only: starts or stops client mode for a lobby session (it connects when a flight starts).</summary>
@@ -652,10 +662,14 @@ bool client_session_start(const char* host, uint16_t port, const char* callsign,
 /// <summary>client.cpp: the configured client's session password (for the mission fetch).</summary>
 bool client_auth(net::AuthClient* out);
 void client_session_stop();
+/// <summary>client.cpp: after client_session_stop, deletes the objects kept for the next session (core, stream writer, remote slots, world packet buffer). Nothing while a session runs. The end of multiplayer (mp_end).</summary>
+void client_free_objects();
 /// <summary>world_sync.cpp, menus only: the shared world for a lobby session (host: save and serve each Accept;
 /// client: fetch the host's mission and fly it). dir holds the world files unless the probe is on.</summary>
 bool world_session_begin(bool host, const std::wstring& dir, const char* callsign = nullptr, uint32_t content_hash = 0);
 void world_session_end();
+/// <summary>world_sync.cpp: deletes the host and client stream states that were kept for the next session. Game thread, after world_session_end; the end of multiplayer (mp_end).</summary>
+void world_free_streams();
 
 /// <summary>
 /// Host mode: the mission package (net/world_proto.h) to serve to clients that ask for it (T5). Any thread; kept
@@ -853,6 +867,8 @@ extern void* g_o_ground_contact;
 /// the client's offer when the host's session starts (if it loaded first); the host's handling of an offer; the
 /// client's handling of the answer.</summary>
 void handover_on_modules_loaded();
+/// <summary>handover.cpp: sim_clear_callbacks() dropped the clock callback; the next handover_on_modules_loaded registers it again.</summary>
+void handover_callbacks_cleared();
 void handover_client_welcomed();
 void handover_host_message(int slot, const uint8_t* data, size_t len, double rtt_s);
 void handover_client_message(const uint8_t* data, size_t len);

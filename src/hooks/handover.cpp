@@ -369,10 +369,15 @@ void clock_cb(float) {
 
 }  // namespace
 
+namespace {
+bool g_clock_registered = false;
+}
+
+void handover_callbacks_cleared() { g_clock_registered = false; }
+
 void handover_on_modules_loaded() {
-    static bool once = false;
-    if (once) return;
-    once = true;
+    if (g_clock_registered) return;
+    g_clock_registered = true;
     if (!sim_register_clock_callback(clock_cb)) LOG("handover: no free step callback slot; no handover");
 }
 

@@ -264,6 +264,14 @@ bool sim_register_clock_callback(SimClockCallback cb) {
 
 void sim_set_run_active(bool active) { g_run_active.store(active, std::memory_order_relaxed); }
 
+void sim_clear_callbacks() {
+    g_run_active.store(false, std::memory_order_relaxed);
+    g_callback_count.store(0, std::memory_order_release);
+    g_clock_callback_count.store(0, std::memory_order_release);
+    for (auto& c : g_callbacks) c.store(nullptr);
+    for (auto& c : g_clock_callbacks) c.store(nullptr);
+}
+
 namespace {
 void pass_remove() {
     g_clock_on_pass.store(false);

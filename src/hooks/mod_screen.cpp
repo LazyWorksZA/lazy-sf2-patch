@@ -134,14 +134,40 @@ void pin_this_module() {
 
 }  // namespace
 
+namespace {
+/// <summary>The entry of that section, or null: a second registration (the netcode DLL's InitDLL again in the same image) replaces it.</summary>
+Entry* entry_of(const wchar_t* section) {
+    for (Entry& e : g_entries)
+        if (e.section == section) return &e;
+    return nullptr;
+}
+}  // namespace
+
 void register_popup(const wchar_t* section, const wchar_t* ini_text, Popup* p) {
     if (!section || !p) return;
+    if (Entry* e = entry_of(section)) {
+        *e = Entry{section, ini_text ? ini_text : L"", p, false};
+        return;
+    }
     g_entries.push_back({section, ini_text ? ini_text : L"", p, false});
 }
 
 void register_archive_popup(const wchar_t* section, Popup* p) {
     if (!section || !p) return;
+    if (Entry* e = entry_of(section)) {
+        *e = Entry{section, L"", p, true};
+        return;
+    }
     g_entries.push_back({section, L"", p, true});
+}
+
+size_t popup_count() { return g_entries.size(); }
+
+void end() {
+    exit_menu_code();  // an open popup is closed and its menu service given back
+    g_pending.clear();
+    g_pending_at = 0;
+    g_entries.clear();  // they point into this image
 }
 
 namespace {
