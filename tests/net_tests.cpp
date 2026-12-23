@@ -21974,16 +21974,30 @@ void netdll_mp_tests() {
     expect(process_thread_count() > before_session, "mp side: it runs threads of its own");
     {  // winmm.dll's lookup of the DLL's export (hooks/session_netdll.h)
         namespace hk = LazyWorks::SF2Patch::hooks;
+        auto force = reinterpret_cast<void(__cdecl*)(int)>(GetProcAddress(h, "mp_force_live"));
+        expect(force != nullptr, "session lookup: the test DLL can force a live session");
         hk::SessionLookupCache cache;
-        expect(hk::netdll_session_live_at(kName, 1000, cache) && cache.value(), "session lookup: a live session in the named DLL is seen");
-        a.close();
-        expect(hk::netdll_session_live_at(kName, 1100, cache), "session lookup: the answer is kept for 250 ms");
-        expect(!hk::netdll_session_live_at(kName, 1251, cache), "session lookup: and asked again after that");
+        expect(!hk::netdll_session_live_at(kName, 1000, cache), "session lookup: a host without a pilot is not a live session");
+        if (force) force(1);
+        expect(!hk::netdll_session_live_at(kName, 1100, cache), "session lookup: the answer is kept for 250 ms");
+        expect(hk::netdll_session_live_at(kName, 1251, cache) && cache.value(), "session lookup: a live session is seen once the answer is asked again");
+        expect(hk::netdll_session_live_at(kName, 1300, cache), "session lookup: and kept");
+        if (force) force(0);
+        expect(!hk::netdll_session_live_at(kName, 1600, cache), "session lookup: the end of the session is seen after 250 ms");
         hk::SessionLookupCache fresh;
         expect(!hk::netdll_session_live_at(L"LazySF2NoSuchNet.dll", 0, fresh), "session lookup: a missing DLL means no session");
         expect(!hk::netdll_session_live_at(L"kernel32.dll", 0, fresh), "session lookup: a DLL without the export means no session");
-        expect(a.host(port0 + 3) == 1, "session lookup: a new session opens");
-        expect(hk::netdll_session_live_at(kName, 5000, fresh), "session lookup: the next lookup sees it");
+        {  // the real DLL, loaded and never started: its export answers false and holds no reference afterwards
+            const std::wstring real = dll.substr(0, dll.find_last_of(L'\\')) + L"\\..\\net\\LazySF2PatchNet.dll";
+            if (HMODULE r = LoadLibraryW(real.c_str())) {
+                hk::SessionLookupCache c2;
+                expect(!hk::netdll_session_live_at(L"LazySF2PatchNet.dll", 0, c2), "session lookup: the real DLL, not started, has no live session");
+                FreeLibrary(r);
+                expect(GetModuleHandleW(L"LazySF2PatchNet.dll") == nullptr, "session lookup: the lookup left no reference to the real DLL");
+            } else {
+                tprintf("  (the real netcode DLL is not built: its lookup was not tested)\n");
+            }
+        }
     }
     a.exit_dll();
     expect(a.role() == 0 && a.live() == 0, "mp side: ExitDLL with a session open ends it");
