@@ -1600,29 +1600,6 @@ void lobby_menus_entered() {
 
 uint32_t lobby_flown_launch() { return g_flown.load(); }
 
-bool lobby_build_ok() {
-    // Asked from the loading thread (module watch) and the menu thread: decided once, under a lock, as soon as
-    // MenuSystem.dll is loaded (the decision holds for its later images: same build).
-    static SRWLOCK lock = SRWLOCK_INIT;
-    static int state = 0;  // 0 = undecided, 1 = ok, -1 = not available
-    AcquireSRWLockExclusive(&lock);
-    struct Unlock {
-        ~Unlock() { ReleaseSRWLockExclusive(&lock); }
-    } unlock;
-    if (state != 0) return state > 0;
-    HMODULE mnu = GetModuleHandleW(L"MenuSystem.dll");
-    if (!mnu) return false;  // not loaded yet: decide on a later read
-    state = -1;
-    if (!is_expected_build(GetModuleHandleW(nullptr), kExeTimestamp, kExeImageSize, "StrikeFighters2.exe") ||
-        !is_expected_build(mnu, kMnuTimestamp, kMnuImageSize, "MenuSystem.dll")) {
-        LOG("lobby: not available (unexpected build); the Multiplayer button stays hidden");
-        return false;
-    }
-    state = 1;
-    LOG("lobby: available (expected game build)");
-    return true;
-}
-
 void install_lobby_popups() {
     // Both popups' screen files come from LazySF2PatchLobby.cat: nothing of them goes into MenuSystem.ini.
     ms::register_archive_popup(kLobbyBriefPopup, &g_edit_popup);

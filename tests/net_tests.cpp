@@ -93,6 +93,7 @@
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
+#include "hooks/probe_busy.h"
 #include "hooks/session_probe.h"
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
@@ -2749,6 +2750,19 @@ void focus_session_tests() {
     expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::KeepRunning, "session probe: provider true -> keep running");
     h::set_session_provider(prev);
     expect(h::set_session_provider(prev) == prev, "session probe: provider restored");
+
+    // Probe tools register a busy check; multiplayer asks probe_tool_busy().
+    static bool g_busy_a = false, g_busy_b = false;
+    expect(!h::probe_tool_busy(), "probe busy: none registered -> not busy");
+    expect(h::register_probe_busy([]() { return g_busy_a; }), "probe busy: first registers");
+    expect(h::register_probe_busy([]() { return g_busy_b; }), "probe busy: second registers");
+    expect(!h::probe_tool_busy(), "probe busy: all idle -> not busy");
+    g_busy_b = true;
+    expect(h::probe_tool_busy(), "probe busy: any busy -> busy");
+    g_busy_b = false;
+    g_busy_a = true;
+    expect(h::probe_tool_busy(), "probe busy: first busy -> busy");
+    g_busy_a = false;
 }
 
 void tracker_logic_tests() {

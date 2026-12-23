@@ -8,6 +8,11 @@
   source file of winmm.dll that defines it (found with dumpbin /symbols on winmm's object files). The list may only
   shrink between steps of the netcode DLL split. The target is not part of the default build.
 
+  The reverse check follows: every symbol that winmm's own object files (lazysf2.dir) take from the multiplayer objects
+  (lazysf2_mp.dir), found with dumpbin /symbols (an undefined external in a winmm object that a multiplayer object defines and
+  no winmm object defines), printed under the multiplayer file that defines it, with the winmm file that uses it. Those uses
+  must be gone or be calls that the switch (step 15) deletes or replaces.
+
 .EXAMPLE
   .\tools\test\netdll-undefined.ps1
   .\tools\test\netdll-undefined.ps1 -Out C:\scratch\05-link-check.txt
@@ -50,8 +55,10 @@ foreach ($m in [regex]::Matches($log, $rx)) {
 
 # Which object file of winmm defines each symbol.
 $definers = @{}
-$objs = Get-ChildItem -Path (Join-Path $repo 'build') -Recurse -Filter '*.obj' |
-    Where-Object { $_.FullName -match '\\lazysf2\.dir\\' -and $_.Name -notmatch '^(cmake|CMake)' }
+$allObjs = Get-ChildItem -Path (Join-Path $repo 'build') -Recurse -Filter '*.obj' | Where-Object { $_.Name -notmatch '^(cmake|CMake)' }
+$mpNames = @($allObjs | Where-Object { $_.FullName -match '\\lazysf2_mp\.dir\\' } | ForEach-Object { $_.BaseName })
+# A file that moved from winmm to the multiplayer group leaves a stale object in lazysf2.dir: skip those.
+$objs = $allObjs | Where-Object { $_.FullName -match '\\lazysf2\.dir\\' -and $mpNames -notcontains $_.BaseName }
 foreach ($o in $objs) {
     foreach ($line in (dumpbin /symbols $o.FullName)) {
         if ($line -match '^\s*\w+\s+\w+\s+(SECT\w+|ABS)\s.*\bExternal\s+\|\s+(\S+)') {
@@ -70,6 +77,41 @@ foreach ($g in ($rows | Group-Object File | Sort-Object Name)) {
     $lines.Add('')
     $lines.Add("$($g.Name) ($($g.Count))")
     foreach ($r in ($g.Group | Sort-Object Symbol)) { $lines.Add("  $($r.Symbol)") }
+}
+
+# Reverse check: winmm -> multiplayer.
+$mpObjs = $allObjs | Where-Object { $_.FullName -match '\\lazysf2_mp\.dir\\' }
+$symRx = '^\s*\w+\s+\w+\s+(?<sect>UNDEF|SECT\w+|ABS)\s.*\bExternal\s+\|\s+(?<n>\S+)(?:\s+\((?<d>.*)\))?\s*$'
+$mpDef = @{}
+foreach ($o in $mpObjs) {
+    foreach ($line in (dumpbin /symbols $o.FullName)) {
+        if ($line -match $symRx -and $Matches['sect'] -ne 'UNDEF') { $mpDef[$Matches['n']] = $o.BaseName }
+    }
+}
+$winDef = @{}; $winUse = @{}; $winDemangled = @{}
+foreach ($o in $objs) {
+    foreach ($line in (dumpbin /symbols $o.FullName)) {
+        if ($line -notmatch $symRx) { continue }
+        $n = $Matches['n']
+        if ($Matches['sect'] -eq 'UNDEF') {
+            if (-not $winUse.ContainsKey($n)) { $winUse[$n] = [System.Collections.Generic.SortedSet[string]]::new() }
+            [void]$winUse[$n].Add($o.BaseName)
+            if ($Matches['d']) { $winDemangled[$n] = $Matches['d'] }
+        } else { $winDef[$n] = $true }
+    }
+}
+$rev = foreach ($n in $winUse.Keys) {
+    if ($mpDef.ContainsKey($n) -and -not $winDef.ContainsKey($n)) {
+        [pscustomobject]@{ File = $mpDef[$n]; Symbol = $(if ($winDemangled.ContainsKey($n)) { $winDemangled[$n] } else { $n }); Users = ($winUse[$n] -join ', ') }
+    }
+}
+$lines.Add('')
+$lines.Add('----')
+$lines.Add("reverse (winmm objects -> multiplayer objects): $(@($rev).Count)")
+foreach ($g in ($rev | Group-Object File | Sort-Object Name)) {
+    $lines.Add('')
+    $lines.Add("$($g.Name) ($($g.Count))")
+    foreach ($r in ($g.Group | Sort-Object Symbol)) { $lines.Add("  $($r.Symbol)   <- $($r.Users)") }
 }
 if ($Out) { Set-Content -Path $Out -Value $lines -Encoding utf8 }
 $lines

@@ -14,6 +14,7 @@
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
+#include "hooks/probe_busy.h"
 #include "hooks/terrain_export.h"
 #include "log.h"
 #include "net/host_core.h"
@@ -327,7 +328,7 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
     char callsign[17], aircraft[33];
     avatar_logic::to_ascii(callsign, sizeof(callsign), h.callsign);
     avatar_logic::to_ascii(aircraft, sizeof(aircraft), h.aircraft);
-    if (g_puppet_state.load() != 0 || replay_active()) {
+    if (probe_tool_busy()) {
         reject(slot, gen, kByeBusy, "a puppet or replay run is active", callsign);
         return;
     }

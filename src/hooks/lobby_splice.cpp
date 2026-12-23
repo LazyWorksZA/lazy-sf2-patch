@@ -1,5 +1,6 @@
 #include "hooks/lobby_splice.h"
 
+#include "hooks/ini_edit.h"
 #include "lobby_ini.h"
 #include "lobby_popups_ini.h"
 
@@ -13,68 +14,11 @@
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
-std::wstring lower(const std::wstring& s) {
-    std::wstring out = s;
-    for (wchar_t& c : out) c = static_cast<wchar_t>(std::towlower(c));
-    return out;
-}
-
-// [begin, end) of a section's body: after its header line, up to the start of the next section's line.
-bool section_range(const std::wstring& t, const std::wstring& name, size_t& begin, size_t& end) {
-    const std::wstring header = L"[" + name + L"]";
-    size_t p = 0;
-    for (p = t.find(header); p != std::wstring::npos && p > 0 && t[p - 1] != L'\n'; p = t.find(header, p + 1)) {
-    }
-    if (p == std::wstring::npos) return false;
-    begin = t.find(L'\n', p);
-    if (begin == std::wstring::npos) return false;
-    ++begin;
-    end = t.find(L"\n[", begin);
-    end = (end == std::wstring::npos) ? t.size() : end + 1;
-    return true;
-}
-
-// Sets key=value in the section body [begin, end): replaces an existing value, else adds the line at the end.
-void set_key(std::wstring& t, size_t begin, size_t& end, const std::wstring& key, const std::wstring& value) {
-    const std::wstring prefix = lower(key) + L"=";
-    for (size_t p = begin; p < end;) {
-        size_t eol = t.find(L'\n', p);
-        if (eol == std::wstring::npos || eol > end) eol = end;
-        if (lower(t.substr(p, prefix.size())) == prefix) {
-            const size_t v = p + prefix.size();
-            size_t vend = t.find_first_of(L"\r\n", v);
-            if (vend == std::wstring::npos || vend > end) vend = end;
-            t.replace(v, vend - v, value);
-            end = end - (vend - v) + value.size();
-            return;
-        }
-        p = eol + 1;
-    }
-    std::wstring line = key + L"=" + value + L"\r\n";
-    if (end > 0 && t[end - 1] != L'\n') line.insert(0, L"\r\n");
-    t.insert(end, line);
-    end += line.size();
-}
+using ini_edit::lower;
+using ini_edit::section_range;
+using ini_edit::set_key;
 
 }  // namespace
-
-bool splice_main_screen_button(std::wstring& text) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"MultiplayerHotspot", b, e)) return false;
-    if (lower(t.substr(b, e - b)).find(L"destinationmenu=" + lower(kLobbyScreen)) == std::wstring::npos) return false;
-    set_key(t, b, e, L"Active", L"TRUE");
-    set_key(t, b, e, L"Enabled", L"TRUE");
-    // In the large style of the three above it, one more of their steps (74) below Campaign (790,404); Pilot Record
-    // and Options move down so their spacing stays even above EXIT, which stays at (894,654).
-    set_key(t, b, e, L"TextSetting", L"MainMenuText");
-    set_key(t, b, e, L"TextPosition", L"790,478");
-    for (const auto& [name, pos] : {std::pair{L"PilotRecordHotspot", L"790,545"}, std::pair{L"OptionsHotspot", L"790,600"}}) {
-        if (section_range(t, name, b, e)) set_key(t, b, e, L"TextPosition", pos);
-    }
-    text = std::move(t);
-    return true;
-}
 
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item) {
     size_t b = 0, e = 0;

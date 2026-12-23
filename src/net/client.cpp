@@ -14,6 +14,7 @@
 #include "hooks/hooks.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
+#include "hooks/probe_busy.h"
 #include "hooks/terrain_export.h"
 #include "log.h"
 #include "net/client_core.h"
@@ -410,7 +411,7 @@ void handle_welcome(void* player, const ClientEvent& e, double wall) {
     net::WelcomeMsg w;
     if (net::decode(e.data, e.len, w) != net::Status::Ok) return;
     const bool first = !g_session;
-    if (g_puppet_state.load() != 0 || replay_active()) {
+    if (probe_tool_busy()) {
         LOG("net: client: a puppet or replay run started; leaving the session (Bye 1)");
         g_core->bye(1);  // busy
         g_leaving = true;
@@ -799,7 +800,7 @@ void avatar_step(int id, double now, double wall) {
 
 /// <summary>On the player's step with no connection: start one if it is time.</summary>
 void maybe_connect(void* /*player*/, double wall) {
-    const bool busy = g_puppet_state.load() != 0 || replay_active();
+    const bool busy = probe_tool_busy();
     const bool known = sim_player_known();
     const char* why = cl::wait_reason(known, busy, g_blocked);
     if (why != g_wait_logged) {

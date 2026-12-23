@@ -136,6 +136,8 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsResto
 add_library(lazysf2_shared STATIC
     src/log.cpp
     src/probe_dir.cpp
+    src/hooks/probe_busy.cpp
+    src/hooks/lobby_build.cpp
     src/config.cpp
     src/hooks/game_files.cpp
     src/hooks/opt_ini.cpp
@@ -263,6 +265,7 @@ add_library(lazysf2 SHARED
     src/hooks/draw_range.cpp
     src/hooks/smart_scale.cpp
     src/hooks/menu_hooks.cpp
+    src/hooks/main_screen_button.cpp
     src/hooks/options_pane.cpp
     src/hooks/mod_screen.cpp
     src/hooks/menu_code.cpp
@@ -326,6 +329,7 @@ add_executable(lazysf2-net-tests
     src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/main_screen_button.cpp
     src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
     src/hooks/session_probe.cpp

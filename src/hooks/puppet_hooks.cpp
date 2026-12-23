@@ -9,6 +9,7 @@
 #include <cwchar>
 
 #include "hooks/hooks.h"
+#include "hooks/probe_busy.h"
 #include "hooks/session_probe.h"
 #include "log.h"
 
@@ -16,6 +17,7 @@ namespace LazyWorks::SF2Patch::hooks {
 
 // 0 idle, 1 start requested, 2 running, 3 stop requested (hotkey).
 std::atomic<int> g_puppet_state{0};
+const bool g_busy_registered = register_probe_busy([]() { return g_puppet_state.load() != 0; });
 
 namespace {
 

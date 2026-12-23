@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "hooks/hooks.h"
+#include "hooks/probe_busy.h"
 #include "hooks/session_probe.h"
 #include "hooks/replay_math.h"
 #include "log.h"
@@ -540,6 +541,10 @@ bool self_check() {
 }  // namespace
 
 bool replay_active() { return g_active.load(std::memory_order_relaxed); }
+
+namespace {
+const bool g_busy_registered = register_probe_busy(&replay_active);
+}
 
 void replay_toggle() { g_toggle_request.store(true, std::memory_order_relaxed); }
 
