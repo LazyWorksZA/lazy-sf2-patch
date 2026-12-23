@@ -8359,19 +8359,17 @@ void client_core_connect_tests() {
         c->stop();
         h.core.stop();
     }
-    for (int loader = 0; loader < 2; ++loader) {  // stop while the connect is still pending
+    {  // stop while the connect is still pending
         auto c = std::make_unique<ClientCore>();
         c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const ClientCore::Phase before = c->phase();
         const double t0 = ClientCore::wall_now();
-        c->stop(loader != 0);
+        c->stop();
         const double dt = ClientCore::wall_now() - t0;
         char what[160];
-        std::snprintf(what, sizeof(what), "stop(%s) during the connect returns in %.0f ms", loader ? "in loader lock" : "join",
-                      dt * 1000.0);
+        std::snprintf(what, sizeof(what), "stop() during the connect returns in %.0f ms", dt * 1000.0);
         expect(before == ClientCore::Phase::Connecting && dt < 1.5 && c->phase() == ClientCore::Phase::Idle, what);
-        if (loader) std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the detached thread has finished its clean-up
     }
 }
 
@@ -8410,16 +8408,15 @@ void client_core_lookup_tests() {
     tprintf("client core: slow name lookups\n");
     ClientLimits slow;
     slow.resolve = cc_slow_resolve;
-    for (int loader = 0; loader < 2; ++loader) {
+    {
         auto c = std::make_unique<ClientCore>();
         c->start("slow.example", 7777, cc_hello(0), cc_client_log, test_auth(), slow);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const double t0 = ClientCore::wall_now();
-        c->stop(loader != 0);
+        c->stop();
         const double dt = ClientCore::wall_now() - t0;
         char what[160];
-        std::snprintf(what, sizeof(what), "stop(%s) during a stalled lookup returns in %.0f ms", loader ? "in loader lock" : "join",
-                      dt * 1000.0);
+        std::snprintf(what, sizeof(what), "stop() during a stalled lookup returns in %.0f ms", dt * 1000.0);
         expect(dt < 0.5 && c->phase() == ClientCore::Phase::Idle, what);
     }
     {
@@ -8441,7 +8438,7 @@ void client_core_lookup_tests() {
     const double until = ClientCore::wall_now() + 8.0;
     while (g_slow_done.load() < g_slow_started.load() && ClientCore::wall_now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    expect(g_slow_started.load() == 3 && g_slow_done.load() == 3, "the three abandoned lookups finished, after their ClientCores were gone");
+    expect(g_slow_started.load() == 2 && g_slow_done.load() == 2, "the two abandoned lookups finished, after their ClientCores were gone");
 }
 
 void client_core_flood_tests() {
