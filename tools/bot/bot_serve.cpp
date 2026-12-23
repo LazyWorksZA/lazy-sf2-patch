@@ -1,4 +1,5 @@
 #include "bot_serve.h"
+#include "look_log.h"
 
 #include "net/world_proto.h"
 #include "net/handover_format.h"
@@ -74,6 +75,7 @@ struct Client {
     uint32_t rx = 0;
     double shown[3] = {}, shown_a[3] = {};  // the last position and angles written (Coast keeps them)
     bool have_shown = false;
+    LookLog look;
 };
 
 struct Serve {
@@ -697,6 +699,10 @@ struct Serve {
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {
             JetFrame f{};
             if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, f) != Status::Ok) return;
+            const bool has = (f.flags & kFrameLook) != 0;
+            const double yaw = has ? look_from_wire(f.look_yaw, kLookYawLimit) * 180.0 / kPi : 0.0;
+            const double pitch = has ? look_from_wire(f.look_pitch, kLookPitchLimit) * 180.0 / kPi : 0.0;
+            look_say(c.look.feed(wall, has, yaw, pitch));
             client_state(state_from_frame(f, frame_seq.extend(f.seq), host_t), wall);
             return;
         }
@@ -745,6 +751,15 @@ struct Serve {
                 leave("Bye", kPeerLeftLeft);
             }
         }
+    }
+
+    /// <summary>The look line (positive yaw = left, the plain wire angle) for what LookLog decided.</summary>
+    void look_say(LookLog::Act a) {
+        if (a == LookLog::Act::Look)
+            say("bot serve: client %u look: yaw %.0f, pitch %.0f degrees", static_cast<unsigned>(c.slot + 1), c.look.yaw(),
+                c.look.pitch());
+        else if (a == LookLog::Act::None)
+            say("bot serve: client %u look: none", static_cast<unsigned>(c.slot + 1));
     }
 
     SeqExtender frame_seq;  // the 32-bit seq of the client's JetFrames
@@ -833,6 +848,7 @@ struct Serve {
                 ++res.jet_states;
             }
         }
+        if (c.on) look_say(c.look.poll(wall));
         if (c.on && res.jet_started && c.join_pending && c.first_state_wall >= 0) join_step(wall);
         if (c.on && c.got_state) {
             RemoteJet::Kin k{};

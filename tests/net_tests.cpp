@@ -117,6 +117,7 @@
 #include "config_parse.h"
 #include "bot_client.h"
 #include "bot_serve.h"
+#include "look_log.h"
 #include "net/receiver_math.h"
 #include "net/rate_policy.h"
 #include "net/remote_jet.h"
@@ -20920,6 +20921,27 @@ void test_mission_fetch_single_start() {
     expect(bad == 0, "mission fetch: exactly one of two racing starts wins, and a stopped fetch is not restarted");
 }
 
+void bot_look_log_tests() {
+    using LazyWorks::SF2Patch::bot::LookLog;
+    using A = LazyWorks::SF2Patch::bot::LookLog::Act;
+    LookLog l;
+    expect(l.feed(0.0, false, 0, 0) == A::Quiet, "look log: no look and none logged before is silent");
+    expect(l.feed(1.0, true, 10, 5) == A::Look && l.yaw() == 10 && l.pitch() == 5, "look log: the first look is logged");
+    expect(l.feed(1.1, true, 12, 6) == A::Quiet, "look log: a small jitter is silent");
+    expect(l.feed(1.2, true, 10, 5) == A::Quiet, "look log: a return to the logged value is silent");
+    expect(l.feed(1.3, true, 40, 5) == A::Look && l.yaw() == 40, "look log: a 5 degree move is logged");
+    expect(l.feed(1.4, true, 60, 5) == A::Quiet, "look log: at most 4 lines a second");
+    expect(l.feed(1.6, true, 60, 5) == A::Look && l.yaw() == 60, "look log: the held move is logged once the gap has passed");
+    expect(l.feed(1.7, true, 63, 5) == A::Quiet, "look log: a small drift after the line is silent");
+    expect(l.feed(2.0, true, 63, 5) == A::Quiet, "look log: a settle is not due before 0.5 s");
+    expect(l.poll(2.3) == A::Look && l.yaw() == 63, "look log: the settled value is logged after 0.5 s of no change");
+    expect(l.poll(3.0) == A::Quiet && l.feed(3.1, true, 63, 5) == A::Quiet, "look log: a settled value is logged once");
+    expect(l.feed(4.0, true, 63, 20) == A::Look && l.pitch() == 20, "look log: a pitch move is logged");
+    expect(l.feed(4.1, false, 0, 0) == A::None, "look log: a frame without a look logs none");
+    expect(l.feed(4.2, false, 0, 0) == A::Quiet && l.poll(5.0) == A::Quiet, "look log: none is logged once");
+    expect(l.feed(4.3, true, 63, 20) == A::Look, "look log: the look returning is logged at once");
+}
+
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
@@ -21175,6 +21197,7 @@ int main(int argc, char** argv) {
     ground_table_tests();
     ground_proof_recording();
     ground_choice_tests();
+    bot_look_log_tests();
 
     return finish();
 }
