@@ -135,6 +135,7 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsResto
 # the game-side readers. MinHook is only on the include path for hook_util.h's is_expected_build; nothing here links it.
 add_library(lazysf2_shared STATIC
     src/log.cpp
+    src/probe_dir.cpp
     src/config.cpp
     src/hooks/game_files.cpp
     src/hooks/opt_ini.cpp
@@ -270,6 +271,7 @@ add_library(lazysf2 SHARED
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/probe_hooks.cpp
+    src/hooks/probe_tracker_tools.cpp
     src/hooks/puppet_hooks.cpp
     src/hooks/missile_spawn.cpp
     src/hooks/recorder.cpp

@@ -79,7 +79,9 @@
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/loadout_stores_logic.h"
+#include "hooks/probe_keys_logic.h"
 #include "hooks/probe_snap_logic.h"
+#include "probe_dir.h"
 #include "hooks/world_walk_logic.h"
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
@@ -11683,6 +11685,79 @@ void probe_snapshot_tests() {
     expect(probe_auto_numbers_to_delete({}, 5).empty(), "probe snap: empty");
 }
 
+void probe_keys_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    const uint32_t all = (1u << static_cast<int>(ProbeKey::Count)) - 1;
+    {  // letters: the documented chords, each once
+        const char want[] = "DPMRTYJKWCHAOIGUVBS";
+        bool ok = static_cast<int>(ProbeKey::Count) == 19;
+        for (int i = 0; ok && i < 19; ++i) ok = probe_key_letter(static_cast<ProbeKey>(i)) == want[i];
+        expect(ok, "probe keys: every action has its documented letter");
+        bool unique = true;
+        for (int i = 0; i < 19; ++i)
+            for (int j = i + 1; j < 19; ++j)
+                unique = unique && probe_key_letter(static_cast<ProbeKey>(i)) != probe_key_letter(static_cast<ProbeKey>(j));
+        expect(unique, "probe keys: no letter is used twice");
+        expect(probe_key_letter(ProbeKey::Count) == 0, "probe keys: Count has no letter");
+    }
+    {  // which actions need no tracker: V S G W H
+        const char free_keys[] = "VSGWH";
+        bool ok = true;
+        for (int i = 0; i < 19; ++i) {
+            const char c = probe_key_letter(static_cast<ProbeKey>(i));
+            bool is_free = false;
+            for (const char f : free_keys) is_free = is_free || (f && f == c);
+            ok = ok && (probe_key_needs_tracker(static_cast<ProbeKey>(i)) == !is_free);
+        }
+        expect(ok, "probe keys: only V, S, G, W and H work without the tracker");
+    }
+    {  // edge detection
+        ProbeKeyState st;
+        const auto only = [](char letter) { return [letter](char c) { return c == letter; }; };
+        const auto none = [](char) { return false; };
+        const uint32_t d = 1u << static_cast<int>(ProbeKey::Snapshot);
+        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: Ctrl+Shift+D fires the snapshot");
+        expect(probe_keys_poll(st, true, true, true, only('D')) == 0, "probe keys: a held chord fires once");
+        expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: release fires nothing");
+        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: a new press fires again");
+        expect(probe_keys_poll(st, false, true, true, only('D')) == 0, "probe keys: without Ctrl nothing fires");
+        expect(probe_keys_poll(st, true, true, true, only('D')) == d, "probe keys: the press counts again when the modifiers return");
+        expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: released");
+        expect(probe_keys_poll(st, true, false, true, only('D')) == 0, "probe keys: without Shift nothing fires");
+        expect(probe_keys_poll(st, true, true, false, only('D')) == 0, "probe keys: with the game not in front nothing fires");
+        const uint32_t pv = probe_keys_poll(st, true, true, true, [](char c) { return c == 'P' || c == 'V'; });
+        expect(probe_key_fired(pv, ProbeKey::Puppet) && probe_key_fired(pv, ProbeKey::DrawRange) && !probe_key_fired(pv, ProbeKey::Snapshot) &&
+                   pv == ((1u << static_cast<int>(ProbeKey::Puppet)) | (1u << static_cast<int>(ProbeKey::DrawRange))),
+               "probe keys: two keys at once fire both and nothing else");
+        expect(probe_keys_poll(st, true, true, true, [](char c) { return c == 'P' || c == 'V' || c == 'S'; }) ==
+                   (1u << static_cast<int>(ProbeKey::SmartScale)),
+               "probe keys: a third key joining fires only itself");
+        ProbeKeyState st2;
+        expect(probe_keys_poll(st2, true, true, true, [](char) { return true; }) == all, "probe keys: every chord fires from rest");
+        int asked = 0;
+        probe_keys_poll(st2, false, true, true, [&](char) { ++asked; return false; });
+        expect(asked == 0, "probe keys: the keys are not read while the modifiers do not hold");
+    }
+}
+
+void probe_dir_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    const std::wstring game = make_temp_dir();
+    const std::wstring inside = game + L"\\sub";
+    CreateDirectoryW(inside.c_str(), nullptr);
+    const std::wstring other = make_temp_dir();
+    std::wstring out;
+    expect(probe_dir_valid(other.c_str(), game, out) && !out.empty(), "probe dir: an existing folder outside the game folder is valid");
+    expect(!probe_dir_valid(game.c_str(), game, out), "probe dir: the game folder itself is refused");
+    expect(!probe_dir_valid(inside.c_str(), game, out), "probe dir: a folder inside the game folder is refused");
+    expect(!probe_dir_valid(L"relative\\dir", game, out), "probe dir: a relative path is refused");
+    expect(!probe_dir_valid((other + L"\\missing").c_str(), game, out), "probe dir: a missing folder is refused");
+    expect(probe_dir_valid((other + L"\\").c_str(), game + L"\\", out) && out.back() != L'\\', "probe dir: trailing separators are trimmed");
+    RemoveDirectoryW(inside.c_str());
+    RemoveDirectoryW(game.c_str());
+    RemoveDirectoryW(other.c_str());
+}
+
 namespace LazyWorks::SF2Patch::hooks {
 std::string jet_census(const void* object, uintptr_t ao);
 }
@@ -21031,6 +21106,8 @@ int main(int argc, char** argv) {
     fetch_lookup_tests();
     pilot_twist_tests();
     probe_snapshot_tests();
+    probe_keys_tests();
+    probe_dir_tests();
     world_files_tests();
     world_seat_tests();
     world_remote_tests();

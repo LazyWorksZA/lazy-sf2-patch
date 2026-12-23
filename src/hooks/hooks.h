@@ -23,6 +23,7 @@
 #include "net/host_core.h"
 #include "net/route_table.h"
 #include "net/world_proto.h"
+#include "probe_dir.h"
 
 struct ID3D10Device;
 
@@ -377,11 +378,11 @@ bool lobby_select_theatre(const std::string& theatre);
 /// <summary>Join: the id of the host's mission the next load flies (0: none).</summary>
 uint32_t world_lobby_fetched_id();
 
-/// <summary>Reads LAZYSF2_PROBE_DIR once. The probe (developer tool) is active only when it is set. Call from DllMain.</summary>
+/// <summary>Reads LAZYSF2_PROBE_DIR (probe_dir.h) and, when the probe is on, starts the hotkey thread. Call from DllMain.</summary>
 void install_probe_hooks();
 /// <summary>DLL detach: waits at most 1 s for an automatic snapshot's writer thread, then leaves it. Not under any lock of ours.</summary>
 void probe_shutdown();
-/// <summary>Starts the developer features (recorder, replay, host, hotkeys) once the aircraft tracker is active.</summary>
+/// <summary>Starts the tracker-based developer tools once the aircraft tracker is active.</summary>
 void probe_on_modules_loaded();
 
 /// <summary>
@@ -442,8 +443,6 @@ void probe_with_weapons(void (*callback)(const LiveWeapon* list, size_t count, v
 /// had at the last validation.
 /// </summary>
 extern std::atomic<uint32_t> g_aircraft_generation;
-/// <summary>The probe's output directory (LAZYSF2_PROBE_DIR, validated), or nullptr when the probe is off.</summary>
-const wchar_t* probe_output_dir();
 
 /// <summary>Draw Range probe (draw_range.cpp): counts real frames (called at the top of Present); no-op unless the probe is on.</summary>
 void draw_range_on_present();
