@@ -37,7 +37,7 @@ Record the byte length of `lazysf2.log` before the test, then read only what fol
 
 ## Probe and dev hotkeys
 
-Set `LAZYSF2_PROBE_DIR` (to a scratch folder) before starting the game; the probe is inert without it. Hotkeys (for example Ctrl+Shift+D dump, Ctrl+Shift+J/K move the jet) are listed in `src/hooks/probe_hooks.cpp` and in CHANGELOG. Output goes to that folder.
+Set `LAZYSF2_PROBE_DIR` (to a scratch folder) before starting the game; the probe is inert without it. Hotkeys (Ctrl+Shift+V, S, G, W, H, and X for the Tacview recorder) are listed in `src/hooks/probe_hooks.cpp` and in CHANGELOG. Output goes to that folder.
 
 ## Tacview
 

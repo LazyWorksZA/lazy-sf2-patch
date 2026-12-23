@@ -19,6 +19,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 - **Developer change:** the `LAZYSF2_HOST` and `LAZYSF2_CONNECT` developer network modes are removed. Setting them does nothing now. Use the lobby, `lazysf2-bot` and `lazysf2-net-tests botloop`. `LAZYSF2_PASSWORD` stays for the bot.
 
+- **Developer change:** the probe's tracker-based tools are removed: Ctrl+Shift+D (snapshot, also the automatic one 10 s into each flight), P, M, R, T, Y, J, K, U, B, A, O, I and C (handover test). V, S, G, W, H and the Tacview X key stay. The aircraft and weapon trackers now run only while a lobby session is open (the probe alone no longer turns them on). Players see no change.
+
 - **Joining a multiplayer session no longer crashes the game now and then.** In rare cases two parts of the game started the download of the host's mission at the same time, and the game closed with no message. Only one of them starts it now.
 - **The host's difficulty now stays in until the flight loads.** A pilot who joined a launched flight from the briefing could see the briefing close twice, and the second close put the pilot's own difficulty back before the flight. The briefing now closes once.
 - **A weapon changed in the lobby Loadout no longer comes back as empty stations.** Edits are now sent by the weapon's type name, which every install resolves, instead of its display name, which never resolved. A station whose weapon or rack this PC does not know keeps what it has instead of going empty. This also gives the lobby brief's performance card the stores' mass and drag, which the display names never matched.
