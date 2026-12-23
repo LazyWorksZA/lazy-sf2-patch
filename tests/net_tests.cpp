@@ -128,6 +128,7 @@
 #include "net/client_logic.h"
 #include "hooks/esc_gate.h"
 #include "hooks/text_service_logic.h"
+#include "hooks/pilot_look_logic.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
@@ -4873,6 +4874,22 @@ void lobby_splice_tests() {
 
 void lobby_logic_tests() {
     tprintf("lobby logic\n");
+    {  // the player's own cockpit look read from the view, no hook
+        using namespace LazyWorks::SF2Patch::hooks::pilot_look;
+        const uintptr_t base = 0x10000000;
+        expect(view_vtable_ok(base, base + kViewVtableRva) && !view_vtable_ok(base, base + kViewVtableRva + 4) &&
+                   !view_vtable_ok(base, 0) && !view_vtable_ok(0, kViewVtableRva),
+               "pilot look: the view must be a fixed (cockpit class) view of ViewManager.dll");
+        expect(look_accept(true, 7, 7, 0.5f, -0.2f) && !look_accept(false, 7, 7, 0.5f, 0.0f) &&
+                   !look_accept(true, 7, 8, 0.5f, 0.0f) && !look_accept(true, 0, 0, 0.5f, 0.0f),
+               "pilot look: only a view that applies and shows the player's own object counts (an id of 0 is no object)");
+        expect(look_accept(true, 7, 7, 6.9f, -6.9f) && !look_accept(true, 7, 7, 7.0f, 0.0f) && !look_accept(true, 7, 7, 0.0f, -7.5f) &&
+                   !look_accept(true, 7, 7, std::nanf(""), 0.0f) && !look_accept(true, 7, 7, 0.0f, INFINITY),
+               "pilot look: a non-finite angle or one of 7 rad or more is refused");
+        expect(!cache_usable(5000, 0) && cache_usable(5000, 4800) && cache_usable(5000, 4750) && !cache_usable(5000, 4749) &&
+                   !cache_usable(4000, 5000),
+               "pilot look: a missed read keeps the last good look for 250 ms, never one from the future or none at all");
+    }
     {  // the text service reached through ISystem (no text hook)
         using namespace LazyWorks::SF2Patch::hooks;
         const uintptr_t base = 0x10000000;

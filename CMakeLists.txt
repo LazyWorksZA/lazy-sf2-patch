@@ -221,6 +221,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/remote_ground.cpp
     src/hooks/remote_wheels.cpp
     src/hooks/pilot_head.cpp
+    src/hooks/pilot_look.cpp
     src/hooks/jet_census.cpp
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp

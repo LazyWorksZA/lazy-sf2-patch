@@ -3592,9 +3592,8 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
     m.engine_count = c.engine_count;
     m.flags = c.guns & (net::kAnimGun1 | net::kAnimGun2);
     m.config = static_cast<uint16_t>(j.word & net::kAvatarConfigMask);
-    pilot_look_request();
     float ly = 0, lp = 0;
-    if (pilot_look_read(&ly, &lp)) {
+    if (pilot_look_read(player, &ly, &lp)) {
         m.flags |= net::kAnimLook;
         m.look_yaw = net::look_to_wire(ly, net::kLookYawLimit);
         m.look_pitch = net::look_to_wire(lp, net::kLookPitchLimit);
