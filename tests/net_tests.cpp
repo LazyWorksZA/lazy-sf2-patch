@@ -21528,6 +21528,28 @@ void netdll_real_dll_tests() {
         expect(false, "real netdll: build the lazysf2-netdll target first");
         return;
     }
+    // The DLL's log keeps the previous log under %LOCALAPPDATA%\LazySF2Patch\logs: point that at a folder of our own, so the
+    // player's real history is never touched. Restored and removed on every path out of this function.
+    struct TempLocalAppData {
+        std::wstring root, old_value;
+        bool had_old = false;
+        TempLocalAppData() {
+            wchar_t tmp[MAX_PATH] = {};
+            GetTempPathW(MAX_PATH, tmp);
+            root = std::wstring(tmp) + L"lazysf2-netdll-test-" + std::to_wstring(GetCurrentProcessId());
+            CreateDirectoryW(root.c_str(), nullptr);
+            wchar_t old[MAX_PATH] = {};
+            const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", old, MAX_PATH);
+            had_old = n > 0 && n < MAX_PATH;
+            if (had_old) old_value = old;
+            SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str());
+        }
+        ~TempLocalAppData() {
+            SetEnvironmentVariableW(L"LOCALAPPDATA", had_old ? old_value.c_str() : nullptr);
+            std::error_code ec;
+            if (!root.empty() && root.find(L"lazysf2-netdll-test-") != std::wstring::npos) std::filesystem::remove_all(root, ec);
+        }
+    } local_app_data;
     SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
     DeleteFileW(log.c_str());
     HMODULE h = LoadLibraryW(dll.c_str());
@@ -21575,6 +21597,12 @@ void netdll_real_dll_tests() {
     if (h) FreeLibrary(h);
     expect(h != nullptr && GetModuleHandleW(kName) == nullptr, "real netdll: LAZYSF2_DISABLE=1 gives a pass-through that unloads cleanly");
     SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    {  // the history step of the second load kept the first load's log in the temporary folder, not the player's
+        WIN32_FIND_DATAW fd{};
+        HANDLE f = FindFirstFileW((local_app_data.root + L"\\LazySF2Patch\\logs\\lazysf2-*.log").c_str(), &fd);
+        expect(f != INVALID_HANDLE_VALUE, "real netdll: the previous log was kept in the temporary LOCALAPPDATA, not the player's");
+        if (f != INVALID_HANDLE_VALUE) FindClose(f);
+    }
 }
 
 int main(int argc, char** argv) {
