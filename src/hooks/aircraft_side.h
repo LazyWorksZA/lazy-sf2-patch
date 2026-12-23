@@ -1,8 +1,6 @@
 #pragma once
 // Pure logic for the aircraft tracker (aircraft_track.cpp), kept free of Windows headers so the tests can use it.
 #include <cstdint>
-#include <string>
-#include <utility>
 
 #include "acmi/live_objects.h"
 
@@ -18,19 +16,8 @@ inline AircraftSide classify_side(uint32_t flags, uint32_t friendly, uint32_t en
     return AircraftSide::Unknown;
 }
 
-/// <summary>The enable rule: the tracking hooks are installed only if a client needs them.</summary>
-inline bool tracking_wanted(bool probe_on) { return probe_on; }
-/// <summary>Why the trackers are on, for their log line: "probe", "network session",
-/// joined by " and ".</summary>
-inline std::string tracking_reasons(bool probe, bool session) {
-    std::string s;
-    for (auto [on, name] : {std::pair{probe, "probe"}, std::pair{session, "network session"}}) {
-        if (!on) continue;
-        if (!s.empty()) s += " and ";
-        s += name;
-    }
-    return s.empty() ? "none" : s;
-}
+/// <summary>The enable rule: the tracking hooks are installed only while a lobby session is open.</summary>
+inline bool tracking_wanted(bool session_open) { return session_open; }
 
 /// <summary>What the tracker does when a (new) AircraftObject.dll image appears. No aircraft can exist yet then.</summary>
 struct LoadInput {

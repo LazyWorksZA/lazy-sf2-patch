@@ -227,15 +227,11 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/dsp_api.cpp
-    src/net/host.cpp
-    src/net/client.cpp
-)
-# The aircraft and weapon trackers and the sim step hooks. Their only users are multiplayer and the developer probe tools,
-# which stay in winmm until the switch deletes them, so they are their own list: the switch moves it with the group.
-set(LAZYSF2_TRACKER_SOURCES
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
     src/hooks/sim_hooks.cpp
+    src/net/host.cpp
+    src/net/client.cpp
 )
 add_library(lazysf2_mp OBJECT ${LAZYSF2_MP_SOURCES})
 target_compile_features(lazysf2_mp PUBLIC cxx_std_20)
@@ -252,7 +248,6 @@ add_library(lazysf2 SHARED
     src/proxy/winmm.def
     src/hooks/module_watch.cpp
     src/hooks/mp_hooks_winmm.cpp
-    ${LAZYSF2_TRACKER_SOURCES}
     src/hooks/window_hooks.cpp
     src/hooks/dxgi_hooks.cpp
     src/hooks/input_hooks.cpp

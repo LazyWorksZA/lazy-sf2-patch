@@ -1,5 +1,5 @@
-// Aircraft tracker: follows live aircraft objects (ctor/dtor hooks) for the developer probe only.
-// Fixed RVAs, July 2013 build only; nothing is hooked unless a client needs it.
+// Aircraft tracker: follows live aircraft objects (ctor/dtor hooks) while a lobby session is open.
+// Fixed RVAs, July 2013 build only; nothing is hooked outside a session.
 #include <windows.h>
 
 #include <atomic>
@@ -56,7 +56,6 @@ uint64_t g_player_seq = 0;   // guarded by g_lock
 // Install state. Writers hold g_install_lock; the fast path reads the atomics without it.
 SRWLOCK g_install_lock = SRWLOCK_INIT;
 std::atomic<uintptr_t> g_base{0};       // the AircraftObject.dll image our hooks are on, or 0
-std::atomic<bool> g_for_probe{false};
 std::atomic<uintptr_t> g_skip_base{0};  // the image we looked at and did not hook (nothing needs it), or 0
 std::atomic<uintptr_t> g_bad_base{0};   // an image of an unexpected build
 
@@ -122,14 +121,9 @@ void* __fastcall h_Ctor(void* self, void* edx, const wchar_t* name) {
     } else if (!g_full_logged) {
         g_full_logged = full = true;
     }
-    const size_t live = g_count;
     ReleaseSRWLockExclusive(&g_lock);
-    // Per-aircraft lines only in probe mode; a player build logs the player, a full table and the table emptying.
+    // The log has the player, a full table and the table emptying; not every aircraft.
     if (full) LOG("track: aircraft table full (%zu); further aircraft are not tracked", kMaxTracked);
-    if (g_for_probe.load()) {
-        LOG("track: aircraft + %p \"%ls\" type \"%s\" seq %llu (%zu live)", self, shown, type,
-            static_cast<unsigned long long>(seq), live);
-    }
     if (became_player) {
         LOG("track: player chosen: %p \"%ls\" seq %llu (first constructed since the table was empty)", self, shown,
             static_cast<unsigned long long>(seq));
@@ -157,13 +151,9 @@ void __fastcall h_Dtor(void* self, void* edx) {
     }
     const size_t live = g_count;
     ReleaseSRWLockExclusive(&g_lock);
-    if (g_for_probe.load()) {
-        LOG("track: aircraft - %p (%zu live)", self, live);
-    }
     if (live == 0 && removed) {
         const size_t weapons_dropped = weapon_track_drop_all();  // the flight is over; no stale weapons into the next
-        if (!g_for_probe.load())
-            LOG("track: table empty (the flight's aircraft are gone; %zu live weapons dropped)", weapons_dropped);
+        LOG("track: table empty (the flight's aircraft are gone; %zu live weapons dropped)", weapons_dropped);
     }
     o_Dtor(self, edx);
 }
@@ -248,15 +238,13 @@ bool install_for(HMODULE m) {
 }
 
 // Hooks m (verified build) for the given clients and publishes the state. g_install_lock held.
-void install_and_publish(HMODULE m, bool probe) {
+void install_and_publish(HMODULE m) {
     const auto mu = reinterpret_cast<uintptr_t>(m);
     g_skip_base = 0;
-    g_for_probe = probe;  // before the hooks can run: they gate their log lines on it
     if (install_for(m)) {
         g_base.store(mu, std::memory_order_release);
-        LOG("track: aircraft tracking on (reason: %s)", tracking_reasons(probe, net_session_wanted()).c_str());
+        LOG("track: aircraft tracking on (reason: network session)");
     } else {
-        g_for_probe = false;
         g_skip_base = mu;  // don't retry at every module load
         LOG("track: installing the aircraft hooks failed; tracking stays off");
     }
@@ -265,7 +253,6 @@ void install_and_publish(HMODULE m, bool probe) {
 }  // namespace
 
 bool aircraft_track_active() { return g_base.load(std::memory_order_acquire) != 0; }
-bool aircraft_track_for_probe() { return g_for_probe.load(); }
 
 // Hook only at module load or Options exit, when no aircraft exist (else an AI aircraft would become the player).
 // Runs under the loader lock: never read a file here. Re-hooks when the DLL is freed and loaded again.
@@ -280,19 +267,17 @@ void aircraft_track_on_modules_loaded() {
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const uintptr_t old = g_base.load();
-        const bool probe = probe_output_dir() != nullptr;
         LoadInput in{};
         in.hooked_patched = mu == old && hooks_carry_patch(m);
         in.build_ok = in.hooked_patched ||
                       is_expected_build(m, kAircraftTimestamp, kAircraftImageSize, "AircraftObject.dll");
-        in.wanted = tracking_wanted(probe || net_session_wanted());
+        in.wanted = tracking_wanted(net_session_wanted());
         in.had_old = old != 0;
         const LoadDecision d = decide_on_image(in);
         if (d.kind == LoadKind::Keep) break;  // another thread got here first
         if (d.kind == LoadKind::BadBuild) {
             g_bad_base = mu;
             g_base = 0;
-            g_for_probe = false;
             break;
         }
         if (in.had_old) {
@@ -300,7 +285,6 @@ void aircraft_track_on_modules_loaded() {
             // that while the old base is still our AircraftObject.dll; otherwise those bytes would be written
             // into whatever is mapped there now.
             g_base = 0;
-            g_for_probe = false;
             if (d.drop_old) {
                 if (old_image_still_loaded(reinterpret_cast<HMODULE>(old))) {
                     remove_track_hooks(reinterpret_cast<HMODULE>(old));
@@ -311,10 +295,10 @@ void aircraft_track_on_modules_loaded() {
         }
         if (d.kind == LoadKind::Skip) {
             g_skip_base = mu;
-            LOG("track: not needed (probe off, no network session); AircraftObject.dll left unhooked");
+            LOG("track: not needed (no network session); AircraftObject.dll left unhooked");
             break;
         }
-        install_and_publish(m, probe);
+        install_and_publish(m);
     } while (false);
     ReleaseSRWLockExclusive(&g_install_lock);
 }
@@ -324,11 +308,10 @@ void aircraft_track_reevaluate() {
     weapon_track_reevaluate();       // the weapon hooks follow the same rule, at the same moment
     HMODULE m = GetModuleHandleW(L"AircraftObject.dll");
     const auto mu = reinterpret_cast<uintptr_t>(m);
-    const bool probe = probe_output_dir() != nullptr;
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const bool hooked = m && mu == g_base.load() && hooks_carry_patch(m);
-        const bool wanted = tracking_wanted(probe || net_session_wanted());
+        const bool wanted = tracking_wanted(net_session_wanted());
         switch (decide_on_options_exit(m != nullptr && mu != g_bad_base.load(), hooked, wanted)) {
             case OptionsExitAction::Nothing:
                 break;
@@ -337,16 +320,15 @@ void aircraft_track_reevaluate() {
                     g_bad_base = mu;
                     break;
                 }
-                install_and_publish(m, probe);
+                install_and_publish(m);
                 break;
             case OptionsExitAction::Remove:
                 // Same safety as at a reload: only touch the image while it is still our verified DLL.
                 g_base = 0;
-                g_for_probe = false;
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_track_hooks(m);
                 clear_table();
-                LOG("track: no longer needed (probe off, no network session); aircraft hooks removed");
+                LOG("track: no longer needed (no network session); aircraft hooks removed");
                 break;
         }
     } while (false);

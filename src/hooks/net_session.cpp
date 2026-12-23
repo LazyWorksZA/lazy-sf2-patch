@@ -84,8 +84,7 @@ bool prepare_dir(std::string* why) {
     return true;
 }
 
-// The trackers (aircraft, weapons) follow the session: installed at its start, removed at its end unless the probe
-// or Tacview Recording still needs them. Menus only.
+// The trackers (aircraft, weapons) follow the session: installed at its start, removed at its end. Menus only.
 void apply_trackers() {
     aircraft_track_reevaluate();
     if (g_role.load() != NetRole::None) handover_on_modules_loaded();  // registers its step callback once

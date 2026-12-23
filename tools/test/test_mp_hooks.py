@@ -1,4 +1,4 @@
-"""Checks that the multiplayer files and the trackers (LAZYSF2_MP_SOURCES and LAZYSF2_TRACKER_SOURCES in CMakeLists.txt)
+"""Checks that the multiplayer files (LAZYSF2_MP_SOURCES in CMakeLists.txt, the trackers included)
 reach hooks only through src/hooks/mp_hooks.h: no MH_* call, no create_and_enable, and every detour starts with the guard.
 
 A detour is a function defined with a calling convention keyword (__fastcall, __cdecl, __stdcall) or one whose address is
@@ -23,10 +23,9 @@ def group_files():
     with open(os.path.join(ROOT, 'CMakeLists.txt'), encoding='utf-8') as fh:
         cmake = fh.read()
     files = []
-    for name in ('LAZYSF2_MP_SOURCES', 'LAZYSF2_TRACKER_SOURCES'):
-        m = re.search(r'set\(' + name + r'\s*(.*?)\n\)', cmake, re.S)
-        assert m, name
-        files += re.findall(r'(src/[\w/.]+\.cpp)', m.group(1))
+    m = re.search(r'set\(LAZYSF2_MP_SOURCES\s*(.*?)\n\)', cmake, re.S)
+    assert m
+    files += re.findall(r'(src/[\w/.]+\.cpp)', m.group(1))
     assert len(files) > 30
     return files
 

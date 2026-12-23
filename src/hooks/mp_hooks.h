@@ -1,5 +1,5 @@
 #pragma once
-// The one door through which the multiplayer files and the trackers (LAZYSF2_MP_SOURCES, LAZYSF2_TRACKER_SOURCES) make
+// The one door through which the multiplayer files, the trackers included (LAZYSF2_MP_SOURCES), make
 // and remove hooks and guard their detours. They never call MinHook themselves: winmm implements this with MinHook
 // (mp_hooks_winmm.cpp); the netcode DLL will implement it with its HookTable (ticket 05, step 15c).
 // tools/test/test_mp_hooks.py checks that this stays so.

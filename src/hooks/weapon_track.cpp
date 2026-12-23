@@ -1,4 +1,4 @@
-// Weapon tracker: follows missiles, bombs and rockets in flight for the developer probe only. Same enable rule and
+// Weapon tracker: follows missiles, bombs and rockets in flight while a lobby session is open. Same enable rule and
 // reload handling as aircraft_track.cpp. Fixed RVAs, July 2013 build only.
 #include <windows.h>
 
@@ -50,7 +50,6 @@ std::atomic<bool> g_skip_logged{false};
 
 SRWLOCK g_install_lock = SRWLOCK_INIT;
 std::atomic<uintptr_t> g_base{0};       // the MissileObject.dll image our hooks are on, or 0
-std::atomic<bool> g_for_probe{false};
 std::atomic<uintptr_t> g_skip_base{0};  // the image we looked at and did not hook (nothing needs it), or 0
 std::atomic<uintptr_t> g_bad_base{0};   // an image of an unexpected build
 
@@ -135,10 +134,6 @@ void __fastcall h_Release(void* self, void* edx, int* attached) {
         g_skipped.fetch_add(1, std::memory_order_relaxed);
         if (!g_skip_logged.exchange(true))
             LOG("weapons: table full (%zu); further weapons are not tracked this flight", kMaxTracked);
-    } else if (g_for_probe.load()) {
-        LOG("weapons: + %p \"%s\" type %d guidance %d class %u seq %llu parent seq %llu (%zu live)", obj, info.name, info.data_type, info.guidance,
-            static_cast<unsigned>(cls), static_cast<unsigned long long>(seq),
-            static_cast<unsigned long long>(parent_seq), live);
     }
 }
 
@@ -158,7 +153,6 @@ void* __fastcall h_Dtor(void* self, void* edx, uint32_t flags) {
     }
     live = g_count;
     ReleaseSRWLockExclusive(&g_lock);
-    if (removed && g_for_probe.load()) LOG("weapons: - %p (%zu live)", self, live);
     return o_Dtor(self, edx, flags);
 }
 
@@ -195,7 +189,6 @@ bool hooks_carry_patch(HMODULE m) {
     return *static_cast<const BYTE*>(at_rva(m, kReleaseRva)) == 0xE9;  // MinHook writes a JMP rel32
 }
 
-// MissileObject's ctor is hooked by missile_spawn.cpp, not here (one hook per address).
 bool install_for(HMODULE m) {
     remove_weapon_hooks(m);  // stale entries of an earlier load at this base
     clear_table();
@@ -207,15 +200,13 @@ bool install_for(HMODULE m) {
     return ok;
 }
 
-void install_and_publish(HMODULE m, bool probe) {
+void install_and_publish(HMODULE m) {
     const auto mu = reinterpret_cast<uintptr_t>(m);
     g_skip_base = 0;
-    g_for_probe = probe;
     if (install_for(m)) {
         g_base.store(mu, std::memory_order_release);
-        LOG("weapons: tracking on (reason: %s)", tracking_reasons(probe, net_session_wanted()).c_str());
+        LOG("weapons: tracking on (reason: network session)");
     } else {
-        g_for_probe = false;
         g_skip_base = mu;
         LOG("weapons: installing the weapon hooks failed; weapons are not recorded");
     }
@@ -235,24 +226,21 @@ void weapon_track_on_modules_loaded() {
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const uintptr_t old = g_base.load();
-        const bool probe = probe_output_dir() != nullptr;
         LoadInput in{};
         in.hooked_patched = mu == old && hooks_carry_patch(m);
         in.build_ok = in.hooked_patched ||
                       is_expected_build(m, kMissileTimestamp, kMissileImageSize, "MissileObject.dll");
-        in.wanted = tracking_wanted(probe || net_session_wanted());
+        in.wanted = tracking_wanted(net_session_wanted());
         in.had_old = old != 0;
         const LoadDecision d = decide_on_image(in);
         if (d.kind == LoadKind::Keep) break;
         if (d.kind == LoadKind::BadBuild) {
             g_bad_base = mu;
             g_base = 0;
-            g_for_probe = false;
             break;
         }
         if (in.had_old) {
             g_base = 0;
-            g_for_probe = false;
             if (d.drop_old) {
                 if (old_image_still_loaded(reinterpret_cast<HMODULE>(old))) {
                     remove_weapon_hooks(reinterpret_cast<HMODULE>(old));
@@ -264,10 +252,10 @@ void weapon_track_on_modules_loaded() {
         }
         if (d.kind == LoadKind::Skip) {
             g_skip_base = mu;
-            LOG("weapons: not needed (probe off, no network session); MissileObject.dll left unhooked");
+            LOG("weapons: not needed (no network session); MissileObject.dll left unhooked");
             break;
         }
-        install_and_publish(m, probe);
+        install_and_publish(m);
     } while (false);
     ReleaseSRWLockExclusive(&g_install_lock);
 }
@@ -275,11 +263,10 @@ void weapon_track_on_modules_loaded() {
 void weapon_track_reevaluate() {
     HMODULE m = GetModuleHandleW(L"MissileObject.dll");
     const auto mu = reinterpret_cast<uintptr_t>(m);
-    const bool probe = probe_output_dir() != nullptr;
     AcquireSRWLockExclusive(&g_install_lock);
     do {
         const bool hooked = m && mu == g_base.load() && hooks_carry_patch(m);
-        const bool wanted = tracking_wanted(probe || net_session_wanted());
+        const bool wanted = tracking_wanted(net_session_wanted());
         switch (decide_on_options_exit(m != nullptr && mu != g_bad_base.load(), hooked, wanted)) {
             case OptionsExitAction::Nothing:
                 break;
@@ -288,15 +275,14 @@ void weapon_track_reevaluate() {
                     g_bad_base = mu;
                     break;
                 }
-                install_and_publish(m, probe);
+                install_and_publish(m);
                 break;
             case OptionsExitAction::Remove:
                 g_base = 0;
-                g_for_probe = false;
                 g_skip_base = mu;
                 if (old_image_still_loaded(m)) remove_weapon_hooks(m);
                 clear_table();
-                LOG("weapons: no longer needed (probe off, no network session); weapon hooks removed");
+                LOG("weapons: no longer needed (no network session); weapon hooks removed");
                 break;
         }
     } while (false);
