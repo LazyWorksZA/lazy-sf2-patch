@@ -20798,9 +20798,9 @@ void test_lobby_layout() {
     // No layout section at all: nothing of the file applies, so it counts as not used.
     {
         std::wstring edited = lobby_ini_default();
-        const size_t at = edited.find(L"[LazySF2LobbyLayout]");
+        const size_t at = edited.find(L"\n[LazySF2LobbyLayout]");  // the header comment names it too
         expect(at != std::wstring::npos, "lobby layout: the default ini has the layout section");
-        edited.replace(at, 20, L"[SomethingElse]");
+        edited.replace(at + 1, 20, L"[SomethingElse]");
         const std::vector<uint8_t> b = bytes_of(edited);
         const LobbyLayout l = lobby_layout_resolve(&b);
         expect(!l.from_file && !l.failure.empty() && same_geometry(l.geometry, def.geometry) && same_items(l.items, def.items),
@@ -20812,7 +20812,7 @@ void test_lobby_layout() {
         const std::vector<std::vector<uint8_t>> broken = {
             {},                                                     // empty file
             {0x01, 0x02, 0x00, 0xff, 0xfe, 0x03},                   // not text
-            bytes_of(full.substr(0, full.find(L"[LazySF2LobbyLayout]"))),  // cut off before the layout section
+            bytes_of(full.substr(0, full.find(L"\n[LazySF2LobbyLayout]") + 1)),  // cut off before the layout section
         };
         int n = 0;
         for (const auto& b : broken) {
