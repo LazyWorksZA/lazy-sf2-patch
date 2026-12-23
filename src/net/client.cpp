@@ -882,7 +882,7 @@ void on_clock(float /*dt*/) {
             }
         }
         if (g_disconnected && g_core->finished()) {
-            g_core->stop(false);  // the thread has cleaned up: the join returns at once
+            g_core->stop();  // the thread has cleaned up: the join returns at once
             g_link = Link::Idle;
         }
     }
@@ -985,7 +985,7 @@ void client_session_stop() {
     if (!g_running.exchange(false)) return;
     if (g_link == Link::Running) {
         if (!g_leaving && !g_disconnected) g_core->bye(kByeSessionEnded);
-        g_core->stop(false);  // a Bye gets its short chance to go out, then the thread is joined
+        g_core->stop();  // a Bye gets its short chance to go out, then the thread is joined
     }
     end_session("left the session");
     g_stream->close(false);
@@ -1043,15 +1043,6 @@ void client_free_objects() {
     g_stream = nullptr;
     g_rm = nullptr;
     g_world_buf = nullptr;
-}
-
-void client_shutdown() {
-    if (!g_running.exchange(false)) return;
-    if (g_link == Link::Running && !g_leaving) g_core->bye(kByeSessionEnded);
-    g_core->stop(true);  // a Bye gets a short chance to go out; waits at most about 1 s, then detaches
-    // DLL unload only: the game no longer steps, so this thread may give the avatars back (as host_shutdown does).
-    end_session("shut down");
-    g_stream->close(true);
 }
 
 bool client_welcomed() { return g_welcomed.load(std::memory_order_relaxed); }

@@ -954,7 +954,7 @@ void host_core_tests() {
     expect(!gone.empty() && gone[0].kind == HostEvent::Disconnect && gone[0].reason == 1 && secs >= 4.5 && secs < 12.0,
            "a silent client times out after about 5 s, by the core's timer (reason 1)");
 
-    core.stop(false);
+    core.stop();
     expect(core.state() == HostCore::State::Idle, "stopped cleanly");
 }
 
@@ -1387,7 +1387,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     out.wall = secs();
     out.first_state_at = first_state_at;
     out.port = core.port();
-    core.stop(false);
+    core.stop();
     return out;
 }
 
@@ -1619,7 +1619,7 @@ void bot_loopback_tests() {
             for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (core.state() == HostCore::State::Running) kicked = timed("127.0.0.1:" + std::to_string(core.port()));
-            core.stop(false);
+            core.stop();
         }
         tprintf("  quiet hosts: no listener %d/%.1f s; no Welcome %d/%.1f s; silent after Welcome %d/%.1f s; kicked by the core "
                     "%d/%.1f s\n",
@@ -5004,10 +5004,10 @@ void session_lifecycle_tests() {
         set_str(hello.callsign, "LIFECYCLE");
         all_ran &= client->start("127.0.0.1", port, hello, quiet, test_auth());
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
-        client->stop(false);
+        client->stop();
         delete client;
         delete fetch;  // stops and joins
-        host->stop(false);
+        host->stop();
         all_ran &= host->state() == HostCore::State::Idle;
         delete host;
     }
@@ -5374,7 +5374,7 @@ void session_password_tests() {
     enet_peer_disconnect_now(p1c.peer, 0);
     enet_peer_disconnect_now(p2c.peer, 0);
     early.idle(20);
-    core.stop(false);
+    core.stop();
     expect(refusals.load() >= 9, "the host logs each refusal");
 
     // Backoff end to end: after a wrong answer the address is cut before any challenge until its cooldown is over.
@@ -5400,7 +5400,7 @@ void session_password_tests() {
                "after a wrong answer the address waits its cooldown (cut before a challenge), then may try again");
         enet_peer_disconnect_now(c.peer, 0);
         c.idle(10);
-        bk.stop(false);
+        bk.stop();
     }
 
     // A fake host without the password: the client and the fetch take nothing from it.
@@ -5417,7 +5417,7 @@ void session_password_tests() {
         for (int i = 0; i < 300 && !ff.wrong_password(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         expect(ff.wrong_password() && !ff.take(&packed, &o), "a fetch from a host without the password takes no mission");
         ff.stop();
-        fh.stop(false);
+        fh.stop();
     }
 }
 
@@ -7765,8 +7765,8 @@ void client_core_relay_tests() {
     }
     expect(c[0]->client_id() == 1 && c[1]->client_id() == 2, "two clients welcomed as 1 and 2");
     if (c[0]->client_id() != 1 || c[1]->client_id() != 2) {
-        for (auto& cc : c) cc->stop(false);
-        h.core.stop(false);
+        for (auto& cc : c) cc->stop();
+        h.core.stop();
         return;
     }
     for (int i = 0; i < 2; ++i) {
@@ -7882,8 +7882,8 @@ void client_core_relay_tests() {
     ByeMsg bm{};
     expect(b >= 0 && decode(rx[0].ev[b].data, rx[0].ev[b].len, bm) == Status::Ok && bm.client_id == 0 && bm.reason == 3,
            "the host's Bye carries id 0 and its reason");
-    for (auto& cc : c) cc->stop(false);
-    h.core.stop(false);
+    for (auto& cc : c) cc->stop();
+    h.core.stop();
 }
 
 // A host hitch with three clients sending fast: their backlog is relayed newest-only, and the control messages of the
@@ -7919,8 +7919,8 @@ void client_core_hitch_tests() {
     if (c[0]->client_id() != 1 || c[1]->client_id() != 2 || c[2]->client_id() != 3) {
         expect(false, "three clients welcomed as 1, 2 and 3");
         for (auto& cc : c)
-            if (cc) cc->stop(false);
-        h.core.stop(false);
+            if (cc) cc->stop();
+        h.core.stop();
         return;
     }
     // Let the PeerInfos settle, then stall the host's game thread for 0.6 s while each client sends in bursts
@@ -7987,8 +7987,8 @@ void client_core_hitch_tests() {
     const int b = rx[0].find(ClientEvent::Bye);
     expect(b >= 0 && cc_bye_reason(rx[0].ev[b]) == 2, "the host's Bye of the same step reaches client 1");
     for (auto& cc : c)
-        if (cc) cc->stop(false);
-    h.core.stop(false);
+        if (cc) cc->stop();
+    h.core.stop();
 }
 
 // An old PeerFrames (by batch seq) is dropped whole by the client; frames of itself or of an unannounced peer are dropped.
@@ -8042,8 +8042,8 @@ void peerframes_client_tests() {
     }
     expect(seqs.size() == 2 && seqs[0] == 100 && seqs[1] == 101,
            "only the frames of the newer batches, and of known peers other than itself, reach the game");
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void client_core_session_tests() {
@@ -8170,9 +8170,9 @@ void client_core_session_tests() {
            "the client gets one Disconnected (we left), last; phase Closed");
     double t = 0;
     expect(!c->clock_now(ClientCore::wall_now(), &t), "no clock after the end");
-    c->stop(false);
+    c->stop();
     expect(c->phase() == ClientCore::Phase::Idle, "stop: phase Idle");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 void client_core_host_bye_tests() {
@@ -8191,8 +8191,8 @@ void client_core_host_bye_tests() {
         expect(b >= 0 && cc_bye_reason(rx.ev[b]) == 2 && d > b, "host Bye (reason 2) arrives, then Disconnected");
         expect(d >= 0 && rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::HostClosed) && c->phase() == ClientCore::Phase::Closed,
                "Disconnected: the host closed; phase Closed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // The host goes away (its core stops).
         FakeHost h;
@@ -8201,7 +8201,7 @@ void client_core_host_bye_tests() {
         c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
         CcRx rx;
         cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
-        h.core.stop(false);
+        h.core.stop();
         const double t0 = ClientCore::wall_now();
         const bool ok = cc_run(nullptr, nullptr, *c, rx, 8.0, [&] { return rx.has(ClientEvent::Disconnected); });
         char what[160];
@@ -8244,8 +8244,8 @@ void client_core_refusal_tests() {
         expect(h.got_hello && !rx.has(ClientEvent::Welcome) && b >= 0 && cc_bye_reason(rx.ev[b]) == kByeWrongTheatre && d > b &&
                    c->phase() == ClientCore::Phase::Closed,
                "a wrong theatre arrives as Bye 5, then Disconnected; never Welcomed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // Another protocol version: a v1-framed reply becomes Bye 6, and the client leaves.
         RawHost raw;
@@ -8356,8 +8356,8 @@ void client_core_connect_tests() {
         expect(ok && awaiting && h.got_hello && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::NoWelcome) &&
                    c->phase() == ClientCore::Phase::Failed,
                "no Welcome: AwaitWelcome, then Disconnected (no Welcome), phase Failed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     for (int loader = 0; loader < 2; ++loader) {  // stop while the connect is still pending
         auto c = std::make_unique<ClientCore>();
@@ -8610,8 +8610,8 @@ void client_core_bye_stop_tests() {
         const bool ok = cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected) && h.got_disconnect; });
         expect(ok && h.byes.empty() && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::Left),
                "bye() before the Welcome: the host sees the disconnect and no Bye");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // A Bye asked for just before stop() still reaches the host; then the same core starts a new session.
         FakeHost h;
@@ -8621,7 +8621,7 @@ void client_core_bye_stop_tests() {
         CcRx rx;
         cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
         c->bye(4);
-        c->stop(false);
+        c->stop();
         cc_run(&h, nullptr, *c, rx, 3.0, [&] { return !h.byes.empty() && h.got_disconnect; });
         expect(h.byes.size() == 1 && h.byes[0].reason == 4, "a Bye pending at stop() reaches the host");
         rx.ev.clear();
@@ -8630,8 +8630,8 @@ void client_core_bye_stop_tests() {
         const bool ok = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
         expect(ok && rx.ev[0].kind == ClientEvent::Welcome && c->phase() == ClientCore::Phase::Welcomed && c->client_id() == 1,
                "the second session is welcomed, with nothing left over from the first");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
 }
 
@@ -8683,8 +8683,8 @@ void client_core_concurrency_tests() {
     std::snprintf(what, sizeof(what), "game thread: %zu host States in order, %u clock reads; host got %zu of %u sent in order (%u refused)",
                   seqs.size(), clock_reads, h.states.size(), sent, refused);
     expect(ordered && host_ordered && seqs.size() >= 10 && h.states.size() >= 50 && c->counters().dropped_queue == 0, what);
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void client_core_tests() {
@@ -8864,7 +8864,7 @@ void bot_host_traffic_tests() {
     expect(host_sent > 30 && r.res.host_states >= host_sent * 8 / 10 && r.res.peer_infos == 1 && r.res.dropped_rx == 0,
            what);
     expect(r.res.sent > 0 && !h.states.empty() && h.byes.empty(), "the bot's own States arrived, and it sent no Bye after the host's");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Two bots on one host: each hears of the other (PeerInfo), gets its States relayed, and hears it leave (PeerLeft).
@@ -8908,7 +8908,7 @@ void bot_relay_tests() {
     expect(rb.peer_infos == 2 && rb.peer_lefts == 1, "BRAVO hears of the host and ALPHA, and of ALPHA leaving");
     expect(rb.relayed_states >= 20 && ra.relayed_states > 0 && rb.dropped_rx < 5,
            "each bot gets the other's States relayed (a late one after the PeerLeft may be refused)");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Task 3: three bots on one host: each gets at most one PeerFrames per host tick (20 Hz) and still hears every other jet.
@@ -8959,7 +8959,7 @@ void host_batches_one_datagram_per_client_per_tick() {
         expect(res[i].code == 0 && per_s <= 21.0 && res[i].peer_frames >= 20 && res[i].dropped_rx < 5, what);
         expect(res[i].host_states >= 20 && res[i].relayed_states >= 20, "the host's jet and the other two arrive from the batches");
     }
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Task 9: the FakeHost flies a script, the bot flies formation on it with --lag 150. Checked from the host side: the
@@ -9081,7 +9081,7 @@ void bot_formation_tests() {
         expect(r.res.best_rtt > 0.27 && r.res.best_rtt < 0.33, what);
         expect(r.res.host_age_p90 > 0.13 && r.res.host_age_p90 < 0.30 && r.res.host_states >= h.seq * 85 / 100,
                "the host's States arrive about 150 ms old, and nearly all of them");
-        h.core.stop(false);
+        h.core.stop();
     }
 }
 
@@ -9218,7 +9218,7 @@ void bot_serve_tests() {
         serve_run_for(c, 6.0, [] { return false; });
         s.finish();
         serve_run_for(c, 2.0, [&] { return c.ended; });
-        c.core.stop(false);
+        c.core.stop();
         const bot::ServeResult& r = s.res;
         tprintf("    serve: code %d, %u client(s), %u Welcome(s), %u jet States sent, %u client States, %u paused steps; "
                     "client got %zu host States\n",
@@ -9322,7 +9322,7 @@ void bot_serve_tests() {
         serve_run_for(c, 5.0, [&] { return c.welcomes.size() >= 2 && c.host.size() >= 20; });
         serve_run_for(c, 2.5, [] { return false; });  // the client is on the wing now: no more Welcomes
         s.finish();
-        c.core.stop(false);
+        c.core.stop();
         const bot::ServeResult& r = s.res;
         expect(!c.welcomes.empty() && !welcome_has_join(c.welcomes[0]), "the first Welcome has no join position");
         // 2 km ahead of the client's first State the serve accepted: along its track (each State is 10 m on).
@@ -9364,7 +9364,7 @@ void bot_serve_tests() {
         expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
         serve_run_for(c, 8.0, [&] { return c.welcomes.size() >= 4; });
         s.finish();
-        c.core.stop(false);
+        c.core.stop();
         bool joins = c.welcomes.size() >= 4;
         for (size_t i = 1; i < c.welcomes.size(); ++i) joins = joins && welcome_has_join(c.welcomes[i]);
         char what[160];
@@ -11170,8 +11170,8 @@ void world_stream_tests() {
     });
     expect(welcomed && sent && sent2 && have_e && have_s && c->counters().world >= 2,
            "stream loopback: events (reliable) and a full states message (unreliable) arrive");
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void world_snapshot_tests() {
@@ -11257,8 +11257,8 @@ void world_snapshot_tests() {
     });
     expect(welcomed && sent && order.size() == 2 && order[0] == 26 && order[1] == 24,
            "snapshot loopback: the head, then its events, reach the client in order");
-    c->stop(false);
-    fh.core.stop(false);
+    c->stop();
+    fh.core.stop();
 }
 
 void world_avatar_tests() {
@@ -11380,8 +11380,8 @@ void world_seat_rule_tests() {
         expect(welcomed && ended && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::QueueFull) &&
                    c->counters().world == ClientCore::kWorldEventsIn,
                "queues: a client that does not drain 256 world events ends with QueueFull, none silently dropped");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
 }
 
@@ -11522,7 +11522,7 @@ void world_mission_tests() {
         const bool back = wait_take(*again, &got, &go, 10000);
         expect(back && go.seat == seat_a, "seats: a restarted client with the same tag gets its old seat back");
         again->stop();
-        core.stop(false);
+        core.stop();
     }
     enet_deinitialize();
 }
@@ -11791,7 +11791,7 @@ void jet_controls_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     bool first_idle = !got.empty() && got[0].peer == 0 && got[0].throttle == 0 && got[0].engines == 0xff;
     bool saw_mil = false;
     for (const AvatarStateMsg& m : got) saw_mil = saw_mil || (m.throttle == 179 && m.engines == 0xff);
@@ -12359,7 +12359,7 @@ void hit_claim_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(saw_guns, "loopback: the host's gun trigger reaches the client in its jet state");
     expect(hits.size() >= 3 && hits[0].target_a == 3 && hits[0].target_b == 1 && hits[0].shooter_kind == 1 &&
                hits[0].slot == 4 && hits[0].energy == 20000,
@@ -12497,7 +12497,7 @@ void weapon_launch_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() >= 2 && !std::strcmp(got[0].weapon, "AIM-9J") && (got[0].flags & kLaunchGuided) &&
                got[0].target_a == 3 && got[0].target_b == 1 && got[0].shooter_a == 3 && got[0].seq == 1 &&
                got[0].pos[2] == 300000 - 200,
@@ -12684,7 +12684,7 @@ void stores_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(los.size() == 1 && los[0].n == 1 && los[0].e[0].hash == weapon_name_hash("AIM-9J") && los[0].e[0].count == 2,
            "loopback: --stores sends the jet's loadout (reliable) with the weapon's name hash");
     expect(cos.size() >= 2 && cos[0].fuel == fuel_to_wire(4000.0f) && cos.back().fuel < cos[0].fuel && cos[0].rounds[0] == 640 &&
@@ -12842,7 +12842,7 @@ void damage_tests() {
         return false;
     });
     sv.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() == 3 && got[0].level == 0 && got[1].level == 1 && got[2].level == 2 && got[2].lost == 4 && cms == 2,
            "loopback: the host's damage reaches the client on each change (reliable), and its flares");
     expect(sent && sv.res.damage_rx == 1 && sv.res.last_rx_level == 4 && sv.res.cm_rx == 1,
@@ -12957,7 +12957,7 @@ void clock_ground_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() >= 2 && got[0].clock_ms >= 600000 && got[0].clock_ms < 600100 &&
                got[1].clock_ms - got[0].clock_ms > 1900 && got[1].clock_ms - got[0].clock_ms < 2100,
            "loopback: --clock sends the owner's mission clock every 2 s (unreliable), running with host time");
@@ -13022,7 +13022,7 @@ void seat_takeover_tests() {
         return !got.empty();
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() == 1 && (got[0].flags & kSeatAirborne) && got[0].n == 1 && got[0].fuel == fuel_to_wire(2000.0f) &&
                got[0].e[0].hash == weapon_name_hash("AIM-9J"),
            "loopback: --seat-state sends the seat's state once, reliably, after the client's first State");
@@ -13212,7 +13212,7 @@ void handover_tests() {
         return answered;
     });
     sv.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(answered && taken && sv.res.handovers == 1 && sv.res.handover_aircraft == 80 && sv.res.handover_vehicles == 200,
            "loopback: a client's world offer (paced, 16 chunks a step) reaches the host, unpacks, and is answered");
 }
@@ -13323,7 +13323,7 @@ void flood_limit_tests() {
     for (TestClient* c : {&c3, &f1, &e1, &e3})
         if (c->peer) enet_peer_disconnect(c->peer, 0);
     wait_for([] { return false; }, 100);
-    core.stop(false);
+    core.stop();
     enet_deinitialize();
 }
 
@@ -13369,7 +13369,7 @@ void fake_host_proof_tests() {
             expect(!raw.got_hello && !welcomed_sent && c.phase() != ClientCore::Phase::Welcomed && bye9,
                    "a host without the password: its proof fails, it never gets the Hello, the client leaves (Bye 9)");
         }
-        c.stop(false);
+        c.stop();
     }
     enet_deinitialize();
 }
@@ -13642,7 +13642,7 @@ void encryption_tests() {
         expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
     }
     // A fresh host for the next two checks: the earlier clients above leave their own closes to arrive late.
-    core.stop(false);
+    core.stop();
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -13720,7 +13720,7 @@ void encryption_tests() {
         expect(tn == 1 && tail[0].kind == HostEvent::Disconnect && tail[0].slot == moved.slot && tail[0].gen == moved.gen,
                "... and only the moved connection's close reaches the game");
     }
-    core.stop(false);
+    core.stop();
 }
 
 void lobby_book_tests() {
@@ -14360,7 +14360,7 @@ void lobby_loopback_tests() {
     f2.stop();
     f3.stop();
     bad.stop();
-    core.stop(false);
+    core.stop();
     f1.stop();
 }
 
@@ -14434,7 +14434,7 @@ void lobby_launch_tests() {
     enet_peer_disconnect(fl.peer, 0);
     fl.idle(50);
     f.stop();
-    core.stop(false);
+    core.stop();
 }
 
 // The real lazysf2-bot --lobby against a loopback lobby host, as the live loop runs it: Launch, then 9.5 s in which
@@ -14485,7 +14485,7 @@ void bot_lobby_loop_test() {
     }
     expect(!cut, "welcomed after the host's load: not cut by the 5 s quiet timer");
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    core.stop(false);
+    core.stop();
 }
 
 // Aircraft loadouts (v18): the codec, the host's table, and the edits' way through a real host and two pilots' fetches.
@@ -15717,7 +15717,7 @@ void loadout_loopback_tests() {
            "a pilot's copy follows the new mission");
     f1.stop();
     f2.stop();
-    core.stop(false);
+    core.stop();
 }
 
 // Route edits (v22): the codec, the host's table, and the edits' way through a real host and pilots' fetches.
@@ -16458,7 +16458,7 @@ void route_loopback_tests() {
     f1.stop();
     f2.stop();
     f3.stop();
-    core.stop(false);
+    core.stop();
 }
 
 void mission_content_tests() {
@@ -17398,9 +17398,9 @@ void full_session_fetch_tests() {
         expect(proven == kMaxClients && crx.has(ClientEvent::Welcome) && cc->client_id() >= 1 && cc->client_id() <= kMaxClients &&
                    still == kMaxClients,
                swhat);
-        cc->stop(false);
+        cc->stop();
         for (TestClient& t : hold) enet_peer_disconnect_now(t.peer, 0);
-        sh.core.stop(false);
+        sh.core.stop();
     }
     FakeHost h;
     h.core.enable_lobby(0x1234u);
@@ -17486,7 +17486,7 @@ void full_session_fetch_tests() {
         const int b = xr.find(ClientEvent::Bye);
         expect(ended && b >= 0 && cc_bye_reason(xr.ev[b]) == 1 && !xr.has(ClientEvent::Welcome) && h.peers.count() == kN,
                "a 16th session: Bye 1 (no room), no Welcome; the 15 stay");
-        extra->stop(false);
+        extra->stop();
     }
     // The flight ends: the sessions close, the fetches go on; every pilot keeps its seat and its row.
     for (int i = 0; i < kN; ++i) c[i]->bye(0);
@@ -17501,10 +17501,10 @@ void full_session_fetch_tests() {
     expect(kept && rostered(1500) == kN && h.core.lobby_view().clients == kN,
            "after the flight: every pilot keeps its row and its seat, and its fetch is answered");
     for (int i = 0; i < kN; ++i) {
-        c[i]->stop(false);
+        c[i]->stop();
         f[i]->stop();
     }
-    h.core.stop(false);
+    h.core.stop();
 }
 
 perf::Aircraft perf_test_jet(float sl_thrust) {

@@ -21,7 +21,7 @@ void mp_on_modules_loaded() {
 }
 
 void mp_end() {
-    // The session first: its threads are joined (stop(false), never the loader-lock path), the pilot's own difficulty is back,
+    // The session first: its threads are joined (stop() joins them, never under the loader lock), the pilot's own difficulty is back,
     // the world session is over, the trackers are removed and the session's pin is dropped.
     net_session_close();
     host_difficulty_restore("exit");  // no session, but a swap may still be active

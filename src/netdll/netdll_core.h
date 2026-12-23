@@ -18,7 +18,5 @@ int core_session_live();
 
 /// <summary>The multiplayer group's side of core_init, in one place: its module handlers, the world switches, the lobby's menu code and popups.</summary>
 void enable_multiplayer();
-/// <summary>True between enable_multiplayer() and the next core_exit().</summary>
-bool multiplayer_enabled();
 
 }  // namespace LazyWorks::SF2Patch::netdll

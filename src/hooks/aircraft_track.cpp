@@ -253,8 +253,6 @@ void install_and_publish(HMODULE m) {
 
 }  // namespace
 
-bool aircraft_track_active() { return g_base.load(std::memory_order_acquire) != 0; }
-
 // Hook only at module load or Options exit, when no aircraft exist (else an AI aircraft would become the player).
 // Runs under the loader lock: never read a file here. Re-hooks when the DLL is freed and loaded again.
 void aircraft_track_on_modules_loaded() {

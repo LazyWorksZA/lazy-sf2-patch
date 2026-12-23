@@ -395,8 +395,6 @@ void aircraft_track_on_modules_loaded();
 /// Game thread, menus only (a lobby session starts or ends): installs or removes the hooks as the session requires.
 /// </summary>
 void aircraft_track_reevaluate();
-/// <summary>True while the tracking hooks are installed.</summary>
-bool aircraft_track_active();
 
 /// <summary>Sim step hooks (sim_hooks.cpp); the tracker calls these after its own build check.</summary>
 bool sim_install(HMODULE aircraft_dll);
@@ -478,7 +476,6 @@ uint32_t sim_player_epoch();
 /// <summary>Incremented only when a different player is found than the last one: a loss alone leaves it. A network session ends on it.</summary>
 uint32_t sim_player_change_epoch();
 double sim_game_time();
-uint64_t sim_step_count();
 /// <summary>
 /// Called on the game thread after an aircraft's Update returns, for every aircraft. is_player marks the player's
 /// jet only: it is not once per step, and stops when the jet is destroyed. Use a clock callback for once-per-step work.
@@ -500,15 +497,9 @@ void sim_set_run_active(bool active);
 /// <summary>Forgets every registered step and clock callback (they point into this image) and the run flag. The end of multiplayer (mp_end); game thread, while the detours pass through.</summary>
 void sim_clear_callbacks();
 
-/// <summary>Host session (src/net/host.cpp; started by the lobby through host_session_start). host_shutdown() stops the
-/// thread and returns every avatar to the AI (DLL unload only).</summary>
-void host_shutdown();
 /// <summary>True while any client holds an avatar.</summary>
 bool host_has_clients();
 
-/// <summary>Client session (src/net/client.cpp; started by the lobby through client_session_start). client_shutdown() ends
-/// the connection and gives the avatars back (DLL unload only).</summary>
-void client_shutdown();
 /// <summary>True from the client's Welcome until its session ends. Any thread.</summary>
 bool client_welcomed();
 /// <summary>

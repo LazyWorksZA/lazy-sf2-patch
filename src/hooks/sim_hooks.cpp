@@ -236,7 +236,6 @@ void sim_player_flight_end() {
 uint32_t sim_player_epoch() { return g_pe.epoch; }
 uint32_t sim_player_change_epoch() { return g_pe.change; }
 double sim_game_time() { return g_game_time; }
-uint64_t sim_step_count() { return g_steps; }
 
 bool sim_register_step_callback(SimStepCallback cb) {
     if (!cb) return false;

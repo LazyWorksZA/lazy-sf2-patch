@@ -957,7 +957,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (sv.core.state() != HostCore::State::Running) {
         sv.say("bot serve: cannot listen on %s:%u", addr, static_cast<unsigned>(cfg.port));
-        sv.core.stop(false);
+        sv.core.stop();
         res.code = 2;
         return res;
     }
@@ -1090,7 +1090,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         }
     }
     sv.res.missions_sent = sv.core.missions_sent();
-    sv.core.stop(false);
+    sv.core.stop();
     // Waits at most 1 s for the writer, then detaches it (StreamWriter has no joining close): a final flush slower than
     // that would outlive the Serve that owns its ring. Accepted for a developer tool.
     sv.rec.close(true);

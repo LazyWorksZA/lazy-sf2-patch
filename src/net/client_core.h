@@ -89,7 +89,7 @@ public:
     enum class Phase { Idle, Connecting, AwaitWelcome, Welcomed, Closed, Failed };
 
     ClientCore() = default;
-    ~ClientCore() { stop(false); }
+    ~ClientCore() { stop(); }
     ClientCore(const ClientCore&) = delete;
     ClientCore& operator=(const ClientCore&) = delete;
 
@@ -105,9 +105,7 @@ public:
     bool start(const char* host, uint16_t port, const HelloMsg& hello, LogFn log, const AuthClient& auth,
                const ClientLimits& limits = {});
     /// <summary>
-    /// Ends the thread (a Bye queued by bye() just before still gets a short chance to go out). With in_loader_lock
-    /// the thread is not joined: waits at most 1 s for it to report clean-up, then detaches it (HostCore::stop has the
-    /// accepted residual risk).
+    /// Ends the thread and joins it (a Bye queued by bye() just before still gets a short chance to go out).
     /// </summary>
     void stop(bool in_loader_lock);
 

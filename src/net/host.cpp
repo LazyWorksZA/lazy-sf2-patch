@@ -1119,7 +1119,7 @@ bool host_session_port(uint16_t* port, bool* failed) {
 
 void host_session_stop() {
     if (!g_running.exchange(false)) return;
-    g_core->stop(false);  // joins the network thread: it disconnects every peer and stops ENet
+    g_core->stop();  // joins the network thread: it disconnects every peer and stops ENet
     // Menus: no step runs, and the aircraft of the last flight are gone (check_live finds none), so the avatars are
     // only forgotten.
     bool live[net::kMaxClients] = {};
@@ -1171,7 +1171,7 @@ void host_publish_mission(const uint8_t* packed, size_t n, uint32_t id, uint32_t
 
 void host_free_objects() {
     if (g_running.load()) return;  // a session is running: nothing to free
-    if (g_core) g_core->stop(false);  // joined already by host_session_stop; a second stop is a no-op
+    if (g_core) g_core->stop();  // joined already by host_session_stop; a second stop is a no-op
     if (g_stream) g_stream->join();
     delete g_peers;  // refers to the core
     delete g_core;
@@ -1181,19 +1181,6 @@ void host_free_objects() {
     g_core = nullptr;
     g_stream = nullptr;
     g_av = nullptr;
-}
-
-void host_shutdown() {
-    if (!g_running.exchange(false)) return;
-    g_core->stop(true);
-    // Hand any avatar back to the AI, if the aircraft is still there. DLL unload only: nothing else runs.
-    bool live[net::kMaxClients] = {};
-    if (g_nclients > 0) check_live(live);
-    for (int s = 0; s < net::kMaxClients; ++s)
-        if (g_av[s].active) release(s, "host shut down", live[s], kByeNone, net::LeaveReason::HostEnded, false);
-    // release() above ran on the DllMain thread, not the game thread: that breaks the writer's single-producer rule,
-    // but only here, at FreeLibrary, when the game has stopped stepping.
-    g_stream->close(true);  // waits at most 1 s for the writer to flush, then detaches it
 }
 
 bool host_has_clients() { return g_has_clients.load(std::memory_order_relaxed); }

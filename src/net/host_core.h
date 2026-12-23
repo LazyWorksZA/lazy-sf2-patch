@@ -75,7 +75,7 @@ public:
     enum class State { Idle, Starting, Running, Failed };
 
     HostCore() = default;
-    ~HostCore() { stop(false); }
+    ~HostCore() { stop(); }
     HostCore(const HostCore&) = delete;
     HostCore& operator=(const HostCore&) = delete;
 
@@ -87,9 +87,7 @@ public:
     /// </summary>
     bool start(const char* address, uint16_t port, LogFn log, const AuthKey& key);
     /// <summary>
-    /// Ends the thread. With in_loader_lock the thread is not joined (a join can deadlock there): waits at most
-    /// 1 s for it to report clean-up, then detaches it. Accepted residual risk: on FreeLibrary the thread may
-    /// still be running its last instructions, or ENet code, when the DLL is unmapped. Developer tool only.
+    /// Ends the thread and joins it (never under the loader lock).
     /// </summary>
     void stop(bool in_loader_lock);
     /// <summary>Limits on connections before their password answer (call before start(); tests shorten them).</summary>

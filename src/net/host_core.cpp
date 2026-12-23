@@ -100,16 +100,10 @@ bool HostCore::start(const char* address, uint16_t port, LogFn log, const AuthKe
     return true;
 }
 
-void HostCore::stop(bool in_loader_lock) {
+void HostCore::stop() {
     if (!thread_.joinable()) return;
     stop_.store(true);
-    if (in_loader_lock) {
-        // The thread's exit needs the loader lock, which the caller holds: wait for its cleanup, not for its exit.
-        for (int i = 0; i < 1000 && !finished_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        thread_.detach();
-    } else {
-        thread_.join();
-    }
+    thread_.join();
     state_.store(State::Idle, std::memory_order_release);
 }
 

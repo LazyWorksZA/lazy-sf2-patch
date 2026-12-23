@@ -281,7 +281,7 @@ target_compile_definitions(lazysf2 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE 
 target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # Multiplayer is not in this DLL: it is in the netcode DLL (LazySF2PatchNet.dll). winmm.dll links no ENet and no ws2_32.
-target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook miniz::miniz shell32 ole32 uuid)
+target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook shell32 ole32 uuid)
 
 # Link check (not part of the default build): the multiplayer group on its own, none of the netcode DLL's own files. Its unresolved
 # symbols are what the group takes from them; tools/test/netdll-undefined.ps1 builds it and lists them, and also checks that none
@@ -325,7 +325,7 @@ target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
-# The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
+# The developer tools go to their own folder (build\<Config>\tools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # Developer test DLL for the netcode DLL's unload rules: hooks a function of the test program with MinHook and runs its exit from

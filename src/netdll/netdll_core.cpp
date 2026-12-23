@@ -204,8 +204,6 @@ void enable_multiplayer() {
     LOG("netdll: multiplayer is on");
 }
 
-bool multiplayer_enabled() { return g_multiplayer; }
-
 bool core_init(void* system, bool multiplayer) {
     unloader().set_steps(make_steps());
     return run_init_export(unloader(), g_counter, [&] {
