@@ -5,8 +5,8 @@ namespace LazyWorks::SF2Patch::netdll {
 
 /// <summary>
 /// InitDLL's work: the handlers, the module-load notification, the scan of the modules that are loaded already, the lobby archive.
-/// system is the game's service registry (null in a test). multiplayer switches on the multiplayer group (enable_multiplayer); until
-/// the switch of ticket 05 (step 15c-2) the exported InitDLL passes false. False: refused (a detour of an earlier visit is still running).
+/// system is the game's service registry (null in a test). multiplayer switches on the multiplayer group (enable_multiplayer); the exported InitDLL passes
+/// true, a test DLL may pass false. False: refused (a detour of an earlier visit is still running).
 /// </summary>
 bool core_init(void* system, bool multiplayer);
 

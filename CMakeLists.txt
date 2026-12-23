@@ -436,17 +436,3 @@ target_link_libraries(lazysf2-netdll-mp-test PRIVATE lazysf2_mp_netdll lazysf2_n
                       ws2_32 delayimp shell32 ole32 uuid bcrypt)
 target_link_options(lazysf2-netdll-mp-test PRIVATE /DELAYLOAD:ws2_32.dll)
 set_target_properties(lazysf2-netdll-mp-test PROPERTIES OUTPUT_NAME LazySF2NetMpTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
-
-# Throwaway spike (not shipped): a NET provider that logs every call the game makes into it.
-add_library(lazysf2-netprobe SHARED tools/netprobe/netprobe.cpp)
-target_compile_features(lazysf2-netprobe PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netprobe PRIVATE /W4 /permissive-)
-set_target_properties(lazysf2-netprobe PROPERTIES OUTPUT_NAME LazySF2NetProbe
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
-
-# Throwaway spike (not shipped): a mission DLL that wraps SingleMission.dll, forwarding and logging every MSN call.
-add_library(lazysf2-netmsn SHARED tools/netmsn/netmsn.cpp)
-target_compile_features(lazysf2-netmsn PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netmsn PRIVATE /W4 /permissive-)
-set_target_properties(lazysf2-netmsn PROPERTIES OUTPUT_NAME LazySF2NetMsn
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")

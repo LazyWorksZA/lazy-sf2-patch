@@ -1,4 +1,4 @@
-// Developer test DLL for the netcode DLL's multiplayer side (ticket 05, step 15c-1): the real body (netdll_core.cpp), the multiplayer
+// Developer test DLL for the netcode DLL's multiplayer side: the real body (netdll_core.cpp), the multiplayer
 // group compiled for the netcode DLL, and a few exports to start and end multiplayer without the game. The real DLL has only its five
 // exports; these are only here. Built into build\<Config>\tools and loaded by lazysf2-net-tests; never installed or shipped.
 #include <windows.h>

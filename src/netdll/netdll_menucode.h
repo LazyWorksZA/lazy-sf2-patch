@@ -1,8 +1,8 @@
 #pragma once
 // The menu-code exports of the netcode DLL (InitMenuCode, ExitMenuCode): the dispatch to the lobby or to a mod_screen popup,
 // with the unloader told about every screen. The targets are plain function pointers so a test DLL can use the same dispatch
-// with fakes; netdll_menucode.cpp fills them with mod_screen and, from step 15, the lobby.
-// See lazy-sf2-recon: issues/netcode-dll/05-split.md (4.1 item 7, step 14), recon-notes §42.1.
+// with fakes; netdll_menucode.cpp fills them with mod_screen and the lobby.
+// See lazy-sf2-recon: issues/netcode-dll/05-split.md (4.1 item 7), recon-notes §42.1.
 #include "hooks/menu_code_logic.h"
 #include "log.h"
 #include "netdll_modules.h"
@@ -15,8 +15,8 @@ struct MenuCodeTargets {
     bool (*claims_popup)() = nullptr;                    // mod_screen::claims_init
     void (*popup_init)(void*, void**) = nullptr;         // mod_screen::init_menu_code
     void (*popup_exit)() = nullptr;                      // mod_screen::exit_menu_code
-    void (*lobby_init)(void*, void**) = nullptr;         // lobby_init_menu_code (step 15)
-    void (*lobby_exit)() = nullptr;                      // lobby_exit_menu_code (step 15)
+    void (*lobby_init)(void*, void**) = nullptr;         // lobby_init_menu_code
+    void (*lobby_exit)() = nullptr;                      // lobby_exit_menu_code
 };
 
 /// <summary>
@@ -56,14 +56,14 @@ private:
     hooks::MenuCodeStack stack_;  // menu thread
 };
 
-/// <summary>What step 15 fills in: the lobby's side, which is multiplayer code and not in this DLL until then.</summary>
+/// <summary>The lobby's side of the menu code: multiplayer code, set by enable_multiplayer.</summary>
 struct LobbyMenuCode {
     void (*init)(void*, void**) = nullptr;  // lobby_init_menu_code
     void (*exit)() = nullptr;               // lobby_exit_menu_code
     void (*install_popups)() = nullptr;     // install_lobby_popups: registers the archive popups with mod_screen
 };
 
-/// <summary>Sets the lobby's side (before InitDLL's body runs install_menu_popups). Empty by default.</summary>
+/// <summary>Sets the lobby's side (before InitDLL's body runs install_menu_popups). Empty when multiplayer is off.</summary>
 void set_lobby_menu_code(const LobbyMenuCode& lobby);
 /// <summary>InitDLL: runs the lobby's popup registration, if the lobby's side is set.</summary>
 void install_menu_popups();

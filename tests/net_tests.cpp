@@ -68,7 +68,6 @@
 #include "hooks/lobby_splice.h"
 #include "hooks/network_layer_logic.h"
 #include "hooks/lobby_cat.h"
-#include "netmsn/slot_summary.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -4343,18 +4342,6 @@ void lobby_geometry_tests() {
                "deco_map_frame: the frame covers x40..660, y72..636 around the map, in MapFrameColour, and contains the baked frame x45..586, y83..624");
         expect(deco::map_frame(47, 79, 606, 550, 0, 1).empty(), "deco_map_frame: MapFrame 0 draws no frame");
     }
-}
-
-void netmsn_summary_tests() {
-    tprintf("netmsn slot summary\n");
-    const long none[4] = {0, 0, 0, 0};
-    expect(netmsn::format_slot_summary("10 s", none, 4) == "summary (10 s), calls per slot: none", "no calls: none");
-    const long some[6] = {3, 0, 0, 12, 0, 1};
-    expect(netmsn::format_slot_summary("unload", some, 6) == "summary (unload), calls per slot: 0:3 3:12 5:1",
-           "only called slots, in order");
-    const long types[4] = {0, 0, 5, 2};
-    expect(netmsn::format_type_summary("10 s", types, 4) == "net events (10 s), count per type: 2:5 3:2", "event counts per type");
-    expect(netmsn::format_type_summary("10 s", none, 4) == "net events (10 s), count per type: none", "no events: none");
 }
 
 void network_layer_tests() {
@@ -22550,7 +22537,6 @@ const Group kGroups[] = {
     LZ_GROUP(lobby_splice_tests, 1, 0),
     LZ_GROUP(network_layer_tests, 1, 0),
     LZ_GROUP(lobby_cat_tests, 1, 0),
-    LZ_GROUP(netmsn_summary_tests, 1, 0),
     LZ_GROUP(lobby_ini_tests, 1, 0),
     LZ_GROUP(lobby_geometry_tests, 1, 0),
     LZ_GROUP(lobby_logic_tests, 1, 0),
@@ -22668,7 +22654,7 @@ const std::vector<Mode>& modes() {
           "route_lineup_tests", "route_text_tests", "brief_map_tests", "route_wire_tests", "route_edit_codec_tests", "route_table_tests",
           "route_loopback_tests"}},
         {"briefv2",
-         {"lobby_splice_tests", "network_layer_tests", "lobby_cat_tests", "netdll_logic_tests", "netmsn_summary_tests", "lobby_ini_tests",
+         {"lobby_splice_tests", "network_layer_tests", "lobby_cat_tests", "netdll_logic_tests", "lobby_ini_tests",
           "lobby_geometry_tests", "lobby_brief_tests", "brief_v2_state_tests", "brief_modal_tests", "map_units_tests", "map_tips_tests"}},
         {"perf", {"perf_card_tests", "perf_climb_tests"}},
         {"lobby", {"lobby_loopback_tests", "lobby_launch_tests", "lobby_brief_tests"}},

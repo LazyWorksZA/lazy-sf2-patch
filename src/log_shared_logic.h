@@ -8,7 +8,7 @@
 #include <string>
 #include <string_view>
 
-// The pieces of the shared log (ticket 05, step 3): who truncates and who appends, one-line formatting that cuts instead of
+// The pieces of the shared log: who truncates and who appends, one-line formatting that cuts instead of
 // splitting, and writes that put every whole line at the end of the file. Header only so the tests use the real code.
 namespace LazyWorks::SF2Patch::log {
 

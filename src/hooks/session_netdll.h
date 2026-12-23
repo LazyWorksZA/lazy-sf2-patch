@@ -1,6 +1,6 @@
 #pragma once
 // winmm.dll's view of the netcode DLL's session: "is a multiplayer session live", asked of the DLL's own export.
-// See lazy-sf2-recon: issues/netcode-dll/05-split.md (15c-2 work list, item 4).
+// See lazy-sf2-recon: issues/netcode-dll/05-split.md.
 #include <windows.h>
 
 #include <atomic>

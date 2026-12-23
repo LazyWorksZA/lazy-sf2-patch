@@ -1,5 +1,5 @@
 #pragma once
-// The multiplayer group's life in the netcode DLL: what InitDLL starts and what ExitDLL ends (ticket 05, step 15c).
+// The multiplayer group's life in the netcode DLL: what InitDLL starts and what ExitDLL ends.
 // winmm.dll never calls these: it runs the same code for the whole process.
 
 namespace LazyWorks::SF2Patch::hooks {

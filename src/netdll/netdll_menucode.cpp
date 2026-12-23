@@ -11,7 +11,7 @@ namespace nd = LazyWorks::SF2Patch::netdll;
 namespace ms = LazyWorks::SF2Patch::hooks::mod_screen;
 
 namespace {
-nd::LobbyMenuCode g_lobby;  // empty until step 15
+nd::LobbyMenuCode g_lobby;  // set by enable_multiplayer (netdll_core.cpp); empty when multiplayer is off
 
 nd::MenuCodeTargets targets() {
     nd::MenuCodeTargets t;

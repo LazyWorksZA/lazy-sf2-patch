@@ -61,7 +61,7 @@ function Clear-ExporterKey([string]$IniPath) {
     }
 }
 
-# The netcode DLL (Core), the lobby archive (Menu, built by a later step; optional) and the game ini key that loads the DLL.
+# The netcode DLL (Core), the lobby archive (Menu) and the game ini key that loads the DLL.
 $NetDllRelPath = 'Core\LazySF2PatchNet.dll'
 $LobbyCatRelPath = 'Menu\LazySF2PatchLobby.cat'
 $NetDllName = 'LazySF2PatchNet'
