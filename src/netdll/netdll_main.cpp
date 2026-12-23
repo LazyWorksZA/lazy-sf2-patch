@@ -1,5 +1,5 @@
 // Netcode DLL, loaded through [System] NetworkLayerDLL when the player presses Multiplayer, unloaded when the main menu is set up.
-// It holds no multiplayer code yet: the lifecycle (netdll_unload.h), the module-load notification with log-only handlers, one
+// The menu-code exports are in netdll_menucode.cpp. It holds no multiplayer code yet: the lifecycle (netdll_unload.h), the module-load notification with log-only handlers, one
 // trial hook (netdll_trial.h) and the lobby archive (Menu\LazySF2PatchLobby.cat), mounted through the game's file manager.
 // Every export and every detour holds a HookGuard; InitDLL holds none while init_dll() runs.
 // See lazy-sf2-recon: issues/netcode-dll/05-split.md (sections 4 and 12), kb/file-lookup.md.
@@ -12,7 +12,9 @@
 
 #include "hooks/hook_util.h"
 #include "log.h"
+#include "netdll_internal.h"
 #include "netdll_logic.h"
+#include "netdll_menucode.h"
 #include "netdll_modules.h"
 #include "netdll_trial.h"
 #include "netdll_unload.h"
@@ -190,6 +192,11 @@ nd::UnloadSteps make_steps() {
 }
 }  // namespace
 
+namespace LazyWorks::SF2Patch::netdll {
+HookCounter& counter() { return g_counter; }
+Unloader& unloader() { return g_unloader; }
+}  // namespace LazyWorks::SF2Patch::netdll
+
 extern "C" __declspec(dllexport) void __cdecl InitDLL(HMODULE, void* system) {
     using namespace LazyWorks::SF2Patch;
     LOG("%s", netdll::event_line(netdll::Event::InitDLL));
@@ -206,6 +213,7 @@ extern "C" __declspec(dllexport) void __cdecl InitDLL(HMODULE, void* system) {
         register_notification();
         scan_loaded_modules();
         mount_lobby_cat();
+        netdll::install_menu_popups();  // nothing until step 15 gives the DLL its lobby side
     });
 }
 

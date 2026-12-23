@@ -415,10 +415,14 @@ add_library(lazysf2-netdll SHARED
     src/netdll/netdll_unload.cpp
     src/netdll/netdll_minhook.cpp
     src/netdll/netdll_trial.cpp
+    src/netdll/netdll_menucode.cpp
+    src/hooks/mod_screen.cpp
 )
 target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
 target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
+# This DLL unloads: its menu code must not pin it (src/hooks/menu_code_pin.h). winmm.dll keeps the pin.
+target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
 target_link_libraries(lazysf2-netdll PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll PROPERTIES OUTPUT_NAME LazySF2PatchNet
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/net")

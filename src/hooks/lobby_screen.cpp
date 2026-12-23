@@ -16,6 +16,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/hooks.h"
+#include "hooks/menu_code_pin.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_logic.h"
@@ -1302,9 +1303,8 @@ void pin_this_module() {
     static bool done = false;
     if (done) return;
     done = true;
-    HMODULE self = nullptr;
-    const BOOL ok = GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                                       reinterpret_cast<LPCWSTR>(&pin_this_module), &self);
+    if (!kPinMenuCodeModule) return;  // the netcode DLL unloads (menu_code_pin.h)
+    const bool ok = pin_module_of(reinterpret_cast<const void*>(&pin_this_module));
     LOG("lobby: mod DLL pinned as menu code: %s", ok ? "ok" : "FAILED");
 }
 

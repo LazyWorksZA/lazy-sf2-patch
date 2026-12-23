@@ -4,6 +4,7 @@
 #include <windows.h>
 
 #include "net/module_thread.h"
+#include "netdll_menucode.h"
 #include "netdll_modules.h"
 #include "netdll_unload.h"
 
@@ -20,6 +21,18 @@ volatile LONG g_exit_inside = 0;
 
 void __cdecl anchor() {}
 nd::Unloader g_unloader(g_hooks, g_counter, reinterpret_cast<const void*>(&anchor));
+
+bool g_claim_popup = false;
+char g_trace[64] = {};
+void trace(const char* s) { strcat_s(g_trace, s); }
+nd::MenuCodeTargets g_menu_targets = {
+    [] { return g_claim_popup; },
+    [](void*, void**) { trace("P+ "); },
+    [] { trace("P- "); },
+    [](void*, void**) { trace("L+ "); },
+    [] { trace("L- "); },
+};
+nd::MenuCodeDispatch g_menu(g_unloader, g_counter);
 
 int __cdecl h_target(int x) {
     nd::HookGuard guard(g_counter);
@@ -51,6 +64,16 @@ __declspec(dllexport) int __cdecl life_init_export(void* target) {
 __declspec(dllexport) void __cdecl life_exit_export() {
     nd::run_guarded_export(g_counter, [] { g_unloader.exit_dll(false); });
 }
+
+/// <summary>The menu-code exports of the real DLL (netdll_menucode.h) with fake targets: each call is recorded in a trace.</summary>
+__declspec(dllexport) void __cdecl life_menu_init(int claim_popup) {
+    g_claim_popup = claim_popup != 0;
+    g_menu.init(g_menu_targets, nullptr, nullptr);
+}
+
+__declspec(dllexport) void __cdecl life_menu_exit() { g_menu.exit(g_menu_targets); }
+__declspec(dllexport) const char* __cdecl life_menu_trace() { return g_trace; }
+__declspec(dllexport) void __cdecl life_menu_no_targets() { g_menu_targets = {}; }
 
 __declspec(dllexport) void __cdecl life_arm_exit() { InterlockedExchange(&g_exit_inside, 1); }
 __declspec(dllexport) long __cdecl life_hits() { return g_hits; }

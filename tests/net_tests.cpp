@@ -50,6 +50,7 @@
 #include "acmi/tacview_writer.h"
 #include "log.h"
 #include "acmi/terrain_texture.h"
+#include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
@@ -21599,6 +21600,136 @@ void netdll_lifetime_tests() {
     if (win) DestroyWindow(win);
 }
 
+/// <summary>The dispatch stack of the menu-code exports (hooks/menu_code_logic.h), shared by winmm.dll and the netcode DLL.</summary>
+void menu_code_stack_tests() {
+    tprintf("menu code stack\n");
+    using LazyWorks::SF2Patch::hooks::MenuCodeStack;
+    using LazyWorks::SF2Patch::hooks::MenuOwner;
+    MenuCodeStack s;
+    expect(s.depth() == 0, "menu code: starts empty");
+    expect(s.push(false) == MenuOwner::Lobby && s.push(false) == MenuOwner::Lobby, "menu code: an Init no popup asked for belongs to the lobby");
+    expect(s.depth() == 2, "menu code: two screens open");
+    expect(s.pop() == MenuOwner::Lobby && s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: exits pop in step");
+    // A popup over a lobby screen: the popup's exit comes first and must not reach the screen below.
+    expect(s.push(false) == MenuOwner::Lobby, "menu code: the screen opens");
+    expect(s.push(true) == MenuOwner::ModScreen, "menu code: a claimed Init belongs to the popup");
+    expect(s.pop() == MenuOwner::ModScreen, "menu code: the popup's exit goes to the popup");
+    expect(s.depth() == 1 && s.pop() == MenuOwner::Lobby, "menu code: then the screen's exit goes to the lobby");
+    s.push(true);
+    s.push(false);
+    expect(s.pop() == MenuOwner::Lobby && s.pop() == MenuOwner::ModScreen, "menu code: pops follow the push order backwards");
+    // An exit with no Init: the lobby gets it (as before), nothing underflows.
+    expect(s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: an exit without an Init goes to the lobby and the depth stays 0");
+    s.push(true);
+    expect(s.pop() == MenuOwner::ModScreen && s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: a stray exit after the stack emptied is harmless");
+}
+
+/// <summary>The menu-code exports of the netcode DLL through the test DLL (fake targets, the real dispatch and unloader): the order of the
+/// calls, the exit after ExitDLL, and an exit without an Init.</summary>
+void netdll_menucode_tests() {
+    tprintf("netdll menu code (test DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    const wchar_t* kName = L"LazySF2NetLifeTest.dll";
+    HWND win = CreateWindowExW(0, L"STATIC", L"menucode", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    using InitFn = int(__cdecl*)(void*);
+    using VoidFn = void(__cdecl*)();
+    using MenuInitFn = void(__cdecl*)(int);
+    using TraceFn = const char*(__cdecl*)();
+    using PendingFn = int(__cdecl*)();
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+    unsigned char before[16];
+    std::memcpy(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before));
+    auto bytes_restored = [&] { return std::memcmp(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before)) == 0; };
+
+    {  // a popup over a screen, then both close: calls go to the right owner, in order
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        bool ok = minit && mexit && trace;
+        if (ok) {
+            minit(0);
+            minit(1);
+            mexit();
+            mexit();
+        }
+        expect(ok && std::string(trace()) == "L+ P+ P- L- ", "netdll menu code: a popup over a screen opens and closes in stack order");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000), "netdll menu code: with no ExitDLL the image goes with the game's FreeLibrary");
+    }
+    {  // an exit without an Init: no crash, the count does not go below zero, so a later ExitDLL still lets the image go
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        auto pending = reinterpret_cast<PendingFn>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && exit_export && mexit && trace && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        if (ok) {
+            mexit();
+            ok = std::string(trace()) == "L- ";
+            exit_export();
+        }
+        expect(ok && pending() == 1, "netdll menu code: ExitMenuCode without InitMenuCode reaches the lobby and changes nothing else");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000) && bytes_restored(), "netdll menu code: after that stray exit ExitDLL still unloads the image");
+    }
+    {  // ExitDLL while screens are open: the image stays until the last ExitMenuCode, then goes
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto pending = reinterpret_cast<PendingFn>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && exit_export && minit && mexit && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        if (ok) {
+            minit(0);
+            minit(1);  // a popup over the screen
+            exit_export();
+        }
+        ok = ok && pending() == 1 && bytes_restored();  // hooks off at once, the removal waits
+        pump_until([] { return false; }, 300);
+        expect(ok && !gone(), "netdll menu code: ExitDLL with screens open leaves the image mapped");
+        if (ok) mexit();  // the popup closes: one screen is still open
+        pump_until([] { return false; }, 300);
+        expect(ok && !gone() && pending() == 1, "netdll menu code: one screen still open, still mapped and the release still waits");
+        if (ok) mexit();  // the last one: the release starts
+        FreeLibrary(h);   // the game's own FreeLibrary right after the last ExitMenuCode
+        expect(ok && !gone(), "netdll menu code: still mapped right after the last ExitMenuCode and the game's FreeLibrary");
+        expect(pump_until(gone, 8000) && bytes_restored(), "netdll menu code: then the image goes");
+    }
+    {  // no targets set (the lobby's functions are not in the DLL yet): the call is harmless
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto none = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_no_targets"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        bool ok = minit && mexit && none && trace;
+        if (ok) {
+            none();
+            minit(0);
+            mexit();
+        }
+        expect(ok && std::string(trace()).empty(), "netdll menu code: with no targets nothing is called");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000), "netdll menu code: and the image goes");
+    }
+    if (win) DestroyWindow(win);
+}
+
 /// <summary>The real netcode DLL in this process: with a build that is not the game's (this program), InitDLL stays pass-through and
 /// ExitDLL lets the image go at once. The log lines are read back from the DLL's log.</summary>
 void netdll_real_dll_tests() {
@@ -21648,6 +21779,9 @@ void netdll_real_dll_tests() {
     auto exit_fn = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitDLL"));
     auto live = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "LazySF2NetSessionLive"));
     expect(init && exit_fn && live, "real netdll: InitDLL, ExitDLL and LazySF2NetSessionLive are exported");
+    auto menu_init = reinterpret_cast<void(__cdecl*)(void*, void**)>(GetProcAddress(h, "InitMenuCode"));
+    auto menu_exit = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitMenuCode"));
+    expect(menu_init && menu_exit, "real netdll: InitMenuCode and ExitMenuCode are exported");
     expect(live && live() == 0, "real netdll: no session is live");
     for (int visit = 0; visit < 2 && init && exit_fn; ++visit) {
         init(h, nullptr);  // not the game's exe: stays pass-through, calls nothing in the system object (null)
@@ -21670,6 +21804,48 @@ void netdll_real_dll_tests() {
     };
     expect(count("netdll: InitDLL") == 2 && count("netdll: ExitDLL") == 2 && count("unexpected build") == 2 && count("netdll: DLL_PROCESS_DETACH") == 1,
            "real netdll: each visit logs InitDLL, the build refusal and ExitDLL, the unload once, all into lazysf2.log");
+
+    {  // the menu-code exports with the lobby's side not in the DLL yet; ExitDLL while a screen is open; the last exit, then the game's FreeLibrary
+        const auto read_log = [&] {
+            std::string s;
+            if (FILE* f = _wfsopen(log.c_str(), L"rb", _SH_DENYNO)) {
+                char buf[4096];
+                size_t n;
+                while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+                std::fclose(f);
+            }
+            return s;
+        };
+        const auto count_in = [](const std::string& s, const char* what) {
+            size_t n = 0;
+            for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+            return n;
+        };
+        SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+        DeleteFileW(log.c_str());  // a fresh log for this load, so the counts below are its own
+        HMODULE m = LoadLibraryW(dll.c_str());
+        auto m_init = reinterpret_cast<InitFn>(GetProcAddress(m, "InitDLL"));
+        auto m_exit = reinterpret_cast<VoidFn>(GetProcAddress(m, "ExitDLL"));
+        auto mc_init = reinterpret_cast<void(__cdecl*)(void*, void**)>(GetProcAddress(m, "InitMenuCode"));
+        auto mc_exit = reinterpret_cast<VoidFn>(GetProcAddress(m, "ExitMenuCode"));
+        bool ok = m_init && m_exit && mc_init && mc_exit;
+        if (ok) {
+            void* handler = reinterpret_cast<void*>(1);
+            m_init(m, nullptr);
+            mc_init(nullptr, &handler);
+            expect(handler == nullptr, "real netdll: InitMenuCode with nothing behind it gives no handler");
+            m_exit();  // ExitDLL while a screen is open
+            mc_exit();  // the screen's own exit, the last one
+            mc_exit();  // an exit without an Init
+        }
+        if (m) FreeLibrary(m);  // the game's FreeLibrary right after the last ExitMenuCode
+        expect(ok && GetModuleHandleW(kName) == nullptr, "real netdll: ExitDLL with a screen open, the last ExitMenuCode and FreeLibrary: the DLL is gone");
+        const std::string after = read_log();
+        expect(count_in(after, "netdll: InitMenuCode: no handler") == 1,
+               "real netdll: an InitMenuCode with nothing behind it logs one line");
+        expect(count_in(after, "netdll: DLL_PROCESS_DETACH") == 1, "real netdll: the DLL unloads exactly once");
+        expect(count_in(after, "mod DLL pinned") == 0, "real netdll: the netcode DLL never pins itself");
+    }
 
     SetEnvironmentVariableW(L"LAZYSF2_DISABLE", L"1");
     h = LoadLibraryW(dll.c_str());
@@ -21706,6 +21882,8 @@ int main(int argc, char** argv) {
     netdll_release_gate_tests();
     netdll_modules_tests();
     netdll_lifetime_tests();
+    menu_code_stack_tests();
+    netdll_menucode_tests();
     netdll_real_dll_tests();
     test_smart_scale_logic();
     test_object_ids();
