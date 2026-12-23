@@ -20907,7 +20907,6 @@ std::string nd_names(const std::vector<LazyWorks::SF2Patch::netdll::Action>& a) 
         if (!s.empty()) s += ",";
         switch (x) {
             case Action::CloseSession: s += "close"; break;
-            case Action::WaitWorkers: s += "wait"; break;
             case Action::UnregisterNotification: s += "unreg"; break;
             case Action::DisableHooks: s += "disable"; break;
             case Action::UnmountCat: s += "unmount"; break;
@@ -20948,8 +20947,8 @@ void netdll_lifecycle_tests() {
         Lifecycle lc;
         lc.init_dll(0);
         expect(lc.phase() == Phase::Running, "lifecycle: InitDLL starts running");
-        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,unmount,take,worker",
-               "lifecycle: ExitDLL without a session: workers, notification, hooks disabled, cat, reference, worker");
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,unmount,take,worker",
+               "lifecycle: ExitDLL without a session: notification, hooks disabled, cat, reference, worker");
         expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: seen past the call with nothing in flight: remove, then release");
         lc.released();
         expect(lc.phase() == Phase::Idle, "lifecycle: released ends idle");
@@ -20957,7 +20956,7 @@ void netdll_lifecycle_tests() {
     {
         Lifecycle lc;
         lc.init_dll(0);
-        expect(nd_names(lc.exit_dll(true)) == "close,wait,unreg,disable,unmount,take,worker", "lifecycle: ExitDLL with a live session closes it first");
+        expect(nd_names(lc.exit_dll(true)) == "close,unreg,disable,unmount,take,worker", "lifecycle: ExitDLL with a live session closes it first");
     }
     {
         Lifecycle lc;
@@ -20975,7 +20974,7 @@ void netdll_lifecycle_tests() {
         lc.init_dll(0);
         lc.menu_opened();
         lc.menu_opened();
-        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,take", "lifecycle: open menu code defers the cat and the worker");
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,take", "lifecycle: open menu code defers the cat and the worker");
         expect(lc.game_thread_past(0).empty(), "lifecycle: no removal while menu code is open");
         expect(lc.menu_closed().empty(), "lifecycle: the first of two ExitMenuCode changes nothing");
         expect(nd_names(lc.menu_closed()) == "unmount,worker", "lifecycle: the last ExitMenuCode after ExitDLL goes on: cat, worker");
@@ -20998,7 +20997,7 @@ void netdll_lifecycle_tests() {
         lc.released();
         expect(lc.exit_dll(false).empty(), "lifecycle: ExitDLL after a complete exit does nothing");
         expect(lc.init_dll(0).empty() && lc.phase() == Phase::Running, "lifecycle: InitDLL after a complete exit starts clean, nothing to cancel");
-        expect(nd_names(lc.exit_dll(false)) == "wait,unreg,disable,unmount,take,worker", "lifecycle: the second visit exits like the first");
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,unmount,take,worker", "lifecycle: the second visit exits like the first");
     }
     {
         Lifecycle lc;
@@ -21957,7 +21956,7 @@ void netdll_mp_tests() {
     using IntFn = int(__cdecl*)();
     using IntIntFn = int(__cdecl*)(int);
     struct Api {
-        IntIntFn init, host, join, probe_call;
+        IntIntFn init, host, join, probe_call, slow_worker;
         void(__cdecl* exit_dll)();
         void(__cdecl* close)();
         void(__cdecl* probe_remove)();
@@ -21973,6 +21972,7 @@ void netdll_mp_tests() {
         a.host = reinterpret_cast<IntIntFn>(get("mp_host"));
         a.join = reinterpret_cast<IntIntFn>(get("mp_join"));
         a.probe_call = reinterpret_cast<IntIntFn>(get("mp_probe_call"));
+        a.slow_worker = reinterpret_cast<IntIntFn>(get("mp_slow_worker"));
         a.exit_dll = reinterpret_cast<void(__cdecl*)()>(get("mp_exit"));
         a.close = reinterpret_cast<void(__cdecl*)()>(get("mp_close"));
         a.probe_remove = reinterpret_cast<void(__cdecl*)()>(get("mp_probe_remove"));
@@ -21988,7 +21988,7 @@ void netdll_mp_tests() {
         a.hooks = reinterpret_cast<IntFn>(get("mp_hooks"));
         a.in_flight = reinterpret_cast<long(__cdecl*)()>(get("mp_in_flight"));
         a.entries = reinterpret_cast<unsigned long long(__cdecl*)()>(get("mp_entries"));
-        a.ok = a.init && a.host && a.join && a.probe_call && a.exit_dll && a.close && a.probe_remove && a.live && a.role && a.phase &&
+        a.ok = a.slow_worker && a.init && a.host && a.join && a.probe_call && a.exit_dll && a.close && a.probe_remove && a.live && a.role && a.phase &&
                a.popups && a.workers && a.closing && a.enet_clock && a.probe_make && a.probe_make_quiet && a.hooks && a.in_flight && a.entries;
         return a;
     };
@@ -22049,6 +22049,22 @@ void netdll_mp_tests() {
     FreeLibrary(h2);
     expect(pump_until(gone, 8000), "mp side: after the second visit the image goes");
     expect(threads_settle(before_session), "mp side: and no thread is left");
+
+    // A worker that runs for seconds (a name lookup of a wrong host): ExitDLL must not wait for it, and the image stays until it ends.
+    {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        const bool started = b.ok && b.init(1) == 1 && b.slow_worker(4000) == 1 && b.workers() == 1;
+        expect(started, "mp side: a slow worker is running");
+        const DWORD t0 = GetTickCount();
+        if (b.ok) b.exit_dll();
+        const DWORD took = GetTickCount() - t0;
+        expect(took < 1500, "mp side: ExitDLL returns in under 1.5 s with a worker that runs for 4 s");
+        FreeLibrary(m);
+        pump_until([] { return false; }, 1000);
+        expect(GetModuleHandleW(kName) != nullptr, "mp side: the image stays while the worker runs");
+        expect(pump_until(gone, 12000), "mp side: and goes after the worker has ended");
+    }
 
     // One visit without multiplayer: the group is linked but off.
     {

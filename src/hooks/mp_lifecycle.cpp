@@ -31,12 +31,15 @@ void mp_end() {
     // Nothing may call into this image from the sim any more.
     sim_clear_callbacks();
     handover_callbacks_cleared();
-    // The world session's mission-fetch leave runs on a worker that holds its own reference; wait for it (tidiness: it needs no wait
-    // for safety), then free what the stops left for the next session. Nothing runs in these objects now.
-    module_thread::wait_idle(3000);
-    host_free_objects();
-    client_free_objects();
-    world_free_streams();
+    // The only wait of ExitDLL, on the game thread: the mission-fetch leave takes up to 600 ms. Workers hold their own module reference, so
+    // a slower one is no danger to the image; but then the objects it may still use are left for the next session instead of freed.
+    if (module_thread::wait_idle(700)) {
+        host_free_objects();
+        client_free_objects();
+        world_free_streams();
+    } else {
+        LOG("multiplayer: a worker is still running; its objects are kept");
+    }
     // The removal of the hooks (ExitDLL's unload steps) makes the "installed" markers of these files lie.
     host_difficulty_forget_hooks();
     LOG("multiplayer: ended");

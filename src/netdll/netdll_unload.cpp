@@ -131,7 +131,6 @@ void Unloader::run(const Lifecycle::Actions& actions) {
     for (Action a : actions) {
         switch (a) {
             case Action::CloseSession: if (steps_.close_session) steps_.close_session(); break;
-            case Action::WaitWorkers: if (steps_.wait_workers) steps_.wait_workers(); break;
             case Action::UnregisterNotification:
                 if (steps_.unregister_notification) steps_.unregister_notification();
                 break;

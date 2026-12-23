@@ -8,7 +8,6 @@ namespace LazyWorks::SF2Patch::netdll {
 
 enum class Action {
     CloseSession,            // a live session is closed first (joins; never the loader-lock path)
-    WaitWorkers,             // bounded wait for the DLL's own workers (tidiness only: workers hold their own reference)
     UnregisterNotification,  // the module-load notification
     DisableHooks,            // at once; the detours then pass through
     UnmountCat,              // on the game thread
@@ -58,7 +57,6 @@ public:
         if (phase_ != Phase::Running) return a;
         phase_ = Phase::Exiting;
         if (session_live) a.push_back(Action::CloseSession);
-        a.push_back(Action::WaitWorkers);
         a.push_back(Action::UnregisterNotification);
         a.push_back(Action::DisableHooks);
         if (menus_ == 0) a.push_back(Action::UnmountCat);

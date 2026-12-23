@@ -46,6 +46,10 @@ __declspec(dllexport) int __cdecl mp_role() { return static_cast<int>(hk::net_se
 __declspec(dllexport) int __cdecl mp_phase() { return static_cast<int>(nd::unloader().phase()); }
 __declspec(dllexport) int __cdecl mp_popups() { return static_cast<int>(hk::mod_screen::popup_count()); }
 __declspec(dllexport) int __cdecl mp_workers() { return LazyWorks::SF2Patch::module_thread::running(); }
+/// <summary>A worker of the DLL (own module reference) that runs for ms milliseconds.</summary>
+__declspec(dllexport) int __cdecl mp_slow_worker(int ms) {
+    return LazyWorks::SF2Patch::module_thread::start([ms] { Sleep(static_cast<DWORD>(ms)); }) ? 1 : 0;
+}
 __declspec(dllexport) int __cdecl mp_closing() { return nd::g_counter.closing() ? 1 : 0; }
 __declspec(dllexport) long __cdecl mp_in_flight() { return nd::g_counter.in_flight(); }
 __declspec(dllexport) unsigned long long __cdecl mp_entries() { return nd::g_counter.entries(); }

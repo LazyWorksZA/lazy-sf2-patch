@@ -14,7 +14,6 @@
 #include "hooks/hooks.h"
 #include "hooks/mp_lifecycle.h"
 #include "log.h"
-#include "net/module_thread.h"
 #include "netdll_core.h"
 #include "netdll_internal.h"
 #include "netdll_logic.h"
@@ -183,7 +182,6 @@ nd::UnloadSteps make_steps() {
         LazyWorks::SF2Patch::hooks::mp_end();  // the one function that ends multiplayer: session, screens, callbacks, objects
         nd::release_enet_winmm();              // the system winmm.dll of ENet's clock; no ENet thread is left
     };
-    s.wait_workers = [] { LazyWorks::SF2Patch::module_thread::wait_idle(3000); };
     s.unregister_notification = [] { unregister_notification(); };
     s.unmount_cat = [] {
         unmount_lobby_cat();
