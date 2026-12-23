@@ -451,12 +451,36 @@ public sealed class ModInstallerTests : IDisposable
     }
 
     [Fact]
-    public void Install_without_a_cat_payload_skips_it_quietly()
+    public void Install_without_the_cat_payload_fails_before_changing_anything()
     {
         string dir = NetGame();
-        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Path.Combine(_root, "none.cat")));
-        Assert.False(File.Exists(Path.Combine(dir, "Menu", "LazySF2PatchLobby.cat")));
-        Assert.Contains("NetworkLayerDLL=LazySF2PatchNet", GameIniOf(dir));
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        byte[] iniBefore = File.ReadAllBytes(ini);
+        var log = new List<string>();
+        var old = ModInstaller.LogSink; ModInstaller.LogSink = log.Add;
+        try
+        {
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Path.Combine(_root, "none.cat")));
+            Assert.Equal(ModInstaller.Result.Failed, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), null));
+        }
+        finally { ModInstaller.LogSink = old; }
+        Assert.Contains(log, l => l.Contains("LazySF2PatchLobby.cat"));
+        Assert.False(File.Exists(Path.Combine(dir, ModInstaller.ManifestName)));
+        Assert.False(File.Exists(Path.Combine(dir, "winmm.dll")));
+        Assert.False(File.Exists(Path.Combine(dir, "Core", "LazySF2PatchNet.dll")));
+        Assert.Equal(iniBefore, File.ReadAllBytes(ini));
+    }
+
+    [Fact]
+    public void GetState_compares_the_lobby_cat()
+    {
+        string dir = NetGame();
+        string w = Payload("w.dll", "w"), n = Payload("n.dll", "net"), exp = Exporter();
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, w, exp, n, Payload("l.cat", "cat")));
+        Assert.Equal(ModInstaller.State.Installed, ModInstaller.GetState(dir, w, exp, n, Payload("l.cat", "cat")));
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, w, exp, n, Payload("l2.cat", "newer")));
+        File.Delete(Path.Combine(dir, "Menu", "LazySF2PatchLobby.cat"));
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, w, exp, n, Payload("l.cat", "cat")));
     }
 
     [Fact]
@@ -468,7 +492,7 @@ public sealed class ModInstallerTests : IDisposable
         var old = ModInstaller.LogSink; ModInstaller.LogSink = log.Add;
         try
         {
-            Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), null));
+            Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat")));
         }
         finally { ModInstaller.LogSink = old; }
         Assert.Equal(before, GameIniOf(dir));
@@ -492,7 +516,7 @@ public sealed class ModInstallerTests : IDisposable
     public void Uninstall_leaves_a_foreign_key()
     {
         string dir = NetGame();
-        ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), null);
+        ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat"));
         string ini = Path.Combine(dir, "StrikeFighters2.ini");
         File.WriteAllBytes(ini, System.Text.Encoding.Unicode.GetPreamble().Concat(System.Text.Encoding.Unicode.GetBytes(StockGameIni.Replace("NetworkLayerDLL=", "NetworkLayerDLL=OtherNet"))).ToArray());
         string before = GameIniOf(dir);

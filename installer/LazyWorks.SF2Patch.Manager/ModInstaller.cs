@@ -36,7 +36,7 @@ public static class ModInstaller
     /// <summary>The netcode DLL shipped with this version of the manager.</summary>
     public static string PayloadNetDll => Path.Combine(AppContext.BaseDirectory, "payload", NetDllName + ".dll");
 
-    /// <summary>The lobby archive shipped with this version of the manager; it may not exist yet.</summary>
+    /// <summary>The lobby archive shipped with this version of the manager.</summary>
     public static string PayloadLobbyCat => Path.Combine(AppContext.BaseDirectory, "payload", "LazySF2PatchLobby.cat");
 
     /// <summary>The current user's game Options.ini (Saved Games), or null if the folder is unknown.</summary>
@@ -49,9 +49,9 @@ public static class ModInstaller
     /// <summary>The game folder (see <see cref="GameLocator"/> for the places and their order), or null. Logs each place tried.</summary>
     public static string? FindGameDir(Action<string> log) => GameLocator.Find(new SystemGameEnvironment(), log);
 
-    public static State GetState(string? gameDir) => GetState(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll);
+    public static State GetState(string? gameDir) => GetState(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll, PayloadLobbyCat);
 
-    internal static State GetState(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null)
+    internal static State GetState(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null, string? payloadCat = null)
     {
         if (gameDir == null) return State.GameNotFound;
         string dll = Path.Combine(gameDir, DllName);
@@ -59,16 +59,23 @@ public static class ModInstaller
         if (!File.Exists(dll)) return State.NotInstalled;
         if (!ours) return State.Foreign;
         bool current = SameContent(dll, payloadDll) && SameContent(Path.Combine(gameDir, ExporterRelPath), payloadExporter)
-            && (payloadNet == null || SameContent(Path.Combine(gameDir, NetDllRelPath), payloadNet));
+            && (payloadNet == null || SameContent(Path.Combine(gameDir, NetDllRelPath), payloadNet))
+            && (payloadNet == null || (payloadCat != null && SameContent(Path.Combine(gameDir, LobbyCatRelPath), payloadCat)));
         return current ? State.Installed : State.Outdated;
     }
 
     public static Result Install(string? gameDir) => Install(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll, PayloadLobbyCat);
 
     // The payload path is a parameter so tests can run Install without the shipped payload folder.
+    // With a netcode DLL the lobby archive belongs to the payload: without it nothing is changed.
     internal static Result Install(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null, string? payloadCat = null)
     {
         if (gameDir == null) return Result.GameNotFound;
+        if (payloadNet != null && (payloadCat == null || !File.Exists(payloadCat)))
+        {
+            LogSink($"install: the payload has no {Path.GetFileName(LobbyCatRelPath)}; nothing was changed");
+            return Result.Failed;
+        }
         if (HasReparsePoint(gameDir)) return Result.Failed;
         try
         {
@@ -102,8 +109,7 @@ public static class ModInstaller
             BeforeCoreWrite?.Invoke(core);
             if (!ReplaceFile(Path.Combine(gameDir, ExporterRelPath), exporter, core, Path.Combine(realGame, "Core"))) return Result.Failed;
             if (payloadNet != null && !ReplaceFile(Path.Combine(gameDir, NetDllRelPath), File.ReadAllBytes(payloadNet), core, Path.Combine(realGame, "Core"))) return Result.Failed;
-            // The lobby archive is built by a later step; without one in the payload nothing is made or logged.
-            if (payloadCat != null && File.Exists(payloadCat))
+            if (payloadCat != null)
             {
                 string menu = Path.Combine(gameDir, "Menu");
                 Directory.CreateDirectory(menu);

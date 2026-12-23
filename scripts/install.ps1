@@ -33,17 +33,15 @@ if (-not (Test-Path (Split-Path $exporterDst))) { throw "$(Split-Path $exporterD
 
 $netSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\net\LazySF2PatchNet.dll"
 if (-not (Test-Path $netSrc)) { throw "Build output not found: $netSrc (run .\build.ps1 first)" }
-# The lobby archive is built with the mod; skipped quietly if a build has none.
 $catSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\LazySF2PatchLobby.cat"
+if (-not (Test-Path $catSrc)) { throw "Build output not found: $catSrc (run .\build.ps1 first)" }
 
 Copy-Item $src $dst -Force
 Copy-Item $exporterSrc $exporterDst -Force
 Copy-Item $netSrc (Join-Path $GameDir $NetDllRelPath) -Force
-if (Test-Path $catSrc) {
-    $menu = Join-Path $GameDir 'Menu'
-    New-Item -ItemType Directory -Force $menu | Out-Null
-    Copy-Item $catSrc (Join-Path $GameDir $LobbyCatRelPath) -Force
-}
+$menu = Join-Path $GameDir 'Menu'
+New-Item -ItemType Directory -Force $menu | Out-Null
+Copy-Item $catSrc (Join-Path $GameDir $LobbyCatRelPath) -Force
 # Everything the mod may create in the game folder; lazysf2.log is written by the DLL at runtime.
 # (lazysf2.ini held the mouse setting in older versions; listed so uninstall removes a leftover.)
 @('winmm.dll', 'lazysf2.ini', 'lazysf2.log', $ExporterRelPath, $NetDllRelPath, $LobbyCatRelPath, 'lazysf2-tacview.log', 'lazysf2-net.log', $ManifestName) | Set-Content -Path $manifest -Encoding utf8
