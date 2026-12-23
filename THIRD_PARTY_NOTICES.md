@@ -5,10 +5,10 @@ software below, whose notices must travel with it.
 
 | Component | Where it ends up | License |
 |---|---|---|
-| MinHook 1.3.4 (with Hacker Disassembler Engine 32/64) | statically linked into `winmm.dll` (the mod) | BSD 2-Clause |
+| MinHook 1.3.4 (with Hacker Disassembler Engine 32/64) | statically linked into `winmm.dll` (the mod) and into `Core\LazySF2PatchNet.dll` (the netcode DLL) | BSD 2-Clause |
 | Velopack 1.2.161 | `Velopack.dll` in the Lazy SF2 Patch helper, and the installer's `Setup.exe` / `Update.exe` | MIT |
-| ENet 1.3.18 | statically linked into `winmm.dll` (the mod) and the synthetic client (developer tools) | MIT |
-| miniz 3.1.2 | statically linked into `winmm.dll` (the mod) and into `Core\LazySF2PatchTacview.dll` (the Tacview exporter): packs finished Tacview recordings into `.zip.acmi` | MIT |
+| ENet 1.3.18 | statically linked into `Core\LazySF2PatchNet.dll` (the netcode DLL) and the synthetic client (developer tools) | MIT |
+| miniz 3.1.2 | statically linked into `Core\LazySF2PatchTacview.dll` (the Tacview exporter) and into `Core\LazySF2PatchNet.dll` (the netcode DLL): packs finished Tacview recordings into `.zip.acmi` | MIT |
 | "Jet fighter" icon by Delapouite (game-icons.net) | the installer and app icon (`installer/assets/app.ico`), recoloured | CC BY 3.0 |
 
 Not distributed by this project, so not covered here:
