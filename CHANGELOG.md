@@ -5,6 +5,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **A second lobby mission in a hand-picked seat keeps its sync.** A pilot who flies a second lobby mission in a row from a seat chosen by hand now shares loadout, damage and look again; before, the second flight sent none of them.
 - **Multiplayer now runs in the netcode DLL.** The lobby, the briefing, the shared world, the host's and the pilots' sync and the network code all moved from `winmm.dll` into `Core\LazySF2PatchNet.dll`, which the game loads when you press Multiplayer and unloads when the main menu is set up again. `winmm.dll` is smaller and no longer loads ws2_32. The lobby screens name the netcode DLL as their code; the Multiplayer button shows only when that DLL, the lobby archive and the `NetworkLayerDLL` key are in place. Leaving Multiplayer waits at most 0.7 s for background work, so a wrong host name no longer freezes it. Single-player features (Options rows, head tracking, draw range, Tacview) stay in `winmm.dll` and are unchanged. Log lines of the lobby (`lobby: available ...`) now name the DLL that wrote them.
 
 - **The netcode DLL logs into `lazysf2.log`.** `lazysf2-net.log` is no longer written; its lines (`netdll: ...`) now appear in `lazysf2.log` in order with the mod's own. Uninstall still removes an old `lazysf2-net.log`. The DLL now also records which game modules load while it is active (`netdll: module loaded ...`).

@@ -228,6 +228,11 @@ void sim_player_retarget() {
     g_pe.retarget();
     g_last_validate = 0;
 }
+void sim_player_flight_end() {
+    g_player = nullptr;
+    g_pe.on_flight_end();
+    g_last_validate = 0;
+}
 uint32_t sim_player_epoch() { return g_pe.epoch; }
 uint32_t sim_player_change_epoch() { return g_pe.change; }
 double sim_game_time() { return g_game_time; }

@@ -154,6 +154,7 @@ void __fastcall h_Dtor(void* self, void* edx) {
     if (live == 0 && removed) {
         const size_t weapons_dropped = weapon_track_drop_all();  // the flight is over; no stale weapons into the next
         LOG("track: table empty (the flight's aircraft are gone; %zu live weapons dropped)", weapons_dropped);
+        sim_player_flight_end();
     }
     o_Dtor(self, edx);
 }

@@ -17272,6 +17272,51 @@ void player_epoch_tests() {
     f.on_lost();
     f.on_found(3);
     expect(f.change == 0, "the same jet back after a loss is no change");
+
+    {  // a flight's end: one epoch step and one change at the next found, with or without a hand-picked seat
+        PlayerEpoch a;
+        a.on_found(1);
+        a.on_flight_end();
+        expect(a.epoch == 1 && a.change == 0 && a.cur_seq == 0 && !a.lost, "flight end: epoch moves once");
+        a.retarget();
+        a.on_found(7);
+        expect(a.epoch == 1 && a.change == 1, "flight end, retarget, found: one epoch step and one change");
+        a.on_found(7);
+        expect(a.epoch == 1 && a.change == 1, "found again: no more");
+        PlayerEpoch b;
+        b.on_found(1);
+        b.on_flight_end();
+        b.on_found(7);
+        expect(b.epoch == 1 && b.change == 1, "flight end, found (no retarget): one epoch step and one change");
+        PlayerEpoch c;
+        c.on_found(1);
+        c.on_lost();
+        c.on_flight_end();
+        expect(c.epoch == 2 && !c.lost && c.change == 0, "loss, then flight end: epoch moves again");
+        c.on_found(4);
+        expect(c.epoch == 2 && c.change == 1, "loss, flight end, found: one change");
+        PlayerEpoch d;
+        d.on_found(1);
+        d.on_flight_end();
+        d.on_found(2);  // the guess
+        d.retarget();
+        d.on_found(3);  // the hand pick, still in flight 2
+        expect(d.epoch == 1 && d.change == 1 && !d.lost, "guess, retarget, pick in flight 2: still one change");
+        PlayerEpoch e2;
+        e2.on_found(1);
+        e2.on_flight_end();
+        e2.on_flight_end();
+        expect(e2.epoch == 1 && e2.change == 0, "two flight ends in a row: no second move");
+        PlayerEpoch g;
+        g.on_flight_end();
+        g.on_found(1);
+        expect(g.epoch == 0 && g.change == 0, "flight end before any player: no move, and the first flight is unchanged");
+        g.on_flight_end();
+        g.on_found(2);
+        g.on_flight_end();
+        g.on_found(3);
+        expect(g.epoch == 2 && g.change == 2, "three flights: two steps, two changes");
+    }
 }
 
 // Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
