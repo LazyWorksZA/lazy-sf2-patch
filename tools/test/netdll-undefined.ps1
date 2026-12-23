@@ -44,7 +44,7 @@ try {
     Pop-Location
 }
 
-$rx = 'unresolved external symbol (?:"(?<d>.*?)" \((?<m>[^)\s]+)\)|(?<c>[^\s"]+)) referenced'
+$rx = 'unresolved external symbol (?:"(?<d>.*?)" \((?<m>[^)\s]+)\)|(?<c>[^\s"]+))(?: referenced|\s+\[)'
 $symbols = [ordered]@{}
 foreach ($m in [regex]::Matches($log, $rx)) {
     $key = if ($m.Groups['m'].Success) { $m.Groups['m'].Value } else { $m.Groups['c'].Value }
