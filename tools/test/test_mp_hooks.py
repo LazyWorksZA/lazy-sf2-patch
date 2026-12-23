@@ -5,6 +5,9 @@ A detour is a function defined with a calling convention keyword (__fastcall, __
 passed as a detour (reinterpret_cast<void*>(&name...)). Its first statement must declare a DetourGuard. A game-held
 callback that is not a hook is listed in CALLBACK_ALLOW with the reason.
 
+It also checks the split between the two DLLs: no source file of winmm.dll is in the group, and no hook target (an RVA constant)
+is made in both.
+
 Run: python -I tools/test/test_mp_hooks.py   (from the repo root; no build needed)
 """
 import os
@@ -74,6 +77,43 @@ def body_start(code, name):
         if rest and code[m.start() - 1:m.start()] not in ('.', '>') and not code[:m.start()].rstrip().endswith(('return', '=')):
             starts.append(i + rest.end())
     return starts
+
+
+def winmm_files():
+    with open(os.path.join(ROOT, 'CMakeLists.txt'), encoding='utf-8') as fh:
+        cmake = fh.read()
+    m = re.search(r'add_library\(lazysf2 SHARED(.*?)\n\)', cmake, re.S)
+    assert m
+    return re.findall(r'(src/[\w/.]+\.cpp)', m.group(1))
+
+
+RVA_CONST = re.compile(r'\b(k\w*)\s*=\s*(0x[0-9a-fA-F]+)')
+
+
+def rva_constants(files):
+    """value -> [(file, name)] of the constants whose line mentions an RVA; a vtable or a global is no hook target."""
+    out = {}
+    for f in files:
+        with open(os.path.join(ROOT, f), encoding='utf-8', errors='replace') as fh:
+            for line in fh:
+                if 'Rva' not in line and 'RVA' not in line:
+                    continue
+                for name, val in RVA_CONST.findall(line):
+                    if re.search(r'Vtable|Global', name):
+                        continue
+                    out.setdefault(int(val, 16), []).append((f, name))
+    return out
+
+
+class DllSplit(unittest.TestCase):
+    def test_winmm_has_no_file_of_the_group(self):
+        self.assertEqual([], sorted(set(winmm_files()) & set(group_files())))
+
+    def test_no_hook_target_in_both_dlls(self):
+        both = set(rva_constants(winmm_files())) & set(rva_constants(group_files()))
+        self.assertEqual([], ['0x%x' % v for v in sorted(both)])
+        self.assertGreater(len(rva_constants(winmm_files())), 30)  # the scan found the constants at all
+        self.assertGreater(len(rva_constants(group_files())), 10)
 
 
 class MpHooks(unittest.TestCase):

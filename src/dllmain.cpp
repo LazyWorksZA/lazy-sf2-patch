@@ -64,7 +64,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             ok &= LazyWorks::SF2Patch::hooks::install_menu_hooks();
             ok &= LazyWorks::SF2Patch::hooks::install_focus_hooks();
             LazyWorks::SF2Patch::hooks::install_probe_hooks();  // reads LAZYSF2_PROBE_DIR once; no hooks yet
-            LazyWorks::SF2Patch::hooks::world_install();        // reads LAZYSF2_WORLD_SAVE/LOAD once; no hooks yet
             ok &= LazyWorks::SF2Patch::hooks::install_module_watch();
             s = MH_EnableHook(MH_ALL_HOOKS);
             LOG("hooks installed: %s, enable: %s", ok ? "ok" : "PARTIAL", MH_StatusToString(s));
@@ -74,9 +73,6 @@ BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
             LazyWorks::SF2Patch::hooks::cursor_clip_release_at_exit();
             LazyWorks::SF2Patch::hooks::device_bindings_shutdown(reserved != nullptr);
             if (reserved == nullptr) {  // FreeLibrary, not process exit
-                LazyWorks::SF2Patch::hooks::host_difficulty_restore("exit");
-                LazyWorks::SF2Patch::hooks::host_shutdown();
-                LazyWorks::SF2Patch::hooks::client_shutdown();
                 MH_DisableHook(MH_ALL_HOOKS);
                 MH_Uninitialize();
             }

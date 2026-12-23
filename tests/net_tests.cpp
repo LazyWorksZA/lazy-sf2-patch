@@ -34,7 +34,8 @@
 #include "netdll_logic.h"
 #include "netdll_lifecycle.h"
 #include "netdll_modules.h"
-#include "netdll_trial.h"
+#include "hooks/session_netdll.h"
+#include "hooks/lobby_build_line.h"
 #include "net/module_thread.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
@@ -19068,7 +19069,7 @@ void lobby_cat_tests() {
         for (wchar_t c : stray) stray_narrow += static_cast<char>(c);
         expect(leads, ("lobby_screens_all_in_archive: a screen the layout leads to is neither in the archive nor stock: " + stray_narrow).c_str());
     }
-    expect(has(ini, L"[NetworkConnectScreen]\r\n") && has(ini, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+    expect(has(ini, L"[NetworkConnectScreen]\r\n") && has(ini, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
                has(ini, L"TextFilename=LazySF2PatchConnect.str\r\n") && has(ini, L"MenuType=NORMAL_MENU\r\n"),
            "lobby_cat: screen section with the module that holds the menu code and its own text file");
     expect(!has(ini, L"%LAZYSF2_MENU_CODE%") && !has(ini, L"[LazyHostScreen]") && !has(ini, L"[LazyLobbyHostScreen]") &&
@@ -19145,7 +19146,7 @@ void lobby_cat_tests() {
         };
         std::wstring sc;
         ok(screen_ini(layout, o.screen, o.text_file, sc, &why), L"the screen ini is generated");
-        ok(has(sc, L"[" + std::wstring(o.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+        ok(has(sc, L"[" + std::wstring(o.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
                has(sc, L"TextFilename=" + std::wstring(o.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%"),
            L"screen section with the module that holds the menu code and its own text file");
         ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
@@ -19213,7 +19214,7 @@ void lobby_cat_tests() {
             const std::wstring& source = c.popup ? popups : layout;
             std::wstring sc;
             ok(cat_screen_ini(layout, c, sc, &why), L"the screen ini is generated");
-            ok(has(sc, L"[" + std::wstring(c.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+            ok(has(sc, L"[" + std::wstring(c.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
                    has(sc, L"TextFilename=" + std::wstring(c.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%") && !has(sc, L"NetworkConnectScreen.str"),
                L"screen section with the module that holds the menu code and its own text file");
             ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
@@ -19345,7 +19346,7 @@ void lobby_cat_tests() {
         expect(cat_screen_ini(layout, kCatScreens[7], ha, &hwhy), "lobby_hangar: the Done alias ini is generated");
         std::wstring host_ini;
         cat_screen_ini(layout, kCatScreens[1], host_ini, &hwhy);
-        expect(has(ha, L"[LazyLobbyHostDoneScreen]\r\n") && !has(ha, L"[LazyLobbyHostScreen]") && has(ha, L"MenuCodeDLL=..\\winmm.dll\r\n") &&
+        expect(has(ha, L"[LazyLobbyHostDoneScreen]\r\n") && !has(ha, L"[LazyLobbyHostScreen]") && has(ha, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
                    has(ha, L"TextFilename=LazySF2PatchHostDone.str\r\n") && has(ha, L"#include \"MenuSetting.ini\"\r\n"),
                "lobby_hangar: the alias is the host screen under its own name, with its own text file");
         const size_t at = host_ini.find(L"\r\n\r\n"), ab = ha.find(L"\r\n\r\n");
@@ -19529,55 +19530,11 @@ void netdll_logic_tests() {
         expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"kernel32.dll") && !listed(L""),
                "netdll: the modules only winmm needs and the system DLLs are not listed");
     }
-    {
-        namespace tr = nd::trial;
-        expect(std::size(tr::kTargets) == 2 && std::wstring(tr::kTargets[0].module) == L"FlightEngine.dll" &&
-                   tr::kTargets[0].stamp == 0x51d22073 && tr::kTargets[0].size == 0x34000 && tr::kTargets[0].rva == 0x2de0 &&
-                   std::wstring(tr::kTargets[1].module) == L"SingleMission.dll" && tr::kTargets[1].stamp == 0x51d220e5 &&
-                   tr::kTargets[1].size == 0xc1000 && tr::kTargets[1].rva == 0x24130,
-               "trial: the targets are FlightEngine.dll+0x2de0 and SingleMission.dll+0x24130 of the July 2013 build");
-        // The RVAs of every other hook in these two modules (winmm.dll and the game log of 2026-12-23, 05-split.md section 3.1).
-        const std::uint32_t fe_other[] = {0x2c60, 0x59b0};
-        const std::uint32_t sm_other[] = {0x39250, 0x35520, 0x54ec0, 0x55280, 0x553e0, 0x13d10, 0x13b80, 0x46730,
-                                          0x85e0,  0x31a20, 0x14ae0, 0x16660, 0x312f0, 0x3a2c0, 0x516f0};
-        auto clear_of = [](const tr::Target& t, const std::uint32_t* v, size_t n) {
-            for (size_t i = 0; i < n; ++i) {
-                const std::uint32_t d = v[i] > t.rva ? v[i] - t.rva : t.rva - v[i];
-                if (d < 16) return false;
-            }
-            return true;
-        };
-        expect(clear_of(tr::kTargets[0], fe_other, std::size(fe_other)) && clear_of(tr::kTargets[1], sm_other, std::size(sm_other)),
-               "trial: no other hook lies within 16 bytes of a trial target");
-        for (const auto& t : tr::kTargets) {
-            const std::uint32_t base = 0x1d780000;
-            unsigned char code[8] = {0x8b, 0x0d, 0, 0, 0, 0, 0x8b, 0x01};
-            const std::uint32_t operand = base + t.global_rva;
-            std::memcpy(code + 2, &operand, 4);
-            const void* b = reinterpret_cast<void*>(static_cast<std::uintptr_t>(base));
-            expect(tr::check_prologue(code, b, t) == tr::Prologue::Match, "trial: the first bytes, with the operand moved by the load base, are accepted");
-            const std::uint32_t unmoved = 0x10000000u + t.global_rva;
-            unsigned char stale[8];
-            std::memcpy(stale, code, 8);
-            std::memcpy(stale + 2, &unmoved, 4);
-            unsigned char other[8];
-            std::memcpy(other, code, 8);
-            other[7] = 0x02;
-            unsigned char hooked[8];
-            std::memcpy(hooked, code, 8);
-            hooked[0] = 0xe9;
-            expect(tr::check_prologue(stale, b, t) == tr::Prologue::Unexpected && tr::check_prologue(other, b, t) == tr::Prologue::Unexpected &&
-                       tr::check_prologue(nullptr, b, t) == tr::Prologue::Unexpected,
-                   "trial: an operand of another image, other bytes and no address are refused");
-            expect(tr::check_prologue(hooked, b, t) == tr::Prologue::AlreadyHooked, "trial: a function that already starts with a jump is skipped as hooked");
-        }
-        expect(nd::hook_ok_line("trial FlightEngine.dll+0x2de0", reinterpret_cast<void*>(0x1d782de0), tr::origin_note(nd::LoadOrigin::Notification)) ==
-                       "netdll: hook trial FlightEngine.dll+0x2de0 at 1D782DE0: ok (from the notification)" &&
-                   nd::hook_ok_line("x", reinterpret_cast<void*>(0x1000), tr::origin_note(nd::LoadOrigin::Scan)) == "netdll: hook x at 00001000: ok (from the scan)" &&
-                   nd::hook_ok_line("x", reinterpret_cast<void*>(0x1000), nullptr) == "netdll: hook x at 00001000: ok",
-               "trial: the log line says whether the hook came from the notification or from the scan");
-    }
     expect(nd::lobby_cat_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: the lobby cat is Menu\\LazySF2PatchLobby.cat in the exe's folder");
+    expect(LazyWorks::SF2Patch::hooks::lobby_build_line(true, "LazySF2PatchNet.dll") == "lobby: available (expected game build) in LazySF2PatchNet.dll" &&
+               LazyWorks::SF2Patch::hooks::lobby_build_line(false, "winmm.dll") ==
+                   "lobby: not available (unexpected build) in winmm.dll; the Multiplayer button stays hidden",
+           "lobby build: the log line names the DLL that decided");
     expect(nd::lobby_cat_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no cat path");
     expect(nd::cat_line(nd::CatEvent::Mounted, L"F:\\Game\\Menu\\LazySF2PatchLobby.cat") == "netdll: lobby cat mounted: F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: mounted line");
     expect(nd::cat_line(nd::CatEvent::Missing, L"F:\\x.cat") == "netdll: lobby cat not mounted (file not found): F:\\x.cat", "netdll: missing line");
@@ -21434,19 +21391,6 @@ void netdll_modules_tests() {
         }
         expect(c.in_flight() == 0 && c.entries() == 2, "guard: the count drops with the frames, the entries stay");
     }
-    {
-        using namespace LazyWorks::SF2Patch::hooks;
-        const long before = g_mp_guard.in_flight.load();
-        {
-            DetourGuard g1;
-            DetourGuard g2;
-            expect(g_mp_guard.in_flight.load() == before + 2 && !g1.closing(), "mp guard: nested detour frames are counted");
-            g_mp_guard.closing.store(true);
-            expect(g1.closing() && g2.closing(), "mp guard: the closing flag is seen by a frame");
-            g_mp_guard.closing.store(false);
-        }
-        expect(g_mp_guard.in_flight.load() == before, "mp guard: the count drops with the frames");
-    }
     {  // the pin of a live session (hooks/session_pin.h): taken at the start, dropped at the end, never the last reference
         using namespace LazyWorks::SF2Patch::hooks;
         static int takes, drops;
@@ -22028,6 +21972,19 @@ void netdll_mp_tests() {
     const int before_session = process_thread_count();
     expect(a.host(port0) == 1 && a.role() == 1, "mp side: a host session on the loopback address opens");
     expect(process_thread_count() > before_session, "mp side: it runs threads of its own");
+    {  // winmm.dll's lookup of the DLL's export (hooks/session_netdll.h)
+        namespace hk = LazyWorks::SF2Patch::hooks;
+        hk::SessionLookupCache cache;
+        expect(hk::netdll_session_live_at(kName, 1000, cache) && cache.value(), "session lookup: a live session in the named DLL is seen");
+        a.close();
+        expect(hk::netdll_session_live_at(kName, 1100, cache), "session lookup: the answer is kept for 250 ms");
+        expect(!hk::netdll_session_live_at(kName, 1251, cache), "session lookup: and asked again after that");
+        hk::SessionLookupCache fresh;
+        expect(!hk::netdll_session_live_at(L"LazySF2NoSuchNet.dll", 0, fresh), "session lookup: a missing DLL means no session");
+        expect(!hk::netdll_session_live_at(L"kernel32.dll", 0, fresh), "session lookup: a DLL without the export means no session");
+        expect(a.host(port0 + 3) == 1, "session lookup: a new session opens");
+        expect(hk::netdll_session_live_at(kName, 5000, fresh), "session lookup: the next lookup sees it");
+    }
     a.exit_dll();
     expect(a.role() == 0 && a.live() == 0, "mp side: ExitDLL with a session open ends it");
     expect(a.closing() == 1 && a.popups() == 0, "mp side: and closes the detours and drops the popup registrations");

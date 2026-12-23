@@ -1,5 +1,5 @@
-// The menu-code exports of the proxy. Every screen of the mod (the lobby screens and the popups of
-// mod_screen) names this DLL as its MenuCodeDLL, so the menu system calls these two for all of them.
+// The menu-code exports of the proxy. The popups of mod_screen that winmm.dll owns (Head Tracking) name this DLL as their MenuCodeDLL.
+// The lobby screens and the lobby popups name the netcode DLL (netdll/netdll_menucode.cpp).
 // See lazy-sf2-recon: recon-notes §42.1.
 #include "hooks/hooks.h"
 #include "hooks/menu_code_logic.h"
@@ -16,12 +16,11 @@ using namespace LazyWorks::SF2Patch::hooks;
 /// <summary>Menu-code entry point: the menu system calls it on a screen's first frame.</summary>
 extern "C" __declspec(dllexport) void __cdecl InitMenuCode(void* sys, void** handler) {
     const MenuOwner o = g_open.push(mod_screen::claims_init());
+    if (handler) *handler = nullptr;
     if (o == MenuOwner::ModScreen) mod_screen::init_menu_code(sys, handler);
-    else lobby_init_menu_code(sys, handler);
 }
 
 /// <summary>Menu-code exit: the menu system calls it when the screen closes (also one whose Init gave no handler).</summary>
 extern "C" __declspec(dllexport) void __cdecl ExitMenuCode() {
     if (g_open.pop() == MenuOwner::ModScreen) mod_screen::exit_menu_code();
-    else lobby_exit_menu_code();
 }

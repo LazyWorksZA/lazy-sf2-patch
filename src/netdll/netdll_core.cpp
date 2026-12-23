@@ -19,7 +19,6 @@
 #include "netdll_logic.h"
 #include "netdll_menucode.h"
 #include "netdll_modules.h"
-#include "netdll_trial.h"
 #include "netdll_unload.h"
 
 namespace nd = LazyWorks::SF2Patch::netdll;
@@ -114,7 +113,6 @@ void add_log_handlers() {
         const std::wstring n = name;
         g_handlers.add(n, [n](HMODULE base) { LOG("%s", nd::module_loaded_line(n, base).c_str()); });
     }
-    nd::trial::register_trial(g_handlers, nd::hook_table(), nd::g_counter);
 }
 
 bool handled_name(const std::wstring& name) {

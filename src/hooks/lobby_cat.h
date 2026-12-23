@@ -9,8 +9,8 @@
 
 namespace LazyWorks::SF2Patch::hooks {
 
-/// <summary>MenuCodeDLL of the archive's screens until the menu code moves into the netcode DLL: the proxy, one level up from Menu.</summary>
-inline constexpr wchar_t kConnectMenuCode[] = L"..\\winmm.dll";
+/// <summary>MenuCodeDLL of the archive's screens: the netcode DLL, in Core one level up from Menu.</summary>
+inline constexpr wchar_t kConnectMenuCode[] = L"..\\Core\\LazySF2PatchNet.dll";
 /// <summary>Each screen's own text file (a screen reads one text file; the stock NetworkConnectScreen.str is not used).</summary>
 inline constexpr wchar_t kConnectTextFile[] = L"LazySF2PatchConnect.str";
 inline constexpr wchar_t kHostTextFile[] = L"LazySF2PatchHost.str";

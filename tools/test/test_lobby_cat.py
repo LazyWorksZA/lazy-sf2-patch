@@ -80,7 +80,7 @@ class BuiltLobbyCat(unittest.TestCase):
         for screen, ini_file, text_file in SCREENS:
             ini = self.ini(ini_file)
             self.assertIn('[%s]\r\n' % screen, ini)
-            self.assertIn('MenuCodeDLL=%s\r\n' % STOCK_CODE.get(ini_file, '..\\winmm.dll'), ini)
+            self.assertIn('MenuCodeDLL=%s\r\n' % STOCK_CODE.get(ini_file, '..\\Core\\LazySF2PatchNet.dll'), ini)
             self.assertIn('TextFilename=%s\r\n' % (text_file.replace('.STR', '.str') if text_file else STOCK_TEXT[ini_file]), ini)
 
     def test_each_ini_ends_with_the_shared_style_includes(self):

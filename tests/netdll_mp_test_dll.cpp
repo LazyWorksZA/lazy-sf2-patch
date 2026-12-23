@@ -42,6 +42,8 @@ extern "C" {
 __declspec(dllexport) int __cdecl mp_init(int multiplayer) { return nd::core_init(nullptr, multiplayer != 0) ? 1 : 0; }
 __declspec(dllexport) void __cdecl mp_exit() { nd::core_exit(); }
 __declspec(dllexport) int __cdecl mp_live() { return nd::core_session_live(); }
+/// <summary>The real DLL's export, for winmm's lookup test.</summary>
+__declspec(dllexport) int __cdecl LazySF2NetSessionLive() { return nd::core_session_live(); }
 __declspec(dllexport) int __cdecl mp_role() { return static_cast<int>(hk::net_session_role()); }
 __declspec(dllexport) int __cdecl mp_phase() { return static_cast<int>(nd::unloader().phase()); }
 __declspec(dllexport) int __cdecl mp_popups() { return static_cast<int>(hk::mod_screen::popup_count()); }
