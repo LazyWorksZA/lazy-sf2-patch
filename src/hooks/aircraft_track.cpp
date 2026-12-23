@@ -115,6 +115,8 @@ void* __fastcall h_Ctor(void* self, void* edx, const wchar_t* name) {
         if (table_empty) {
             g_player_seq = seq;
             became_player = true;
+            // The first aircraft of a flight: sim's search for the new player is driven by a changed generation.
+            g_aircraft_generation.fetch_add(1, std::memory_order_release);
         }
         wcscpy_s(shown, e.name);
         if (slot == g_count) ++g_count;

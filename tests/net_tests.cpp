@@ -17279,7 +17279,7 @@ void player_epoch_tests() {
         PlayerEpoch a;
         a.on_found(1);
         a.on_flight_end();
-        expect(a.epoch == 1 && a.change == 0 && a.cur_seq == 0 && !a.lost, "flight end: epoch moves once");
+        expect(a.epoch == 1 && a.change == 0 && a.cur_seq == 0 && a.lost, "flight end: epoch moves once, the clock goes on (lost stays set)");
         a.retarget();
         a.on_found(7);
         expect(a.epoch == 1 && a.change == 1, "flight end, retarget, found: one epoch step and one change");
@@ -17294,7 +17294,7 @@ void player_epoch_tests() {
         c.on_found(1);
         c.on_lost();
         c.on_flight_end();
-        expect(c.epoch == 2 && !c.lost && c.change == 0, "loss, then flight end: epoch moves again");
+        expect(c.epoch == 2 && c.lost && c.change == 0, "loss, then flight end: epoch moves again");
         c.on_found(4);
         expect(c.epoch == 2 && c.change == 1, "loss, flight end, found: one change");
         PlayerEpoch d;
@@ -17304,6 +17304,15 @@ void player_epoch_tests() {
         d.retarget();
         d.on_found(3);  // the hand pick, still in flight 2
         expect(d.epoch == 1 && d.change == 1 && !d.lost, "guess, retarget, pick in flight 2: still one change");
+        PlayerEpoch z;
+        expect(!z.in_flight(false) && z.in_flight(true), "in flight: before any player nothing steps; a cached player steps");
+        z.on_found(1);
+        z.on_flight_end();  // the last aircraft is destroyed in the flight: the table empties
+        expect(z.in_flight(false), "last aircraft destroyed in flight: still in a flight, the clock goes on");
+        z.on_found(2);
+        expect(z.in_flight(true) && !z.lost && z.epoch == 1 && z.change == 1, "the next player found ends the wait");
+        z.retarget();
+        expect(!z.in_flight(false), "a mission start (retarget) waits for the first step");
         PlayerEpoch e2;
         e2.on_found(1);
         e2.on_flight_end();

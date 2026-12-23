@@ -208,8 +208,8 @@ void __fastcall h_Pass(void* self, void* edx, float dt) {
     o_Pass(self, edx, dt);
     if (guard.closing()) return;
     if (!g_clock_on_pass.load(std::memory_order_relaxed)) return;
-    // Only in a flight: a player was found since the table last emptied (or has been lost in it).
-    if (!g_player && !g_pe.lost) return;
+    // Only in a flight: a player is cached, or one was lost or the table emptied since one was found (the clock goes on until the next is found).
+    if (!g_pe.in_flight(g_player != nullptr)) return;
     const ULONGLONG now = GetTickCount64();
     if (g_player) {
         const uint32_t gen = g_aircraft_generation.load(std::memory_order_acquire);

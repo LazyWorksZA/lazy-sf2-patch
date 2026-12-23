@@ -33,15 +33,19 @@ struct PlayerEpoch {
     /// <summary>
     /// The flight's aircraft are all gone. If a player was found in it, epoch moves once more (also after a loss: things
     /// may have been stored under the epoch since), and the next player found is a change, also after a retarget.
+    /// lost stays set (or is set): the table can empty during a flight (every aircraft destroyed), and the clock must go on
+    /// until the next player is found, as it does after any loss.
     /// </summary>
     void on_flight_end() {
         if (!found_in_flight) return;
         found_in_flight = false;
         ++epoch;
         cur_seq = last_seq = 0;
-        lost = false;
+        lost = true;
         change_due = true;
     }
+    /// <summary>The clock steps (the ObjectManager pass) while a player is cached or was lost in this flight.</summary>
+    bool in_flight(bool player_cached) const { return player_cached || lost; }
     /// <returns>True if a cached player was lost now.</returns>
     bool on_lost() {
         const bool had = cur_seq != 0;

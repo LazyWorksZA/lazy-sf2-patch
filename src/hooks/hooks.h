@@ -458,7 +458,8 @@ bool sim_player_known();
 /// the next step takes the tracker's (re-designated) player.</summary>
 void sim_player_retarget();
 /// <summary>The aircraft table emptied (game thread, not under the table lock): the flight is over. Clears the cached
-/// player and moves the epoch once if a player was found in it; the next player found is a change.</summary>
+/// player and moves the epoch once if a player was found in it; the next player found is a change. The clock goes on
+/// until then (the table can empty during a flight).</summary>
 void sim_player_flight_end();
 /// <summary>Makes obj the tracker's player (the first aircraft built is only a guess: a seat swap flies another member).
 /// False when obj is not tracked.</summary>
