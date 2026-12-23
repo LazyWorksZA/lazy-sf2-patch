@@ -43,6 +43,8 @@ int __cdecl h_target(int x) {
     return r;
 }
 
+int __cdecl h_multi(int) { return 1000; }
+
 }  // namespace
 
 extern "C" {
@@ -74,6 +76,18 @@ __declspec(dllexport) void __cdecl life_menu_init(int claim_popup) {
 __declspec(dllexport) void __cdecl life_menu_exit() { g_menu.exit(g_menu_targets); }
 __declspec(dllexport) const char* __cdecl life_menu_trace() { return g_trace; }
 __declspec(dllexport) void __cdecl life_menu_no_targets() { g_menu_targets = {}; }
+
+/// <summary>Several hooks in the table at once, for the batch disable: every target gets the same detour (returns 1000).</summary>
+__declspec(dllexport) int __cdecl life_multi_on(void** targets, int n) {
+    int made = 0;
+    for (int i = 0; i < n; ++i) {
+        void* orig = nullptr;
+        if (g_hooks.add(L"", nullptr, targets[i], reinterpret_cast<void*>(&h_multi), &orig, "multi target")) ++made;
+    }
+    return made;
+}
+__declspec(dllexport) int __cdecl life_multi_off() { return static_cast<int>(g_hooks.disable_all()); }
+__declspec(dllexport) int __cdecl life_multi_shutdown() { return static_cast<int>(g_hooks.shutdown()); }
 
 __declspec(dllexport) void __cdecl life_arm_exit() { InterlockedExchange(&g_exit_inside, 1); }
 __declspec(dllexport) long __cdecl life_hits() { return g_hits; }

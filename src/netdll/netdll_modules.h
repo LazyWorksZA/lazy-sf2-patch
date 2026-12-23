@@ -38,6 +38,11 @@ public:
     virtual bool create(void* target, void* detour, void** original) = 0;
     virtual bool enable(void* target) = 0;
     virtual bool disable(void* target) = 0;
+    /// <summary>
+    /// Disables all targets with one suspension of the other threads (queue each, apply once). A target the queue refuses is added to
+    /// refused and the others go on. Returns false when the apply failed: then none of them may be taken as disabled.
+    /// </summary>
+    virtual bool disable_many(const std::vector<void*>& targets, std::vector<void*>& refused) = 0;
     virtual bool remove(void* target) = 0;
     /// <summary>The library's own text for the result of its last call ("MH_OK", "MH_ERROR_ALREADY_CREATED"). Valid until the next call.</summary>
     virtual const char* last_status() const { return "MH_ERROR_UNKNOWN"; }
@@ -59,6 +64,11 @@ inline std::string hook_ok_line(const char* what, const void* target, const char
     std::string line = std::string("netdll: hook ") + what + buf;
     if (note) line += std::string(" (") + note + ")";
     return line;
+}
+
+/// <summary>"netdll: 7 hooks off in 60 ms (0 stale)": the line of the batch disable at exit.</summary>
+inline std::string hooks_off_line(size_t disabled, unsigned long long ms, size_t stale) {
+    return "netdll: " + std::to_string(disabled) + " hooks off in " + std::to_string(ms) + " ms (" + std::to_string(stale) + " stale)";
 }
 
 /// <summary>MinHook (netdll_minhook.cpp). One MinHook instance per DLL.</summary>
@@ -87,6 +97,7 @@ const void* loaded_base_of(const std::wstring& module);
 /// backend and the log are the only calls made under it. A thread that holds the table's lock never waits for the loader lock,
 /// so the notification thread (loader lock, then table lock) cannot deadlock with it, and a thread MinHook suspends can only be
 /// one that is waiting for this lock or is outside it.
+/// disable_many (MH_ApplyQueued) is one more backend call under the lock: it allocates its thread list before it suspends any thread, so it follows the same rule.
 /// </summary>
 class HookTable {
 public:
@@ -107,7 +118,10 @@ public:
     /// if the module is still loaded at that base. A stale record is forgotten without a write; no record: nothing happens, silently.
     /// </summary>
     void remove(const std::wstring& module, const void* base, void* target);
-    /// <summary>Disables the hooks whose image is still the same one. Returns how many are stale (not touched).</summary>
+    /// <summary>
+    /// Disables the hooks whose image is still the same one, all in one go (one suspension of the other threads), and logs
+    /// how many and how long. Returns how many are stale (not touched).
+    /// </summary>
     size_t disable_all();
     /// <summary>
     /// Removes the hooks of images that are still the same, forgets the others, and uninitialises the library only
@@ -125,6 +139,8 @@ private:
     /// <summary>Calls act under the lock with the current bases of every recorded module; the lookups are made with the lock released.</summary>
     template <class Act>
     void with_bases(Act&& act);
+    /// <summary>Disables the enabled, touchable records through the backend in one call, one by one if that fails. Returns how many went off. Under the lock.</summary>
+    size_t disable_batch(const Bases& bases, size_t& stale);
     static TargetState state_of(const HookRecord& r, const Bases& bases);
 
     HookBackend& backend_;

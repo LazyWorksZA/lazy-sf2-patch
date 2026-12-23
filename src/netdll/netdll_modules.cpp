@@ -1,5 +1,7 @@
 #include "netdll_modules.h"
 
+#include <algorithm>
+#include <chrono>
 #include <cwctype>
 #include <string>
 
@@ -136,24 +138,49 @@ void HookTable::remove(const std::wstring& module, const void* base, void* targe
     }
 }
 
-size_t HookTable::disable_all() {
-    size_t stale = 0;
-    with_bases([&](const Bases& bases) {
-        for (auto& r : records_) {
-            if (!r.enabled) continue;
-            if (!may_touch(state_of(r, bases))) { ++stale; continue; }
-            if (backend_.disable(r.target)) r.enabled = false;
+size_t HookTable::disable_batch(const Bases& bases, size_t& stale) {
+    std::vector<HookRecord*> recs;
+    std::vector<void*> targets;
+    for (auto& r : records_) {
+        if (!r.enabled) continue;
+        if (!may_touch(state_of(r, bases))) { ++stale; continue; }
+        recs.push_back(&r);
+        targets.push_back(r.target);
+    }
+    if (recs.empty()) return 0;
+    std::vector<void*> refused;
+    const bool applied = backend_.disable_many(targets, refused);
+    size_t off = 0;
+    if (applied) {
+        for (auto* r : recs) {
+            if (std::find(refused.begin(), refused.end(), r->target) != refused.end()) continue;
+            r->enabled = false;
+            ++off;
         }
-    });
+    } else {
+        LOG("netdll: disabling %zu hooks in one go failed (%s); one by one", recs.size(), backend_.last_status());
+        for (auto* r : recs)
+            if (backend_.disable(r->target)) { r->enabled = false; ++off; }
+    }
+    return off;
+}
+
+size_t HookTable::disable_all() {
+    size_t stale = 0, off = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    with_bases([&](const Bases& bases) { off = disable_batch(bases, stale); });
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    LOG("%s", hooks_off_line(off, static_cast<unsigned long long>(ms), stale).c_str());
     return stale;
 }
 
 size_t HookTable::shutdown() {
     size_t stale = 0;
     with_bases([&](const Bases& bases) {
+        size_t stale_enabled = 0;
+        disable_batch(bases, stale_enabled);  // the removal below then has nothing to suspend threads for
         for (auto& r : records_) {
             if (!may_touch(state_of(r, bases))) { ++stale; continue; }
-            if (r.enabled) backend_.disable(r.target);
             backend_.remove(r.target);
         }
         records_.clear();

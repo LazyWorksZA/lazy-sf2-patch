@@ -21138,6 +21138,17 @@ struct NdFakeBackend final : LazyWorks::SF2Patch::netdll::HookBackend {
         return !fail_enable;
     }
     bool disable(void* target) override { calls.push_back("disable " + t(target)); return true; }
+    std::set<void*> refuse;  // targets the queue refuses
+    bool fail_apply = false;
+    bool disable_many(const std::vector<void*>& targets, std::vector<void*>& refused) override {
+        std::string c = "disable_many";
+        for (void* x : targets) {
+            c += " " + t(x);
+            if (refuse.count(x)) refused.push_back(x);
+        }
+        calls.push_back(c);
+        return !fail_apply;
+    }
     bool remove(void* target) override { calls.push_back("remove " + t(target)); return true; }
 };
 
@@ -21177,7 +21188,7 @@ void netdll_modules_tests() {
         ht.add(L"c.dll", reinterpret_cast<void*>(0x30000000), t3, nullptr, &orig, "t3");
         loaded[L"a.dll"] = a;
         be.calls.clear();
-        expect(ht.disable_all() == 0 && be.calls.size() == 2 && be.calls[0].rfind("disable", 0) == 0, "hooks: images that are still there are disabled");
+        expect(ht.disable_all() == 0 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t3), "hooks: images that are still there are disabled in one call");
         be.calls.clear();
         expect(ht.shutdown() == 0, "hooks: shutdown with nothing stale");
         expect(be.calls.size() == 3 && be.calls[0].rfind("remove", 0) == 0 && be.calls.back() == "uninit",
@@ -21212,11 +21223,72 @@ void netdll_modules_tests() {
                    be.calls[2] == "enable " + NdFakeBackend::t(t1),
                "hooks: the old hook of that target is removed first, then the new one is created and enabled");
         be.calls.clear();
-        expect(ht.shutdown() == 0 && be.calls.size() == 5, "hooks: a replaced target is removed once at shutdown, the other target as well");
+        expect(ht.shutdown() == 0 && be.calls.size() == 4, "hooks: a replaced target is removed once at shutdown, the other target as well");
         size_t removes_of_t1 = 0;
         for (const auto& c : be.calls) if (c == "remove " + NdFakeBackend::t(t1)) ++removes_of_t1;
         expect(removes_of_t1 == 1, "hooks: no record of the replaced hook is left to remove twice");
     }
+    {  // many hooks go off in one apply; stale ones are left out
+        loaded[L"a.dll"] = a;
+        loaded[L"b.dll"] = b;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        ht.add(L"b.dll", b, t2, nullptr, &orig, "t2");
+        loaded.erase(L"b.dll");  // t2 is stale
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t1x),
+               "batch: one call for all live hooks, the stale one is not in it");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.empty(), "batch: nothing left to disable, no call at all");
+        be.calls.clear();
+        expect(ht.shutdown() == 1 && be.calls.size() == 2 && be.calls[0] == "remove " + NdFakeBackend::t(t1) && be.calls[1] == "remove " + NdFakeBackend::t(t1x),
+               "batch: shutdown removes only what is live and does not disable again");
+    }
+    {  // shutdown disables the still enabled hooks in one call, then removes them
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 4 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t1x) &&
+                   be.calls[1] == "remove " + NdFakeBackend::t(t1) && be.calls[2] == "remove " + NdFakeBackend::t(t1x) && be.calls[3] == "uninit",
+               "batch: shutdown disables all in one call, removes after, uninitialises last");
+    }
+    {  // a refused queue keeps the record enabled and does not stop the others
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.refuse.insert(t1);
+        ht.disable_all();
+        be.calls.clear();
+        ht.disable_all();  // t1 is still enabled: it is offered again, t1x is not
+        expect(be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1), "batch: a refused hook stays enabled and is offered again; the other was done");
+    }
+    {  // a failed apply falls back to one by one
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.fail_apply = true;
+        be.calls.clear();
+        ht.disable_all();
+        expect(be.calls.size() == 3 && be.calls[1] == "disable " + NdFakeBackend::t(t1) && be.calls[2] == "disable " + NdFakeBackend::t(t1x),
+               "batch: a failed apply disables the hooks one by one");
+        be.calls.clear();
+        ht.disable_all();
+        expect(be.calls.empty(), "batch: the fallback marked them disabled");
+    }
+    expect(hooks_off_line(3, 1100, 2) == "netdll: 3 hooks off in 1100 ms (2 stale)", "batch: the exit line gives count, time and stale records");
     {  // a flight's module is unloaded before ExitDLL (the normal case for FlightEngine), then visited again
         loaded[L"a.dll"] = a;
         NdFakeBackend be;
@@ -21246,7 +21318,7 @@ void netdll_modules_tests() {
         expect(ht.add(L"a.dll", b, t1b, nullptr, &orig, "t1 at b") && ht.size() == 2 && be.calls.size() == 2 && be.calls[0] == "create " + NdFakeBackend::t(t1b),
                "stale: the module at another base is hooked next to the stale record, which is not written to");
         be.calls.clear();
-        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable " + NdFakeBackend::t(t1b), "stale: only the hook of the image that is there is disabled");
+        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1b), "stale: only the hook of the image that is there is disabled");
         be.calls.clear();
         expect(ht.shutdown() == 1 && be.calls.size() == 1 && be.calls[0] == "remove " + NdFakeBackend::t(t1b),
                "stale: shutdown removes the live hook, leaves the stale one alone and keeps the library initialised");
@@ -21457,6 +21529,52 @@ extern "C" __declspec(noinline) int __cdecl life_target_fn(int x) {
     return y + 7;
 }
 #pragma optimize("", on)
+
+#pragma optimize("", off)
+extern "C" __declspec(noinline) int __cdecl life_multi_fn0(int x) { return x * 2 + 1; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn1(int x) { return x * 3 + 2; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn2(int x) { return x * 5 + 3; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn3(int x) { return x * 7 + 4; }
+#pragma optimize("", on)
+
+/// <summary>Several hooks of the netcode DLL's table go off through the real MinHook in one apply: every detour is off afterwards, every target
+/// runs its own code again, and the removal after that leaves the first bytes as they were.</summary>
+void netdll_batch_hooks_tests() {
+    tprintf("netdll batch hooks (real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    int (__cdecl* volatile fn[4])(int) = {&life_multi_fn0, &life_multi_fn1, &life_multi_fn2, &life_multi_fn3};
+    void* targets[4] = {reinterpret_cast<void*>(&life_multi_fn0), reinterpret_cast<void*>(&life_multi_fn1),
+                        reinterpret_cast<void*>(&life_multi_fn2), reinterpret_cast<void*>(&life_multi_fn3)};
+    unsigned char before[4][16];
+    for (int i = 0; i < 4; ++i) std::memcpy(before[i], targets[i], 16);
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "batch hooks: the test DLL loads");
+    if (!h) return;
+    auto on = reinterpret_cast<int(__cdecl*)(void**, int)>(GetProcAddress(h, "life_multi_on"));
+    auto off = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_multi_off"));
+    auto shut = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_multi_shutdown"));
+    expect(on && off && shut, "batch hooks: the exports are there");
+    if (on && off && shut) {
+        expect(on(targets, 4) == 4, "batch hooks: four hooks are made");
+        bool all_hooked = true;
+        for (int i = 0; i < 4; ++i) all_hooked = all_hooked && fn[i](1) == 1000;
+        expect(all_hooked, "batch hooks: every detour runs");
+        expect(off() == 0, "batch hooks: disable_all in one apply, nothing stale");
+        const int want[4] = {3, 5, 8, 11};
+        bool restored = true;
+        for (int i = 0; i < 4; ++i) restored = restored && fn[i](1) == want[i] && std::memcmp(before[i], targets[i], 16) == 0;
+        expect(restored, "batch hooks: every target runs its own code and has its first bytes back after the one apply");
+        expect(shut() == 0, "batch hooks: shutdown removes the disabled hooks");
+        restored = true;
+        const int want2[4] = {5, 8, 13, 18};
+        for (int i = 0; i < 4; ++i) restored = restored && fn[i](2) == want2[i] && std::memcmp(before[i], targets[i], 16) == 0;
+        expect(restored, "batch hooks: after the removal the targets are untouched");
+    }
+    FreeLibrary(h);
+}
 
 /// <summary>The unload rules in a real process: a test DLL hooks life_target_fn with MinHook, its exit runs inside the detour, and the
 /// image must go away after the program dropped its reference (netdll_unload.cpp).</summary>
@@ -22087,6 +22205,7 @@ int main(int argc, char** argv) {
     netdll_release_gate_tests();
     netdll_modules_tests();
     netdll_lifetime_tests();
+    netdll_batch_hooks_tests();
     menu_code_stack_tests();
     netdll_menucode_tests();
     netdll_real_dll_tests();
