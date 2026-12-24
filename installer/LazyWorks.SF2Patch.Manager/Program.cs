@@ -27,6 +27,7 @@ static class Program
     [STAThread]  // the folder picker is a COM dialog
     static int Main(string[] args)
     {
+        ModInstaller.LogSink = Log;
         // Must run first: handles --veloapp-* hook invocations (which exit inside Run()).
         VelopackApp.Build()
             .OnAfterInstallFastCallback(_ => HookInstall("install"))
@@ -161,7 +162,8 @@ static class Program
             "Choose the folder that contains StrikeFighters2.exe. The places it looked are in lazysf2-setup.log, in C:\\ProgramData\\LazySF2Patch (or %LOCALAPPDATA%\\LazySF2Patch).",
             Native.Icon.Warning, "Choose the game folder..."),
         ModInstaller.Result.Foreign => ("Another winmm.dll is already there",
-            $"Another winmm.dll is already in\n{game}\nThe Lazy SF2 Patch left it untouched.",
+            $"Another mod's winmm.dll is in\n{game}\nso the Lazy SF2 Patch was not installed. The file was left untouched.\n\n" +
+            "Remove or rename that winmm.dll, then run Lazy SF2 Patch again.",
             Native.Icon.Warning, "Use a different game folder..."),
         ModInstaller.Result.AccessDenied => ("Administrator rights are needed",
             "Administrator rights are needed to copy the mod into the game folder.",
@@ -265,7 +267,7 @@ static class Program
     static void UninstallFrom(string game)
     {
         if (ModInstaller.HasReparsePoint(game)) Log("uninstall hook: refused, reparse point in game path");
-        var r = ModInstaller.Uninstall(game);
+        var r = ModInstaller.Uninstall(game, ModInstaller.DefaultOptionsIni(), Log);
         Log($"uninstall hook: game={game} -> {r}");
         if (r != ModInstaller.Result.AccessDenied) return;
 

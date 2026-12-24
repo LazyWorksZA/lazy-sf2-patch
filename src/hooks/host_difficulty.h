@@ -2,6 +2,7 @@
 // The host's difficulty for a co-op flight with no game calls (unit tested): the wire block, its validation, the labels
 // and the swap bookkeeping. The game glue reads and writes the Options tree; this decides.
 #include <cstdint>
+#include <cwchar>
 #include <string>
 
 namespace LazyWorks::SF2Patch::hooks::hostdiff {
@@ -74,6 +75,19 @@ inline std::wstring toggle_text(bool on, bool font_has_glyphs) {
     if (!on) return label;
     return font_has_glyphs ? label + L" \u2713" : L"[" + label + L"]";
 }
+
+/// <summary>MenuSystem is opening the screen `name` (its screen open, the one way into any screen): while a swap is active the pilot's own
+/// values must be back before any page of Options reads or saves them. Other screens leave the borrowed values alone (the flight loads them).</summary>
+inline bool options_open_restores(const wchar_t* name, bool swap_active) {
+    return swap_active && name && _wcsicmp(name, L"OptionsScreen") == 0;
+}
+
+/// <summary>What the Options.ini save detour does around a save.</summary>
+struct SaveAction {
+    bool restore_own = false;    // the host's borrowed values are in the tree: the pilot's own go in first
+    bool refresh_host = false;   // a hosting lobby, on the menu thread: the saved difficulty values go to the pilots
+};
+inline SaveAction save_action(bool swap_active, bool hosting_lobby, bool on_menu_thread) { return {swap_active, hosting_lobby && on_menu_thread}; }
 
 /// <summary>Keeps the pilot's own values while the host's are in the tree.</summary>
 class Swap {

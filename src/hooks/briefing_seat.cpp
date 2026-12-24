@@ -4,8 +4,6 @@
 // and before the flight starts or the mission is saved: a start and a Save must see the mission's own player flight on every
 // PC (the seat is then taken by world_sync's move_seat). Menu thread only: the flight list's getter and every screen move
 // the shared list cursor. See lazy-sf2-recon: recon-notes §31, §36.4-36.5 and §37.2.
-//
-// The Loadout screen's Fly button starts the flight at once; in a lobby session it is turned into Back here.
 #include <windows.h>
 
 #include <cstring>
@@ -21,8 +19,6 @@
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
-constexpr DWORD kRvaLoadoutEvent = 0x567b0;  // LoadoutScreenClass slot 3: HandleEvent(event*)
-constexpr BYTE kEventPrologue[] = {0x55, 0x8b, 0xec, 0x8b, 0x45, 0x08, 0x56, 0x50, 0x8b, 0xf1};
 using namespace msn;
 
 struct Flights {
@@ -143,7 +139,7 @@ bool in_lobby_session() {
 }
 
 bool is_briefing_screen(const wchar_t* name) {
-    for (const wchar_t* s : {L"HangarScreen", L"LoadoutScreen", L"PlanningMapScreen", L"BriefingScreen"})
+    for (const wchar_t* s : {L"HangarScreen", L"LazyLobbyHangarScreen", L"LoadoutScreen", L"LazyLobbyLoadoutScreen", L"PlanningMapScreen", L"BriefingScreen"})
         if (_wcsicmp(name, s) == 0) return true;
     return false;
 }
@@ -182,16 +178,6 @@ void apply(const wchar_t* screen) {
         screen, want.flight, want.member, want.type, first ? "" : " (the seat changed)", g_state.canon.flight, g_state.canon.member);
 }
 
-using Event_t = void(__fastcall*)(void* self, void* edx, const int* ev);
-Event_t o_event = nullptr;
-HMODULE g_base = nullptr;
-
-void __fastcall h_event(void* self, void* edx, const int* ev) {
-    lobby_loadout_event_enter(self);
-    o_event(self, edx, ev);
-    lobby_loadout_event_leave();
-}
-
 }  // namespace
 
 void briefing_seat_screen(const wchar_t* name) {
@@ -224,25 +210,6 @@ void briefing_seat_restore(const char* why) {
     }
     g_state.forget();
     g_seat = -1;
-}
-
-void briefing_seat_on_modules_loaded() {
-    HMODULE m = GetModuleHandleW(L"SingleMission.dll");
-    if (!m || lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all
-    const auto* target = static_cast<const BYTE*>(at_rva(m, kRvaLoadoutEvent));
-    if (m == g_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
-    static HMODULE bad = nullptr;
-    if (m == bad) return;
-    if (!is_expected_build(m, kSmStamp, kSmSize, "SingleMission.dll") ||
-        std::memcmp(target, kEventPrologue, sizeof(kEventPrologue)) != 0) {
-        bad = m;
-        LOG("briefing seat: the Loadout screen's event handler is not hooked (build or prologue); its Fly button starts the flight");
-        return;
-    }
-    (void)MH_RemoveHook(at_rva(m, kRvaLoadoutEvent));  // an entry left by an earlier image at this base
-    if (create_and_enable(at_rva(m, kRvaLoadoutEvent), reinterpret_cast<void*>(&h_event), reinterpret_cast<void**>(&o_event),
-                          "SingleMission Loadout screen events"))
-        g_base = m;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

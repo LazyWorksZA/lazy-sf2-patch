@@ -9,6 +9,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -79,6 +80,11 @@ void log_steer(void* self, void* owner, float yaw, float pitch) {
 }
 
 void __fastcall h_Visual(void* self, void* edx) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_Visual(self, edx);
+        return;
+    }
     void* const owner = self ? owner_of(self) : nullptr;
     float yaw = 0, pitch = 0;
     if (owner && world_head_target(owner, &yaw, &pitch)) {
@@ -95,11 +101,15 @@ void __fastcall h_Visual(void* self, void* edx) {
 // The game's slew clamps the target to its own head limits and moves the head by its pan step, so only the target
 // is replaced, and only for the system being stepped now.
 int __fastcall h_SlewPitch(void* state, void* edx, float target, float step, float lo, float hi, char wrap) {
+    DetourGuard guard;
+    if (guard.closing()) return o_SlewPitch(state, edx, target, step, lo, hi, wrap);
     if (g_ov.state && state == g_ov.state) target = g_ov.pitch;
     return o_SlewPitch(state, edx, target, step, lo, hi, wrap);
 }
 
 int __fastcall h_SlewYaw(void* state, void* edx, float target, float step, float lo, float hi, char wrap) {
+    DetourGuard guard;
+    if (guard.closing()) return o_SlewYaw(state, edx, target, step, lo, hi, wrap);
     if (g_ov.state && state == g_ov.state) target = g_ov.yaw;  // the yaw call gets the same state pointer; it works on state[1]
     return o_SlewYaw(state, edx, target, step, lo, hi, wrap);
 }
@@ -111,20 +121,22 @@ bool pilot_head_install(HMODULE aircraft_dll) {
     for (const void*& t : g_taken) t = nullptr;
     g_ov = {};
     g_steer_logs = 0;
-    bool ok = create_and_enable(at_rva(aircraft_dll, kSlewPitchRva), reinterpret_cast<void*>(&h_SlewPitch),
-                                reinterpret_cast<void**>(&o_SlewPitch), "pilot head slew pitch");
-    ok = ok && create_and_enable(at_rva(aircraft_dll, kSlewYawRva), reinterpret_cast<void*>(&h_SlewYaw),
-                                 reinterpret_cast<void**>(&o_SlewYaw), "pilot head slew yaw");
-    ok = ok && create_and_enable(at_rva(aircraft_dll, kPilotVisualRva), reinterpret_cast<void*>(&h_Visual),
-                                 reinterpret_cast<void**>(&o_Visual), "pilot head visual");
+    bool ok = mp_hook_create(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, kSlewPitchRva),
+                             reinterpret_cast<void*>(&h_SlewPitch), reinterpret_cast<void**>(&o_SlewPitch),
+                             "pilot head slew pitch");
+    ok = ok && mp_hook_create(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, kSlewYawRva),
+                              reinterpret_cast<void*>(&h_SlewYaw), reinterpret_cast<void**>(&o_SlewYaw),
+                              "pilot head slew yaw");
+    ok = ok && mp_hook_create(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, kPilotVisualRva),
+                              reinterpret_cast<void*>(&h_Visual), reinterpret_cast<void**>(&o_Visual),
+                              "pilot head visual");
     if (ok) LOG("pilot head: remote pilots follow the look their player sends");
     return ok;
 }
 
 void pilot_head_remove(HMODULE aircraft_dll) {
     for (DWORD rva : {kPilotVisualRva, kSlewPitchRva, kSlewYawRva}) {
-        MH_STATUS s = MH_RemoveHook(at_rva(aircraft_dll, rva));
-        (void)s;  // MH_ERROR_NOT_CREATED is expected
+        mp_hook_remove(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, rva));  // not created is expected
     }
 }
 

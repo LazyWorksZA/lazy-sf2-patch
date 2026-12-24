@@ -6,11 +6,11 @@ The Lazy SF2 Patch is a mod for Strike Fighters 2 (July 2013 patch). The project
 
 1. Run **`Lazy-SF2-Patch-<version>.msi`** from the Releases page. It's a normal installer wizard: a welcome page, the license (ours plus the [third-party notices](THIRD_PARTY_NOTICES.md)), an administrator prompt, and a finish page.
    - If the .NET 10 runtime is missing, the installer adds it.
-2. The installer finds Strike Fighters 2 (through the game's own registry entry and other places Windows records installs) and copies **one file, `winmm.dll`**, into the game folder. If a different `winmm.dll` is already there, it leaves it untouched.
+2. The installer finds Strike Fighters 2 (through the game's own registry entry and other places Windows records installs) and copies **`winmm.dll`** into the game folder, **`LazySF2PatchTacview.dll`** (the Tacview recorder) and **`LazySF2PatchNet.dll`** (multiplayer) into its `Core` folder, and **`LazySF2PatchLobby.cat`** (the multiplayer screens) into its `Menu` folder. It also sets `NetworkLayerDLL` in `StrikeFighters2.ini`, which makes the game load the multiplayer DLL. If a different `winmm.dll` is already there, it leaves it untouched.
    - If Tacview is installed, it also puts the mod's Tacview add-on in place for your Windows account and turns it on in Tacview (see [Tacview terrain](#tacview-terrain)). Close Tacview before installing.
 3. That's all. Start the game as usual; the settings are in the game (below).
 
-**If the installer didn't find your game:** open the Start menu, run **Lazy SF2 Patch**, and click **Choose the game folder...**. Pick the folder that contains `StrikeFighters2.exe` (the July 2013 version). The helper copies `winmm.dll` there, asks for administrator rights if the folder needs them, and remembers the folder (`HKCU\SOFTWARE\LazyWorks\LazySF2Patch`, value `GameDir`) for updates and uninstall. Or copy `winmm.dll` from the release into the game folder yourself (next to `StrikeFighters2.exe`) and list nothing else: that is all the mod needs. What the installer tried is in `lazysf2-setup.log` in `C:\ProgramData\LazySF2Patch` (or `%LOCALAPPDATA%\LazySF2Patch`).
+**If the installer didn't find your game:** open the Start menu, run **Lazy SF2 Patch**, and click **Choose the game folder...**. Pick the folder that contains `StrikeFighters2.exe` (the July 2013 version). The helper copies the same files there, asks for administrator rights if the folder needs them, and remembers the folder (`HKCU\SOFTWARE\LazyWorks\LazySF2Patch`, value `GameDir`) for updates and uninstall. Or copy `winmm.dll` from the release into the game folder yourself (next to `StrikeFighters2.exe`) and `LazySF2PatchTacview.dll` into the `Core` folder inside it. Tacview recording needs the second file. Multiplayer is not installed by hand: it also needs `Core\LazySF2PatchNet.dll`, `Menu\LazySF2PatchLobby.cat` and the `NetworkLayerDLL` key, which only the installer sets. What the installer tried is in `lazysf2-setup.log` in its install folder.
 
 **Uninstall** the Lazy SF2 Patch from Windows' *Installed apps*. That removes exactly the files the mod added to the game folder, and the Tacview add-on. Uninstall leaves one registry value with the chosen game folder (`HKCU\SOFTWARE\LazyWorks\LazySF2Patch`, `GameDir`), so a reinstall finds it. Tacview's on/off switch for the add-on stays, so a later install or upgrade keeps your choice.
 
@@ -38,10 +38,15 @@ All eight are stored in your own `Saved Games\ThirdWire\StrikeFighters2\Options.
 | File | Purpose |
 |---|---|
 | `winmm.dll` | The mod. It passes all calls through to the real Windows `winmm.dll`. |
-| `lazysf2.log` | A log, rewritten each time the game starts. |
+| `Core\LazySF2PatchNet.dll` | Multiplayer: the lobby, the briefing, the shared world and the network code. The game loads it when you press Multiplayer (through `[System] NetworkLayerDLL` in `StrikeFighters2.ini`) and unloads it at the main menu. |
+| `Menu\LazySF2PatchLobby.cat` | The multiplayer screens. |
+| `Core\LazySF2PatchTacview.dll` | The Tacview recorder. The game loads it through the `ExporterDLL` setting. If another tool already uses that setting, the mod leaves it alone and recording stays off. |
+| `lazysf2.log` | A log, rewritten each time the game starts. Multiplayer adds its lines to it. |
+| `lazysf2-tacview.log` | The recorder's own log. |
+| `lazysf2-net.log` | Written by older versions only (multiplayer now logs into `lazysf2.log`). Uninstall removes it if it is there. |
 | `lazysf2.manifest.txt` | The list of files to remove when uninstalling. |
 
-The mod changes no game files and no registry keys. Removing these files returns the game to stock. (The installer also sets Tacview's on/off switch for the mod's add-on once; see [Tacview terrain](#tacview-terrain).)
+The mod changes no game files and no registry keys. It does set `[MotionExporter] ExporterDLL` in your own `Options.ini` (when empty), and uninstall clears it. Removing these files returns the game to stock. (The installer also sets Tacview's on/off switch for the mod's add-on once; see [Tacview terrain](#tacview-terrain).)
 
 ## Tacview terrain
 

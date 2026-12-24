@@ -13,6 +13,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/jet_layout.h"
+#include "hooks/launch_queue_logic.h"
 #include "hooks/world_logic.h"
 #include "log.h"
 #include "net/world_proto.h"
@@ -35,7 +36,7 @@ constexpr size_t kMisShooter = 0x100, kMisData = 0x14c, kMisSeeker = 0x154, kMis
 // vtable +0x94344, slot 1 = receive an event: 2 fires one store from a station), the station class.
 constexpr DWORD kRvaObjService = 0xb7b88, kRvaMissileClass = 0xa7700, kRvaMissileGroup = 0xa7704;
 constexpr DWORD kRvaRemoteVtable = 0x94344, kRvaRemoteEvent = 0x4cdb0, kRvaStationVtable = 0x94cdc;
-constexpr size_t kObjId = 0x08, kObjRemote = 0x28, kStaStationId = 0x78;
+constexpr size_t kObjId = 0x08, kObjRemote = 0x28;
 constexpr size_t kCreateSlot = 0x30 / 4, kByIdSlot = 0x3c / 4;
 constexpr size_t kDescSize = 0xc8;
 constexpr double kPendingSeconds = 3.0;  // a native fire's release is expected within this (game time)
@@ -190,7 +191,27 @@ struct Pending {
 Pending g_pending[4 * net::kMaxPilots];  // a few launches in flight for every avatar at once
 bool g_in_spawn = false;  // our own spawn's Release: not a native fire, not ours to send
 uint16_t g_launch_seq = 0;
-uint64_t g_sent = 0, g_send_fail = 0, g_replayed = 0, g_unknown = 0, g_pending_full = 0;
+uint64_t g_sent = 0, g_send_fail = 0, g_replayed = 0, g_unknown = 0, g_pending_full = 0, g_queue_full = 0;
+LaunchQueue g_queue;
+uint32_t g_queue_epoch = 0;
+
+// A new flight: nothing queued belongs to it.
+void queue_check_epoch() {
+    if (g_queue_epoch == sim_player_epoch()) return;
+    g_queue_epoch = sim_player_epoch();
+    g_queue.clear();
+}
+
+// The avatar's remote fire request is still waiting for its station update; a fault counts as clear.
+bool fire_requested(const void* avatar) {
+    __try {
+        uint32_t v = 0;
+        std::memcpy(&v, static_cast<const BYTE*>(avatar) + jet::kRemoteFire, 4);
+        return (v & 1) != 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
 
 // The avatar's station system for a station id, or null. SEH only.
 BYTE* station_of(BYTE* obj, int station, uintptr_t ao) {
@@ -207,9 +228,7 @@ BYTE* station_of(BYTE* obj, int station, uintptr_t ao) {
             BYTE* s = sys[j];
             if (!s || *reinterpret_cast<uintptr_t*>(s) != ao + kRvaStationVtable) continue;
             const BYTE* data = *reinterpret_cast<const BYTE* const*>(s + jet::kStaData);
-            int32_t id = -1;
-            if (data) std::memcpy(&id, data + kStaStationId, 4);
-            if (id == station) return s;
+            if (jet::station_id(data) == station) return s;
         }
     }
     return nullptr;
@@ -363,6 +382,7 @@ int aircraft_remote_event(void* obj, int type, void* payload) {
 }
 
 void weapons_forget_avatar(const void* avatar) {
+    g_queue.forget(avatar);
     for (Pending& p : g_pending)
         if (p.avatar == avatar) p = Pending{};
 }
@@ -442,9 +462,10 @@ void weapons_on_release(void* missile) {
             at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "");
 }
 
-void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
-    net::WeaponLaunchMsg m;
-    if (net::decode(data, len, m) != net::Status::Ok) return;
+namespace {
+
+// Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy.
+void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const uintptr_t ao = ao_base(), mo = mo_base();
     if (!ao || !mo) return;
     uint32_t sid = 0;
@@ -467,6 +488,7 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
         net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && host_avatar_slot(target) < 0);
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
+    if (nat == 0) g_queue.ordered(shooter, sim_game_time());
     if (nat == 0 && role == net::LaunchRole::LiveNative) {
         bool kept = false;
         for (Pending& p : g_pending)
@@ -510,6 +532,43 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
                                                  : "visual-only copy",
             nat == 0 ? "; the avatar fired its own store" : nat == 2 ? "; the avatar's fire FAULTED" : "; the avatar's store was not fired",
             sp < 0 ? "" : sp == 0 ? "; spawned" : sp == 1 ? "; spawn refused" : "; spawn FAULTED");
+}
+
+}  // namespace
+
+// Every aircraft shooter's launches take turns, also those the avatar will not fire itself (a spawned copy only).
+void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
+    net::WeaponLaunchMsg m;
+    if (net::decode(data, len, m) != net::Status::Ok) return;
+    queue_check_epoch();
+    if (m.shooter_kind == static_cast<uint8_t>(net::KeyKind::Aircraft) && m.station < jet::kLoadoutStations) {
+        uint32_t sid = 0;
+        const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
+        if (shooter && sid != world_player_id()) {
+            const LaunchQueue::Offer o = g_queue.offer(shooter, fire_requested(shooter), data, len, sim_game_time());
+            if (o == LaunchQueue::Offer::Queued) return;
+            if (o == LaunchQueue::Offer::Full && log_milestone(++g_queue_full))
+                LOG("weapons: launch queue full (%llu so far); launch %u of peer %u replayed at once",
+                    static_cast<unsigned long long>(g_queue_full), static_cast<unsigned>(m.seq),
+                    static_cast<unsigned>(m.peer));
+        }
+    }
+    replay_launch(m, host_now);
+}
+
+void weapons_launch_tick(double host_now) {
+    queue_check_epoch();
+    g_queue.tick(sim_game_time(), fire_requested, [host_now](const QueuedLaunch& q) {
+        net::WeaponLaunchMsg m;
+        if (net::decode(q.data, q.len, m) != net::Status::Ok) return;
+        if (world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr) != q.avatar) return;
+        replay_launch(m, host_now);
+    });
+}
+
+bool weapons_launch_busy(const void* avatar) {
+    queue_check_epoch();
+    return g_queue.busy(avatar, fire_requested(avatar), sim_game_time());
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

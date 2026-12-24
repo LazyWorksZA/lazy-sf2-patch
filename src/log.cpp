@@ -1,6 +1,7 @@
 #include "log.h"
 
 #include "log_history_logic.h"
+#include "log_shared_logic.h"
 
 #include <windows.h>
 
@@ -18,7 +19,10 @@ namespace LazyWorks::SF2Patch::log {
 namespace {
 
 CRITICAL_SECTION g_lock;
-FILE* g_file = nullptr;
+FILE* g_file = nullptr;        // the exporter's own named log (open(name)): CRT buffer, flushed per line
+HANDLE g_handle = INVALID_HANDLE_VALUE;  // winmm's log (shared mode): every line is one WriteFile at the end of the file
+bool g_published = false;      // this module set LAZYSF2_LOG_PATH and clears it at close
+char g_line[16384];            // one formatted line; guarded by g_lock
 char g_history_note[512] = {};  // what the history step did, written as the first line(s) of the new log
 
 void note(const char* fmt, ...) {
@@ -117,9 +121,16 @@ bool can_write_existing(const wchar_t* path) {
 }
 
 void flush_history_note() {
-    if (!g_file || !g_history_note[0]) return;
-    std::fputs(g_history_note, g_file);
-    std::fflush(g_file);
+    if (g_handle == INVALID_HANDLE_VALUE || !g_history_note[0]) return;
+    const std::string note_text = to_crlf(g_history_note);
+    write_whole(g_handle, note_text.data(), note_text.size());
+}
+
+bool file_exists(const std::wstring& path) { return GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES; }
+
+/// <summary>Publishes the log path to the other modules of this process (see log_shared_logic.h).</summary>
+void publish(const std::wstring& path) {
+    g_published = SetEnvironmentVariableW(kLogPathVar, make_env_value(GetCurrentProcessId(), path).c_str()) != 0;
 }
 
 }  // namespace
@@ -137,23 +148,43 @@ std::wstring log_path(const std::wstring& path) {
     return L"%USERPROFILE%" + path.substr(n);
 }
 
-void open() {
+std::wstring log_file_path(const std::wstring& module_path, const wchar_t* name) {
+    const size_t slash = module_path.find_last_of(L'\\');
+    return slash == std::wstring::npos ? std::wstring(name) : module_path.substr(0, slash + 1) + name;
+}
+
+void open(const wchar_t* name) {
     InitializeCriticalSection(&g_lock);
 
     wchar_t path[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
+    DWORD n = GetModuleFileNameW(name ? nullptr : reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return;
-    wchar_t* slash = wcsrchr(path, L'\\');
-    if (!slash) return;
-    wcscpy_s(slash + 1, MAX_PATH - (slash + 1 - path), L"lazysf2.log");
+    const std::wstring file = log_file_path(path, name ? name : L"lazysf2.log");
+
+    if (name) {  // the exporter DLL: its own log in the exe folder, no history, no fallback
+        g_file = _wfsopen(file.c_str(), L"w", _SH_DENYNO);
+        return;
+    }
+
+    // Another module of this process (the netcode DLL, later) opened the log first: append to it, no history, no truncation.
+    {
+        std::wstring env(32768, L'\0');
+        env.resize(GetEnvironmentVariableW(kLogPathVar, env.data(), static_cast<DWORD>(env.size())));
+        const OpenDecision d = decide_open(env, GetCurrentProcessId(), file_exists);
+        if (d.append) {
+            g_handle = open_append(d.path.c_str());
+            if (g_handle != INVALID_HANDLE_VALUE) return;
+        }
+    }
 
     // Keep history only for the log this run will truncate: the game-folder one when it can be written.
-    const DWORD pa = GetFileAttributesW(path);
-    const bool game_log_kept = pa != INVALID_FILE_ATTRIBUTES && !(pa & FILE_ATTRIBUTE_READONLY) && can_write_existing(path);
-    if (game_log_kept) keep_history(path);
+    const DWORD pa = GetFileAttributesW(file.c_str());
+    const bool game_log_kept = pa != INVALID_FILE_ATTRIBUTES && !(pa & FILE_ATTRIBUTE_READONLY) && can_write_existing(file.c_str());
+    if (game_log_kept) keep_history(file.c_str());
 
-    g_file = _wfsopen(path, L"w", _SH_DENYNO);  // truncate on every start; readable while running
-    if (g_file) {
+    g_handle = create_truncated_append(file.c_str());  // truncate on every start; readable while running
+    if (g_handle != INVALID_HANDLE_VALUE) {
+        publish(file);
         flush_history_note();
         return;
     }
@@ -169,13 +200,13 @@ void open() {
     if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY) || (a & FILE_ATTRIBUTE_REPARSE_POINT)) return;
     const std::wstring fallback = dir + L"\\lazysf2.log";
     keep_history(fallback.c_str());
-    g_file = _wfsopen(fallback.c_str(), L"w", _SH_DENYNO);
-    if (!g_file) return;
+    g_handle = create_truncated_append(fallback.c_str());
+    if (g_handle == INVALID_HANDLE_VALUE) return;
+    publish(fallback);
     char why[512];
-    std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead", log_path(path).c_str(),
-                  static_cast<unsigned long>(err), log_path(fallback).c_str());
-    std::fprintf(g_file, "%s\n", why);
-    std::fflush(g_file);
+    const int wn = std::snprintf(why, sizeof(why), "log: %ls is not writable (error %lu); logging to %ls instead\r\n",
+                                 log_path(file).c_str(), static_cast<unsigned long>(err), log_path(fallback).c_str());
+    write_whole(g_handle, why, wn < 0 ? 0 : (static_cast<size_t>(wn) >= sizeof(why) ? sizeof(why) - 1 : static_cast<size_t>(wn)));
     flush_history_note();
 }
 
@@ -184,23 +215,38 @@ void close() {
         fclose(g_file);
         g_file = nullptr;
     }
+    if (g_handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(g_handle);
+        g_handle = INVALID_HANDLE_VALUE;
+    }
+    if (g_published) {
+        SetEnvironmentVariableW(kLogPathVar, nullptr);
+        g_published = false;
+    }
     DeleteCriticalSection(&g_lock);
 }
 
 void write(const char* fmt, ...) {
-    if (!g_file) return;
+    if (!g_file && g_handle == INVALID_HANDLE_VALUE) return;
     SYSTEMTIME t;
     GetLocalTime(&t);
 
     EnterCriticalSection(&g_lock);
-    fprintf(g_file, "%02u:%02u:%02u.%03u [%5lu] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
-            GetCurrentThreadId());
-    va_list args;
-    va_start(args, fmt);
-    vfprintf(g_file, fmt, args);
-    va_end(args);
-    fputc('\n', g_file);
-    fflush(g_file);
+    if (g_handle != INVALID_HANDLE_VALUE) {
+        va_list args;
+        va_start(args, fmt);
+        const size_t n = format_line_v(g_line, sizeof(g_line), t, GetCurrentThreadId(), fmt, args);
+        va_end(args);
+        write_whole(g_handle, g_line, n);
+    } else if (g_file) {
+        fprintf(g_file, "%02u:%02u:%02u.%03u [%5lu] ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds, GetCurrentThreadId());
+        va_list args;
+        va_start(args, fmt);
+        vfprintf(g_file, fmt, args);
+        va_end(args);
+        fputc('\n', g_file);
+        fflush(g_file);
+    }
     LeaveCriticalSection(&g_lock);
 }
 

@@ -54,6 +54,8 @@ public:
     /// done and then detaches it, because a join there can deadlock.
     /// </summary>
     void close(bool wait_and_detach);
+    /// <summary>close(false), then waits for the writer thread to drain and end (a flush at most). The end of a session; never from the loader lock.</summary>
+    void join();
 
     uint32_t dropped() const { return dropped_.load(std::memory_order_relaxed); }
     uint64_t bytes_written() const { return written_.load(std::memory_order_relaxed); }

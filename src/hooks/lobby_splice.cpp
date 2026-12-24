@@ -1,5 +1,6 @@
 #include "hooks/lobby_splice.h"
 
+#include "hooks/ini_edit.h"
 #include "lobby_ini.h"
 #include "lobby_popups_ini.h"
 
@@ -13,102 +14,11 @@
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
-std::wstring lower(const std::wstring& s) {
-    std::wstring out = s;
-    for (wchar_t& c : out) c = static_cast<wchar_t>(std::towlower(c));
-    return out;
-}
-
-// [begin, end) of a section's body: after its header line, up to the start of the next section's line.
-bool section_range(const std::wstring& t, const std::wstring& name, size_t& begin, size_t& end) {
-    const std::wstring header = L"[" + name + L"]";
-    size_t p = 0;
-    for (p = t.find(header); p != std::wstring::npos && p > 0 && t[p - 1] != L'\n'; p = t.find(header, p + 1)) {
-    }
-    if (p == std::wstring::npos) return false;
-    begin = t.find(L'\n', p);
-    if (begin == std::wstring::npos) return false;
-    ++begin;
-    end = t.find(L"\n[", begin);
-    end = (end == std::wstring::npos) ? t.size() : end + 1;
-    return true;
-}
-
-// Sets key=value in the section body [begin, end): replaces an existing value, else adds the line at the end.
-void set_key(std::wstring& t, size_t begin, size_t& end, const std::wstring& key, const std::wstring& value) {
-    const std::wstring prefix = lower(key) + L"=";
-    for (size_t p = begin; p < end;) {
-        size_t eol = t.find(L'\n', p);
-        if (eol == std::wstring::npos || eol > end) eol = end;
-        if (lower(t.substr(p, prefix.size())) == prefix) {
-            const size_t v = p + prefix.size();
-            size_t vend = t.find_first_of(L"\r\n", v);
-            if (vend == std::wstring::npos || vend > end) vend = end;
-            t.replace(v, vend - v, value);
-            end = end - (vend - v) + value.size();
-            return;
-        }
-        p = eol + 1;
-    }
-    std::wstring line = key + L"=" + value + L"\r\n";
-    if (end > 0 && t[end - 1] != L'\n') line.insert(0, L"\r\n");
-    t.insert(end, line);
-    end += line.size();
-}
+using ini_edit::lower;
+using ini_edit::section_range;
+using ini_edit::set_key;
 
 }  // namespace
-
-bool splice_main_screen_button(std::wstring& text) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"MultiplayerHotspot", b, e)) return false;
-    if (lower(t.substr(b, e - b)).find(L"destinationmenu=" + lower(kLobbyScreen)) == std::wstring::npos) return false;
-    set_key(t, b, e, L"Active", L"TRUE");
-    set_key(t, b, e, L"Enabled", L"TRUE");
-    // In the large style of the three above it, one more of their steps (74) below Campaign (790,404); Pilot Record
-    // and Options move down so their spacing stays even above EXIT, which stays at (894,654).
-    set_key(t, b, e, L"TextSetting", L"MainMenuText");
-    set_key(t, b, e, L"TextPosition", L"790,478");
-    for (const auto& [name, pos] : {std::pair{L"PilotRecordHotspot", L"790,545"}, std::pair{L"OptionsHotspot", L"790,600"}}) {
-        if (section_range(t, name, b, e)) set_key(t, b, e, L"TextPosition", pos);
-    }
-    text = std::move(t);
-    return true;
-}
-
-bool splice_single_mission_for_lobby(std::wstring& text) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"CancelButton", b, e)) return false;
-    set_key(t, b, e, L"DestinationMenu", kLobbyHostScreen);
-    text = std::move(t);
-    return true;
-}
-
-namespace {
-int add_return_item(std::wstring& t, const wchar_t* screen, bool host);  // below
-}  // namespace
-
-int splice_debrief_for_lobby(std::wstring& text, bool host) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    if (!section_range(t, L"ExitButton", b, e) || !section_range(t, L"ReflyButton", b, e)) return 0;  // Refly must hide
-    const int id = add_return_item(t, L"DebriefScreen", host);
-    if (!id || !section_range(t, L"ExitButton", b, e)) return 0;
-    set_key(t, b, e, L"DestinationMenu", host ? kLobbyHostScreen : kLobbyJoinScreen);
-    section_range(t, L"ReflyButton", b, e);
-    set_key(t, b, e, L"Active", L"FALSE");
-    set_key(t, b, e, L"Enabled", L"FALSE");
-    set_key(t, b, e, L"TextPosition", L"4000,4000");
-    if (section_range(t, L"MissionEditorButton", b, e)) {
-        set_key(t, b, e, L"Active", L"FALSE");
-        set_key(t, b, e, L"Enabled", L"FALSE");
-        set_key(t, b, e, L"Position", L"4000,4000");
-        set_key(t, b, e, L"DestinationMenu", L"DebriefScreen");
-    }
-    text = std::move(t);
-    return id;
-}
 
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item) {
     size_t b = 0, e = 0;
@@ -126,58 +36,6 @@ int screen_item_number(const std::wstring& text, const wchar_t* screen, const wc
     return 0;
 }
 
-namespace {
-
-// Adds the hidden [LazyLobbyReturn] TEXTBUTTON (to the host or join screen) as the screen's next MenuItem; returns
-// its number, or 0 (t untouched) if the screen section is not as expected.
-int add_return_item(std::wstring& t, const wchar_t* screen, bool host) {
-    size_t b = 0, e = 0;
-    if (!section_range(t, screen, b, e) || lower(t).find(L"[lazylobbyreturn]") != std::wstring::npos) return 0;
-    // The next free MenuItem number of the screen, and the line after its last MenuItem line.
-    int max_id = 0;
-    size_t ins = b;
-    for (size_t p = t.find(L"MenuItem", b); p != std::wstring::npos && p < e; p = t.find(L"MenuItem", p + 8)) {
-        if (p > 0 && t[p - 1] != L'\n') continue;
-        int id = 0;
-        if (swscanf_s(t.c_str() + p, L"MenuItem%d=", &id) != 1) continue;
-        if (id > max_id) max_id = id;
-        const size_t eol = t.find(L'\n', p);
-        ins = (eol == std::wstring::npos) ? t.size() : eol + 1;
-    }
-    if (max_id <= 0 || max_id > 998) return 0;
-    const int id = max_id + 1;
-    wchar_t line[64];
-    swprintf_s(line, L"MenuItem%03d=LazyLobbyReturn\r\n", id);
-    t.insert(ins, line);
-    if (!t.empty() && t.back() != L'\n') t += L"\r\n";
-    t += L"\r\n[LazyLobbyReturn]\r\n"
-         L"MenuItemType=TEXTBUTTON\r\n"
-         L"DestinationMenu=";
-    t += host ? kLobbyHostScreen : kLobbyJoinScreen;
-    t += L"\r\n"
-         L"TextSetting=LargerTextLeft\r\n"
-         L"ButtonSetting=MenuButtonSetting\r\n"
-         L"TextStringID=TXT_LAZY_LOBBY_BLANK\r\n"
-         L"TextPosition=-200,-200\r\n"
-         L"Active=FALSE\r\n"
-         L"Enabled=FALSE\r\n";
-    return id;
-}
-
-}  // namespace
-
-int splice_hangar_for_lobby(std::wstring& text, bool host) {
-    std::wstring t = text;
-    size_t b = 0, e = 0;
-    const int id = add_return_item(t, L"HangarScreen", host);
-    if (!id) return 0;
-    if (section_range(t, L"FlyButton", b, e)) {
-        set_key(t, b, e, L"TextStringID", host ? L"TXT_LAZY_LOBBY_DONE" : L"TXT_LAZY_LOBBY_READY");
-        set_key(t, b, e, L"InfoTextStringID", host ? L"TXT_LAZY_LOBBY_DONE_INFO" : L"TXT_LAZY_LOBBY_HANGAR_READY");
-    }
-    text = std::move(t);
-    return id;
-}
 
 static std::wstring widen_crlf(const char* text) {
     std::wstring out;
@@ -483,85 +341,12 @@ bool brief_has_info_text(int item) {
     return item >= b.kNewWp && item <= b.kZoomOut;
 }
 
-const LobbyItemNumbers& lobby_items() { return items_store(); }
-void set_lobby_items(const LobbyItemNumbers& items) { items_store() = items; }
-
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
-                         std::wstring* why) {
-    auto fail = [&](const std::wstring& reason) {
-        if (why) *why = reason;
-        return false;
-    };
-    static const wchar_t* const kScreens[] = {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyBriefScreen};
-    const std::wstring low = lower(text);
-    for (const wchar_t* s : kScreens) {
-        if (low.find(L"[" + lower(s) + L"]") != std::wstring::npos) return fail(L"MenuSystem.ini already defines [" + std::wstring(s) + L"]");
-    }
-    // The ini value runs to the end of the line, and MenuSystem treats a name with ':' as an absolute path.
-    if (menu_code_dll.size() < 4 || menu_code_dll.size() > 200 || menu_code_dll[1] != L':' ||
-        menu_code_dll.find_first_of(L"\r\n;[]") != std::wstring::npos) {
-        return fail(L"the mod path is unusable in an ini value");
-    }
-    if (lobby_ini.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
-    const std::wstring low_ini = lower(lobby_ini);
-    {
-        // Any section the built-in popups define would make mod_screen refuse its whole splice (the Head Tracking popup with it).
-        const std::wstring popups = lobby_popups_ini();
-        for (size_t p = popups.find(L'['); p != std::wstring::npos; p = popups.find(L'[', p + 1)) {
-            if (p > 0 && popups[p - 1] != L'\n') continue;
-            const size_t e = popups.find(L']', p);
-            if (e == std::wstring::npos) break;
-            const std::wstring name = popups.substr(p + 1, e - p - 1);
-            if (low_ini.find(L"[" + lower(name.c_str()) + L"]") != std::wstring::npos) {
-                return fail(L"the briefing popups are built in now; remove [" + name + L"] and the other popup sections from the file");
-            }
-        }
-    }
-    std::wstring add = lobby_ini;
-    if (!add.empty() && add.back() != L'\n') add += L"\r\n";
-    for (const wchar_t* s : kScreens) {
-        size_t b = 0, e = 0;
-        if (!section_range(add, s, b, e)) return fail(L"the screen [" + std::wstring(s) + L"] is missing");
-        set_key(add, b, e, L"MenuCodeDLL", menu_code_dll);
-    }
-    // The system-menu icon opens the stock SystemPopupMenu: without that section in the text being read, its MenuItem lines go.
-    if (low.find(L"[systempopupmenu]") == std::wstring::npos) {
-        for (const wchar_t* s : kScreens) {
-            const int n = screen_item_number(add, s, kLobbySystemMenuItem);
-            size_t b = 0, e = 0;
-            if (n <= 0 || !section_range(add, s, b, e)) continue;
-            wchar_t line[40];
-            swprintf_s(line, L"MenuItem%03d=", n);
-            const size_t at = add.find(std::wstring(line) + kLobbySystemMenuItem, b);
-            if (at != std::wstring::npos && at < e) add.erase(at, add.find(L'\n', at) + 1 - at);
-        }
-    }
-    LobbyItemNumbers found;
-    std::wstring missing;
-    if (!resolve_lobby_items(add, found, &missing)) return fail(L"item " + missing + L" is missing or out of order");
-    // A MenuItem line naming no section may break the game's loader.
-    for (const wchar_t* s : kScreens) {
-        size_t b = 0, e = 0;
-        section_range(add, s, b, e);
-        for (size_t p = add.find(L"MenuItem", b); p != std::wstring::npos && p < e; p = add.find(L"MenuItem", p + 8)) {
-            if (p > 0 && add[p - 1] != L'\n') continue;
-            int id = 0;
-            if (swscanf_s(add.c_str() + p, L"MenuItem%d=", &id) != 1) continue;
-            const size_t v = add.find(L'=', p) + 1;
-            size_t eol = add.find_first_of(L"\r\n", v);
-            if (eol == std::wstring::npos) eol = add.size();
-            const std::wstring name = add.substr(v, eol - v);
-            size_t sb = 0, se = 0;
-            if (name.empty() || !section_range(add, name, sb, se)) {
-                return fail(L"item " + name + L" of [" + std::wstring(s) + L"] has no section");
-            }
-        }
-    }
-    if (add.size() > static_cast<size_t>(kLobbySpliceBudget)) return fail(L"the text is over the size budget");
-    if (!text.empty() && text.back() != L'\n') text += L"\r\n";
-    text += add;
-    if (items) *items = found;
-    return true;
+static void (*g_layout_loader)() = nullptr;
+void set_lobby_layout_loader(void (*loader)()) { g_layout_loader = loader; }
+const LobbyItemNumbers& lobby_items() {
+    if (g_layout_loader) g_layout_loader();
+    return items_store();
 }
+void set_lobby_items(const LobbyItemNumbers& items) { items_store() = items; }
 
 }  // namespace LazyWorks::SF2Patch::hooks

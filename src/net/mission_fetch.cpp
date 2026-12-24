@@ -25,15 +25,18 @@ constexpr uint64_t kConnectMs = 5000, kRetryMs = 5000, kSilenceMs = 10000;
 
 bool MissionFetch::start(const char* host, uint16_t port, uint32_t tag, const AuthClient& auth, LogFn log,
                          uint32_t poll_ms) {
-    if (state_.load() != State::Idle || !host || !*host || port == 0 || tag == 0 || !auth.has_password()) return false;
+    if (!host || !*host || port == 0 || tag == 0 || !auth.has_password()) return false;
+    // One caller takes the Idle slot, atomically; the others (and a fetch that ran or failed) get false. The lock keeps
+    // stop() from reading the thread while it is being created.
+    std::lock_guard<std::mutex> lock(thread_mx_);
+    State idle = State::Idle;
+    if (!state_.compare_exchange_strong(idle, State::Running, std::memory_order_acq_rel) || thread_.joinable()) return false;
     auth_ = auth;
     host_ = host;
     port_ = port;
     tag_ = tag;
     poll_ms_ = poll_ms ? poll_ms : 5000;
     log_ = log;
-    stop_.store(false);
-    state_.store(State::Running, std::memory_order_release);
     try {
         thread_ = std::thread([this] { run(); });
     } catch (...) {
@@ -141,6 +144,7 @@ void MissionFetch::leave(int wait_ms) {
 
 void MissionFetch::stop() {
     stop_.store(true);
+    std::lock_guard<std::mutex> lock(thread_mx_);
     if (thread_.joinable()) thread_.join();
 }
 
@@ -332,6 +336,7 @@ void MissionFetch::run() {
                 } else if (!wt && n >= sizeof(Header) && d[0] == 'L' && d[1] == 'Z' && d[2] != kVersion) {
                     say("net: mission fetch: the host speaks protocol v%u (this client is v%u); not asking again",
                         static_cast<unsigned>(d[2]), static_cast<unsigned>(kVersion));
+                    host_version_.store(d[2], std::memory_order_release);
                     refused = true;
                 } else if (!proved) {
                     // An offer, a chunk or anything else from a host that has not proven the password: unread.

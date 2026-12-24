@@ -121,7 +121,39 @@ std::vector<std::wstring> lobby_geometry_keys();
 /// <summary>The section text (header and one `Key=value` line per field, CRLF) for `g`; parse_lobby_geometry reads it back.</summary>
 std::wstring lobby_geometry_section(const LobbyGeometry& g);
 
-/// <summary>The geometry of the layout the last successful splice used (the defaults before any). Menu thread only.</summary>
+/// <summary>The lobby layout in use: the item numbers of the screens and the geometry (positions, sizes, colours), with where
+/// they came from.</summary>
+struct LobbyLayout {
+    LobbyItemNumbers items;
+    LobbyGeometry geometry;
+    std::wstring ini;          // the prepared ini text they were read from
+    bool from_file = false;    // the player's LazySF2Lobby.ini was usable and is what was used
+    std::wstring failure;      // why the file was not used (empty: no file, or it was used)
+};
+
+/// <summary>
+/// The layout for a LazySF2Lobby.ini given as bytes (null: no file): the file when its screens and items check out as the
+/// MenuSystem.ini splice checks them (same function, against a stock-like text), else the built-in layout, and the reason. A geometry
+/// key that is missing or bad keeps its default and is added to `*defaulted`. Pure: no file, no log.
+/// </summary>
+LobbyLayout lobby_layout_resolve(const std::vector<uint8_t>* override_file, std::vector<std::wstring>* defaulted = nullptr);
+
+enum class OverrideRead { Absent, Ok, Failed };
+/// <summary>Reads LazySF2Lobby.ini of the mod's Menu folder (at most 1 MB). Absent when there is none; Failed sets `why`.</summary>
+OverrideRead read_lobby_override(std::vector<uint8_t>& bytes, std::wstring& why);
+
+/// <summary>Logs a LazySF2Lobby.ini that is not used, once per reason. Shared by the file-hook splice and lobby_layout_ensure.</summary>
+void log_lobby_override_failure(const std::wstring& why);
+/// <summary>Logs where the layout comes from, when the source changes.</summary>
+void log_lobby_layout_source(bool from_file);
+/// <summary>Reads [LazySF2LobbyLayout] of `ini` into the geometry in use; a key that is missing or bad keeps its default, logged once per key per process.</summary>
+void set_lobby_geometry_from(const std::wstring& ini);
+
+/// <summary>Makes the layout ready: once per process, before the first accessor answers, unless a splice already set it. Reads the
+/// player's LazySF2Lobby.ini, so it needs no MenuSystem.ini read to have happened. Menu thread only.</summary>
+void lobby_layout_ensure();
+
+/// <summary>The geometry in use (ready at first use, see lobby_layout_ensure). Menu thread only.</summary>
 const LobbyGeometry& lobby_geometry();
 void set_lobby_geometry(const LobbyGeometry& g);
 

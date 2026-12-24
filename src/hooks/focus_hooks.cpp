@@ -16,6 +16,7 @@
 #include "hooks/focus_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/session_probe.h"
 #include "hooks/modal_pump_logic.h"
 #include "log.h"
 
@@ -60,7 +61,7 @@ bool g_pump_hooked = false;  // set once in DllMain; without it a minimised wind
 /// (window thread; must stay cheap). Outside a session no config is read and nothing is logged.
 /// </summary>
 bool focus_keep_running_reason() {
-    if (!net_session_active()) return false;
+    if (!session_live()) return false;
     if (session_reason(true, config::background_sim())) return true;
     static std::atomic<bool> logged{false};
     if (!logged.exchange(true)) LOG("focus: background simulation off (LAZYSF2_BG_SIM=0): no session reason");

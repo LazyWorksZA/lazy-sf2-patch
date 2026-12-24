@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -25,8 +26,18 @@
 #include <thread>
 #include <vector>
 
+#include "test_runner.h"
+#include "hooks/mp_hooks.h"
+#include "hooks/session_pin.h"
 #include "hooks/player_epoch.h"
 #include "log_history_logic.h"
+#include "log_shared_logic.h"
+#include "netdll_logic.h"
+#include "netdll_lifecycle.h"
+#include "netdll_modules.h"
+#include "hooks/session_netdll.h"
+#include "hooks/lobby_build_line.h"
+#include "net/module_thread.h"
 #include "acmi/acmi_convert.h"
 #include "acmi/net_report.h"
 #include "acmi/acmi_format.h"
@@ -37,12 +48,16 @@
 #include "text_codec.h"
 #include "acmi/ground_table.h"
 #include "acmi/acmi_zip.h"
+#include "acmi/object_ids.h"
 #include "acmi/tacview_core.h"
 #include "acmi/tacview_terrain.h"
 #include "acmi/tacview_writer.h"
+#include "log.h"
 #include "acmi/terrain_texture.h"
+#include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/traffic_line.h"
+#include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
@@ -51,6 +66,8 @@
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/network_layer_logic.h"
+#include "hooks/lobby_cat.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/lobby_picker.h"
 #include "hooks/lobby_brief.h"
@@ -59,6 +76,7 @@
 #include "hooks/brief_map.h"
 #include "hooks/route_absorb.h"
 #include "hooks/route_check.h"
+#include "hooks/brief_leave.h"
 #include "hooks/brief_modal.h"
 #include "hooks/brief_v2_state.h"
 #include "hooks/map_tips.h"
@@ -69,16 +87,22 @@
 #include "hooks/route_wire.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
-#include "hooks/probe_snap_logic.h"
+#include "hooks/loadout_stores_logic.h"
+#include "hooks/launch_queue_logic.h"
+#include "hooks/probe_keys_logic.h"
+#include "probe_dir.h"
 #include "hooks/world_walk_logic.h"
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
+#include "exporter_key.h"
+#include "exporter/recorder_session_logic.h"
 #include "hooks/aircraft_side.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/cursor_clip_logic.h"
 #include "hooks/flip_logic.h"
 #include "hooks/focus_logic.h"
+#include "hooks/session_probe.h"
 #include "hooks/remote_avatar_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/modal_pump_logic.h"
@@ -90,7 +114,6 @@
 #include "hooks/draw_range_logic.h"
 #include "hooks/tile_caps_logic.h"
 #include "hooks/smart_scale_logic.h"
-#include "hooks/bench_lineup_logic.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
 #include "hooks/head_fov_logic.h"
@@ -101,6 +124,7 @@
 #include "config_parse.h"
 #include "bot_client.h"
 #include "bot_serve.h"
+#include "look_log.h"
 #include "net/receiver_math.h"
 #include "net/rate_policy.h"
 #include "net/remote_jet.h"
@@ -114,6 +138,8 @@
 #include "net/client_core.h"
 #include "net/client_logic.h"
 #include "hooks/esc_gate.h"
+#include "hooks/text_service_logic.h"
+#include "hooks/pilot_look_logic.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
 #include "net/protocol.h"
@@ -149,6 +175,7 @@ AuthClient test_auth() { return AuthClient(kTestPassword); }
 namespace {
 
 int g_fail = 0;
+int g_checks = 0;                    // every check made, passed or not
 const auto g_run_start = std::chrono::steady_clock::now();
 // LAZYSF2_TEST_VERBOSE=1 prints the context notes as they are taken; otherwise only a failed check shows them.
 const bool g_verbose = [] {
@@ -228,6 +255,7 @@ void root_cause(const char* fmt, ...) {
 }
 
 void expect(bool ok, const char* what, std::source_location loc = std::source_location::current()) {
+    ++g_checks;
     if (ok) {
         std::printf("  [ok] %s\n", what);
         return;
@@ -258,6 +286,7 @@ void print_failures() {
 
 int finish() {
     print_failures();
+    std::printf("%d checks, %.1f s\n", g_checks, run_seconds());
     std::printf(g_fail ? "FAILED (%d)\n" : "ALL PASSED\n", g_fail);
     return g_fail ? 1 : 0;
 }
@@ -929,7 +958,7 @@ void host_core_tests() {
     expect(!gone.empty() && gone[0].kind == HostEvent::Disconnect && gone[0].reason == 1 && secs >= 4.5 && secs < 12.0,
            "a silent client times out after about 5 s, by the core's timer (reason 1)");
 
-    core.stop(false);
+    core.stop();
     expect(core.state() == HostCore::State::Idle, "stopped cleanly");
 }
 
@@ -1362,7 +1391,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     out.wall = secs();
     out.first_state_at = first_state_at;
     out.port = core.port();
-    core.stop(false);
+    core.stop();
     return out;
 }
 
@@ -1594,7 +1623,7 @@ void bot_loopback_tests() {
             for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (core.state() == HostCore::State::Running) kicked = timed("127.0.0.1:" + std::to_string(core.port()));
-            core.stop(false);
+            core.stop();
         }
         tprintf("  quiet hosts: no listener %d/%.1f s; no Welcome %d/%.1f s; silent after Welcome %d/%.1f s; kicked by the core "
                     "%d/%.1f s\n",
@@ -1894,6 +1923,18 @@ void stream_tests() {
         StreamStatus end3 = StreamStatus::Ok;
         while ((end3 = r3.next(rc3)) == StreamStatus::Ok) ++n3;
         expect(ok3 && end3 == StreamStatus::End && n3 + dropped == 200000, "written + dropped = recorded; the file is valid");
+    }
+    {  // join(): the end of multiplayer closes the writer completely, so that it can be deleted without a detached thread
+        auto w4 = std::make_unique<StreamWriter>();
+        expect(w4->open(dir.c_str(), 0, nullptr, stream_log), "fourth open");
+        const StateMsg s = make_state(0, 1, 1);
+        const size_t n = encode(s, buf, sizeof(buf));
+        for (int i = 0; i < 100; ++i) w4->record(StreamKind::HostState, i, buf, n);
+        w4->join();
+        expect(!w4->is_open() && w4->bytes_written() > sizeof(StreamHeader), "join: the writer has drained and closed the file");
+        expect(DeleteFileW((dir + L"\\stream_004.lzst").c_str()) != 0, "join: the file is closed (it can be deleted)");
+        w4->join();  // again: nothing to do
+        w4.reset();  // the destructor finds no thread
     }
     remove_dir(dir);
 }
@@ -2231,22 +2272,6 @@ void draw_range_logic_tests() {
     using LazyWorks::SF2Patch::config::DrawRange;
     std::printf("draw range logic\n");
     const float focal = 2217.0f, fg = 12452.0f, cap = 55000.0f * 55000.0f;
-    {
-        const double pi = 3.14159265358979323846;
-        double xy[2], hd;
-        dr::vantage_point(0, 0, 15000, 0, xy, &hd);
-        expect(std::fabs(xy[0]) < 1e-6 && std::fabs(xy[1] - 15000) < 1e-6 && std::fabs(std::fabs(hd) - pi) < 1e-9,
-               "vantage: heading 0 -> north of the area, facing south");
-        dr::vantage_point(0, 0, 15000, pi / 2, xy, &hd);
-        expect(std::fabs(xy[0] - 15000) < 1e-6 && std::fabs(xy[1]) < 1e-6 && std::fabs(hd + pi / 2) < 1e-9,
-               "vantage: heading 90 -> east of the area, facing west");
-        dr::vantage_point(1000, 2000, 25000, pi, xy, &hd);
-        expect(std::fabs(xy[0] - 1000) < 1e-6 && std::fabs(xy[1] + 23000) < 1e-6 && std::fabs(hd) < 1e-9,
-               "vantage: offset area, heading 180 -> south, facing north");
-        expect(dr::kVantageDistances[0] == 15000.0 && dr::kVantageDistances[1] == 25000.0 && dr::kVantageDistances[2] == 40000.0 &&
-                   dr::kVantageAltitude == 3000.0,
-               "vantage: constants");
-    }
     expect(!dr::precheck(DrawRange::Stock, false, 1e6f, 1e12f, 10, focal, fg), "draw range: Stock, stock fails -> false");
     expect(dr::precheck(DrawRange::Stock, true, 1e12f, 0, 0, 0, fg), "draw range: Stock, stock passes -> true");
     expect(dr::precheck(DrawRange::Far, false, 14000.0f * 14000.0f, cap, 10, focal, fg), "draw range: Far 14 km r10 passes");
@@ -2699,6 +2724,10 @@ void cursor_clip_tests() {
     expect(clipping == 1, "clip: exactly one of 32 combinations clips");
 }
 
+namespace LazyWorks::SF2Patch::hooks {
+bool default_session_provider() { return false; }  // the winmm default needs the multiplayer group; the test never uses it
+}
+
 void focus_session_tests() {
     using LazyWorks::SF2Patch::config::DisplayMode;
     namespace h = LazyWorks::SF2Patch::hooks;
@@ -2718,6 +2747,16 @@ void focus_session_tests() {
         if (v) expect(m == 1 + 2 + 4, "bg sim: only one input combination keeps running");
     }
     expect(keeping == 1, "bg sim: exactly one of 8 combinations keeps running (BackgroundMode Pause)");
+
+    // The decision follows the injected session provider (session_live), the way focus_keep_running_reason uses it.
+    static bool g_fake = false;
+    const auto prev = h::set_session_provider([]() { return g_fake; });
+    g_fake = false;
+    expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::NoReason, "session probe: provider false -> stock pause");
+    g_fake = true;
+    expect(h::bg_decision(false, h::session_reason(h::session_live(), true), B) == h::BgDecision::KeepRunning, "session probe: provider true -> keep running");
+    h::set_session_provider(prev);
+    expect(h::set_session_provider(prev) == prev, "session probe: provider restored");
 }
 
 void tracker_logic_tests() {
@@ -2725,11 +2764,9 @@ void tracker_logic_tests() {
     using LazyWorks::SF2Patch::hooks::classify_side;
     using LazyWorks::SF2Patch::hooks::tracking_wanted;
     tprintf("tracker logic\n");
-    // The enable rule: hooks only if the probe is on or Tacview Recording is on.
-    expect(!tracking_wanted(false, false), "enable rule: neither client -> nothing hooked");
-    expect(tracking_wanted(true, false), "enable rule: probe -> hooked");
-    expect(tracking_wanted(false, true), "enable rule: Tacview Recording -> hooked");
-    expect(tracking_wanted(true, true), "enable rule: both -> hooked");
+    // The enable rule: hooks only while a lobby session is open.
+    expect(!tracking_wanted(false), "enable rule: no session -> nothing hooked");
+    expect(tracking_wanted(true), "enable rule: session -> hooked");
     // Side classification against three single-bit masks.
     const uint32_t fr = 0x100, en = 0x200, ne = 0x400;
     expect(classify_side(0x1 | fr, fr, en, ne) == AircraftSide::Friendly, "side: friendly bit");
@@ -3365,6 +3402,28 @@ void tacview_tests() {
         s = ground_step(m, 0x2000, true, -1, next);
         s = ground_step(m, 0x3000, false, 5, next);
         expect(!s.destroyed && !m.live, "ground identity: a replaced object gives no event");
+
+        {  // a finished object is reported once, only if the walk gave it an id before
+            using LazyWorks::SF2Patch::acmi::ObjectIds;
+            using LazyWorks::SF2Patch::acmi::SlotKey;
+            ObjectIds ids;
+            int dummy1 = 0, dummy2 = 0;
+            const SlotKey k{1, 4, &dummy1};
+            bool inactive = false;
+            const uint64_t id = walk_slot_id(ids, k, true, &inactive);
+            expect(id == 1 && !inactive, "walk inactive: an active object gets an id");
+            ids.end_sample([](uint64_t) {});
+            const uint64_t again = walk_slot_id(ids, k, false, &inactive);
+            expect(again == id && inactive, "walk inactive: seen then inactive reports the same id, marked inactive");
+            ids.end_sample([](uint64_t) {});
+            expect(walk_slot_id(ids, k, false, &inactive) == 0, "walk inactive: nothing after the one report");
+            ids.end_sample([](uint64_t) {});
+            ObjectIds fresh;
+            expect(walk_slot_id(fresh, k, false, &inactive) == 0, "walk inactive: never seen and inactive gives nothing");
+            const uint64_t reuse = walk_slot_id(ids, k, true, &inactive);
+            expect(reuse != 0 && reuse != id && !inactive, "walk inactive: active again in the same slot gets a new id");
+            (void)dummy2;
+        }
 
         uint64_t cm_next = 1;
         SlotMem c;
@@ -4049,40 +4108,12 @@ void lobby_ini_tests() {
     expect(eq, "lobby_items_default: every resolved item number equals today's constant");
     expect(lobby_items().brief.kNewWp == BI::kNewWp && lobby_items().connect.kStatus == lobby_item::kStatus, "lobby_items() starts as the default's numbers");
 
-    // lobby_ini_forces_menu_code
-    std::wstring other = prepared;
-    for (size_t p = other.find(kLobbyMenuCodeToken); p != std::wstring::npos; p = other.find(kLobbyMenuCodeToken, p + 1))
-        other.replace(p, std::wstring(kLobbyMenuCodeToken).size(), L"X");
-    expect(count(other, L"MenuCodeDLL=X\r\n") == 4, "the override carries its own MenuCodeDLL in all four screens");
-    const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n";
-    std::wstring s = sys, why;
-    LobbyItemNumbers got;
-    expect(splice_lobby_screen(s, dll, other, &got, &why), "lobby_ini_forces_menu_code: the override splices");
-    expect(count(s, L"MenuCodeDLL=" + dll + L"\r\n") == 4 && s.find(L"MenuCodeDLL=X") == std::wstring::npos,
-           "the spliced text has the mod's menu code in each of the four screens and none of the override's");
-    expect(got.brief.kNewWp == BI::kNewWp && got.host.kHostBriefing == session_item::kHostBriefing, "the splice returns the item numbers");
-    std::wstring bare = sys;
-    expect(splice_lobby_screen(bare, dll, prepared, nullptr, nullptr), "a null items and why are fine");
-    {  // lobby_system_menu_conditional: the icon is the last item of the four full screens, and only with [SystemPopupMenu] to open
-        std::wstring with = sys + L"\r\n[SystemPopupMenu]\r\nMenuType=PULLDOWN_MENU\r\n", without = sys;
-        LobbyItemNumbers w, wo;
-        expect(splice_lobby_screen(with, dll, prepared, &w, nullptr) && splice_lobby_screen(without, dll, prepared, &wo, nullptr),
-               "lobby_system_menu_conditional: both splice");
-        expect(count(with, L"=LazyLobbySystemMenu\r\n") == 4 && count(without, L"=LazyLobbySystemMenu\r\n") == 0,
-               "the four full screens list the icon with the popup section, and none without it");
-        expect(w.connect.kSysMenu == lobby_item::kCount + 1 && w.host.kSysMenu == session_item::kDiffOn + 1 &&
-                   w.join.kSysMenu == session_item::kDiffLine + 1 && w.brief.kSysMenu == BI::kCount + 1,
-               "the icon is last on each screen, so no other number moves");
-        expect(wo.connect.kSysMenu == 0 && wo.host.kSysMenu == 0 && wo.join.kSysMenu == 0 && wo.brief.kSysMenu == 0 &&
-                   wo.brief.kNewWp == BI::kNewWp && wo.connect.kBack == lobby_item::kBack,
-               "without the popup section the icon is 0 and the other numbers are unchanged");
+    {   // lobby_system_menu_item: the icon is the last, optional item of each full screen
         LobbyItemNumbers d;
-        expect(resolve_lobby_items(prepared, d, nullptr) && d.connect.kSysMenu == lobby_item::kCount + 1, "the default ini resolves the icon as an optional item");
+        expect(resolve_lobby_items(prepared, d, nullptr) && d.connect.kSysMenu == lobby_item::kCount + 1 && d.host.kSysMenu == session_item::kDiffOn + 1 &&
+                   d.join.kSysMenu == session_item::kDiffLine + 1 && d.brief.kSysMenu == BI::kCount + 1,
+               "the default ini resolves the system menu icon as the last item of each full screen, so no other number moves");
     }
-    std::wstring nokey = prepared;  // a screen without a MenuCodeDLL line gets one
-    for (size_t p = nokey.find(L"MenuCodeDLL="); p != std::wstring::npos; p = nokey.find(L"MenuCodeDLL=", p)) nokey.erase(p, nokey.find(L"\r\n", p) + 2 - p);
-    std::wstring added = sys;
-    expect(splice_lobby_screen(added, dll, nokey, nullptr, nullptr) && count(added, L"MenuCodeDLL=" + dll + L"\r\n") == 4, "a missing MenuCodeDLL line is added");
 
     // lobby_ini_missing_item_falls_back
     std::wstring gone = prepared;
@@ -4092,50 +4123,15 @@ void lobby_ini_tests() {
     expect(sb != std::wstring::npos && se != std::wstring::npos && line != std::wstring::npos, "the default has the status item");
     gone.erase(sb + 2, se - sb);
     gone.erase(gone.find(L"MenuItem011=LazyLobbyStatus\r\n"), 29);
-    std::wstring t = sys;
-    why.clear();
-    expect(!splice_lobby_screen(t, dll, gone, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
-           "lobby_ini_missing_item_falls_back: a missing item rejects the override and names it");
     expect(!resolve_lobby_items(gone, it, &missing) && missing == L"LazyLobbyStatus", "resolve_lobby_items names the missing item");
-
-    // lobby_ini_missing_item_section: the MenuItem line stays, its section goes
-    std::wstring nosect = prepared;
-    const size_t nb = nosect.find(L"\r\n[LazyLobbyStatus]\r\n");
-    const size_t ne = nosect.find(L"\r\n\r\n", nb + 2);
-    expect(nb != std::wstring::npos && ne != std::wstring::npos, "the default has the status section");
-    nosect.erase(nb + 2, ne - nb);
-    t = sys;
-    why.clear();
-    expect(!splice_lobby_screen(t, dll, nosect, nullptr, &why) && t == sys && why.find(L"LazyLobbyStatus") != std::wstring::npos,
-           "lobby_ini_missing_item_section: a MenuItem line without its section rejects the override and names it");
 
     // lobby_ini_range_order
     const std::wstring swapped = swap_names(prepared, L"LazyHostRowLabel1Own", L"LazyHostRowLabel1Other");
     expect(!swapped.empty(), "the default has the seat row names");
-    t = sys;
-    why.clear();
-    expect(!splice_lobby_screen(t, dll, swapped, nullptr, &why) && t == sys && !why.empty(), "lobby_ini_range_order: two seat-row names swapped reject the override");
+    expect(!resolve_lobby_items(swapped, it, &missing) && !missing.empty(), "lobby_ini_range_order: two seat-row names swapped do not resolve");
     const std::wstring swapped_tabs = swap_names(prepared, L"LazyBriefV2Tab1", L"LazyBriefV2Tab2");
-    t = sys;
-    expect(!swapped_tabs.empty() && !splice_lobby_screen(t, dll, swapped_tabs, nullptr, nullptr), "the brief's tab range must stay in order");
+    expect(!swapped_tabs.empty() && !resolve_lobby_items(swapped_tabs, it, nullptr), "the brief's tab range must stay in order");
 
-    // lobby_ini_over_budget
-    t = sys;
-    why.clear();
-    expect(!splice_lobby_screen(t, dll, prepared + std::wstring(100001, L' '), nullptr, &why) && t == sys && !why.empty(),
-           "lobby_ini_over_budget: text over the budget is refused");
-    // a section missing
-    std::wstring nosec = prepared;
-    nosec.replace(nosec.find(L"[LazyBriefV2Back]"), 17, L"[LazyBriefV2Backx]");
-    t = sys;
-    expect(!splice_lobby_screen(t, dll, nosec, nullptr, nullptr), "a renamed item section leaves its MenuItem line without one: refused");
-    t = sys;
-    expect(splice_lobby_screen(t, dll, prepared + L"[Unused]\r\nX=1\r\n", nullptr, nullptr), "a stray section nothing names is harmless");
-    std::wstring noscreen = prepared;
-    noscreen.replace(noscreen.find(L"[LazyLobbyBriefScreen]"), 22, L"[LazyLobbyBriefScreeX]");
-    t = sys;
-    why.clear();
-    expect(!splice_lobby_screen(t, dll, noscreen, nullptr, &why) && why.find(L"LazyLobbyBriefScreen") != std::wstring::npos, "a missing screen section is named");
 
     {   // The briefing popups: a built-in text of their own.
         const std::wstring pop = lobby_popups_ini();
@@ -4190,15 +4186,6 @@ void lobby_ini_tests() {
         };
         expect(carries(L"LazyLobbyBriefPopup") && carries(L"LazyLobbyBriefChanges"), "lobby_popups_splice: both popups carry MenuCodeDLL");
 
-        t = sys;
-        const std::wstring with_popup = prepared + L"\r\n[LazyLobbyBriefPopup]\r\nMenuType=POPUP_MENU\r\n";
-        why.clear();
-        expect(!splice_lobby_screen(t, dll, with_popup, nullptr, &why) && why.find(L"LazyLobbyBriefPopup") != std::wstring::npos && t == sys,
-               "lobby_override_with_popups_refused: an ini that still holds a popup is refused");
-        t = sys;
-        why.clear();
-        expect(!splice_lobby_screen(t, dll, prepared + L"\r\n[LazyChgTitle]\r\nX=1\r\n", nullptr, &why) && why.find(L"LazyChgTitle") != std::wstring::npos && t == sys,
-               "lobby_override_with_popup_item_refused: an ini that defines any popup section is refused");
     }
 }
 
@@ -4358,6 +4345,68 @@ void lobby_geometry_tests() {
     }
 }
 
+void network_layer_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    auto ours = [](const wchar_t* t) { return network_layer_names_us(t); };
+    expect(ours(L"[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"), "network_layer: the bare name the installer writes");
+    expect(ours(L"[System]\r\nNetworkLayerDLL=lazysf2patchnet.DLL\r\n"), "network_layer: with .dll, any case");
+    expect(ours(L"[System]\r\nNetworkLayerDLL=..\\Core\\LazySF2PatchNet\r\n"), "network_layer: a path to it");
+    expect(ours(L"[System]\r\nNetworkLayerDLL=C:\\Program Files (x86)\\SF 2\\Core/LazySF2PatchNet.dll\r\n"), "network_layer: a path with spaces and a forward slash");
+    expect(ours(L"[system]\r\n  networklayerdll  =  LazySF2PatchNet  \r\n"), "network_layer: section, key and spaces are loose");
+    expect(ours(L"[System]\nNetworkLayerDLL=LazySF2PatchNet"), "network_layer: LF only, no final newline");
+    expect(!ours(L""), "network_layer: empty file");
+    expect(!ours(L"[System]\r\nOther=1\r\n"), "network_layer: key missing");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=\r\n"), "network_layer: key empty");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=   \r\n"), "network_layer: key only spaces");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=OtherNet\r\n"), "network_layer: another DLL");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=LazySF2PatchNet2\r\n"), "network_layer: a longer name is another DLL");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=NotLazySF2PatchNet\r\n"), "network_layer: only the file name counts, not a suffix of it");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=\"LazySF2PatchNet\"\r\n"), "network_layer: quotes make it another name, as the installer reads it");
+    expect(!ours(L"[Other]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"), "network_layer: key in another section");
+    expect(!ours(L"NetworkLayerDLL=LazySF2PatchNet\r\n[System]\r\n"), "network_layer: key before any section");
+    expect(!ours(L"[System]\r\n; NetworkLayerDLL=LazySF2PatchNet\r\nOther=1\r\n"), "network_layer: a comment line is not the key");
+    expect(ours(L"; a comment\r\n[System]\r\n; NetworkLayerDLL=Foo\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"), "network_layer: a comment line does not hide the real key");
+    expect(ours(L"[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\nNetworkLayerDLL=Foo\r\n"), "network_layer: duplicate keys, the first counts (as GetPrivateProfileString, as the installer)");
+    expect(!ours(L"[System]\r\nNetworkLayerDLL=Foo\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"), "network_layer: duplicate keys, the first counts, other first");
+    expect(ours(L"[Other]\r\nX=1\r\n[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n[Last]\r\nY=2\r\n"), "network_layer: found in the middle of the file");
+    expect(ours(L"[System]\r\nA=1\r\n[Other]\r\nB=2\r\n[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"), "network_layer: a section named twice");
+
+    // The file as bytes: UTF-16 LE with a BOM (the game's own ini files), UTF-8 with a BOM, or 8-bit.
+    auto bytes = [](const std::string& s) { return std::vector<uint8_t>(s.begin(), s.end()); };
+    std::vector<uint8_t> wide = {0xff, 0xfe};
+    for (wchar_t c : std::wstring(L"[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n")) { wide.push_back(static_cast<uint8_t>(c)); wide.push_back(0); }
+    expect(network_layer_names_us(network_layer_ini_text(wide)), "network_layer: UTF-16 LE with a BOM");
+    expect(network_layer_names_us(network_layer_ini_text(bytes("\xef\xbb\xbf[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n"))), "network_layer: UTF-8 with a BOM");
+    expect(network_layer_names_us(network_layer_ini_text(bytes("[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n; caf\xe9\r\n"))), "network_layer: 8-bit text");
+    expect(network_layer_ini_text({}).empty(), "network_layer: no bytes, no text");
+
+    // The decision for the Multiplayer button and its log line.
+    const std::wstring good = L"[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n";
+    NetworkGate g = network_gate(true, good, true, true);
+    expect(g.show && g.reason.empty(), "network_gate: key ours, DLL and archive present: shown");
+    g = network_gate(true, L"[System]\r\nNetworkLayerDLL=\r\n", true, true);
+    expect(!g.show && g.reason == "NetworkLayerDLL is empty", "network_gate: empty key");
+    g = network_gate(true, L"[System]\r\nOther=1\r\n", true, true);
+    expect(!g.show && g.reason == "NetworkLayerDLL is not set", "network_gate: key missing");
+    g = network_gate(true, L"[System]\r\nNetworkLayerDLL=MotionRig\r\n", true, true);
+    expect(!g.show && g.reason == "NetworkLayerDLL names another DLL (MotionRig)", "network_gate: another DLL, named in the reason");
+    g = network_gate(true, L"[System]\r\nNetworkLayerDLL=Caf\u00e9\r\n", true, true);
+    expect(!g.show && g.reason == "NetworkLayerDLL names another DLL (Caf?)", "network_gate: a non-ASCII value is narrowed with ?");
+    g = network_gate(false, L"", true, true);
+    expect(!g.show && g.reason == "StrikeFighters2.ini could not be read", "network_gate: the ini could not be read");
+    g = network_gate(true, good, false, true);
+    expect(!g.show && g.reason == "Core\\LazySF2PatchNet.dll is missing", "network_gate: the DLL is missing");
+    g = network_gate(true, good, true, false);
+    expect(!g.show && g.reason == "Menu\\LazySF2PatchLobby.cat is missing", "network_gate: the archive is missing");
+    g = network_gate(true, L"[System]\r\nNetworkLayerDLL=Foo\r\n", false, false);
+    expect(!g.show && g.reason == "NetworkLayerDLL names another DLL (Foo)", "network_gate: the key is checked first");
+    g = network_gate(true, L"[System]\r\nNetworkLayerDLL=" + std::wstring(300, L'x') + L"\r\n", true, true);
+    expect(!g.show && g.reason.size() < 120, "network_gate: a long value is cut in the reason");
+    NetworkGateLog log;
+    expect(log.changed("a") && !log.changed("a") && log.changed("b") && log.changed("a"), "network_gate_log: a line when the reason changes, none for the same twice");
+    expect(log.changed("") && !log.changed(""), "network_gate_log: shown is a state too");
+}
+
 void lobby_splice_tests() {
     tprintf("lobby splice\n");
     using namespace LazyWorks::SF2Patch::hooks;
@@ -4394,14 +4443,19 @@ void lobby_splice_tests() {
     const std::wstring sys = L"[MenuSystem]\r\nStartMenu=MainScreen\r\n\r\n#include \"MenuSetting.ini\"\r\n";
     const std::wstring dll = L"C:\\Games\\Strike Fighters 2 (x86)\\winmm.dll";
     const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
-    auto splice = [&](std::wstring& text, const std::wstring& d) { return splice_lobby_screen(text, d, prepared, nullptr, nullptr); };
-    std::wstring s = sys;
-    expect(splice(s, dll), "lobby screens spliced");
-    expect(s.rfind(sys, 0) == 0, "stock text kept in front");
+    // The layout text after a stock-like MenuSystem.ini: what the checks below read (the screens themselves are in the archive).
+    std::wstring s = sys + prepared;
+    for (size_t at = s.find(L"%LAZYSF2_MENU_CODE%"); at != std::wstring::npos; at = s.find(L"%LAZYSF2_MENU_CODE%", at + dll.size()))
+        s.replace(at, 19, dll);
+    // The icon item is the last of each full screen and not counted below (the counts are of the other items).
+    for (size_t at = s.find(L"=LazyLobbySystemMenu\r\n"); at != std::wstring::npos; at = s.find(L"=LazyLobbySystemMenu\r\n", at)) {
+        const size_t line = s.rfind(L'\n', at) + 1;
+        s.erase(line, s.find(L'\n', at) + 1 - line);
+    }
     {   // The briefing popups are not in the lobby splice: mod_screen splices them, and the checks below read them in the spliced text.
         std::wstring pwhy;
         expect(s.find(L"[LazyLobbyBriefPopup]") == std::wstring::npos && s.find(L"[LazyLobbyBriefChanges]") == std::wstring::npos,
-               "lobby_popups_not_in_lobby_splice: the lobby splice carries no briefing popup");
+               "lobby_popups_not_in_layout: the layout carries no briefing popup");
         expect(LazyWorks::SF2Patch::hooks::mod_screen::splice_popups(s, lobby_popups_ini(), dll, &pwhy), "the built-in popups spliced as mod_screen does");
     }
 
@@ -4544,9 +4598,6 @@ void lobby_splice_tests() {
                    s.find(L"[" + std::wstring(kLobbyBriefChanges) + L"]\r\n") != std::wstring::npos &&
                    section(scr).find(L"MenuCodeDLL=" + dll + L"\r\n") != std::wstring::npos && items(scr) == BI::kCount,
                "v2_splice_one_screen: one brief screen with this DLL, none of the four v1 screens, the changes list spliced as its own screen");
-        const size_t v2_added = s.size() - sys.size();
-        expect(v2_added < 92472u && v2_added <= static_cast<size_t>(kLobbySpliceBudget) && kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom,
-               "v2_splice_budget: under the four-screen splice (92472 characters) and inside the raised headroom");
 
         // Every item number is used once: the groups tile 1..kCount, and the spliced names are all different.
         bool tiled = true;
@@ -4747,7 +4798,7 @@ void lobby_splice_tests() {
                    has(scr, BI::kReady, L"TextStringID=TXT_LAZY_BRIEF_B16") && has(scr, BI::kReadyLabel, L"TextStringID=TXT_LAZY_LOBBY_READY") &&
                    has(scr, BI::kReadyOn, L"MenuItemType=TEXT") && has(scr, BI::kReadyOn, L"TextStringID=" + std::wstring(kLobbyBlankKey)) &&
                    s.find(L"ForegroundColor=232,176,74") != std::wstring::npos && s.find(L"ForegroundColor=243,201,110") == std::wstring::npos &&
-                   has(scr, BI::kLoadout, L"DestinationMenu=LoadoutScreen") &&
+                   has(scr, BI::kLoadout, L"DestinationMenu=" + std::wstring(kLobbyLoadoutScreen)) &&
                    has(scr, BI::kChanges, L"MenuItemType=TEXTBUTTON") && has(scr, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    has(scr, BI::kToHost, L"DestinationMenu=" + std::wstring(kLobbyHostScreen)) &&
                    has(scr, BI::kToJoin, L"DestinationMenu=" + std::wstring(kLobbyJoinScreen)) &&
@@ -4756,7 +4807,7 @@ void lobby_splice_tests() {
                    !has(c, BI::kProbe, L"MenuItemType=TEXTLIST") && !has(h, BI::kProbe, L"MenuItemType=TEXTLIST") &&
                    !has(j, BI::kProbe, L"MenuItemType=TEXTLIST") && s.find(L"[LazyBriefAmber]\r\n") != std::wstring::npos &&
                    s.find(L"[LazyBriefSelected]\r\nTextFontName=Arial") != std::wstring::npos && s.find(L"ForegroundColor=48,8,220\r\n") != std::wstring::npos,
-               "the brief screen's frame buttons at the stock y, Loadout to the stock screen, one TEXTLIST probe, the styles");
+               "the brief screen's frame buttons at the stock y, Loadout to our own screen, one TEXTLIST probe, the styles");
         bool placed = true;
         for (int n = 1; n <= BI::kSplicedCount; ++n) {
             const std::wstring item = section(item_name(scr, n));
@@ -4774,7 +4825,7 @@ void lobby_splice_tests() {
         for (const std::wstring& screen : {h, j})
             for (int n = 1; n <= items(screen); ++n) brief_only &= !has(screen, n, L"TextStringID=TXT_LAZY_LOBBY_BRIEF");
         expect(has(j, session_item::kMissionButton, L"DestinationMenu=" + scr) && has(j, session_item::kMissionButton, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
-                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + scr) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
+                   has(h, session_item::kHostBriefing, L"DestinationMenu=" + std::wstring(kLobbyBriefHostScreen)) && has(h, session_item::kHostBriefing, L"TextStringID=TXT_LAZY_LOBBY_BRIEFING") &&
                    has(h, session_item::kMissionButton, L"DestinationMenu=SingleMissionScreen") && brief_only &&
                    session_item::kHostBriefing == session_item::kCount + 1 &&
                    section(item_name(h, session_item::kHostBriefing)).find(L"Hangar") == std::wstring::npos,
@@ -4789,20 +4840,27 @@ void lobby_splice_tests() {
     }
     for (const LobbyText& t : kLobbyTexts) keys_known &= std::wcslen(t.key) <= 31;
     expect(keys_known, "every TXT_LAZY_ key used has an English text, and keys stay within 31 characters");
+    // The brief's Ready button is Done for the host: the host's brief is its own cat screen, whose Ready item names its own info key, so the
+    // game draws each tip itself (no text hook, no hint-strip text).
+    expect(std::wstring(lobby_text(L"TXT_LAZY_BRIEF_DONE_INFO")) == lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO") &&
+               std::wstring(lobby_text(L"TXT_LAZY_BRIEF_READY_INFO")).find(L"ready to fly") != std::wstring::npos &&
+               brief_has_info_text(lobby_items().brief.kReady),
+           "brief ready tips: the host's Done and the pilot's Ready have their own game tooltip texts");
+    {
+        const std::wstring hs = kLobbyBriefHostScreen;
+        std::wstring host_ini, pilot_ini, why2;
+        const std::wstring layout2 = lobby_ini_prepare(lobby_ini_default());
+        expect(cat_screen_ini(layout2, kCatScreens[12], host_ini, &why2) && cat_screen_ini(layout2, kCatScreens[3], pilot_ini, &why2) &&
+                   std::wstring(kCatScreens[12].screen) == hs && hs != kLobbyBriefScreen &&
+                   host_ini.find(L"[" + hs + L"]\r\n") != std::wstring::npos && host_ini.find(L"[" + std::wstring(kLobbyBriefScreen) + L"]") == std::wstring::npos &&
+                   host_ini.find(L"InfoTextStringID=TXT_LAZY_BRIEF_DONE_INFO\r\n") != std::wstring::npos &&
+                   host_ini.find(L"TXT_LAZY_BRIEF_READY_INFO") == std::wstring::npos &&
+                   pilot_ini.find(L"InfoTextStringID=TXT_LAZY_BRIEF_READY_INFO\r\n") != std::wstring::npos &&
+                   pilot_ini.find(L"TXT_LAZY_BRIEF_DONE_INFO") == std::wstring::npos,
+               "brief host screen: the same layout under its own name, whose Ready item has the Done tip");
+    }
 
-    // The spliced text must fit the read buffer: the file plus twice the headroom in bytes (wide characters).
-    const size_t added = s.size() - sys.size();
-    expect(added <= static_cast<size_t>(kLobbySpliceBudget), "the lobby splice stays under its stated budget");
-    expect(kLobbySpliceBudget + 20000 <= kLobbyIniHeadroom, "the budget plus 20000 characters of other MenuSystem.ini text fits the raised headroom");
     const std::wstring once = s;
-    expect(!splice(s, dll) && s == once, "second splice refused");
-    std::wstring lower_case = L"[lazylobbyjoinscreen]\r\n";
-    expect(!splice(lower_case, dll), "an existing screen (any case) is left alone");
-    std::wstring t = sys;
-    expect(!splice(t, L"winmm.dll") && t == sys, "relative path refused");
-    expect(!splice(t, L"C:\\a;b\\winmm.dll") && t == sys, "path with ';' refused");
-    expect(!splice(t, L"C:\\" + std::wstring(220, L'a') + L"\\winmm.dll") && t == sys,
-           "overlong path refused");
     // The game draws menu text in its ANSI font: our text and the spliced ini stay ASCII (the source is not UTF-8).
     // The brief's arrows are the one exception: two triangles, written as escapes (a live check says whether the font has them).
     bool ascii = true;
@@ -4813,7 +4871,44 @@ void lobby_splice_tests() {
 }
 
 void lobby_logic_tests() {
+    {
+        using LazyWorks::SF2Patch::hooks::version_refusal_text;
+        expect(!version_refusal_text(0, 26) && !version_refusal_text(26, 26), "version refusal: none for no or the same version");
+        const wchar_t* newer = version_refusal_text(27, 26);
+        const wchar_t* older = version_refusal_text(25, 26);
+        expect(newer && !std::wcscmp(newer, L"Cannot connect: the host has a newer version of the mod."),
+               "version refusal: a newer host");
+        expect(older && !std::wcscmp(older, L"Cannot connect: the host has an older version of the mod."),
+               "version refusal: an older host");
+    }
     tprintf("lobby logic\n");
+    {  // the player's own cockpit look read from the view, no hook
+        using namespace LazyWorks::SF2Patch::hooks::pilot_look;
+        const uintptr_t base = 0x10000000;
+        expect(view_vtable_ok(base, base + kViewVtableRva) && !view_vtable_ok(base, base + kViewVtableRva + 4) &&
+                   !view_vtable_ok(base, 0) && !view_vtable_ok(0, kViewVtableRva),
+               "pilot look: the view must be a fixed (cockpit class) view of ViewManager.dll");
+        expect(look_accept(true, 7, 7, 0.5f, -0.2f) && !look_accept(false, 7, 7, 0.5f, 0.0f) &&
+                   !look_accept(true, 7, 8, 0.5f, 0.0f) && !look_accept(true, 0, 0, 0.5f, 0.0f),
+               "pilot look: only a view that applies and shows the player's own object counts (an id of 0 is no object)");
+        expect(look_accept(true, 7, 7, 6.9f, -6.9f) && !look_accept(true, 7, 7, 7.0f, 0.0f) && !look_accept(true, 7, 7, 0.0f, -7.5f) &&
+                   !look_accept(true, 7, 7, std::nanf(""), 0.0f) && !look_accept(true, 7, 7, 0.0f, INFINITY),
+               "pilot look: a non-finite angle or one of 7 rad or more is refused");
+        expect(!cache_usable(5000, 0) && cache_usable(5000, 4800) && cache_usable(5000, 4750) && !cache_usable(5000, 4749) &&
+                   !cache_usable(4000, 5000),
+               "pilot look: a missed read keeps the last good look for 250 ms, never one from the future or none at all");
+    }
+    {  // the text service reached through ISystem (no text hook)
+        using namespace LazyWorks::SF2Patch::hooks;
+        const uintptr_t base = 0x10000000;
+        expect(text_service_vtable_ok(base, base + kTextVtableRva) && !text_service_vtable_ok(base, base + kTextVtableRva + 4) &&
+                   !text_service_vtable_ok(base, 0) && !text_service_vtable_ok(0, kTextVtableRva),
+               "text service: the object's vtable must be the one in TextUSEnglish.dll");
+        const wchar_t key[] = L"TXT_FOO";
+        expect(game_text_answer(L"Hello", key) != nullptr && game_text_answer(key, key) == nullptr && game_text_answer(nullptr, key) == nullptr,
+               "text service: an answer that is the key itself (or none) means not found");
+        expect(kTextSlotLoad == 0 && kTextSlotRelease == 1 && kTextSlotGetText == 7, "text service: slots 0 load, 1 release, 7 GetText");
+    }
     {
         using namespace LazyWorks::SF2Patch::hooks;
         const uint32_t fly = kLaunchFlying;
@@ -4911,10 +5006,10 @@ void session_lifecycle_tests() {
         set_str(hello.callsign, "LIFECYCLE");
         all_ran &= client->start("127.0.0.1", port, hello, quiet, test_auth());
         std::this_thread::sleep_for(std::chrono::milliseconds(400));
-        client->stop(false);
+        client->stop();
         delete client;
         delete fetch;  // stops and joins
-        host->stop(false);
+        host->stop();
         all_ran &= host->state() == HostCore::State::Idle;
         delete host;
     }
@@ -5281,7 +5376,7 @@ void session_password_tests() {
     enet_peer_disconnect_now(p1c.peer, 0);
     enet_peer_disconnect_now(p2c.peer, 0);
     early.idle(20);
-    core.stop(false);
+    core.stop();
     expect(refusals.load() >= 9, "the host logs each refusal");
 
     // Backoff end to end: after a wrong answer the address is cut before any challenge until its cooldown is over.
@@ -5307,7 +5402,7 @@ void session_password_tests() {
                "after a wrong answer the address waits its cooldown (cut before a challenge), then may try again");
         enet_peer_disconnect_now(c.peer, 0);
         c.idle(10);
-        bk.stop(false);
+        bk.stop();
     }
 
     // A fake host without the password: the client and the fetch take nothing from it.
@@ -5324,8 +5419,41 @@ void session_password_tests() {
         for (int i = 0; i < 300 && !ff.wrong_password(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
         expect(ff.wrong_password() && !ff.take(&packed, &o), "a fetch from a host without the password takes no mission");
         ff.stop();
-        fh.stop(false);
+        fh.stop();
     }
+
+    // A host of another protocol version: the fetch names that version and takes nothing.
+    expect(enet_initialize() == 0, "enet_initialize");  // the cores above have released it
+    for (const uint8_t theirs : {static_cast<uint8_t>(kVersion + 1), static_cast<uint8_t>(kVersion - 1)}) {
+        ENetAddress local{};
+        enet_address_set_host(&local, "127.0.0.1");
+        ENetHost* other = enet_host_create(&local, 1, 2, 0, 0);
+        ENetAddress bound{};
+        if (!other || enet_socket_get_address(other->socket, &bound) != 0) {
+            expect(false, "the other-version host starts");
+            if (other) enet_host_destroy(other);
+            continue;
+        }
+        MissionFetch vf;
+        vf.start("127.0.0.1", bound.port, 0x5bu, test_auth(), nullptr, 200);
+        for (int i = 0; i < 600 && !vf.host_version(); ++i) {
+            ENetEvent in;
+            while (enet_host_service(other, &in, 5) > 0) {
+                if (in.type == ENET_EVENT_TYPE_CONNECT) {
+                    uint8_t d[sizeof(AuthChallengeMsg)];
+                    const size_t n = encode(AuthChallengeMsg{}, d, sizeof(d));
+                    d[2] = theirs;
+                    enet_peer_send(in.peer, 0, enet_packet_create(d, n, ENET_PACKET_FLAG_RELIABLE));
+                }
+                if (in.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(in.packet);
+            }
+        }
+        expect(vf.host_version() == theirs && !vf.wrong_password() && !vf.take(&packed, &o),
+               "a fetch from a host of another version names that version");
+        vf.stop();
+        enet_host_destroy(other);
+    }
+    enet_deinitialize();
 }
 
 void fetch_lookup_tests() {
@@ -7314,6 +7442,7 @@ struct FakeHost {
     bool keep_frames = false;                        // keep every jet frame sent, for checks on the wire
     std::vector<JetFrame> frames_sent;
     std::vector<double> frame_wall;                  // wall time of each of those (seconds since the host started)
+    std::vector<double> frame_host_time;             // the exact host time each of those was flown to (its ms stamp is this, rounded)
     double pump_prev = -1, max_pump_gap = 0, max_pump_gap_at = 0;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
@@ -7390,6 +7519,7 @@ struct FakeHost {
                 if (keep_frames) {
                     frames_sent.push_back(jf);
                     frame_wall.push_back(wall_now);
+                    frame_host_time.push_back(now);
                 }
                 peers.set_host_frame(jf);
             }
@@ -7672,8 +7802,8 @@ void client_core_relay_tests() {
     }
     expect(c[0]->client_id() == 1 && c[1]->client_id() == 2, "two clients welcomed as 1 and 2");
     if (c[0]->client_id() != 1 || c[1]->client_id() != 2) {
-        for (auto& cc : c) cc->stop(false);
-        h.core.stop(false);
+        for (auto& cc : c) cc->stop();
+        h.core.stop();
         return;
     }
     for (int i = 0; i < 2; ++i) {
@@ -7789,8 +7919,8 @@ void client_core_relay_tests() {
     ByeMsg bm{};
     expect(b >= 0 && decode(rx[0].ev[b].data, rx[0].ev[b].len, bm) == Status::Ok && bm.client_id == 0 && bm.reason == 3,
            "the host's Bye carries id 0 and its reason");
-    for (auto& cc : c) cc->stop(false);
-    h.core.stop(false);
+    for (auto& cc : c) cc->stop();
+    h.core.stop();
 }
 
 // A host hitch with three clients sending fast: their backlog is relayed newest-only, and the control messages of the
@@ -7826,8 +7956,8 @@ void client_core_hitch_tests() {
     if (c[0]->client_id() != 1 || c[1]->client_id() != 2 || c[2]->client_id() != 3) {
         expect(false, "three clients welcomed as 1, 2 and 3");
         for (auto& cc : c)
-            if (cc) cc->stop(false);
-        h.core.stop(false);
+            if (cc) cc->stop();
+        h.core.stop();
         return;
     }
     // Let the PeerInfos settle, then stall the host's game thread for 0.6 s while each client sends in bursts
@@ -7894,8 +8024,8 @@ void client_core_hitch_tests() {
     const int b = rx[0].find(ClientEvent::Bye);
     expect(b >= 0 && cc_bye_reason(rx[0].ev[b]) == 2, "the host's Bye of the same step reaches client 1");
     for (auto& cc : c)
-        if (cc) cc->stop(false);
-    h.core.stop(false);
+        if (cc) cc->stop();
+    h.core.stop();
 }
 
 // An old PeerFrames (by batch seq) is dropped whole by the client; frames of itself or of an unannounced peer are dropped.
@@ -7949,8 +8079,8 @@ void peerframes_client_tests() {
     }
     expect(seqs.size() == 2 && seqs[0] == 100 && seqs[1] == 101,
            "only the frames of the newer batches, and of known peers other than itself, reach the game");
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void client_core_session_tests() {
@@ -8077,9 +8207,9 @@ void client_core_session_tests() {
            "the client gets one Disconnected (we left), last; phase Closed");
     double t = 0;
     expect(!c->clock_now(ClientCore::wall_now(), &t), "no clock after the end");
-    c->stop(false);
+    c->stop();
     expect(c->phase() == ClientCore::Phase::Idle, "stop: phase Idle");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 void client_core_host_bye_tests() {
@@ -8098,8 +8228,8 @@ void client_core_host_bye_tests() {
         expect(b >= 0 && cc_bye_reason(rx.ev[b]) == 2 && d > b, "host Bye (reason 2) arrives, then Disconnected");
         expect(d >= 0 && rx.ev[d].reason == static_cast<uint8_t>(ClientEnd::HostClosed) && c->phase() == ClientCore::Phase::Closed,
                "Disconnected: the host closed; phase Closed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // The host goes away (its core stops).
         FakeHost h;
@@ -8108,7 +8238,7 @@ void client_core_host_bye_tests() {
         c->start("127.0.0.1", h.core.port(), cc_hello(0), cc_client_log, test_auth());
         CcRx rx;
         cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
-        h.core.stop(false);
+        h.core.stop();
         const double t0 = ClientCore::wall_now();
         const bool ok = cc_run(nullptr, nullptr, *c, rx, 8.0, [&] { return rx.has(ClientEvent::Disconnected); });
         char what[160];
@@ -8151,8 +8281,8 @@ void client_core_refusal_tests() {
         expect(h.got_hello && !rx.has(ClientEvent::Welcome) && b >= 0 && cc_bye_reason(rx.ev[b]) == kByeWrongTheatre && d > b &&
                    c->phase() == ClientCore::Phase::Closed,
                "a wrong theatre arrives as Bye 5, then Disconnected; never Welcomed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // Another protocol version: a v1-framed reply becomes Bye 6, and the client leaves.
         RawHost raw;
@@ -8263,22 +8393,20 @@ void client_core_connect_tests() {
         expect(ok && awaiting && h.got_hello && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::NoWelcome) &&
                    c->phase() == ClientCore::Phase::Failed,
                "no Welcome: AwaitWelcome, then Disconnected (no Welcome), phase Failed");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
-    for (int loader = 0; loader < 2; ++loader) {  // stop while the connect is still pending
+    {  // stop while the connect is still pending
         auto c = std::make_unique<ClientCore>();
         c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const ClientCore::Phase before = c->phase();
         const double t0 = ClientCore::wall_now();
-        c->stop(loader != 0);
+        c->stop();
         const double dt = ClientCore::wall_now() - t0;
         char what[160];
-        std::snprintf(what, sizeof(what), "stop(%s) during the connect returns in %.0f ms", loader ? "in loader lock" : "join",
-                      dt * 1000.0);
+        std::snprintf(what, sizeof(what), "stop() during the connect returns in %.0f ms", dt * 1000.0);
         expect(before == ClientCore::Phase::Connecting && dt < 1.5 && c->phase() == ClientCore::Phase::Idle, what);
-        if (loader) std::this_thread::sleep_for(std::chrono::milliseconds(100));  // the detached thread has finished its clean-up
     }
 }
 
@@ -8317,16 +8445,15 @@ void client_core_lookup_tests() {
     tprintf("client core: slow name lookups\n");
     ClientLimits slow;
     slow.resolve = cc_slow_resolve;
-    for (int loader = 0; loader < 2; ++loader) {
+    {
         auto c = std::make_unique<ClientCore>();
         c->start("slow.example", 7777, cc_hello(0), cc_client_log, test_auth(), slow);
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const double t0 = ClientCore::wall_now();
-        c->stop(loader != 0);
+        c->stop();
         const double dt = ClientCore::wall_now() - t0;
         char what[160];
-        std::snprintf(what, sizeof(what), "stop(%s) during a stalled lookup returns in %.0f ms", loader ? "in loader lock" : "join",
-                      dt * 1000.0);
+        std::snprintf(what, sizeof(what), "stop() during a stalled lookup returns in %.0f ms", dt * 1000.0);
         expect(dt < 0.5 && c->phase() == ClientCore::Phase::Idle, what);
     }
     {
@@ -8348,7 +8475,7 @@ void client_core_lookup_tests() {
     const double until = ClientCore::wall_now() + 8.0;
     while (g_slow_done.load() < g_slow_started.load() && ClientCore::wall_now() < until)
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    expect(g_slow_started.load() == 3 && g_slow_done.load() == 3, "the three abandoned lookups finished, after their ClientCores were gone");
+    expect(g_slow_started.load() == 2 && g_slow_done.load() == 2, "the two abandoned lookups finished, after their ClientCores were gone");
 }
 
 void client_core_flood_tests() {
@@ -8517,8 +8644,8 @@ void client_core_bye_stop_tests() {
         const bool ok = cc_run(&h, nullptr, *c, rx, 4.0, [&] { return rx.has(ClientEvent::Disconnected) && h.got_disconnect; });
         expect(ok && h.byes.empty() && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::Left),
                "bye() before the Welcome: the host sees the disconnect and no Bye");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
     {  // A Bye asked for just before stop() still reaches the host; then the same core starts a new session.
         FakeHost h;
@@ -8528,7 +8655,7 @@ void client_core_bye_stop_tests() {
         CcRx rx;
         cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
         c->bye(4);
-        c->stop(false);
+        c->stop();
         cc_run(&h, nullptr, *c, rx, 3.0, [&] { return !h.byes.empty() && h.got_disconnect; });
         expect(h.byes.size() == 1 && h.byes[0].reason == 4, "a Bye pending at stop() reaches the host");
         rx.ev.clear();
@@ -8537,8 +8664,8 @@ void client_core_bye_stop_tests() {
         const bool ok = cc_run(&h, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Welcome); });
         expect(ok && rx.ev[0].kind == ClientEvent::Welcome && c->phase() == ClientCore::Phase::Welcomed && c->client_id() == 1,
                "the second session is welcomed, with nothing left over from the first");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
 }
 
@@ -8590,8 +8717,8 @@ void client_core_concurrency_tests() {
     std::snprintf(what, sizeof(what), "game thread: %zu host States in order, %u clock reads; host got %zu of %u sent in order (%u refused)",
                   seqs.size(), clock_reads, h.states.size(), sent, refused);
     expect(ordered && host_ordered && seqs.size() >= 10 && h.states.size() >= 50 && c->counters().dropped_queue == 0, what);
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void client_core_tests() {
@@ -8771,7 +8898,7 @@ void bot_host_traffic_tests() {
     expect(host_sent > 30 && r.res.host_states >= host_sent * 8 / 10 && r.res.peer_infos == 1 && r.res.dropped_rx == 0,
            what);
     expect(r.res.sent > 0 && !h.states.empty() && h.byes.empty(), "the bot's own States arrived, and it sent no Bye after the host's");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Two bots on one host: each hears of the other (PeerInfo), gets its States relayed, and hears it leave (PeerLeft).
@@ -8815,7 +8942,7 @@ void bot_relay_tests() {
     expect(rb.peer_infos == 2 && rb.peer_lefts == 1, "BRAVO hears of the host and ALPHA, and of ALPHA leaving");
     expect(rb.relayed_states >= 20 && ra.relayed_states > 0 && rb.dropped_rx < 5,
            "each bot gets the other's States relayed (a late one after the PeerLeft may be refused)");
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Task 3: three bots on one host: each gets at most one PeerFrames per host tick (20 Hz) and still hears every other jet.
@@ -8866,7 +8993,7 @@ void host_batches_one_datagram_per_client_per_tick() {
         expect(res[i].code == 0 && per_s <= 21.0 && res[i].peer_frames >= 20 && res[i].dropped_rx < 5, what);
         expect(res[i].host_states >= 20 && res[i].relayed_states >= 20, "the host's jet and the other two arrive from the batches");
     }
-    h.core.stop(false);
+    h.core.stop();
 }
 
 // Task 9: the FakeHost flies a script, the bot flies formation on it with --lag 150. Checked from the host side: the
@@ -8918,15 +9045,21 @@ void bot_formation_tests() {
         bot::Flight wire_truth;
         wire_truth.start(hs, spawn, kFhHeading, 1000.0);
         std::vector<double> wire_err;
-        size_t worst_frame = 0, over_bound = 0;
+        size_t worst_frame = 0, over_bound = 0, stamp_off = 0;
         double worst_wire = -1, max_frame_gap = 0, gap_before_worst = 0;
         for (size_t fi = 0; fi < h.frames_sent.size(); ++fi) {
             const JetFrame& jf = h.frames_sent[fi];
             const double gap = fi ? h.frame_wall[fi] - h.frame_wall[fi - 1] : 0.0;
             max_frame_gap = std::fmax(max_frame_gap, gap);
             const StateMsg fs = state_from_frame(jf, jf.seq, 1000.0);
-            if (fs.game_time < wire_truth.time()) continue;
-            wire_truth.advance_to(fs.game_time);
+            // The truth is flown to the host time the frame was made at, not to its ms stamp: Flight evaluates the script at the
+            // start of each 5 ms step, so a reversal falls on one step or the next depending on where the steps start, and a
+            // truth that starts them from the rounded stamp (up to 0.5 ms off) can put the Breaks reversal one step (5 ms,
+            // about 0.58 m/s of velocity) away from the host's. The stamp has its own check below.
+            const double at = h.frame_host_time[fi];
+            if (at < wire_truth.time()) continue;
+            wire_truth.advance_to(at);
+            if (std::fabs(fs.game_time - at) > 0.0005 + 1e-9) ++stamp_off;
             const bot::Flight::Sample t = wire_truth.sample();
             const double we = std::hypot(std::hypot(fs.vel[0] - t.vel[0], fs.vel[1] - t.vel[1]), fs.vel[2] - t.vel[2]);
             if (we > 0.1) ++over_bound;
@@ -8975,6 +9108,8 @@ void bot_formation_tests() {
         std::snprintf(what, sizeof(what), "%s: the wire carries the host's velocity (p95 %.3f m/s <= 0.1)", bot::script_name(hs),
                       pct(wire_err, 0.95));
         expect(wire_err.size() > duration * 10 && pct(wire_err, 0.95) <= 0.1, what);
+        expect(stamp_off == 0 && h.frame_host_time.size() == h.frames_sent.size(),
+               "the frames' millisecond stamps are the host time they were flown to, to half a millisecond");
         if (k == 1) {
             std::snprintf(what, sizeof(what), "straight: the bot's velocity, averaged over 0.5 s, is the formation point's (p95 %.2f m/s <= 0.5)",
                           pct(mean_err, 0.95));
@@ -8988,7 +9123,7 @@ void bot_formation_tests() {
         expect(r.res.best_rtt > 0.27 && r.res.best_rtt < 0.33, what);
         expect(r.res.host_age_p90 > 0.13 && r.res.host_age_p90 < 0.30 && r.res.host_states >= h.seq * 85 / 100,
                "the host's States arrive about 150 ms old, and nearly all of them");
-        h.core.stop(false);
+        h.core.stop();
     }
 }
 
@@ -9125,7 +9260,7 @@ void bot_serve_tests() {
         serve_run_for(c, 6.0, [] { return false; });
         s.finish();
         serve_run_for(c, 2.0, [&] { return c.ended; });
-        c.core.stop(false);
+        c.core.stop();
         const bot::ServeResult& r = s.res;
         tprintf("    serve: code %d, %u client(s), %u Welcome(s), %u jet States sent, %u client States, %u paused steps; "
                     "client got %zu host States\n",
@@ -9229,7 +9364,7 @@ void bot_serve_tests() {
         serve_run_for(c, 5.0, [&] { return c.welcomes.size() >= 2 && c.host.size() >= 20; });
         serve_run_for(c, 2.5, [] { return false; });  // the client is on the wing now: no more Welcomes
         s.finish();
-        c.core.stop(false);
+        c.core.stop();
         const bot::ServeResult& r = s.res;
         expect(!c.welcomes.empty() && !welcome_has_join(c.welcomes[0]), "the first Welcome has no join position");
         // 2 km ahead of the client's first State the serve accepted: along its track (each State is 10 m on).
@@ -9271,7 +9406,7 @@ void bot_serve_tests() {
         expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
         serve_run_for(c, 8.0, [&] { return c.welcomes.size() >= 4; });
         s.finish();
-        c.core.stop(false);
+        c.core.stop();
         bool joins = c.welcomes.size() >= 4;
         for (size_t i = 1; i < c.welcomes.size(); ++i) joins = joins && welcome_has_join(c.welcomes[i]);
         char what[160];
@@ -9279,15 +9414,6 @@ void bot_serve_tests() {
                       "dropped by the client's 1 s guard)", c.welcomes.size());
         expect(joins && !s.res.join_confirmed && s.res.welcomes == c.welcomes.size(), what);
     }
-}
-
-void bot_two_player_tests() {
-    bot_formation_logic_tests();
-    bot_host_traffic_tests();
-    bot_relay_tests();
-    host_batches_one_datagram_per_client_per_tick();
-    bot_formation_tests();
-    bot_serve_tests();
 }
 
 void remote_avatar_tests() {
@@ -9557,9 +9683,8 @@ void client_logic_tests() {
                    !cl::connect_due(true, false, false, 10, 0) && !cl::connect_due(true, true, true, 10, 0) &&
                    !cl::connect_due(true, true, false, 9.9, 10.0),
                "connect: player known, no core, not blocked, retry time reached; airborne not needed");
-        expect(cl::wait_reason(true, true, false) && cl::wait_reason(true, false, true) &&
-                   !cl::wait_reason(true, false, false) &&
-                   std::string(cl::wait_reason(false, true, true)) == "player not known yet",
+        expect(cl::wait_reason(true, true) && !cl::wait_reason(true, false) &&
+                   std::string(cl::wait_reason(false, true)) == "player not known yet",
                "connect: the waiting reason names what holds it back");
     }
     {
@@ -11078,8 +11203,8 @@ void world_stream_tests() {
     });
     expect(welcomed && sent && sent2 && have_e && have_s && c->counters().world >= 2,
            "stream loopback: events (reliable) and a full states message (unreliable) arrive");
-    c->stop(false);
-    h.core.stop(false);
+    c->stop();
+    h.core.stop();
 }
 
 void world_snapshot_tests() {
@@ -11165,8 +11290,8 @@ void world_snapshot_tests() {
     });
     expect(welcomed && sent && order.size() == 2 && order[0] == 26 && order[1] == 24,
            "snapshot loopback: the head, then its events, reach the client in order");
-    c->stop(false);
-    fh.core.stop(false);
+    c->stop();
+    fh.core.stop();
 }
 
 void world_avatar_tests() {
@@ -11288,8 +11413,8 @@ void world_seat_rule_tests() {
         expect(welcomed && ended && rx.ev.back().reason == static_cast<uint8_t>(ClientEnd::QueueFull) &&
                    c->counters().world == ClientCore::kWorldEventsIn,
                "queues: a client that does not drain 256 world events ends with QueueFull, none silently dropped");
-        c->stop(false);
-        h.core.stop(false);
+        c->stop();
+        h.core.stop();
     }
 }
 
@@ -11430,7 +11555,7 @@ void world_mission_tests() {
         const bool back = wait_take(*again, &got, &go, 10000);
         expect(back && go.seat == seat_a, "seats: a restarted client with the same tag gets its old seat back");
         again->stop();
-        core.stop(false);
+        core.stop();
     }
     enet_deinitialize();
 }
@@ -11569,83 +11694,66 @@ void world_files_tests() {
            "world files: companion path");
 }
 
-void probe_snapshot_tests() {
+void probe_keys_tests() {
     using namespace LazyWorks::SF2Patch::hooks;
-    bool a = true;
-    expect(probe_snapshot_number(L"snap012_auto.txt", &a) == 12 && a, "probe snap: auto index file");
-    expect(probe_snapshot_number(L"snap012_auto_world.txt", &a) == 12 && a, "probe snap: auto world file");
-    expect(probe_snapshot_number(L"snap1000_auto_0a1b2c3d_f0010.bin", &a) == 1000 && a, "probe snap: auto dump");
-    expect(probe_snapshot_number(L"snap012_0a1b2c3d.bin", &a) == 12 && !a, "probe snap: manual dump is not auto");
-    expect(probe_snapshot_number(L"snap012.txt", &a) == 12 && !a, "probe snap: manual index is not auto");
-    expect(probe_snapshot_number(L"snap012_automatic.txt", &a) == 12 && !a, "probe snap: _automatic is not auto");
-    const wchar_t* const kNotOurs[] = {L"snap012_auto.bak",       L"snap012_auto_keep.txt",       L"snap012_auto.txt.old",
-                                       L"snap012_auto_world.txt.bak", L"snap012_auto_0a1b2c3.bin",  L"snap012_auto_0a1b2c3d.bin.old",
-                                       L"snap012_auto_0A1B2C3D.bin",  L"snap012_auto_0a1b2c3d_f001.bin", L"snap012_auto_0a1b2c3d_f00100.bin",
-                                       L"snap012_auto_0a1b2c3d_g0010.bin", L"snap012_auto_.bin", L"snap012_auto"};
-    for (const wchar_t* nm : kNotOurs) {
-        a = true;
-        expect(probe_snapshot_number(nm, &a) == 12 && !a, "probe snap: only the exact shapes we write are auto");
+    const uint32_t all = (1u << static_cast<int>(ProbeKey::Count)) - 1;
+    {  // letters: the documented chords, each once
+        const char want[] = "WHGVS";
+        bool ok = static_cast<int>(ProbeKey::Count) == 5;
+        for (int i = 0; ok && i < 5; ++i) ok = probe_key_letter(static_cast<ProbeKey>(i)) == want[i];
+        expect(ok, "probe keys: every action has its documented letter");
+        bool unique = true;
+        for (int i = 0; i < 5; ++i)
+            for (int j = i + 1; j < 5; ++j)
+                unique = unique && probe_key_letter(static_cast<ProbeKey>(i)) != probe_key_letter(static_cast<ProbeKey>(j));
+        expect(unique, "probe keys: no letter is used twice");
+        expect(probe_key_letter(ProbeKey::Count) == 0, "probe keys: Count has no letter");
     }
-    expect(probe_snapshot_number(L"snap012_auto_0a1b2c3d.bin", &a) == 12 && a, "probe snap: auto aircraft dump");
-    expect(probe_snapshot_number(L"snap12_auto.txt", &a) == -1 && !a, "probe snap: too few digits");
-    expect(probe_snapshot_number(L"rec_001.bin", &a) == -1 && !a, "probe snap: other files are not ours");
-    expect(probe_snapshot_number(L"xsnap012_auto.txt", &a) == -1, "probe snap: prefix must start the name");
-    const std::vector<long> del = probe_auto_numbers_to_delete({3, 9, 3, 1, 7, 5, 8, 2, 9}, 5);
-    expect(del.size() == 2 && del[0] == 2 && del[1] == 1, "probe snap: keeps the newest 5 flights");
-    expect(probe_auto_numbers_to_delete({4, 5}, 5).empty(), "probe snap: fewer than 5 deletes nothing");
-    expect(probe_auto_numbers_to_delete({}, 5).empty(), "probe snap: empty");
+    {  // edge detection
+        ProbeKeyState st;
+        const auto only = [](char letter) { return [letter](char c) { return c == letter; }; };
+        const auto none = [](char) { return false; };
+        const uint32_t d = 1u << static_cast<int>(ProbeKey::DrawRange);
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: Ctrl+Shift+V fires the draw range switch");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == 0, "probe keys: a held chord fires once");
+        expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: release fires nothing");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: a new press fires again");
+        expect(probe_keys_poll(st, false, true, true, only('V')) == 0, "probe keys: without Ctrl nothing fires");
+        expect(probe_keys_poll(st, true, true, true, only('V')) == d, "probe keys: the press counts again when the modifiers return");
+        expect(probe_keys_poll(st, true, true, true, none) == 0, "probe keys: released");
+        expect(probe_keys_poll(st, true, false, true, only('V')) == 0, "probe keys: without Shift nothing fires");
+        expect(probe_keys_poll(st, true, true, false, only('V')) == 0, "probe keys: with the game not in front nothing fires");
+        const uint32_t pv = probe_keys_poll(st, true, true, true, [](char c) { return c == 'W' || c == 'V'; });
+        expect(probe_key_fired(pv, ProbeKey::PilotTwist) && probe_key_fired(pv, ProbeKey::DrawRange) && !probe_key_fired(pv, ProbeKey::SmartScale) &&
+                   pv == ((1u << static_cast<int>(ProbeKey::PilotTwist)) | (1u << static_cast<int>(ProbeKey::DrawRange))),
+               "probe keys: two keys at once fire both and nothing else");
+        expect(probe_keys_poll(st, true, true, true, [](char c) { return c == 'W' || c == 'V' || c == 'S'; }) ==
+                   (1u << static_cast<int>(ProbeKey::SmartScale)),
+               "probe keys: a third key joining fires only itself");
+        ProbeKeyState st2;
+        expect(probe_keys_poll(st2, true, true, true, [](char) { return true; }) == all, "probe keys: every chord fires from rest");
+        int asked = 0;
+        probe_keys_poll(st2, false, true, true, [&](char) { ++asked; return false; });
+        expect(asked == 0, "probe keys: the keys are not read while the modifiers do not hold");
+    }
 }
 
-namespace LazyWorks::SF2Patch::hooks {
-std::string jet_census(const void* object, uintptr_t ao);
-}
-
-void jet_census_tests() {
-    tprintf("jet census\n");
-    namespace jet = LazyWorks::SF2Patch::hooks::jet;
-    std::vector<uint8_t> image(jet::kAoSize), obj(0x9a8), eng(0x90), gun(0x6c), comp(0xe0);
-    const uintptr_t ao = reinterpret_cast<uintptr_t>(image.data());
-    auto put32 = [](std::vector<uint8_t>& b, size_t off, uint32_t v) { std::memcpy(b.data() + off, &v, 4); };
-    auto put16 = [](std::vector<uint8_t>& b, size_t off, int16_t v) { std::memcpy(b.data() + off, &v, 2); };
-    auto putf = [](std::vector<uint8_t>& b, size_t off, float v) { std::memcpy(b.data() + off, &v, 4); };
-    auto addr = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
-    put32(image, 0x93494 + 4 * jet::kEngSetRunningSlot, static_cast<uint32_t>(ao + jet::kRvaEngSetRunning));
-    put32(eng, 0, static_cast<uint32_t>(ao + 0x93494));
-    put16(eng, jet::kEngRunning, 1);
-    putf(eng, jet::kEngThrottle, 0.75f);
-    put16(eng, jet::kEngAb, 2);
-    put32(gun, 0, static_cast<uint32_t>(ao + 0x94bec));
-    put16(gun, jet::kGunRounds, 640);
-    float inputs[16] = {};
-    inputs[3] = 0.75f;
-    uint32_t systems[2] = {addr(eng.data()), addr(gun.data())};
-    put32(comp, 0, static_cast<uint32_t>(ao + 0x8c374));
-    put32(comp, jet::kCompSystems + jet::kListCount, 2);
-    put32(comp, jet::kCompSystems + jet::kListArray, addr(systems));
-    uint32_t comps[1] = {addr(comp.data())};
-    put32(obj, jet::kInputs, addr(inputs));
-    put16(obj, jet::kEngineCount, 1);
-    put32(obj, jet::kEngines, systems[0]);
-    put32(obj, jet::kComponents + jet::kListCount, 1);
-    put32(obj, jet::kComponents + jet::kListArray, addr(comps));
-    for (size_t i = 0; i < jet::kLoadoutStations; ++i) put32(obj, jet::kLoadout + jet::kLoadoutEntry * i, 0xffffffffu);
-    put32(obj, jet::kLoadout + jet::kLoadoutEntry * 2, 17);
-    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 8, 2);
-    put16(obj, jet::kLoadout + jet::kLoadoutEntry * 2 + 10, 1);
-    putf(obj, jet::kFuelTotal, 3200.0f);
-    put16(obj, jet::kFlareTotal, 30);
-    const std::string c = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
-    auto has = [&](const char* t) { return c.find(t) != std::string::npos; };
-    expect(has("[3] 0.750") && has("[0] vt +0x93494 setter ok running 1 throttle 0.750 ab 2"),
-           "census: the input array and the engine (running, throttle, AB stage, slot 22 checked)");
-    expect(has("loadout: [2] id 17 x2 state 1\n") && has("fuel 3200.0 kg") && has("flares 30"),
-           "census: loaded stations only, fuel and countermeasure totals");
-    expect(has("comp 0") && has("systems 2") && has("(jet engine)") && has("(fixed gun)") && has("rounds 640"),
-           "census: components and their systems by class");
-    put32(obj, jet::kComponents + jet::kListArray, 0x20);  // a bad pointer: skipped, no fault
-    const std::string bad = LazyWorks::SF2Patch::hooks::jet_census(obj.data(), ao);
-    expect(bad.find("components 1:") != std::string::npos && bad.find("comp 0") == std::string::npos,
-           "census: an unreadable pointer is skipped");
+void probe_dir_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    const std::wstring game = make_temp_dir();
+    const std::wstring inside = game + L"\\sub";
+    CreateDirectoryW(inside.c_str(), nullptr);
+    const std::wstring other = make_temp_dir();
+    std::wstring out;
+    expect(probe_dir_valid(other.c_str(), game, out) && !out.empty(), "probe dir: an existing folder outside the game folder is valid");
+    expect(!probe_dir_valid(game.c_str(), game, out), "probe dir: the game folder itself is refused");
+    expect(!probe_dir_valid(inside.c_str(), game, out), "probe dir: a folder inside the game folder is refused");
+    expect(!probe_dir_valid(L"relative\\dir", game, out), "probe dir: a relative path is refused");
+    expect(!probe_dir_valid((other + L"\\missing").c_str(), game, out), "probe dir: a missing folder is refused");
+    expect(probe_dir_valid((other + L"\\").c_str(), game + L"\\", out) && out.back() != L'\\', "probe dir: trailing separators are trimmed");
+    RemoveDirectoryW(inside.c_str());
+    RemoveDirectoryW(game.c_str());
+    RemoveDirectoryW(other.c_str());
 }
 
 void jet_controls_tests() {
@@ -11716,7 +11824,7 @@ void jet_controls_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     bool first_idle = !got.empty() && got[0].peer == 0 && got[0].throttle == 0 && got[0].engines == 0xff;
     bool saw_mil = false;
     for (const AvatarStateMsg& m : got) saw_mil = saw_mil || (m.throttle == 179 && m.engines == 0xff);
@@ -12284,7 +12392,7 @@ void hit_claim_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(saw_guns, "loopback: the host's gun trigger reaches the client in its jet state");
     expect(hits.size() >= 3 && hits[0].target_a == 3 && hits[0].target_b == 1 && hits[0].shooter_kind == 1 &&
                hits[0].slot == 4 && hits[0].energy == 20000,
@@ -12422,7 +12530,7 @@ void weapon_launch_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() >= 2 && !std::strcmp(got[0].weapon, "AIM-9J") && (got[0].flags & kLaunchGuided) &&
                got[0].target_a == 3 && got[0].target_b == 1 && got[0].shooter_a == 3 && got[0].seq == 1 &&
                got[0].pos[2] == 300000 - 200,
@@ -12609,7 +12717,7 @@ void stores_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(los.size() == 1 && los[0].n == 1 && los[0].e[0].hash == weapon_name_hash("AIM-9J") && los[0].e[0].count == 2,
            "loopback: --stores sends the jet's loadout (reliable) with the weapon's name hash");
     expect(cos.size() >= 2 && cos[0].fuel == fuel_to_wire(4000.0f) && cos.back().fuel < cos[0].fuel && cos[0].rounds[0] == 640 &&
@@ -12719,6 +12827,19 @@ void damage_tests() {
         const PeerDamage::Step re = pd4.on_state(hit, &B, false);
         expect(re.apply && re.plan.set_level && re.plan.level == 2, "life: a retake within a life gets the whole state again");
     }
+    {
+        int A = 0;
+        PeerDamage pd;
+        DamageStateMsg whole{}, wreck{};
+        whole.life = wreck.life = 1;
+        wreck.level = 5;
+        wreck.flags = kDmgDestroyed;
+        wreck.lost = 0x6;
+        pd.on_state(whole, &A, false);
+        const PeerDamage::Step st = pd.on_state(wreck, &A, false);
+        expect(st.apply && st.plan.destroy && st.plan.lose == 0x6 && pd.dead() && !pd.on_state(wreck, &A, false).apply,
+               "life: a jet known undamaged and next seen destroyed loses its parts and is destroyed, once");
+    }
     expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
                cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
@@ -12767,7 +12888,7 @@ void damage_tests() {
         return false;
     });
     sv.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() == 3 && got[0].level == 0 && got[1].level == 1 && got[2].level == 2 && got[2].lost == 4 && cms == 2,
            "loopback: the host's damage reaches the client on each change (reliable), and its flares");
     expect(sent && sv.res.damage_rx == 1 && sv.res.last_rx_level == 4 && sv.res.cm_rx == 1,
@@ -12806,9 +12927,9 @@ void world_end_applies_tests() {
                !cl::hand_back_retry_due(true, true, false, false, 20.0, 0) && !cl::hand_back_retry_due(true, true, true, true, 20.0, 0),
            "hand_back_retry_due: pending, flying, remote, not ended and the 2 s are up");
     expect(cl::session_end_hands_back(cl::SessionEnd::Disconnected) && cl::session_end_hands_back(cl::SessionEnd::HostBye), "session_end_hands_back: a lost session or the host's Bye hands back");
-    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) && !cl::session_end_hands_back(cl::SessionEnd::PuppetOrReplay) &&
+    expect(!cl::session_end_hands_back(cl::SessionEnd::PlayerChanged) &&
                !cl::session_end_hands_back(cl::SessionEnd::Left) && !cl::session_end_hands_back(cl::SessionEnd::Shutdown),
-           "session_end_no_hand_back: a new flight, a puppet or replay run, our leaving and the shutdown do not");
+           "session_end_no_hand_back: a new flight, our leaving and the shutdown do not");
 }
 
 void esc_gate_tests() {
@@ -12882,7 +13003,7 @@ void clock_ground_tests() {
         return false;
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() >= 2 && got[0].clock_ms >= 600000 && got[0].clock_ms < 600100 &&
                got[1].clock_ms - got[0].clock_ms > 1900 && got[1].clock_ms - got[0].clock_ms < 2100,
            "loopback: --clock sends the owner's mission clock every 2 s (unreliable), running with host time");
@@ -12947,7 +13068,7 @@ void seat_takeover_tests() {
         return !got.empty();
     });
     s.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(got.size() == 1 && (got[0].flags & kSeatAirborne) && got[0].n == 1 && got[0].fuel == fuel_to_wire(2000.0f) &&
                got[0].e[0].hash == weapon_name_hash("AIM-9J"),
            "loopback: --seat-state sends the seat's state once, reliably, after the client's first State");
@@ -13137,7 +13258,7 @@ void handover_tests() {
         return answered;
     });
     sv.finish();
-    c.core.stop(false);
+    c.core.stop();
     expect(answered && taken && sv.res.handovers == 1 && sv.res.handover_aircraft == 80 && sv.res.handover_vehicles == 200,
            "loopback: a client's world offer (paced, 16 chunks a step) reaches the host, unpacks, and is answered");
 }
@@ -13248,7 +13369,7 @@ void flood_limit_tests() {
     for (TestClient* c : {&c3, &f1, &e1, &e3})
         if (c->peer) enet_peer_disconnect(c->peer, 0);
     wait_for([] { return false; }, 100);
-    core.stop(false);
+    core.stop();
     enet_deinitialize();
 }
 
@@ -13294,7 +13415,7 @@ void fake_host_proof_tests() {
             expect(!raw.got_hello && !welcomed_sent && c.phase() != ClientCore::Phase::Welcomed && bye9,
                    "a host without the password: its proof fails, it never gets the Hello, the client leaves (Bye 9)");
         }
-        c.stop(false);
+        c.stop();
     }
     enet_deinitialize();
 }
@@ -13567,7 +13688,7 @@ void encryption_tests() {
         expect(cut, "forged datagrams do not keep a silent peer alive: it times out");
     }
     // A fresh host for the next two checks: the earlier clients above leave their own closes to arrive late.
-    core.stop(false);
+    core.stop();
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
     for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -13645,7 +13766,7 @@ void encryption_tests() {
         expect(tn == 1 && tail[0].kind == HostEvent::Disconnect && tail[0].slot == moved.slot && tail[0].gen == moved.gen,
                "... and only the moved connection's close reaches the game");
     }
-    core.stop(false);
+    core.stop();
 }
 
 void lobby_book_tests() {
@@ -14285,7 +14406,7 @@ void lobby_loopback_tests() {
     f2.stop();
     f3.stop();
     bad.stop();
-    core.stop(false);
+    core.stop();
     f1.stop();
 }
 
@@ -14359,7 +14480,7 @@ void lobby_launch_tests() {
     enet_peer_disconnect(fl.peer, 0);
     fl.idle(50);
     f.stop();
-    core.stop(false);
+    core.stop();
 }
 
 // The real lazysf2-bot --lobby against a loopback lobby host, as the live loop runs it: Launch, then 9.5 s in which
@@ -14410,7 +14531,7 @@ void bot_lobby_loop_test() {
     }
     expect(!cut, "welcomed after the host's load: not cut by the 5 s quiet timer");
     std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-    core.stop(false);
+    core.stop();
 }
 
 // Aircraft loadouts (v18): the codec, the host's table, and the edits' way through a real host and two pilots' fetches.
@@ -14429,6 +14550,82 @@ AircraftLoadout laircraft(uint32_t mission, int flight, int member, std::vector<
     a.member = static_cast<uint8_t>(member);
     a.stations = std::move(st);
     return a;
+}
+
+// A weapon registry as the game has it: the type name (record +0, what the ini and slot +0xc use) and the full name (the
+// display name slot +0x4 returns).
+struct FakeWeaponRegistry {
+    struct Row { std::string type, full; };
+    std::vector<Row> rows;
+    bool type_name(int id, std::string* out) const {
+        if (id < 0 || id >= static_cast<int>(rows.size())) return false;
+        *out = rows[static_cast<size_t>(id)].type;
+        return true;
+    }
+    int id_of(const std::string& name) const {  // case-insensitive, first match, as the game
+        for (size_t i = 0; i < rows.size(); ++i) {
+            if (rows[i].type.size() != name.size()) continue;
+            bool same = true;
+            for (size_t c = 0; c < name.size(); ++c)
+                if (std::tolower(static_cast<unsigned char>(rows[i].type[c])) != std::tolower(static_cast<unsigned char>(name[c]))) same = false;
+            if (same) return static_cast<int>(i);
+        }
+        return -1;
+    }
+};
+
+void loadout_names_tests() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    tprintf("aircraft loadouts: names and stores\n");
+    FakeWeaponRegistry reg;
+    reg.rows = {{"Mk82", "Mk 82 500-lb Bomb"}, {"LAU-7", "LAU-7 Rail"}, {"AIM-9", "AIM-9B"}, {"AIM-9", "AIM-9B copy"},
+                {"A_type_name_that_is_much_too_long_for_the_wire", "x"}, {"Tank300", "300-gal Drop Tank"}};
+    std::string n;
+    expect(loadout_name(reg, 0, &n) && n == "Mk82" && reg.id_of(n) == 0 && loadout_name(reg, 1, &n) && n == "LAU-7" && reg.id_of(n) == 1 &&
+               loadout_name(reg, 5, &n) && n == "Tank300" && reg.id_of(n) == 5,
+           "loadout names: a weapon and a rack are sent by their type name, which resolves back to the same id");
+    expect(!loadout_name(reg, 3, &n) && loadout_name(reg, 2, &n) && n == "AIM-9" && !loadout_name(reg, 4, &n) && !loadout_name(reg, 99, &n) &&
+               !loadout_name(reg, -1, &n),
+           "loadout names: a type name that resolves to another id, does not fit the wire or has no record is not sent");
+
+    Stores cur;
+    cur.s[1] = Station{2, -1, 1};
+    cur.s[2] = Station{0, 1, 2};
+    cur.s[3] = Station{5, -1, 1};
+    AircraftLoadout m = laircraft(1, 0, 0, {lstation(0, 2, "MK82", "LAU-7"), lstation(1, 1, "AN/ALQ-71 ECM Pod"),
+                                               lstation(3, 1, "Tank300", "Unknown Rack"), lstation(4, 1, "Another Unknown")});
+    std::vector<std::string> unknown;
+    const Stores got = loadout_stores(reg, m, cur, &unknown);
+    expect((got.s[0] == Station{0, 1, 2}) && (got.s[1] == cur.s[1]) && (got.s[3] == cur.s[3]) && got.s[2] == Station{} && got.s[4] == Station{} &&
+               unknown.size() == 3 && unknown[0] == "AN/ALQ-71 ECM Pod" && unknown[1] == "Unknown Rack" && unknown[2] == "Another Unknown",
+           "loadout stores: a station whose weapon or rack is unknown here keeps this PC's store (empty if it had none), the rest follow the message, and the unknown names are listed");
+    expect(loadout_stores(reg, m, got, nullptr) == got,
+           "loadout stores: applying the same edit again changes nothing, so the read-back baseline matches and nothing is sent back");
+
+    // A station with no sendable name goes out with the placeholder: it keeps its store on every PC, the sender's too.
+    Stores mine;
+    mine.s[0] = Station{0, 1, 2};   // fine
+    mine.s[1] = Station{3, -1, 1};  // weapon: its type name resolves to another id
+    mine.s[2] = Station{5, 4, 1};   // rack: its type name is too long for the wire
+    mine.s[3] = Station{2, -1, 4};  // fine
+    const AircraftLoadout sent = loadout_message(reg, 1, 2, mine);
+    uint8_t wire[kAircraftLoadoutMax];
+    AircraftLoadout back;
+    const size_t wn = encode(sent, wire, sizeof(wire));
+    expect(sent.stations.size() == 4 && sent.stations[1].weapon == kUnsendableName && sent.stations[2].weapon == "Tank300" &&
+               sent.stations[2].rack == kUnsendableName && wn != 0 && decode(wire, wn, back) == Status::Ok && back.stations == sent.stations,
+           "loadout message: a weapon or rack with no sendable name goes out as the placeholder, which the wire accepts");
+    expect(loadout_stores(reg, back, mine, nullptr) == mine,
+           "loadout message: on the sender's own PC the round trip gives exactly the same stores");
+    FakeWeaponRegistry other;
+    other.rows = {{"AIM-9", "x"}, {"Tank300", "x"}, {"Mk82", "x"}, {"LAU-7", "x"}};
+    Stores there;
+    there.s[0] = Station{1, -1, 1};
+    there.s[1] = Station{0, -1, 3};
+    there.s[2] = Station{0, -1, 1};
+    const Stores moved = loadout_stores(other, back, there, nullptr);
+    expect(moved.s[0] == Station{2, 3, 2} && moved.s[1] == there.s[1] && moved.s[2] == there.s[2] && moved.s[3] == Station{0, -1, 4},
+           "loadout message: on another PC the unsendable stations keep its stores and the others change");
 }
 
 void briefing_seat_tests() {
@@ -15566,7 +15763,7 @@ void loadout_loopback_tests() {
            "a pilot's copy follows the new mission");
     f1.stop();
     f2.stop();
-    core.stop(false);
+    core.stop();
 }
 
 // Route edits (v22): the codec, the host's table, and the edits' way through a real host and pilots' fetches.
@@ -16307,7 +16504,7 @@ void route_loopback_tests() {
     f1.stop();
     f2.stop();
     f3.stop();
-    core.stop(false);
+    core.stop();
 }
 
 void mission_content_tests() {
@@ -16522,76 +16719,6 @@ void gen_filter_tests() {
     cand.clear();
     const int w = hk::model_ground_fallback({5, 5, 6}, {0, 3, 9}, {true, true, true}, {1966, 1960, 1967}, {true, false, false}, 5, 1967, true, &cand);
     expect(w == -1 && cand == std::vector<int>{1}, "fallback: weighted candidates of the category only; hidden ones never");
-}
-
-void lobby_flow_splice_tests() {
-    tprintf("lobby flow splices (L5: Single Mission and Hangar in a session; L8: Debrief)\n");
-    using namespace LazyWorks::SF2Patch::hooks;
-    {
-        const std::wstring stock =
-            L"[DebriefScreen]\r\nMenuItem004=ReflyButton\r\nMenuItem005=ExitButton\r\nMenuItem011=MissionEditorButton\r\n\r\n"
-            L"[ReflyButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=\r\nTextPosition=48,694\r\n\r\n"
-            L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\nTextPosition=976,694\r\n\r\n"
-            L"[MissionEditorButton]\r\nMenuItemType=HOTSPOT\r\nPosition=729,588\r\nDestinationMenu=MissionEditor\r\n"
-            L"Active=FALSE\r\nEnabled=FALSE\r\n";
-        std::wstring h = stock, c = stock;
-        expect(screen_item_number(stock, L"DebriefScreen", L"ExitButton") == 5 &&
-                   screen_item_number(stock, L"DebriefScreen", L"NoSuchButton") == 0,
-               "Debrief: Exit's item number from the screen's list");
-        expect(splice_debrief_for_lobby(h, true) == 12 && h.find(L"MenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
-                   h.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") !=
-                       std::wstring::npos,
-               "Debrief: a hidden way back to the lobby as the next item");
-        expect(splice_debrief_for_lobby(c, false) &&
-                   h.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-                   c.find(L"[ExitButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos,
-               "Debrief: Exit returns to the host or join screen");
-        auto section = [](const std::wstring& s, const wchar_t* name) {
-            const size_t b = s.find(name);
-            if (b == std::wstring::npos) return std::wstring();
-            const size_t e = s.find(L"\n[", b);
-            return s.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b);
-        };
-        const std::wstring refly = section(h, L"[ReflyButton]"), editor = section(h, L"[MissionEditorButton]");
-        expect(refly.find(L"TextPosition=4000,4000\r\n") != std::wstring::npos && refly.find(L"Active=FALSE") != std::wstring::npos &&
-                   refly.find(L"Enabled=FALSE") != std::wstring::npos &&
-                   editor.find(L"Position=4000,4000\r\nDestinationMenu=DebriefScreen\r\nActive=FALSE\r\nEnabled=FALSE\r\n") !=
-                       std::wstring::npos,
-               "Debrief: Refly and the Mission Editor off the screen");
-        std::wstring bad = L"[DebriefScreen]\r\n[ExitButton]\r\nDestinationMenu=MainScreen\r\n";
-        const std::wstring before = bad;
-        expect(!splice_debrief_for_lobby(bad, true) && bad == before, "Debrief without a Refly section: left stock");
-    }
-    std::wstring sm = L"[SingleMissionScreen]\r\nMenuItem004=CancelButton\r\nMenuItem009=MissionEditorButton\r\n\r\n"
-                      L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MainScreen\r\n\r\n"
-                      L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n";
-    expect(splice_single_mission_for_lobby(sm) &&
-               sm.find(L"[CancelButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-               sm.find(L"[MissionEditorButton]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=MissionEditor\r\n") !=
-                   std::wstring::npos &&
-               sm.find(L"Active=FALSE") == std::wstring::npos && sm.find(L"4000,4000") == std::wstring::npos,
-           "Single Mission: Cancel back to the host screen, the editor's pencil left as it is");
-    std::wstring none = L"[Other]\r\n";
-    expect(!splice_single_mission_for_lobby(none) && none == L"[Other]\r\n", "an unexpected file stays stock");
-    const std::wstring hangar =
-        L"[HangarScreen]\r\nMenuItem006=LoadoutButton\r\nMenuItem009=FlyButton\r\nMenuItem011=HangarScreenTitle\r\n"
-        L"MenuCodeDLL=HangarScreen.dll\r\n\r\n"
-        L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n"
-        L"[FlyButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_FLY\r\nInfoTextStringID=TXT_MENU_FLY_INFO\r\n";
-    std::wstring hh = hangar;
-    const int hid = splice_hangar_for_lobby(hh, true);
-    expect(hid == 12 && hh.find(L"MenuItem011=HangarScreenTitle\r\nMenuItem012=LazyLobbyReturn\r\n") != std::wstring::npos &&
-               hh.find(L"[LazyLobbyReturn]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") != std::wstring::npos &&
-               hh.find(L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") != std::wstring::npos &&
-               hh.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
-           "host Hangar: Fly reads Done, a hidden item 12 back to the host screen, Loadout kept");
-    std::wstring hc = hangar;
-    const int cid = splice_hangar_for_lobby(hc, false);
-    expect(cid == 12 && hc.find(L"DestinationMenu=LazyLobbyJoinScreen\r\n") != std::wstring::npos &&
-               hc.find(L"TextStringID=TXT_LAZY_LOBBY_READY\r\n") != std::wstring::npos &&
-               hc.find(L"[LoadoutButton]\r\nMenuItemType=TEXTBUTTON\r\nTextStringID=TXT_MENU_LOADOUT\r\n\r\n") != std::wstring::npos,
-           "client Hangar: Fly reads Ready, back to the join screen, Loadout kept");
-    expect(splice_hangar_for_lobby(hc, false) == 0, "a Hangar already spliced is left alone");
 }
 
 void sixteen_pilot_tests() {
@@ -17186,11 +17313,154 @@ void player_epoch_tests() {
     expect(!j.update(false) && j.gone, "not reported twice");
     j.reset();
     expect(!j.update(false) && !j.gone, "a new player starts clean");
+    {  // the station id is a short with the station's group right behind it
+        namespace jl = LazyWorks::SF2Patch::hooks::jet;
+        unsigned char data[0x80] = {};
+        const int16_t id = 2, group = 2;  // the F-4E's left inner wing station
+        std::memcpy(data + 0x78, &id, 2);
+        std::memcpy(data + 0x7a, &group, 2);
+        expect(jl::station_id(data) == 2, "station id: the group behind it is not read as part of it");
+        expect(jl::station_id(nullptr) == -1, "station id: none without data");
+    }
+    {  // one launch order at a time per avatar, in arrival order
+        using LazyWorks::SF2Patch::hooks::LaunchQueue;
+        using Offer = LaunchQueue::Offer;
+        int a = 0, b = 0;
+        bool bit_a = false, bit_b = false;
+        std::vector<int> out;
+        const auto bit = [&](const void* v) { return v == &a ? bit_a : bit_b; };
+        const auto apply = [&](const LazyWorks::SF2Patch::hooks::QueuedLaunch& q) { out.push_back(q.data[0]); };
+        const auto offer = [&](LaunchQueue& lq, int* av, bool set, uint8_t tag, double now) {
+            return lq.offer(av, set, &tag, 1, now);
+        };
+        LaunchQueue q;
+        expect(offer(q, &a, false, 1, 10.0) == Offer::ApplyNow && !q.pending(&a), "launch queue: first goes at once");
+        q.ordered(&a, 10.0);
+        bit_a = true;
+        expect(offer(q, &a, true, 2, 10.0) == Offer::Queued && q.pending(&a), "launch queue: second waits for the bit");
+        q.tick(10.0, bit, apply);
+        expect(out.empty(), "launch queue: held while the bit is set");
+        bit_a = false;
+        expect(offer(q, &a, false, 3, 10.0) == Offer::Queued, "launch queue: third queues behind the second, bit clear or not");
+        expect(offer(q, &b, false, 9, 10.0) == Offer::ApplyNow, "launch queue: another jet is not held up");
+        bit_b = true;
+        q.ordered(&b, 10.0);
+        offer(q, &b, true, 8, 10.0);
+        q.tick(10.1, bit, apply);
+        expect(out == std::vector<int>{2}, "launch queue: one per tick per jet, oldest first, the other jet held");
+        bit_a = true;
+        q.ordered(&a, 10.1);
+        q.tick(10.2, bit, apply);
+        expect(out == std::vector<int>{2}, "launch queue: the released order's bit holds the next");
+        bit_a = false;
+        q.tick(10.2, bit, apply);
+        expect(out == std::vector<int>({2, 3}) && !q.pending(&a) && q.pending(&b), "launch queue: third in order");
+        q.tick(10.5, bit, apply);
+        expect(out.size() == 2, "launch queue: 0.5 s is not yet over");
+        q.tick(10.51, bit, apply);
+        expect(out == std::vector<int>({2, 3, 8}) && !q.pending(&b), "launch queue: applied anyway after 0.5 s");
+        out.clear();
+        q.ordered(&a, 20.0);
+        offer(q, &a, true, 4, 20.0);
+        bit_a = true;
+        q.tick(19.0, bit, apply);
+        expect(out == std::vector<int>{4}, "launch queue: a clock that went backwards counts as expired");
+        q.ordered(&a, 20.0);
+        q.ordered(&b, 20.0);
+        offer(q, &a, true, 5, 20.0);
+        offer(q, &b, true, 6, 20.0);
+        q.forget(&a);
+        expect(!q.pending(&a) && q.pending(&b), "launch queue: forget drops only that jet's");
+        q.clear();
+        expect(!q.pending(&b), "launch queue: clear");
+        q.ordered(&a, 30.0);
+        for (size_t i = 0; i < LazyWorks::SF2Patch::hooks::kLaunchQueueCap; ++i) offer(q, &a, true, 7, 30.0);
+        expect(offer(q, &a, true, 7, 30.0) == Offer::Full, "launch queue: full is reported");
+
+        LaunchQueue f;  // a fire request counts only while its order is fresh
+        expect(!f.waiting(&a, true, 40.0) && !f.busy(&a, true, 40.0) && offer(f, &a, true, 1, 40.0) == Offer::ApplyNow,
+               "launch queue: a set bit with no noted order holds nothing");
+        f.ordered(&a, 40.0);
+        expect(f.waiting(&a, true, 40.5) && f.busy(&a, true, 40.5) && !f.waiting(&a, false, 40.1),
+               "launch queue: a fresh order with the bit set is busy");
+        expect(offer(f, &a, true, 2, 40.1) == Offer::Queued, "launch queue: and holds the next launch");
+        f.forget(&a);
+        expect(!f.busy(&a, true, 40.1), "launch queue: forget drops the noted order");
+        f.ordered(&a, 40.0);
+        expect(!f.busy(&a, true, 40.51) && offer(f, &a, true, 3, 40.51) == Offer::ApplyNow,
+               "launch queue: a bit still set after 0.5 s no longer holds");
+        expect(!f.waiting(&a, true, 39.0), "launch queue: a clock that went backwards is not waiting");
+        f.ordered(&a, 50.0);
+        f.clear();
+        expect(!f.waiting(&a, true, 50.0), "launch queue: clear drops the noted orders");
+    }
+    {  // damage is still read from a jet that stopped stepping, for as long as its object exists
+        using LazyWorks::SF2Patch::hooks::damage_subject;
+        int live = 0, cached = 0;
+        expect(damage_subject(&live, false, &cached) == &live, "damage subject: a live jet");
+        expect(damage_subject(nullptr, true, &cached) == &cached, "damage subject: a gone jet whose object exists");
+        expect(damage_subject(nullptr, true, nullptr) == nullptr, "damage subject: none once the object is destroyed");
+        expect(damage_subject(nullptr, false, &cached) == nullptr, "damage subject: none before the first step or in a hitch");
+    }
     PlayerEpoch f;
     f.on_found(3);
     f.on_lost();
     f.on_found(3);
     expect(f.change == 0, "the same jet back after a loss is no change");
+
+    {  // a flight's end: one epoch step and one change at the next found, with or without a hand-picked seat
+        PlayerEpoch a;
+        a.on_found(1);
+        a.on_flight_end();
+        expect(a.epoch == 1 && a.change == 0 && a.cur_seq == 0 && a.lost, "flight end: epoch moves once, the clock goes on (lost stays set)");
+        a.retarget();
+        a.on_found(7);
+        expect(a.epoch == 1 && a.change == 1, "flight end, retarget, found: one epoch step and one change");
+        a.on_found(7);
+        expect(a.epoch == 1 && a.change == 1, "found again: no more");
+        PlayerEpoch b;
+        b.on_found(1);
+        b.on_flight_end();
+        b.on_found(7);
+        expect(b.epoch == 1 && b.change == 1, "flight end, found (no retarget): one epoch step and one change");
+        PlayerEpoch c;
+        c.on_found(1);
+        c.on_lost();
+        c.on_flight_end();
+        expect(c.epoch == 2 && c.lost && c.change == 0, "loss, then flight end: epoch moves again");
+        c.on_found(4);
+        expect(c.epoch == 2 && c.change == 1, "loss, flight end, found: one change");
+        PlayerEpoch d;
+        d.on_found(1);
+        d.on_flight_end();
+        d.on_found(2);  // the guess
+        d.retarget();
+        d.on_found(3);  // the hand pick, still in flight 2
+        expect(d.epoch == 1 && d.change == 1 && !d.lost, "guess, retarget, pick in flight 2: still one change");
+        PlayerEpoch z;
+        expect(!z.in_flight(false) && z.in_flight(true), "in flight: before any player nothing steps; a cached player steps");
+        z.on_found(1);
+        z.on_flight_end();  // the last aircraft is destroyed in the flight: the table empties
+        expect(z.in_flight(false), "last aircraft destroyed in flight: still in a flight, the clock goes on");
+        z.on_found(2);
+        expect(z.in_flight(true) && !z.lost && z.epoch == 1 && z.change == 1, "the next player found ends the wait");
+        z.retarget();
+        expect(!z.in_flight(false), "a mission start (retarget) waits for the first step");
+        PlayerEpoch e2;
+        e2.on_found(1);
+        e2.on_flight_end();
+        e2.on_flight_end();
+        expect(e2.epoch == 1 && e2.change == 0, "two flight ends in a row: no second move");
+        PlayerEpoch g;
+        g.on_flight_end();
+        g.on_found(1);
+        expect(g.epoch == 0 && g.change == 0, "flight end before any player: no move, and the first flight is unchanged");
+        g.on_flight_end();
+        g.on_found(2);
+        g.on_flight_end();
+        g.on_found(3);
+        expect(g.epoch == 2 && g.change == 2, "three flights: two steps, two changes");
+    }
 }
 
 // Final review 1: with every session slot held, each pilot's mission fetch still gets a slot of its own, so the lobby
@@ -17272,9 +17542,9 @@ void full_session_fetch_tests() {
         expect(proven == kMaxClients && crx.has(ClientEvent::Welcome) && cc->client_id() >= 1 && cc->client_id() <= kMaxClients &&
                    still == kMaxClients,
                swhat);
-        cc->stop(false);
+        cc->stop();
         for (TestClient& t : hold) enet_peer_disconnect_now(t.peer, 0);
-        sh.core.stop(false);
+        sh.core.stop();
     }
     FakeHost h;
     h.core.enable_lobby(0x1234u);
@@ -17360,7 +17630,7 @@ void full_session_fetch_tests() {
         const int b = xr.find(ClientEvent::Bye);
         expect(ended && b >= 0 && cc_bye_reason(xr.ev[b]) == 1 && !xr.has(ClientEvent::Welcome) && h.peers.count() == kN,
                "a 16th session: Bye 1 (no room), no Welcome; the 15 stay");
-        extra->stop(false);
+        extra->stop();
     }
     // The flight ends: the sessions close, the fetches go on; every pilot keeps its seat and its row.
     for (int i = 0; i < kN; ++i) c[i]->bye(0);
@@ -17375,10 +17645,10 @@ void full_session_fetch_tests() {
     expect(kept && rostered(1500) == kN && h.core.lobby_view().clients == kN,
            "after the flight: every pilot keeps its row and its seat, and its fetch is answered");
     for (int i = 0; i < kN; ++i) {
-        c[i]->stop(false);
+        c[i]->stop();
         f[i]->stop();
     }
-    h.core.stop(false);
+    h.core.stop();
 }
 
 perf::Aircraft perf_test_jet(float sl_thrust) {
@@ -18815,6 +19085,18 @@ void lobby_brief_tests() {
 
 void host_difficulty_tests() {
     namespace hd = LazyWorks::SF2Patch::hooks::hostdiff;
+    {  // Options without menu_hooks calling in: the difficulty code notices Options itself
+        expect(hd::options_open_restores(L"OptionsScreen", true) && hd::options_open_restores(L"optionsscreen", true) &&
+                   hd::options_open_restores(L"OPTIONSSCREEN", true) && !hd::options_open_restores(L"OptionsScreen", false) &&
+                   !hd::options_open_restores(L"HangarScreen", true) && !hd::options_open_restores(L"LazyLobbyDebriefScreen", true) &&
+                   !hd::options_open_restores(L"OptionsScreenX", true) && !hd::options_open_restores(L"", true) && !hd::options_open_restores(nullptr, true),
+               "hostdiff: opening the Options screen while a swap is active asks for the pilot's own values back; no other screen does");
+        const hd::SaveAction pilot = hd::save_action(true, false, true), host = hd::save_action(false, true, true), none = hd::save_action(false, false, true);
+        expect(pilot.restore_own && !pilot.refresh_host && !host.restore_own && host.refresh_host && !none.restore_own && !none.refresh_host &&
+                   hd::save_action(true, true, true).restore_own && hd::save_action(true, true, true).refresh_host &&
+                   !hd::save_action(false, true, false).refresh_host,
+               "hostdiff: a save writes the pilot's own values first when swapped, and hands a host's saved values to the lobby, on the menu thread only");
+    }
     {
         LobbyRosterMsg r{}, back{};
         r.difficulty_flags = 1;
@@ -18906,6 +19188,551 @@ void mod_screen_splice_tests() {
     expect(!splice_popups(t2, missing, dll, &why) && t2 == base, "item naming a missing section is refused");
     expect(!splice_popups(t2, popup, L"C:\\a;b", &why) && t2 == base, "path with a semicolon is refused");
     expect(!splice_popups(t2, popup, L"relative\\winmm.dll", &why) && t2 == base, "relative path is refused");
+}
+
+// Parses the stock .STR form (u32 value bytes, u32 count, 32-byte key slots, NUL-ended values).
+static bool parse_str(const std::string& d, std::vector<std::pair<std::string, std::string>>& out) {
+    out.clear();
+    if (d.size() < 8) return false;
+    uint32_t vb = 0, n = 0;
+    std::memcpy(&vb, d.data(), 4);
+    std::memcpy(&n, d.data() + 4, 4);
+    if (d.size() != 8 + size_t(n) * 32 + vb) return false;
+    size_t v = 8 + size_t(n) * 32;
+    for (uint32_t i = 0; i < n; ++i) {
+        const char* k = d.data() + 8 + size_t(i) * 32;
+        const std::string key(k, strnlen(k, 32));
+        const size_t e = d.find('\0', v);
+        if (e == std::string::npos) return false;
+        out.emplace_back(key, d.substr(v, e - v));
+        v = e + 1;
+    }
+    return v == d.size();
+}
+
+void lobby_cat_tests() {
+    tprintf("lobby cat\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    const std::wstring layout = lobby_ini_prepare(lobby_ini_default());
+    std::wstring ini, why;
+    expect(screen_ini(layout, kLobbyScreen, kConnectTextFile, ini, &why), "lobby_cat: the connect screen ini is generated");
+    auto has = [&](const std::wstring& t, const std::wstring& what) { return t.find(what) != std::wstring::npos; };
+    {   // lobby_screens_all_in_archive: no screen the code opens, or a screen leads to, lives only in MenuSystem.ini
+        auto in_archive = [](const std::wstring& name) {
+            for (const CatScreen& c : kCatScreens) {
+                if (_wcsicmp(c.screen, name.c_str()) == 0) return true;
+            }
+            return false;
+        };
+        const wchar_t* const named[] = {kLobbyScreen, kLobbyHostScreen, kLobbyJoinScreen, kLobbyHangarScreen, kLobbyHostDoneScreen,
+                                        kLobbyDebriefHostScreen, kLobbyDebriefJoinScreen, kLobbyLoadoutScreen, kLobbySingleMissionScreen,
+                                        kLobbyBriefScreen, kLobbyBriefPopup, kLobbyBriefChanges, kLobbyBriefHostScreen};
+        bool every = true;
+        for (const wchar_t* n : named) every &= in_archive(n);
+        expect(every && std::size(named) == std::size(kCatScreens), "lobby_screens_all_in_archive: every screen constant of the code is in kCatScreens, and nothing else is");
+        // Every screen the layout and the popups lead to by name (DestinationMenu, [Navigation]) is ours and in the archive, or a stock screen.
+        const std::set<std::wstring> stock = {L"mainscreen", L"singlemissionscreen", L"planningmapscreen", L"rosterscreen", L"missionsaveor",
+                                              L"systempopupmenu", L"hangarscreen", L"loadoutscreen", L"debriefscreen", L"awardscreen", L""};
+        bool leads = true;
+        std::wstring stray;
+        for (const std::wstring& text : {layout, lobby_popups_ini()}) {
+            for (size_t p = 0; p < text.size();) {
+                size_t e = text.find(L"\r\n", p);
+                if (e == std::wstring::npos) e = text.size();
+                const std::wstring line = text.substr(p, e - p);
+                p = e + 2;
+                const size_t eq = line.find(L'=');
+                if (eq == std::wstring::npos) continue;
+                const std::wstring key = line.substr(0, eq);
+                std::wstring v = line.substr(eq + 1);
+                for (wchar_t& c : v) c = static_cast<wchar_t>(std::towlower(c));
+                const bool nav = key == L"DestinationMenu" || key == L"MainMenu" || key == L"HangarScreen" || key == L"AwardScreen" || key == L"SingleMissionScreen";
+                if (!nav) continue;
+                if (!stock.count(v) && !in_archive(line.substr(eq + 1))) {
+                    leads = false;
+                    stray = line;
+                }
+            }
+        }
+        std::string stray_narrow;
+        for (wchar_t c : stray) stray_narrow += static_cast<char>(c);
+        expect(leads, ("lobby_screens_all_in_archive: a screen the layout leads to is neither in the archive nor stock: " + stray_narrow).c_str());
+    }
+    expect(has(ini, L"[NetworkConnectScreen]\r\n") && has(ini, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
+               has(ini, L"TextFilename=LazySF2PatchConnect.str\r\n") && has(ini, L"MenuType=NORMAL_MENU\r\n"),
+           "lobby_cat: screen section with the module that holds the menu code and its own text file");
+    expect(!has(ini, L"%LAZYSF2_MENU_CODE%") && !has(ini, L"[LazyHostScreen]") && !has(ini, L"[LazyLobbyHostScreen]") &&
+               !has(ini, L"[LazyHostLeaveButton]") && !has(ini, L"TXT_LAZY_BRIEF_"),
+           "lobby_cat: nothing of the other screens");
+    expect(has(ini, L"[LazyLobbyAddress]\r\n") && has(ini, L"[LazyLobbyPassword]\r\n") && has(ini, L"[LazyLobbyTitleText]\r\n") &&
+               has(ini, L"[LazyLobbySystemMenu]\r\n") && has(ini, L"[LazyLobbySystemMenuSelectedAnimation]\r\n") &&
+               !has(ini, L"[LazySF2LobbyLayout]"),
+           "lobby_cat: the items and the styles and animations they name, not the layout block");
+    // A screen file, unlike a MenuSystem.ini section, sees no styles but its own: the stock files include the shared style files themselves.
+    expect(has(ini, L"#include \"MenuSetting.ini\"\r\n") && has(ini, L"#include \"InfoTextSetting.ini\"\r\n") &&
+               has(ini, L"#include \"MouseAnimation.ini\"\r\n"),
+           "lobby_cat: the file includes the shared styles its items name (text, button, edit field, info text, mouse)");
+    // Every MenuItem line names a section of the file.
+    bool sections = true;
+    int items = 0;
+    for (size_t p = ini.find(L"\r\nMenuItem"); p != std::wstring::npos; p = ini.find(L"\r\nMenuItem", p + 2)) {
+        if (!std::iswdigit(ini[p + 10])) continue;  // MenuItemType, not MenuItemNNN
+        const size_t v = ini.find(L'=', p) + 1, e = ini.find(L"\r\n", v);
+        sections &= has(ini, L"[" + ini.substr(v, e - v) + L"]\r\n");
+        ++items;
+    }
+    expect(sections && items == lobby_item::kCount + 1, "lobby_cat: every item names a section of the file (16 and the system menu icon)");
+    // The item numbers the menu code uses resolve in the generated file.
+    expect(screen_item_number(ini, kLobbyScreen, L"LazyLobbyAddress") == lobby_item::kAddress &&
+               screen_item_number(ini, kLobbyScreen, L"LazyLobbyBackButton") == lobby_item::kBack &&
+               screen_item_number(ini, kLobbyScreen, kLobbySystemMenuItem) == lobby_item::kCount + 1,
+           "lobby_cat: item numbers match the menu code's");
+
+    const std::vector<std::string> keys = screen_keys(ini);
+    auto in = [&](const char* k) { return std::find(keys.begin(), keys.end(), k) != keys.end(); };
+    expect(in("TXT_LAZY_LOBBY_STATUS") && in("TXT_MENU_HOST") && in("TXT_MENU_ADDRESS_TEXT") && in("TXT_LAZY_LOBBY_PASS_HINT") &&
+               !in("TXT_LAZY_BRIEF_TITLE") && !in("TXT_LAZY_LOBBY_LAUNCH") && std::count(keys.begin(), keys.end(), "TXT_LAZY_LOBBY_BLANK") == 1,
+           "lobby_cat: the keys of the connect screen, once each, none of the other screens'");
+
+    std::string str;
+    expect(screen_str(keys, str, &why), "lobby_cat: the text file is generated");
+    std::vector<std::pair<std::string, std::string>> rows;
+    expect(parse_str(str, rows), "lobby_cat: the text file is in stock form");
+    bool all = true, short_keys = true, ascii = true;
+    for (const std::string& k : keys) {
+        if (is_global_menu_key(k.c_str())) continue;
+        const auto it = std::find_if(rows.begin(), rows.end(), [&](const auto& r) { return r.first == k; });
+        all &= it != rows.end() && !it->second.empty();
+        if (it != rows.end()) {
+            for (char c : it->second) ascii &= static_cast<unsigned char>(c) < 0x80;
+            if (k.rfind("TXT_LAZY_LOBBY_", 0) == 0) {
+                std::wstring wide(k.begin(), k.end());
+                std::string want;
+                for (const wchar_t* c = lobby_text(wide.c_str()); *c; ++c) want += static_cast<char>(*c);
+                all &= it->second == want;
+            }
+        }
+    }
+    for (const auto& r : rows) short_keys &= r.first.size() <= 31;
+    expect(all && ascii && short_keys && rows.size() == keys.size() - 3, "lobby_cat: every key has text (our table's for ours), keys fit a slot, three global keys are left to the game");
+    expect(is_global_menu_key("TXT_MENU_BACK") && !is_global_menu_key("TXT_MENU_HOST"), "lobby_cat: the global keys");
+    std::vector<std::string> bad = {"TXT_LAZY_NOT_A_KEY"};
+    std::string junk;
+    expect(!screen_str(bad, junk, &why) && why.find(L"TXT_LAZY_NOT_A_KEY") != std::wstring::npos, "lobby_cat: a key with no text fails the build and is named");
+
+    // The host and join screens come out of the same pipeline: their own file and text file each, the layout's item numbers.
+    struct Own {
+        const wchar_t* screen;
+        const wchar_t* text_file;
+    };
+    for (const Own& o : {Own{kLobbyHostScreen, kHostTextFile}, Own{kLobbyJoinScreen, kJoinTextFile}}) {
+        const std::wstring tag = std::wstring(L"lobby_cat: ") + o.screen + L": ";
+        auto ok = [&](bool v, const wchar_t* what) {
+            const std::wstring w = tag + what;
+            std::string n;
+            for (wchar_t c : w) n += static_cast<char>(c);
+            expect(v, n.c_str());
+        };
+        std::wstring sc;
+        ok(screen_ini(layout, o.screen, o.text_file, sc, &why), L"the screen ini is generated");
+        ok(has(sc, L"[" + std::wstring(o.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
+               has(sc, L"TextFilename=" + std::wstring(o.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%"),
+           L"screen section with the module that holds the menu code and its own text file");
+        ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
+               has(sc, L"#include \"MouseAnimation.ini\"\r\n"),
+           L"the file includes the shared styles");
+        const wchar_t* other = std::wstring(o.screen) == kLobbyHostScreen ? kLobbyJoinScreen : kLobbyHostScreen;
+        ok(!has(sc, L"[NetworkConnectScreen]") && !has(sc, L"[LazyLobbyBriefScreen]") && !has(sc, L"[LazyLobbyBackButton]") &&
+               !has(sc, L"[" + std::wstring(other) + L"]") && !has(sc, L"[LazySF2LobbyLayout]"),
+           L"nothing of the other screens");
+        // Every item keeps its number, and names a section of the file.
+        bool numbers = true, own_sections = true;
+        int count = 0;
+        for (size_t p = sc.find(L"\r\nMenuItem"); p != std::wstring::npos; p = sc.find(L"\r\nMenuItem", p + 2)) {
+            if (!std::iswdigit(sc[p + 10])) continue;
+            const size_t v = sc.find(L'=', p) + 1, e = sc.find(L"\r\n", v);
+            const std::wstring name = sc.substr(v, e - v);
+            own_sections &= has(sc, L"[" + name + L"]\r\n");
+            const int n = screen_item_number(sc, o.screen, name.c_str());
+            numbers &= n > 0 && n == screen_item_number(layout, o.screen, name.c_str());
+            ++count;
+        }
+        ok(own_sections && numbers && count >= 50, L"every item names a section and keeps the number the menu code uses");
+        ok(screen_item_number(sc, o.screen, kLobbySystemMenuItem) == count, L"the system menu icon stays the last item");
+        const std::vector<std::string> ks = screen_keys(sc);
+        std::string st;
+        std::vector<std::pair<std::string, std::string>> rs;
+        ok(screen_str(ks, st, &why) && parse_str(st, rs), L"the text file is generated, in stock form");
+        size_t globals = 0;
+        bool covered = true;
+        for (const std::string& k : ks) {
+            if (is_global_menu_key(k.c_str())) {
+                ++globals;
+                continue;
+            }
+            const auto it = std::find_if(rs.begin(), rs.end(), [&](const auto& r) { return r.first == k; });
+            covered &= it != rs.end() && !it->second.empty();
+        }
+        ok(covered && rs.size() == ks.size() - globals && ks.size() > 5, L"every key the screen uses is in its text file or left to the game's global table");
+        ok(std::count(ks.begin(), ks.end(), "TXT_LAZY_LOBBY_BLANK") == 1, L"the keys are listed once each");
+    }
+    expect(std::wstring(kHostTextFile) != kJoinTextFile && std::wstring(kHostTextFile) != kConnectTextFile && std::wstring(kJoinTextFile) != kConnectTextFile,
+           "lobby_cat: one text file per screen");
+    expect(std::wstring(kCatScreens[0].ini_file) == L"NetworkConnectScreen.INI" && std::wstring(kCatScreens[1].ini_file) == L"LazyLobbyHostScreen.INI" &&
+               std::wstring(kCatScreens[2].ini_file) == L"LazyLobbyJoinScreen.INI",
+           "lobby_cat: each screen file is named for its screen");
+
+    {   // The briefing and its two popups come out of the same pipeline: own file and text file each, the source's item numbers.
+        const std::wstring popups = lobby_popups_ini();
+        expect(std::size(kCatScreens) == 13 && std::wstring(kCatScreens[3].ini_file) == L"LazyLobbyBriefScreen.INI" &&
+                   std::wstring(kCatScreens[4].ini_file) == L"LazyLobbyBriefPopup.INI" && std::wstring(kCatScreens[5].ini_file) == L"LazyLobbyBriefChanges.INI" &&
+                   !kCatScreens[3].popup && kCatScreens[4].popup && kCatScreens[5].popup,
+               "lobby_cat: the briefing and the two popups are cat screens, each file named for its screen");
+        std::set<std::wstring> texts;
+        for (const CatScreen& c : kCatScreens) texts.insert(c.text_file);
+        expect(texts.size() == std::size(kCatScreens), "lobby_cat: one text file per screen, none shared");
+        for (size_t i = 3; i < 6; ++i) {
+            const CatScreen& c = kCatScreens[i];
+            const std::wstring tag = std::wstring(L"lobby_cat: ") + c.screen + L": ";
+            auto ok = [&](bool v, const wchar_t* what) {
+                const std::wstring w = tag + what;
+                std::string n;
+                for (wchar_t ch : w) n += static_cast<char>(ch);
+                expect(v, n.c_str());
+            };
+            const std::wstring& source = c.popup ? popups : layout;
+            std::wstring sc;
+            ok(cat_screen_ini(layout, c, sc, &why), L"the screen ini is generated");
+            ok(has(sc, L"[" + std::wstring(c.screen) + L"]\r\n") && has(sc, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
+                   has(sc, L"TextFilename=" + std::wstring(c.text_file) + L"\r\n") && !has(sc, L"%LAZYSF2_MENU_CODE%") && !has(sc, L"NetworkConnectScreen.str"),
+               L"screen section with the module that holds the menu code and its own text file");
+            ok(has(sc, L"#include \"MenuSetting.ini\"\r\n") && has(sc, L"#include \"InfoTextSetting.ini\"\r\n") &&
+                   has(sc, L"#include \"MouseAnimation.ini\"\r\n"),
+               L"the file includes the shared styles");
+            if (!c.popup) {
+                bool toolbar = true;
+                for (const wchar_t* f : {L"menu_new_wp_button.ini", L"menu_delete_button.ini", L"menu_edit_button.ini", L"menu_prev_button.ini",
+                                         L"menu_next_button.ini", L"menu_zoom_in_button.ini", L"menu_zoom_out_button.ini"})
+                    toolbar &= has(sc, std::wstring(L"#include \"") + f + L"\"\r\n");
+                ok(toolbar, L"the file includes the stock toolbar button files its animations come from");
+            } else {
+                ok(has(sc, L"#include \"menu_close_button.ini\"\r\n") &&
+                       (std::wstring(c.screen) != kLobbyBriefPopup || has(sc, L"#include \"menu_accept_button.ini\"\r\n")),
+                   L"the file includes the stock close (and accept) button files");
+            }
+            bool others = true;
+            for (const CatScreen& o : kCatScreens)
+                if (std::wstring(o.screen) != c.screen) others &= !has(sc, L"[" + std::wstring(o.screen) + L"]");
+            ok(others && !has(sc, L"[LazySF2LobbyLayout]"), L"nothing of the other screens");
+            bool numbers = true, own_sections = true;
+            int count = 0;
+            for (size_t p = sc.find(L"\r\nMenuItem"); p != std::wstring::npos; p = sc.find(L"\r\nMenuItem", p + 2)) {
+                if (!std::iswdigit(sc[p + 10])) continue;
+                const size_t v = sc.find(L'=', p) + 1, e = sc.find(L"\r\n", v);
+                const std::wstring name = sc.substr(v, e - v);
+                own_sections &= has(sc, L"[" + name + L"]\r\n");
+                const int n = screen_item_number(sc, c.screen, name.c_str());
+                numbers &= n > 0 && n == screen_item_number(source, c.screen, name.c_str());
+                ++count;
+            }
+            ok(own_sections && numbers && count >= 30, L"every item names a section and keeps the number the menu code uses");
+            const std::vector<std::string> ks = screen_keys(sc);
+            std::string st;
+            std::vector<std::pair<std::string, std::string>> rs;
+            ok(screen_str(ks, st, &why) && parse_str(st, rs), L"the text file is generated, in stock form");
+            size_t globals = 0;
+            bool covered = true, ours = true;
+            for (const std::string& k : ks) {
+                if (is_global_menu_key(k.c_str())) {
+                    ++globals;
+                    continue;
+                }
+                ours &= k.rfind("TXT_LAZY_", 0) == 0;
+                const auto it = std::find_if(rs.begin(), rs.end(), [&](const auto& r) { return r.first == k; });
+                covered &= it != rs.end() && !it->second.empty();
+            }
+            ok(covered && ours && rs.size() == ks.size() - globals && ks.size() > 5, L"every key is ours and in its text file, or left to the game's global table");
+        }
+        std::wstring brief_ini;
+        cat_screen_ini(layout, kCatScreens[3], brief_ini, &why);
+        expect(brief_item::v2::kCount == screen_item_number(brief_ini, kLobbyBriefScreen, L"LazyBriefV2ZoomOut") &&
+                   screen_item_number(brief_ini, kLobbyBriefScreen, kLobbySystemMenuItem) > brief_item::v2::kCount,
+               "lobby_cat: the briefing keeps the toolbar item numbers and the system menu icon comes last");
+        std::wstring pop_ini;
+        cat_screen_ini(layout, kCatScreens[4], pop_ini, &why);
+        expect(screen_item_number(pop_ini, kLobbyBriefPopup, L"LazyBriefPopupSpeed") == brief_item::popup::kSpeed &&
+                   screen_item_number(pop_ini, kLobbyBriefPopup, L"LazyBriefPopupAccept") == brief_item::popup::kAccept,
+               "lobby_cat: the edit popup keeps its item numbers");
+        std::wstring chg_ini;
+        cat_screen_ini(layout, kCatScreens[5], chg_ini, &why);
+        expect(screen_item_number(chg_ini, kLobbyBriefChanges, L"LazyChgProbe") == brief_item::changes::kProbe &&
+                   screen_item_number(chg_ini, kLobbyBriefChanges, L"LazyChgClose") == brief_item::changes::kClose,
+               "lobby_cat: the changes popup keeps its item numbers");
+    }
+    {   // mod_screen's MenuSystem.ini splice: archive popups add nothing, the head tracking popup (a normal entry) does.
+        using LazyWorks::SF2Patch::hooks::mod_screen::detail::PopupText;
+        using LazyWorks::SF2Patch::hooks::mod_screen::detail::splice_text;
+        const std::vector<PopupText> entries = {{L"LazyHeadTrackingPopup", L"[LazyHeadTrackingPopup]\r\nMenuType=POPUP_MENU\r\n", false},
+                                                {kLobbyBriefPopup, L"", true},
+                                                {kLobbyBriefChanges, L"", true}};
+        const std::wstring spliced = splice_text(entries);
+        expect(has(spliced, L"[LazyHeadTrackingPopup]") && !has(spliced, L"LazyLobbyBrief"), "lobby_cat: the splice text holds the head tracking popup and no lobby popup");
+        expect(splice_text({{kLobbyBriefPopup, L"", true}}).empty(), "lobby_cat: archive popups alone leave nothing to splice");
+    }
+    {   // The lobby's Hangar: our own screen on the stock Hangar's menu code, and the Done alias of the host screen its button opens.
+        expect(std::wstring(kCatScreens[6].screen) == kLobbyHangarScreen && std::wstring(kCatScreens[6].ini_file) == L"LazyLobbyHangarScreen.INI" &&
+                   std::wstring(kCatScreens[7].screen) == kLobbyHostDoneScreen && std::wstring(kCatScreens[7].ini_file) == L"LazyLobbyHostDoneScreen.INI" &&
+                   !kCatScreens[6].popup && !kCatScreens[7].popup,
+               "lobby_hangar: the Hangar and the host's Done alias are cat screens, each file named for its screen");
+        std::wstring hg, hwhy;
+        expect(cat_screen_ini(layout, kCatScreens[6], hg, &hwhy), "lobby_hangar: the screen ini is generated");
+        expect(has(hg, L"[LazyLobbyHangarScreen]\r\n") && has(hg, L"MenuCodeDLL=HangarScreen\r\n") && !has(hg, L"winmm") &&
+                   has(hg, L"TextFilename=LazySF2PatchHangar.str\r\n") && has(hg, L"RememberMenu=TRUE\r\n") && !has(hg, L"%LAZYSF2_MENU_CODE%"),
+               "lobby_hangar: the stock Hangar's menu code, our own text file, remembered for Back");
+        expect(has(hg, L"#include \"MenuSetting.ini\"\r\n") && has(hg, L"#include \"InfoTextSetting.ini\"\r\n") &&
+                   has(hg, L"#include \"MouseAnimation.ini\"\r\n") && has(hg, L"#include \"TitleTextSetting.ini\"\r\n"),
+               "lobby_hangar: the file includes the shared styles and the title style");
+        const wchar_t* const names[] = {L"LazyLobbySystemMenu", L"LazyHangarSummary", L"LazyHangarHeading", L"LazyHangarDate", L"LazyHangarBriefings",
+                                        L"LazyHangarLoadout", L"LazyHangarMap", L"LazyHangarRoster", L"LazyHangarFly", L"LazyHangarBack",
+                                        L"LazyHangarTitle", L"LazyHangarDone"};
+        bool numbered = true;
+        for (int i = 0; i < 12; ++i) numbered &= screen_item_number(hg, kLobbyHangarScreen, names[i]) == i + 1;
+        expect(numbered && !has(hg, L"MenuItem013="), "lobby_hangar: the items sit at the stock Hangar code's numbers (1 system menu, 2 text area, 3 and 4 lines, 5 to 8 buttons, 9 Fly, 10 Back) and ours at 11 and 12");
+        auto section = [&](const std::wstring& t, const wchar_t* name) {
+            const size_t b = t.find(std::wstring(L"[") + name + L"]\r\n");
+            if (b == std::wstring::npos) return std::wstring();
+            const size_t e = t.find(L"\r\n\r\n", b);
+            return t.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b + 2);
+        };
+        expect(has(section(hg, L"LazyHangarFly"), L"MenuItemType=INACTIVE") && has(section(hg, L"LazyHangarBriefings"), L"MenuItemType=INACTIVE"),
+               "lobby_hangar: Fly (9) is parked inactive, so the stock code's flight start cannot be reached");
+        expect(has(section(hg, L"LazyHangarSummary"), L"MenuItemType=TEXTAREA") && has(section(hg, L"LazyHangarHeading"), L"MenuItemType=TEXT\r\n") &&
+                   has(section(hg, L"LazyHangarDate"), L"MenuItemType=TEXT\r\n"),
+               "lobby_hangar: item 2 is the text area the summary fills, 3 and 4 its text lines");
+        expect(has(section(hg, L"LazyHangarLoadout"), L"DestinationMenu=LazyLobbyLoadoutScreen\r\n") && has(section(hg, L"LazyHangarMap"), L"DestinationMenu=PlanningMapScreen\r\n") &&
+                   has(section(hg, L"LazyHangarRoster"), L"DestinationMenu=RosterScreen\r\n"),
+               "lobby_hangar: Loadout opens our Loadout screen, Map and Roster the stock screens");
+        const std::wstring done = section(hg, L"LazyHangarDone");
+        expect(has(done, L"MenuItemType=TEXTBUTTON") && has(done, L"DestinationMenu=LazyLobbyHostDoneScreen\r\n") && has(done, L"TextStringID=TXT_LAZY_LOBBY_DONE\r\n") &&
+                   has(done, L"InfoTextStringID=TXT_LAZY_LOBBY_DONE_INFO\r\n") && !has(hg, L"DestinationMenu=HangarScreen") && !has(hg, L"DestinationMenu=LazyLobbyHostScreen\r\n"),
+               "lobby_hangar: the lobby button reads Done and opens the Done alias, not the host screen itself");
+        expect(has(hg, L"[SummaryText]\r\nRightColPosition=") && !has(hg, L"[LazySF2LobbyLayout]"), "lobby_hangar: the summary's column section is in the screen file");
+        std::vector<std::string> hk = screen_keys(hg);
+        std::string hstr;
+        std::vector<std::pair<std::string, std::string>> hrows;
+        bool covered = screen_str(hk, hstr, &hwhy) && parse_str(hstr, hrows);
+        size_t globals = 0;
+        for (const std::string& k : hk) {
+            if (is_global_menu_key(k.c_str())) {
+                ++globals;
+                continue;
+            }
+            const auto it = std::find_if(hrows.begin(), hrows.end(), [&](const auto& r) { return r.first == k; });
+            covered &= it != hrows.end() && !it->second.empty();
+        }
+        expect(covered && hrows.size() == hk.size() - globals && hk.size() >= 8, "lobby_hangar: every key the Hangar uses is in its own text file or left to the game's global table");
+        std::wstring ha;
+        expect(cat_screen_ini(layout, kCatScreens[7], ha, &hwhy), "lobby_hangar: the Done alias ini is generated");
+        std::wstring host_ini;
+        cat_screen_ini(layout, kCatScreens[1], host_ini, &hwhy);
+        expect(has(ha, L"[LazyLobbyHostDoneScreen]\r\n") && !has(ha, L"[LazyLobbyHostScreen]") && has(ha, L"MenuCodeDLL=..\\Core\\LazySF2PatchNet.dll\r\n") &&
+                   has(ha, L"TextFilename=LazySF2PatchHostDone.str\r\n") && has(ha, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_hangar: the alias is the host screen under its own name, with its own text file");
+        const size_t at = host_ini.find(L"\r\n\r\n"), ab = ha.find(L"\r\n\r\n");
+        bool same_items = true;
+        for (int i = 1; i <= 80; ++i) {
+            wchar_t key[16];
+            swprintf_s(key, L"\r\nMenuItem%03d=", i);
+            const size_t a = host_ini.find(key), b = ha.find(key);
+            if ((a == std::wstring::npos) != (b == std::wstring::npos)) same_items = false;
+            else if (a != std::wstring::npos)
+                same_items &= host_ini.substr(a, host_ini.find(L"\r\n", a + 2) - a) == ha.substr(b, ha.find(L"\r\n", b + 2) - b);
+        }
+        expect(same_items && at != std::wstring::npos && ab != std::wstring::npos, "lobby_hangar: the alias has the host screen's items at the same numbers");
+        expect(lobby_alias_of(kLobbyHostDoneScreen) == LobbyAlias::HostDone && lobby_alias_of(L"lazylobbyhostdonescreen") == LobbyAlias::HostDone &&
+                   lobby_alias_of(kLobbyHostScreen) == LobbyAlias::None && lobby_alias_of(kLobbyJoinScreen) == LobbyAlias::None &&
+                   lobby_alias_of(kLobbyHangarScreen) == LobbyAlias::None && lobby_alias_of(L"HangarScreen") == LobbyAlias::None &&
+                   lobby_alias_of(nullptr) == LobbyAlias::None && lobby_alias_of(L"") == LobbyAlias::None,
+               "lobby_hangar: only the Done alias's name is an alias");
+    }
+    {   // The lobby's Debrief: our own screens (host and pilot) on the stock Debrief code, which sends Exit, Refly and the Award screen by [Navigation].
+        expect(std::wstring(kCatScreens[8].screen) == kLobbyDebriefHostScreen && std::wstring(kCatScreens[8].ini_file) == L"LazyLobbyDebriefHostScreen.INI" &&
+                   std::wstring(kCatScreens[9].screen) == kLobbyDebriefJoinScreen && std::wstring(kCatScreens[9].ini_file) == L"LazyLobbyDebriefJoinScreen.INI" &&
+                   !kCatScreens[8].popup && !kCatScreens[9].popup,
+               "lobby_debrief: the host's and the pilot's Debrief are cat screens, each file named for its screen");
+        std::wstring dh, dj, dwhy;
+        expect(cat_screen_ini(layout, kCatScreens[8], dh, &dwhy) && cat_screen_ini(layout, kCatScreens[9], dj, &dwhy), "lobby_debrief: the screen inis are generated");
+        expect(has(dh, L"[LazyLobbyDebriefHostScreen]\r\n") && has(dh, L"MenuCodeDLL=DebriefScreen\r\n") && !has(dh, L"winmm") &&
+                   has(dh, L"TextFilename=LazySF2PatchDebriefHost.str\r\n") && has(dh, L"RememberMenu=TRUE\r\n") &&
+                   has(dj, L"[LazyLobbyDebriefJoinScreen]\r\n") && has(dj, L"MenuCodeDLL=DebriefScreen\r\n") && has(dj, L"TextFilename=LazySF2PatchDebriefJoin.str\r\n"),
+               "lobby_debrief: the stock Debrief's menu code, an own text file for each");
+        const wchar_t* const dnames[] = {L"LazyLobbySystemMenu", L"LazyDebriefText", L"LazyDebriefHeading", L"LazyDebriefRefly", L"LazyDebriefExit",
+                                         L"LazyDebriefPage", L"LazyDebriefStats", L"LazyDebriefLog", L"LazyDebriefRoster", L"LazyDebriefSave",
+                                         L"LazyDebriefEditor", L"LazyDebriefDelete", L"LazyDebriefTitle"};
+        bool dnum = true;
+        for (int i = 0; i < 13; ++i) dnum &= screen_item_number(dh, kLobbyDebriefHostScreen, dnames[i]) == i + 1 && screen_item_number(dj, kLobbyDebriefJoinScreen, dnames[i]) == i + 1;
+        expect(dnum && !has(dh, L"MenuItem014="), "lobby_debrief: the items sit at the stock Debrief code's numbers (4 Refly, 5 Exit, 6 to 8 pages, 10 Save, 11 Editor, 12 Delete)");
+        auto dsec = [&](const std::wstring& t, const wchar_t* name) {
+            const size_t b = t.find(std::wstring(L"[") + name + L"]\r\n");
+            if (b == std::wstring::npos) return std::wstring();
+            const size_t e = t.find(L"\r\n\r\n", b);
+            return t.substr(b, e == std::wstring::npos ? std::wstring::npos : e - b + 2);
+        };
+        expect(has(dsec(dh, L"LazyDebriefRefly"), L"MenuItemType=INACTIVE") && has(dsec(dh, L"LazyDebriefEditor"), L"MenuItemType=INACTIVE") &&
+                   has(dsec(dh, L"LazyDebriefExit"), L"MenuItemType=TEXTBUTTON") && has(dsec(dh, L"LazyDebriefText"), L"MenuItemType=TEXTAREA"),
+               "lobby_debrief: Refly and the Mission Editor are parked inactive, Exit is a button, item 2 the text area");
+        const wchar_t* const nav_keys[] = {L"SingleMissionScreen", L"AwardScreen", L"HangarScreen", L"MainMenu"};
+        bool nav = has(dsec(dh, L"Navigation"), L"[Navigation]") && has(dsec(dj, L"Navigation"), L"[Navigation]");
+        for (const wchar_t* k : nav_keys) {
+            nav &= has(dsec(dh, L"Navigation"), std::wstring(k) + L"=LazyLobbyHostScreen") && has(dsec(dj, L"Navigation"), std::wstring(k) + L"=LazyLobbyJoinScreen");
+        }
+        expect(nav, "lobby_debrief: Exit, the Award screen and Refly all lead back to the host or the pilot's lobby screen");
+        expect(!has(dh, L"DestinationMenu=HangarScreen") && !has(dh, L"DestinationMenu=SingleMissionScreen") && !has(dh, L"DestinationMenu=MainScreen") &&
+                   !has(dh, L"DestinationMenu=AwardScreen") && !has(dj, L"DestinationMenu=MainScreen"),
+               "lobby_debrief: no item names a stock screen to leave to");
+        expect(has(dh, L"BackgroundImage=DebriefScreen.JPG\r\n") && has(dj, L"BackgroundImage=DebriefScreen.JPG\r\n") && !has(dh, L"UseSetBackground") && !has(dj, L"UseSetBackground") &&
+                   has(dh, L"TextPosition=290,120") && has(dh, L"TextPosition=734,120") && has(dh, L"Position=228,200"),
+               "lobby_debrief: the stock Debrief's background picture (it carries the panel and the tab underlines), no lobby panel, the stock tab and text positions");
+        expect(has(dh, L"[DebriefText]\r\n") && has(dh, L"[RosterText]\r\n") && has(dj, L"[DebriefText]\r\n") && !has(dh, L"[LazySF2LobbyLayout]") && !has(dh, L"Navigation."),
+               "lobby_debrief: the report's column section is in the screen file, the layout's own sections are not");
+        expect(has(dh, L"#include \"TitleTextSetting.ini\"\r\n") && has(dh, L"#include \"menu_save_button.ini\"\r\n") && has(dh, L"#include \"menu_delete_button.ini\"\r\n") &&
+                   has(dh, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_debrief: the file includes the shared styles, the title style and the Save and Delete animations");
+        const size_t dhb = dh.find(L"\r\nMenuItem001="), djb = dj.find(L"\r\nMenuItem001=");
+        auto items_of = [](const std::wstring& t, size_t b) {  // the MenuItemNNN lines of the screen section (its TextFilename differs)
+            std::wstring out;
+            const std::wstring body = t.substr(b, t.find(L"\r\n\r\n", b) - b);
+            for (size_t p = 0; p < body.size();) {
+                size_t e = body.find(L"\r\n", p);
+                if (e == std::wstring::npos) e = body.size();
+                if (body.compare(p, 8, L"MenuItem") == 0 && p + 8 < body.size() && iswdigit(body[p + 8])) out += body.substr(p, e - p) + L"\n";
+                p = e + 2;
+            }
+            return out;
+        };
+        expect(dhb != std::wstring::npos && djb != std::wstring::npos && !items_of(dh, dhb).empty() && items_of(dh, dhb) == items_of(dj, djb),
+               "lobby_debrief: the pilot's Debrief has the host's items at the same numbers");
+        for (const std::wstring* d : {&dh, &dj}) {
+            std::vector<std::string> dk = screen_keys(*d);
+            std::string dstr;
+            std::vector<std::pair<std::string, std::string>> drows;
+            bool dcovered = screen_str(dk, dstr, &dwhy) && parse_str(dstr, drows);
+            size_t dglobals = 0;
+            for (const std::string& k : dk) {
+                if (is_global_menu_key(k.c_str())) {
+                    ++dglobals;
+                    continue;
+                }
+                const auto it = std::find_if(drows.begin(), drows.end(), [&](const auto& r) { return r.first == k; });
+                dcovered &= it != drows.end() && !it->second.empty();
+            }
+            expect(dcovered && drows.size() == dk.size() - dglobals && dk.size() >= 10, "lobby_debrief: every key the Debrief uses is in its own text file or left to the game's global table");
+        }
+        expect(std::wstring(lobby_debrief_screen(L"DebriefScreen", true, true)) == kLobbyDebriefHostScreen &&
+                   std::wstring(lobby_debrief_screen(L"debriefscreen", true, false)) == kLobbyDebriefJoinScreen &&
+                   lobby_debrief_screen(L"DebriefScreen", false, false) == nullptr && lobby_debrief_screen(L"SingleMissionScreen", true, true) == nullptr &&
+                   lobby_debrief_screen(L"AwardScreen", true, false) == nullptr && lobby_debrief_screen(nullptr, true, true) == nullptr &&
+                   lobby_debrief_screen(kLobbyDebriefHostScreen, true, true) == nullptr,
+               "lobby_debrief: in a session only the stock Debrief's open turns into our host or pilot screen");
+    }
+    {   // The lobby's Loadout: our own screen on the stock Loadout code and the stock screen file's items (included), Fly (item 27) parked.
+        expect(std::wstring(kCatScreens[10].screen) == kLobbyLoadoutScreen && std::wstring(kCatScreens[10].ini_file) == L"LazyLobbyLoadoutScreen.INI" &&
+                   !kCatScreens[10].popup && kCatScreens[10].stock_ini && std::wstring(kCatScreens[10].stock_ini) == L"LoadoutScreen.ini",
+               "lobby_loadout: the Loadout is a cat screen that includes the stock screen file");
+        std::wstring lo, lwhy;
+        expect(cat_screen_ini(layout, kCatScreens[10], lo, &lwhy), "lobby_loadout: the screen ini is generated");
+        expect(has(lo, L"[LazyLobbyLoadoutScreen]\r\n") && has(lo, L"MenuCodeDLL=LoadoutScreen\r\n") && !has(lo, L"winmm") &&
+                   has(lo, L"TextFilename=LoadoutScreen.str\r\n") && has(lo, L"RememberMenu=TRUE\r\n") && has(lo, L"BackgroundImage=LoadoutScreen.JPG\r\n") &&
+                   !has(lo, L"UseSetBackground"),
+               "lobby_loadout: the stock Loadout's menu code, text file and background picture");
+        const wchar_t* const lnames[] = {L"SystemMenuHotspot", L"StationGroupList1", L"StationGroupList2", L"StationGroupList3", L"StationGroupList4", L"StationGroupList5", L"StationGroupList6", L"CleanWeightDisplay", L"FuelList", L"AmmoList", L"FuelWeightDisplay", L"AmmoWeightDisplay", L"GroupWeightDisplay1", L"GroupWeightDisplay2", L"GroupWeightDisplay3", L"GroupWeightDisplay4", L"GroupWeightDisplay5", L"GroupWeightDisplay6", L"PylonWeightDisplay1", L"PylonWeightDisplay2", L"PylonWeightDisplay3", L"PylonWeightDisplay4", L"PylonWeightDisplay5", L"PylonWeightDisplay6", L"TotalWeightDisplay", L"CancelButton", L"LazyLoadoutFly", L"CleanWeightText", L"FuelText", L"AmmoText", L"TotalWeightText", L"PylonText1", L"PylonText2", L"PylonText3", L"PylonText4", L"PylonText5", L"PylonText6", L"AircraftImage", L"AircraftList", L"TextureSetList", L"CallsignList", L"InsigniaList", L"SquadronList", L"AircraftNumberList", L"AircraftText", L"TextureSetText", L"CallsignText", L"InsigniaText", L"SquadronText", L"AircraftNumberText", L"TextureSetImage", L"AvailableStoresText", L"ItemText", L"QuantityText", L"PriceText", L"SupplyTextArea", L"DateText", L"LoadoutScreenTitle", L"HangarNoise", L"InvoiceImage", L"InvoiceTextArea", L"InvoiceTitle"};
+        bool lnum = true;
+        for (int i = 0; i < 62; ++i) lnum &= screen_item_number(lo, kLobbyLoadoutScreen, lnames[i]) == i + 1;
+        expect(lnum && !has(lo, L"MenuItem063="), "lobby_loadout: the 62 items sit at the stock Loadout code's numbers (26 Cancel, 27 Fly parked)");
+        const size_t fly = lo.find(L"[LazyLoadoutFly]\r\nMenuItemType=INACTIVE\r\n"), inc = lo.find(L"#include \"LoadoutScreen.ini\"\r\n");
+        expect(fly != std::wstring::npos && inc != std::wstring::npos && fly < inc && !has(lo, L"[FlyButton]") && !has(lo, L"[CancelButton]"),
+               "lobby_loadout: Fly is our own inactive section, written before the include; no stock section is copied");
+        expect(!has(lo, L"TextPosition") && !has(lo, L"DestinationMenu") && has(lo, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_loadout: no stock item text in the file, only names and the includes");
+        std::vector<std::string> lk = screen_keys(lo);
+        expect(lk.empty(), "lobby_loadout: our file uses no text key, so it needs no text file of its own");
+        expect(has(layout, L"DestinationMenu=LazyLobbyLoadoutScreen") && !has(layout, L"DestinationMenu=LoadoutScreen"),
+               "lobby_loadout: the Hangar's and the briefing's Loadout buttons open our screen");
+    }
+    {   // The host's Single Mission: our own screen on the stock screen's menu code and file, Cancel and Accept ours, a stock-named open turns into it.
+        const CatScreen& sm_cat = kCatScreens[11];
+        expect(std::wstring(sm_cat.screen) == kLobbySingleMissionScreen && std::wstring(sm_cat.ini_file) == L"LazyLobbySingleMissionScreen.INI" && !sm_cat.popup &&
+                   sm_cat.stock_ini && std::wstring(sm_cat.stock_ini) == L"SingleMissionScreen.ini",
+               "lobby_single_mission: the host's Single Mission is a cat screen that includes the stock screen file");
+        std::wstring sm, smwhy;
+        expect(cat_screen_ini(layout, sm_cat, sm, &smwhy), "lobby_single_mission: the screen ini is generated");
+        expect(has(sm, L"[LazyLobbySingleMissionScreen]\r\n") && has(sm, L"MenuCodeDLL=SingleMissionScreen\r\n") && !has(sm, L"winmm") &&
+                   has(sm, L"TextFilename=SingleMissionScreen.str\r\n") && has(sm, L"RememberMenu=TRUE\r\n") &&
+                   has(sm, L"BackgroundImage=SingleMissionScreen.JPG\r\n") && has(sm, L"DefaultSelection=2\r\n") && !has(sm, L"UseSetBackground"),
+               "lobby_single_mission: the stock screen's menu code, text file and background picture");
+        const wchar_t* const smnames[] = {L"SystemMenuHotspot", L"NewMissionButton", L"LoadMissionButton", L"LazySingleMissionCancel", L"LazySingleMissionAccept",
+                                          L"NewMissionSubMenu", L"LoadMissionSubMenu", L"DeleteButton", L"MissionEditorButton", L"SingleMissionScreenTitle"};
+        bool smnum = true;
+        for (int i = 0; i < 10; ++i) smnum &= screen_item_number(sm, kLobbySingleMissionScreen, smnames[i]) == i + 1;
+        expect(smnum && !has(sm, L"MenuItem011="), "lobby_single_mission: the ten items sit at the stock screen code's numbers (4 Cancel, 5 Accept ours)");
+        expect(has(sm, L"[LazySingleMissionCancel]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHostScreen\r\n") &&
+                   has(sm, L"[LazySingleMissionAccept]\r\nMenuItemType=TEXTBUTTON\r\nDestinationMenu=LazyLobbyHangarScreen\r\n") &&
+                   !has(sm, L"[CancelButton]") && !has(sm, L"[AcceptButton]") && !has(sm, L"DestinationMenu=HangarScreen") && !has(sm, L"DestinationMenu=MainScreen") &&
+                   !has(sm, L"[NewMissionButton]") && !has(sm, L"[MissionEditorButton]") && !has(sm, L"[NewMissionSubMenu]"),
+               "lobby_single_mission: Cancel to the host screen and Accept to the lobby's Hangar are ours; every other item is the stock file's own");
+        const size_t smcancel = sm.find(L"[LazySingleMissionCancel]"), sminc = sm.find(L"#include \"SingleMissionScreen.ini\"\r\n");
+        expect(smcancel != std::wstring::npos && sminc != std::wstring::npos && smcancel < sminc && has(sm, L"#include \"MenuSetting.ini\"\r\n"),
+               "lobby_single_mission: our two sections come before the include of the stock file, which comes last");
+        expect(std::wstring(lobby_single_mission_screen(L"SingleMissionScreen", true, true)) == kLobbySingleMissionScreen &&
+                   std::wstring(lobby_single_mission_screen(L"SINGLEMISSIONSCREEN", true, true)) == kLobbySingleMissionScreen &&
+                   lobby_single_mission_screen(L"SingleMissionScreen", true, false) == nullptr && lobby_single_mission_screen(L"SingleMissionScreen", false, false) == nullptr &&
+                   lobby_single_mission_screen(L"SingleMissionScreen", false, true) == nullptr && lobby_single_mission_screen(L"DebriefScreen", true, true) == nullptr &&
+                   lobby_single_mission_screen(kLobbySingleMissionScreen, true, true) == nullptr && lobby_single_mission_screen(nullptr, true, true) == nullptr,
+               "lobby_single_mission: only the hosting session turns the stock name into our screen; a pilot, no session and our own name stay as they are");
+    }
+}
+
+void netdll_logic_tests() {
+    tprintf("netdll logic\n");
+    namespace nd = LazyWorks::SF2Patch::netdll;
+    expect(std::string(nd::event_line(nd::Event::InitDLL)) == "netdll: InitDLL", "netdll: InitDLL line");
+    expect(std::string(nd::event_line(nd::Event::ExitDLL)) == "netdll: ExitDLL", "netdll: ExitDLL line");
+    expect(std::string(nd::event_line(nd::Event::Unload)) == "netdll: DLL_PROCESS_DETACH (unload)", "netdll: unload line");
+    expect(nd::module_loaded_line(L"SingleMission.dll", reinterpret_cast<void*>(0x0d0f0000)) == "netdll: module loaded SingleMission.dll at 0x0d0f0000",
+           "netdll: the module line gives the name and the base");
+    expect(nd::module_loaded_line(L"Bad\u00e9.dll", reinterpret_cast<void*>(0x1000)) == "netdll: module loaded Bad?.dll at 0x00001000",
+           "netdll: a name outside ASCII is cut to a question mark");
+    {
+        std::vector<std::wstring> seen;
+        for (const wchar_t* n : nd::kGameModules) {
+            std::wstring lower = n;
+            for (auto& c : lower) c = static_cast<wchar_t>(std::towlower(c));
+            expect(std::find(seen.begin(), seen.end(), lower) == seen.end(), "netdll: no module is listed twice");
+            seen.push_back(lower);
+        }
+        const auto listed = [&](const wchar_t* n) { return nd::is_game_module(n); };
+        expect(sizeof(nd::kGameModules) / sizeof(nd::kGameModules[0]) == 13 && listed(L"MenuSystem.dll") && listed(L"menusystem.DLL") &&
+                   listed(L"C:\\Game\\Flight\\SingleMission.dll") && listed(L"FlightEngine.dll") && listed(L"ObjectManager.dll") &&
+                   listed(L"MissionEditor.dll") && listed(L"SingleMissionScreen.dll") && listed(L"AircraftFormation.dll") &&
+                   listed(L"GroundFormation.dll") && listed(L"NavalObject.dll") && listed(L"GroundMobileObject.dll"),
+               "netdll: the game modules multiplayer needs are listed, matched without case and folders");
+        expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"kernel32.dll") && !listed(L""),
+               "netdll: the modules only winmm needs and the system DLLs are not listed");
+    }
+    expect(nd::lobby_cat_path_for_exe(L"F:\\Game\\StrikeFighters2.exe") == L"F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: the lobby cat is Menu\\LazySF2PatchLobby.cat in the exe's folder");
+    expect(LazyWorks::SF2Patch::hooks::lobby_build_line(true, "LazySF2PatchNet.dll") == "lobby: available (expected game build) in LazySF2PatchNet.dll" &&
+               LazyWorks::SF2Patch::hooks::lobby_build_line(false, "LazySF2PatchNet.dll") ==
+                   "lobby: not available (unexpected build) in LazySF2PatchNet.dll; the Multiplayer button stays hidden",
+           "lobby build: the netcode DLL's log line says the lobby is available or not");
+    expect(LazyWorks::SF2Patch::hooks::lobby_build_line(true, "WINMM.dll") == "menu: Multiplayer button: game build as expected" &&
+               LazyWorks::SF2Patch::hooks::lobby_build_line(false, "winmm.dll") ==
+                   "menu: Multiplayer button: unexpected game build; the button stays hidden",
+           "lobby build: winmm's log line speaks only of the Multiplayer button's build check");
+    expect(nd::lobby_cat_path_for_exe(L"StrikeFighters2.exe").empty(), "netdll: no folder, no cat path");
+    expect(nd::cat_line(nd::CatEvent::Mounted, L"F:\\Game\\Menu\\LazySF2PatchLobby.cat") == "netdll: lobby cat mounted: F:\\Game\\Menu\\LazySF2PatchLobby.cat", "netdll: mounted line");
+    expect(nd::cat_line(nd::CatEvent::Missing, L"F:\\x.cat") == "netdll: lobby cat not mounted (file not found): F:\\x.cat", "netdll: missing line");
+    expect(nd::cat_line(nd::CatEvent::Failed, L"F:\\x.cat") == "netdll: lobby cat not mounted (file manager call failed): F:\\x.cat", "netdll: failed line");
+    expect(nd::cat_line(nd::CatEvent::Removed, L"F:\\x.cat") == "netdll: lobby cat removed: F:\\x.cat", "netdll: removed line");
 }
 
 void device_slots_tests() {
@@ -19733,14 +20560,6 @@ void log_history_tests() {
     expect(to_prune(f, 3).size() == 9, "prune: custom keep");
 }
 
-void test_bench_lineup_logic() {
-    using namespace LazyWorks::SF2Patch::hooks::bench;
-    int a = 0, b = 0;
-    expect(!state_is_stale(nullptr, &a), "bench: nothing held is not stale");
-    expect(!state_is_stale(&a, &a), "bench: same player is not stale");
-    expect(state_is_stale(&a, &b), "bench: another player object is stale");
-}
-
 void test_smart_scale_logic() {
     using namespace LazyWorks::SF2Patch::hooks::smart;
     auto close_to = [](float a, float b) { return std::fabs(a - b) < 0.01f; };
@@ -19803,238 +20622,2598 @@ void test_smart_scale_logic() {
     expect(farlist.size() == 0, "far list clear");
 }
 
-int main(int argc, char** argv) {
-    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
-    if (argc > 1 && std::strcmp(argv[1], "latency") == 0) {  // the opt-in latency repro alone
-        lobby_fetch_under_latency();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "simclock") == 0) {  // the sim-locked host clock alone
-        sim_host_clock_tests();
-        return finish();
-    }
-    mod_screen_splice_tests();
-    test_smart_scale_logic();
-    test_bench_lineup_logic();
-    if (argc > 1 && std::strcmp(argv[1], "botloop") == 0) {
-        bot_lobby_loop_test();
-        print_failures();
-        return g_fail ? 1 : 0;
-    }
-    if (argc > 1 && std::strcmp(argv[1], "fetch16") == 0) {  // 15 sessions and their fetches
-        full_session_fetch_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "loadout") == 0) {  // the aircraft loadout tests alone
-        loadout_codec_tests();
-        loadout_table_tests();
-        loadout_loopback_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "route") == 0) {  // the route model alone
-        route_plan_tests();
-        route_absorb_tests();
-        route_check_tests();
-        route_check_ceiling_climb_tests();
-        route_edit_tests();
-        route_lineup_tests();
-        route_text_tests();
-        brief_map_tests();
-        route_wire_tests();
-        route_edit_codec_tests();
-        route_table_tests();
-        route_loopback_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "briefv2") == 0) {  // the one-screen brief layout and splice alone
-        lobby_splice_tests();
-        lobby_ini_tests();
-        lobby_geometry_tests();
-        lobby_brief_tests();
-        brief_v2_state_tests();
-        brief_modal_tests();
-        map_units_tests();
-        map_tips_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "perf") == 0) {  // the performance card math alone
-        perf_card_tests();
-        perf_climb_tests();
-        return finish();
-    }
-    if (argc > 1 && std::strcmp(argv[1], "lobby") == 0) {  // a quick loop over the lobby loopback
-        lobby_loopback_tests();
-        lobby_launch_tests();
-        lobby_brief_tests();
-        return finish();
-    }
-    traffic_line_format();
-    object_type_tests();
-    tprintf("protocol_selftest\n");
-    const char* why = nullptr;
-    bool ok = protocol_selftest(&why);
-    expect(ok, ok ? "round trips and rejections" : why);
 
-    {  // protocol v2 helpers
-        static_assert(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u);
-        expect(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u &&
-                   fnv1a(nullptr) == 0 && fnv1a("Korea") != fnv1a("korea"),
-               "fnv1a of known strings");
-        char f[8];
-        std::memset(f, 'z', sizeof(f));
-        set_str(f, "abc");
-        expect(std::memcmp(f, "abc\0\0\0\0\0", 8) == 0, "set_str zero-pads the field");
-        set_str(f, "0123456789");
-        expect(std::memcmp(f, "0123456\0", 8) == 0, "set_str truncates to N-1 and terminates");
-        set_str(f, nullptr);
-        expect(std::all_of(f, f + 8, [](char ch) { return ch == 0; }), "set_str(null) clears the field");
-        uint8_t b[96];
-        HelloMsg v1{};
-        const size_t n = encode(v1, b, sizeof(b));
-        b[2] = 1;
-        MsgType t{};
-        expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
-                   decode(b, n, v1) == Status::BadVersion,
-               "a v1 Hello is rejected with BadVersion");
-        expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
-                   sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
-               "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
+void test_object_ids() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0, c = 0;
+    auto no_gone = [](uint64_t) { expect(false, "ids: nothing should be gone"); };
+    {
+        ObjectIds ids;
+        uint64_t first = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        expect(first == 1, "ids_stable: first id is 1");
+        expect(ids.id_for({1, 7, &a}) == first, "ids_stable: same key, same id");
+        ids.end_sample(no_gone);
+    }
+    {
+        ObjectIds ids;
+        uint64_t old_id = ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        uint64_t new_id = ids.id_for({1, 7, &b});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(new_id > old_id, "ids_new_object_in_reused_slot: new id");
+        expect(gone_count == 1 && gone_id == old_id, "ids_new_object_in_reused_slot: old id gone");
+    }
+    {
+        ObjectIds ids;
+        uint64_t x = ids.id_for({1, 1, &a});
+        uint64_t y = ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(x != y, "ids: group is part of the key");
+        ids.id_for({2, 1, &c});
+        int gone_count = 0;
+        uint64_t gone_id = 0;
+        ids.end_sample([&](uint64_t g) { ++gone_count; gone_id = g; });
+        expect(gone_count == 1 && gone_id == x, "ids_gone: reported once");
+        ids.id_for({2, 1, &c});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({1, 1, &a}) > y, "ids_gone: id never reused");
+        ids.end_sample([](uint64_t) {});
+    }
+    {
+        ObjectIds ids;
+        for (uint32_t i = 0; i < 1000; ++i) ids.id_for({0, i, &a});
+        ids.end_sample(no_gone);
+        expect(ids.id_for({0, 1000, &a}) == 1001, "ids: grows without a cap");
+        ids.reset();
+        expect(ids.id_for({0, 0, &a}) == 1, "ids_reset: first id is 1 again");
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: no stale gone reports");
+    }
+    {
+        ObjectIds ids;
+        ids.id_for({1, 7, &a});
+        ids.end_sample(no_gone);
+        ids.id_for({1, 7, &b});
+        ids.reset();
+        int gone_count = 0;
+        ids.end_sample([&](uint64_t) { ++gone_count; });
+        expect(gone_count == 0, "ids_reset: replaced slot is forgotten");
+    }
+}
+
+void test_parent_seq_for_shooter() {
+    using namespace LazyWorks::SF2Patch;
+    using hooks::parent_seq_for_shooter;
+    int a = 0, b = 0;
+    const uint8_t kAir = 3;
+    const auto id = [](uint32_t group, uint32_t slot) { return static_cast<int32_t>((group << 24) | slot); };
+    {
+        acmi::ObjectIds ids;
+        expect(parent_seq_for_shooter(ids, -1, kAir, &a) == 0, "parent seq: -1 is no shooter");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, nullptr) == 0, "parent seq: no object, no parent");
+        expect(parent_seq_for_shooter(ids, id(kAir + 1, 5), kAir, &a) == 0, "parent seq: other group is no aircraft");
+        expect(ids.id_for({kAir, 9, &b}) == 1, "parent seq: rejected shooters allocate no ids");
+    }
+    {
+        acmi::ObjectIds ids;
+        const uint64_t own = ids.id_for({kAir, 5, &a});
+        expect(own == 1 && parent_seq_for_shooter(ids, id(kAir, 5), kAir, &a) == own,
+               "parent seq: the shooter's own id");
+        expect(parent_seq_for_shooter(ids, id(kAir, 5), kAir, &b) != own, "parent seq: other object in the slot");
+        const uint64_t late = parent_seq_for_shooter(ids, id(kAir, 0xffffff), kAir, &a);
+        expect(late != 0 && ids.id_for({kAir, 0xffffff, &a}) == late, "parent seq: slot is the low 24 bits");
+    }
+}
+
+void test_object_ids_skipped_sample() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0;
+    ObjectIds ids;
+    const uint64_t first = ids.id_for({1, 3, &a});
+    ids.end_sample([](uint64_t) {});
+    // A failed walk: no id_for, and the caller skips end_sample. The next sample sees the object again.
+    int gone_count = 0;
+    expect(ids.id_for({1, 3, &a}) == first, "ids skipped sample: same id after a skipped sample");
+    ids.end_sample([&](uint64_t) { ++gone_count; });
+    expect(gone_count == 0, "ids skipped sample: nothing reported gone");
+}
+
+void test_object_ids_find() {
+    using namespace LazyWorks::SF2Patch::acmi;
+    int a = 0, b = 0;
+    ObjectIds ids;
+    expect(ids.find({1, 3, &a}) == 0, "ids find: unknown slot has no id");
+    const uint64_t id = ids.id_for({1, 3, &a});
+    expect(ids.find({1, 3, &a}) == id, "ids find: known object returns its id");
+    expect(ids.find({1, 3, &b}) == 0, "ids find: another object in the slot has no id");
+    expect(ids.find({1, 4, &a}) == 0, "ids find: another slot has no id");
+    expect(ids.id_for({1, 3, &a}) == id, "ids find: does not change the ids");
+}
+
+void test_exporter_key() {
+    using namespace LazyWorks::SF2Patch;
+    expect(exporter_key_action(L"") == ExporterKey::SetOurs, "exporter key: empty is set");
+    expect(exporter_key_action(L"   ") == ExporterKey::SetOurs, "exporter key: blank is set");
+    expect(exporter_key_action(L"LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: bare name");
+    expect(exporter_key_action(L"lazysf2patchtacview.DLL") == ExporterKey::AlreadyOurs, "exporter key: dll, any case");
+    expect(exporter_key_action(L"C:\\x\\LazySF2PatchTacview.dll") == ExporterKey::AlreadyOurs, "exporter key: path");
+    expect(exporter_key_action(L" LazySF2PatchTacview ") == ExporterKey::AlreadyOurs, "exporter key: spaces trimmed");
+    expect(exporter_key_action(L"C:/x/LazySF2PatchTacview") == ExporterKey::AlreadyOurs, "exporter key: forward slash");
+    expect(exporter_key_action(L"SimTools") == ExporterKey::Taken, "exporter key: other is taken");
+    expect(exporter_key_action(L"xLazySF2PatchTacview") == ExporterKey::Taken, "exporter key: prefix is taken");
+    expect(!exporter_key_is_ours(L"SimTools"), "exporter key: other is not ours");
+    expect(exporter_key_is_ours(L"LazySF2PatchTacview.dll"), "exporter key: dll is ours");
+    expect(!exporter_key_is_ours(L""), "exporter key: empty is not ours");
+
+    expect(early_options_ini_path(L"C:\\Users\\Pilot", L"C:\\Games\\SF2\\StrikeFighters2.exe") ==
+               L"C:\\Users\\Pilot\\Saved Games\\ThirdWire\\StrikeFighters2\\Options.ini",
+           "early ini path: profile and exe name");
+    expect(early_options_ini_path(L"C:\\Users\\Pilot\\", L"D:\\x\\SF2_Mod.EXE") ==
+               L"C:\\Users\\Pilot\\Saved Games\\ThirdWire\\SF2_Mod\\Options.ini",
+           "early ini path: trailing slash, other exe, upper-case extension");
+    expect(early_options_ini_path(L"", L"C:\\a\\StrikeFighters2.exe").empty(), "early ini path: no profile is empty");
+    expect(early_options_ini_path(L"C:\\Users\\Pilot", L"").empty(), "early ini path: no exe is empty");
+}
+
+void test_recorder_session() {
+    using namespace LazyWorks::SF2Patch::exporter;
+    RecorderSession s;
+    expect(s.state() == SessionState::Idle, "recorder session: starts idle");
+    expect(!s.end(), "recorder session: end_without_start_is_noop");
+    expect(s.state() == SessionState::Idle, "recorder session: end_without_start stays idle");
+    SessionBegin a = s.begin();
+    expect(!a.close_first && s.state() == SessionState::Recording, "recorder session: first start opens");
+    SessionBegin b = s.begin();
+    expect(b.close_first && s.state() == SessionState::Recording, "recorder session: start_twice_closes_first");
+    expect(s.end() && s.state() == SessionState::Closing, "recorder session: end closes");
+    expect(!s.end(), "recorder session: second end is a no-op");
+    s.closed();
+    expect(s.state() == SessionState::Idle, "recorder session: idle after closed");
+    expect(!s.begin().close_first, "recorder session: start after close does not close again");
+    expect(s.end(), "recorder session: ends after restart");
+    expect(!s.begin().close_first, "recorder session: start while closing does not close again");
+}
+
+void test_log_file_path() {
+    using LazyWorks::SF2Patch::log::log_file_path;
+    expect(log_file_path(L"C:\\Game\\StrikeFighters2.exe", L"lazysf2-tacview.log") == L"C:\\Game\\lazysf2-tacview.log", "log file path: next to the module");
+    expect(log_file_path(L"x.dll", L"a.log") == L"a.log", "log file path: no folder");
+}
+
+void test_enet_shim_ms() {
+    using LazyWorks::SF2Patch::enet_shim::ms_from_qpc;
+    constexpr long long f = 10'000'000;  // a common QueryPerformanceFrequency
+    expect(ms_from_qpc(f, 0) == 0u, "enet shim ms: zero count is zero");
+    expect(ms_from_qpc(f, f) == 1000u, "enet shim ms: one second is 1000 ms");
+    expect(ms_from_qpc(f, 9'999) == 0u && ms_from_qpc(f, 10'000) == 1u, "enet shim ms: rounds down to whole ms");
+    expect(ms_from_qpc(f, 15'009'999) == 1500u, "enet shim ms: 1.5 s");
+    expect(ms_from_qpc(3'000'000, 4'500'000) == 1500u, "enet shim ms: other frequency");
+    const long long wrap = (1LL << 32) * (f / 1000);  // 2^32 ms
+    expect(ms_from_qpc(f, wrap + 1234 * (f / 1000)) == 1234u, "enet shim ms: wraps at 32 bits like timeGetTime");
+    const long long big = 1LL << 60;
+    expect(ms_from_qpc(f, big) == static_cast<unsigned long>((big / f * 1000 + (big % f) * 1000 / f) & 0xFFFFFFFFLL),
+           "enet shim ms: a huge count does not overflow");
+    expect(ms_from_qpc(0, 12345) == 0u, "enet shim ms: a zero frequency gives zero");
+}
+
+void test_log_shared() {
+    using namespace LazyWorks::SF2Patch::log;
+    const auto yes = [](const std::wstring&) { return true; };
+    const auto no = [](const std::wstring&) { return false; };
+    const DWORD me = 4242;
+    // (a) the open decision and the published value
+    expect(make_env_value(me, L"C:\\g\\lazysf2.log") == L"4242|C:\\g\\lazysf2.log", "log shared: published value is pid|path");
+    OpenDecision d = decide_open(L"", me, yes);
+    expect(!d.append, "log shared: no variable means this opener truncates");
+    d = decide_open(make_env_value(me, L"C:\\g\\lazysf2.log"), me, yes);
+    expect(d.append && d.path == L"C:\\g\\lazysf2.log", "log shared: a value from this process means append to that path");
+    d = decide_open(make_env_value(me, L"C:\\g\\a|b.log"), me, yes);
+    expect(d.append && d.path == L"C:\\g\\a|b.log", "log shared: a bar inside the path is kept");
+    expect(!decide_open(make_env_value(me, L"C:\\g\\lazysf2.log"), me, no).append, "log shared: a published file that is gone is truncated again");
+    expect(!decide_open(make_env_value(me + 1, L"C:\\g\\lazysf2.log"), me, yes).append, "log shared: a value from another process counts as absent");
+    expect(!decide_open(L"C:\\g\\lazysf2.log", me, yes).append, "log shared: a value without a pid counts as absent");
+    expect(!decide_open(L"x|C:\\g\\lazysf2.log", me, yes).append, "log shared: a non-numeric pid counts as absent");
+    expect(!decide_open(L"4242|", me, yes).append, "log shared: an empty path counts as absent");
+    expect(!decide_open(L"4242", me, yes).append, "log shared: a value with no bar counts as absent");
+    expect(!decide_open(L"4242x|C:\\g\\l.log", me, yes).append, "log shared: a pid with trailing text counts as absent");
+    // (c) a line over the buffer is cut, not split
+    {
+        SYSTEMTIME t{};
+        t.wHour = 1; t.wMinute = 2; t.wSecond = 3; t.wMilliseconds = 4;
+        char buf[64];
+        const std::string big(500, 'x');
+        const size_t n = format_line_args(buf, sizeof(buf), t, 7, "%s", big.c_str());
+        expect(n <= sizeof(buf) && n >= 2 && buf[n - 2] == '\r' && buf[n - 1] == '\n' && std::memchr(buf, '\n', n) == buf + n - 1,
+               "log shared: a long line is cut and still ends in one CRLF");
+        expect(std::strncmp(buf, "01:02:03.004 [    7] xxx", 24) == 0, "log shared: the line starts with the usual time and thread prefix");
+        char shortbuf[256];
+        const size_t m = format_line_args(shortbuf, sizeof(shortbuf), t, 7, "a %d b", 5);
+        expect(std::string(shortbuf, m) == "01:02:03.004 [    7] a 5 b\r\n", "log shared: a short line is exact, ending in CRLF");
+        // An embedded bare newline comes out as CRLF like the CRT's text mode wrote it; a CRLF already there is kept as one pair.
+        const size_t e = format_line_args(shortbuf, sizeof(shortbuf), t, 7, "one\ntwo\r\nthree");
+        expect(std::string(shortbuf, e) == "01:02:03.004 [    7] one\r\ntwo\r\nthree\r\n", "log shared: an embedded newline becomes CRLF, a CRLF stays one pair");
+        // Whatever the cap, every line ends in CRLF, every LF has its CR and every CR its LF: no lone CR, no half pair.
+        bool all_ok = true;
+        for (size_t cap = 3; cap < 60; ++cap) {
+            char cutbuf[64];
+            const size_t k = format_line_args(cutbuf, cap, t, 7, "ab\r\ncd\nef\r\n\ngh");
+            bool ok = k >= 2 && k <= cap && cutbuf[k - 2] == '\r' && cutbuf[k - 1] == '\n';
+            for (size_t i = 0; ok && i < k; ++i) {
+                if (cutbuf[i] == '\n' && (i == 0 || cutbuf[i - 1] != '\r')) ok = false;
+                if (cutbuf[i] == '\r' && (i + 1 >= k || cutbuf[i + 1] != '\n')) ok = false;
+            }
+            if (!ok) all_ok = false;
+        }
+        expect(all_ok, "log shared: a line cut at any length ends in CRLF with no lone CR or LF");
+        expect(to_crlf("a\nb\r\nc\n") == "a\r\nb\r\nc\r\n" && to_crlf("") == "", "log shared: to_crlf turns bare LF into CRLF and keeps CRLF");
+    }
+    // (b) two handles on one file, interleaved from four threads: every line whole, none lost
+    {
+        const std::wstring path = (std::filesystem::temp_directory_path() / L"lazysf2-log-shared-test.log").wstring();
+        HANDLE h1 = create_truncated_append(path.c_str());
+        HANDLE h2 = open_append(path.c_str());
+        expect(h1 != INVALID_HANDLE_VALUE && h2 != INVALID_HANDLE_VALUE, "log shared: both handles open");
+        constexpr int kPer = 1000;
+        const auto worker = [&](HANDLE h, char tag) {
+            for (int i = 0; i < kPer; ++i) {
+                char buf[256];
+                SYSTEMTIME t{};
+                const size_t n = format_line_args(buf, sizeof(buf), t, 1, "%c %04d %s", tag, i, "payload-payload-payload");
+                write_whole(h, buf, n);
+            }
+        };
+        std::thread a(worker, h1, 'A'), b(worker, h1, 'B'), c(worker, h2, 'C'), e(worker, h2, 'D');
+        a.join(); b.join(); c.join(); e.join();
+        CloseHandle(h1);
+        CloseHandle(h2);
+        std::ifstream in(path, std::ios::binary);
+        std::string line;
+        int count[4] = {0, 0, 0, 0}, bad = 0, total = 0;
+        while (std::getline(in, line)) {
+            ++total;
+            const bool ok = line.size() == 52 && line.back() == '\r' && line.compare(0, 21, "00:00:00.000 [    1] ") == 0 &&
+                            line[21] >= 'A' && line[21] <= 'D' && line.compare(line.size() - 24, 23, "payload-payload-payload") == 0;
+            if (!ok) { ++bad; continue; }
+            ++count[line[21] - 'A'];
+        }
+        expect(bad == 0 && total == 4 * kPer && count[0] == kPer && count[1] == kPer && count[2] == kPer && count[3] == kPer,
+               "log shared: 4000 lines from two handles are all whole and none is lost");
+        // a second opener that truncates makes an empty file; appenders after it write at the new end
+        HANDLE h3 = create_truncated_append(path.c_str());
+        write_whole(h3, "x\r\n", 3);
+        CloseHandle(h3);
+        expect(std::filesystem::file_size(path) == 3, "log shared: truncating open starts the file again");
+        std::error_code ec;
+        std::filesystem::remove(path, ec);
+    }
+}
+
+void test_lobby_layout() {
+    using namespace LazyWorks::SF2Patch::hooks;
+    static_assert(std::is_trivially_copyable_v<LobbyItemNumbers>);
+    const std::wstring prepared = lobby_ini_prepare(lobby_ini_default());
+    auto bytes_of = [](const std::wstring& w) {
+        std::vector<uint8_t> b;
+        for (wchar_t c : w) b.push_back(static_cast<uint8_t>(c));
+        return b;
+    };
+    auto same_items = [](const LobbyItemNumbers& a, const LobbyItemNumbers& b) { return std::memcmp(&a, &b, sizeof(a)) == 0; };
+    auto same_geometry = [](const LobbyGeometry& a, const LobbyGeometry& b) { return lobby_geometry_section(a) == lobby_geometry_section(b); };
+
+    // The item numbers are the built-in layout's, which LazySF2PatchLobby.cat is generated from (lobbycat).
+    LobbyItemNumbers built_in;
+    std::wstring missing;
+    expect(resolve_lobby_items(prepared, built_in, &missing), "lobby layout: the default resolves");
+    const LobbyLayout def = lobby_layout_resolve(nullptr);
+    expect(!def.from_file && def.failure.empty(), "lobby layout: no override file means the built-in layout, no failure");
+    expect(same_items(def.items, built_in), "lobby layout: default items equal the built-in layout's");
+    expect(same_geometry(def.geometry, parse_lobby_geometry(prepared, nullptr)), "lobby layout: default geometry equals the parsed default ini");
+
+    // Complete override, identical to the built-in text: same layout, marked as from a file.
+    const LobbyLayout same = lobby_layout_resolve(&(const std::vector<uint8_t>&)bytes_of(lobby_ini_default()));
+    expect(same.from_file && same_items(same.items, def.items) && same_geometry(same.geometry, def.geometry),
+           "lobby layout: an override equal to the default gives the same layout");
+
+    // Complete override with one geometry value changed.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"SessionRowStep=22");
+        expect(at != std::wstring::npos, "lobby layout: the default ini has SessionRowStep=22");
+        edited.replace(at, 17, L"SessionRowStep=24");
+        const std::vector<uint8_t> b = bytes_of(edited);
+        const LobbyLayout l = lobby_layout_resolve(&b);
+        expect(l.from_file && l.geometry.session.kRowStep == 24 && same_items(l.items, def.items), "lobby layout: a changed key is used, items unchanged");
+    }
+    // Partial override: a key missing keeps its default and is reported.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"SessionRowStep=22");
+        edited.erase(at, edited.find(L'\n', at) + 1 - at);
+        const std::vector<uint8_t> b = bytes_of(edited);
+        std::vector<std::wstring> defaulted;
+        const LobbyLayout l = lobby_layout_resolve(&b, &defaulted);
+        expect(l.from_file && same_geometry(l.geometry, def.geometry) && same_items(l.items, def.items) &&
+                   std::find(defaulted.begin(), defaulted.end(), L"SessionRowStep") != defaulted.end(),
+               "lobby layout: a missing key keeps its default and is reported");
+    }
+    // The override's screens and item numbers no longer matter: the screens come from the archive, so the code must keep
+    // looking for the items at the archive's numbers whatever the file says.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t host = edited.find(L"[LazyLobbyHostScreen]");
+        const size_t at = edited.find(L"MenuItem001=", host);
+        expect(host != std::wstring::npos && at != std::wstring::npos, "lobby layout: the default ini lists the host screen's items");
+        edited.insert(at, L"MenuItem001=LazyLobbyBlank\r\n");  // every number after it would move in a splice
+        std::vector<uint8_t> b = bytes_of(edited);
+        LobbyLayout l = lobby_layout_resolve(&b);
+        expect(l.from_file && same_items(l.items, def.items) && same_geometry(l.geometry, def.geometry),
+               "lobby layout: an override that shifts the host screen's items leaves the item numbers at the built-in ones");
+        std::wstring swapped = lobby_ini_default();
+        const size_t a = swapped.find(L"MenuItem002=LazyLobbyHostButton"), c = swapped.find(L"MenuItem003=LazyLobbyJoinButton");
+        expect(a != std::wstring::npos && c != std::wstring::npos, "lobby layout: the default ini lists the connect screen's two buttons");
+        swapped.replace(c, 31, L"MenuItem003=LazyLobbyHostButton");  // the two names exchanged: out of order for a splice
+        swapped.replace(a, 31, L"MenuItem002=LazyLobbyJoinButton");
+        b = bytes_of(swapped);
+        l = lobby_layout_resolve(&b);
+        expect(l.from_file && same_items(l.items, def.items), "lobby layout: an override with items out of order still gives the built-in numbers");
+        // The numbers are the built-in ones whatever the override says; the geometry still follows it.
+        std::wstring both = lobby_ini_default();
+        const size_t row = both.find(L"SessionRowStep=22");
+        both.replace(row, 17, L"SessionRowStep=25");
+        both.insert(both.find(L"MenuItem001=", both.find(L"[LazyLobbyJoinScreen]")), L"MenuItem001=LazyLobbyBlank\r\n");
+        b = bytes_of(both);
+        l = lobby_layout_resolve(&b);
+        expect(l.from_file && l.geometry.session.kRowStep == 25 && same_items(l.items, def.items),
+               "lobby layout: shifted items and a changed key: geometry from the file, numbers from the built-in layout");
+    }
+    // No layout section at all: nothing of the file applies, so it counts as not used.
+    {
+        std::wstring edited = lobby_ini_default();
+        const size_t at = edited.find(L"\n[LazySF2LobbyLayout]");  // the header comment names it too
+        expect(at != std::wstring::npos, "lobby layout: the default ini has the layout section");
+        edited.replace(at + 1, 20, L"[SomethingElse]");
+        const std::vector<uint8_t> b = bytes_of(edited);
+        const LobbyLayout l = lobby_layout_resolve(&b);
+        expect(!l.from_file && !l.failure.empty() && same_geometry(l.geometry, def.geometry) && same_items(l.items, def.items),
+               "lobby layout: no layout section: the built-in layout, with the reason");
+    }
+    // Broken overrides: the built-in layout, with the reason.
+    {
+        const std::wstring full = lobby_ini_default();
+        const std::vector<std::vector<uint8_t>> broken = {
+            {},                                                     // empty file
+            {0x01, 0x02, 0x00, 0xff, 0xfe, 0x03},                   // not text
+            bytes_of(full.substr(0, full.find(L"\n[LazySF2LobbyLayout]") + 1)),  // cut off before the layout section
+        };
+        int n = 0;
+        for (const auto& b : broken) {
+            const LobbyLayout l = lobby_layout_resolve(&b);
+            expect(!l.from_file && !l.failure.empty() && same_items(l.items, def.items) && same_geometry(l.geometry, def.geometry),
+                   ("lobby layout: a broken override falls back to the built-in layout (case " + std::to_string(n) + ")").c_str());
+            ++n;
+        }
+    }
+    // The accessors give the layout without a MenuSystem.ini splice having run (no file in the test's game folder).
+    expect(same_items(lobby_items(), def.items) && same_geometry(lobby_geometry(), def.geometry), "lobby layout: the accessors are ready at first use");
+    {   // layout only (no screens): the geometry applies
+        const std::vector<uint8_t> b = bytes_of(L"[LazySF2LobbyLayout]\r\nSessionRowStep=24\r\n");
+        const LobbyLayout l = lobby_layout_resolve(&b);
+        expect(l.from_file && l.geometry.session.kRowStep == 24 && same_items(l.items, def.items), "lobby layout: a file with only the layout section is used for its geometry");
+    }
+}
+
+// The brief posts go-back once per open (ticket 16 B).
+void test_brief_leave_once() {
+    using LazyWorks::SF2Patch::brief::LeaveOnce;
+    LeaveOnce l;
+    expect(l.take(0), "brief leave: the first go-back of an open is posted");
+    expect(!l.take(1) && !l.take(2), "brief leave: a launch seen again on the next frames posts nothing more");
+    l.reset();
+    expect(l.take(5), "brief leave: a new open posts its go-back again");
+    LeaveOnce click_then_launch;
+    expect(click_then_launch.take(0), "brief leave: a Back click posts");
+    expect(!click_then_launch.take(1), "brief leave: a launch right after it adds no second go-back");
+    LeaveOnce stuck;  // the posted go-to was dropped and the brief is still open: it may post again after 2 s
+    expect(stuck.take(1000) && !stuck.take(1000) && !stuck.take(2999), "brief leave: no second post within 2 s");
+    expect(stuck.take(3000) && !stuck.take(4999), "brief leave: a post that did nothing is repeated after 2 s, then waits 2 s again");
+    stuck.reset();
+    expect(stuck.take(3001), "brief leave: reset clears the wait");
+    LeaveOnce wrap;  // a large tick count, and a clock that went back, never lock the latch
+    expect(wrap.take(0xfffffff0ull) && !wrap.take(0xfffffff0ull + 100) && wrap.take(0xfffffff0ull + 2000), "brief leave: large tick values");
+    LeaveOnce back;
+    expect(back.take(10000) && back.take(0) , "brief leave: a clock that went back counts as elapsed");
+    LeaveOnce launch_waiting;  // a popup was open: nothing was posted yet, so the launch still leaves afterwards
+    expect(!launch_waiting.posted() && launch_waiting.take(0) && launch_waiting.posted(), "brief leave: a launch held back by a popup still leaves afterwards");
+}
+
+// Ticket 16 A: two threads start one fetch together; exactly one wins and nothing aborts.
+void test_mission_fetch_single_start() {
+    int bad = 0;
+    for (int i = 0; i < 300; ++i) {
+        MissionFetch f;
+        std::atomic<int> ready{0};
+        std::atomic<bool> go{false};
+        std::atomic<int> wins{0};
+        auto body = [&] {
+            ready.fetch_add(1);
+            while (!go.load()) std::this_thread::yield();
+            if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) wins.fetch_add(1);
+        };
+        std::thread a(body), b(body);
+        while (ready.load() < 2) std::this_thread::yield();
+        go.store(true);
+        a.join();
+        b.join();
+        if (wins.load() != 1) ++bad;
+        f.stop();
+        if (f.start("127.0.0.1", 1, 0x11u, test_auth(), nullptr, 200)) ++bad;  // not restartable
+    }
+    expect(bad == 0, "mission fetch: exactly one of two racing starts wins, and a stopped fetch is not restarted");
+}
+
+void bot_look_log_tests() {
+    using LazyWorks::SF2Patch::bot::LookLog;
+    using A = LazyWorks::SF2Patch::bot::LookLog::Act;
+    LookLog l;
+    expect(l.feed(0.0, false, 0, 0) == A::Quiet, "look log: no look and none logged before is silent");
+    expect(l.feed(1.0, true, 10, 5) == A::Look && l.yaw() == 10 && l.pitch() == 5, "look log: the first look is logged");
+    expect(l.feed(1.1, true, 12, 6) == A::Quiet, "look log: a small jitter is silent");
+    expect(l.feed(1.2, true, 10, 5) == A::Quiet, "look log: a return to the logged value is silent");
+    expect(l.feed(1.3, true, 40, 5) == A::Look && l.yaw() == 40, "look log: a 5 degree move is logged");
+    expect(l.feed(1.4, true, 60, 5) == A::Quiet, "look log: at most 4 lines a second");
+    expect(l.feed(1.6, true, 60, 5) == A::Look && l.yaw() == 60, "look log: the held move is logged once the gap has passed");
+    expect(l.feed(1.7, true, 63, 5) == A::Quiet, "look log: a small drift after the line is silent");
+    expect(l.feed(2.0, true, 63, 5) == A::Quiet, "look log: a settle is not due before 0.5 s");
+    expect(l.poll(2.3) == A::Look && l.yaw() == 63, "look log: the settled value is logged after 0.5 s of no change");
+    expect(l.poll(3.0) == A::Quiet && l.feed(3.1, true, 63, 5) == A::Quiet, "look log: a settled value is logged once");
+    expect(l.feed(4.0, true, 63, 20) == A::Look && l.pitch() == 20, "look log: a pitch move is logged");
+    expect(l.feed(4.1, false, 0, 0) == A::None, "look log: a frame without a look logs none");
+    expect(l.feed(4.2, false, 0, 0) == A::Quiet && l.poll(5.0) == A::Quiet, "look log: none is logged once");
+    expect(l.feed(4.3, true, 63, 20) == A::Look, "look log: the look returning is logged at once");
+}
+
+// ---- netcode DLL lifecycle rules (src/netdll/netdll_lifecycle.h, netdll_modules.h, net/module_thread.h) ----
+
+std::string nd_names(const std::vector<LazyWorks::SF2Patch::netdll::Action>& a) {
+    using LazyWorks::SF2Patch::netdll::Action;
+    std::string s;
+    for (Action x : a) {
+        if (!s.empty()) s += ",";
+        switch (x) {
+            case Action::CloseSession: s += "close"; break;
+            case Action::UnregisterNotification: s += "unreg"; break;
+            case Action::DisableHooks: s += "disable"; break;
+            case Action::UnmountCat: s += "unmount"; break;
+            case Action::TakeSelfReference: s += "take"; break;
+            case Action::StartReleaseWorker: s += "worker"; break;
+            case Action::RemoveHooks: s += "remove"; break;
+            case Action::ReleaseSelfReference: s += "release"; break;
+            case Action::CancelRelease: s += "cancel"; break;
+            case Action::RefuseInit: s += "refuse"; break;
+        }
+    }
+    return s;
+}
+
+/// <summary>Executes actions on a model of the references: the pending reference is taken once and dropped once.</summary>
+struct NdRefModel {
+    int refs = 0;           // references the DLL itself holds
+    bool pending = false;
+    int removals = 0;
+    int drops_without_pending = 0;
+    void run(const std::vector<LazyWorks::SF2Patch::netdll::Action>& a) {
+        using LazyWorks::SF2Patch::netdll::Action;
+        for (Action x : a) {
+            if (x == Action::TakeSelfReference) { ++refs; pending = true; }
+            else if (x == Action::RemoveHooks) ++removals;
+            else if (x == Action::ReleaseSelfReference || x == Action::CancelRelease) {
+                if (pending) { --refs; pending = false; }
+                else if (x == Action::ReleaseSelfReference) ++drops_without_pending;
+            }
+        }
+    }
+};
+
+void netdll_lifecycle_tests() {
+    tprintf("netdll lifecycle\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        expect(lc.phase() == Phase::Running, "lifecycle: InitDLL starts running");
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,unmount,take,worker",
+               "lifecycle: ExitDLL without a session: notification, hooks disabled, cat, reference, worker");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: seen past the call with nothing in flight: remove, then release");
+        lc.released();
+        expect(lc.phase() == Phase::Idle, "lifecycle: released ends idle");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        expect(nd_names(lc.exit_dll(true)) == "close,unreg,disable,unmount,take,worker", "lifecycle: ExitDLL with a live session closes it first");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        const auto a = lc.exit_dll(false);
+        expect(nd_names(a).find("disable") != std::string::npos && nd_names(a).find("remove") == std::string::npos,
+               "lifecycle: with frames in flight the hooks are disabled at once, not removed");
+        expect(lc.game_thread_past(1).empty() && lc.phase() == Phase::Exiting, "lifecycle: a frame still in flight defers the removal and the unmap");
+        expect(lc.game_thread_past(3).empty(), "lifecycle: still deferred while frames remain");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: the removal follows when the count is zero");
+        expect(lc.game_thread_past(0).empty(), "lifecycle: the removal happens once");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.menu_opened();
+        lc.menu_opened();
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,take", "lifecycle: open menu code defers the cat and the worker");
+        expect(lc.game_thread_past(0).empty(), "lifecycle: no removal while menu code is open");
+        expect(lc.menu_closed().empty(), "lifecycle: the first of two ExitMenuCode changes nothing");
+        expect(nd_names(lc.menu_closed()) == "unmount,worker", "lifecycle: the last ExitMenuCode after ExitDLL goes on: cat, worker");
+        expect(nd_names(lc.game_thread_past(0)) == "remove,release", "lifecycle: then the removal is done");
+        expect(lc.menu_closed().empty() && lc.game_thread_past(0).empty(), "lifecycle: a stray ExitMenuCode or a late event removes nothing twice");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.menu_opened();
+        expect(lc.menu_closed().empty() && lc.phase() == Phase::Running, "lifecycle: ExitMenuCode while running only counts");
+        expect(lc.menu_closed().empty() && lc.menus() == 0, "lifecycle: ExitMenuCode without InitMenuCode stays at zero");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.exit_dll(false);
+        expect(lc.exit_dll(false).empty() && lc.exit_dll(true).empty(), "lifecycle: a second ExitDLL does nothing");
+        lc.game_thread_past(0);
+        lc.released();
+        expect(lc.exit_dll(false).empty(), "lifecycle: ExitDLL after a complete exit does nothing");
+        expect(lc.init_dll(0).empty() && lc.phase() == Phase::Running, "lifecycle: InitDLL after a complete exit starts clean, nothing to cancel");
+        expect(nd_names(lc.exit_dll(false)) == "unreg,disable,unmount,take,worker", "lifecycle: the second visit exits like the first");
+    }
+    {
+        Lifecycle lc;
+        NdRefModel m;
+        lc.init_dll(0);
+        m.run(lc.exit_dll(false));
+        expect(m.refs == 1 && m.pending, "lifecycle: the exit holds one pending reference");
+        const auto a = lc.init_dll(0);
+        expect(nd_names(a) == "cancel" && lc.phase() == Phase::Running, "lifecycle: InitDLL while the unmap is pending cancels the release and runs");
+        m.run(a);
+        expect(m.refs == 0 && !m.pending, "lifecycle: the cancel gives the pending reference back");
+        m.run(lc.exit_dll(false));
+        m.run(lc.game_thread_past(0));
+        lc.released();
+        expect(m.refs == 0 && m.drops_without_pending == 0 && m.removals == 1, "lifecycle: after the second visit the reference is balanced, nothing released twice");
+    }
+    {
+        Lifecycle lc;
+        NdRefModel m;
+        lc.init_dll(0);
+        m.run(lc.exit_dll(false));
+        m.run(lc.game_thread_past(0));  // the worker released; it has not reported yet
+        const auto a = lc.init_dll(0);
+        m.run(a);
+        expect(nd_names(a) == "cancel" && m.refs == 0 && m.drops_without_pending == 0, "lifecycle: a cancel after the worker released drops nothing again");
+        lc.released();
+        expect(lc.phase() == Phase::Running, "lifecycle: a late released() does not stop the new visit");
+    }
+    {
+        Lifecycle lc;
+        lc.init_dll(0);
+        lc.exit_dll(false);
+        expect(nd_names(lc.init_dll(2)) == "refuse" && lc.phase() == Phase::Exiting, "lifecycle: InitDLL under a running detour of the old visit is refused");
+        expect(lc.init_dll(0).size() == 1, "lifecycle: and accepted once the frames are gone");
+        Lifecycle again;
+        again.init_dll(0);
+        expect(again.init_dll(0).empty() && again.phase() == Phase::Running, "lifecycle: InitDLL twice without ExitDLL changes nothing");
+    }
+}
+
+struct NdFakeOps {
+    using RT = LazyWorks::SF2Patch::netdll::RoundTrip;
+    std::vector<long> in_flight_script;      // consumed one per in_flight() call; the last one repeats
+    std::vector<RT> rt_script;               // consumed one per round trip; the last repeats
+    std::vector<bool> foreign_script;        // same
+    unsigned long long entries_v = 0;
+    int bump_at_rt = -1;                     // a detour entry on another thread during this round trip (1 based)
+    long nested_in_flight = -1;              // a nested pump: the first round trip is answered with this many frames in flight
+    long in_flight_after_rt = -1;
+    bool exiting = false, superseded_v = false;
+    unsigned long long clock = 0;
+    int rts = 0, sleeps = 0;
+    size_t if_i = 0, rt_i = 0, f_i = 0;
+    long in_flight() {
+        if (in_flight_after_rt >= 0) { const long v = in_flight_after_rt; in_flight_after_rt = -1; return v; }
+        const long v = in_flight_script[std::min(if_i, in_flight_script.size() - 1)];
+        ++if_i;
+        return v;
+    }
+    unsigned long long entries() { return entries_v; }
+    RT round_trip() {
+        ++rts;
+        clock += 1;
+        if (bump_at_rt == rts) ++entries_v;
+        if (rts == 1 && nested_in_flight >= 0) in_flight_after_rt = nested_in_flight;
+        const RT r = rt_script[std::min(rt_i, rt_script.size() - 1)];
+        ++rt_i;
+        return r;
+    }
+    bool foreign_thread_in_image() {
+        if (foreign_script.empty()) return false;
+        const bool v = foreign_script[std::min(f_i, foreign_script.size() - 1)];
+        ++f_i;
+        return v;
+    }
+    bool superseded() { return superseded_v; }
+    bool process_exiting() { return exiting; }
+    unsigned long long now_ms() { return clock; }
+    void sleep_ms(unsigned ms) { clock += ms; ++sleeps; }
+};
+
+void netdll_release_gate_tests() {
+    tprintf("netdll release gate\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    using RT = RoundTrip;
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 1, "gate: nothing in flight and the round trip answered: proceed");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {2, 1, 0};
+        o.rt_script = {RT::Answered};
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 1 && o.sleeps >= 2, "gate: waits for the count to reach zero before the round trip");
+    }
+    {
+        NdFakeOps o;  // a nested message pump inside a detour answers the round trip while the frame is still there
+        o.in_flight_script = {0, 0};
+        o.nested_in_flight = 1;
+        o.rt_script = {RT::Answered};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::Proceed && o.rts == 2, "gate: an answer given while a frame is in flight does not count, the round trip is made again");
+    }
+    {
+        NdFakeOps o;  // a detour was entered on another thread between the checks
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.bump_at_rt = 1;
+        expect(run_release_gate(o).result == GateResult::Proceed && o.rts == 2, "gate: a detour entry during the round trip makes it start again");
+    }
+    {
+        NdFakeOps o;  // a detour running on another thread: its instruction pointer is in the image
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.foreign_script = {true, true, false};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::Proceed && o.f_i == 3, "gate: another thread executing in the image delays the release");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::NoWindow};
+        const auto r = run_release_gate(o);
+        expect(r.result == GateResult::StayMapped && std::string(r.why).find("window") != std::string::npos, "gate: no window to ask: the image stays mapped");
+    }
+    {
+        NdFakeOps o;  // a hung window: every round trip times out
+        o.in_flight_script = {0};
+        o.rt_script = {RT::TimedOut};
+        const auto r = run_release_gate(o, 2000);
+        expect(r.result == GateResult::StayMapped && std::string(r.why) == "timeout" && o.rts > 3, "gate: a hung window never lets the image go: tried again, then stays mapped");
+    }
+    {
+        NdFakeOps o;  // the window is destroyed while waiting
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Failed, RT::Failed, RT::NoWindow};
+        expect(run_release_gate(o).result == GateResult::StayMapped && o.rts == 3, "gate: a destroyed window ends in staying mapped");
+    }
+    {
+        NdFakeOps o;  // a frame that never returns
+        o.in_flight_script = {1};
+        o.rt_script = {RT::Answered};
+        const auto r = run_release_gate(o, 500);
+        expect(r.result == GateResult::StayMapped && o.rts == 0, "gate: a frame that never returns: no round trip, no unmap");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.exiting = true;
+        expect(run_release_gate(o).result == GateResult::StayMapped && o.rts == 0, "gate: the process is exiting: nothing is done");
+    }
+    {
+        NdFakeOps o;
+        o.in_flight_script = {0};
+        o.rt_script = {RT::Answered};
+        o.superseded_v = true;
+        expect(run_release_gate(o).result == GateResult::Superseded, "gate: a second InitDLL supersedes the release");
+    }
+}
+
+struct NdFakeBackend final : LazyWorks::SF2Patch::netdll::HookBackend {
+    std::vector<std::string> calls;
+    bool fail_create = false, fail_enable = false;
+    static std::string t(void* p) { return std::to_string(reinterpret_cast<uintptr_t>(p)); }
+    bool fail_init = false;
+    const char* status = "MH_OK";
+    const char* last_status() const override { return status; }
+    bool initialize() override { calls.push_back("init"); status = fail_init ? "MH_ERROR_NOT_INITIALIZED" : "MH_OK"; return !fail_init; }
+    bool uninitialize() override { calls.push_back("uninit"); return true; }
+    bool create(void* target, void*, void**) override {
+        calls.push_back("create " + t(target));
+        status = fail_create ? "MH_ERROR_UNSUPPORTED_FUNCTION" : "MH_OK";
+        return !fail_create;
+    }
+    bool enable(void* target) override {
+        calls.push_back("enable " + t(target));
+        status = fail_enable ? "MH_ERROR_MEMORY_PROTECT" : "MH_OK";
+        return !fail_enable;
+    }
+    bool disable(void* target) override { calls.push_back("disable " + t(target)); return true; }
+    std::set<void*> refuse;  // targets the queue refuses
+    bool fail_apply = false;
+    bool disable_many(const std::vector<void*>& targets, std::vector<void*>& refused) override {
+        std::string c = "disable_many";
+        for (void* x : targets) {
+            c += " " + t(x);
+            if (refuse.count(x)) refused.push_back(x);
+        }
+        calls.push_back(c);
+        return !fail_apply;
+    }
+    bool remove(void* target) override { calls.push_back("remove " + t(target)); return true; }
+};
+
+/// <summary>MinHook as far as the table sees it: one entry per target, an entry made twice answers ALREADY_CREATED, removing or disabling an
+/// enabled entry writes to the target (counted in writes), a removal of a disabled one does not. The entries outlive the table's records.</summary>
+struct NdMinHookModel final : LazyWorks::SF2Patch::netdll::HookBackend {
+    std::map<void*, bool> entries;  // target -> enabled
+    std::vector<void*> writes;      // every target the library wrote to
+    bool is_init = false;
+    int inits = 0, uninits = 0;
+    const char* status = "MH_OK";
+    const char* last_status() const override { return status; }
+    bool ok() { status = "MH_OK"; return true; }
+    bool no(const char* s) { status = s; return false; }
+    bool initialize() override { if (is_init) return no("MH_ERROR_ALREADY_INITIALIZED"); is_init = true; ++inits; return ok(); }
+    bool uninitialize() override {
+        if (!is_init) return no("MH_ERROR_NOT_INITIALIZED");
+        for (auto& e : entries) if (e.second) writes.push_back(e.first);
+        entries.clear();
+        is_init = false;
+        ++uninits;
+        return ok();
+    }
+    bool create(void* target, void*, void**) override {
+        if (!is_init) return no("MH_ERROR_NOT_INITIALIZED");
+        if (entries.count(target)) return no("MH_ERROR_ALREADY_CREATED");
+        entries[target] = false;
+        return ok();
+    }
+    bool enable(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (!it->second) { writes.push_back(target); it->second = true; }
+        return ok();
+    }
+    bool disable(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (it->second) { writes.push_back(target); it->second = false; }
+        return ok();
+    }
+    bool disable_many(const std::vector<void*>& targets, std::vector<void*>& refused) override {
+        for (void* t : targets) if (!disable(t)) refused.push_back(t);
+        return true;
+    }
+    bool remove(void* target) override {
+        auto it = entries.find(target);
+        if (it == entries.end()) return no("MH_ERROR_NOT_CREATED");
+        if (it->second) writes.push_back(target);
+        entries.erase(it);
+        return ok();
+    }
+    size_t writes_to(void* t) const { return static_cast<size_t>(std::count(writes.begin(), writes.end(), t)); }
+};
+
+/// <summary>Stale hook records are kept across visits: MinHook still knows their targets, so a module that comes back at the old base finds its hook.</summary>
+void netdll_stale_records_tests() {
+    tprintf("netdll stale hook records\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    const void* a = reinterpret_cast<void*>(0x10000000);
+    auto* t1 = reinterpret_cast<void*>(0x10001000);
+    auto* t2 = reinterpret_cast<void*>(0x10002000);
+    void* orig = nullptr;
+    std::map<std::wstring, const void*> loaded;
+    auto resolver = [&](const std::wstring& n) -> const void* {
+        auto it = loaded.find(n);
+        return it == loaded.end() ? nullptr : it->second;
+    };
+    {  // visit 1 hooks, the module is unloaded, shutdown, visit 2: init, the module is back at the same base, add
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1"), "stale keep: the first hook is made");
+        loaded.clear();
+        expect(ht.shutdown() == 1, "stale keep: shutdown counts the record of the unloaded image");
+        expect(ht.size() == 1 && mh.is_init && mh.entries.count(t1) == 1 && mh.writes_to(t1) == 1 && mh.uninits == 0,
+               "stale keep: the record stays, the library stays initialised, nothing was written to the gone image");
+        expect(ht.initialize() && mh.inits == 1, "stale keep: the second visit's init finds the library running");
+        loaded = {{L"a.dll", a}};
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again"), "stale keep: the module back at the same base is hooked (no ALREADY_CREATED)");
+        expect(ht.size() == 1 && mh.entries.size() == 1 && mh.entries[t1], "stale keep: one record and one entry, enabled");
+        expect(ht.shutdown() == 0 && mh.uninits == 1 && mh.entries.empty() && ht.size() == 0, "stale keep: with nothing stale left the library is uninitialised");
+    }
+    {  // two shutdowns in a row, then the module is back
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        expect(ht.shutdown() == 1, "stale x2: the first shutdown keeps the record");
+        ht.initialize();
+        expect(ht.disable_all() == 1, "stale x2: the next visit's disable_all counts the kept record as stale");
+        expect(ht.shutdown() == 1 && ht.size() == 1 && mh.entries.count(t1) == 1 && mh.uninits == 0, "stale x2: the second shutdown keeps it again, still no write");
+        expect(mh.writes_to(t1) == 1, "stale x2: still only the write of the enable");
+        loaded = {{L"a.dll", a}};
+        ht.initialize();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 third visit") && ht.size() == 1, "stale x2: the third visit hooks the target");
+        expect(ht.shutdown() == 0 && mh.entries.empty(), "stale x2: and it is removed cleanly");
+    }
+    {  // a kept record whose module is back but not hooked again: shutdown removes it
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        loaded = {{L"a.dll", a}};
+        ht.initialize();
+        expect(ht.shutdown() == 0 && ht.size() == 0 && mh.entries.empty() && mh.uninits == 1, "stale back: the image is back, its record is removed and the library uninitialised");
+    }
+    {  // many visits: the records do not pile up
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        bool ok = true;
+        for (int visit = 0; visit < 200; ++visit) {
+            loaded = {{L"a.dll", a}};
+            ht.initialize();
+            ok = ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.add(L"a.dll", a, t2, nullptr, &orig, "t2") && ok;
+            ok = ht.size() == 2 && ok;
+            loaded.clear();
+            ok = ht.disable_all() == 2 && ok;
+            ok = ht.shutdown() == 2 && ok;
+            ok = ht.size() == 2 && mh.entries.size() == 2 && ok;
+        }
+        expect(ok, "stale visits: 200 visits of an unloaded module keep two records and two entries");
+    }
+    {  // the address now belongs to another module: the refusal stays, nothing is written (MinHook has no way to drop an enabled entry without writing)
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        ht.initialize();
+        loaded = {{L"other.dll", a}};
+        const size_t writes = mh.writes.size();
+        HookResult r = ht.add_quiet(L"other.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_ALREADY_CREATED" && mh.writes.size() == writes && ht.size() == 1,
+               "stale other: another module at the address is refused, the entry and the record stay, no write to its code");
+        expect(ht.add(L"other.dll", a, t2, nullptr, &orig, "t2 of the other module") && ht.size() == 2, "stale other: its other targets are hooked");
+    }
+    {  // the same module is back at another base, and another function of it sits at the old address: refused, no write
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.clear();
+        ht.shutdown();
+        ht.initialize();
+        const void* moved = reinterpret_cast<void*>(0x0FFF0000);
+        loaded = {{L"a.dll", moved}};
+        const size_t writes = mh.writes.size();
+        HookResult r = ht.add_quiet(L"a.dll", moved, t1, nullptr, &orig);
+        expect(!r.ok && mh.writes.size() == writes && ht.size() == 1, "stale moved: the old record's address in the moved image is refused, no write to its code");
+    }
+    {  // remove() of a stale record keeps it too
+        loaded = {{L"a.dll", a}};
+        NdMinHookModel mh;
+        HookTable ht(mh, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded[L"a.dll"] = reinterpret_cast<void*>(0x30000000);
+        const size_t writes = mh.writes.size();
+        ht.remove(L"a.dll", a, t1);
+        expect(mh.writes.size() == writes && ht.size() == 1 && mh.entries.count(t1) == 1, "stale remove: no write, and the record stays so a later add at the old base replaces it");
+        loaded[L"a.dll"] = a;
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1, "stale remove: the module back at the old base is hooked");
+    }
+}
+
+void netdll_modules_tests() {
+    tprintf("netdll modules\n");
+    using namespace LazyWorks::SF2Patch::netdll;
+    const void* a = reinterpret_cast<void*>(0x10000000);
+    const void* b = reinterpret_cast<void*>(0x20000000);
+    expect(classify_target(a, a) == TargetState::SameBase && may_touch(TargetState::SameBase), "target: same base may be touched");
+    expect(classify_target(a, b) == TargetState::OtherBase && !may_touch(TargetState::OtherBase), "target: another base is not touched");
+    expect(classify_target(a, nullptr) == TargetState::Freed && !may_touch(TargetState::Freed), "target: a freed module is not touched");
+
+    auto* t1 = reinterpret_cast<void*>(0x10001000);
+    auto* t2 = reinterpret_cast<void*>(0x20002000);
+    auto* t3 = reinterpret_cast<void*>(0x30003000);
+    void* orig = nullptr;
+    std::map<std::wstring, const void*> loaded{{L"a.dll", a}, {L"b.dll", b}, {L"c.dll", reinterpret_cast<void*>(0x30000000)}};
+    auto resolver = [&](const std::wstring& n) -> const void* {
+        auto it = loaded.find(n);
+        return it == loaded.end() ? nullptr : it->second;
+    };
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.add(L"b.dll", b, t2, nullptr, &orig, "t2"), "hooks: two hooks are made");
+        expect(be.calls.size() == 5 && be.calls[0] == "init", "hooks: the library is initialised once, then create and enable for each");
+        loaded[L"a.dll"] = b;  // a.dll was freed and another image sits there
+        loaded.erase(L"b.dll");  // b.dll is gone
+        be.calls.clear();
+        expect(ht.disable_all() == 2 && be.calls.empty(), "hooks: disable touches neither a moved nor a freed image");
+        expect(ht.shutdown() == 2 && be.calls.empty() && ht.size() == 2, "hooks: shutdown touches no stale target, keeps its record and does not uninitialise the library");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"c.dll", reinterpret_cast<void*>(0x30000000), t3, nullptr, &orig, "t3");
+        loaded[L"a.dll"] = a;
+        be.calls.clear();
+        expect(ht.disable_all() == 0 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t3), "hooks: images that are still there are disabled in one call");
+        be.calls.clear();
+        expect(ht.shutdown() == 0, "hooks: shutdown with nothing stale");
+        expect(be.calls.size() == 3 && be.calls[0].rfind("remove", 0) == 0 && be.calls.back() == "uninit",
+               "hooks: shutdown removes the hooks (already disabled) and uninitialises the library last");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        be.fail_create = true;
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.size() == 0, "hooks: a failed create is not recorded");
+        be.fail_create = false;
+        be.fail_enable = true;
+        be.calls.clear();
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1") && ht.size() == 0 && be.calls.back().rfind("remove", 0) == 0,
+               "hooks: a failed enable removes the created hook and is not recorded");
+        be.fail_enable = false;
+        ht.add(L"", nullptr, t1, nullptr, &orig, "own function");
+        loaded.clear();
+        be.calls.clear();
+        expect(ht.disable_all() == 0 && be.calls.size() == 1, "hooks: a target outside any game image is always touched");
+    }
+    {  // the game loads a module at the same base for each flight: its target is hooked again
+        loaded[L"a.dll"] = a;
+        loaded[L"b.dll"] = b;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"b.dll", b, t2, nullptr, &orig, "t2");
+        be.calls.clear();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 2, "hooks: the same target again replaces its record, it does not add one");
+        expect(be.calls.size() == 3 && be.calls[0] == "remove " + NdFakeBackend::t(t1) && be.calls[1] == "create " + NdFakeBackend::t(t1) &&
+                   be.calls[2] == "enable " + NdFakeBackend::t(t1),
+               "hooks: the old hook of that target is removed first, then the new one is created and enabled");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 4, "hooks: a replaced target is removed once at shutdown, the other target as well");
+        size_t removes_of_t1 = 0;
+        for (const auto& c : be.calls) if (c == "remove " + NdFakeBackend::t(t1)) ++removes_of_t1;
+        expect(removes_of_t1 == 1, "hooks: no record of the replaced hook is left to remove twice");
+    }
+    {  // many hooks go off in one apply; stale ones are left out
+        loaded[L"a.dll"] = a;
+        loaded[L"b.dll"] = b;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        ht.add(L"b.dll", b, t2, nullptr, &orig, "t2");
+        loaded.erase(L"b.dll");  // t2 is stale
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t1x),
+               "batch: one call for all live hooks, the stale one is not in it");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.empty(), "batch: nothing left to disable, no call at all");
+        be.calls.clear();
+        expect(ht.shutdown() == 1 && be.calls.size() == 2 && be.calls[0] == "remove " + NdFakeBackend::t(t1) && be.calls[1] == "remove " + NdFakeBackend::t(t1x),
+               "batch: shutdown removes only what is live and does not disable again");
+    }
+    {  // shutdown disables the still enabled hooks in one call, then removes them
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 4 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1) + " " + NdFakeBackend::t(t1x) &&
+                   be.calls[1] == "remove " + NdFakeBackend::t(t1) && be.calls[2] == "remove " + NdFakeBackend::t(t1x) && be.calls[3] == "uninit",
+               "batch: shutdown disables all in one call, removes after, uninitialises last");
+    }
+    {  // a refused queue keeps the record enabled and does not stop the others
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.refuse.insert(t1);
+        ht.disable_all();
+        be.calls.clear();
+        ht.disable_all();  // t1 is still enabled: it is offered again, t1x is not
+        expect(be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1), "batch: a refused hook stays enabled and is offered again; the other was done");
+    }
+    {  // a failed apply falls back to one by one
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        auto* t1x = reinterpret_cast<void*>(0x10001100);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.add(L"a.dll", a, t1x, nullptr, &orig, "t1x");
+        be.fail_apply = true;
+        be.calls.clear();
+        ht.disable_all();
+        expect(be.calls.size() == 3 && be.calls[1] == "disable " + NdFakeBackend::t(t1) && be.calls[2] == "disable " + NdFakeBackend::t(t1x),
+               "batch: a failed apply disables the hooks one by one");
+        be.calls.clear();
+        ht.disable_all();
+        expect(be.calls.empty(), "batch: the fallback marked them disabled");
+    }
+    expect(hooks_off_line(3, 1100, 2) == "netdll: 3 hooks off in 1100 ms (2 stale)", "batch: the exit line gives count, time and stale records");
+    {  // a flight's module is unloaded before ExitDLL (the normal case for FlightEngine), then visited again
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.erase(L"a.dll");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.empty(), "stale: at exit the hook of an unloaded module is not written to");
+        loaded[L"a.dll"] = a;  // the next visit: the module comes back at the same base
+        be.calls.clear();
+        expect(ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1 && be.calls[0] == "remove " + NdFakeBackend::t(t1) &&
+                   be.calls.back() == "enable " + NdFakeBackend::t(t1),
+               "stale: the module again at the same base replaces the stale record and is hooked");
+        be.calls.clear();
+        expect(ht.shutdown() == 0 && be.calls.size() == 3 && be.calls.back() == "uninit", "stale: the new hook is removed in the end and nothing stale is left");
+    }
+    {  // the same, but the module comes back at another base
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded.erase(L"a.dll");
+        ht.disable_all();
+        loaded[L"a.dll"] = b;  // another base
+        auto* t1b = reinterpret_cast<void*>(0x20001000);
+        be.calls.clear();
+        expect(ht.add(L"a.dll", b, t1b, nullptr, &orig, "t1 at b") && ht.size() == 2 && be.calls.size() == 2 && be.calls[0] == "create " + NdFakeBackend::t(t1b),
+               "stale: the module at another base is hooked next to the stale record, which is not written to");
+        be.calls.clear();
+        expect(ht.disable_all() == 1 && be.calls.size() == 1 && be.calls[0] == "disable_many " + NdFakeBackend::t(t1b), "stale: only the hook of the image that is there is disabled");
+        be.calls.clear();
+        expect(ht.shutdown() == 1 && be.calls.size() == 1 && be.calls[0] == "remove " + NdFakeBackend::t(t1b),
+               "stale: shutdown removes the live hook, leaves the stale one alone and keeps the library initialised");
+    }
+    {  // the address of an unloaded module's hook now belongs to another module: nothing is written there
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.calls.clear();
+        expect(!ht.add(L"other.dll", a, t1, nullptr, &orig, "t1 of another module") && ht.size() == 1 && be.calls.empty(),
+               "hooks: a record of another module at the same address is kept, and the backend is not called at all");
+        expect(ht.add(L"A.DLL", a, t1, nullptr, &orig, "t1 again") && ht.size() == 1 && !be.calls.empty(),
+               "hooks: module names compare without case, so the same module replaces its own record");
+    }
+    {  // the new hook cannot be made: the old record is gone too
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.fail_create = true;
+        be.calls.clear();
+        expect(!ht.add(L"a.dll", a, t1, nullptr, &orig, "t1 again") && ht.size() == 0 && be.calls[0].rfind("remove", 0) == 0,
+               "hooks: a failed replacement leaves no record of the removed hook");
+    }
+    {  // remove(module, base, target): the caller's base decides whether the write is allowed
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        be.calls.clear();
+        ht.remove(L"a.dll", a, t2);
+        expect(be.calls.empty() && ht.size() == 1, "remove: no record of that target: silent, no write, nothing else touched");
+        ht.remove(L"a.dll", a, t1);
+        expect(be.calls.size() == 2 && be.calls[0] == "disable " + NdFakeBackend::t(t1) && be.calls[1] == "remove " + NdFakeBackend::t(t1) && ht.size() == 0,
+               "remove: the base given is the module's base now: the hook is disabled and removed, the record is gone");
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        loaded[L"a.dll"] = b;  // the module was freed and loaded again elsewhere
+        be.calls.clear();
+        ht.remove(L"a.dll", a, t1);
+        expect(be.calls.empty() && ht.size() == 1, "remove: the base given is not the module's base now: no write, the stale record stays");
+        loaded.erase(L"a.dll");
+        ht.add(L"", nullptr, t3, nullptr, &orig, "own function");
+        be.calls.clear();
+        ht.remove(L"", nullptr, t3);
+        expect(be.calls.size() == 2 && ht.size() == 1, "remove: a target outside any game image is always touched (only the stale record is left)");
+        loaded[L"a.dll"] = a;
+    }
+    {  // a quiet add: no log of its own, the library's status text for the caller
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        HookResult r = ht.add_quiet(L"a.dll", a, t1, nullptr, &orig);
+        expect(r.ok && std::string(r.status) == "MH_OK" && ht.size() == 1, "quiet add: success gives MH_OK and a record");
+        be.fail_create = true;
+        r = ht.add_quiet(L"a.dll", a, t2, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_UNSUPPORTED_FUNCTION" && ht.size() == 1, "quiet add: a failed create gives the library's text, no record");
+        be.fail_create = false;
+        be.fail_enable = true;
+        be.calls.clear();
+        r = ht.add_quiet(L"a.dll", a, t2, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_MEMORY_PROTECT" && be.calls.back().rfind("remove", 0) == 0 && ht.size() == 1,
+               "quiet add: a failed enable gives its text and removes the created hook");
+        be.fail_enable = false;
+        r = ht.add_quiet(L"other.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_ALREADY_CREATED", "quiet add: the address of an unloaded module's hook gives ALREADY_CREATED");
+        NdFakeBackend bad;
+        bad.fail_init = true;
+        HookTable ht2(bad, resolver);
+        r = ht2.add_quiet(L"a.dll", a, t1, nullptr, &orig);
+        expect(!r.ok && std::string(r.status) == "MH_ERROR_NOT_INITIALIZED", "quiet add: a library that does not initialise gives NOT_INITIALIZED");
+    }
+    {  // the table's lock is never held while a module is looked up (the lookup takes the loader lock), and many threads may add
+        loaded[L"a.dll"] = a;
+        NdFakeBackend be;
+        bool free_while_resolving = true;
+        HookTable* self = nullptr;
+        HookTable ht(be, [&](const std::wstring& n) -> const void* {
+            std::atomic<bool> done{false};
+            std::thread other([&] {
+                (void)self->size();  // takes the table's lock
+                done = true;
+            });
+            for (int i = 0; i < 100 && !done; ++i) Sleep(10);
+            if (!done) free_while_resolving = false;
+            other.join();
+            return resolver(n);
+        });
+        self = &ht;
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.disable_all();
+        ht.remove(L"a.dll", a, t1);
+        ht.add(L"a.dll", a, t1, nullptr, &orig, "t1");
+        ht.shutdown();
+        expect(free_while_resolving, "lock: add, remove, disable and shutdown look modules up with the table's lock released");
+    }
+    {
+        NdFakeBackend be;
+        HookTable ht(be, resolver);
+        std::vector<std::thread> ts;
+        for (int k = 0; k < 8; ++k)
+            ts.emplace_back([&, k] {
+                for (int i = 0; i < 50; ++i) {
+                    void* o = nullptr;
+                    ht.add(L"", nullptr, reinterpret_cast<void*>(0x40000000 + (k * 50 + i) * 16), nullptr, &o, "t");
+                }
+            });
+        for (auto& t : ts) t.join();
+        expect(ht.size() == 400, "lock: eight threads adding 400 distinct targets leave 400 records");
+    }
+    {
+        ModuleHandlers h;
+        int hits_a = 0, hits_b = 0;
+        h.add(L"MenuSystem.dll", [&](HMODULE) { ++hits_a; });
+        h.add(L"menusystem.DLL", [&](HMODULE) { ++hits_b; });
+        expect(h.on_loaded(L"C:\\Game\\Menu\\MENUSYSTEM.dll", nullptr) == 2 && hits_a == 1 && hits_b == 1, "handlers: names compare without case, folders ignored, all handlers run");
+        expect(h.on_loaded(L"Other.dll", nullptr) == 0, "handlers: an unrelated module runs none");
+        std::map<std::wstring, const void*> now{{L"menusystem.dll", a}};
+        const size_t n = h.scan([&](const std::wstring& nm) -> const void* {
+            auto it = now.find(nm);
+            return it == now.end() ? nullptr : it->second;
+        });
+        expect(n == 2 && hits_a == 2, "handlers: the scan runs the handlers of modules that are loaded already");
+        LoadOrigin seen[2] = {LoadOrigin::Scan, LoadOrigin::Notification};
+        h.add_with_origin(L"Other.dll", [&](HMODULE, LoadOrigin o) { seen[0] = o; });
+        h.on_loaded(L"Other.dll", nullptr);
+        now[L"third.dll"] = a;
+        h.add_with_origin(L"Third.dll", [&](HMODULE, LoadOrigin o) { seen[1] = o; });
+        h.scan([&](const std::wstring& nm) -> const void* {
+            auto it = now.find(nm);
+            return it == now.end() ? nullptr : it->second;
+        });
+        expect(seen[0] == LoadOrigin::Notification && seen[1] == LoadOrigin::Scan, "handlers: a handler is told whether the notification or the scan found the module");
+    }
+    {
+        HookCounter c;
+        {
+            HookGuard g1(c);
+            HookGuard g2(c);
+            expect(c.in_flight() == 2 && c.entries() == 2 && !g1.closing(), "guard: nested frames are counted");
+            c.set_closing(true);
+            expect(g2.closing(), "guard: the closing flag is seen by a frame");
+        }
+        expect(c.in_flight() == 0 && c.entries() == 2, "guard: the count drops with the frames, the entries stay");
+    }
+    {  // the pin of a live session (hooks/session_pin.h): taken at the start, dropped at the end, never the last reference
+        using namespace LazyWorks::SF2Patch::hooks;
+        static int takes, drops;
+        static bool take_ok, drop_ok;
+        takes = drops = 0;
+        take_ok = drop_ok = true;
+        const SessionPinOps ops{[](void** h) { ++takes; *h = reinterpret_cast<void*>(0x1234); return take_ok; },
+                                [](void* h) { ++drops; return drop_ok && h == reinterpret_cast<void*>(0x1234); }};
+        SessionPin off(ops, false);
+        expect(off.take() == PinResult::Off && takes == 0 && !off.held() && off.drop() == PinResult::Off && drops == 0, "pin: a DLL that never unloads (winmm) takes none");
+        SessionPin pin(ops, true);
+        expect(pin.drop() == PinResult::None && drops == 0, "pin: dropping with none held does nothing");
+        expect(pin.take() == PinResult::Taken && pin.held() && takes == 1, "pin: the first take holds one reference");
+        expect(pin.take() == PinResult::Held && takes == 1, "pin: a second take holds no second reference");
+        expect(pin.drop() == PinResult::Dropped && !pin.held() && drops == 1, "pin: the drop gives it back once");
+        expect(pin.drop() == PinResult::None && drops == 1, "pin: a second drop does nothing");
+        take_ok = false;
+        expect(pin.take() == PinResult::TakeFailed && !pin.held(), "pin: no reference, no pin, and the session goes on");
+        take_ok = true;
+        pin.take();
+        drop_ok = false;
+        expect(pin.drop() == PinResult::DropFailed && !pin.held(), "pin: a drop that cannot be made leaves the reference (the DLL stays mapped), it is not tried again");
+        expect(pin.drop() == PinResult::None, "pin: and nothing is dropped twice");
+    }
+    {  // the netcode DLL's detour guard: the same counter and the same closing flag that ExitDLL sets
+        using namespace LazyWorks::SF2Patch::hooks;
+        static HookCounter c;
+        {
+            CounterDetourGuard<c> g1;
+            CounterDetourGuard<c> g2;
+            expect(c.in_flight() == 2 && c.entries() == 2 && !g1.closing(), "netdll mp guard: nested detour frames are counted, entries too");
+            c.set_closing(true);
+            expect(g1.closing() && g2.closing(), "netdll mp guard: the flag the unloader sets is the one a detour reads");
+        }
+        expect(c.in_flight() == 0 && c.entries() == 2, "netdll mp guard: the count drops with the frames, the entries stay");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::module_thread;
+        static int takes, drops, starts;
+        static bool take_ok, start_ok;
+        takes = drops = starts = 0;
+        Ops ops{[](HMODULE* out) { ++takes; *out = reinterpret_cast<HMODULE>(0x10000000); return take_ok; },
+                [](HMODULE) { ++drops; },
+                [](LPTHREAD_START_ROUTINE, void*) { ++starts; return start_ok; }};
+        bool ran = false;
+        take_ok = true;
+        start_ok = false;
+        expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && takes == 1 && drops == 1 && starts == 1 && !ran, "module thread: a thread that cannot start gives its reference back and tells the caller");
+        take_ok = false;
+        expect(!LazyWorks::SF2Patch::module_thread::start([&] { ran = true; }, ops) && drops == 1 && starts == 1, "module thread: no reference, no thread, nothing to drop");
+        expect(LazyWorks::SF2Patch::module_thread::running() == 0, "module thread: a job that did not start is not counted as running");
+        std::atomic<int> work_done{0};
+        const bool real = LazyWorks::SF2Patch::module_thread::start([&work_done] { Sleep(30); work_done = 1; });
+        expect(real && LazyWorks::SF2Patch::module_thread::running() == 1, "module thread: a started job counts as running");
+        expect(LazyWorks::SF2Patch::module_thread::wait_idle(5000) && work_done == 1 && LazyWorks::SF2Patch::module_thread::running() == 0,
+               "module thread: wait_idle returns when the job is done");
+        expect(LazyWorks::SF2Patch::module_thread::wait_idle(10), "module thread: nothing running: wait_idle returns at once");
+    }
+}
+
+#pragma optimize("", off)
+extern "C" __declspec(noinline) int __cdecl life_target_fn(int x) {
+    int y = x * 3;
+    return y + 7;
+}
+#pragma optimize("", on)
+
+#pragma optimize("", off)
+extern "C" __declspec(noinline) int __cdecl life_multi_fn0(int x) { return x * 2 + 1; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn1(int x) { return x * 3 + 2; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn2(int x) { return x * 5 + 3; }
+extern "C" __declspec(noinline) int __cdecl life_multi_fn3(int x) { return x * 7 + 4; }
+#pragma optimize("", on)
+
+/// <summary>Several hooks of the netcode DLL's table go off through the real MinHook in one apply: every detour is off afterwards, every target
+/// runs its own code again, and the removal after that leaves the first bytes as they were.</summary>
+void netdll_batch_hooks_tests() {
+    tprintf("netdll batch hooks (real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    int (__cdecl* volatile fn[4])(int) = {&life_multi_fn0, &life_multi_fn1, &life_multi_fn2, &life_multi_fn3};
+    void* targets[4] = {reinterpret_cast<void*>(&life_multi_fn0), reinterpret_cast<void*>(&life_multi_fn1),
+                        reinterpret_cast<void*>(&life_multi_fn2), reinterpret_cast<void*>(&life_multi_fn3)};
+    unsigned char before[4][16];
+    for (int i = 0; i < 4; ++i) std::memcpy(before[i], targets[i], 16);
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "batch hooks: the test DLL loads");
+    if (!h) return;
+    auto on = reinterpret_cast<int(__cdecl*)(void**, int)>(GetProcAddress(h, "life_multi_on"));
+    auto off = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_multi_off"));
+    auto shut = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_multi_shutdown"));
+    expect(on && off && shut, "batch hooks: the exports are there");
+    if (on && off && shut) {
+        expect(on(targets, 4) == 4, "batch hooks: four hooks are made");
+        bool all_hooked = true;
+        for (int i = 0; i < 4; ++i) all_hooked = all_hooked && fn[i](1) == 1000;
+        expect(all_hooked, "batch hooks: every detour runs");
+        expect(off() == 0, "batch hooks: disable_all in one apply, nothing stale");
+        const int want[4] = {3, 5, 8, 11};
+        bool restored = true;
+        for (int i = 0; i < 4; ++i) restored = restored && fn[i](1) == want[i] && std::memcmp(before[i], targets[i], 16) == 0;
+        expect(restored, "batch hooks: every target runs its own code and has its first bytes back after the one apply");
+        expect(shut() == 0, "batch hooks: shutdown removes the disabled hooks");
+        restored = true;
+        const int want2[4] = {5, 8, 13, 18};
+        for (int i = 0; i < 4; ++i) restored = restored && fn[i](2) == want2[i] && std::memcmp(before[i], targets[i], 16) == 0;
+        expect(restored, "batch hooks: after the removal the targets are untouched");
+    }
+    // A stale record in the real MinHook: the image is gone at shutdown, comes back at the same base, and the target is hooked again.
+    auto st_base = reinterpret_cast<void(__cdecl*)(void*)>(GetProcAddress(h, "life_stale_set_base"));
+    auto st_add = reinterpret_cast<int(__cdecl*)(void*, void*)>(GetProcAddress(h, "life_stale_add"));
+    auto st_shut = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_stale_shutdown"));
+    expect(st_base && st_add && st_shut, "stale hooks (real MinHook): the exports are there");
+    if (st_base && st_add && st_shut) {
+        void* base = reinterpret_cast<void*>(0x10000000);
+        st_base(base);
+        expect(st_add(targets[0], base) == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): the hook is made");
+        st_base(nullptr);  // the image is gone
+        expect(st_shut() == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): shutdown keeps the stale record and writes nothing to the target");
+        st_base(base);  // back at the same base
+        expect(st_add(targets[0], base) == 1 && fn[0](1) == 1000, "stale hooks (real MinHook): the same base again is hooked, MinHook does not answer ALREADY_CREATED");
+        expect(st_shut() == 0 && fn[0](1) == 3 && std::memcmp(before[0], targets[0], 16) == 0, "stale hooks (real MinHook): the removal restores the target");
+    }
+    FreeLibrary(h);
+}
+
+/// <summary>The unload rules in a real process: a test DLL hooks life_target_fn with MinHook, its exit runs inside the detour, and the
+/// image must go away after the program dropped its reference (netdll_unload.cpp).</summary>
+void netdll_lifetime_tests() {
+    tprintf("netdll lifetime (real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    const wchar_t* kName = L"LazySF2NetLifeTest.dll";
+    HWND win = CreateWindowExW(0, L"STATIC", L"life", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    expect(win != nullptr, "lifetime: a window for the game-thread round trip");
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    using InitFn = int(__cdecl*)(void*);
+    using VoidFn = void(__cdecl*)();
+    using LongFn = long(__cdecl*)();
+    using WorkerFn = int(__cdecl*)(volatile LONG*, int);
+    int (__cdecl* volatile call)(int) = &life_target_fn;
+    unsigned char before[16];
+    std::memcpy(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before));
+    auto bytes_restored = [&] { return std::memcmp(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before)) == 0; };
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+
+    bool all_ok = true;
+    auto check = [&](bool ok, const char* what) {
+        if (!ok) { expect(false, what); all_ok = false; }
+    };
+    // One visit: load, hook, call through the hook, exit from inside the detour, drop the program's reference.
+    auto visit = [&](int repeat, bool with_worker) {
+        HMODULE h = LoadLibraryW(dll.c_str());
+        check(h != nullptr, "lifetime: the test DLL loads");
+        if (!h) return false;
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init"));
+        auto arm = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_arm_exit"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        auto worker = reinterpret_cast<WorkerFn>(GetProcAddress(h, "life_start_worker"));
+        check(init && arm && hits && worker, "lifetime: the exports are there");
+        check(init(reinterpret_cast<void*>(&life_target_fn)) == 1, "lifetime: the hook is made");
+        check(!bytes_restored(), "lifetime: the target is patched while hooked");
+        const long h0 = hits();
+        check(call(5) == 22 && hits() == h0 + 1, "lifetime: the detour runs and the result is the original's");
+        static volatile LONG worker_done;
+        worker_done = 0;
+        if (with_worker) check(worker(&worker_done, 400) == 1, "lifetime: the worker starts");
+        arm();
+        check(call(6) == 25, "lifetime: the call that runs ExitDLL inside its detour returns the original result");
+        check(bytes_restored(), "lifetime: the first bytes are restored at once, the detour is off");
+        check(call(7) == 28 && hits() == h0 + 2, "lifetime: after the exit the target runs without the detour");
+        FreeLibrary(h);  // the game drops its reference
+        check(!gone() || repeat < 0, "lifetime: the image is still mapped right after the game's FreeLibrary");
+        check(pump_until(gone, 8000), "lifetime: the image is gone after the round trip");
+        check(bytes_restored(), "lifetime: the first bytes are still the original's after the unmap");
+        if (with_worker) check(worker_done == 1, "lifetime: the worker ran to its end before the image went");
+        return all_ok;
+    };
+    expect(visit(0, false), "lifetime: one visit, exit inside a detour, then the module is gone");
+    expect(visit(0, true), "lifetime: a worker that outlives the exit keeps the image until it ends");
+
+    {  // the game loads the DLL again before the deferred unmap has run
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init"));
+        auto arm = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_arm_exit"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        auto pending = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && arm && hits && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        arm();
+        ok = ok && call(1) == 10;
+        ok = ok && pending() == 1;
+        FreeLibrary(h);  // no pumping: the worker cannot finish its round trip yet
+        HMODULE h2 = LoadLibraryW(dll.c_str());
+        ok = ok && h2 == h;
+        auto init2 = reinterpret_cast<InitFn>(GetProcAddress(h2, "life_init"));
+        ok = ok && init2 && init2(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        ok = ok && pending() == 0;
+        const long h0 = ok ? hits() : 0;
+        pump_until([] { return false; }, 300);  // the old worker has its chance to do the wrong thing
+        ok = ok && !gone() && call(2) == 13 && hits() == h0 + 1;
+        expect(ok, "lifetime: a second load before the deferred unmap cancels it and starts clean (hook active, image mapped)");
+        arm();
+        ok = ok && call(3) == 16;
+        FreeLibrary(h2);
+        expect(ok && pump_until(gone, 8000) && bytes_restored(), "lifetime: the second visit leaves and the image goes once");
+    }
+    {  // the export paths: ExitDLL holds a guard for its whole call, InitDLL holds none while init_dll runs
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto pending = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "life_release_pending"));
+        auto hits = reinterpret_cast<LongFn>(GetProcAddress(h, "life_hits"));
+        bool ok = init && exit_export && pending && hits && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        exit_export();  // a guarded export: the guard is gone when it has returned
+        ok = ok && pending() == 1 && bytes_restored();
+        FreeLibrary(h);  // no pumping: the release worker has not finished
+        HMODULE h2 = LoadLibraryW(dll.c_str());
+        ok = ok && h2 == h;
+        expect(ok && init(reinterpret_cast<void*>(&life_target_fn)) == 1 && pending() == 0,
+               "lifetime: a second visit through the export paths is accepted (InitDLL holds no guard while init_dll runs)");
+        const long h0 = ok ? hits() : 0;
+        expect(call(2) == 13 && hits() == h0 + 1, "lifetime: the second visit's hook runs");
+        exit_export();
+        FreeLibrary(h2);
+        expect(pump_until(gone, 8000) && bytes_restored(), "lifetime: the export-path visit leaves and the image goes once");
+    }
+    int good = 0;
+    for (int i = 0; i < 50; ++i) {
+        all_ok = true;
+        if (visit(i, (i % 10) == 0)) ++good;
+    }
+    expect(good == 50, "lifetime: 50 visits in a row, no crash, no module left behind");
+    if (win) DestroyWindow(win);
+}
+
+/// <summary>The dispatch stack of the menu-code exports (hooks/menu_code_logic.h), shared by winmm.dll and the netcode DLL.</summary>
+void menu_code_stack_tests() {
+    tprintf("menu code stack\n");
+    using LazyWorks::SF2Patch::hooks::MenuCodeStack;
+    using LazyWorks::SF2Patch::hooks::MenuOwner;
+    MenuCodeStack s;
+    expect(s.depth() == 0, "menu code: starts empty");
+    expect(s.push(false) == MenuOwner::Lobby && s.push(false) == MenuOwner::Lobby, "menu code: an Init no popup asked for belongs to the lobby");
+    expect(s.depth() == 2, "menu code: two screens open");
+    expect(s.pop() == MenuOwner::Lobby && s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: exits pop in step");
+    // A popup over a lobby screen: the popup's exit comes first and must not reach the screen below.
+    expect(s.push(false) == MenuOwner::Lobby, "menu code: the screen opens");
+    expect(s.push(true) == MenuOwner::ModScreen, "menu code: a claimed Init belongs to the popup");
+    expect(s.pop() == MenuOwner::ModScreen, "menu code: the popup's exit goes to the popup");
+    expect(s.depth() == 1 && s.pop() == MenuOwner::Lobby, "menu code: then the screen's exit goes to the lobby");
+    s.push(true);
+    s.push(false);
+    expect(s.pop() == MenuOwner::Lobby && s.pop() == MenuOwner::ModScreen, "menu code: pops follow the push order backwards");
+    // An exit with no Init: the lobby gets it (as before), nothing underflows.
+    expect(s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: an exit without an Init goes to the lobby and the depth stays 0");
+    s.push(true);
+    expect(s.pop() == MenuOwner::ModScreen && s.pop() == MenuOwner::Lobby && s.depth() == 0, "menu code: a stray exit after the stack emptied is harmless");
+}
+
+/// <summary>The menu-code exports of the netcode DLL through the test DLL (fake targets, the real dispatch and unloader): the order of the
+/// calls, the exit after ExitDLL, and an exit without an Init.</summary>
+void netdll_menucode_tests() {
+    tprintf("netdll menu code (test DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+    const wchar_t* kName = L"LazySF2NetLifeTest.dll";
+    HWND win = CreateWindowExW(0, L"STATIC", L"menucode", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    using InitFn = int(__cdecl*)(void*);
+    using VoidFn = void(__cdecl*)();
+    using MenuInitFn = void(__cdecl*)(int);
+    using TraceFn = const char*(__cdecl*)();
+    using PendingFn = int(__cdecl*)();
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+    unsigned char before[16];
+    std::memcpy(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before));
+    auto bytes_restored = [&] { return std::memcmp(before, reinterpret_cast<void*>(&life_target_fn), sizeof(before)) == 0; };
+
+    {  // a popup over a screen, then both close: calls go to the right owner, in order
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        bool ok = minit && mexit && trace;
+        if (ok) {
+            minit(0);
+            minit(1);
+            mexit();
+            mexit();
+        }
+        expect(ok && std::string(trace()) == "L+ P+ P- L- ", "netdll menu code: a popup over a screen opens and closes in stack order");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000), "netdll menu code: with no ExitDLL the image goes with the game's FreeLibrary");
+    }
+    {  // an exit without an Init: no crash, the count does not go below zero, so a later ExitDLL still lets the image go
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        auto pending = reinterpret_cast<PendingFn>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && exit_export && mexit && trace && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        if (ok) {
+            mexit();
+            ok = std::string(trace()) == "L- ";
+            exit_export();
+        }
+        expect(ok && pending() == 1, "netdll menu code: ExitMenuCode without InitMenuCode reaches the lobby and changes nothing else");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000) && bytes_restored(), "netdll menu code: after that stray exit ExitDLL still unloads the image");
+    }
+    {  // ExitDLL while screens are open: the image stays until the last ExitMenuCode, then goes
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "life_init_export"));
+        auto exit_export = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_exit_export"));
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto pending = reinterpret_cast<PendingFn>(GetProcAddress(h, "life_release_pending"));
+        bool ok = init && exit_export && minit && mexit && pending && init(reinterpret_cast<void*>(&life_target_fn)) == 1;
+        if (ok) {
+            minit(0);
+            minit(1);  // a popup over the screen
+            exit_export();
+        }
+        ok = ok && pending() == 1 && bytes_restored();  // hooks off at once, the removal waits
+        pump_until([] { return false; }, 300);
+        expect(ok && !gone(), "netdll menu code: ExitDLL with screens open leaves the image mapped");
+        if (ok) mexit();  // the popup closes: one screen is still open
+        pump_until([] { return false; }, 300);
+        expect(ok && !gone() && pending() == 1, "netdll menu code: one screen still open, still mapped and the release still waits");
+        if (ok) mexit();  // the last one: the release starts
+        FreeLibrary(h);   // the game's own FreeLibrary right after the last ExitMenuCode
+        expect(ok && !gone(), "netdll menu code: still mapped right after the last ExitMenuCode and the game's FreeLibrary");
+        expect(pump_until(gone, 8000) && bytes_restored(), "netdll menu code: then the image goes");
+    }
+    {  // no targets set (the lobby's functions are not in the DLL yet): the call is harmless
+        HMODULE h = LoadLibraryW(dll.c_str());
+        auto minit = reinterpret_cast<MenuInitFn>(GetProcAddress(h, "life_menu_init"));
+        auto mexit = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_exit"));
+        auto none = reinterpret_cast<VoidFn>(GetProcAddress(h, "life_menu_no_targets"));
+        auto trace = reinterpret_cast<TraceFn>(GetProcAddress(h, "life_menu_trace"));
+        bool ok = minit && mexit && none && trace;
+        if (ok) {
+            none();
+            minit(0);
+            mexit();
+        }
+        expect(ok && std::string(trace()).empty(), "netdll menu code: with no targets nothing is called");
+        FreeLibrary(h);
+        expect(pump_until(gone, 8000), "netdll menu code: and the image goes");
+    }
+    if (win) DestroyWindow(win);
+}
+
+// The DLL's log keeps the previous log under %LOCALAPPDATA%\LazySF2Patch\logs: point that at a folder of our own, so the
+// player's real history is never touched. Restored and removed on every path out of this function.
+struct TempLocalAppData {
+    std::wstring root, old_value;
+    bool had_old = false;
+    TempLocalAppData() {
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        root = std::wstring(tmp) + L"lazysf2-netdll-test-" + std::to_wstring(GetCurrentProcessId());
+        CreateDirectoryW(root.c_str(), nullptr);
+        wchar_t old[MAX_PATH] = {};
+        const DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", old, MAX_PATH);
+        had_old = n > 0 && n < MAX_PATH;
+        if (had_old) old_value = old;
+        SetEnvironmentVariableW(L"LOCALAPPDATA", root.c_str());
+    }
+    ~TempLocalAppData() {
+        SetEnvironmentVariableW(L"LOCALAPPDATA", had_old ? old_value.c_str() : nullptr);
+        std::error_code ec;
+        if (!root.empty() && root.find(L"lazysf2-netdll-test-") != std::wstring::npos) std::filesystem::remove_all(root, ec);
+    }
+};
+
+/// <summary>The real netcode DLL in this process: with a build that is not the game's (this program), InitDLL stays pass-through and
+/// ExitDLL lets the image go at once. The log lines are read back from the DLL's log.</summary>
+void netdll_real_dll_tests() {
+    tprintf("netdll (the real DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dir = exe;
+    dir = dir.substr(0, dir.find_last_of(L'\\'));
+    dir = dir.substr(0, dir.find_last_of(L'\\') + 1) + L"net\\";
+    const std::wstring dll = dir + L"LazySF2PatchNet.dll";
+    const std::wstring log = dir + L"lazysf2.log";
+    const wchar_t* kName = L"LazySF2PatchNet.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        expect(false, "real netdll: build the lazysf2-netdll target first");
+        return;
+    }
+    TempLocalAppData local_app_data;  // the DLL's log history goes to a folder of our own, never the player's
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    DeleteFileW(log.c_str());
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "real netdll: the DLL loads");
+    if (!h) return;
+    using InitFn = void(__cdecl*)(HMODULE, void*);
+    using VoidFn = void(__cdecl*)();
+    auto init = reinterpret_cast<InitFn>(GetProcAddress(h, "InitDLL"));
+    auto exit_fn = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitDLL"));
+    auto live = reinterpret_cast<int(__cdecl*)()>(GetProcAddress(h, "LazySF2NetSessionLive"));
+    expect(init && exit_fn && live, "real netdll: InitDLL, ExitDLL and LazySF2NetSessionLive are exported");
+    auto menu_init = reinterpret_cast<void(__cdecl*)(void*, void**)>(GetProcAddress(h, "InitMenuCode"));
+    auto menu_exit = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitMenuCode"));
+    expect(menu_init && menu_exit, "real netdll: InitMenuCode and ExitMenuCode are exported");
+    expect(live && live() == 0, "real netdll: no session is live");
+    for (int visit = 0; visit < 2 && init && exit_fn; ++visit) {
+        init(h, nullptr);  // not the game's exe: stays pass-through, calls nothing in the system object (null)
+        expect(live() == 0, "real netdll: still no session after InitDLL");
+        exit_fn();
+    }
+    FreeLibrary(h);
+    expect(GetModuleHandleW(kName) == nullptr, "real netdll: with nothing hooked the image is unmapped by the game's FreeLibrary");
+    std::string text;
+    if (FILE* f = _wfsopen(log.c_str(), L"rb", _SH_DENYNO)) {
+        char buf[4096];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) text.append(buf, n);
+        std::fclose(f);
+    }
+    const auto count = [&](const char* s) {
+        size_t n = 0;
+        for (size_t at = text.find(s); at != std::string::npos; at = text.find(s, at + 1)) ++n;
+        return n;
+    };
+    expect(count("netdll: InitDLL") == 2 && count("netdll: ExitDLL") == 2 && count("unexpected build") == 2 && count("netdll: DLL_PROCESS_DETACH") == 1,
+           "real netdll: each visit logs InitDLL, the build refusal and ExitDLL, the unload once, all into lazysf2.log");
+
+    {  // the menu-code exports with the lobby's side not in the DLL yet; ExitDLL while a screen is open; the last exit, then the game's FreeLibrary
+        const auto read_log = [&] {
+            std::string s;
+            if (FILE* f = _wfsopen(log.c_str(), L"rb", _SH_DENYNO)) {
+                char buf[4096];
+                size_t n;
+                while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
+                std::fclose(f);
+            }
+            return s;
+        };
+        const auto count_in = [](const std::string& s, const char* what) {
+            size_t n = 0;
+            for (size_t at = s.find(what); at != std::string::npos; at = s.find(what, at + 1)) ++n;
+            return n;
+        };
+        SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+        DeleteFileW(log.c_str());  // a fresh log for this load, so the counts below are its own
+        HMODULE m = LoadLibraryW(dll.c_str());
+        auto m_init = reinterpret_cast<InitFn>(GetProcAddress(m, "InitDLL"));
+        auto m_exit = reinterpret_cast<VoidFn>(GetProcAddress(m, "ExitDLL"));
+        auto mc_init = reinterpret_cast<void(__cdecl*)(void*, void**)>(GetProcAddress(m, "InitMenuCode"));
+        auto mc_exit = reinterpret_cast<VoidFn>(GetProcAddress(m, "ExitMenuCode"));
+        bool ok = m_init && m_exit && mc_init && mc_exit;
+        if (ok) {
+            void* handler = reinterpret_cast<void*>(1);
+            m_init(m, nullptr);
+            mc_init(nullptr, &handler);
+            expect(handler == nullptr, "real netdll: InitMenuCode with nothing behind it gives no handler");
+            m_exit();  // ExitDLL while a screen is open
+            mc_exit();  // the screen's own exit, the last one
+            mc_exit();  // an exit without an Init
+        }
+        if (m) FreeLibrary(m);  // the game's FreeLibrary right after the last ExitMenuCode
+        expect(ok && GetModuleHandleW(kName) == nullptr, "real netdll: ExitDLL with a screen open, the last ExitMenuCode and FreeLibrary: the DLL is gone");
+        const std::string after = read_log();
+        expect(count_in(after, "netdll: InitMenuCode: no handler") == 1,
+               "real netdll: an InitMenuCode with nothing behind it logs one line");
+        expect(count_in(after, "netdll: DLL_PROCESS_DETACH") == 1, "real netdll: the DLL unloads exactly once");
+        expect(count_in(after, "mod DLL pinned") == 0, "real netdll: the netcode DLL never pins itself");
     }
 
-    loopback();
-    parse_tests();
-    host_session_logic_tests();
+    SetEnvironmentVariableW(L"LAZYSF2_DISABLE", L"1");
+    h = LoadLibraryW(dll.c_str());
+    init = reinterpret_cast<InitFn>(GetProcAddress(h, "InitDLL"));
+    exit_fn = reinterpret_cast<VoidFn>(GetProcAddress(h, "ExitDLL"));
+    if (init && exit_fn) {
+        init(h, nullptr);
+        exit_fn();
+    }
+    SetEnvironmentVariableW(L"LAZYSF2_DISABLE", nullptr);
+    if (h) FreeLibrary(h);
+    expect(h != nullptr && GetModuleHandleW(kName) == nullptr, "real netdll: LAZYSF2_DISABLE=1 gives a pass-through that unloads cleanly");
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    {  // the history step of the second load kept the first load's log in the temporary folder, not the player's
+        WIN32_FIND_DATAW fd{};
+        HANDLE f = FindFirstFileW((local_app_data.root + L"\\LazySF2Patch\\logs\\lazysf2-*.log").c_str(), &fd);
+        expect(f != INVALID_HANDLE_VALUE, "real netdll: the previous log was kept in the temporary LOCALAPPDATA, not the player's");
+        if (f != INVALID_HANDLE_VALUE) FindClose(f);
+    }
+}
 
+/// <summary>The number of threads of this process (a snapshot).</summary>
+int process_thread_count() {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
+    if (snap == INVALID_HANDLE_VALUE) return -1;
+    int n = 0;
+    THREADENTRY32 e{};
+    e.dwSize = sizeof(e);
+    for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e))
+        if (e.th32OwnerProcessID == GetCurrentProcessId()) ++n;
+    CloseHandle(snap);
+    return n;
+}
+
+/// <summary>
+/// The multiplayer side of the netcode DLL, in-process and without the game, through the test DLL (the DLL's own body and the multiplayer
+/// group compiled for it): start and end multiplayer, a second InitDLL in the same image, an end with a session open, the hook seam, ENet's
+/// clock, and 20 visits in a row with the image gone each time and no thread left. The probe folder and LOCALAPPDATA are temporary, so the
+/// session files and logs never touch the player's.
+/// </summary>
+void netdll_mp_tests() {
+    tprintf("netdll multiplayer side (test DLL)\n");
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    std::wstring dll = exe;
+    dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetMpTest.dll";
+    const wchar_t* kName = L"LazySF2NetMpTest.dll";
+    if (GetFileAttributesW(dll.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        expect(false, "mp side: build the lazysf2-netdll-mp-test target first");
+        return;
+    }
+    TempLocalAppData temp;
+    const std::wstring probe = temp.root + L"\\probe";  // the session's world files go here, not to the player's LOCALAPPDATA
+    CreateDirectoryW(probe.c_str(), nullptr);
+    SetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", probe.c_str());
+    SetEnvironmentVariableW(L"LAZYSF2_LOG_PATH", nullptr);
+    struct EnvRestore {
+        ~EnvRestore() { SetEnvironmentVariableW(L"LAZYSF2_PROBE_DIR", nullptr); }
+    } env_restore;
+    HWND win = CreateWindowExW(0, L"STATIC", L"mp", WS_POPUP, 0, 0, 10, 10, nullptr, nullptr, nullptr, nullptr);
+    auto pump_until = [&](auto done, DWORD ms) {
+        const DWORD t0 = GetTickCount();
+        while (!done()) {
+            MSG m;
+            while (PeekMessageW(&m, nullptr, 0, 0, PM_REMOVE)) DispatchMessageW(&m);
+            if (GetTickCount() - t0 > ms) return false;
+            Sleep(1);
+        }
+        return true;
+    };
+    auto gone = [&] { return GetModuleHandleW(kName) == nullptr; };
+    using IntFn = int(__cdecl*)();
+    using IntIntFn = int(__cdecl*)(int);
+    struct Api {
+        IntIntFn init, host, join, probe_call, slow_worker;
+        void(__cdecl* exit_dll)();
+        void(__cdecl* close)();
+        void(__cdecl* probe_remove)();
+        IntFn live, role, phase, popups, workers, closing, enet_clock, probe_make, probe_make_quiet, hooks;
+        long(__cdecl* in_flight)();
+        unsigned long long(__cdecl* entries)();
+        bool ok = false;
+    };
+    auto bind = [&](HMODULE h) {
+        Api a{};
+        auto get = [&](const char* n) { return GetProcAddress(h, n); };
+        a.init = reinterpret_cast<IntIntFn>(get("mp_init"));
+        a.host = reinterpret_cast<IntIntFn>(get("mp_host"));
+        a.join = reinterpret_cast<IntIntFn>(get("mp_join"));
+        a.probe_call = reinterpret_cast<IntIntFn>(get("mp_probe_call"));
+        a.slow_worker = reinterpret_cast<IntIntFn>(get("mp_slow_worker"));
+        a.exit_dll = reinterpret_cast<void(__cdecl*)()>(get("mp_exit"));
+        a.close = reinterpret_cast<void(__cdecl*)()>(get("mp_close"));
+        a.probe_remove = reinterpret_cast<void(__cdecl*)()>(get("mp_probe_remove"));
+        a.live = reinterpret_cast<IntFn>(get("mp_live"));
+        a.role = reinterpret_cast<IntFn>(get("mp_role"));
+        a.phase = reinterpret_cast<IntFn>(get("mp_phase"));
+        a.popups = reinterpret_cast<IntFn>(get("mp_popups"));
+        a.workers = reinterpret_cast<IntFn>(get("mp_workers"));
+        a.closing = reinterpret_cast<IntFn>(get("mp_closing"));
+        a.enet_clock = reinterpret_cast<IntFn>(get("mp_enet_clock"));
+        a.probe_make = reinterpret_cast<IntFn>(get("mp_probe_make"));
+        a.probe_make_quiet = reinterpret_cast<IntFn>(get("mp_probe_make_quiet"));
+        a.hooks = reinterpret_cast<IntFn>(get("mp_hooks"));
+        a.in_flight = reinterpret_cast<long(__cdecl*)()>(get("mp_in_flight"));
+        a.entries = reinterpret_cast<unsigned long long(__cdecl*)()>(get("mp_entries"));
+        a.ok = a.slow_worker && a.init && a.host && a.join && a.probe_call && a.exit_dll && a.close && a.probe_remove && a.live && a.role && a.phase &&
+               a.popups && a.workers && a.closing && a.enet_clock && a.probe_make && a.probe_make_quiet && a.hooks && a.in_flight && a.entries;
+        return a;
+    };
+    const int base_threads = process_thread_count();
+    auto threads_settle = [&](int want) {
+        return pump_until([&] { return process_thread_count() <= want; }, 6000);
+    };
+    const int port0 = 20000 + static_cast<int>(GetTickCount() % 20000);
+
+    HMODULE h = LoadLibraryW(dll.c_str());
+    expect(h != nullptr, "mp side: the test DLL loads");
+    if (!h) return;
+    Api a = bind(h);
+    expect(a.ok, "mp side: the test exports are there");
+    if (!a.ok) {
+        FreeLibrary(h);
+        return;
+    }
+    expect(a.live() == 0 && a.role() == 0, "mp side: before InitDLL no session is live (LazySF2NetSessionLive is safe at any time)");
+    expect(a.init(1) == 1 && a.popups() == 2 && a.closing() == 0, "mp side: InitDLL with multiplayer on registers the lobby's two popups");
+    expect(a.init(1) == 1 && a.popups() == 2, "mp side: a second InitDLL in the same image registers no popup twice");
+    expect(a.hooks() == 0, "mp side: no game module is loaded, so nothing is hooked");
+
+    // The hook seam on a function of the DLL itself.
+    const unsigned long long e0 = a.entries();
+    expect(a.probe_call(5) == 22, "mp side: before the hook the function is the original");
+    expect(a.probe_make() == 1 && a.hooks() == 1 && a.probe_call(5) == 1022, "mp side: mp_hook_create makes the hook through the DLL's table");
+    expect(a.entries() == e0 + 1 && a.in_flight() == 0, "mp side: the detour's guard is the DLL's counter: one entry, none in flight after it");
+    expect(a.probe_make_quiet() == 1 && a.hooks() == 1 && a.probe_call(5) == 1022, "mp side: mp_hook_create_quiet replaces the same target and reports MH_OK");
+    a.probe_remove();
+    expect(a.hooks() == 0 && a.probe_call(5) == 22, "mp side: mp_hook_remove removes it and the function is the original again");
+    a.probe_remove();
+    expect(a.hooks() == 0, "mp side: removing a hook that is not there is silent");
+    expect(a.enet_clock() == 1, "mp side: ENet's clock works through the shim (the system winmm.dll, or the performance counter)");
+
+    // A session open, ExitDLL with it open.
+    const int before_session = process_thread_count();
+    expect(a.host(port0) == 1 && a.role() == 1, "mp side: a host session on the loopback address opens");
+    expect(process_thread_count() > before_session, "mp side: it runs threads of its own");
+    {  // winmm.dll's lookup of the DLL's export (hooks/session_netdll.h)
+        namespace hk = LazyWorks::SF2Patch::hooks;
+        auto force = reinterpret_cast<void(__cdecl*)(int)>(GetProcAddress(h, "mp_force_live"));
+        expect(force != nullptr, "session lookup: the test DLL can force a live session");
+        hk::SessionLookupCache cache;
+        expect(!hk::netdll_session_live_at(kName, 1000, cache), "session lookup: a host without a pilot is not a live session");
+        if (force) force(1);
+        expect(!hk::netdll_session_live_at(kName, 1100, cache), "session lookup: the answer is kept for 250 ms");
+        expect(hk::netdll_session_live_at(kName, 1251, cache) && cache.value(), "session lookup: a live session is seen once the answer is asked again");
+        expect(hk::netdll_session_live_at(kName, 1300, cache), "session lookup: and kept");
+        if (force) force(0);
+        expect(!hk::netdll_session_live_at(kName, 1600, cache), "session lookup: the end of the session is seen after 250 ms");
+        hk::SessionLookupCache fresh;
+        expect(!hk::netdll_session_live_at(L"LazySF2NoSuchNet.dll", 0, fresh), "session lookup: a missing DLL means no session");
+        expect(!hk::netdll_session_live_at(L"kernel32.dll", 0, fresh), "session lookup: a DLL without the export means no session");
+        {  // the real DLL, loaded and never started: its export answers false and holds no reference afterwards
+            const std::wstring real = dll.substr(0, dll.find_last_of(L'\\')) + L"\\..\\net\\LazySF2PatchNet.dll";
+            if (HMODULE r = LoadLibraryW(real.c_str())) {
+                hk::SessionLookupCache c2;
+                expect(!hk::netdll_session_live_at(L"LazySF2PatchNet.dll", 0, c2), "session lookup: the real DLL, not started, has no live session");
+                FreeLibrary(r);
+                expect(GetModuleHandleW(L"LazySF2PatchNet.dll") == nullptr, "session lookup: the lookup left no reference to the real DLL");
+            } else {
+                tprintf("  (the real netcode DLL is not built: its lookup was not tested)\n");
+            }
+        }
+    }
+    a.exit_dll();
+    expect(a.role() == 0 && a.live() == 0, "mp side: ExitDLL with a session open ends it");
+    expect(a.closing() == 1 && a.popups() == 0, "mp side: and closes the detours and drops the popup registrations");
+    expect(threads_settle(before_session), "mp side: every thread of the session is gone (joined, none detached)");
+    a.exit_dll();  // twice: nothing happens
+    expect(a.role() == 0, "mp side: a second ExitDLL changes nothing");
+
+    // The game loads the DLL again before the deferred unmap: multiplayer starts again in the same image.
+    FreeLibrary(h);
+    HMODULE h2 = LoadLibraryW(dll.c_str());
+    expect(h2 == h, "mp side: a second load before the deferred unmap gives the same image");
+    a = bind(h2);
+    expect(a.init(1) == 1 && a.closing() == 0 && a.popups() == 2, "mp side: InitDLL again: open again, the popups are registered again");
+    expect(a.host(port0 + 1) == 1 && a.role() == 1, "mp side: a host session starts again in the same image");
+    a.close();
+    expect(a.role() == 0, "mp side: and closes by itself");
+    expect(a.join(port0 + 2) == 1 && a.role() == 2, "mp side: a client session starts in the same image");
+    a.exit_dll();
+    FreeLibrary(h2);
+    expect(pump_until(gone, 8000), "mp side: after the second visit the image goes");
+    expect(threads_settle(before_session), "mp side: and no thread is left");
+
+    // A worker that runs for seconds (a name lookup of a wrong host): ExitDLL must not wait for it, and the image stays until it ends.
+    {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        const bool started = b.ok && b.init(1) == 1 && b.slow_worker(4000) == 1 && b.workers() == 1;
+        expect(started, "mp side: a slow worker is running");
+        const DWORD t0 = GetTickCount();
+        if (b.ok) b.exit_dll();
+        const DWORD took = GetTickCount() - t0;
+        expect(took < 1500, "mp side: ExitDLL returns in under 1.5 s with a worker that runs for 4 s");
+        FreeLibrary(m);
+        pump_until([] { return false; }, 1000);
+        expect(GetModuleHandleW(kName) != nullptr, "mp side: the image stays while the worker runs");
+        expect(pump_until(gone, 12000), "mp side: and goes after the worker has ended");
+    }
+
+    // One visit without multiplayer: the group is linked but off.
+    {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        const bool ok = b.ok && b.init(0) == 1 && b.popups() == 0 && b.live() == 0;
+        expect(ok, "mp side: InitDLL with multiplayer off registers nothing");
+        if (b.ok) b.exit_dll();
+        FreeLibrary(m);
+        expect(pump_until(gone, 8000), "mp side: and the image goes");
+    }
+
+    // 20 visits: host or client, ExitDLL with the session open, the image gone, no thread left, nothing in flight.
+    int good = 0;
+    for (int i = 0; i < 20; ++i) {
+        HMODULE m = LoadLibraryW(dll.c_str());
+        Api b = bind(m);
+        bool ok = m && b.ok && b.init(1) == 1 && b.popups() == 2;
+        ok = ok && (i % 2 == 0 ? b.host(port0 + 10 + i) : b.join(port0 + 10 + i)) == 1;
+        ok = ok && b.role() == (i % 2 == 0 ? 1 : 2);
+        if (i % 5 == 4 && ok) {  // some visits close the session before leaving
+            b.close();
+            ok = b.role() == 0;
+        }
+        if (b.ok) b.exit_dll();
+        ok = ok && b.role() == 0 && b.in_flight() == 0;
+        if (m) FreeLibrary(m);
+        ok = ok && pump_until(gone, 8000);
+        if (ok) ++good;
+    }
+    expect(good == 20, "mp side: 20 visits in a row, an end with a session open each time, no crash and the image gone");
+    expect(threads_settle(before_session), "mp side: no thread is left after the 20 visits");
+    expect(process_thread_count() <= base_threads + 1, "mp side: the process has the threads it had before");
+    if (win) DestroyWindow(win);
+}
+
+// --- The groups, and how they run: one process (--serial, --group), or the runner and its children (no argument) ---
+
+void with_enet(void (*fn)()) {
     if (enet_initialize() == 0) {
-        host_core_tests();
-        client_core_tests();
+        fn();
         enet_deinitialize();
     } else {
         expect(false, "enet_initialize");
     }
+}
+void host_core_group() { with_enet(host_core_tests); }
+void client_core_group() { with_enet(client_core_tests); }
 
-    bot_loopback_tests();
-    bot_two_player_tests();
-    stream_tests();
-    acmi_tests();
-    stream_kinds_tests();
-    net_report_tests();
-    acmi_ghost_tests();
-    tracker_logic_tests();
-    cursor_clip_tests();
-    log_history_tests();
-    focus_logic_tests();
-    focus_session_tests();
-    draw_range_row_tests();
-    draw_range_logic_tests();
-    tile_caps_tests();
-    draw_range_menu_tests();
-    modal_pump_logic_tests();
-    flip_logic_tests();
-    tacview_tests();
-    terrain_tests();
-    texture_tests();
-    aerodrome_core_tests();
-    structure_tests();
-    placement_tests();
-    remote_jet_tests();
-    sim_host_clock_tests();
-    remote_avatar_tests();
-    client_logic_tests();
-    gameplay_row_splice_tests();
-    lobby_splice_tests();
-    lobby_ini_tests();
-    lobby_geometry_tests();
-    lobby_logic_tests();
-    session_lifecycle_tests();
-    session_password_tests();
-    fake_host_proof_tests();
-    encryption_tests();
-    flood_limit_tests();
-    lobby_book_tests();
-    lobby_loopback_tests();
-    lobby_launch_tests();
-    lobby_brief_tests();
-    brief_v2_state_tests();
-    brief_modal_tests();
-    map_units_tests();
-    map_tips_tests();
-    briefing_seat_tests();
-    route_plan_tests();
-    route_absorb_tests();
-    route_check_tests();
-    route_check_ceiling_climb_tests();
-    route_edit_tests();
-    route_lineup_tests();
-    route_text_tests();
-    brief_map_tests();
-    route_wire_tests();
-    loadout_codec_tests();
-    loadout_table_tests();
-    loadout_loopback_tests();
-    route_edit_codec_tests();
-    route_table_tests();
-    perf_card_tests();
-    perf_climb_tests();
-    route_loopback_tests();
-    lobby_flow_splice_tests();
-    mission_content_tests();
-    gen_filter_tests();
-    fetch_lookup_tests();
-    pilot_twist_tests();
-    probe_snapshot_tests();
-    world_files_tests();
-    world_seat_tests();
-    world_remote_tests();
-    world_mission_tests();
-    world_key_table_same_order();
-    worldobj2_roundtrip();
-    parked_object_sent_every_5s_only();
-    world_catch_up_tests();
-    spawn_slots_match();
-    world_table_resend_tests();
-    world_stream_tests();
-    world_seat_rule_tests();
-    world_avatar_tests();
-    world_snapshot_tests();
-    pilot_twist_settings_tests();
-    hud_clip_logic_tests();
-    options_pane_tests();
-    options_pane_splice_tests();
-    head_fov_tests();
-    head_tracking_fields_tests();
-    jet_census_tests();
-    jet_controls_tests();
-    jet_anim_tests();
-    jet_frame_tests();
-    peerframes_tests();
-    jet_mirror_tests();
-    hit_claim_tests();
-    weapon_launch_tests();
-    stores_tests();
-    damage_tests();
-    clock_ground_tests();
-    world_end_tests();
-    world_end_applies_tests();
-    esc_gate_tests();
-    seat_takeover_tests();
-    handover_tests();
-    bot_world_join_tests();
-    sixteen_pilot_tests();
-    friendly_flight_seat_tests();
-    seat_picker_tests();
-    text_codec_tests();
-    full_session_fetch_tests();
-    lobby_fetch_under_latency();
-    player_epoch_tests();
-    host_difficulty_tests();
-    device_slots_tests();
-    joy_proxy_tests();
-    device_hotplug_tests();
-    remote_wheels_tests();
-    ground_table_tests();
-    ground_proof_recording();
-    ground_choice_tests();
+void protocol_selftest_group() {
+    tprintf("protocol_selftest\n");
+    const char* why = nullptr;
+    bool ok = protocol_selftest(&why);
+    expect(ok, ok ? "round trips and rejections" : why);
+}
 
+void protocol_v2_helpers_group() {
+    static_assert(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u);
+    expect(fnv1a("") == 0x811C9DC5u && fnv1a("a") == 0xE40C292Cu && fnv1a("foobar") == 0xBF9CF968u &&
+               fnv1a(nullptr) == 0 && fnv1a("Korea") != fnv1a("korea"),
+           "fnv1a of known strings");
+    char f[8];
+    std::memset(f, 'z', sizeof(f));
+    set_str(f, "abc");
+    expect(std::memcmp(f, "abc\0\0\0\0\0", 8) == 0, "set_str zero-pads the field");
+    set_str(f, "0123456789");
+    expect(std::memcmp(f, "0123456\0", 8) == 0, "set_str truncates to N-1 and terminates");
+    set_str(f, nullptr);
+    expect(std::all_of(f, f + 8, [](char ch) { return ch == 0; }), "set_str(null) clears the field");
+    uint8_t b[96];
+    HelloMsg v1{};
+    const size_t n = encode(v1, b, sizeof(b));
+    b[2] = 1;
+    MsgType t{};
+    expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
+               decode(b, n, v1) == Status::BadVersion,
+           "a v1 Hello is rejected with BadVersion");
+    expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+               sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
+           "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
+}
+
+namespace testrun = LazyWorks::SF2Patch::testrun;
+
+void runner_logic_tests();
+
+constexpr unsigned kAlone = 1;  // runs by itself after the parallel part: its checks are about timing
+constexpr unsigned kOptIn = 2;  // only when named (--group, or its old argument); not in the full run
+
+struct Group {
+    const char* name;
+    void (*fn)();
+    int est_s;  // about how long it takes, for sharing the groups out
+    unsigned flags;
+};
+
+#define LZ_GROUP(fn, est, flags) {#fn, fn, est, flags}
+// The default order: the order the groups ran in before the runner.
+const Group kGroups[] = {
+    LZ_GROUP(mod_screen_splice_tests, 1, 0),
+    LZ_GROUP(netdll_lifecycle_tests, 1, 0),
+    LZ_GROUP(netdll_release_gate_tests, 1, 0),
+    LZ_GROUP(netdll_modules_tests, 1, 0),
+    LZ_GROUP(netdll_stale_records_tests, 1, 0),
+    LZ_GROUP(netdll_lifetime_tests, 13, 0),
+    LZ_GROUP(netdll_batch_hooks_tests, 1, 0),
+    LZ_GROUP(menu_code_stack_tests, 1, 0),
+    LZ_GROUP(netdll_menucode_tests, 1, 0),
+    LZ_GROUP(netdll_real_dll_tests, 1, 0),
+    LZ_GROUP(netdll_mp_tests, 15, 0),
+    LZ_GROUP(test_smart_scale_logic, 1, 0),
+    LZ_GROUP(test_object_ids, 1, 0),
+    LZ_GROUP(test_parent_seq_for_shooter, 1, 0),
+    LZ_GROUP(test_object_ids_skipped_sample, 1, 0),
+    LZ_GROUP(test_object_ids_find, 1, 0),
+    LZ_GROUP(test_exporter_key, 1, 0),
+    LZ_GROUP(test_recorder_session, 1, 0),
+    LZ_GROUP(test_log_file_path, 1, 0),
+    LZ_GROUP(test_log_shared, 1, 0),
+    LZ_GROUP(test_lobby_layout, 1, 0),
+    LZ_GROUP(test_enet_shim_ms, 1, 0),
+    LZ_GROUP(test_brief_leave_once, 1, 0),
+    LZ_GROUP(test_mission_fetch_single_start, 1, 0),
+    LZ_GROUP(traffic_line_format, 1, 0),
+    LZ_GROUP(object_type_tests, 1, 0),
+    LZ_GROUP(protocol_selftest_group, 1, 0),
+    LZ_GROUP(protocol_v2_helpers_group, 1, 0),
+    LZ_GROUP(loopback, 1, 0),
+    LZ_GROUP(parse_tests, 1, 0),
+    LZ_GROUP(host_session_logic_tests, 1, 0),
+    LZ_GROUP(host_core_group, 13, 0),
+    LZ_GROUP(client_core_group, 25, 0),
+    LZ_GROUP(bot_loopback_tests, 51, 0),
+    LZ_GROUP(bot_formation_logic_tests, 1, 0),
+    LZ_GROUP(bot_host_traffic_tests, 2, 0),
+    LZ_GROUP(bot_relay_tests, 4, 0),
+    LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
+    LZ_GROUP(bot_formation_tests, 18, kAlone),
+    LZ_GROUP(bot_serve_tests, 16, 0),
+    LZ_GROUP(stream_tests, 1, 0),
+    LZ_GROUP(acmi_tests, 1, 0),
+    LZ_GROUP(stream_kinds_tests, 1, 0),
+    LZ_GROUP(net_report_tests, 1, 0),
+    LZ_GROUP(acmi_ghost_tests, 1, 0),
+    LZ_GROUP(tracker_logic_tests, 1, 0),
+    LZ_GROUP(cursor_clip_tests, 1, 0),
+    LZ_GROUP(log_history_tests, 1, 0),
+    LZ_GROUP(focus_logic_tests, 1, 0),
+    LZ_GROUP(focus_session_tests, 1, 0),
+    LZ_GROUP(draw_range_row_tests, 1, 0),
+    LZ_GROUP(draw_range_logic_tests, 1, 0),
+    LZ_GROUP(tile_caps_tests, 1, 0),
+    LZ_GROUP(draw_range_menu_tests, 1, 0),
+    LZ_GROUP(modal_pump_logic_tests, 1, 0),
+    LZ_GROUP(flip_logic_tests, 1, 0),
+    LZ_GROUP(tacview_tests, 1, 0),
+    LZ_GROUP(terrain_tests, 1, 0),
+    LZ_GROUP(texture_tests, 1, 0),
+    LZ_GROUP(aerodrome_core_tests, 1, 0),
+    LZ_GROUP(structure_tests, 1, 0),
+    LZ_GROUP(placement_tests, 1, 0),
+    LZ_GROUP(remote_jet_tests, 20, 0),
+    LZ_GROUP(sim_host_clock_tests, 1, 0),
+    LZ_GROUP(remote_avatar_tests, 1, 0),
+    LZ_GROUP(client_logic_tests, 1, 0),
+    LZ_GROUP(gameplay_row_splice_tests, 1, 0),
+    LZ_GROUP(lobby_splice_tests, 1, 0),
+    LZ_GROUP(network_layer_tests, 1, 0),
+    LZ_GROUP(lobby_cat_tests, 1, 0),
+    LZ_GROUP(lobby_ini_tests, 1, 0),
+    LZ_GROUP(lobby_geometry_tests, 1, 0),
+    LZ_GROUP(lobby_logic_tests, 1, 0),
+    LZ_GROUP(session_lifecycle_tests, 2, 0),
+    LZ_GROUP(session_password_tests, 7, kAlone),
+    LZ_GROUP(fake_host_proof_tests, 1, 0),
+    LZ_GROUP(encryption_tests, 58, 0),
+    LZ_GROUP(flood_limit_tests, 2, kAlone),
+    LZ_GROUP(lobby_book_tests, 1, 0),
+    LZ_GROUP(lobby_loopback_tests, 4, 0),
+    LZ_GROUP(lobby_launch_tests, 11, 0),
+    LZ_GROUP(lobby_brief_tests, 1, 0),
+    LZ_GROUP(brief_v2_state_tests, 1, 0),
+    LZ_GROUP(brief_modal_tests, 1, 0),
+    LZ_GROUP(map_units_tests, 1, 0),
+    LZ_GROUP(map_tips_tests, 1, 0),
+    LZ_GROUP(briefing_seat_tests, 1, 0),
+    LZ_GROUP(route_plan_tests, 1, 0),
+    LZ_GROUP(route_absorb_tests, 1, 0),
+    LZ_GROUP(route_check_tests, 1, 0),
+    LZ_GROUP(route_check_ceiling_climb_tests, 1, 0),
+    LZ_GROUP(route_edit_tests, 1, 0),
+    LZ_GROUP(route_lineup_tests, 1, 0),
+    LZ_GROUP(route_text_tests, 1, 0),
+    LZ_GROUP(brief_map_tests, 1, 0),
+    LZ_GROUP(route_wire_tests, 1, 0),
+    LZ_GROUP(loadout_codec_tests, 1, 0),
+    LZ_GROUP(loadout_names_tests, 1, 0),
+    LZ_GROUP(loadout_table_tests, 1, 0),
+    LZ_GROUP(loadout_loopback_tests, 1, 0),
+    LZ_GROUP(route_edit_codec_tests, 1, 0),
+    LZ_GROUP(route_table_tests, 1, 0),
+    LZ_GROUP(perf_card_tests, 1, 0),
+    LZ_GROUP(perf_climb_tests, 1, 0),
+    LZ_GROUP(route_loopback_tests, 3, 0),
+    LZ_GROUP(mission_content_tests, 1, 0),
+    LZ_GROUP(gen_filter_tests, 1, 0),
+    LZ_GROUP(fetch_lookup_tests, 2, 0),
+    LZ_GROUP(pilot_twist_tests, 1, 0),
+    LZ_GROUP(probe_keys_tests, 1, 0),
+    LZ_GROUP(probe_dir_tests, 1, 0),
+    LZ_GROUP(world_files_tests, 1, 0),
+    LZ_GROUP(world_seat_tests, 1, 0),
+    LZ_GROUP(world_remote_tests, 1, 0),
+    LZ_GROUP(world_mission_tests, 1, 0),
+    LZ_GROUP(world_key_table_same_order, 1, 0),
+    LZ_GROUP(worldobj2_roundtrip, 1, 0),
+    LZ_GROUP(parked_object_sent_every_5s_only, 1, 0),
+    LZ_GROUP(world_catch_up_tests, 1, 0),
+    LZ_GROUP(spawn_slots_match, 1, 0),
+    LZ_GROUP(world_table_resend_tests, 1, 0),
+    LZ_GROUP(world_stream_tests, 1, 0),
+    LZ_GROUP(world_seat_rule_tests, 1, 0),
+    LZ_GROUP(world_avatar_tests, 1, 0),
+    LZ_GROUP(world_snapshot_tests, 1, 0),
+    LZ_GROUP(pilot_twist_settings_tests, 1, 0),
+    LZ_GROUP(hud_clip_logic_tests, 1, 0),
+    LZ_GROUP(options_pane_tests, 1, 0),
+    LZ_GROUP(options_pane_splice_tests, 1, 0),
+    LZ_GROUP(head_fov_tests, 1, 0),
+    LZ_GROUP(head_tracking_fields_tests, 1, 0),
+    LZ_GROUP(jet_controls_tests, 7, 0),
+    LZ_GROUP(jet_anim_tests, 1, 0),
+    LZ_GROUP(jet_frame_tests, 1, 0),
+    LZ_GROUP(peerframes_tests, 1, 0),
+    LZ_GROUP(jet_mirror_tests, 1, 0),
+    LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(weapon_launch_tests, 4, 0),
+    LZ_GROUP(stores_tests, 5, 0),
+    LZ_GROUP(damage_tests, 7, 0),
+    LZ_GROUP(clock_ground_tests, 5, 0),
+    LZ_GROUP(world_end_tests, 1, 0),
+    LZ_GROUP(world_end_applies_tests, 1, 0),
+    LZ_GROUP(esc_gate_tests, 1, 0),
+    LZ_GROUP(seat_takeover_tests, 1, 0),
+    LZ_GROUP(handover_tests, 1, 0),
+    LZ_GROUP(bot_world_join_tests, 4, 0),
+    LZ_GROUP(sixteen_pilot_tests, 1, 0),
+    LZ_GROUP(friendly_flight_seat_tests, 1, 0),
+    LZ_GROUP(seat_picker_tests, 1, 0),
+    LZ_GROUP(text_codec_tests, 1, 0),
+    LZ_GROUP(full_session_fetch_tests, 17, 0),
+    LZ_GROUP(lobby_fetch_under_latency, 1, 0),
+    LZ_GROUP(player_epoch_tests, 1, 0),
+    LZ_GROUP(host_difficulty_tests, 1, 0),
+    LZ_GROUP(netdll_logic_tests, 1, 0),
+    LZ_GROUP(device_slots_tests, 1, 0),
+    LZ_GROUP(joy_proxy_tests, 1, 0),
+    LZ_GROUP(device_hotplug_tests, 1, 0),
+    LZ_GROUP(remote_wheels_tests, 1, 0),
+    LZ_GROUP(ground_table_tests, 1, 0),
+    LZ_GROUP(ground_proof_recording, 1, 0),
+    LZ_GROUP(ground_choice_tests, 1, 0),
+    LZ_GROUP(bot_look_log_tests, 1, 0),
+    LZ_GROUP(runner_logic_tests, 5, 0),
+    LZ_GROUP(bot_lobby_loop_test, 1, kOptIn),
+};
+#undef LZ_GROUP
+constexpr size_t kGroupCount = sizeof(kGroups) / sizeof(kGroups[0]);
+
+/// <summary>The old command-line modes, each a list of groups, run in this order.</summary>
+struct Mode {
+    const char* arg;
+    std::vector<const char*> names;
+};
+const std::vector<Mode>& modes() {
+    static const std::vector<Mode> m = {
+        {"latency", {"lobby_fetch_under_latency"}},
+        {"simclock", {"sim_host_clock_tests"}},
+        {"botloop", {"bot_lobby_loop_test"}},
+        {"fetch16", {"full_session_fetch_tests"}},
+        {"loadout", {"loadout_codec_tests", "loadout_names_tests", "loadout_table_tests", "loadout_loopback_tests"}},
+        {"route",
+         {"route_plan_tests", "route_absorb_tests", "route_check_tests", "route_check_ceiling_climb_tests", "route_edit_tests",
+          "route_lineup_tests", "route_text_tests", "brief_map_tests", "route_wire_tests", "route_edit_codec_tests", "route_table_tests",
+          "route_loopback_tests"}},
+        {"briefv2",
+         {"lobby_splice_tests", "network_layer_tests", "lobby_cat_tests", "netdll_logic_tests", "lobby_ini_tests",
+          "lobby_geometry_tests", "lobby_brief_tests", "brief_v2_state_tests", "brief_modal_tests", "map_units_tests", "map_tips_tests"}},
+        {"perf", {"perf_card_tests", "perf_climb_tests"}},
+        {"lobby", {"lobby_loopback_tests", "lobby_launch_tests", "lobby_brief_tests"}},
+    };
+    return m;
+}
+
+bool find_group(const char* name, size_t* id) {
+    for (size_t i = 0; i < kGroupCount; ++i)
+        if (std::strcmp(kGroups[i].name, name) == 0) {
+            *id = i;
+            return true;
+        }
+    return false;
+}
+
+/// <summary>One group in this process. With markers (a child of the runner) its output is framed for the runner to sort out.</summary>
+void run_group(size_t id, bool markers) {
+    const int fails0 = g_fail, checks0 = g_checks;
+    const double t0 = run_seconds();
+    if (markers) std::printf("\n@@begin %zu\n", id);
+    kGroups[id].fn();
+    const double secs = run_seconds() - t0;
+    std::printf("  [time] %s %.1f s\n", kGroups[id].name, secs);
+    if (markers) std::printf("\n@@end %zu %d %d %.1f\n", id, g_fail - fails0, g_checks - checks0, secs);
+}
+
+int run_serial(const std::vector<size_t>& ids) {
+    for (const size_t id : ids) run_group(id, false);
     return finish();
+}
+
+/// <summary>A child of the runner: the groups of its share, then the failed checks and the closing line.</summary>
+int run_child(const char* list) {
+    for (const char* p = list; *p;) {
+        char* end = nullptr;
+        const unsigned long id = std::strtoul(p, &end, 10);
+        if (end == p || id >= kGroupCount) return 2;
+        run_group(id, true);
+        p = *end == ',' ? end + 1 : end;
+    }
+    for (const std::string& r : g_roots) std::printf("\n@@root %s\n", r.c_str());
+    for (const std::string& f : g_failed) std::printf("\n@@failed %s\n", f.c_str());
+    std::printf("\n@@done %d %d\n", g_fail, g_checks);
+    return g_fail ? 1 : 0;
+}
+
+std::wstring exe_path() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return exe;
+}
+
+constexpr DWORD kChildLimitMs = 300000;  // a child that has not ended after this is hung
+
+/// <summary>The runner: the groups that may overlap go to `jobs` children at once, then each group that must run alone gets a child
+/// of its own. Prints the groups in table order, then the failures of all children, the checks, the time and the last line.</summary>
+int run_parallel(size_t jobs) {
+    const double t0 = run_seconds();
+    std::vector<int> est(kGroupCount);
+    std::vector<size_t> parallel, alone;
+    for (size_t i = 0; i < kGroupCount; ++i) {
+        est[i] = kGroups[i].est_s;
+        if (kGroups[i].flags & kOptIn) continue;
+        (kGroups[i].flags & kAlone ? alone : parallel).push_back(i);
+    }
+    HANDLE job = testrun::make_kill_on_close_job();
+    if (!job) {
+        std::printf("runner: cannot create the job object (error %lu)\n", GetLastError());
+        return 1;
+    }
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring root = std::wstring(tmp) + L"lzs" + std::to_wstring(GetCurrentProcessId());
+    std::error_code ec;
+    std::filesystem::create_directories(root, ec);
+
+    struct Run {
+        std::vector<size_t> ids;
+        testrun::ChildResult res;
+        testrun::Transcript tr;
+        std::string problem;
+    };
+    std::vector<Run> runs;
+    const auto spec_for = [&](const std::vector<size_t>& ids, size_t n) {
+        std::wstring list;
+        for (const size_t id : ids) list += (list.empty() ? L"" : L",") + std::to_wstring(id);
+        testrun::ChildSpec s;
+        s.cmdline = L"\"" + exe_path() + L"\" --child " + list;
+        s.dir = root + L"\\c" + std::to_wstring(n);
+        return s;
+    };
+    const auto settle = [&](Run& r) {
+        r.tr = testrun::parse_transcript(r.res.output);
+        r.problem = testrun::child_problem(r.res, r.tr);
+    };
+
+    const auto shares = testrun::plan_shares(parallel, est, jobs);
+    std::printf("runner: %zu groups in %zu children at once, then %zu alone\n", parallel.size(), shares.size(), alone.size());
+    {
+        std::vector<testrun::ChildSpec> specs;
+        for (size_t i = 0; i < shares.size(); ++i) specs.push_back(spec_for(shares[i], i));
+        std::vector<testrun::ChildResult> res = testrun::run_children(job, specs, kChildLimitMs);
+        for (size_t i = 0; i < shares.size(); ++i) {
+            runs.push_back({shares[i], std::move(res[i]), {}, {}});
+            settle(runs.back());
+        }
+    }
+    for (const size_t id : alone) {
+        std::vector<testrun::ChildResult> res = testrun::run_children(job, {spec_for({id}, runs.size())}, kChildLimitMs);
+        runs.push_back({{id}, std::move(res[0]), {}, {}});
+        settle(runs.back());
+    }
+
+    // Each group's output, in table order, whole.
+    int fails = 0, checks = 0;
+    std::vector<const testrun::GroupOut*> out(kGroupCount, nullptr);
+    for (const Run& r : runs) {
+        for (const testrun::GroupOut& g : r.tr.groups)
+            if (g.id < kGroupCount) {
+                out[g.id] = &g;
+                fails += g.fails;
+                checks += g.checks;
+            }
+    }
+    for (size_t i = 0; i < kGroupCount; ++i) {
+        if (kGroups[i].flags & kOptIn) continue;
+        if (out[i]) {
+            std::fputs(out[i]->text.c_str(), stdout);
+            if (!out[i]->ended) std::printf("  [NOT FINISHED] %s: its child stopped in it\n", kGroups[i].name);
+        } else {
+            std::printf("%s\n  [NOT RUN] its child failed before it\n", kGroups[i].name);
+        }
+    }
+    std::vector<std::string> problems;
+    for (const Run& r : runs) {
+        if (r.problem.empty()) continue;
+        std::string names;
+        for (const size_t id : r.ids) names += (names.empty() ? "" : ", ") + std::string(kGroups[id].name);
+        problems.push_back("child (" + names + ") " + r.problem);
+    }
+    fails += static_cast<int>(problems.size());
+    bool any_root = false;
+    for (const Run& r : runs) any_root = any_root || !r.tr.roots.empty();
+    if (any_root) {
+        std::printf("root causes:\n");
+        for (const Run& r : runs)
+            for (const std::string& s : r.tr.roots) std::printf("  - %s\n", s.c_str());
+    }
+    bool any_failed = !problems.empty();
+    for (const Run& r : runs) any_failed = any_failed || !r.tr.failed.empty();
+    if (any_failed) {
+        std::printf("failed checks:\n");
+        for (const Run& r : runs)
+            for (const std::string& s : r.tr.failed) std::printf("  - %s\n", s.c_str());
+        for (const std::string& s : problems) std::printf("  - %s\n", s.c_str());
+    }
+    std::printf("%d checks, %zu children, %.1f s\n", checks, runs.size(), run_seconds() - t0);
+    std::printf(fails ? "FAILED (%d)\n" : "ALL PASSED\n", fails);
+    std::error_code ec2;
+    std::filesystem::remove_all(root, ec2);
+    CloseHandle(job);
+    return fails ? 1 : 0;
+}
+
+/// <summary>A stand-in for a child of the runner, for runner_logic_tests: it ends well, crashes, hangs, stops without its closing
+/// line, ends with a failed check, or reports its folders.</summary>
+int fake_child(const char* mode) {
+    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
+    const auto env = [](const wchar_t* name) {
+        wchar_t v[MAX_PATH * 2] = {};
+        const DWORD n = GetEnvironmentVariableW(name, v, static_cast<DWORD>(std::size(v)));
+        return n > 0 && n < std::size(v) ? LazyWorks::SF2Patch::text::wide_to_utf8(v) : std::string();
+    };
+    std::printf("\n@@begin 0\n  [ok] fake group says %s\n", mode);
+    if (!std::strcmp(mode, "env"))
+        std::printf("  TEMP=%s\n  TMP=%s\n  LOCALAPPDATA=%s\n  APPDATA=%s\n", env(L"TEMP").c_str(), env(L"TMP").c_str(), env(L"LOCALAPPDATA").c_str(),
+                    env(L"APPDATA").c_str());
+    if (!std::strcmp(mode, "crash")) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+    if (!std::strcmp(mode, "hang")) Sleep(INFINITE);
+    const bool failed = !std::strcmp(mode, "failexit");
+    std::printf("\n@@end 0 %d 1 0.1\n", failed ? 1 : 0);
+    if (!std::strcmp(mode, "nodone")) return 0;
+    std::printf("\n@@done %d 1\n", failed ? 1 : 0);
+    return failed ? 1 : 0;
+}
+
+void runner_logic_tests() {
+    tprintf("test runner: sharing out, transcripts, children\n");
+    namespace tr = testrun;
+    {  // sharing out
+        const std::vector<int> est = {10, 9, 8, 7, 1, 1};
+        const std::vector<size_t> all = {0, 1, 2, 3, 4, 5};
+        const auto s = tr::plan_shares(all, est, 3);
+        std::vector<size_t> seen;
+        std::vector<int> load;
+        bool sorted = true;
+        for (const auto& share : s) {
+            int l = 0;
+            for (const size_t id : share) {
+                seen.push_back(id);
+                l += est[id];
+            }
+            load.push_back(l);
+            sorted = sorted && std::is_sorted(share.begin(), share.end());
+        }
+        std::sort(seen.begin(), seen.end());
+        expect(s.size() == 3 && seen == all, "sharing out: three children, every group exactly once");
+        expect(sorted, "sharing out: a share lists its groups in table order");
+        expect(*std::max_element(load.begin(), load.end()) <= 15 && *std::min_element(load.begin(), load.end()) >= 10,
+               "sharing out: longest first onto the least loaded child (10 / 11 / 15)");
+        const auto big = tr::plan_shares(all, est, 20);
+        expect(big.size() == 6 && std::all_of(big.begin(), big.end(), [](const auto& v) { return v.size() == 1; }),
+               "sharing out: more children than groups makes one group each, no empty child");
+        const auto one = tr::plan_shares(all, est, 1);
+        expect(one.size() == 1 && one[0] == all, "sharing out: one child gets all, in order");
+        const auto subset = tr::plan_shares({0, 2}, est, 4);
+        expect(subset.size() == 2 && subset[0].size() + subset[1].size() == 2 && (subset[0][0] == 0 || subset[1][0] == 0),
+               "sharing out: only the groups asked for are shared");
+        expect(tr::plan_shares({}, est, 4).empty() && tr::plan_shares(all, est, 0).empty(), "sharing out: nothing to share, no children: no shares");
+    }
+    {  // the transcript of a child
+        const std::string good =
+            "\n@@begin 3\nheading\n  [ok] a\n\n@@end 3 0 1 0.5\n"
+            "\n@@begin 4\npartial line without a newline\n  [FAIL] x\n\n@@end 4 1 2 0.2\n"
+            "\n@@root r1\n\n@@failed [g] x (f.cpp:1)\n\n@@done 1 3\n";
+        const tr::Transcript t = tr::parse_transcript(good);
+        expect(t.groups.size() == 2 && t.groups[0].id == 3 && t.groups[1].id == 4 && t.groups[0].ended && t.groups[1].ended,
+               "transcript: two groups with their ids");
+        expect(t.groups[0].text == "heading\n  [ok] a\n" && t.groups[1].text == "partial line without a newline\n  [FAIL] x\n",
+               "transcript: a group's text comes back whole, without the runner's own newlines");
+        expect(t.groups[1].fails == 1 && t.groups[1].checks == 2 && t.groups[0].fails == 0, "transcript: fails and checks of a group");
+        expect(t.done && t.fails == 1 && t.checks == 3 && t.failed.size() == 1 && t.failed[0] == "[g] x (f.cpp:1)" && t.roots.size() == 1,
+               "transcript: the closing line, the failed checks and the root causes");
+        const tr::Transcript crash = tr::parse_transcript("\n@@begin 7\nhalf a group\n");
+        expect(crash.groups.size() == 1 && !crash.groups[0].ended && !crash.done && crash.groups[0].text == "half a group\n",
+               "transcript: a child cut off in a group keeps what that group printed, not ended, not done");
+        expect(tr::parse_transcript("\r\n@@begin 1\r\nx\r\n\r\n@@end 1 0 1 0\r\n\r\n@@done 0 1\r\n").done, "transcript: CRLF line ends are read");
+        expect(tr::parse_transcript("").groups.empty() && !tr::parse_transcript("").done, "transcript: no output is no groups and not done");
+        tr::ChildResult ok;
+        ok.started = true;
+        tr::ChildResult hung = ok;
+        hung.timed_out = true;
+        hung.limit_ms = 300000;
+        tr::ChildResult crashed = ok;
+        crashed.exit_code = 0xC0000005;
+        tr::ChildResult failed_exit = ok;
+        failed_exit.exit_code = 1;
+        const tr::Transcript done_ok = tr::parse_transcript("\n@@done 0 5\n"), done_fail = tr::parse_transcript("\n@@done 2 5\n"), none;
+        expect(tr::child_problem(ok, done_ok).empty() && tr::child_problem(failed_exit, done_fail).empty(),
+               "verdict: a child that ended with its closing line and an exit code that agrees is fine, failed checks or not");
+        expect(tr::child_problem(hung, none).find("hung") == 0, "verdict: a hung child is named as hung");
+        expect(tr::child_problem(crashed, none).find("crashed: exit code 0xC0000005") == 0, "verdict: a crash gives its exit code");
+        expect(tr::child_problem(ok, none).find("without its closing line") != std::string::npos,
+               "verdict: an exit 0 without the closing line is a failure");
+        expect(!tr::child_problem(ok, done_fail).empty() && !tr::child_problem(failed_exit, done_ok).empty(),
+               "verdict: an exit code that disagrees with the closing line is a failure");
+        tr::ChildResult unstarted;
+        unstarted.error = "no such file";
+        expect(tr::child_problem(unstarted, none).find("did not start: no such file") == 0, "verdict: a child that did not start says why");
+    }
+    {  // real children: the same exe, in fake modes
+        wchar_t tmp[MAX_PATH] = {};
+        GetTempPathW(MAX_PATH, tmp);
+        const std::wstring root = std::wstring(tmp) + L"lzr" + std::to_wstring(GetCurrentProcessId());
+        const std::wstring exe = exe_path();
+        const auto spec = [&](const wchar_t* mode, int n) {
+            tr::ChildSpec s;
+            s.cmdline = L"\"" + exe + L"\" --fake-child " + mode;
+            s.dir = root + L"\\f" + std::to_wstring(n);
+            return s;
+        };
+        HANDLE job = tr::make_kill_on_close_job();
+        expect(job != nullptr, "children: the kill-on-close job is made");
+        if (job) {
+            const auto res = tr::run_children(job, {spec(L"ok", 0), spec(L"crash", 1), spec(L"nodone", 2), spec(L"failexit", 3), spec(L"env", 4)}, 60000);
+            std::vector<tr::Transcript> t;
+            std::vector<std::string> why;
+            for (const auto& r : res) {
+                t.push_back(tr::parse_transcript(r.output));
+                why.push_back(tr::child_problem(r, t.back()));
+            }
+            expect(res.size() == 5 && res[0].started && t[0].done && why[0].empty() && t[0].groups.size() == 1 && t[0].groups[0].ended,
+                   "children: a child that ends well is read back whole");
+            expect(!why[1].empty() && why[1].find("crashed") == 0 && !t[1].done && t[1].groups.size() == 1 && !t[1].groups[0].ended,
+                   "children: a child that crashes in a group is named as crashed and the group is not ended");
+            expect(why[2].find("without its closing line") != std::string::npos, "children: a child that stops without its closing line is a failure");
+            expect(why[3].empty() && res[3].exit_code == 1 && t[3].fails == 1, "children: the exit code and the failed checks are passed on");
+            const std::string env = t[4].groups.empty() ? std::string() : t[4].groups[0].text;
+            const std::string dir = LazyWorks::SF2Patch::text::wide_to_utf8(root);
+            const auto has = [&](const char* key) { return env.find(std::string(key) + "=" + dir + "\\f4\\") != std::string::npos; };
+            expect(has("TEMP") && has("TMP") && has("LOCALAPPDATA") && has("APPDATA"),
+                   "children: each has its own TEMP, TMP, LOCALAPPDATA and APPDATA folders, not the player's");
+
+            const DWORD t0 = GetTickCount();
+            const auto hang = tr::run_children(job, {spec(L"hang", 5)}, 1500);
+            const DWORD took = GetTickCount() - t0;
+            expect(hang.size() == 1 && hang[0].timed_out && took >= 1400 && took < 20000 &&
+                       tr::child_problem(hang[0], tr::parse_transcript(hang[0].output)).find("hung") == 0,
+                   "children: a child that hangs is killed at its limit and named as hung");
+            CloseHandle(job);
+        }
+        {  // the job ends its children with the runner
+            HANDLE job2 = tr::make_kill_on_close_job();
+            const tr::Spawned sp = job2 ? tr::spawn_child(job2, spec(L"hang", 6)) : tr::Spawned{};
+            expect(sp.ok, "children: a hanging child starts in a job of its own");
+            if (sp.ok) {
+                const bool alive = WaitForSingleObject(sp.process, 300) == WAIT_TIMEOUT;
+                CloseHandle(job2);
+                const bool gone = WaitForSingleObject(sp.process, 10000) == WAIT_OBJECT_0;
+                expect(alive && gone, "children: closing the job (the runner's end) kills the child");
+                CloseHandle(sp.process);
+            } else if (job2) {
+                CloseHandle(job2);
+            }
+        }
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
+}
+
+int usage() {
+    std::printf("usage: lazysf2-net-tests [--serial | --group <text> | --list | --jobs <n>]\n"
+                "  no argument: the groups run in several child processes at once; --serial: all in this process;\n"
+                "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6).\n"
+                "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n");
+    return 2;
+}
+
+int main(int argc, char** argv) {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
+    size_t jobs = 6;
+    std::vector<size_t> all;
+    for (size_t i = 0; i < kGroupCount; ++i)
+        if (!(kGroups[i].flags & kOptIn)) all.push_back(i);
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        const bool has_next = i + 1 < argc;
+        if (a == "--fake-child" && has_next) return fake_child(argv[i + 1]);
+        if (a == "--child" && has_next) return run_child(argv[i + 1]);
+        if (a == "--jobs" && has_next) {
+            jobs = static_cast<size_t>(std::atoi(argv[++i]));
+            if (jobs == 0) return usage();
+        } else if (a == "--list") {
+            for (const Group& g : kGroups)
+                std::printf("%-48s ~%2d s%s%s\n", g.name, g.est_s, g.flags & kAlone ? "  alone" : "", g.flags & kOptIn ? "  only by name" : "");
+            return 0;
+        } else if (a == "--serial") {
+            return run_serial(all);
+        } else if (a == "--group" && has_next) {
+            const std::string text = argv[i + 1];
+            std::vector<size_t> ids;
+            for (size_t k = 0; k < kGroupCount; ++k)
+                if (std::string(kGroups[k].name).find(text) != std::string::npos) ids.push_back(k);
+            if (ids.empty()) {
+                std::printf("no group name contains '%s' (--list shows them)\n", text.c_str());
+                return 2;
+            }
+            return run_serial(ids);
+        } else {
+            for (const Mode& m : modes())
+                if (a == m.arg) {
+                    std::vector<size_t> ids;
+                    for (const char* n : m.names) {
+                        size_t id = 0;
+                        if (find_group(n, &id)) ids.push_back(id);
+                    }
+                    return run_serial(ids);
+                }
+            return usage();
+        }
+    }
+    return run_parallel(jobs);
 }

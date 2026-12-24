@@ -10,6 +10,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/jet_layout.h"
 #include "hooks/remote_wheels_logic.h"
 #include "log.h"
@@ -49,6 +50,11 @@ bool wr(void* p, const T& v) {
 }
 
 void __fastcall h_wheel_step(void* w) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_wheel_step(w);
+        return;
+    }
     BYTE* x = nullptr;
     BYTE* a = nullptr;
     uint32_t* p = nullptr;
@@ -78,15 +84,15 @@ void remote_wheels_on_modules_loaded() {
         if (!is_expected_build(m, jet::kAoStamp, jet::kAoSize, "remote wheels: AircraftObject.dll (not hooked)")) {
             g_bad = m;
         } else {
-            (void)MH_RemoveHook(target);  // an earlier image at this base left an entry: same build, same bytes
-            MH_STATUS s = MH_CreateHook(target, reinterpret_cast<void*>(&h_wheel_step), reinterpret_cast<void**>(&o_wheel_step));
-            if (s == MH_OK) s = MH_EnableHook(target);
-            if (s == MH_OK) {
+            mp_hook_remove(L"AircraftObject.dll", m, target);  // an earlier image at this base left an entry: same build, same bytes
+            const HookResult s = mp_hook_create_quiet(L"AircraftObject.dll", m, target, reinterpret_cast<void*>(&h_wheel_step),
+                                                      reinterpret_cast<void**>(&o_wheel_step));
+            if (s.ok) {
                 g_base = reinterpret_cast<BYTE*>(m);
                 LOG("remote wheels: hooked the wheel step (AircraftObject+0x3eba0)");
             } else {
                 g_bad = m;
-                LOG("remote wheels: not hooked (%s)", MH_StatusToString(s));
+                LOG("remote wheels: not hooked (%s)", s.status);
             }
             g_hooked = m;
         }

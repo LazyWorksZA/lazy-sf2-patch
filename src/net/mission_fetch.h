@@ -35,7 +35,8 @@ public:
     /// Starts the thread and returns at once. host is a name or numeric IPv4 address; tag is the client's world tag
     /// (not 0), which the host keys its seat by; auth answers the host's password challenge on each connection (no
     /// request goes out before it) and checks the host's proof (nothing from the host is used before it); poll_ms is
-    /// the time between asks.
+    /// the time between asks. Only one call ever succeeds on an object (any thread, atomically): a fetch that has run, failed or
+    /// been stopped is not restarted.
     /// </summary>
     bool start(const char* host, uint16_t port, uint32_t tag, const AuthClient& auth, LogFn log, uint32_t poll_ms = 5000);
     /// <summary>Ends the thread (joins it). Safe to call twice.</summary>
@@ -60,6 +61,8 @@ public:
     uint8_t latest_seat() const { return latest_seat_.load(std::memory_order_acquire); }
     /// <summary>The host refused the session password, or could not prove it: the fetch has stopped asking.</summary>
     bool wrong_password() const { return wrong_password_.load(std::memory_order_acquire); }
+    /// <summary>The host's protocol version when it is not ours (0: not seen): the fetch has stopped asking.</summary>
+    uint8_t host_version() const { return host_version_.load(std::memory_order_acquire); }
     // --- The lobby (L4): with it on, each round also sends a LobbyStatus and waits for the roster. ---
     /// <summary>Before start(): turns the lobby on with this pilot's callsign and content hash.</summary>
     void enable_lobby(const char* callsign, uint32_t content_hash);
@@ -100,6 +103,7 @@ public:
 private:
     void run();
 
+    std::mutex thread_mx_;  // start() and stop() on the thread_ object
     std::thread thread_;
     std::string host_;
     uint16_t port_ = 0;
@@ -110,6 +114,7 @@ private:
     std::atomic<uint32_t> latest_id_{0};
     std::atomic<uint8_t> latest_seat_{kNoSeat};
     std::atomic<bool> wrong_password_{false};
+    std::atomic<uint8_t> host_version_{0};
     std::atomic<bool> host_unknown_{false};
     // The lobby.
     bool lobby_ = false;  // set before start()

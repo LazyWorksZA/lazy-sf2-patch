@@ -29,9 +29,9 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 ### Alpha checklist
 
 1. The work is on its own branch off `release-X.Y`, reviewed (`review-task`), and its entries are under `## X.Y.Z-alpha` (Player features, Fixed or Known issues). A protocol bump is named in its entry ("**Protocol version N:** every PC in a session needs this build").
-2. `build\Release\tools\lazysf2-net-tests.exe` ends `ALL PASSED` on the branch head. A protocol bump also changes the tests that pin `kVersion`.
+2. After `.\build.ps1`, `.\tools\test\gates.ps1` ends `all checks ok` on the branch head. A protocol bump also changes the tests that pin `kVersion`.
 3. With the owner's OK: `git switch release-X.Y; git pull --ff-only; git merge --no-ff <branch>; git push origin release-X.Y`, then `gh workflow run Release -f base=X.Y.0 -f stage=alpha --ref release-X.Y`.
-4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, `winmm.dll` and `SHA256SUMS.txt`, with the alpha notes.
+4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, `winmm.dll`, `LazySF2PatchTacview.dll`, `LazySF2PatchNet.dll` and `SHA256SUMS.txt`, with the alpha notes.
 5. A fix that also concerns the production version goes to `master` as well (patch release), from a branch off `master`.
 6. Tell the owner the alpha number and whether every pilot needs it (a protocol bump: yes).
 
@@ -39,7 +39,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 
 1. **Release branch.** A minor release is `release-X.Y`. Check that every feature branch for it is merged and was reviewed first (`review-task`), and that every fix merged into `master` since the last release is in it too. A patch release is `master` itself, with its reviewed fix branches merged. `git status` is clean, no game files staged.
 2. **CHANGELOG.md.** Rename `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)` (the workflow extracts the release notes by that heading; pre-releases use `## X.Y.Z-stage`, see above), and add a fresh empty `## Unreleased` above it. Check every user-visible change is listed.
-3. **Build and tests.** `.\installer\build-installer.ps1 -Version X.Y.Z -Clean` with no warnings, then `build\Release\tools\lazysf2-net-tests.exe` and `dotnet test installer\LazyWorks.SF2Patch.Manager.Tests`.
+3. **Build and tests.** `.\installer\build-installer.ps1 -Version X.Y.Z -Clean` with no warnings, then `.\tools\test\gates.ps1`.
 4. **Live install test** (follow `live-test` rules; the owner must be present, because the MSI is per machine and needs UAC):
    - Install the previous published MSI (`gh release download vPREV --pattern '*.msi'`), start the game once, quit.
    - Install the new MSI over it (upgrade). Check `lazysf2.log` shows the new build with its hooks installed, and `lazysf2.manifest.txt` is right.
@@ -56,7 +56,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
    gh run list --workflow Release --limit 1
    gh run watch <run-id> --exit-status
    ```
-7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `winmm.dll` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
+7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `winmm.dll`, `LazySF2PatchTacview.dll`, `LazySF2PatchNet.dll` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
 8. **Clean up.** Delete merged branches (local and remote) and their worktrees (`git worktree remove`, `git branch -d`). Merge the matching `lazy-sf2-recon` branches there (same flow, owner's OK). Stop any agents whose work landed.
 
 ## Report

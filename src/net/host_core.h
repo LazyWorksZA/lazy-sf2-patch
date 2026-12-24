@@ -64,7 +64,7 @@ struct HostCounters {
 };
 
 /// <summary>
-/// Parses LAZYSF2_HOST: "port" or "address:port", the address a numeric IPv4 one (default 127.0.0.1) and the port
+/// Parses a host spec: "port" or "address:port", the address a numeric IPv4 one (default 127.0.0.1) and the port
 /// 1..65535. Writes the address to addr (cap bytes) and the port to *port. False for anything else.
 /// </summary>
 bool parse_host_spec(const char* spec, char* addr, size_t cap, uint16_t* port);
@@ -75,7 +75,7 @@ public:
     enum class State { Idle, Starting, Running, Failed };
 
     HostCore() = default;
-    ~HostCore() { stop(false); }
+    ~HostCore() { stop(); }
     HostCore(const HostCore&) = delete;
     HostCore& operator=(const HostCore&) = delete;
 
@@ -87,11 +87,9 @@ public:
     /// </summary>
     bool start(const char* address, uint16_t port, LogFn log, const AuthKey& key);
     /// <summary>
-    /// Ends the thread. With in_loader_lock the thread is not joined (a join can deadlock there): waits at most
-    /// 1 s for it to report clean-up, then detaches it. Accepted residual risk: on FreeLibrary the thread may
-    /// still be running its last instructions, or ENet code, when the DLL is unmapped. Developer tool only.
+    /// Ends the thread and joins it (never under the loader lock).
     /// </summary>
-    void stop(bool in_loader_lock);
+    void stop();
     /// <summary>Limits on connections before their password answer (call before start(); tests shorten them).</summary>
     void set_auth_limits(const AuthLimits& limits) { auth_limits_ = limits; }
 

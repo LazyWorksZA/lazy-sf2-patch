@@ -39,8 +39,18 @@ dotnet publish (Join-Path $PSScriptRoot 'LazyWorks.SF2Patch.Manager') -c Release
 if ($LASTEXITCODE) { throw "dotnet publish failed ($LASTEXITCODE)" }
 Remove-Item (Join-Path $publish '*.pdb') -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force (Join-Path $publish 'payload') | Out-Null
-Copy-Item (Join-Path $root 'build\Release\winmm.dll') (Join-Path $publish 'payload\winmm.dll')
-# Our license and the third-party notices (MinHook and ENet in winmm.dll, Velopack) travel with the install.
+# The four payload files; a missing one stops the build (the installer would otherwise ship without it).
+$payloadFiles = @(
+    @{ From = 'build\Release\winmm.dll'; To = 'winmm.dll' },
+    @{ From = 'build\Release\LazySF2PatchTacview.dll'; To = 'LazySF2PatchTacview.dll' },
+    @{ From = 'build\Release\net\LazySF2PatchNet.dll'; To = 'LazySF2PatchNet.dll' },
+    @{ From = 'build\Release\LazySF2PatchLobby.cat'; To = 'LazySF2PatchLobby.cat' })
+foreach ($f in $payloadFiles) {
+    $src = Join-Path $root $f.From
+    if (-not (Test-Path $src)) { throw "Payload file not found: $src (run .\build.ps1 first)" }
+    Copy-Item $src (Join-Path $publish ('payload\' + $f.To))
+}
+# Our license and the third-party notices (MinHook in winmm.dll, ENet in the netcode DLL, Velopack) travel with the install.
 Copy-Item (Join-Path $root 'LICENSE') (Join-Path $publish 'LICENSE.txt')
 Copy-Item (Join-Path $root 'THIRD_PARTY_NOTICES.md') (Join-Path $publish 'THIRD_PARTY_NOTICES.md')
 

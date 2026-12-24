@@ -10,6 +10,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/host_difficulty.h"
 #include "hooks/opt_ini.h"
 #include "log.h"
@@ -30,6 +31,7 @@ hd::Swap g_swap;
 wchar_t g_own[10][16];  // the pilot's own values as the tree held them (text)
 bool g_missing[10];
 std::atomic<DWORD> g_apply_tid{0};
+std::atomic<DWORD> g_menu_tid{0};  // the menu thread, as seen by the screen open detour and the host refresh (a host has no g_apply_tid)
 std::atomic<bool> g_active{false};  // mirrors g_swap.active(), readable from any thread
 std::atomic<const char*> g_deferred{nullptr};  // a restore asked for off the menu thread, done at the next one
 
@@ -56,9 +58,36 @@ bool write_own(void* ini) {
     return all;
 }
 
+bool g_host_flag = true;  // the host's toggle as last read (menu thread)
+uint8_t g_host_block[11] = {};  // Simulation, then the ten keys, as the host's tree held them at the last read
+
+/// <summary>Reads the toggle, Simulation and the ten keys from an Options.ini object and hands them to the lobby host.</summary>
+void refresh_host_from(void* ini) {
+    wchar_t text[16] = {};
+    opt::ini_get(ini, hd::kHostFlagSection, hd::kHostFlagKey, text, _countof(text));
+    bool valid = false;
+    g_host_flag = hd::parse_host_flag(text, &valid);
+    static bool logged = false;
+    if (!valid && !logged) {
+        logged = true;
+        LOG("lobby: %ls is %ls; pilots use the host's difficulty (On)", hd::kHostFlagKey, text[0] ? text : L"missing");
+    }
+    opt::ini_get(ini, hd::kSection, L"Simulation", text, _countof(text));
+    if (!hd::parse_value(text, 3, &g_host_block[0])) g_host_block[0] = 3;  // unknown preset: the label says Custom
+    for (int i = 0; i < 10; ++i) {
+        opt::ini_get(ini, hd::kSection, hd::kKeys[i], text, _countof(text));
+        if (!hd::parse_value(text, 2, &g_host_block[1 + i])) g_host_block[1 + i] = 0;  // a missing key reads as 0
+    }
+    host_lobby_difficulty(g_host_flag, g_host_block);
+}
+
 /// <summary>OPT slot 4, Release and write the file: whoever saves, the pilot's own values go in first (menu thread only).</summary>
 int __fastcall h_save(void* opt, void* edx, void** p) {
-    if (g_active.load()) {
+    DetourGuard guard;
+    if (guard.closing()) return o_save(opt, edx, p);
+    const hd::SaveAction act = hd::save_action(g_active.load(), host_lobby_on(), GetCurrentThreadId() == g_menu_tid.load());
+    if (act.refresh_host && p && *p) refresh_host_from(*p);  // the values being saved reach the pilots (a host changed them in Options)
+    if (act.restore_own) {
         if (GetCurrentThreadId() == g_apply_tid.load()) {
             if (p && *p && write_own(*p)) {
                 hd::Block own;
@@ -81,9 +110,11 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
     return o_save(opt, edx, p);
 }
 
+int g_save_state = 0;  // 0 = not tried, 1 = hooked, -1 = not possible
+
 /// <summary>Hooks the saving release once; false when it cannot be done (then no swap is made).</summary>
 bool save_hook_ready() {
-    static int state = 0;  // 0 = not tried, 1 = hooked, -1 = not possible
+    int& state = g_save_state;
     if (state) return state > 0;
     HMODULE exe = GetModuleHandleW(nullptr);
     void* opt_obj = at_rva(exe, opt::kOptObjectRva);
@@ -94,42 +125,33 @@ bool save_hook_ready() {
         LOG("difficulty: Options.ini save function not as expected; host difficulty is off");
         return false;
     }
-    if (create_and_enable(at_rva(exe, opt::kOptSaveRva), reinterpret_cast<void*>(&h_save), reinterpret_cast<void**>(&o_save),
-                          "Options.ini save (own difficulty goes in first)"))
+    if (mp_hook_create(L"StrikeFighters2.exe", exe, at_rva(exe, opt::kOptSaveRva), reinterpret_cast<void*>(&h_save),
+                       reinterpret_cast<void**>(&o_save), "Options.ini save (own difficulty goes in first)"))
         state = 1;
     return state > 0;
 }
 
 void __fastcall h_unload(void* self, void* edx) {
+    DetourGuard guard;
     o_unload(self, edx);
+    if (guard.closing()) return;
     host_difficulty_restore("flight unload");
 }
 
-bool g_host_flag = true;  // the host's toggle as last read (menu thread)
-uint8_t g_host_block[11] = {};  // Simulation, then the ten keys, as the host's tree held them at the last read
-
 }  // namespace
 
+void host_difficulty_screen_opening(const wchar_t* name) {
+    g_menu_tid.store(GetCurrentThreadId());  // MenuSystem's screen open runs on the menu thread
+    if (hd::options_open_restores(name, g_active.load())) host_difficulty_restore("options");
+}
+
 void host_difficulty_host_refresh() {
+    g_menu_tid.store(GetCurrentThreadId());  // called from the lobby's menu code
     if (!host_lobby_on()) return;  // single-player and joined pilots: nothing to hand over, and no log
+    save_hook_ready();             // a host's Options save hands its difficulty values to the pilots (h_save)
     opt::Tree t;
     if (!t.ok()) return;
-    wchar_t text[16] = {};
-    t.get(hd::kHostFlagSection, hd::kHostFlagKey, text, _countof(text));
-    bool valid = false;
-    g_host_flag = hd::parse_host_flag(text, &valid);
-    static bool logged = false;
-    if (!valid && !logged) {
-        logged = true;
-        LOG("lobby: %ls is %ls; pilots use the host's difficulty (On)", hd::kHostFlagKey, text[0] ? text : L"missing");
-    }
-    t.get(hd::kSection, L"Simulation", text, _countof(text));
-    if (!hd::parse_value(text, 3, &g_host_block[0])) g_host_block[0] = 3;  // unknown preset: the label says Custom
-    for (int i = 0; i < 10; ++i) {
-        t.get(hd::kSection, hd::kKeys[i], text, _countof(text));
-        if (!hd::parse_value(text, 2, &g_host_block[1 + i])) g_host_block[1 + i] = 0;  // a missing key reads as 0
-    }
-    host_lobby_difficulty(g_host_flag, g_host_block);
+    refresh_host_from(t.ini());
 }
 
 bool host_difficulty_host_flag() { return g_host_flag; }
@@ -204,6 +226,11 @@ void host_difficulty_restore(const char* where) {
     LOG("difficulty: own values back (%s)", where);
 }
 
+void host_difficulty_forget_hooks() {
+    g_save_state = 0;  // the save hook on the exe and the unload hook are removed with the DLL's hooks: the next visit makes them again
+    g_base = nullptr;
+}
+
 void host_difficulty_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"FlightEngine.dll");
     if (!m) return;
@@ -219,9 +246,9 @@ void host_difficulty_on_modules_loaded() {
         } else {
             g_base = nullptr;
             void* t = at_rva(m, kRvaUnload);
-            (void)MH_RemoveHook(t);  // an entry left by an earlier image at this base
-            if (create_and_enable(t, reinterpret_cast<void*>(&h_unload), reinterpret_cast<void**>(&o_unload),
-                                  "FlightEngine flight unload"))
+            mp_hook_remove(L"FlightEngine.dll", m, t);  // an entry left by an earlier image at this base
+            if (mp_hook_create(L"FlightEngine.dll", m, t, reinterpret_cast<void*>(&h_unload),
+                               reinterpret_cast<void**>(&o_unload), "FlightEngine flight unload"))
                 g_base = m;
         }
     }

@@ -1,4 +1,6 @@
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 
 namespace LazyWorks.SF2Patch.Manager;
 
@@ -172,5 +174,114 @@ static class Native
         void SetFilter(IntPtr pFilter);
         void GetResults(out IntPtr ppenum);
         void GetSelectedItems(out IntPtr ppsai);
+    }
+
+    // ---- Handle-based file checks for the elevated installer (no check-then-use on paths) ----
+
+    const uint Delete = 0x00010000, FileReadAttributes = 0x80, GenericRead = 0x80000000;
+    const uint ShareAll = 7;  // read | write | delete
+    const uint OpenExisting = 3;
+    const uint FlagBackupSemantics = 0x02000000, FlagOpenReparsePoint = 0x00200000;
+    public const int ErrorFileNotFound = 2, ErrorPathNotFound = 3, ErrorAccessDenied = 5, ErrorSharingViolation = 32;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern uint GetFinalPathNameByHandleW(SafeFileHandle h, StringBuilder buffer, uint size, uint flags);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool SetFileInformationByHandle(SafeFileHandle h, int infoClass, ref int info, uint size);
+
+    /// <summary>The handle's real path (symlinks and junctions resolved), without the \\?\ prefix, or null.</summary>
+    public static string? FinalPath(SafeFileHandle h)
+    {
+        var sb = new StringBuilder(1024);
+        uint n = GetFinalPathNameByHandleW(h, sb, (uint)sb.Capacity, 0);  // FILE_NAME_NORMALIZED | VOLUME_NAME_DOS
+        if (n == 0 || n >= sb.Capacity) return null;
+        string p = sb.ToString();
+        if (p.StartsWith(@"\\?\UNC\", StringComparison.Ordinal)) return @"\\" + p[8..];
+        return p.StartsWith(@"\\?\", StringComparison.Ordinal) ? p[4..] : p;
+    }
+
+    /// <summary>The real path of a folder, resolved through its own handle, or null.</summary>
+    public static string? FinalDirectoryPath(string dir)
+    {
+        using var h = CreateFileW(dir, FileReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, FlagBackupSemantics, IntPtr.Zero);
+        return h.IsInvalid ? null : FinalPath(h);
+    }
+
+    /// <summary>
+    /// Opens an existing file without following a link at its own name (the handle is the link itself),
+    /// with delete access. Null if it does not exist; throws Win32Exception-mapped IO errors otherwise.
+    /// </summary>
+    public static SafeFileHandle? OpenForDelete(string path) => OpenExistingFile(path, Delete | FileReadAttributes, ShareAll);
+
+    /// <summary>Opens an existing file for reading, without following a link at its own name. Null if it does not exist.</summary>
+    public static SafeFileHandle? OpenForRead(string path) => OpenExistingFile(path, GenericRead, ShareAll);
+
+    /// <summary>
+    /// Like <see cref="OpenForDelete"/>, with read access and nobody else able to write, rename or delete the
+    /// file while the handle is open.
+    /// </summary>
+    public static SafeFileHandle? OpenForReplace(string path) => OpenExistingFile(path, Delete | GenericRead | FileReadAttributes, 1 /* share read */);
+
+    static SafeFileHandle? OpenExistingFile(string path, uint access, uint share)
+    {
+        var h = CreateFileW(path, access, share, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero);
+        if (!h.IsInvalid) return h;
+        int e = Marshal.GetLastWin32Error();
+        h.Dispose();
+        if (e is ErrorFileNotFound or ErrorPathNotFound) return null;
+        if (e == ErrorAccessDenied) throw new UnauthorizedAccessException();
+        throw new IOException($"open failed ({e})", e);
+    }
+
+    /// <summary>Creates a new file (never opens an existing name), with delete access so it can be undone through the handle.</summary>
+    public static SafeFileHandle CreateNewFile(string path)
+    {
+        var h = CreateFileW(path, 0x40000000 /* GENERIC_WRITE */ | Delete | FileReadAttributes, 0, IntPtr.Zero, 1 /* CREATE_NEW */, 0x80 /* NORMAL */, IntPtr.Zero);
+        if (!h.IsInvalid) return h;
+        int e = Marshal.GetLastWin32Error();
+        h.Dispose();
+        if (e == ErrorAccessDenied) throw new UnauthorizedAccessException();
+        throw new IOException($"create failed ({e})", e);
+    }
+
+    /// <summary>Marks the handle's file for deletion when it closes (or cancels that).</summary>
+    public static bool SetDeleteOnClose(SafeFileHandle h, bool on)
+    {
+        int flag = on ? 1 : 0;
+        return SetFileInformationByHandle(h, 4 /* FileDispositionInfo */, ref flag, 4);
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]  // FILETIME is two DWORDs
+    struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public long CreationTime, LastAccessTime, LastWriteTime;
+        public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle h, out ByHandleFileInformation info);
+
+    /// <summary>True if the handle's file is a reparse point (a link); true too when that cannot be read.</summary>
+    public static bool IsReparsePoint(SafeFileHandle h) =>
+        !GetFileInformationByHandle(h, out var info) || (info.FileAttributes & 0x400) != 0;
+
+    /// <summary>
+    /// Opens an existing file for reading and writing, without following a link at its own name and
+    /// without letting anyone else write while it is open. Null if it does not exist.
+    /// </summary>
+    public static SafeFileHandle? OpenForEdit(string path)
+    {
+        var h = CreateFileW(path, 0x80000000 /* GENERIC_READ */ | 0x40000000 /* GENERIC_WRITE */ | FileReadAttributes, 1 /* share read */, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero);
+        if (!h.IsInvalid) return h;
+        int e = Marshal.GetLastWin32Error();
+        h.Dispose();
+        if (e is ErrorFileNotFound or ErrorPathNotFound) return null;
+        if (e == ErrorAccessDenied) throw new UnauthorizedAccessException();
+        throw new IOException($"open for edit failed ({e})", e);
     }
 }

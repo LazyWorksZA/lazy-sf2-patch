@@ -8,13 +8,13 @@
   focuses the taskbar so the game loses focus. 'shot' saves a full-size PNG of the game's monitor, plus <name>-small.png at 1280 px wide.
   'key' takes a key or a chord (shift+f5, ctrl+shift+t): modifiers go down in order, then the key, then release in reverse.
   'hold' holds a chord down for -Ms (default 1500) and, with -Out, takes the screenshot while it is held.
-  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace, equals, minus.
+  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace, backslash, semicolon, equals, minus.
   This sends input to the desktop session, so use it only with the user's OK. When DxvkLogs is set,
   'start' turns on DXVK's log (written there) and HUD.
 
   'fly' goes from the main menu to Single Mission, sets Mission Type (-MissionType, default Strike),
   Accepts, clicks Fly! in the hangar, waits -Seconds in the cockpit, presses Esc (which goes straight to
-  the debrief), clicks Accept and Exit, and waits for the main menu. (The game starts the flight in the air.) 'run' is start + fly + EXIT on the main menu, and prints the new lazysf2.log lines.
+  the debrief), clicks Accept and Exit, and waits for the main menu. (The game starts the flight in the air.) 'run' is start + fly + EXIT on the main menu, and prints the new lazysf2.log and lazysf2-tacview.log lines.
   Screens are recognised by sampling the menus' tan text colour; each wait has a timeout, and on any
   failure 'run' stops the game it started (killing it if it won't close). start and run refuse to touch a game that is already running unless -Force. With -Shots DIR, each stage is saved there.
 
@@ -110,7 +110,7 @@ function Get-GameWindow {
     $p.Refresh(); return $p.MainWindowHandle
 }
 
-$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E; equals = 0x0D; minus = 0x0C
+$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E; equals = 0x0D; minus = 0x0C; backslash = 0x2B; semicolon = 0x27
            f1 = 0x3B; f2 = 0x3C; f3 = 0x3D; f4 = 0x3E; f5 = 0x3F; f6 = 0x40; f7 = 0x41; f8 = 0x42; f9 = 0x43; f10 = 0x44; f11 = 0x57; f12 = 0x58
            lshift = 0x2A; lctrl = 0x1D; lalt = 0x38; numpadperiod = 0x53; numpadminus = 0x4A; numpadplus = 0x4E
            '1' = 0x02; '2' = 0x03; '3' = 0x04; '4' = 0x05; '5' = 0x06; '6' = 0x07; '7' = 0x08; '8' = 0x09; '9' = 0x0A; '0' = 0x0B
@@ -168,15 +168,25 @@ function Click-Virtual([double]$vx, [double]$vy) {
 
 # ---- screen detection and the flight driver -------------------------------------------------
 $logPath = Join-Path $game 'lazysf2.log'
-function Get-LogLength { if (Test-Path $logPath) { (Get-Item $logPath).Length } else { 0 } }
-function Read-LogFrom([long]$from) {
-    if (-not (Test-Path $logPath)) { return @() }
-    $fs = [System.IO.File]::Open($logPath, 'Open', 'Read', 'ReadWrite')
+$tvLogPath = Join-Path $game 'lazysf2-tacview.log'   # the Tacview exporter DLL's own log
+function Get-FileLength([string]$path) { if (Test-Path $path) { (Get-Item $path).Length } else { 0 } }
+# A mark is "<lazysf2.log length>,<lazysf2-tacview.log length>".
+function Get-LogLength { "$(Get-FileLength $logPath),$(Get-FileLength $tvLogPath)" }
+function Read-FileFrom([string]$path, [long]$from) {
+    if (-not (Test-Path $path)) { return @() }
+    $fs = [System.IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
     try {
         if ($from -gt $fs.Length) { $from = 0 }
         [void]$fs.Seek($from, 'Begin')
         (New-Object System.IO.StreamReader($fs)).ReadToEnd() -split "`r?`n" | Where-Object { $_ }
     } finally { $fs.Dispose() }
+}
+# New lines of both logs since the mark; the exporter's lines come after the patch's.
+function Read-LogFrom([string]$mark) {
+    $m = $mark -split ','
+    $tvFrom = if ($m.Count -gt 1) { [long]$m[1] } else { 0 }
+    Read-FileFrom $logPath ([long]$m[0])
+    Read-FileFrom $tvLogPath $tvFrom
 }
 function Get-Frame {   # the game's monitor as a 1280x720 bitmap (the same space as the half-size shots)
     $scr = [System.Windows.Forms.Screen]::FromHandle((Get-GameWindow)).Bounds
@@ -195,7 +205,7 @@ function Get-Screen {   # 'main', 'single', 'hangar', 'debrief' or 'other'
     $f = Get-Frame
     try {
         if ((Count-Tan $f 850 215 1130 260) -gt 150) { return 'main' }       # "Instant Action"
-        if ((Count-Tan $f 1040 100 1165 125) -gt 60) { return 'single' }     # "Load Mission" tab
+        if ((Count-Tan $f 1040 100 1165 125) -gt 60 -or (Count-Tan $f 750 100 885 125) -gt 60) { return 'single' }   # "Load Mission" or "Create Mission" tab (the selected one is blue)
         if ((Count-Tan $f 100 565 180 588) -gt 60) { return 'hangar' }       # "Loadout"
         if ((Count-Tan $f 520 100 580 125) -gt 8 -or (Count-Tan $f 55 640 110 662) -gt 30) { return 'debrief' }   # "Stats" tab or "Refly" (Exit shares Refly's spot, but its screens match first)
         return 'other'
@@ -248,7 +258,7 @@ function Fly-Mission([int]$secs, [string]$dir, [string]$type) {
     Wait-Screen 'main' 40 $dir '9-back-at-main'
 }
 # From the hangar: Fly!, wait for the flight to start, fly $secs, Esc, and wait for the debrief. Shared by Single Mission and Campaign.
-function Fly-Flight([int]$secs, [string]$dir, [long]$mark) {
+function Fly-Flight([int]$secs, [string]$dir, [string]$mark) {
     Click-Virtual 960 694   # Fly!
     # The Tacview line marks the flight starting; without it (recording off) fall back to a fixed wait.
     $end = (Get-Date).AddSeconds(180); $started = $false
@@ -538,7 +548,7 @@ switch ($Action) {
                 } else { Restore-Saves $bk }   # only after the game has exited
             }
         }
-        '--- new lazysf2.log lines ---'
+        '--- new lazysf2.log and lazysf2-tacview.log lines ---'
         Read-LogFrom $mark
         if (-not $ok -or $script:RestoreProblem) { exit 1 }
     }
