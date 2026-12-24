@@ -5,7 +5,7 @@
 .DESCRIPTION
   Expects build\Release (run .\build.ps1 first), except with -SkipSlow. Every check runs, also after a failure. Each prints one
   line (name, ok or FAILED, seconds); the output of a failed check follows its line. The checks: no real user path in a tracked
-  text file, the Python tests in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
+  text file, the Python tests and the game-state test in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
   multiplayer objects, lazysf2-net-tests and the installer helper tests.
 
 .PARAMETER Retry
@@ -56,6 +56,7 @@ try {
     Invoke-Check 'test_gates.py' { python -I tools/test/test_gates.py }
     Invoke-Check 'test_mp_hooks.py' { python -I tools/test/test_mp_hooks.py }
     Invoke-Check 'test_catx_pack.py' { python -I tools/test/test_catx_pack.py }
+    Invoke-Check 'test_game_state.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_game_state.ps1') }
     if (-not $SkipSlow) {
         $imports = Join-Path $PSScriptRoot 'check-imports.ps1'
         $tests = Join-Path $release 'tools\lazysf2-net-tests.exe'
