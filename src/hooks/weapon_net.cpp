@@ -564,7 +564,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
             m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ", static_cast<unsigned>(m.target_a),
             static_cast<unsigned>(m.target_b),
             role == net::LaunchRole::LiveNative  ? "live here (it is aimed at us)"
-            : role == net::LaunchRole::LiveSpawn ? (searches ? "live here (no target: it searches for a radar by itself)"
+            : role == net::LaunchRole::LiveSpawn ? (searches ? "live here (it came without a target: it searches for a radar by itself)"
                                                              : "live here (the host owns the target)")
                                                  : "visual-only copy",
             nat == 0 ? "; the avatar fired its own store" : nat == 2 ? "; the avatar's fire FAULTED" : "; the avatar's store was not fired",

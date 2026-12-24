@@ -832,12 +832,14 @@ enum class LaunchRole : uint8_t {
     LiveSpawn,   // on the host, a guided missile at an object it owns, or one that searches: spawned and made live here
 };
 /// <summary>
-/// The missile finds a target by itself after a launch without one: only the anti-radiation seeker does, and only
-/// among ground objects, which the host owns. guidance_type is this PC's own data for the weapon. See lazy-sf2-recon:
-/// network-recon §9.3.
+/// The missile finds a target by itself after a launch that came without one: only the anti-radiation seeker does, and
+/// only among ground objects, which the host owns. A lock on a placed radar site has no mission key, so it comes
+/// without a target too, and the copy may pick another radar. guidance_type is this PC's own data for the weapon. See
+/// lazy-sf2-recon: network-recon §9.3.
 /// </summary>
+inline constexpr int kGuidanceAntiRadiation = 9;
 inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
-    return guidance_type == 9 && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
+    return guidance_type == kGuidanceAntiRadiation && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
 }
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
