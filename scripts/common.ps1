@@ -14,6 +14,26 @@ function Resolve-GameDir([string]$GameDir) {
     return $GameDir
 }
 
+# Same rule as ModInstaller.IsOurDll: a PE image of at most 32 MB holding both markers. A link or an
+# unreadable file is not ours.
+function Test-OurDll([string]$Path) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -or $item.Length -lt 0x40 -or $item.Length -gt 32MB) { return $false }
+        $bytes = [System.IO.File]::ReadAllBytes($item.FullName)
+        if ($bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) { return $false }
+        $pe = [System.BitConverter]::ToInt32($bytes, 0x3C)
+        if ($pe -lt 0 -or $pe -gt $bytes.Length - 4) { return $false }
+        if ($bytes[$pe] -ne 0x50 -or $bytes[$pe + 1] -ne 0x45 -or $bytes[$pe + 2] -ne 0 -or $bytes[$pe + 3] -ne 0) { return $false }
+        $latin1 = [System.Text.Encoding]::GetEncoding(28591)
+        $text = $latin1.GetString($bytes)
+        $logName = $latin1.GetString([System.Text.Encoding]::Unicode.GetBytes('lazysf2.log'))
+        return $text.Contains('proxy: forwarded %d/%d winmm exports') -and $text.Contains($logName)
+    } catch {
+        return $false
+    }
+}
+
 # The one file the mod keeps in a game subfolder: the Tacview exporter the game loads through [MotionExporter] ExporterDLL.
 $ExporterRelPath = 'Core\LazySF2PatchTacview.dll'
 $ExporterName = 'LazySF2PatchTacview'

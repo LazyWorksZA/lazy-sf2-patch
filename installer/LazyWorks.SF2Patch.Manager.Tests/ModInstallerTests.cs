@@ -650,4 +650,155 @@ public sealed class ModInstallerTests : IDisposable
         string ini = Path.Combine(dir, "StrikeFighters2.ini");
         Assert.Equal(ModInstaller.EditResult.Unchanged, ModInstaller.EditInPlace(ini, dir, b => null, _ => { }));
     }
+
+    const string ProxyMarker = "proxy: forwarded %d/%d winmm exports";
+
+    static byte[] FakeDll(bool pe = true, bool proxy = true, bool logName = true, int size = 512)
+    {
+        var b = new byte[size];
+        if (pe)
+        {
+            b[0] = (byte)'M'; b[1] = (byte)'Z';
+            b[0x3C] = 0x40;
+            "PE\0\0"u8.CopyTo(b.AsSpan(0x40));
+        }
+        if (proxy) System.Text.Encoding.ASCII.GetBytes(ProxyMarker).CopyTo(b, 0x80);
+        if (logName) System.Text.Encoding.Unicode.GetBytes("lazysf2.log").CopyTo(b, 0x100);
+        return b;
+    }
+
+    /// <summary>A game folder with a hand-copied winmm.dll: no manifest.</summary>
+    string HandCopied(byte[] dll, string name = "hand")
+    {
+        string dir = Path.Combine(_root, name);
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "winmm.dll"), dll);
+        return dir;
+    }
+
+    static (ModInstaller.Result, List<string>) InstallLogged(Func<ModInstaller.Result> install)
+    {
+        var log = new List<string>();
+        var old = ModInstaller.LogSink; ModInstaller.LogSink = log.Add;
+        try { return (install(), log); }
+        finally { ModInstaller.LogSink = old; }
+    }
+
+    void AssertForeign(string dir)
+    {
+        string dll = Path.Combine(dir, "winmm.dll");
+        byte[] before = File.ReadAllBytes(dll);
+        string payload = Payload("payload.dll", "new"), exporter = Exporter();
+        Assert.False(ModInstaller.IsOurDll(dll));
+        Assert.Equal(ModInstaller.State.Foreign, ModInstaller.GetState(dir, payload, exporter));
+        var (r, log) = InstallLogged(() => ModInstaller.Install(dir, payload, exporter));
+        Assert.Equal(ModInstaller.Result.Foreign, r);
+        Assert.Equal(before, File.ReadAllBytes(dll));
+        Assert.False(File.Exists(Path.Combine(dir, ModInstaller.ManifestName)));
+        Assert.Contains(log, l => l.Contains(dll) && l.Contains("NOT installed"));
+    }
+
+    [Fact]
+    public void A_hand_copied_dll_of_ours_is_replaced()
+    {
+        string dir = HandCopied(FakeDll());
+        string payload = Payload("payload.dll", "new"), exporter = Exporter();
+        Assert.True(ModInstaller.IsOurDll(Path.Combine(dir, "winmm.dll")));
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, payload, exporter));
+        var (r, log) = InstallLogged(() => ModInstaller.Install(dir, payload, exporter));
+        Assert.Equal(ModInstaller.Result.Ok, r);
+        Assert.Equal("new", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
+        Assert.Contains("winmm.dll", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
+        Assert.Equal(ModInstaller.State.Installed, ModInstaller.GetState(dir, payload, exporter));
+        Assert.Single(log, l => l == "install: winmm.dll without a manifest is an earlier Lazy SF2 Patch, replaced");
+    }
+
+    [Fact]
+    public void A_hand_copy_equal_to_the_payload_still_reads_as_outdated()
+    {
+        string dir = HandCopied(FakeDll());
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllBytes(payload, FakeDll());
+        File.Copy(Exporter(), Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "Core")).FullName, "LazySF2PatchTacview.dll"));
+        Assert.Equal(ModInstaller.State.Outdated, ModInstaller.GetState(dir, payload, Exporter()));
+    }
+
+    [Fact]
+    public void A_foreign_pe_is_left_alone() => AssertForeign(HandCopied(FakeDll(proxy: false, logName: false)));
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public void One_marker_only_is_foreign(bool proxy, bool logName) => AssertForeign(HandCopied(FakeDll(proxy: proxy, logName: logName)));
+
+    [Fact]
+    public void Markers_without_a_pe_header_are_foreign() => AssertForeign(HandCopied(FakeDll(pe: false)));
+
+    [Fact]
+    public void A_pe_offset_outside_the_file_is_foreign()
+    {
+        byte[] b = FakeDll();
+        b[0x3C] = 0xFF; b[0x3D] = 0xFF; b[0x3E] = 0xFF; b[0x3F] = 0xFF;
+        AssertForeign(HandCopied(b));
+    }
+
+    [Fact]
+    public void A_too_large_file_is_foreign() => AssertForeign(HandCopied(FakeDll(size: 32 * 1024 * 1024 + 1)));
+
+    [Fact]
+    public void An_unreadable_file_is_not_ours()
+    {
+        string dir = HandCopied(FakeDll());
+        string dll = Path.Combine(dir, "winmm.dll");
+        using (new FileStream(dll, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.False(ModInstaller.IsOurDll(dll));
+            Assert.Equal(ModInstaller.State.Foreign, ModInstaller.GetState(dir, Payload("payload.dll", "new"), Exporter()));
+            Assert.Equal(ModInstaller.Result.Foreign, ModInstaller.Install(dir, Payload("payload.dll", "new"), Exporter()));
+        }
+        Assert.Equal(FakeDll(), File.ReadAllBytes(dll));
+    }
+
+    [Fact]
+    public void A_link_is_not_ours()
+    {
+        string dir = Path.Combine(_root, "linked");
+        Directory.CreateDirectory(dir);
+        string target = Path.Combine(_root, "target.dll");
+        File.WriteAllBytes(target, FakeDll());
+        string link = Path.Combine(dir, "winmm.dll");
+        // Needs Developer Mode or admin rights; without them there is no file link to test.
+        try { File.CreateSymbolicLink(link, target); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
+        Assert.False(ModInstaller.IsOurDll(link));
+        Assert.Equal(ModInstaller.State.Foreign, ModInstaller.GetState(dir, Payload("payload.dll", "new"), Exporter()));
+        Assert.NotEqual(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("payload.dll", "new"), Exporter()));
+        Assert.Equal(FakeDll(), File.ReadAllBytes(target));
+    }
+
+    [Fact]
+    public void A_dll_swapped_after_the_check_is_left_alone_and_no_manifest_is_written()
+    {
+        string dir = HandCopied(FakeDll());
+        string dll = Path.Combine(dir, "winmm.dll");
+        ModInstaller.BeforeResolve = _ => File.WriteAllText(dll, "another mod");
+        try { Assert.Equal(ModInstaller.Result.Foreign, ModInstaller.Install(dir, Payload("payload.dll", "new"), Exporter())); }
+        finally { ModInstaller.BeforeResolve = null; }
+        Assert.Equal("another mod", File.ReadAllText(dll));
+        Assert.False(File.Exists(Path.Combine(dir, ModInstaller.ManifestName)));
+    }
+
+    [Fact]
+    public void Install_over_a_hand_copy_then_uninstall_removes_everything()
+    {
+        string dir = NetGame();
+        File.WriteAllBytes(Path.Combine(dir, "winmm.dll"), FakeDll());
+        File.Delete(Path.Combine(dir, ModInstaller.ManifestName));
+        byte[] ini = File.ReadAllBytes(Path.Combine(dir, "StrikeFighters2.ini"));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, Payload("w.dll", "w"), Exporter(), Payload("n.dll", "net"), Payload("l.cat", "cat")));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir));
+        foreach (string f in new[] { "winmm.dll", ModInstaller.ManifestName, @"Core\LazySF2PatchTacview.dll", @"Core\LazySF2PatchNet.dll", @"Menu\LazySF2PatchLobby.cat" })
+            Assert.False(File.Exists(Path.Combine(dir, f)), f);
+        Assert.Equal(ini, File.ReadAllBytes(Path.Combine(dir, "StrikeFighters2.ini")));
+    }
 }

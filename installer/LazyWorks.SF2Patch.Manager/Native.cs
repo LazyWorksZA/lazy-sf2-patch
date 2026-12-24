@@ -178,7 +178,7 @@ static class Native
 
     // ---- Handle-based file checks for the elevated installer (no check-then-use on paths) ----
 
-    const uint Delete = 0x00010000, FileReadAttributes = 0x80;
+    const uint Delete = 0x00010000, FileReadAttributes = 0x80, GenericRead = 0x80000000;
     const uint ShareAll = 7;  // read | write | delete
     const uint OpenExisting = 3;
     const uint FlagBackupSemantics = 0x02000000, FlagOpenReparsePoint = 0x00200000;
@@ -215,15 +215,26 @@ static class Native
     /// Opens an existing file without following a link at its own name (the handle is the link itself),
     /// with delete access. Null if it does not exist; throws Win32Exception-mapped IO errors otherwise.
     /// </summary>
-    public static SafeFileHandle? OpenForDelete(string path)
+    public static SafeFileHandle? OpenForDelete(string path) => OpenExistingFile(path, Delete | FileReadAttributes, ShareAll);
+
+    /// <summary>Opens an existing file for reading, without following a link at its own name. Null if it does not exist.</summary>
+    public static SafeFileHandle? OpenForRead(string path) => OpenExistingFile(path, GenericRead, ShareAll);
+
+    /// <summary>
+    /// Like <see cref="OpenForDelete"/>, with read access and nobody else able to write, rename or delete the
+    /// file while the handle is open.
+    /// </summary>
+    public static SafeFileHandle? OpenForReplace(string path) => OpenExistingFile(path, Delete | GenericRead | FileReadAttributes, 1 /* share read */);
+
+    static SafeFileHandle? OpenExistingFile(string path, uint access, uint share)
     {
-        var h = CreateFileW(path, Delete | FileReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero);
+        var h = CreateFileW(path, access, share, IntPtr.Zero, OpenExisting, FlagOpenReparsePoint, IntPtr.Zero);
         if (!h.IsInvalid) return h;
         int e = Marshal.GetLastWin32Error();
         h.Dispose();
         if (e is ErrorFileNotFound or ErrorPathNotFound) return null;
         if (e == ErrorAccessDenied) throw new UnauthorizedAccessException();
-        throw new IOException($"open for delete failed ({e})", e);
+        throw new IOException($"open failed ({e})", e);
     }
 
     /// <summary>Creates a new file (never opens an existing name), with delete access so it can be undone through the handle.</summary>

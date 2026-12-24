@@ -23,7 +23,10 @@ if (-not (Test-Path $src)) { throw "Build output not found: $src (run .\build.ps
 $manifest = Join-Path $GameDir $ManifestName
 $dst = Join-Path $GameDir 'winmm.dll'
 if ((Test-Path $dst) -and -not (Test-Path $manifest)) {
-    throw "$dst already exists and was not installed by this mod (no $ManifestName). Not overwriting it."
+    if (-not (Test-OurDll $dst)) {
+        throw "$dst is another mod's file (no $ManifestName): the patch was NOT installed. Remove or rename it and run this again."
+    }
+    Write-Host 'install: winmm.dll without a manifest is an earlier Lazy SF2 Patch, replaced'
 }
 
 $exporterSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\LazySF2PatchTacview.dll"

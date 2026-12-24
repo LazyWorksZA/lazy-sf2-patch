@@ -1,13 +1,15 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Win32.SafeHandles;
 
 namespace LazyWorks.SF2Patch.Manager;
 
 /// <summary>
 /// Puts the mod into the Strike Fighters 2 folder and takes it out again, with the same rules as
-/// scripts/install.ps1: every file the mod may create is listed in lazysf2.manifest.txt, and a
-/// winmm.dll we did not install is never overwritten.
+/// scripts/install.ps1: every file the mod may create is listed in lazysf2.manifest.txt, and another
+/// mod's winmm.dll is never overwritten. One of ours without a manifest (copied by hand) is replaced.
 /// </summary>
 public static class ModInstaller
 {
@@ -49,6 +51,49 @@ public static class ModInstaller
     /// <summary>The game folder (see <see cref="GameLocator"/> for the places and their order), or null. Logs each place tried.</summary>
     public static string? FindGameDir(Action<string> log) => GameLocator.Find(new SystemGameEnvironment(), log);
 
+    const int MaxDllSize = 32 * 1024 * 1024;
+    // Both are in every released winmm.dll. The first is a narrow log format, the second the wide log file name.
+    static readonly byte[] ProxyMarker = Encoding.ASCII.GetBytes("proxy: forwarded %d/%d winmm exports");
+    static readonly byte[] LogNameMarker = Encoding.Unicode.GetBytes("lazysf2.log");
+
+    /// <summary>
+    /// True if the file is a PE image holding both of our DLL's markers (it has no version resource).
+    /// A link, a file over 32 MB or one that cannot be read is not ours. Same rule as Test-OurDll in scripts/common.ps1.
+    /// </summary>
+    internal static bool IsOurDll(string path)
+    {
+        try
+        {
+            using var handle = Native.OpenForRead(path);
+            return handle != null && IsOurDll(handle);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+    }
+
+    static bool IsOurDll(SafeFileHandle handle)
+    {
+        if (Native.IsReparsePoint(handle)) return false;
+        long length = RandomAccess.GetLength(handle);
+        if (length < 0x40 || length > MaxDllSize) return false;
+        byte[] bytes = new byte[length];
+        for (int done = 0; done < bytes.Length;)
+        {
+            int n = RandomAccess.Read(handle, bytes.AsSpan(done), done);
+            if (n == 0) return false;
+            done += n;
+        }
+        if (bytes[0] != 'M' || bytes[1] != 'Z') return false;
+        int pe = BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(0x3C));
+        if (pe < 0 || pe > bytes.Length - 4 || !bytes.AsSpan(pe, 4).SequenceEqual("PE\0\0"u8)) return false;
+        return bytes.AsSpan().IndexOf(ProxyMarker) >= 0 && bytes.AsSpan().IndexOf(LogNameMarker) >= 0;
+    }
+
+    static Result RefuseForeign(string dll)
+    {
+        LogSink($"install: {dll} is not the Lazy SF2 Patch's winmm.dll; it was left alone and the patch was NOT installed");
+        return Result.Foreign;
+    }
+
     public static State GetState(string? gameDir) => GetState(gameDir, PayloadDll, PayloadExporterDll, PayloadNetDll, PayloadLobbyCat);
 
     internal static State GetState(string? gameDir, string payloadDll, string payloadExporter, string? payloadNet = null, string? payloadCat = null)
@@ -57,7 +102,8 @@ public static class ModInstaller
         string dll = Path.Combine(gameDir, DllName);
         bool ours = File.Exists(Path.Combine(gameDir, ManifestName));
         if (!File.Exists(dll)) return State.NotInstalled;
-        if (!ours) return State.Foreign;
+        // Without the manifest even an identical DLL is Outdated, so that the next install writes one.
+        if (!ours) return IsOurDll(dll) ? State.Outdated : State.Foreign;
         bool current = SameContent(dll, payloadDll) && SameContent(Path.Combine(gameDir, ExporterRelPath), payloadExporter)
             && (payloadNet == null || SameContent(Path.Combine(gameDir, NetDllRelPath), payloadNet))
             && (payloadNet == null || (payloadCat != null && SameContent(Path.Combine(gameDir, LobbyCatRelPath), payloadCat)));
@@ -80,7 +126,8 @@ public static class ModInstaller
         try
         {
             string dll = Path.Combine(gameDir, DllName);
-            if (File.Exists(dll) && !File.Exists(Path.Combine(gameDir, ManifestName))) return Result.Foreign;
+            bool adopt = File.Exists(dll) && !File.Exists(Path.Combine(gameDir, ManifestName));
+            if (adopt && !IsOurDll(dll)) return RefuseForeign(dll);
             // The real folder, resolved before any write; every later write is checked against it.
             BeforeResolve?.Invoke(gameDir);
             string? realGame = Native.FinalDirectoryPath(gameDir);
@@ -97,11 +144,16 @@ public static class ModInstaller
             byte[] payload = File.ReadAllBytes(payloadDll);
             byte[] exporter = File.ReadAllBytes(payloadExporter);
             byte[] manifestBytes = new UTF8Encoding(false).GetBytes(string.Join(Environment.NewLine, ManagedFiles) + Environment.NewLine);
+            // A hand copy is checked again through the handle that will delete it, taken before the manifest claims the name
+            // and held with no write or delete sharing: what is deleted is what was checked.
+            using SafeFileHandle? verified = adopt ? Native.OpenForReplace(dll) : null;
+            if (adopt && (verified == null || !IsOurDll(verified))) return RefuseForeign(dll);
             // Never write through an existing name: a link swapped in after the check is deleted
             // (not followed), and CreateNew refuses to open anything that exists.
             // Manifest first: if the DLL step then fails, the manifest already lists winmm.dll, so a later
             // uninstall or retry still works. The other order could leave our DLL with no manifest ("Foreign").
-            if (!ReplaceFile(manifest, manifestBytes, gameDir, realGame) || !ReplaceFile(dll, payload, gameDir, realGame)) return Result.Failed;
+            if (!ReplaceFile(manifest, manifestBytes, gameDir, realGame) || !ReplaceFile(dll, payload, gameDir, realGame, verified)) return Result.Failed;
+            if (adopt) LogSink("install: winmm.dll without a manifest is an earlier Lazy SF2 Patch, replaced");
             // Core is the game's own folder; a missing one is made, a reparse point was refused above.
             string core = Path.Combine(gameDir, "Core");
             Directory.CreateDirectory(core);
@@ -137,13 +189,14 @@ public static class ModInstaller
     /// work through handles and compare the handle's real parent folder with the real
     /// <paramref name="expected"/> (resolved once, early), so a link swapped in after the earlier checks cannot send the delete or the
     /// write elsewhere. False if the delete was denied although the folder itself is writable (how a
-    /// winmm.dll the running game has loaded fails), or if a path check fails.
+    /// winmm.dll the running game has loaded fails), or if a path check fails. <paramref name="opened"/> is an
+    /// already checked delete handle for <paramref name="path"/>; it is closed here.
     /// </summary>
-    static bool ReplaceFile(string path, byte[] content, string dir, string expected)
+    static bool ReplaceFile(string path, byte[] content, string dir, string expected, SafeFileHandle? opened = null)
     {
         try
         {
-            using (var old = Native.OpenForDelete(path))
+            using (var old = opened ?? Native.OpenForDelete(path))
             {
                 if (old != null)
                 {
