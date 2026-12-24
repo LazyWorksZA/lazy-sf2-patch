@@ -13,6 +13,14 @@ Rules first (see AGENTS.md): test on the original install only, never a copy; ne
 2. **Synthetic input needs the owner's OK**, and never while the owner is using the machine. `sf2drive.ps1` and `tvshot.ps1` send keys, clicks and mouse-wheel to the desktop. Check for remote-desktop sessions (`query user`, RustDesk or RDP processes) and idle time first. If in doubt, ask.
 3. Write multi-line scripts to a file first (in the scratch folder), then run the file. Avoid long inline one-liners with paths.
 
+## Save the player's state
+
+Before anything installs or starts, run save into a new folder in the recon scratch folder. It refuses while the game or the bot runs.
+
+```powershell
+.\tools\test\game-state.ps1 save -Out <scratch>\<run>\state
+```
+
 ## Build and install
 
 ```powershell
@@ -63,5 +71,7 @@ Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not n
 - Unit tests: run `build\Release\tools\lazysf2-net-tests.exe` from `build\Release` (about a minute: it runs its groups in child processes at once; `--serial` runs them in one process, `--group <text>` and `--list` pick groups; loopback tests are sometimes flaky, so rerun once before calling a failure; `tools\test\net-tests-loop.ps1` repeats the run).
 
 ## Report
+
+First copy out any log you still need, because restore puts the old `lazysf2.log` back. Then, with the game and the bot stopped, run `.\tools\test\game-state.ps1 restore -From <scratch>\<run>\state`. Its last line must be `restored: N files verified`; otherwise report every line it printed. It also removes a mod the test installed (into `<run>\state\after\`), but it does not revert other changes to the game folder, and it reports them.
 
 State what you ran, the log lines that prove each hook, the screenshots read, and anything you could not check. Leave the game stopped and the folder as you found it.
