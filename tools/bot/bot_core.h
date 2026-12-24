@@ -264,7 +264,17 @@ struct LaunchScript {
     uint8_t kind = 0;
     uint16_t a = 0, b = 0, shooter_a = 0, shooter_b = 0;
     double every = 0;
+    std::string from;  // --launch-from: a file with X Y Z HEADING (m, degrees), read at each release; none yet: no release
 };
+/// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
+inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {
+    std::FILE* f = nullptr;
+    if (fopen_s(&f, l.from.c_str(), "r") != 0 || !f) return false;
+    const bool ok = fscanf_s(f, "%lf %lf %lf %lf", &pos[0], &pos[1], &pos[2], heading) == 4;
+    std::fclose(f);
+    *heading *= kPi / 180.0;
+    return ok;
+}
 inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq, double host_t, const double pos[3],
                                             const float vel[3], double heading) {
     net::WeaponLaunchMsg m{};

@@ -36,7 +36,7 @@ void usage() {
         "            [--duration SECONDS] [--log FILE]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
-        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-from FILE]]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -72,7 +72,8 @@ void usage() {
         "--hit A,SLOT,MEMBER,EVERY_S sends a scripted 20 kJ gun hit on that jet (the client's seat) every EVERY_S s.\n"
         "--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S releases WEAPON (a weapon type name, GUIDED 0 or 1) from the\n"
         "jet's station 0 at that target (N: none) every EVERY_S s; the jet's own key is its seat in the --hit slot,\n"
-        "or with --lobby the seat the host gave it.\n"
+        "or with --lobby the seat the host gave it. --launch-from FILE (with --lobby) releases from the point in FILE\n"
+        "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
         "rounds, chaff, flares) every 2 s. --damage plays a damage story on the jet (hit 3 s, part lost 6 s, fire 8 s,\n"
         "ejection 10 s, destroyed 12 s; the attacker A,SLOT,MEMBER if given) and 2 flares every 5 s. --clock S sends\n"
@@ -543,6 +544,8 @@ int main(int argc, char** argv) {
             launch.kind = kind == 'A' ? 1 : kind == 'G' ? 2 : 0;
             launch.a = static_cast<uint16_t>(la);
             launch.b = static_cast<uint16_t>(lb);
+        } else if (a == "--launch-from" && (v = val())) {
+            launch.from = v;
         } else if (a == "--seat-state") {
             scfg.seat_state = true;
             serve_only = true;
@@ -598,6 +601,11 @@ int main(int argc, char** argv) {
     if (serve ? client_only : serve_only) {
         std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote and --drop are client options\n"
                           : "--bind, --start, --record and --pause-* need --serve\n");
+        usage();
+        return 1;
+    }
+    if (!launch.from.empty() && (!launch.on || lobby_spec.empty())) {
+        std::printf("--launch-from needs --lobby and --launch\n");
         usage();
         return 1;
     }

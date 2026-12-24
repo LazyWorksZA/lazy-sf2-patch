@@ -12601,6 +12601,22 @@ void weapon_launch_tests() {
                    run.launches[0].shooter_kind == 1 && run.launches[0].shooter_a == 1 && run.launches[0].shooter_b == 3 &&
                    run.launches[0].peer == 1 && run.launches[1].seq == 2 && run.launches[0].pos[2] == 120000 - 200,
                "loopback: a client bot's --launch reaches the host from the bot's own seat, again and again");
+        char dir[MAX_PATH] = {};
+        GetTempPathA(MAX_PATH, dir);
+        bot::LaunchScript p;
+        p.from = std::string(dir) + "lazysf2-launch-point.txt";
+        std::remove(p.from.c_str());
+        double at[3] = {}, hdg = 0;
+        const bool before = bot::launch_point(p, at, &hdg);
+        std::FILE* f = nullptr;
+        if (fopen_s(&f, p.from.c_str(), "w") == 0 && f) {
+            std::fputs("1000 -2000.5 3000 90", f);
+            std::fclose(f);
+        }
+        expect(!before && bot::launch_point(p, at, &hdg) && at[0] == 1000.0 && at[1] == -2000.5 && at[2] == 3000.0 &&
+                   std::fabs(hdg - 1.5707963) < 1e-6,
+               "bot: --launch-from gives no point until its file is there, then the point and heading in it");
+        std::remove(p.from.c_str());
     }
 }
 
