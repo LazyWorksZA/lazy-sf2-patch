@@ -70,6 +70,14 @@ try {
     Assert-That ($r.Lines[-1] -match '^restored: \d+ files verified$') "round: last line: $($r.Lines[-1])"
     Assert-That ((Get-Snapshot $f) -eq $before) 'round: folders are as before'
     foreach ($rel in $added) { Assert-That (Test-Path -LiteralPath "$($f.Out)\after\$rel") "round: moved to after\$rel" }
+    $changed = @{ 'changed by the test' = 'game\StrikeFighters2.ini', 'game\winmm.dll', 'game\lazysf2.log', 'game\Core\LazySF2PatchNet.dll'
+        'changed' = 'saved\Options.ini', "saved\PilotData\Pilot's Campaign [1].SAV", 'local\devices.ini' }
+    foreach ($text in $changed.Keys) {
+        foreach ($rel in $changed[$text]) {
+            $kept = "$($f.Out)\after\$rel"
+            Assert-That ((Test-Path -LiteralPath $kept) -and [System.IO.File]::ReadAllText($kept) -ceq $text) "round: the test's version kept in after\$rel"
+        }
+    }
 
     # -Out must be new or empty, and outside the repo and the folders being saved
     $f = New-Fixture 'refuse'

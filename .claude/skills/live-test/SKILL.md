@@ -72,6 +72,6 @@ Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not n
 
 ## Report
 
-First copy out any log you still need, because restore puts the old `lazysf2.log` back. Then, with the game and the bot stopped, run `.\tools\test\game-state.ps1 restore -From <scratch>\<run>\state`. Its last line must be `restored: N files verified`; otherwise report every line it printed. It also removes a mod the test installed (into `<run>\state\after\`), but it does not revert other changes to the game folder, and it reports them.
+With the game and the bot stopped, run `.\tools\test\game-state.ps1 restore -From <scratch>\<run>\state`. Its last line must be `restored: N files verified`; otherwise report every line it printed. The test's own logs and files are then in `<run>\state\after\`: every file restore replaced, and every new one, including a mod the test installed. Restore does not revert other changes to the game folder, and it reports them.
 
 State what you ran, the log lines that prove each hook, the screenshots read, and anything you could not check. Leave the game stopped and the folder as you found it.

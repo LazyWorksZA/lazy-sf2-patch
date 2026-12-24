@@ -2,6 +2,7 @@
 Saves the player's state before a live test and puts it back afterwards.
   game-state.ps1 save    -Out <new folder outside the repo> [-GameDir] [-SavedDir] [-LocalDir]
   game-state.ps1 restore -From <that folder>                [-GameDir] [-SavedDir] [-LocalDir]
+restore keeps every file it replaces or removes in <From>\after\.
 restore uses the folders recorded at save time unless overridden. -ProcessNames is for the tests.
 #>
 param(
@@ -156,12 +157,13 @@ function Save-State {
     Write-Host "saved: $($files.Count) files to $outDir"
 }
 
-# Moves a file that did not exist at save time into <From>\after\, never over an earlier one.
+# Moves a file into <From>\after\, never over an earlier one, and returns where it went.
 function Move-Aside([string]$Source, [string]$Target) {
     [void][System.IO.Directory]::CreateDirectory((Split-Path -Parent $Target))
     $free = $Target
     for ($n = 1; Test-Path -LiteralPath $free; $n++) { $free = "$Target.$n" }
     [System.IO.File]::Move($Source, $free)
+    return $free
 }
 
 function Restore-State {
@@ -207,15 +209,22 @@ function Restore-State {
     $problems = @()
     foreach ($file in $new) {
         $source = Join-Path $folders[$file.group] $file.path
-        try { Move-Aside $source (Join-Path $fromDir "after\$($file.group)\$($file.path)") }
+        try { $null = Move-Aside $source (Join-Path $fromDir "after\$($file.group)\$($file.path)") }
         catch { $problems += "not moved: $source ($($_.Exception.Message))" }
     }
     foreach ($file in $files) {
         $target = Join-Path $folders[$file.group] $file.path
+        $kept = $null
         try {
-            if ((Test-Path -LiteralPath $target -PathType Leaf) -and (Get-Sha $target) -eq $file.sha256) { continue }
+            if (Test-Path -LiteralPath $target -PathType Leaf) {
+                if ((Get-Sha $target) -eq $file.sha256) { continue }
+                $kept = Move-Aside $target (Join-Path $fromDir "after\$($file.group)\$($file.path)")
+            }
             Copy-Over (Join-Path $fromDir "$($file.group)\$($file.path)") $target
-        } catch { $problems += "not restored: $target ($($_.Exception.Message))" }
+        } catch {
+            $where = if ($kept) { "; the file that was there is now $kept" }
+            $problems += "not restored: $target ($($_.Exception.Message))$where"
+        }
     }
 
     foreach ($file in $files) {
