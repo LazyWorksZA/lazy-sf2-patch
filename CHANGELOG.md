@@ -7,6 +7,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 - **"Pilots use my difficulty" now works in flight.** A joined pilot flies with the host's ten difficulty values. Before, the log said so, but the flight still used the pilot's own values (a Normal HUD with a host on Hard, for example). The log line now lists the ten values.
 - **Difficulty changes made while hosting are kept.** Simulation Difficulty and the ten difficulty settings changed in Options with a lobby open are saved, and the pilots get the new values. Before, the change was lost.
+- **A joined pilot's guided missiles follow Weapon Effectiveness.** A missile fired by a joined pilot at an AI target is now guided by the host's Weapon Effectiveness. Before, it always flew with the most favourable setting. The copies of a missile that the other PCs show follow the same rule.
+- **A joined pilot's anti-radiation missile does damage without a lock.** Such a missile can be fired without a target and find a radar by itself. Before, its hit did nothing when a joined pilot had fired it. The host's PC now flies that missile, and the hit counts for the pilot.
 
 ## 1.3.0-alpha
 

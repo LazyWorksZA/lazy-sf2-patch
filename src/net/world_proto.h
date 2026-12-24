@@ -829,17 +829,28 @@ Status decode(const uint8_t* data, size_t len, WeaponLaunchMsg& out);
 enum class LaunchRole : uint8_t {
     Visual,      // a copy that does no damage (the shooter's avatar fires it, REMOTEOBJECT)
     LiveNative,  // a guided missile at our own jet: the avatar's own fire path launches it live
-    LiveSpawn,   // a guided missile at an object the host owns, on the host: spawned and made live here
+    LiveSpawn,   // on the host, a guided missile at an object it owns, or one that searches: spawned and made live here
 };
+/// <summary>
+/// The missile finds a target by itself after a launch that came without one: only the anti-radiation seeker does, and
+/// only among ground objects, which the host owns. A lock on a placed radar site has no mission key, so it comes
+/// without a target too, and the copy may pick another radar. guidance_type is this PC's own data for the weapon. See
+/// lazy-sf2-recon: network-recon §9.3.
+/// </summary>
+inline constexpr int kGuidanceAntiRadiation = 9;
+inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
+    return guidance_type == kGuidanceAntiRadiation && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
+}
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
 /// we_are_host and target_host_owned: the host, and the target is one of its objects (its AI, vehicles, ships, or
-/// its own jet, not a client's avatar).
+/// its own jet, not a client's avatar); searches: launch_searches.
 /// </summary>
-inline LaunchRole launch_role(bool guided, bool target_is_us, bool we_are_host, bool target_host_owned) {
+inline LaunchRole launch_role(bool guided, bool target_is_us, bool we_are_host, bool target_host_owned,
+                              bool searches) {
     if (!guided) return LaunchRole::Visual;
     if (target_is_us) return LaunchRole::LiveNative;
-    if (we_are_host && target_host_owned) return LaunchRole::LiveSpawn;
+    if (we_are_host && (target_host_owned || searches)) return LaunchRole::LiveSpawn;
     return LaunchRole::Visual;
 }
 /// <summary>What the receiver does with a launch: spawn a copy with the recipe, and make that copy live.</summary>
@@ -856,6 +867,24 @@ inline LaunchPlan launch_plan(LaunchRole role, bool guided, bool native_fired) {
     p.spawn = !native_fired || (guided && role != LaunchRole::LiveNative);
     p.live = p.spawn && role != LaunchRole::Visual;
     return p;
+}
+/// <summary>Bits of the missile's guidance flags that Release picks by shooter and Weapon Effectiveness.</summary>
+inline constexpr uint32_t kGuideBest = 0x10000000, kGuideMiddle = 0x20000000, kGuideUsual = 0x40000000, kGuidePlayer = 0x10;
+inline constexpr uint32_t kGuideBehaviourMask = kGuideBest | kGuideMiddle | kGuideUsual | kGuidePlayer;
+/// <summary>
+/// The guidance flags a spawned copy gets in place of the game's most favourable ones for a remote shooter; 0 = keep
+/// the game's own. A missile at a player's jet gets the usual flag, every other one what the game gives its own player
+/// at this Weapon Effectiveness. See lazy-sf2-recon: network-recon §9.9.
+/// </summary>
+inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness) {
+    if (!guided || role == LaunchRole::LiveNative) return 0;
+    if (target_is_player_jet) return kGuideUsual;
+    return weapon_effectiveness == 0   ? kGuideBest | kGuidePlayer
+           : weapon_effectiveness == 1 ? kGuideMiddle | kGuidePlayer
+                                       : kGuideUsual;
+}
+inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
+    return behaviour ? (flags & ~kGuideBehaviourMask) | behaviour : flags;
 }
 /// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
 /// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked

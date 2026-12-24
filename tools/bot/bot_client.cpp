@@ -773,6 +773,8 @@ BotResult run_bot(const BotConfig& cfg) {
     const double period = 1.0 / cfg.rate;
     double next_ping = wall_now(), next_send = 0, next_log = 0, fly_start = 0, hold_since = 0, last_t = 0;
     bool flying = false, was_logged_hold = false;
+    double next_launch = -1;  // host time
+    uint16_t launch_seq = 0;
     uint32_t seq = 0, last_logged_sent = 0, last_logged_host = 0, last_logged_relayed = 0;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
 
@@ -865,6 +867,26 @@ BotResult run_bot(const BotConfig& cfg) {
                     }
                 }
                 last_t = m.game_time;
+                if (cfg.launch.on && next_launch < 0) next_launch = target + cfg.launch.every;
+                if (cfg.launch.on && target >= next_launch) {
+                    next_launch += cfg.launch.every;
+                    double at[3] = {m.pos[0], m.pos[1], m.pos[2]}, hdg = m.ang[1];
+                    float vel[3] = {m.vel[0], m.vel[1], m.vel[2]};
+                    const bool ready = cfg.launch.from.empty() || launch_point(cfg.launch, at, &hdg);
+                    if (ready && !cfg.launch.from.empty()) {
+                        vel[0] = static_cast<float>(kSpeed * std::sin(hdg));
+                        vel[1] = static_cast<float>(kSpeed * std::cos(hdg));
+                        vel[2] = 0;
+                    }
+                    if (ready) {
+                        const WeaponLaunchMsg w = scripted_launch(cfg.launch, ++launch_seq, m.game_time, at, vel, hdg);
+                        if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) ++res.launches_sent;
+                        r.say("bot: scripted launch %u: %s%s at %s%u.%u from (%.0f, %.0f, %.0f)", static_cast<unsigned>(launch_seq),
+                              w.weapon, cfg.launch.guided ? " (guided)" : "",
+                              w.target_kind == 1 ? "A " : w.target_kind == 2 ? "G " : "none ",
+                              static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b), at[0], at[1], at[2]);
+                    }
+                }
                 // The other receivers step with the send tick (their stats need a shown path).
                 for (int id = 0; id < kSources; ++id) {
                     if (!r.remotes[id].known || (formation && id == 0)) continue;

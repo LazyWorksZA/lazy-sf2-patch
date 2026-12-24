@@ -36,6 +36,7 @@ void usage() {
         "            [--duration SECONDS] [--log FILE]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-from FILE]]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -70,7 +71,9 @@ void usage() {
         "cycle: idle 4 s, Mil 4 s, full afterburner 4 s, engines off 2 s; guns fires the primary gun 1 s in every 4 s.\n"
         "--hit A,SLOT,MEMBER,EVERY_S sends a scripted 20 kJ gun hit on that jet (the client's seat) every EVERY_S s.\n"
         "--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S releases WEAPON (a weapon type name, GUIDED 0 or 1) from the\n"
-        "jet's station 0 at that target (N: none) every EVERY_S s; the jet's own key is its seat in the --hit slot.\n"
+        "jet's station 0 at that target (N: none) every EVERY_S s; the jet's own key is its seat in the --hit slot,\n"
+        "or with --lobby the seat the host gave it. --launch-from FILE (with --lobby) releases from the point in FILE\n"
+        "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
         "rounds, chaff, flares) every 2 s. --damage plays a damage story on the jet (hit 3 s, part lost 6 s, fire 8 s,\n"
         "ejection 10 s, destroyed 12 s; the attacker A,SLOT,MEMBER if given) and 2 flares every 5 s. --clock S sends\n"
@@ -291,6 +294,11 @@ int run_lobby(const std::string& spec, uint32_t content, int seat, LazyWorks::SF
                 cfg.host = spec;
                 cfg.world_join = true;
                 cfg.world_tag = tag;
+                net::Seat own;
+                if (net::seat_from_byte(r.your_seat, &own)) {
+                    cfg.launch.shooter_a = own.flight;
+                    cfg.launch.shooter_b = own.member;
+                }
                 const bot::BotResult res = bot::run_bot(cfg);
                 std::snprintf(b, sizeof(b), "bot lobby: the flight ended (code %d); back in the lobby", res.code);
                 log_line(b);
@@ -360,6 +368,7 @@ int main(int argc, char** argv) {
     scfg.cancel = &g_cancel;
     const char* log_path = nullptr;
     bool serve = false, script_given = false;
+    bot::LaunchScript launch;
     bool client_only = false, serve_only = false;  // options of one mode only
     double pause_at = -1, pause_for = -1;
     std::string fetch_spec, fetch_out, mission_path, password, lobby_spec;
@@ -527,15 +536,16 @@ int main(int argc, char** argv) {
             char name[24] = {}, kind = 0;
             unsigned guided = 0, la = 0, lb = 0;
             ok = sscanf_s(v, "%23[^,],%u,%c,%u,%u,%lf", name, static_cast<unsigned>(sizeof(name)), &guided, &kind, 1u, &la,
-                          &lb, &scfg.launch_every) == 6 &&
-                 (kind == 'A' || kind == 'G' || kind == 'N') && scfg.launch_every > 0 && la < 0x10000 && lb < 0x10000;
-            scfg.launch = ok;
-            scfg.launch_weapon = name;
-            scfg.launch_guided = guided != 0;
-            scfg.launch_kind = kind == 'A' ? 1 : kind == 'G' ? 2 : 0;
-            scfg.launch_a = static_cast<uint16_t>(la);
-            scfg.launch_b = static_cast<uint16_t>(lb);
-            serve_only = true;
+                          &lb, &launch.every) == 6 &&
+                 (kind == 'A' || kind == 'G' || kind == 'N') && launch.every > 0 && la < 0x10000 && lb < 0x10000;
+            launch.on = ok;
+            launch.weapon = name;
+            launch.guided = guided != 0;
+            launch.kind = kind == 'A' ? 1 : kind == 'G' ? 2 : 0;
+            launch.a = static_cast<uint16_t>(la);
+            launch.b = static_cast<uint16_t>(lb);
+        } else if (a == "--launch-from" && (v = val())) {
+            launch.from = v;
         } else if (a == "--seat-state") {
             scfg.seat_state = true;
             serve_only = true;
@@ -594,6 +604,16 @@ int main(int argc, char** argv) {
         usage();
         return 1;
     }
+    if (!launch.from.empty() && (!launch.on || lobby_spec.empty())) {
+        std::printf("--launch-from needs --lobby and --launch\n");
+        usage();
+        return 1;
+    }
+    if (launch.on && !serve && lobby_spec.empty()) {
+        std::printf("--launch needs --serve, --serve-lobby or --lobby\n");
+        usage();
+        return 1;
+    }
     if (slobby_only && !serve_lobby) {
         std::printf("--difficulty and --pilots-use need --serve-lobby\n");
         usage();
@@ -615,7 +635,8 @@ int main(int argc, char** argv) {
     }
     if (serve && !script_given) scfg.script = bot::Script::Orbit;
     if (!lobby_spec.empty() && !script_given) cfg.script = bot::Script::Orbit;  // lobby bots fly, so the host sees States
-    scfg.launch_shooter_a = scfg.hit ? scfg.hit_a : 0;
+    cfg.launch = scfg.launch = launch;  // a lobby bot's shooter is its seat (run_lobby)
+    scfg.launch.shooter_a = scfg.hit ? scfg.hit_a : 0;
     if (serve && scfg.script == bot::Script::Formation) {
         std::printf("--serve cannot fly formation: it is the lead\n");
         return 1;

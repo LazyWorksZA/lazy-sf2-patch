@@ -1,13 +1,15 @@
 // Weapon launches across PCs (Phase 5 T4). The player's own releases (MissileObject Release, through the weapon
 // tracker's hook) go out as WeaponLaunch; every other PC replays them on the shooter's avatar. A guided missile does
 // damage only on the PC that owns its target: our own jet (the avatar's own fire path launches it live), or on the
-// host an object the host owns (spawned here and made live, the avatar credited); everywhere else the copy is
+// host an object the host owns (spawned here and made live, the avatar credited; also an anti-radiation missile without a
+// target, which finds one of the host's ground objects by itself); everywhere else the copy is
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
 #include <windows.h>
 #include <cwctype>
 
 #include <cmath>
+#include <cstdio>
 #include <cstring>
 
 #include "hooks/hook_util.h"
@@ -27,11 +29,12 @@ constexpr DWORD kMoStamp = 0x51d220d1, kMoSize = 0x46000;
 // seeker's GuidanceType short at +0x398), the REMOTEOBJECT mask, the link interface (+0x14: slot 2 Release, slot 3
 // SetShooter) and the guidance interface (+0x148: slot 0 SetTarget).
 constexpr DWORD kRvaWeaponDb = 0x3e16c, kRvaMoRemoteMask = 0x40800, kRvaLinkVtable = 0x2f624;
+constexpr DWORD kRvaWeaponEffectiveness = 0x40574;  // int, read from [GameplayOptions] when the DLL loads
 constexpr DWORD kRvaRelease = 0x50e0, kRvaSetShooter = 0xa220, kRvaSetTarget = 0x53e0;
 constexpr size_t kDbCount = 0x08, kDbRecords = 0x14, kRecGuidance = 0x398;
 constexpr size_t kMisFlags = 0x0c, kMisLink = 0x14, kMisPos = 0x20, kMisWvel = 0x38, kMisBvel = 0xa0, kMisAng = 0xe8;
 constexpr size_t kMisShooter = 0x100, kMisData = 0x14c, kMisSeeker = 0x154, kMisGuidance = 0x148,
-                 kMisTarget = 0x198, kMisNoDamage = 0x1ac;
+                 kMisGuideFlags = 0x178, kMisTarget = 0x198, kMisNoDamage = 0x1ac;
 // AircraftObject: the OBJ service and the MissileObject class and group ids (globals), the remote interface (+0x28,
 // vtable +0x94344, slot 1 = receive an event: 2 fires one store from a station), the station class.
 constexpr DWORD kRvaObjService = 0xb7b88, kRvaMissileClass = 0xa7700, kRvaMissileGroup = 0xa7704;
@@ -77,6 +80,21 @@ bool weapon_record_exists(uint32_t id) {
         return weapon_record(mo, id) != nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+
+// The weapon's GuidanceType; 0 = none, or no such weapon.
+int guidance_type(uint32_t id) {
+    const uintptr_t mo = mo_base();
+    if (!mo) return 0;
+    __try {
+        const BYTE* r = weapon_record(mo, id);
+        if (!r) return 0;
+        int16_t g = 0;
+        std::memcpy(&g, r + kRecGuidance, 2);
+        return g;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
 }
 
@@ -267,10 +285,11 @@ struct Spawn {
     uint32_t target;
     void* shooter;
     bool live;
+    uint32_t behaviour;  // net::missile_behaviour
 };
 
-// The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0); for a live copy the no-damage
-// flag and REMOTEOBJECT are cleared after it. 0 done, 1 refused, 2 faulted.
+// The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
+// first update reads it); for a live copy the no-damage flag and REMOTEOBJECT are cleared too. 0 done, 1 refused, 2 faulted.
 int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
     __try {
         void* service = *reinterpret_cast<void* const*>(ao + kRvaObjService);
@@ -306,6 +325,10 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
         g_in_spawn = true;
         reinterpret_cast<void(__fastcall*)(void*, void*, int*)>(release)(link, nullptr, nullptr);
         g_in_spawn = false;
+        uint32_t guide = 0;
+        std::memcpy(&guide, m + kMisGuideFlags, 4);
+        guide = net::with_missile_behaviour(guide, s.behaviour);
+        std::memcpy(m + kMisGuideFlags, &guide, 4);
         if (s.live) {
             uint32_t mask = 0, flags = 0;
             std::memcpy(&mask, reinterpret_cast<const void*>(mo + kRvaMoRemoteMask), 4);
@@ -320,6 +343,17 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
         g_in_spawn = false;
         return 2;
     }
+}
+
+// The Weapon Effectiveness in effect on this PC; an unreadable one counts as the usual behaviour.
+int weapon_effectiveness(uintptr_t mo) {
+    int32_t v = 2;
+    __try {
+        std::memcpy(&v, reinterpret_cast<const void*>(mo + kRvaWeaponEffectiveness), 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        v = 2;
+    }
+    return v;
 }
 
 // The shooter's selected station (it moves on only after Release returns), or -1.
@@ -387,19 +421,7 @@ void weapons_forget_avatar(const void* avatar) {
         if (p.avatar == avatar) p = Pending{};
 }
 
-bool weapon_guided(uint32_t id) {
-    const uintptr_t mo = mo_base();
-    if (!mo) return false;
-    __try {
-        const BYTE* r = weapon_record(mo, id);
-        if (!r) return false;
-        int16_t g = 0;
-        std::memcpy(&g, r + kRecGuidance, 2);
-        return g != 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
+bool weapon_guided(uint32_t id) { return guidance_type(id) != 0; }
 
 void weapons_on_release(void* missile) {
     if (g_in_spawn || !missile) return;
@@ -427,10 +449,13 @@ void weapons_on_release(void* missile) {
     net::WeaponLaunchMsg m{};
     if (!world_key_of_object(r.shooter_id, &m.shooter_kind, &m.shooter_a, &m.shooter_b)) return;
     void* target = nullptr;
+    bool no_key = false;
     if (r.target_id != 0xffffffffu && (r.target_id & 0x40000000u)) {
         m.flags |= net::kLaunchPlacedTarget;
     } else if (r.target_id != 0xffffffffu && world_key_of_object(r.target_id, &m.target_kind, &m.target_a, &m.target_b)) {
         target = world_object_of_key(m.target_kind, m.target_a, m.target_b, nullptr);
+    } else {
+        no_key = r.target_id != 0xffffffffu;
     }
     if (r.guided) m.flags |= net::kLaunchGuided;
     const int16_t station = selected_station(world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr));
@@ -455,10 +480,11 @@ void weapons_on_release(void* missile) {
     const bool ok = n && (host ? host_world_send_all(buf, n) : client_world_send(buf, n));
     const uint64_t c = ok ? ++g_sent : ++g_send_fail;
     if (log_milestone(c) || r.guided)
-        LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s", static_cast<unsigned>(m.seq),
+        LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s", static_cast<unsigned>(m.seq),
             ok ? "sent" : "NOT sent (queue full)", r.name, r.guided ? " (guided)" : "",
             m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), static_cast<int>(station),
+            no_key ? "; its target has no mission key, so the others get none" : "",
             at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "");
 }
 
@@ -484,8 +510,10 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     if (!target) tid = 0xffffffffu;
     const bool guided = (m.flags & net::kLaunchGuided) != 0;
     const bool host = host_world_active();
+    const bool at_jet = target && (host ? host_avatar_slot(target) >= 0 : client_drives_object(target));
+    const bool searches = net::launch_searches(m, guidance_type(static_cast<uint32_t>(weapon)));
     const net::LaunchRole role =
-        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && host_avatar_slot(target) < 0);
+        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet, searches);
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
     if (nat == 0) g_queue.ordered(shooter, sim_game_time());
@@ -505,6 +533,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     // could not fire: an empty or other station) the recipe makes the copy, live where the role is.
     const net::LaunchPlan plan = net::launch_plan(role, guided, nat == 0);
     int sp = -1;
+    char behaviour_note[96] = "";
     if (plan.spawn) {
         double age = host_now - m.host_ms / 1000.0;
         if (!(age > 0)) age = 0;
@@ -519,19 +548,28 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         s.target = guided ? tid : 0xffffffffu;
         s.shooter = shooter;
         s.live = plan.live;
+        const int we = weapon_effectiveness(mo);
+        s.behaviour = net::missile_behaviour(role, guided, at_jet, we);
+        if (s.behaviour)
+            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour 0x%08x (%s, Weapon Effectiveness %d here)",
+                          static_cast<unsigned>(s.behaviour), at_jet ? "aimed at a player" : "by the setting", we);
+        else if (guided)
+            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour: the game's own");
         sp = spawn_missile(s, ao, mo);
     }
     ++g_replayed;
     if (log_milestone(g_replayed) || guided || nat == 2 || sp > 0)
-        LOG("weapons: launch %u of peer %u (%s%s at %s%03u.%02u): %s%s%s", static_cast<unsigned>(m.seq),
+        LOG("weapons: launch %u of peer %u (%s%s at %s%03u.%02u): %s%s%s%s", static_cast<unsigned>(m.seq),
             static_cast<unsigned>(m.peer), m.weapon, guided ? ", guided" : "",
             m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ", static_cast<unsigned>(m.target_a),
             static_cast<unsigned>(m.target_b),
             role == net::LaunchRole::LiveNative  ? "live here (it is aimed at us)"
-            : role == net::LaunchRole::LiveSpawn ? "live here (the host owns the target)"
+            : role == net::LaunchRole::LiveSpawn ? (searches ? "live here (it came without a target: it searches for a radar by itself)"
+                                                             : "live here (the host owns the target)")
                                                  : "visual-only copy",
             nat == 0 ? "; the avatar fired its own store" : nat == 2 ? "; the avatar's fire FAULTED" : "; the avatar's store was not fired",
-            sp < 0 ? "" : sp == 0 ? "; spawned" : sp == 1 ? "; spawn refused" : "; spawn FAULTED");
+            sp < 0 ? "" : sp == 0 ? "; spawned" : sp == 1 ? "; spawn refused" : "; spawn FAULTED",
+            sp == 0 ? behaviour_note : "");
 }
 
 }  // namespace

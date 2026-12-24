@@ -1284,6 +1284,7 @@ struct BotSession {
     bot::BotResult res;
     std::vector<StateMsg> states;
     std::vector<double> host_at_rx;
+    std::vector<WeaponLaunchMsg> launches;
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
@@ -1295,7 +1296,7 @@ struct BotSession {
 // Hello with Welcome, and collects what the host would hand to the game. pause_at/pause_len freeze the host clock
 // for a while, as a paused game does.
 BotSession run_bot_session(bot::Script script, double rate, double duration, double pause_at, double pause_len,
-                           double loss, bool drop = false, double jitter_ms = 0.0) {
+                           double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {}) {
     BotSession out;
     HostCore core;
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
@@ -1320,6 +1321,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.loss_pct = loss;
     cfg.jitter_ms = jitter_ms;
     cfg.drop = drop;
+    cfg.launch = launch;
     cfg.callsign = "BOTTEST";
     cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
     std::atomic<bool> done{false};
@@ -1346,6 +1348,11 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
         for (size_t i = 0; i < n; ++i) {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
+            WeaponLaunchMsg wl{};
+            if (decode(e.data, e.len, wl) == Status::Ok) {
+                out.launches.push_back(wl);
+                continue;
+            }
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok) continue;
@@ -12423,12 +12430,30 @@ void weapon_launch_tests() {
                r.pos[0] == -123456789 && r.wvel[1] == 6000 && r.flags == kLaunchGuided && r.weapon[23] == '\0' &&
                std::strlen(r.weapon) == 23 && decode(b, n - 1, r) == Status::Truncated,
            "launch: 80 bytes, the weapon's name always terminated, the sender's weapon id kept");
-    expect(launch_role(false, true, true, true) == LaunchRole::Visual &&
-               launch_role(true, true, false, false) == LaunchRole::LiveNative &&
-               launch_role(true, false, true, true) == LaunchRole::LiveSpawn &&
-               launch_role(true, false, true, false) == LaunchRole::Visual &&
-               launch_role(true, false, false, false) == LaunchRole::Visual,
+    expect(launch_role(false, true, true, true, false) == LaunchRole::Visual &&
+               launch_role(true, true, false, false, false) == LaunchRole::LiveNative &&
+               launch_role(true, false, true, true, false) == LaunchRole::LiveSpawn &&
+               launch_role(true, false, true, false, false) == LaunchRole::Visual &&
+               launch_role(true, false, false, false, false) == LaunchRole::Visual,
            "launch: a guided missile is live only on its target's PC (our jet, or the host's own object), else visual");
+    {
+        WeaponLaunchMsg none{}, placed{}, keyed{};
+        none.flags = kLaunchGuided;
+        placed.flags = kLaunchGuided | kLaunchPlacedTarget;
+        keyed.flags = kLaunchGuided;
+        keyed.target_kind = 2;
+        bool others = false;
+        for (int type = 0; type <= 13; ++type) others = others || (type != 9 && launch_searches(none, type));
+        expect(launch_searches(none, 9) && !others, "launch: only an anti-radiation missile (type 9) searches without a target");
+        expect(!launch_searches(placed, 9) && !launch_searches(keyed, 9),
+               "launch: an anti-radiation missile with a target, placed scenery included, does not count as searching");
+        const LaunchRole host = launch_role(true, false, true, false, true);
+        const LaunchPlan plan = launch_plan(host, true, true);
+        expect(host == LaunchRole::LiveSpawn && plan.spawn && plan.live &&
+                   launch_role(true, false, false, false, true) == LaunchRole::Visual &&
+                   launch_role(false, false, true, false, true) == LaunchRole::Visual,
+               "launch: a searching missile is live on the host only, a display copy on a client");
+    }
     expect(!own_launch_stays_live(true, true, true) && own_launch_stays_live(true, true, false) &&
                own_launch_stays_live(false, true, true) && own_launch_stays_live(true, false, true),
            "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
@@ -12443,6 +12468,29 @@ void weapon_launch_tests() {
                    !vis_g.live && !bomb_ok.spawn && bomb_fail.spawn && !bomb_fail.live,
                "launch plan: the avatar's own fire for bombs and missiles at us; a spawn otherwise, live wherever the "
                "role is (also a missile at us the avatar could not fire)");
+    }
+    {
+        // The values are what the game's Release gives its own player's missile (MissileObject +0x50e0).
+        const auto live = [](int we) { return missile_behaviour(LaunchRole::LiveSpawn, true, false, we); };
+        const auto shown = [](int we) { return missile_behaviour(LaunchRole::Visual, true, false, we); };
+        expect(live(0) == 0x10000010u && live(1) == 0x20000010u && live(2) == 0x40000000u && live(-1) == 0x40000000u,
+               "launch behaviour: the host's live copy follows its Weapon Effectiveness like its own player's missile");
+        expect(shown(0) == 0x10000010u && shown(1) == 0x20000010u && shown(2) == 0x40000000u,
+               "launch behaviour: a display copy at an AI target, or without one, follows this PC's Weapon Effectiveness");
+        bool jet = true, native = true, unguided = true;
+        for (int we = 0; we <= 2; ++we) {
+            jet = jet && missile_behaviour(LaunchRole::Visual, true, true, we) == 0x40000000u;
+            native = native && missile_behaviour(LaunchRole::LiveNative, true, true, we) == 0;
+            unguided = unguided && missile_behaviour(LaunchRole::Visual, false, false, we) == 0;
+        }
+        expect(jet, "launch behaviour: a display copy at a player's jet has the usual flag at every setting");
+        expect(native && unguided, "launch behaviour: a missile at our own jet and an unguided store keep the game's");
+        expect(with_missile_behaviour(0x10000000u, 0x20000010u) == 0x20000010u &&
+                   with_missile_behaviour(0x20000010u, 0x40000000u) == 0x40000000u &&
+                   with_missile_behaviour(0xffffffffu, 0x40000000u) == 0xcfffffefu &&
+                   with_missile_behaviour(0x81040381u, 0x10000010u) == 0x91040391u &&
+                   with_missile_behaviour(0x10040010u, 0) == 0x10040010u,
+               "launch behaviour: only the three behaviour bits and 0x10 change, and 0 changes nothing");
     }
     {
         ShotLedger led;
@@ -12500,14 +12548,14 @@ void weapon_launch_tests() {
     s.cfg.script = bot::Script::Straight;
     s.cfg.has_start = true;
     s.cfg.start[2] = 3000.0;
-    s.cfg.launch = true;
-    s.cfg.launch_weapon = "AIM-9J";
-    s.cfg.launch_guided = true;
-    s.cfg.launch_kind = 1;
-    s.cfg.launch_a = 3;
-    s.cfg.launch_b = 1;
-    s.cfg.launch_shooter_a = 3;
-    s.cfg.launch_every = 1.0;
+    s.cfg.launch.on = true;
+    s.cfg.launch.weapon = "AIM-9J";
+    s.cfg.launch.guided = true;
+    s.cfg.launch.kind = 1;
+    s.cfg.launch.a = 3;
+    s.cfg.launch.b = 1;
+    s.cfg.launch.shooter_a = 3;
+    s.cfg.launch.every = 1.0;
     if (!s.start()) return expect(false, "bot serve listening (--launch)");
     ServeClient c;
     expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
@@ -12537,6 +12585,39 @@ void weapon_launch_tests() {
            "loopback: --launch releases a guided AIM-9J at the client's seat from the bot's jet, about once a second");
     expect(sent && s.res.launches_rx == 1 && s.res.last_rx_weapon == "Mk82",
            "loopback: the client's launch reaches the host with its weapon's name");
+    {
+        bot::LaunchScript l;
+        l.on = l.guided = true;
+        l.weapon = "AIM-9B";
+        l.kind = 1;
+        l.a = 7;
+        l.b = 2;
+        l.shooter_a = 1;
+        l.shooter_b = 3;
+        l.every = 0.5;
+        const BotSession run = run_bot_session(bot::Script::Straight, 20.0, 1.8, 0, 0, 0, false, 0.0, l);
+        expect(run.launches.size() >= 2 && !std::strcmp(run.launches[0].weapon, "AIM-9B") && run.launches[0].flags == kLaunchGuided &&
+                   run.launches[0].target_kind == 1 && run.launches[0].target_a == 7 && run.launches[0].target_b == 2 &&
+                   run.launches[0].shooter_kind == 1 && run.launches[0].shooter_a == 1 && run.launches[0].shooter_b == 3 &&
+                   run.launches[0].peer == 1 && run.launches[1].seq == 2 && run.launches[0].pos[2] == 120000 - 200,
+               "loopback: a client bot's --launch reaches the host from the bot's own seat, again and again");
+        char dir[MAX_PATH] = {};
+        GetTempPathA(MAX_PATH, dir);
+        bot::LaunchScript p;
+        p.from = std::string(dir) + "lazysf2-launch-point.txt";
+        std::remove(p.from.c_str());
+        double at[3] = {}, hdg = 0;
+        const bool before = bot::launch_point(p, at, &hdg);
+        std::FILE* f = nullptr;
+        if (fopen_s(&f, p.from.c_str(), "w") == 0 && f) {
+            std::fputs("1000 -2000.5 3000 90", f);
+            std::fclose(f);
+        }
+        expect(!before && bot::launch_point(p, at, &hdg) && at[0] == 1000.0 && at[1] == -2000.5 && at[2] == 3000.0 &&
+                   std::fabs(hdg - 1.5707963) < 1e-6,
+               "bot: --launch-from gives no point until its file is there, then the point and heading in it");
+        std::remove(p.from.c_str());
+    }
 }
 
 static void object_type_tests() {
