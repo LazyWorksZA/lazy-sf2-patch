@@ -11654,6 +11654,17 @@ void world_files_tests() {
                    std::string::npos,
            "world manifest: header first, counts last");
 
+    StartPosition start;
+    start.option = 1, start.mode = 1, start.skip = 0, start.flight = 0, start.take_off = 0, start.on_ground = true;
+    expect(format_start_position(start) == "option 1, effective mode 1, time skip 0.0 s; the player's flight 0 has start time 0.0 s and starts on the ground",
+           "start position: a runway start");
+    start.take_off = -220.7f, start.on_ground = false;
+    expect(format_start_position(start) == "option 1, effective mode 1, time skip 0.0 s; the player's flight 0 has start time -220.7 s and starts in the air",
+           "start position: the runway option with a start time before the mission clock");
+    start.flight = -1;
+    expect(format_start_position(start) == "option 1, effective mode 1, time skip 0.0 s; the player's flight was not readable",
+           "start position: no flight record");
+
     WorldSidecar s;
     s.msn = "world_007.msn", s.seed = 4000000000u, s.has_seed = true, s.density = 3, s.mission_start = 0;
     s.theatre = "GermanyCE", s.aircraft = "F-100D", s.mission_type = 1;
@@ -15060,6 +15071,16 @@ void route_lineup_tests() {
     expect(std::fabs(keep.flights[0].start - 30.0f) < 0.5f && std::fabs(*R::tot(keep.flights[0]) - 670.0f) < 0.5f &&
                keep.flights[1].start == native.flights[1].start,
            "lineup: a start the game already had below 0 does not move the plan");
+
+    // The game starts the escort of the strike's own package before the mission clock (route 840 s, start -205, TOT 635). Lined up
+    // with it the strike would start at -200, and the game puts a flight with a negative start in the air: everything shifts +205.
+    const R::Plan early = parse(flight(0, "Anvil", "STRIKE", 0, 160000, true) + flight(1, "Gopher", "ESCORT", -205, 210000, true) +
+                                flight(2, "Eagle", "CAP", 900, 60000, false));
+    const R::Plan ground = R::line_up(early, {0});
+    expect(R::packages(early).size() == 1 && R::packages(early)[0] == std::vector<int>({0, 1}), "lineup: the early escort is in the package");
+    expect(ground.flights[1].start == 0 && std::fabs(ground.flights[0].start - 5.0f) < 0.5f &&
+               std::fabs(ground.flights[2].start - 1105.0f) < 0.5f && std::fabs(hold_of(ground.flights[0]) - 200.0f) < 0.5f,
+           "lineup: a package member the game started before the clock does not put the pilots in the air");
 }
 
 // Route text: edited flights written back into the mission text.

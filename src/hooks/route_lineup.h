@@ -3,7 +3,6 @@
 // marshal hold, so every flight keeps its TOT. No game calls (unit tested).
 #include <algorithm>
 #include <cmath>
-#include <limits>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -52,11 +51,13 @@ inline float route_time(Flight f, int marshal) {
 
 /// <summary>
 /// For each package that holds a flight with pilots: the longest route is the reference and holds 0; every flight's start is
-/// the reference's plus its TOT offset, and its marshal hold is the route difference, so no TOT changes. If that puts a start
-/// below 0 (or below the earliest start the mission already had) the whole plan shifts later by the shortfall. Flights outside the packages are not touched.
+/// the reference's plus its TOT offset, and its marshal hold is the route difference, so no TOT changes. If a flight of such a
+/// package then starts below 0 (the game would put it in the air) the whole plan shifts later by the shortfall, TOTs included.
+/// Flights outside the packages change only by that shift.
 /// </summary>
 inline Plan line_up(const Plan& plan, const std::vector<int>& flights_with_pilots) {
     Plan out = plan;
+    float lowest = 0;  // the earliest start in the packages with a pilot, when below 0
     for (const std::vector<int>& pkg : packages(plan)) {
         bool has_pilot = false;
         for (int i : pkg)
@@ -81,14 +82,12 @@ inline Plan line_up(const Plan& plan, const std::vector<int>& flights_with_pilot
             f.start = start_ref + (it.tot - ref.tot);
             if (it.marshal >= 0) f.wps[static_cast<size_t>(it.marshal)].loiter = ref.route - it.route;
         }
+        for (int i : pkg) lowest = (std::min)(lowest, out.flights[static_cast<size_t>(i)].start);
     }
-    // The earliest start may not drop below 0, nor below what the mission already had: the generator itself starts flights
-    // before the mission clock (a negative StartTime), and those stay as they are.
-    float lowest = (std::numeric_limits<float>::max)(), limit = 0;
-    for (const Flight& f : out.flights) lowest = (std::min)(lowest, f.start);
-    for (const Flight& f : plan.flights) limit = (std::min)(limit, f.start);
-    if (lowest < limit)
-        for (Flight& f : out.flights) f.start += limit - lowest;
+    // The generator starts some flights before the mission clock (a negative StartTime). Such a flight outside the packages
+    // does not count; one inside would pull the pilots' take-offs below 0 with it. See lazy-sf2-recon: recon-notes 24.1.
+    if (lowest < 0)
+        for (Flight& f : out.flights) f.start -= lowest;
     return out;
 }
 
