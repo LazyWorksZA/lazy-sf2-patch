@@ -19083,6 +19083,147 @@ void lobby_brief_tests() {
     expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
 }
 
+/// <summary>An Options.ini tree with the exe's rules: an entry holds text and number apart, a read or a write picks which one counts,
+/// and that one is written to the file. See lazy-sf2-recon: recon-notes §47.6.</summary>
+class IniModel : public LazyWorks::SF2Patch::hooks::hostdiff::Values {
+public:
+    /// <summary>The file as loaded: an entry made from text has both values.</summary>
+    explicit IniModel(const std::map<std::wstring, std::wstring>& file) {
+        for (const auto& [key, text] : file) entries_[key] = {false, text, static_cast<int>(std::wcstol(text.c_str(), nullptr, 10))};
+    }
+    int get(const wchar_t* key, int def) override {
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) return def;
+        it->second.is_number = true;
+        return it->second.number;
+    }
+    void set(const wchar_t* key, int value) override {
+        if (writes_left == 0) return;
+        if (writes_left > 0) --writes_left;
+        Entry& e = entries_[key];
+        e.is_number = true;
+        e.number = value;
+    }
+    std::wstring get_text(const wchar_t* key) {
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) return L"";
+        it->second.is_number = false;
+        return it->second.text;
+    }
+    void set_text(const wchar_t* key, const wchar_t* value) {
+        const auto it = entries_.find(key);
+        if (it == entries_.end()) {
+            entries_[key] = {false, value, static_cast<int>(std::wcstol(value, nullptr, 10))};
+            return;
+        }
+        it->second.is_number = false;
+        it->second.text = value;
+    }
+    /// <summary>What the game would write to the file now.</summary>
+    std::map<std::wstring, std::wstring> file() const {
+        std::map<std::wstring, std::wstring> out;
+        for (const auto& [key, e] : entries_) out[key] = e.is_number ? std::to_wstring(e.number) : e.text;
+        return out;
+    }
+    int writes_left = -1;  // number writes that still take (-1 = all)
+
+private:
+    struct Entry {
+        bool is_number = false;
+        std::wstring text;
+        int number = 0;
+    };
+    std::map<std::wstring, Entry> entries_;
+};
+
+void host_difficulty_ini_tests() {
+    namespace hd = LazyWorks::SF2Patch::hooks::hostdiff;
+    const std::map<std::wstring, std::wstring> own_file = {
+        {L"Simulation", L"1"}, {L"FlightModel", L"1"}, {L"WeaponEffectiveness", L"0"}, {L"Avionics", L"1"}, {L"Targeting", L"2"}, {L"HUDDisplay", L"1"},
+        {L"Landing", L"0"},    {L"Collision", L"1"},   {L"Blackout", L"0"},            {L"AmmoUsage", L"1"}, {L"FuelUsage", L"0"}};
+    const hd::Block host{3, {2, 1, 0, 1, 2, 1, 0, 2, 0, 1}};
+    auto flight_reads = [](IniModel& ini, const uint8_t (&want)[10]) {
+        for (int i = 0; i < 10; ++i)
+            if (ini.get(hd::kKeys[i], 0) != want[i]) return false;
+        return true;
+    };
+    {  // the two faults of text access, on the model
+        IniModel swapped(own_file);
+        swapped.set_text(L"HUDDisplay", L"2");
+        expect(swapped.get(L"HUDDisplay", 0) == 1, "ini model: a value written as text does not reach a flight's number read");
+        IniModel saved(own_file);
+        saved.set(L"HUDDisplay", 2);
+        expect(saved.get_text(L"HUDDisplay") == L"1" && saved.file().at(L"HUDDisplay") == L"1",
+               "ini model: a text read after an Options change gives the old value and makes the file lose the new one");
+    }
+    {
+        IniModel ini(own_file);
+        hd::Swap swap;
+        swap.keep_own(ini);
+        const hd::Swapped r = swap.write_host(ini, host);
+        expect(r.ok() && swap.active() && flight_reads(ini, host.v), "hostdiff: after the swap a flight reads the host's value for all ten keys");
+        expect(std::equal(std::begin(host.v), std::end(host.v), std::begin(r.in_tree)), "hostdiff: the swap reports the ten values as the tree holds them");
+        swap.keep_own(ini);
+        swap.write_host(ini, hd::Block{});
+        expect(swap.restore(ini) && !swap.active() && ini.file() == own_file, "hostdiff: after the restore the file would hold the pilot's own values, also after two swaps");
+        ini.set(L"Avionics", 2);
+        expect(swap.restore(ini) && ini.get(L"Avionics", 0) == 2, "hostdiff: a restore without a swap changes nothing");
+    }
+    {
+        auto file = own_file;
+        file.erase(L"Collision");
+        file[L"Landing"] = L"7";
+        IniModel ini(file);
+        hd::Swap swap;
+        swap.keep_own(ini);
+        swap.write_host(ini, host);
+        expect(swap.restore(ini) && ini.get(L"Collision", 9) == 0 && ini.file().at(L"Landing") == L"7",
+               "hostdiff: a key the pilot lacked comes back as 0, and an odd own value as it was");
+    }
+    {  // Options on a hosting PC, then the refresh from the save, then the save itself
+        IniModel ini(own_file);
+        ini.set(L"Simulation", 2);
+        ini.set(L"HUDDisplay", 2);
+        const hd::Block b = hd::read_host(ini);
+        expect(b.simulation == 2 && b.v[4] == 2 && b.v[3] == 2 && b.v[0] == 1, "hostdiff: the roster gets what the host just chose in Options");
+        expect(ini.file().at(L"Simulation") == L"2" && ini.file().at(L"HUDDisplay") == L"2" && ini.file().at(L"Avionics") == L"1",
+               "hostdiff: the refresh leaves the host's Options change in the file");
+    }
+    {
+        IniModel odd({{L"Simulation", L"4"}, {L"FlightModel", L"3"}, {L"Avionics", L"-1"}, {L"Landing", L"2"}, {L"Collision", L"258"}});
+        const hd::Block b = hd::read_host(odd);
+        expect(b.simulation == 3 && b.v[0] == 0 && b.v[2] == 0 && b.v[5] == 2 && b.v[6] == 0 && b.v[9] == 0,
+               "hostdiff: an unknown Simulation counts as Custom, an out-of-range or missing key as 0");
+        IniModel none({});
+        expect(hd::read_host(none).simulation == 3, "hostdiff: a missing Simulation counts as Custom");
+    }
+    {  // the fourth write and all later ones fail until the tree heals
+        IniModel ini(own_file);
+        hd::Swap swap;
+        swap.keep_own(ini);
+        ini.writes_left = 3;
+        const hd::Swapped stuck = swap.write_host(ini, host);
+        expect(!stuck.ok() && !stuck.own_back && swap.active(), "hostdiff: own values that cannot go back keep the swap active");
+        expect(!swap.restore(ini) && swap.active(), "hostdiff: a restore that fails keeps the swap active");
+        ini.writes_left = -1;
+        expect(swap.restore(ini) && !swap.active() && ini.file() == own_file, "hostdiff: the next restore puts them back");
+    }
+    {  // one key refuses every write, as a key the game cannot add would
+        class OneBadKey : public IniModel {
+        public:
+            using IniModel::IniModel;
+            void set(const wchar_t* key, int value) override {
+                if (std::wcscmp(key, L"HUDDisplay") != 0) IniModel::set(key, value);
+            }
+        } ini(own_file);
+        hd::Swap swap;
+        swap.keep_own(ini);
+        const hd::Swapped r = swap.write_host(ini, host);
+        expect(r.failed == 1u << 4 && r.own_back && !swap.active() && ini.file() == own_file,
+               "hostdiff: when a write fails part way the pilot's own values are back, and the key is named");
+    }
+}
+
 void host_difficulty_tests() {
     namespace hd = LazyWorks::SF2Patch::hooks::hostdiff;
     {  // Options without menu_hooks calling in: the difficulty code notices Options itself
@@ -19130,38 +19271,12 @@ void host_difficulty_tests() {
                hd::pilot_line(false, 1) == L"Difficulty: each pilot's own",
            "hostdiff: preset names and pilot lines");
     {
-        hd::Swap sw;
-        hd::Block own, host, got;
-        own.simulation = 1;
-        own.v[2] = 2;
-        host.simulation = 0;
-        expect(!sw.active() && !sw.restore(&got), "hostdiff: nothing to restore before an apply");
-        expect(sw.apply(own, host) && sw.active() && sw.restore(&got) && got.simulation == 1 && got.v[2] == 2 && !sw.active() &&
-                   !sw.restore(&got),
-               "hostdiff: restore gives the own values once");
-    }
-    {
-        hd::Swap sw;
-        hd::Block a, b, host, got;
-        a.simulation = 1;
-        b.simulation = 2;
-        expect(sw.apply(a, host) && !sw.apply(b, host) && sw.restore(&got) && got.simulation == 1,
-               "hostdiff: apply while active keeps the first own values");
-    }
-    {
         bool valid = true;
         expect(hd::parse_host_flag(L"1", &valid) && valid && !hd::parse_host_flag(L"0", &valid) && valid,
                "hostdiff: LobbyHostDifficulty 1 is On and 0 is Off");
         expect(hd::parse_host_flag(L"", &valid) && !valid && hd::parse_host_flag(nullptr, &valid) && !valid &&
                    hd::parse_host_flag(L"2", &valid) && !valid && hd::parse_host_flag(L"on", &valid) && !valid && hd::parse_host_flag(L"10", &valid) && !valid,
                "hostdiff: a missing or invalid LobbyHostDifficulty is On, flagged invalid");
-        uint8_t v = 9;
-        expect(hd::parse_value(L"2", 2, &v) && v == 2 && hd::parse_value(L"0", 2, &v) && v == 0 && hd::parse_value(L"3", 3, &v) && v == 3,
-               "hostdiff: parse_value takes 0..max");
-        v = 9;
-        expect(!hd::parse_value(L"", 2, &v) && !hd::parse_value(nullptr, 2, &v) && !hd::parse_value(L"3", 2, &v) && !hd::parse_value(L"-1", 2, &v) &&
-                   !hd::parse_value(L"1x", 2, &v) && !hd::parse_value(L"99999999999", 2, &v) && v == 9,
-               "hostdiff: parse_value refuses missing, out of range and non-numbers and leaves the value");
         expect(hd::toggle_text(false, true) == L"Pilots use my difficulty" && hd::toggle_text(true, true) == L"Pilots use my difficulty \u2713" &&
                    hd::toggle_text(true, false) == L"[Pilots use my difficulty]",
                "hostdiff: the toggle text, with the tick or brackets");
@@ -22810,6 +22925,7 @@ const Group kGroups[] = {
     LZ_GROUP(lobby_fetch_under_latency, 1, 0),
     LZ_GROUP(player_epoch_tests, 1, 0),
     LZ_GROUP(host_difficulty_tests, 1, 0),
+    LZ_GROUP(host_difficulty_ini_tests, 1, 0),
     LZ_GROUP(netdll_logic_tests, 1, 0),
     LZ_GROUP(device_slots_tests, 1, 0),
     LZ_GROUP(joy_proxy_tests, 1, 0),

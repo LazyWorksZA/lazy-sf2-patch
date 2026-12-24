@@ -5,6 +5,9 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **"Pilots use my difficulty" now works in flight.** A joined pilot flies with the host's ten difficulty values. Before, the log said so, but the flight still used the pilot's own values (a Normal HUD with a host on Hard, for example). The log line now lists the ten values.
+- **Difficulty changes made while hosting are kept.** Simulation Difficulty and the ten difficulty settings changed in Options with a lobby open are saved, and the pilots get the new values. Before, the change was lost.
+
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.

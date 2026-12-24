@@ -13,8 +13,15 @@ inline constexpr DWORD kOptSaveRva = 0x7270;     // OPT slot 4: Release and writ
 /// <summary>GetString on an ini object the game handed out: the value as text ("" when the key is missing).</summary>
 void ini_get(void* ini, const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n);
 
-/// <summary>SetString on an ini object the game handed out (decimal text for numbers).</summary>
+/// <summary>SetString on an ini object the game handed out (text only: a number the game reads as one needs ini_set_int).</summary>
 bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value);
+
+/// <summary>GetInt on an ini object the game handed out: the value as a number (def when the key is missing). An entry's text and number are
+/// separate, and the last kind of access decides which one the game saves: use one kind per key. See lazy-sf2-recon: recon-notes §47.6.</summary>
+int ini_get_int(void* ini, const wchar_t* section, const wchar_t* key, int def);
+
+/// <summary>SetInt on an ini object the game handed out; the key is added when it is missing.</summary>
+bool ini_set_int(void* ini, const wchar_t* section, const wchar_t* key, int value);
 
 /// <summary>One acquired reference to the Options.ini tree. The destructor releases it without writing the file (OPT slot 3);
 /// save_on_close() makes it use the saving release (slot 4) instead. Menu thread only.</summary>
