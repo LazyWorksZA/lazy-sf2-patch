@@ -11,6 +11,7 @@ Issues and specs for this repo live as markdown files in the private `lazy-sf2-r
 - Implementation issues are one file per ticket at `../lazy-sf2-recon/issues/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
 - Triage state is recorded as a `Status:` line near the top of each issue file
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- A ticket belongs to the session working on it. Send that session your findings, and commit only to your own tickets.
 
 ## When a skill says "publish to the issue tracker"
 

@@ -38,7 +38,7 @@ Do not edit code, commit or merge.
 
 - First review of a task: the most capable model.
 - Scoped re-review of a fix round (only the fix commits and the findings they answer): a mid-tier model.
-- Pick the implementer's tier by the task, not by the review.
+- Implementer: start on the lowest tier that fits (Haiku for exact, mechanical edits; Sonnet for the rest). The brief names the checks that mean done and a limit, normally two fix rounds. If a check still fails at the limit, move up one tier and hand over what was tried. Going above Sonnet needs the owner's OK.
 
 ## 4. Fix loop
 
