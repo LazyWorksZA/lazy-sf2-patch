@@ -10,7 +10,7 @@
   The reverse check follows: every symbol that winmm's own object files (lazysf2.dir) take from the multiplayer objects
   (lazysf2_mp_netdll.dir), found with dumpbin /symbols (an undefined external in a winmm object that a multiplayer object defines and
   no winmm object defines), printed under the multiplayer file that defines it, with the winmm file that uses it. winmm.dll has none
-  of multiplayer, so the count must be 0.
+  of multiplayer, so the count must be 0: the script exits 1 when it is not.
 
 .EXAMPLE
   .\tools\test\netdll-undefined.ps1
@@ -115,3 +115,5 @@ foreach ($g in ($rev | Group-Object File | Sort-Object Name)) {
 }
 if ($Out) { Set-Content -Path $Out -Value $lines -Encoding utf8 }
 $lines
+if (@($rev).Count) { exit 1 }
+exit 0
