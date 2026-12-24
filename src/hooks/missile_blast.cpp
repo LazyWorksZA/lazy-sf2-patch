@@ -34,7 +34,7 @@ Submunitions_t o_Submunitions = nullptr;
 uintptr_t g_base = 0;
 SRWLOCK g_lock = SRWLOCK_INIT;
 LiveCopies g_copies;  // guarded by g_lock
-uint64_t g_blasts = 0, g_full = 0;
+uint64_t g_blasts = 0;
 thread_local DirectHit* t_direct = nullptr;  // set only around the original call of one of our copies
 
 /// What a blast of one of our copies needs, read from the missile.
@@ -107,6 +107,7 @@ void explode_armed(void* self, void* edx, void* warhead, void* impact, int direc
     }
 }
 
+// Submunitions of other warhead types come through here from +0x5c30, so the copy is forgotten only after the blast.
 void __fastcall h_Explode(void* self, void* edx, void* warhead, void* impact, int direct, uint32_t hit) {
     DetourGuard guard;
     LiveCopy e;
@@ -117,6 +118,7 @@ void __fastcall h_Explode(void* self, void* edx, void* warhead, void* impact, in
     }
     DirectHit armed = hit == kNoObject ? DirectHit{} : DirectHit{hit, c.shooter, c.weapon, c.blast.direct_radius2};
     explode_armed(self, edx, c.scaled, impact, direct, hit, &armed);
+    missile_blast_forget(self);  // a missile ends once
     log_blast(c, armed.taken() ? "direct hit" : "area blast only");
 }
 
@@ -155,6 +157,7 @@ void __fastcall h_Submunitions(void* self, void* edx, void* pos, uint32_t height
         return;
     }
     submunitions_scaled(self, edx, pos, height, c.warhead);
+    missile_blast_forget(self);
     log_blast(c, "submunitions");
 }
 
@@ -168,7 +171,9 @@ void missile_blast_install(HMODULE m) {
                        reinterpret_cast<void**>(&o_Explode), "MissileObject explosion (client copies' blast)") &&
         mp_hook_create(L"MissileObject.dll", m, at_rva(m, kRvaSubmunitions), reinterpret_cast<void*>(&h_Submunitions),
                        reinterpret_cast<void**>(&o_Submunitions), "MissileObject submunitions (client copies' blast)");
-    if (!ok) LOG("weapons: a client's missiles keep the weaker blast (hook failed)");
+    if (ok) return;
+    missile_blast_remove(m);  // both or neither: one alone would scale some blasts
+    LOG("weapons: a client's missiles keep the weaker blast (hook failed)");
 }
 
 void missile_blast_remove(HMODULE m) {
@@ -184,11 +189,8 @@ void missile_blast_track(const void* missile, int data_type, int guidance_type) 
         !read_u32(static_cast<const BYTE*>(missile) + kMisId, &id))
         return;
     AcquireSRWLockExclusive(&g_lock);
-    const bool ok = g_copies.add({missile, id, sim_player_change_epoch(), data_type, guidance_type});
+    g_copies.add({missile, id, sim_player_change_epoch(), data_type, guidance_type});
     ReleaseSRWLockExclusive(&g_lock);
-    if (!ok && log_milestone(++g_full))
-        LOG("weapons: %llu client missile(s) not tracked (table full); they keep the weaker blast",
-            static_cast<unsigned long long>(g_full));
 }
 
 void missile_blast_forget(const void* missile) {

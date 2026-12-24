@@ -7,7 +7,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
-- **A joined pilot's guided missile now matches the host's own.** At the host's Weapon Effectiveness 2 or higher, a joined pilot's infrared, command or radar-guided air-to-air missile at an AI target no longer makes the close-range reliability roll that the host's own missile skips. A joined pilot's guided missile also has the same blast as the host's own at every setting (before, it was smaller).
+- **A joined pilot's guided missile now matches the host's own.** At the host's Weapon Effectiveness 2 or higher, a joined pilot's infrared, command or radar-guided air-to-air missile at an AI target no longer makes the close-range reliability roll that the host's own missile skips. At Weapon Effectiveness 0 and 1, every guided missile that a joined pilot fires, the Maverick included, now has the same blast as the host's own (before, it was smaller). At every setting, the direct hit of a joined pilot's air-to-air missile is now as large as that of the host's own.
 
 ## 1.3.0-alpha
 

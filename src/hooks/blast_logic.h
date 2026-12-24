@@ -5,7 +5,6 @@
 #include <cstdint>
 #include <cstring>
 
-#include "hooks/weapon_class.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -16,11 +15,13 @@ struct Blast {
     float energy = 1, radius = 1;
     float direct_radius2 = 1;  // the direct-hit call only, not the queued area blast
 };
-/// <summary>Who gets it and with what factors at this Weapon Effectiveness.</summary>
+/// <summary>Who gets it and with what factors at this Weapon Effectiveness. A missile here is a guided weapon of weapon
+/// data type 1 or 7, which is not the recorder's classify_weapon (that counts the Maverick as a bomb). Data type 0 is
+/// left out, guided bombs too.</summary>
 inline Blast client_blast(net::LaunchRole role, bool guided, int data_type, int guidance_type, int weapon_effectiveness) {
     Blast b;
-    if (role != net::LaunchRole::LiveSpawn || !guided || classify_weapon(data_type, guidance_type) != WeaponClass::Missile)
-        return b;
+    const bool missile = guided && guidance_type != 0 && (data_type == 1 || data_type == 7);
+    if (role != net::LaunchRole::LiveSpawn || !missile) return b;
     b.apply = true;
     b.energy = weapon_effectiveness == 1 ? 1.5f : weapon_effectiveness < 1 ? 4.0f : 1.0f;
     b.radius = weapon_effectiveness == 1 ? 1.5f : weapon_effectiveness < 1 ? 2.0f : 1.0f;
@@ -47,22 +48,23 @@ struct LiveCopy {
     int data_type = 0, guidance_type = 0;
 };
 /// <summary>The live copies in flight. A missile's address and object id can both be reused, so a lookup needs both
-/// and the flight it was spawned in.</summary>
+/// and the flight it was spawned in. A copy is forgotten once its blast is done; a missile can also end without one,
+/// so a full table gives up its oldest copy.</summary>
 class LiveCopies {
 public:
-    /// <returns>False if the table is full.</returns>
-    bool add(const LiveCopy& copy) {
-        LiveCopy* slot = nullptr;
-        for (LiveCopy& e : copies_) {
-            if (e.missile == copy.missile) {
-                slot = &e;
+    static constexpr size_t kCapacity = 128;
+
+    void add(const LiveCopy& copy) {
+        size_t slot = 0;  // its own place, else a free one, else the oldest (a free place has age 0)
+        for (size_t i = 0; i < kCapacity; ++i) {
+            if (copies_[i].missile == copy.missile) {
+                slot = i;
                 break;
             }
-            if (!e.missile && !slot) slot = &e;
+            if (age_[i] < age_[slot]) slot = i;
         }
-        if (!slot) return false;
-        *slot = copy;
-        return true;
+        copies_[slot] = copy;
+        age_[slot] = ++added_;
     }
     const LiveCopy* find(const void* missile, uint32_t object_id, uint32_t flight) const {
         for (const LiveCopy& e : copies_)
@@ -70,12 +72,17 @@ public:
         return nullptr;
     }
     void forget(const void* missile) {
-        for (LiveCopy& e : copies_)
-            if (e.missile == missile) e = LiveCopy{};
+        for (size_t i = 0; i < kCapacity; ++i)
+            if (copies_[i].missile == missile) {
+                copies_[i] = LiveCopy{};
+                age_[i] = 0;
+            }
     }
 
 private:
-    LiveCopy copies_[128];
+    LiveCopy copies_[kCapacity];
+    uint64_t age_[kCapacity] = {};
+    uint64_t added_ = 0;
 };
 
 /// <summary>The one direct-hit damage call of one of our copies, armed only around the game's own call: the first damage

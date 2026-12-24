@@ -12530,12 +12530,12 @@ void weapon_launch_tests() {
             const auto b = LazyWorks::SF2Patch::hooks::client_blast(role, guided, data, type, 0);
             return b.apply || b.energy != 1.0f || b.radius != 1.0f || b.direct_radius2 != 1.0f;
         };
-        expect(who(LaunchRole::LiveSpawn, true, 1, 9) && who(LaunchRole::LiveSpawn, true, 7, 7) &&
-                   who(LaunchRole::LiveSpawn, true, 1, 10),
-               "client blast: every live guided missile copy gets it, whatever its seeker or weapon data type");
+        expect(who(LaunchRole::LiveSpawn, true, 1, 5) && who(LaunchRole::LiveSpawn, true, 1, 4) &&
+                   who(LaunchRole::LiveSpawn, true, 7, 7) && who(LaunchRole::LiveSpawn, true, 1, 10),
+               "client blast: every live guided missile of weapon data type 1 or 7 gets it, the Maverick (1, 5) included");
         expect(!who(LaunchRole::Visual, true, 1, 12) && !who(LaunchRole::LiveNative, true, 1, 12) &&
                    !who(LaunchRole::LiveSpawn, false, 1, 12) && !who(LaunchRole::LiveSpawn, true, 0, 4) &&
-                   !who(LaunchRole::LiveSpawn, true, 1, 5) && !who(LaunchRole::LiveSpawn, true, 1, 0),
+                   !who(LaunchRole::LiveSpawn, true, 0, 5) && !who(LaunchRole::LiveSpawn, true, 1, 0),
                "client blast: the host's own and AI missiles, display copies, bombs and rockets are unchanged");
         {
             namespace h = LazyWorks::SF2Patch::hooks;
@@ -12558,15 +12558,35 @@ void weapon_launch_tests() {
             namespace h = LazyWorks::SF2Patch::hooks;
             h::LiveCopies copies;
             int a = 0, second = 0;
-            const bool added = copies.add({&a, 7, 3, 1, 12}) && copies.add({&second, 8, 3, 7, 7});
+            copies.add({&a, 7, 3, 1, 12});
+            copies.add({&second, 8, 3, 7, 7});
             const h::LiveCopy* found = copies.find(&a, 7, 3);
-            const bool exact = added && found && found->data_type == 1 && found->guidance_type == 12 &&
+            const bool exact = found && found->data_type == 1 && found->guidance_type == 12 &&
                                !copies.find(&a, 8, 3) && !copies.find(&a, 7, 4) && !copies.find(nullptr, 0, 0);
             copies.forget(&a);
             const bool gone = !copies.find(&a, 7, 3) && copies.find(&second, 8, 3);
-            const bool replaced = copies.add({&second, 9, 4, 1, 10}) && !copies.find(&second, 8, 3) && copies.find(&second, 9, 4);
+            copies.add({&second, 9, 4, 1, 10});
+            const bool replaced = !copies.find(&second, 8, 3) && copies.find(&second, 9, 4);
             expect(exact && gone && replaced,
                    "client blast: a copy is known by address, object id and flight, until its missile goes away");
+        }
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            h::LiveCopies copies;
+            constexpr size_t cap = h::LiveCopies::kCapacity;
+            int m[cap + 3] = {};
+            const auto add = [&](size_t i) { copies.add({&m[i], static_cast<uint32_t>(i), 1, 1, 12}); };
+            const auto has = [&](size_t i) { return copies.find(&m[i], static_cast<uint32_t>(i), 1) != nullptr; };
+            for (size_t i = 0; i < cap; ++i) add(i);
+            add(cap);  // full: the oldest (0) gives way
+            const bool first = has(cap) && !has(0) && has(1);
+            add(1);      // known again: now the newest of the old ones
+            add(cap + 1);  // 2 is now the oldest, although 0's place (taken by cap) comes first in the table
+            const bool second = has(cap + 1) && has(cap) && has(1) && !has(2) && has(3);
+            copies.forget(&m[5]);
+            add(cap + 2);  // a free place is used before anything is given up
+            expect(first && second && has(cap + 2) && has(3),
+                   "client blast: a full table gives up its oldest copy for the new one");
         }
         {
             namespace h = LazyWorks::SF2Patch::hooks;
