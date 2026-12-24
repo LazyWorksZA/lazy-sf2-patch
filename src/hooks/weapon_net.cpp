@@ -488,6 +488,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && host_avatar_slot(target) < 0);
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
+    if (nat == 0) g_queue.ordered(shooter, sim_game_time());
     if (nat == 0 && role == net::LaunchRole::LiveNative) {
         bool kept = false;
         for (Pending& p : g_pending)
@@ -565,6 +566,9 @@ void weapons_launch_tick(double host_now) {
     });
 }
 
-bool weapons_launch_busy(const void* avatar) { return g_queue.pending(avatar) || fire_requested(avatar); }
+bool weapons_launch_busy(const void* avatar) {
+    queue_check_epoch();
+    return g_queue.busy(avatar, fire_requested(avatar), sim_game_time());
+}
 
 }  // namespace LazyWorks::SF2Patch::hooks

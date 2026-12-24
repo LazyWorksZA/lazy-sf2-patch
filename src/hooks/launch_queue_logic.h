@@ -25,7 +25,7 @@ public:
     enum class Offer { ApplyNow, Queued, Full };
 
     Offer offer(const void* avatar, bool fire_set, const uint8_t* data, size_t len, double now) {
-        if (!fire_set && !pending(avatar)) return Offer::ApplyNow;
+        if (!pending(avatar) && !waiting(avatar, fire_set, now)) return Offer::ApplyNow;
         if (n_ == kLaunchQueueCap || len > sizeof(QueuedLaunch::data)) return Offer::Full;
         QueuedLaunch& q = e_[n_++];
         q.avatar = avatar;
@@ -41,7 +41,33 @@ public:
         return false;
     }
 
-    /// <summary>Releases at most the oldest entry of each avatar: fire_set(avatar) clear, or waited too long.</summary>
+    /// <summary>The avatar was just given a fire order.</summary>
+    void ordered(const void* avatar, double now) {
+        Order* slot = &orders_[0];
+        for (Order& o : orders_) {
+            if (o.avatar == avatar) {
+                slot = &o;
+                break;
+            }
+            if (slot->avatar && (!o.avatar || o.at < slot->at)) slot = &o;
+        }
+        *slot = Order{avatar, now};
+    }
+
+    /// <summary>The fire request is set and its order is still fresh; a request never consumed stops counting.</summary>
+    bool waiting(const void* avatar, bool fire_set, double now) const {
+        if (!fire_set) return false;
+        for (const Order& o : orders_)
+            if (o.avatar == avatar) return now >= o.at && now - o.at <= kLaunchWaitSeconds;
+        return false;
+    }
+
+    /// <summary>Station counts are about to change: launches queued, or a fire order still waiting.</summary>
+    bool busy(const void* avatar, bool fire_set, double now) const {
+        return pending(avatar) || waiting(avatar, fire_set, now);
+    }
+
+    /// <summary>Releases at most the oldest entry of each avatar: not waiting(), or queued too long.</summary>
     template <class FireSet, class Apply>
     void tick(double now, FireSet&& fire_set, Apply&& apply) {
         const void* seen[kLaunchQueueCap];
@@ -52,7 +78,7 @@ public:
             for (size_t k = 0; k < nseen && !done; ++k) done = seen[k] == avatar;
             if (!done) seen[nseen++] = avatar;
             const bool expired = now < e_[i].queued || now - e_[i].queued > kLaunchWaitSeconds;
-            if (done || (!expired && fire_set(avatar))) {
+            if (done || (!expired && waiting(avatar, fire_set(avatar), now))) {
                 ++i;
                 continue;
             }
@@ -66,11 +92,21 @@ public:
         for (size_t i = 0; i < n_;)
             if (e_[i].avatar == avatar) erase(i);
             else ++i;
+        for (Order& o : orders_)
+            if (o.avatar == avatar) o = Order{};
     }
 
-    void clear() { n_ = 0; }
+    void clear() {
+        n_ = 0;
+        for (Order& o : orders_) o = Order{};
+    }
 
 private:
+    struct Order {
+        const void* avatar = nullptr;
+        double at = 0;
+    };
+
     void erase(size_t i) {
         std::memmove(&e_[i], &e_[i + 1], (n_ - i - 1) * sizeof(QueuedLaunch));
         --n_;
@@ -78,6 +114,7 @@ private:
 
     QueuedLaunch e_[kLaunchQueueCap];
     size_t n_ = 0;
+    Order orders_[net::kMaxPilots];
 };
 
 }  // namespace LazyWorks::SF2Patch::hooks

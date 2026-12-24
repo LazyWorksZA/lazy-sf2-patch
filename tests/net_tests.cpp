@@ -17335,6 +17335,7 @@ void player_epoch_tests() {
         };
         LaunchQueue q;
         expect(offer(q, &a, false, 1, 10.0) == Offer::ApplyNow && !q.pending(&a), "launch queue: first goes at once");
+        q.ordered(&a, 10.0);
         bit_a = true;
         expect(offer(q, &a, true, 2, 10.0) == Offer::Queued && q.pending(&a), "launch queue: second waits for the bit");
         q.tick(10.0, bit, apply);
@@ -17343,10 +17344,12 @@ void player_epoch_tests() {
         expect(offer(q, &a, false, 3, 10.0) == Offer::Queued, "launch queue: third queues behind the second, bit clear or not");
         expect(offer(q, &b, false, 9, 10.0) == Offer::ApplyNow, "launch queue: another jet is not held up");
         bit_b = true;
+        q.ordered(&b, 10.0);
         offer(q, &b, true, 8, 10.0);
         q.tick(10.1, bit, apply);
         expect(out == std::vector<int>{2}, "launch queue: one per tick per jet, oldest first, the other jet held");
         bit_a = true;
+        q.ordered(&a, 10.1);
         q.tick(10.2, bit, apply);
         expect(out == std::vector<int>{2}, "launch queue: the released order's bit holds the next");
         bit_a = false;
@@ -17357,18 +17360,39 @@ void player_epoch_tests() {
         q.tick(10.51, bit, apply);
         expect(out == std::vector<int>({2, 3, 8}) && !q.pending(&b), "launch queue: applied anyway after 0.5 s");
         out.clear();
+        q.ordered(&a, 20.0);
         offer(q, &a, true, 4, 20.0);
         bit_a = true;
         q.tick(19.0, bit, apply);
         expect(out == std::vector<int>{4}, "launch queue: a clock that went backwards counts as expired");
+        q.ordered(&a, 20.0);
+        q.ordered(&b, 20.0);
         offer(q, &a, true, 5, 20.0);
         offer(q, &b, true, 6, 20.0);
         q.forget(&a);
         expect(!q.pending(&a) && q.pending(&b), "launch queue: forget drops only that jet's");
         q.clear();
         expect(!q.pending(&b), "launch queue: clear");
+        q.ordered(&a, 30.0);
         for (size_t i = 0; i < LazyWorks::SF2Patch::hooks::kLaunchQueueCap; ++i) offer(q, &a, true, 7, 30.0);
         expect(offer(q, &a, true, 7, 30.0) == Offer::Full, "launch queue: full is reported");
+
+        LaunchQueue f;  // a fire request counts only while its order is fresh
+        expect(!f.waiting(&a, true, 40.0) && !f.busy(&a, true, 40.0) && offer(f, &a, true, 1, 40.0) == Offer::ApplyNow,
+               "launch queue: a set bit with no noted order holds nothing");
+        f.ordered(&a, 40.0);
+        expect(f.waiting(&a, true, 40.5) && f.busy(&a, true, 40.5) && !f.waiting(&a, false, 40.1),
+               "launch queue: a fresh order with the bit set is busy");
+        expect(offer(f, &a, true, 2, 40.1) == Offer::Queued, "launch queue: and holds the next launch");
+        f.forget(&a);
+        expect(!f.busy(&a, true, 40.1), "launch queue: forget drops the noted order");
+        f.ordered(&a, 40.0);
+        expect(!f.busy(&a, true, 40.51) && offer(f, &a, true, 3, 40.51) == Offer::ApplyNow,
+               "launch queue: a bit still set after 0.5 s no longer holds");
+        expect(!f.waiting(&a, true, 39.0), "launch queue: a clock that went backwards is not waiting");
+        f.ordered(&a, 50.0);
+        f.clear();
+        expect(!f.waiting(&a, true, 50.0), "launch queue: clear drops the noted orders");
     }
     {  // damage is still read from a jet that stopped stepping, for as long as its object exists
         using LazyWorks::SF2Patch::hooks::damage_subject;
