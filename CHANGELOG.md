@@ -5,12 +5,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
-- **"Pilots use my difficulty" now works in flight.** A joined pilot flies with the host's ten difficulty values. Before, the log said so, but the flight still used the pilot's own values (a Normal HUD with a host on Hard, for example). The log line now lists the ten values.
-- **Difficulty changes made while hosting are kept.** Simulation Difficulty and the ten difficulty settings changed in Options with a lobby open are saved, and the pilots get the new values. Before, the change was lost.
-- **A joined pilot's guided missiles follow Weapon Effectiveness.** A missile fired by a joined pilot at an AI target is now guided by the host's Weapon Effectiveness. Before, it always flew with the most favourable setting. The copies of a missile that the other PCs show follow the same rule.
-- **A joined pilot's anti-radiation missile does damage without a lock.** Such a missile can be fired without a target and find a radar by itself. Before, its hit did nothing when a joined pilot had fired it. The host's PC now flies that missile, and the hit counts for the pilot.
-- **A strike with a runway start no longer begins in the air in a lobby.** When the game had already sent an escort or SEAD flight of the strike ahead, the lobby's take-off line-up moved the pilots' take-offs to that early time, and they began the mission in the air, minutes along their route. Now the friendly flights move later instead, so the whole package takes off from its bases, with a later time on target. The log line at mission start tells the start mode and whether the player's flight starts on the ground.
-
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
@@ -18,7 +12,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 ### Known issues
 
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
-- **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build. 1.3.0-alpha.42 has the same protocol version, so it is not refused, but do not mix it with a later alpha: the later fixes need both PCs updated.
+- **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build. 1.3.0-alpha.42 to alpha.44 have the same protocol version, so they are not refused, but do not mix them with a later alpha: the later fixes need every PC updated.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
 - **Weapons on the other PCs:** each PC works out the flight of a dropped or fired weapon itself. A bomb can land a little long on another pilot's screen, more so with a high ping. Its damage is decided on the PC that dropped it, so that is not affected.
 - **Guided missiles that switch targets:** a missile fired by a player that picks another target in flight can hit it without doing damage.
@@ -78,6 +72,11 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **"Pilots use my difficulty" now works in flight.** A joined pilot flies with the host's ten difficulty values. Before, the log said so, but the flight still used the pilot's own values (a Normal HUD with a host on Hard, for example). The log line now lists the ten values.
+- **Difficulty changes made while hosting are kept.** Simulation Difficulty and the ten difficulty settings changed in Options with a lobby open are saved, and the pilots get the new values. Before, the change was lost.
+- **A joined pilot's guided missiles follow Weapon Effectiveness.** A missile fired by a joined pilot at an AI target is now guided by the host's Weapon Effectiveness. Before, it always flew with the most favourable setting. The copies of a missile that the other PCs show follow the same rule.
+- **A joined pilot's anti-radiation missile does damage without a lock.** Such a missile can be fired without a target and find a radar by itself. Before, its hit did nothing when a joined pilot had fired it. The host's PC now flies that missile, and the hit counts for the pilot.
+- **A strike with a runway start no longer begins in the air in a lobby.** When the game had already sent an escort or SEAD flight of the strike ahead, the lobby's take-off line-up moved the pilots' take-offs to that early time, and they began the mission in the air, minutes along their route. Now the friendly flights move later instead, so the whole package takes off from its bases, with a later time on target. The log line at mission start tells the start mode and whether the player's flight starts on the ground.
 - **Multiplayer:** other players' jets no longer make a constant tyre screech while on the ground.
 - **A jet destroyed outright now dies on the other PCs too.** A pilot whose jet was blown up in one hit could still be seen by the others as an intact aircraft falling to the ground; its destruction is now sent to them.
 - **Bombs and missiles now leave the wing on the other PCs from every station.** On aircraft with several station groups (the F-4E and the F-105D, for example), a store dropped from any station outside the first group stayed on the aircraft on the other PCs, and a loadout change there was not shown. The A-4B's wing stations were not affected. In a ripple, stores whose messages arrive together each leave the wing too.
