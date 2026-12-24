@@ -2328,6 +2328,7 @@ int __fastcall h_dmg8(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
     if (guard.closing()) return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
     const uint32_t args[8] = {a, b, c, d, f, g, h, j};
     if (damage_blocked(i, K, args)) return 0;
+    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);
     return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
 }
 template <int K>
@@ -2336,6 +2337,7 @@ int __fastcall h_dmg6(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
     if (guard.closing()) return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
     const uint32_t args[6] = {a, b, c, d, f, g};
     if (damage_blocked(i, K, args)) return 0;
+    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);
     return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
 }
 
