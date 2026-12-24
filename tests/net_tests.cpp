@@ -12783,6 +12783,19 @@ void damage_tests() {
         const PeerDamage::Step re = pd4.on_state(hit, &B, false);
         expect(re.apply && re.plan.set_level && re.plan.level == 2, "life: a retake within a life gets the whole state again");
     }
+    {
+        int A = 0;
+        PeerDamage pd;
+        DamageStateMsg whole{}, wreck{};
+        whole.life = wreck.life = 1;
+        wreck.level = 5;
+        wreck.flags = kDmgDestroyed;
+        wreck.lost = 0x6;
+        pd.on_state(whole, &A, false);
+        const PeerDamage::Step st = pd.on_state(wreck, &A, false);
+        expect(st.apply && st.plan.destroy && st.plan.lose == 0x6 && pd.dead() && !pd.on_state(wreck, &A, false).apply,
+               "life: a jet known undamaged and next seen destroyed loses its parts and is destroyed, once");
+    }
     expect(cm_released(30, 28, true, true) == 2 && cm_released(30, 28, false, true) == 0 &&
                cm_released(30, 28, true, false) == 0 && cm_released(30, 0, true, true) == 0 && cm_released(28, 30, true, true) == 0,
            "countermeasures: a release only while alive with working dispensers, at most 8 at once (else a reset)");
@@ -17256,6 +17269,14 @@ void player_epoch_tests() {
     expect(!j.update(false) && j.gone, "not reported twice");
     j.reset();
     expect(!j.update(false) && !j.gone, "a new player starts clean");
+    {  // damage is still read from a jet that stopped stepping, for as long as its object exists
+        using LazyWorks::SF2Patch::hooks::damage_subject;
+        int live = 0, cached = 0;
+        expect(damage_subject(&live, false, &cached) == &live, "damage subject: a live jet");
+        expect(damage_subject(nullptr, true, &cached) == &cached, "damage subject: a gone jet whose object exists");
+        expect(damage_subject(nullptr, true, nullptr) == nullptr, "damage subject: none once the object is destroyed");
+        expect(damage_subject(nullptr, false, &cached) == nullptr, "damage subject: none before the first step or in a hitch");
+    }
     PlayerEpoch f;
     f.on_found(3);
     f.on_lost();

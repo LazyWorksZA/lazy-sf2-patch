@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "hooks/hooks.h"
+#include "hooks/player_epoch.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
 #include "hooks/terrain_export.h"
@@ -871,10 +872,8 @@ void world_tick(void* player, double now) {
         });
     }
     if (g_nclients > 0) {
-        if (player) {
-            stores_tick(player);
-            damage_tick(player);
-        }
+        if (player) stores_tick(player);
+        damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
         mission_clock_tick();
     }
     for (int s = 0; s < net::kMaxClients; ++s) {

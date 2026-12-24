@@ -12,6 +12,7 @@
 #include <string>
 
 #include "hooks/hooks.h"
+#include "hooks/player_epoch.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
 #include "hooks/terrain_export.h"
@@ -875,10 +876,12 @@ void on_clock(float /*dt*/) {
             refresh_clock(wall);
             if (player || g_session) pump(player, wall);  // a Welcome needs the jet; the rest does not
             pump_world();
-            if (g_session && world_client_tag() && player) {
-                world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
-                stores_tick(player);
-                damage_tick(player);
+            if (g_session && world_client_tag()) {
+                if (player) {
+                    world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
+                    stores_tick(player);
+                }
+                damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
             }
         }
         if (g_disconnected && g_core->finished()) {

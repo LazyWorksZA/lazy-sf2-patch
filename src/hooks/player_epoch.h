@@ -79,4 +79,10 @@ struct JetLatch {
     void reset() { was_live = gone = false; }
 };
 
+/// <summary>
+/// The jet whose damage is sent: the live one, else a gone one while its object still exists (cached, null once
+/// destroyed). A jet destroyed between two polls stops stepping, and its death would otherwise never be read.
+/// </summary>
+inline void* damage_subject(void* live, bool gone, void* cached) { return live ? live : gone ? cached : nullptr; }
+
 }  // namespace LazyWorks::SF2Patch::hooks
