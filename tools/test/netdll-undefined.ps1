@@ -54,11 +54,11 @@ foreach ($m in [regex]::Matches($log, $rx)) {
 
 # Which object file of the netcode DLL defines each symbol.
 $definers = @{}
-$allObjs = Get-ChildItem -Path (Join-Path $repo 'build') -Recurse -Filter '*.obj' | Where-Object { $_.Name -notmatch '^(cmake|CMake)' }
-$mpNames = @($allObjs | Where-Object { $_.FullName -match '\\lazysf2_mp_netdll\.dir\\' } | ForEach-Object { $_.BaseName })
-# A file that moved to the multiplayer group leaves a stale object in the old folder: skip those.
-$objs = $allObjs | Where-Object { $_.FullName -match '\\lazysf2\.dir\\' -and $mpNames -notcontains $_.BaseName }
-$netObjs = $allObjs | Where-Object { $_.FullName -match '\\lazysf2-netdll\.dir\\' -and $mpNames -notcontains $_.BaseName }
+. (Join-Path $PSScriptRoot 'project-objects.ps1')
+$build = Join-Path $repo 'build'
+# Only the objects of each project's current sources: a removed or moved file leaves a stale .obj behind.
+$objs = Get-ProjectObjects -Project (Join-Path $build 'lazysf2.vcxproj') -ObjectDir (Join-Path $build "lazysf2.dir\$Config")
+$netObjs = Get-ProjectObjects -Project (Join-Path $build 'lazysf2-netdll.vcxproj') -ObjectDir (Join-Path $build "lazysf2-netdll.dir\$Config")
 foreach ($o in $netObjs) {
     foreach ($line in (dumpbin /symbols $o.FullName)) {
         if ($line -match '^\s*\w+\s+\w+\s+(SECT\w+|ABS)\s.*\bExternal\s+\|\s+(\S+)') {
@@ -80,7 +80,7 @@ foreach ($g in ($rows | Group-Object File | Sort-Object Name)) {
 }
 
 # Reverse check: winmm -> multiplayer.
-$mpObjs = $allObjs | Where-Object { $_.FullName -match '\\lazysf2_mp_netdll\.dir\\' }
+$mpObjs = Get-ProjectObjects -Project (Join-Path $build 'lazysf2_mp_netdll.vcxproj') -ObjectDir (Join-Path $build "lazysf2_mp_netdll.dir\$Config")
 $symRx = '^\s*\w+\s+\w+\s+(?<sect>UNDEF|SECT\w+|ABS)\s.*\bExternal\s+\|\s+(?<n>\S+)(?:\s+\((?<d>.*)\))?\s*$'
 $mpDef = @{}
 foreach ($o in $mpObjs) {
