@@ -72,6 +72,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Multiplayer:** other players' jets no longer make a constant tyre screech while on the ground.
 - **A jet destroyed outright now dies on the other PCs too.** A pilot whose jet was blown up in one hit could still be seen by the others as an intact aircraft falling to the ground; its destruction is now sent to them.
 - **Bombs and missiles now leave the wing on the other PCs from every station.** On aircraft with several station groups (the F-4E and the F-105D, for example), a store dropped from any station outside the first group stayed on the aircraft on the other PCs, and a loadout change there was not shown. The A-4B's wing stations were not affected. In a ripple, stores whose messages arrive together each leave the wing too.
 - **Joining a multiplayer session no longer crashes the game now and then.** In rare cases two parts of the game started the download of the host's mission at the same time, and the game closed with no message. Only one of them starts it now.

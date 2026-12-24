@@ -1,7 +1,9 @@
 // Parked remote copies stay on the ground (handover task 2). The aircraft's ground-contact step (+0x48dd0, slot 20)
 // marks every REMOTEOBJECT aircraft airborne each frame; after it, a remote copy that sits on the ground gets the bit
 // cleared again, so a parked or taxiing copy is not "in the air" when its AI takes over. Game thread (the aircraft's
-// update). See lazy-sf2-recon: network-recon §12.1.3.
+// update). The hook also zeroes the wheel contact count of a remote jet before the step, as the game does for a local
+// jet on the ground; the wheel wrap adds to it each step and the game chirps whenever it grows. See lazy-sf2-recon:
+// network-recon §12.1.3.
 #include <windows.h>
 
 #include <cmath>
@@ -11,6 +13,7 @@
 #include "hooks/hooks.h"
 #include "hooks/mp_hooks.h"
 #include "hooks/jet_layout.h"
+#include "hooks/remote_wheels_logic.h"
 #include "hooks/world_logic.h"
 #include "log.h"
 
@@ -25,17 +28,33 @@ constexpr size_t kObjRemoteFlags = 0x0c, kObjVel = 0x50, kObjGearHeight = 0x2fc,
                  kDataMinGear = 0x7c8;
 uint64_t g_kept = 0;
 
-// Read once per flight (the DLL can only be reloaded between flights), never per frame.
+// The build check runs once per flight (the DLL can only be reloaded between flights); the mask is read again while
+// it is 0, because the game fills it in after the DLL loads.
 uint32_t remote_mask() {
     static uint32_t epoch = 0xffffffffu, mask = 0;
+    static bool build_ok = false;
+    static HMODULE mod = nullptr;
     if (epoch != sim_player_epoch()) {
         epoch = sim_player_epoch();
         mask = 0;
-        HMODULE m = GetModuleHandleW(L"AircraftObject.dll");
-        if (m && is_expected_build(m, jet::kAoStamp, jet::kAoSize, "AircraftObject.dll (ground contact)"))
-            std::memcpy(&mask, at_rva(m, kRvaAoRemoteMask), 4);
+        mod = GetModuleHandleW(L"AircraftObject.dll");
+        build_ok = mod && is_expected_build(mod, jet::kAoStamp, jet::kAoSize, "AircraftObject.dll (ground contact)");
     }
+    if (mask == 0 && build_ok) std::memcpy(&mask, at_rva(mod, kRvaAoRemoteMask), 4);
     return mask;
+}
+
+// 1 reset, 0 not a remote copy, -1 faulted.
+int reset_remote_contacts(BYTE* o, uint32_t mask) {
+    __try {
+        uint32_t flags = 0;
+        std::memcpy(&flags, o + kObjRemoteFlags, 4);
+        if (!remote_wheels::ground_state_needed(flags, mask)) return 0;
+        remote_wheels::reset_contacts(o);
+        return 1;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
 }
 
 // 1 cleared, 0 not a grounded remote copy, -1 faulted.
@@ -66,6 +85,11 @@ int keep_on_ground(BYTE* o, uint32_t mask) {
 
 void __fastcall h_ground_contact(void* obj) {
     DetourGuard guard;
+    static bool logged_reset = false;
+    if (!guard.closing() && obj && reset_remote_contacts(static_cast<BYTE*>(obj), remote_mask()) == 1 && !logged_reset) {
+        logged_reset = true;
+        LOG("world: a remote jet's wheel contact count is reset each step");
+    }
     reinterpret_cast<void(__fastcall*)(void*)>(g_o_ground_contact)(obj);
     if (guard.closing()) return;
     if (!world_remote_on() && !net_session_active()) return;  // inert outside sessions
