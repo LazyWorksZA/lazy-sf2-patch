@@ -918,6 +918,15 @@ double client_host_now();
 /// the weapon tracker's Release hook, in flight only); a peer's launch to replay here (host_now in host time).</summary>
 bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
+/// <summary>The blast of a client's live copy on the host (missile_blast.cpp). install and remove go with the weapon
+/// tracker's hooks on MissileObject.dll, after its build check.</summary>
+void missile_blast_install(HMODULE missile_object);
+void missile_blast_remove(HMODULE missile_object);
+/// <summary>A live copy was spawned (track) or a missile is being destroyed (forget).</summary>
+void missile_blast_track(const void* missile, int data_type, int guidance_type);
+void missile_blast_forget(const void* missile);
+/// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
+uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>Releases queued launches, one per avatar once its last fire order is consumed. Once per sim step.</summary>
 void weapons_launch_tick(double host_now);

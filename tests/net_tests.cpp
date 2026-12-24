@@ -59,6 +59,7 @@
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
+#include "hooks/blast_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
 #include "hooks/perf_card.h"
@@ -12502,6 +12503,79 @@ void weapon_launch_tests() {
                    with_missile_behaviour(0x81040381u, 0x10000010u) == 0x91040391u &&
                    with_missile_behaviour(0x10040010u, 0) == 0x10040010u,
                "launch behaviour: only the three behaviour bits and 0x10 change, and 0 changes nothing");
+        bool roll = true;
+        for (int type = 10; type <= 13; ++type)
+            roll = roll && missile_behaviour(LaunchRole::LiveSpawn, true, false, 2, type, 1) == 0x40000010u &&
+                   missile_behaviour(LaunchRole::LiveSpawn, true, false, 3, type, 1) == 0x40000010u;
+        expect(roll, "launch behaviour: at Weapon Effectiveness 2+ a client's live AA or radar copy skips the roll like the host's own");
+        bool keep = true;
+        for (const auto& [type, data] : {std::pair{4, 1}, {5, 1}, {7, 1}, {9, 1}, {10, 7}, {13, 7}, {12, 0}, {0, 1}})
+            keep = keep && missile_behaviour(LaunchRole::LiveSpawn, true, false, 2, type, data) == 0x40000000u;
+        expect(keep, "launch behaviour: every other guidance type and weapon data type 7 keeps the usual flag alone");
+        const auto aa = [](LaunchRole role, bool jet_target, int we) { return missile_behaviour(role, true, jet_target, we, 12, 1); };
+        expect(aa(LaunchRole::LiveSpawn, false, 0) == 0x10000010u && aa(LaunchRole::LiveSpawn, false, 1) == 0x20000010u &&
+                   aa(LaunchRole::LiveSpawn, false, -1) == 0x40000000u,
+               "launch behaviour: settings 0 and 1 are unchanged for the types that skip the roll");
+        expect(aa(LaunchRole::Visual, false, 2) == 0x40000000u && aa(LaunchRole::Visual, true, 2) == 0x40000000u &&
+                   aa(LaunchRole::LiveSpawn, true, 2) == 0x40000000u && aa(LaunchRole::LiveNative, false, 2) == 0,
+               "launch behaviour: display copies and missiles at a player's jet are unchanged");
+        const auto blast = [](int we) { return LazyWorks::SF2Patch::hooks::client_blast(LaunchRole::LiveSpawn, true, 1, 12, we); };
+        const auto is = [&](int we, float energy, float radius) {
+            const auto b = blast(we);
+            return b.apply && b.energy == energy && b.radius == radius && b.direct_radius2 == 2.0f;
+        };
+        expect(is(0, 4.0f, 2.0f) && is(-1, 4.0f, 2.0f) && is(1, 1.5f, 1.5f) && is(2, 1.0f, 1.0f) && is(3, 1.0f, 1.0f),
+               "client blast: the host's own factors at settings 0, 1 and 2, and the direct-hit radius squared doubled");
+        const auto who = [](LaunchRole role, bool guided, int data, int type) {
+            const auto b = LazyWorks::SF2Patch::hooks::client_blast(role, guided, data, type, 0);
+            return b.apply || b.energy != 1.0f || b.radius != 1.0f || b.direct_radius2 != 1.0f;
+        };
+        expect(who(LaunchRole::LiveSpawn, true, 1, 9) && who(LaunchRole::LiveSpawn, true, 7, 7) &&
+                   who(LaunchRole::LiveSpawn, true, 1, 10),
+               "client blast: every live guided missile copy gets it, whatever its seeker or weapon data type");
+        expect(!who(LaunchRole::Visual, true, 1, 12) && !who(LaunchRole::LiveNative, true, 1, 12) &&
+                   !who(LaunchRole::LiveSpawn, false, 1, 12) && !who(LaunchRole::LiveSpawn, true, 0, 4) &&
+                   !who(LaunchRole::LiveSpawn, true, 1, 5) && !who(LaunchRole::LiveSpawn, true, 1, 0),
+               "client blast: the host's own and AI missiles, display copies, bombs and rockets are unchanged");
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            unsigned char rec[h::kWarheadBytes];
+            for (size_t i = 0; i < sizeof(rec); ++i) rec[i] = static_cast<unsigned char>(i + 1);
+            const float mass = 10.0f, radius = 50.0f;
+            std::memcpy(rec + 4, &mass, 4);
+            std::memcpy(rec + 0xc, &radius, 4);
+            unsigned char was[h::kWarheadBytes];
+            std::memcpy(was, rec, sizeof(rec));
+            h::scale_warhead(rec, h::client_blast(LaunchRole::LiveSpawn, true, 1, 12, 0));
+            float gotMass = 0, gotRadius = 0;
+            std::memcpy(&gotMass, rec + 4, 4);
+            std::memcpy(&gotRadius, rec + 0xc, 4);
+            expect(gotMass == 40.0f && gotRadius == 100.0f && !std::memcmp(rec, was, 4) && !std::memcmp(rec + 8, was + 8, 4) &&
+                       !std::memcmp(rec + 0x10, was + 0x10, 8),
+                   "client blast: the warhead copy has the scaled explosive mass and radius, the rest as it was");
+        }
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            h::LiveCopies copies;
+            int a = 0, second = 0;
+            const bool added = copies.add({&a, 7, 3, 1, 12}) && copies.add({&second, 8, 3, 7, 7});
+            const h::LiveCopy* found = copies.find(&a, 7, 3);
+            const bool exact = added && found && found->data_type == 1 && found->guidance_type == 12 &&
+                               !copies.find(&a, 8, 3) && !copies.find(&a, 7, 4) && !copies.find(nullptr, 0, 0);
+            copies.forget(&a);
+            const bool gone = !copies.find(&a, 7, 3) && copies.find(&second, 8, 3);
+            const bool replaced = copies.add({&second, 9, 4, 1, 10}) && !copies.find(&second, 8, 3) && copies.find(&second, 9, 4);
+            expect(exact && gone && replaced,
+                   "client blast: a copy is known by address, object id and flight, until its missile goes away");
+        }
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            h::DirectHit none, hit(40, 7, 3, 2.0f);
+            const bool others = none.take(0, 0, 0) == 1.0f && hit.take(41, 7, 3) == 1.0f && hit.take(40, 8, 3) == 1.0f &&
+                                hit.take(40, 7, 4) == 1.0f;
+            const bool once = hit.take(40, 7, 3) == 2.0f && hit.take(40, 7, 3) == 1.0f;
+            expect(others && once, "client blast: only the copy's own direct hit is doubled, and only once");
+        }
     }
     {
         ShotLedger led;

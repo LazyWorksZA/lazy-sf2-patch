@@ -5,6 +5,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+### Fixed
+
+- **A joined pilot's guided missile now matches the host's own.** At the host's Weapon Effectiveness 2 or higher, a joined pilot's infrared, command or radar-guided air-to-air missile at an AI target no longer makes the close-range reliability roll that the host's own missile skips. A joined pilot's guided missile also has the same blast as the host's own at every setting (before, it was smaller).
+
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.

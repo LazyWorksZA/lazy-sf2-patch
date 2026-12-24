@@ -874,14 +874,19 @@ inline constexpr uint32_t kGuideBehaviourMask = kGuideBest | kGuideMiddle | kGui
 /// <summary>
 /// The guidance flags a spawned copy gets in place of the game's most favourable ones for a remote shooter; 0 = keep
 /// the game's own. A missile at a player's jet gets the usual flag, every other one what the game gives its own player
-/// at this Weapon Effectiveness. See lazy-sf2-recon: network-recon §9.9.
+/// at this Weapon Effectiveness. At 2 and higher, a live copy also gets kGuidePlayer (no close-range reliability roll)
+/// where the host's own missile skips that roll: GuidanceType 10 to 13 with WeaponDataType 1. See lazy-sf2-recon:
+/// network-recon sections 9.3 and 9.9.
 /// </summary>
-inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness) {
+inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness,
+                                  int guidance_type = 0, int data_type = 0) {
     if (!guided || role == LaunchRole::LiveNative) return 0;
     if (target_is_player_jet) return kGuideUsual;
-    return weapon_effectiveness == 0   ? kGuideBest | kGuidePlayer
-           : weapon_effectiveness == 1 ? kGuideMiddle | kGuidePlayer
-                                       : kGuideUsual;
+    if (weapon_effectiveness == 0) return kGuideBest | kGuidePlayer;
+    if (weapon_effectiveness == 1) return kGuideMiddle | kGuidePlayer;
+    const bool skips_roll = role == LaunchRole::LiveSpawn && weapon_effectiveness >= 2 && data_type == 1 &&
+                            guidance_type >= 10 && guidance_type <= 13;
+    return skips_roll ? kGuideUsual | kGuidePlayer : kGuideUsual;
 }
 inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
     return behaviour ? (flags & ~kGuideBehaviourMask) | behaviour : flags;

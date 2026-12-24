@@ -31,7 +31,7 @@ constexpr DWORD kMoStamp = 0x51d220d1, kMoSize = 0x46000;
 constexpr DWORD kRvaWeaponDb = 0x3e16c, kRvaMoRemoteMask = 0x40800, kRvaLinkVtable = 0x2f624;
 constexpr DWORD kRvaWeaponEffectiveness = 0x40574;  // int, read from [GameplayOptions] when the DLL loads
 constexpr DWORD kRvaRelease = 0x50e0, kRvaSetShooter = 0xa220, kRvaSetTarget = 0x53e0;
-constexpr size_t kDbCount = 0x08, kDbRecords = 0x14, kRecGuidance = 0x398;
+constexpr size_t kDbCount = 0x08, kDbRecords = 0x14, kRecDataType = 0x298, kRecGuidance = 0x398;
 constexpr size_t kMisFlags = 0x0c, kMisLink = 0x14, kMisPos = 0x20, kMisWvel = 0x38, kMisBvel = 0xa0, kMisAng = 0xe8;
 constexpr size_t kMisShooter = 0x100, kMisData = 0x14c, kMisSeeker = 0x154, kMisGuidance = 0x148,
                  kMisGuideFlags = 0x178, kMisTarget = 0x198, kMisNoDamage = 0x1ac;
@@ -93,6 +93,21 @@ int guidance_type(uint32_t id) {
         int16_t g = 0;
         std::memcpy(&g, r + kRecGuidance, 2);
         return g;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
+// The weapon's WeaponDataType; 0 (a bomb's) if there is no such weapon.
+int data_type_of(uint32_t id) {
+    const uintptr_t mo = mo_base();
+    if (!mo) return 0;
+    __try {
+        const BYTE* r = weapon_record(mo, id);
+        if (!r) return 0;
+        int32_t t = 0;
+        std::memcpy(&t, r + kRecDataType, 4);
+        return t;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
@@ -286,6 +301,7 @@ struct Spawn {
     void* shooter;
     bool live;
     uint32_t behaviour;  // net::missile_behaviour
+    int data_type, guidance_type;
 };
 
 // The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
@@ -337,6 +353,7 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
             std::memcpy(m + kMisFlags, &flags, 4);
             const int32_t zero = 0;
             std::memcpy(m + kMisNoDamage, &zero, 4);
+            missile_blast_track(m, s.data_type, s.guidance_type);  // a client's missile: the host's own blast
         }
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -549,7 +566,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         s.shooter = shooter;
         s.live = plan.live;
         const int we = weapon_effectiveness(mo);
-        s.behaviour = net::missile_behaviour(role, guided, at_jet, we);
+        s.data_type = data_type_of(s.weapon);
+        s.guidance_type = guidance_type(s.weapon);
+        s.behaviour = net::missile_behaviour(role, guided, at_jet, we, s.guidance_type, s.data_type);
         if (s.behaviour)
             std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour 0x%08x (%s, Weapon Effectiveness %d here)",
                           static_cast<unsigned>(s.behaviour), at_jet ? "aimed at a player" : "by the setting", we);
