@@ -122,7 +122,7 @@ Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format 
 
 ### Issue tracker
 
-Local markdown in the private `lazy-sf2-recon` repo (`issues/`), never in this public repo. See `docs/agents/issue-tracker.md`.
+GitHub Issues of the private `lazy-sf2-recon` repo, never of this public repo. See `docs/agents/issue-tracker.md`.
 
 ### Domain docs
 

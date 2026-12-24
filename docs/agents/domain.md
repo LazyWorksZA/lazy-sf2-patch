@@ -28,7 +28,7 @@ lazy-sf2-mods/            (public)
 └── src/
 lazy-sf2-recon/           (private)
 ├── kb/                   ← engine knowledge base (and engine glossary/ADRs when needed)
-└── issues/               ← specs and tickets (see issue-tracker.md)
+└── issues/               ← specs, maps and old tickets (see issue-tracker.md)
 ```
 
 ## Use the glossary's vocabulary
