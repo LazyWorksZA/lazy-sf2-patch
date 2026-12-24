@@ -829,17 +829,26 @@ Status decode(const uint8_t* data, size_t len, WeaponLaunchMsg& out);
 enum class LaunchRole : uint8_t {
     Visual,      // a copy that does no damage (the shooter's avatar fires it, REMOTEOBJECT)
     LiveNative,  // a guided missile at our own jet: the avatar's own fire path launches it live
-    LiveSpawn,   // a guided missile at an object the host owns, on the host: spawned and made live here
+    LiveSpawn,   // on the host, a guided missile at an object it owns, or one that searches: spawned and made live here
 };
+/// <summary>
+/// The missile finds a target by itself after a launch without one: only the anti-radiation seeker does, and only
+/// among ground objects, which the host owns. guidance_type is this PC's own data for the weapon. See lazy-sf2-recon:
+/// network-recon §9.3.
+/// </summary>
+inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
+    return guidance_type == 9 && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
+}
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
 /// we_are_host and target_host_owned: the host, and the target is one of its objects (its AI, vehicles, ships, or
-/// its own jet, not a client's avatar).
+/// its own jet, not a client's avatar); searches: launch_searches.
 /// </summary>
-inline LaunchRole launch_role(bool guided, bool target_is_us, bool we_are_host, bool target_host_owned) {
+inline LaunchRole launch_role(bool guided, bool target_is_us, bool we_are_host, bool target_host_owned,
+                              bool searches) {
     if (!guided) return LaunchRole::Visual;
     if (target_is_us) return LaunchRole::LiveNative;
-    if (we_are_host && target_host_owned) return LaunchRole::LiveSpawn;
+    if (we_are_host && (target_host_owned || searches)) return LaunchRole::LiveSpawn;
     return LaunchRole::Visual;
 }
 /// <summary>What the receiver does with a launch: spawn a copy with the recipe, and make that copy live.</summary>

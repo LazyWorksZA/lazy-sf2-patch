@@ -1,7 +1,8 @@
 // Weapon launches across PCs (Phase 5 T4). The player's own releases (MissileObject Release, through the weapon
 // tracker's hook) go out as WeaponLaunch; every other PC replays them on the shooter's avatar. A guided missile does
 // damage only on the PC that owns its target: our own jet (the avatar's own fire path launches it live), or on the
-// host an object the host owns (spawned here and made live, the avatar credited); everywhere else the copy is
+// host an object the host owns (spawned here and made live, the avatar credited; also an anti-radiation missile without a
+// target, which finds one of the host's ground objects by itself); everywhere else the copy is
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
 #include <windows.h>
@@ -79,6 +80,21 @@ bool weapon_record_exists(uint32_t id) {
         return weapon_record(mo, id) != nullptr;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
+    }
+}
+
+// The weapon's GuidanceType; 0 = none, or no such weapon.
+int guidance_type(uint32_t id) {
+    const uintptr_t mo = mo_base();
+    if (!mo) return 0;
+    __try {
+        const BYTE* r = weapon_record(mo, id);
+        if (!r) return 0;
+        int16_t g = 0;
+        std::memcpy(&g, r + kRecGuidance, 2);
+        return g;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
     }
 }
 
@@ -405,19 +421,7 @@ void weapons_forget_avatar(const void* avatar) {
         if (p.avatar == avatar) p = Pending{};
 }
 
-bool weapon_guided(uint32_t id) {
-    const uintptr_t mo = mo_base();
-    if (!mo) return false;
-    __try {
-        const BYTE* r = weapon_record(mo, id);
-        if (!r) return false;
-        int16_t g = 0;
-        std::memcpy(&g, r + kRecGuidance, 2);
-        return g != 0;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
+bool weapon_guided(uint32_t id) { return guidance_type(id) != 0; }
 
 void weapons_on_release(void* missile) {
     if (g_in_spawn || !missile) return;
@@ -507,8 +511,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const bool guided = (m.flags & net::kLaunchGuided) != 0;
     const bool host = host_world_active();
     const bool at_jet = target && (host ? host_avatar_slot(target) >= 0 : client_drives_object(target));
+    const bool searches = net::launch_searches(m, guidance_type(static_cast<uint32_t>(weapon)));
     const net::LaunchRole role =
-        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet);
+        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet, searches);
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
     if (nat == 0) g_queue.ordered(shooter, sim_game_time());
@@ -559,7 +564,8 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
             m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ", static_cast<unsigned>(m.target_a),
             static_cast<unsigned>(m.target_b),
             role == net::LaunchRole::LiveNative  ? "live here (it is aimed at us)"
-            : role == net::LaunchRole::LiveSpawn ? "live here (the host owns the target)"
+            : role == net::LaunchRole::LiveSpawn ? (searches ? "live here (no target: it searches for a radar by itself)"
+                                                             : "live here (the host owns the target)")
                                                  : "visual-only copy",
             nat == 0 ? "; the avatar fired its own store" : nat == 2 ? "; the avatar's fire FAULTED" : "; the avatar's store was not fired",
             sp < 0 ? "" : sp == 0 ? "; spawned" : sp == 1 ? "; spawn refused" : "; spawn FAULTED",

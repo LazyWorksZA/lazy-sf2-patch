@@ -12430,12 +12430,30 @@ void weapon_launch_tests() {
                r.pos[0] == -123456789 && r.wvel[1] == 6000 && r.flags == kLaunchGuided && r.weapon[23] == '\0' &&
                std::strlen(r.weapon) == 23 && decode(b, n - 1, r) == Status::Truncated,
            "launch: 80 bytes, the weapon's name always terminated, the sender's weapon id kept");
-    expect(launch_role(false, true, true, true) == LaunchRole::Visual &&
-               launch_role(true, true, false, false) == LaunchRole::LiveNative &&
-               launch_role(true, false, true, true) == LaunchRole::LiveSpawn &&
-               launch_role(true, false, true, false) == LaunchRole::Visual &&
-               launch_role(true, false, false, false) == LaunchRole::Visual,
+    expect(launch_role(false, true, true, true, false) == LaunchRole::Visual &&
+               launch_role(true, true, false, false, false) == LaunchRole::LiveNative &&
+               launch_role(true, false, true, true, false) == LaunchRole::LiveSpawn &&
+               launch_role(true, false, true, false, false) == LaunchRole::Visual &&
+               launch_role(true, false, false, false, false) == LaunchRole::Visual,
            "launch: a guided missile is live only on its target's PC (our jet, or the host's own object), else visual");
+    {
+        WeaponLaunchMsg none{}, placed{}, keyed{};
+        none.flags = kLaunchGuided;
+        placed.flags = kLaunchGuided | kLaunchPlacedTarget;
+        keyed.flags = kLaunchGuided;
+        keyed.target_kind = 2;
+        bool others = false;
+        for (int type = 0; type <= 13; ++type) others = others || (type != 9 && launch_searches(none, type));
+        expect(launch_searches(none, 9) && !others, "launch: only an anti-radiation missile (type 9) searches without a target");
+        expect(!launch_searches(placed, 9) && !launch_searches(keyed, 9),
+               "launch: an anti-radiation missile with a target, placed scenery included, does not count as searching");
+        const LaunchRole host = launch_role(true, false, true, false, true);
+        const LaunchPlan plan = launch_plan(host, true, true);
+        expect(host == LaunchRole::LiveSpawn && plan.spawn && plan.live &&
+                   launch_role(true, false, false, false, true) == LaunchRole::Visual &&
+                   launch_role(false, false, true, false, true) == LaunchRole::Visual,
+               "launch: a searching missile is live on the host only, a display copy on a client");
+    }
     expect(!own_launch_stays_live(true, true, true) && own_launch_stays_live(true, true, false) &&
                own_launch_stays_live(false, true, true) && own_launch_stays_live(true, false, true),
            "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
