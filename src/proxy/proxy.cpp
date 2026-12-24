@@ -65,6 +65,7 @@ bool init() {
             LOG("proxy: real winmm.dll lacks export '%s' (ordinal %u)", e.name, e.ordinal);
         }
     }
+    // The installer knows our DLL by this text (ModInstaller.IsOurDll, Test-OurDll in scripts/common.ps1): do not reword it.
     LOG("proxy: forwarded %d/%d winmm exports", WINMM_EXPORT_COUNT - missing, WINMM_EXPORT_COUNT);
     return true;
 }
