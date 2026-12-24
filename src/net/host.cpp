@@ -16,6 +16,7 @@
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
 #include "hooks/terrain_export.h"
+#include "hooks/world_logic.h"
 #include "log.h"
 #include "net/host_core.h"
 #include "net/host_session.h"
@@ -688,7 +689,17 @@ void handle_message(const HostEvent& e, void* player, double now) {
         // A client's weapon release: replayed here, and on to the other clients.
         if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) {
             net::WeaponLaunchMsg wl;
-            if (net::decode(e.data, e.len, wl) == net::Status::Ok) hits_note_launch(slot, wl.weapon_id);
+            if (net::decode(e.data, e.len, wl) != net::Status::Ok) return;
+            // Only from the sender's own jet: another shooter is not replayed, credited or passed on.
+            const void* shooter = world_object_of_key(wl.shooter_kind, wl.shooter_a, wl.shooter_b, nullptr);
+            if (!shooter || shooter != g_av[slot].h.obj) {
+                static uint64_t refused = 0;
+                if (log_milestone(++refused))
+                    LOG("net: client %d's launch names a shooter that is not its jet; dropped (%llu so far)", slot + 1,
+                        static_cast<unsigned long long>(refused));
+                return;
+            }
+            hits_note_launch(slot, wl.weapon_id);
             weapons_apply_launch(e.data, e.len, now);
             for (int s = 0; s < net::kMaxClients; ++s)
                 if (s != slot && g_av[s].active && !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, e.data, e.len, true))
