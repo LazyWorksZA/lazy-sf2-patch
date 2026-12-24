@@ -5,8 +5,10 @@
 #include <MinHook.h>
 
 #include <atomic>
+#include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <string>
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
@@ -28,8 +30,6 @@ bool g_flag = false;  // the newest roster: pilots use the host's difficulty
 bool g_have = false;
 hd::Block g_host;
 hd::Swap g_swap;
-wchar_t g_own[10][16];  // the pilot's own values as the tree held them (text)
-bool g_missing[10];
 std::atomic<DWORD> g_apply_tid{0};
 std::atomic<DWORD> g_menu_tid{0};  // the menu thread, as seen by the screen open detour and the host refresh (a host has no g_apply_tid)
 std::atomic<bool> g_active{false};  // mirrors g_swap.active(), readable from any thread
@@ -50,13 +50,16 @@ bool hook_present(const BYTE* target) {
     }
 }
 
-/// <summary>Writes the pilot's own values into an ini object; true when every write took.</summary>
-bool write_own(void* ini) {
-    bool all = true;
-    for (int i = 0; i < 10; ++i)
-        all = opt::ini_set(ini, hd::kSection, hd::kKeys[i], g_missing[i] ? L"0" : g_own[i]) && all;  // a missing key reads as 0
-    return all;
-}
+/// <summary>The numbers of an ini object the game handed out.</summary>
+class GameValues final : public hd::Values {
+public:
+    explicit GameValues(void* ini) : ini_(ini) {}
+    int get(const wchar_t* key, int def) override { return opt::ini_get_int(ini_, hd::kSection, key, def); }
+    void set(const wchar_t* key, int value) override { opt::ini_set_int(ini_, hd::kSection, key, value); }  // Swap reads it back
+
+private:
+    void* ini_;
+};
 
 bool g_host_flag = true;  // the host's toggle as last read (menu thread)
 uint8_t g_host_block[11] = {};  // Simulation, then the ten keys, as the host's tree held them at the last read
@@ -72,12 +75,10 @@ void refresh_host_from(void* ini) {
         logged = true;
         LOG("lobby: %ls is %ls; pilots use the host's difficulty (On)", hd::kHostFlagKey, text[0] ? text : L"missing");
     }
-    opt::ini_get(ini, hd::kSection, L"Simulation", text, _countof(text));
-    if (!hd::parse_value(text, 3, &g_host_block[0])) g_host_block[0] = 3;  // unknown preset: the label says Custom
-    for (int i = 0; i < 10; ++i) {
-        opt::ini_get(ini, hd::kSection, hd::kKeys[i], text, _countof(text));
-        if (!hd::parse_value(text, 2, &g_host_block[1 + i])) g_host_block[1 + i] = 0;  // a missing key reads as 0
-    }
+    GameValues values(ini);
+    const hd::Block b = hd::read_host(values);
+    g_host_block[0] = b.simulation;
+    std::memcpy(g_host_block + 1, b.v, sizeof(b.v));
     host_lobby_difficulty(g_host_flag, g_host_block);
 }
 
@@ -89,9 +90,8 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
     if (act.refresh_host && p && *p) refresh_host_from(*p);  // the values being saved reach the pilots (a host changed them in Options)
     if (act.restore_own) {
         if (GetCurrentThreadId() == g_apply_tid.load()) {
-            if (p && *p && write_own(*p)) {
-                hd::Block own;
-                g_swap.restore(&own);
+            GameValues values(p ? *p : nullptr);
+            if (p && *p && g_swap.restore(values)) {
                 g_active.store(false);
                 g_deferred.store(nullptr);
                 LOG("difficulty: own values back (save)");
@@ -100,7 +100,8 @@ int __fastcall h_save(void* opt, void* edx, void** p) {
             }
         } else {
             // The caller holds the acquired tree; the menu thread clears g_swap/g_active at its next restore point.
-            const bool wrote = p && *p && write_own(*p);
+            GameValues values(p ? *p : nullptr);
+            const bool wrote = p && *p && g_swap.write_own(values);
             static std::atomic<bool> logged{false};
             if (!logged.exchange(true))
                 LOG("difficulty: Options.ini saved off the menu thread while the host's values are in; own values %s",
@@ -129,6 +130,18 @@ bool save_hook_ready() {
                        reinterpret_cast<void**>(&o_save), "Options.ini save (own difficulty goes in first)"))
         state = 1;
     return state > 0;
+}
+
+/// <summary>" Key=value" for each of the ten values as read back, or only for those that did not take.</summary>
+std::string key_list(const hd::Swapped& r, bool failed_only) {
+    std::string out;
+    char item[48];
+    for (int i = 0; i < 10; ++i) {
+        if (failed_only && !(r.failed & (1u << i))) continue;
+        std::snprintf(item, sizeof(item), " %ls=%d", hd::kKeys[i], r.in_tree[i]);
+        out += item;
+    }
+    return out;
 }
 
 void __fastcall h_unload(void* self, void* edx) {
@@ -182,25 +195,21 @@ void host_difficulty_apply_for_flight() {
         LOG("difficulty: Options.ini not available; the pilot's own values stay");
         return;
     }
+    GameValues values(t.ini());
     if (!g_swap.active()) {
-        hd::Block own;
-        for (int i = 0; i < 10; ++i) {
-            t.get(hd::kSection, hd::kKeys[i], g_own[i], _countof(g_own[i]));
-            g_missing[i] = g_own[i][0] == L'\0';
-            wchar_t* end = nullptr;
-            const long v = g_missing[i] ? 0 : std::wcstol(g_own[i], &end, 10);
-            own.v[i] = static_cast<uint8_t>(v < 0 ? 0 : v > 2 ? 2 : v);
-        }
-        g_swap.apply(own, g_host);
+        g_swap.keep_own(values);
         g_apply_tid.store(GetCurrentThreadId());
         g_active.store(true);
         g_deferred.store(nullptr);
     }
-    for (int i = 0; i < 10; ++i) {
-        const wchar_t text[2] = {static_cast<wchar_t>(L'0' + g_host.v[i]), L'\0'};
-        t.set(hd::kSection, hd::kKeys[i], text);
+    const hd::Swapped r = g_swap.write_host(values, g_host);
+    g_active.store(g_swap.active());
+    if (r.ok()) {
+        LOG("difficulty: host's values for this flight (Simulation=%d; in the tree:%s)", g_host.simulation, key_list(r, false).c_str());
+        return;
     }
-    LOG("difficulty: host's values for this flight (Simulation=%d)", g_host.simulation);
+    LOG("difficulty: host's values not all written (still:%s); %s", key_list(r, true).c_str(),
+        r.own_back ? "the pilot's own values are back for this flight" : "the pilot's own could not go back either, tried again at the next restore point");
 }
 
 void host_difficulty_restore(const char* where) {
@@ -216,12 +225,11 @@ void host_difficulty_restore(const char* where) {
         LOG("difficulty: own values not restored (%s): Options.ini not available", where);
         return;
     }
-    if (!write_own(t.ini())) {
+    GameValues values(t.ini());
+    if (!g_swap.restore(values)) {
         LOG("difficulty: own values not fully restored (%s); tried again at the next restore point", where);
         return;
     }
-    hd::Block own;
-    g_swap.restore(&own);
     g_active.store(false);
     LOG("difficulty: own values back (%s)", where);
 }

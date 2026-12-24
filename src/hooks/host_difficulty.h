@@ -56,19 +56,6 @@ inline bool parse_host_flag(const wchar_t* text, bool* valid) {
     return ok ? text[0] == L'1' : true;
 }
 
-/// <summary>An Options.ini number 0..max_value; false (out untouched) when missing, not a plain number or too big.</summary>
-inline bool parse_value(const wchar_t* text, unsigned max_value, uint8_t* out) {
-    if (!text || !text[0] || !out) return false;
-    unsigned v = 0;
-    for (const wchar_t* c = text; *c; ++c) {
-        if (*c < L'0' || *c > L'9' || v > 255) return false;
-        v = v * 10 + static_cast<unsigned>(*c - L'0');
-    }
-    if (v > max_value) return false;
-    *out = static_cast<uint8_t>(v);
-    return true;
-}
-
 /// <summary>The toggle's text: the label, with the blue tick (or brackets, without the font's glyphs) when On.</summary>
 inline std::wstring toggle_text(bool on, bool font_has_glyphs) {
     const std::wstring label = L"Pilots use my difficulty";
@@ -89,28 +76,77 @@ struct SaveAction {
 };
 inline SaveAction save_action(bool swap_active, bool hosting_lobby, bool on_menu_thread) { return {swap_active, hosting_lobby && on_menu_thread}; }
 
-/// <summary>Keeps the pilot's own values while the host's are in the tree.</summary>
+/// <summary>The [GameplayOptions] numbers of an Options.ini tree. Never read or write these keys as text, not even once.
+/// See lazy-sf2-recon: recon-notes §47.6.</summary>
+class Values {
+public:
+    virtual int get(const wchar_t* key, int def) = 0;
+    virtual void set(const wchar_t* key, int value) = 0;
+
+protected:
+    ~Values() = default;
+};
+
+/// <summary>The host's Simulation and ten values for the roster: an unknown Simulation counts as Custom, any other odd or missing value as 0.</summary>
+inline Block read_host(Values& ini) {
+    Block b;
+    const int sim = ini.get(L"Simulation", 3);
+    b.simulation = static_cast<uint8_t>(sim < 0 || sim > 3 ? 3 : sim);
+    for (int i = 0; i < 10; ++i) {
+        const int v = ini.get(kKeys[i], 0);
+        b.v[i] = static_cast<uint8_t>(v < 0 || v > 2 ? 0 : v);
+    }
+    return b;
+}
+
+/// <summary>How a swap went.</summary>
+struct Swapped {
+    unsigned failed = 0;    // bit i: the host's value for kKeys[i] did not take
+    bool own_back = false;  // after a failure: the pilot's own values are all back
+    int in_tree[10] = {};   // the ten values read back after the host's were written
+    bool ok() const { return failed == 0; }
+};
+
+/// <summary>Keeps the pilot's own values while the host's are in the tree. Every write is checked by reading it back.</summary>
 class Swap {
 public:
-    /// <summary>Stores own; true only when no swap was active (a second apply keeps the first own values).</summary>
-    bool apply(const Block& own, const Block& host) {
-        (void)host;
-        if (active_) return false;
-        own_ = own;
+    /// <summary>Stores the pilot's own values (a missing key reads as 0); no-op while a swap is active, so the first ones stay.</summary>
+    void keep_own(Values& ini) {
+        if (active_) return;
+        for (int i = 0; i < 10; ++i) own_[i] = ini.get(kKeys[i], 0);
         active_ = true;
-        return true;
     }
-    /// <summary>True once per apply, with the stored own values.</summary>
-    bool restore(Block* own_out) {
-        if (!active_) return false;
-        active_ = false;
-        if (own_out) *own_out = own_;
-        return true;
+    /// <summary>Writes the host's values, after keep_own. If one does not take, the pilot's own go back; the swap stays active only if that fails too.</summary>
+    Swapped write_host(Values& ini, const Block& host) {
+        Swapped r;
+        for (int i = 0; i < 10; ++i) {
+            r.in_tree[i] = put(ini, i, host.v[i]);
+            if (r.in_tree[i] != host.v[i]) r.failed |= 1u << i;
+        }
+        if (!r.ok()) r.own_back = restore(ini);
+        return r;
+    }
+    /// <summary>Writes the pilot's own values and leaves the swap active; true when every value took.</summary>
+    bool write_own(Values& ini) const {
+        bool all = true;
+        for (int i = 0; i < 10; ++i) all = put(ini, i, own_[i]) == own_[i] && all;
+        return all;
+    }
+    /// <summary>Puts the pilot's own values back and ends the swap; false (still active) when one did not take. True when no swap is active.</summary>
+    bool restore(Values& ini) {
+        if (active_ && write_own(ini)) active_ = false;
+        return !active_;
     }
     bool active() const { return active_; }
 
 private:
-    Block own_;
+    /// <summary>Writes kKeys[i] and returns what the tree holds afterwards.</summary>
+    static int put(Values& ini, int i, int value) {
+        ini.set(kKeys[i], value);
+        return ini.get(kKeys[i], 0);
+    }
+
+    int own_[10] = {};
     bool active_ = false;
 };
 

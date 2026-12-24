@@ -8,6 +8,8 @@ namespace {
 
 constexpr DWORD kIniGetStringRva = 0x11d20;  // ini GetString(section, key, default, out, size, mode)
 constexpr DWORD kIniSetStringRva = 0x117d0;  // ini SetString(section, key, value)
+constexpr DWORD kIniGetIntRva = 0x11c20;     // ini GetInt(section, key, default)
+constexpr DWORD kIniSetIntRva = 0x11570;     // ini SetInt(section, key, value)
 constexpr int kOptAcquire = 0x08 / 4;        // bool Acquire(ini** out)
 constexpr int kOptRelease = 0x0c / 4;        // void Release(ini** p)
 constexpr int kOptReleaseSave = 0x10 / 4;    // int Release(ini** p), writing Options.ini first
@@ -18,6 +20,9 @@ using IniGetString_t = void(__fastcall*)(void* ini, void* edx, const wchar_t* se
                                          const wchar_t* def, wchar_t* out, size_t n, int mode);
 using IniSetString_t = int(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key,
                                         const wchar_t* value);
+
+using IniGetInt_t = int(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key, int def);
+using IniSetInt_t = int(__fastcall*)(void* ini, void* edx, const wchar_t* section, const wchar_t* key, int value);
 
 /// <summary>The OPT service object if the exe is the expected build and the object is as analysed, else nullptr.</summary>
 void* opt_object() {
@@ -59,6 +64,16 @@ void Tree::get(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t 
 bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
     if (!ini) return false;
     return reinterpret_cast<IniSetString_t>(at_rva(GetModuleHandleW(nullptr), kIniSetStringRva))(ini, nullptr, section, key, value) != 0;
+}
+
+int ini_get_int(void* ini, const wchar_t* section, const wchar_t* key, int def) {
+    if (!ini) return def;
+    return reinterpret_cast<IniGetInt_t>(at_rva(GetModuleHandleW(nullptr), kIniGetIntRva))(ini, nullptr, section, key, def);
+}
+
+bool ini_set_int(void* ini, const wchar_t* section, const wchar_t* key, int value) {
+    if (!ini) return false;
+    return reinterpret_cast<IniSetInt_t>(at_rva(GetModuleHandleW(nullptr), kIniSetIntRva))(ini, nullptr, section, key, value) != 0;
 }
 
 bool Tree::set(const wchar_t* section, const wchar_t* key, const wchar_t* value) {
