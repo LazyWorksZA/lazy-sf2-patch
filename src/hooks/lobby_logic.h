@@ -69,4 +69,11 @@ inline std::wstring plt_callsign(const uint8_t* d, size_t n) {
     return callsign;
 }
 
+/// <summary>The connect screen's refusal for a host of another protocol version; null when host is ours or was not seen (0).</summary>
+inline const wchar_t* version_refusal_text(uint8_t host, uint8_t ours) {
+    if (host == 0 || host == ours) return nullptr;
+    return host > ours ? L"Cannot connect: the host has a newer version of the mod."
+                       : L"Cannot connect: the host has an older version of the mod.";
+}
+
 }  // namespace LazyWorks::SF2Patch::hooks

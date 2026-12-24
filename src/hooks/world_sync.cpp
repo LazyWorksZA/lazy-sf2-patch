@@ -4494,6 +4494,7 @@ bool world_route_refusal(net::RouteResult* result, uint32_t* base_seq) {
 int world_own_seat() { return g_seat; }
 
 bool world_fetch_wrong_password() { return g_fetch && g_fetch->wrong_password(); }
+uint8_t world_fetch_host_version() { return g_fetch ? g_fetch->host_version() : 0; }
 
 uint32_t world_lobby_hash() { return g_lobby_hash; }
 

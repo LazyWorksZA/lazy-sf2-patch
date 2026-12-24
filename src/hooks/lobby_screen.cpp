@@ -453,6 +453,9 @@ void connect_frame() {
     if (net_session_wrong_password()) {
         LOG("lobby: the host refused the session password");
         fail = L"Cannot connect: wrong password.";
+    } else if (const uint8_t theirs = net_session_host_version(); (fail = version_refusal_text(theirs, net::kVersion))) {
+        LOG("lobby: the host speaks protocol v%u (this client is v%u); the join is abandoned", static_cast<unsigned>(theirs),
+            static_cast<unsigned>(net::kVersion));
     } else if (net_session_host_unknown()) {
         LOG("lobby: the host's name did not resolve");
         fail = L"Cannot connect: couldn't find the host. Check the address.";
@@ -847,6 +850,11 @@ void session_frame() {
             g_refusal_shown = true;
             LOG("lobby: the host refused the session password");
             set_status(L"Wrong session password. Leave, and type the host's password.");
+        } else if (const uint8_t theirs = net_session_host_version(); version_refusal_text(theirs, net::kVersion)) {
+            g_refusal_shown = true;
+            LOG("lobby: the host now speaks protocol v%u (this client is v%u)", static_cast<unsigned>(theirs),
+                static_cast<unsigned>(net::kVersion));
+            set_status(version_refusal_text(theirs, net::kVersion));
         } else if (net_session_host_unknown()) {
             g_refusal_shown = true;
             LOG("lobby: the host's name did not resolve");

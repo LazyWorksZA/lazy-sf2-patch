@@ -530,8 +530,12 @@ bool net_session_join(const char* host, uint16_t port, const char* callsign, con
                       std::string* why);
 /// <summary>A joined session's mission fetch was refused for the password. Menus.</summary>
 bool net_session_wrong_password();
+/// <summary>A joined session's mission fetch met a host of another protocol version: that version, else 0. Menus.</summary>
+uint8_t net_session_host_version();
 /// <summary>world_sync.cpp: the mission fetch was refused for the password.</summary>
 bool world_fetch_wrong_password();
+/// <summary>world_sync.cpp: the host's protocol version the mission fetch met, when it is not ours; else 0.</summary>
+uint8_t world_fetch_host_version();
 /// <summary>world_sync.cpp: the mission fetch could not find the host (its name did not resolve).</summary>
 bool world_fetch_host_unknown();
 /// <summary>A joined session cannot find its host. Menus.</summary>

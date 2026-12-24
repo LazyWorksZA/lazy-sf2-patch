@@ -4870,6 +4870,16 @@ void lobby_splice_tests() {
 }
 
 void lobby_logic_tests() {
+    {
+        using LazyWorks::SF2Patch::hooks::version_refusal_text;
+        expect(!version_refusal_text(0, 26) && !version_refusal_text(26, 26), "version refusal: none for no or the same version");
+        const wchar_t* newer = version_refusal_text(27, 26);
+        const wchar_t* older = version_refusal_text(25, 26);
+        expect(newer && !std::wcscmp(newer, L"Cannot connect: the host has a newer version of the mod."),
+               "version refusal: a newer host");
+        expect(older && !std::wcscmp(older, L"Cannot connect: the host has an older version of the mod."),
+               "version refusal: an older host");
+    }
     tprintf("lobby logic\n");
     {  // the player's own cockpit look read from the view, no hook
         using namespace LazyWorks::SF2Patch::hooks::pilot_look;
@@ -5410,6 +5420,39 @@ void session_password_tests() {
         ff.stop();
         fh.stop();
     }
+
+    // A host of another protocol version: the fetch names that version and takes nothing.
+    expect(enet_initialize() == 0, "enet_initialize");  // the cores above have released it
+    for (const uint8_t theirs : {static_cast<uint8_t>(kVersion + 1), static_cast<uint8_t>(kVersion - 1)}) {
+        ENetAddress local{};
+        enet_address_set_host(&local, "127.0.0.1");
+        ENetHost* other = enet_host_create(&local, 1, 2, 0, 0);
+        ENetAddress bound{};
+        if (!other || enet_socket_get_address(other->socket, &bound) != 0) {
+            expect(false, "the other-version host starts");
+            if (other) enet_host_destroy(other);
+            continue;
+        }
+        MissionFetch vf;
+        vf.start("127.0.0.1", bound.port, 0x5bu, test_auth(), nullptr, 200);
+        for (int i = 0; i < 600 && !vf.host_version(); ++i) {
+            ENetEvent in;
+            while (enet_host_service(other, &in, 5) > 0) {
+                if (in.type == ENET_EVENT_TYPE_CONNECT) {
+                    uint8_t d[sizeof(AuthChallengeMsg)];
+                    const size_t n = encode(AuthChallengeMsg{}, d, sizeof(d));
+                    d[2] = theirs;
+                    enet_peer_send(in.peer, 0, enet_packet_create(d, n, ENET_PACKET_FLAG_RELIABLE));
+                }
+                if (in.type == ENET_EVENT_TYPE_RECEIVE) enet_packet_destroy(in.packet);
+            }
+        }
+        expect(vf.host_version() == theirs && !vf.wrong_password() && !vf.take(&packed, &o),
+               "a fetch from a host of another version names that version");
+        vf.stop();
+        enet_host_destroy(other);
+    }
+    enet_deinitialize();
 }
 
 void fetch_lookup_tests() {

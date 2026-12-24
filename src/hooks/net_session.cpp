@@ -115,6 +115,7 @@ void apply_trackers() {
 
 NetRole net_session_role() { return g_role.load(); }
 bool net_session_wrong_password() { return g_role.load() == NetRole::Client && world_fetch_wrong_password(); }
+uint8_t net_session_host_version() { return g_role.load() == NetRole::Client ? world_fetch_host_version() : 0; }
 bool net_session_host_unknown() { return g_role.load() == NetRole::Client && world_fetch_host_unknown(); }
 bool net_session_wanted() { return g_role.load() != NetRole::None; }
 
