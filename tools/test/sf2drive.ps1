@@ -8,7 +8,7 @@
   focuses the taskbar so the game loses focus. 'shot' saves a full-size PNG of the game's monitor, plus <name>-small.png at 1280 px wide.
   'key' takes a key or a chord (shift+f5, ctrl+shift+t): modifiers go down in order, then the key, then release in reverse.
   'hold' holds a chord down for -Ms (default 1500) and, with -Out, takes the screenshot while it is held.
-  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace, equals, minus.
+  Key names: a-z, 0-9, f1-f12, numpad0-numpad9, numpadperiod, numpadminus, numpadplus, lshift, lctrl, lalt (shift, ctrl, alt are aliases), esc, enter, space, tab, arrows, backspace, backslash, semicolon, equals, minus.
   This sends input to the desktop session, so use it only with the user's OK. When DxvkLogs is set,
   'start' turns on DXVK's log (written there) and HUD.
 
@@ -110,7 +110,7 @@ function Get-GameWindow {
     $p.Refresh(); return $p.MainWindowHandle
 }
 
-$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E; equals = 0x0D; minus = 0x0C
+$scan = @{ esc = 0x01; enter = 0x1C; space = 0x39; tab = 0x0F; up = 0x48; down = 0x50; left = 0x4B; right = 0x4D; backspace = 0x0E; equals = 0x0D; minus = 0x0C; backslash = 0x2B; semicolon = 0x27
            f1 = 0x3B; f2 = 0x3C; f3 = 0x3D; f4 = 0x3E; f5 = 0x3F; f6 = 0x40; f7 = 0x41; f8 = 0x42; f9 = 0x43; f10 = 0x44; f11 = 0x57; f12 = 0x58
            lshift = 0x2A; lctrl = 0x1D; lalt = 0x38; numpadperiod = 0x53; numpadminus = 0x4A; numpadplus = 0x4E
            '1' = 0x02; '2' = 0x03; '3' = 0x04; '4' = 0x05; '5' = 0x06; '6' = 0x07; '7' = 0x08; '8' = 0x09; '9' = 0x0A; '0' = 0x0B
@@ -205,7 +205,7 @@ function Get-Screen {   # 'main', 'single', 'hangar', 'debrief' or 'other'
     $f = Get-Frame
     try {
         if ((Count-Tan $f 850 215 1130 260) -gt 150) { return 'main' }       # "Instant Action"
-        if ((Count-Tan $f 1040 100 1165 125) -gt 60) { return 'single' }     # "Load Mission" tab
+        if ((Count-Tan $f 1040 100 1165 125) -gt 60 -or (Count-Tan $f 750 100 885 125) -gt 60) { return 'single' }   # "Load Mission" or "Create Mission" tab (the selected one is blue)
         if ((Count-Tan $f 100 565 180 588) -gt 60) { return 'hangar' }       # "Loadout"
         if ((Count-Tan $f 520 100 580 125) -gt 8 -or (Count-Tan $f 55 640 110 662) -gt 30) { return 'debrief' }   # "Stats" tab or "Refly" (Exit shares Refly's spot, but its screens match first)
         return 'other'

@@ -81,6 +81,25 @@ inline void set_key(std::wstring& t, size_t begin, size_t end, const std::wstrin
     t.insert(end, line);
 }
 
+/// <summary>A registered popup: its section, its ini text for the MenuSystem.ini splice, and whether it comes from an archive instead
+/// (the lobby cat serves its file, so it adds nothing to the splice).</summary>
+struct PopupText {
+    std::wstring section;
+    std::wstring ini;
+    bool archive;
+};
+
+/// <summary>The text mod_screen splices into MenuSystem.ini: the ini of every registered popup that is not an archive's, in order.</summary>
+inline std::wstring splice_text(const std::vector<PopupText>& entries) {
+    std::wstring all;
+    for (const PopupText& e : entries) {
+        if (e.archive || e.ini.empty()) continue;
+        all += e.ini;
+        if (all.back() != L'\n') all += L"\r\n";
+    }
+    return all;
+}
+
 }  // namespace detail
 
 /// <summary>

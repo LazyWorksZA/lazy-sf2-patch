@@ -16,6 +16,7 @@ Rules first (AGENTS.md): logs hold host names, user paths and Windows user names
   It shows every jet as the host drew it, so it measures how remote jets looked on the host.
 - Note each log's first line: the build date and the exe path tell which PC and which build it is.
   Every PC must be on the same build (the lobby refuses others: "protocol vN; this build reads vM").
+  Multiplayer lines come from the netcode DLL (`Core\LazySF2PatchNet.dll`, loaded for the visit to the Multiplayer screens and unloaded at the main menu: `netdll: multiplayer is on`, `netdll: ExitDLL`); a log with no `netdll:` line means it never loaded (the button gate line `menu: Multiplayer button left hidden: ...` says why).
 
 ## 2. Line up the clocks
 

@@ -9,6 +9,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/player_epoch.h"
 #include "log.h"
 
@@ -94,10 +95,12 @@ void apply_player(const PlayerCtx& c) {
             // new player.
             LOG("sim: player lost (destroyed); a new player was chosen");
         }
-        if (c.seq != g_pe.cur_seq) g_player_step = 0;
+        if (c.seq != g_pe.cur_seq) {
+            g_player_step = 0;
+            g_jet.reset();  // the last jet's end is not this one's
+        }
         g_player = c.obj;
         g_pe.on_found(c.seq);  // the tracker logs "player chosen"
-        if (c.seq != g_pe.cur_seq) g_jet.reset();
         return;
     }
     g_player = nullptr;
@@ -162,7 +165,9 @@ void run_clock_callbacks(float dt) {
 // The player is cached from the tracker's is_player flag and never replaced by another aircraft. Re-check it under
 // the probe lock only when needed (once per second, destroy generation changed, or it stopped stepping), throttled.
 void __fastcall h_Update(void* self, void* edx, float dt) {
+    DetourGuard guard;
     o_Update(self, edx, dt);
+    if (guard.closing()) return;
     const bool on_pass = g_clock_on_pass.load(std::memory_order_relaxed);
     bool is_player = false;
     if (self == g_player && self) {
@@ -201,10 +206,12 @@ void __fastcall h_Update(void* self, void* edx, float dt) {
 
 // The ObjectManager Update pass: once per simulation step, whether or not the player's jet still steps.
 void __fastcall h_Pass(void* self, void* edx, float dt) {
+    DetourGuard guard;
     o_Pass(self, edx, dt);
+    if (guard.closing()) return;
     if (!g_clock_on_pass.load(std::memory_order_relaxed)) return;
-    // Only in a flight: a player was found since the table last emptied (or has been lost in it).
-    if (!g_player && !g_pe.lost) return;
+    // Only in a flight: a player is cached, or one was lost or the table emptied since one was found (the clock goes on until the next is found).
+    if (!g_pe.in_flight(g_player != nullptr)) return;
     const ULONGLONG now = GetTickCount64();
     if (g_player) {
         const uint32_t gen = g_aircraft_generation.load(std::memory_order_acquire);
@@ -223,10 +230,14 @@ void sim_player_retarget() {
     g_pe.retarget();
     g_last_validate = 0;
 }
+void sim_player_flight_end() {
+    g_player = nullptr;
+    g_pe.on_flight_end();
+    g_last_validate = 0;
+}
 uint32_t sim_player_epoch() { return g_pe.epoch; }
 uint32_t sim_player_change_epoch() { return g_pe.change; }
 double sim_game_time() { return g_game_time; }
-uint64_t sim_step_count() { return g_steps; }
 
 bool sim_register_step_callback(SimStepCallback cb) {
     if (!cb) return false;
@@ -259,12 +270,19 @@ bool sim_register_clock_callback(SimClockCallback cb) {
 
 void sim_set_run_active(bool active) { g_run_active.store(active, std::memory_order_relaxed); }
 
+void sim_clear_callbacks() {
+    g_run_active.store(false, std::memory_order_relaxed);
+    g_callback_count.store(0, std::memory_order_release);
+    g_clock_callback_count.store(0, std::memory_order_release);
+    for (auto& c : g_callbacks) c.store(nullptr);
+    for (auto& c : g_clock_callbacks) c.store(nullptr);
+}
+
 namespace {
 void pass_remove() {
     g_clock_on_pass.store(false);
     if (g_pass_module) {
-        MH_STATUS s = MH_RemoveHook(at_rva(g_pass_module, kPassRva));
-        (void)s;  // MH_ERROR_NOT_CREATED is expected
+        mp_hook_remove(L"ObjectManager.dll", g_pass_module, at_rva(g_pass_module, kPassRva));  // not created is expected
         g_pass_module = nullptr;
     }
 }
@@ -278,8 +296,8 @@ bool pass_install() {
         LOG("sim: ObjectManager Update pass: unexpected prologue; the pass hook is disabled");
         return false;
     }
-    if (!create_and_enable(at_rva(m, kPassRva), reinterpret_cast<void*>(&h_Pass), reinterpret_cast<void**>(&o_Pass),
-                           "ObjectManager Update pass")) {
+    if (!mp_hook_create(L"ObjectManager.dll", m, at_rva(m, kPassRva), reinterpret_cast<void*>(&h_Pass),
+                        reinterpret_cast<void**>(&o_Pass), "ObjectManager Update pass")) {
         return false;
     }
     g_pass_module = m;
@@ -289,8 +307,9 @@ bool pass_install() {
 }  // namespace
 
 bool sim_install(HMODULE aircraft_dll) {
-    const bool ok = create_and_enable(at_rva(aircraft_dll, kUpdateRva), reinterpret_cast<void*>(&h_Update),
-                                      reinterpret_cast<void**>(&o_Update), "AircraftObject Update");
+    const bool ok = mp_hook_create(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, kUpdateRva),
+                                   reinterpret_cast<void*>(&h_Update), reinterpret_cast<void**>(&o_Update),
+                                   "AircraftObject Update");
     if (!ok) return false;
     static bool logged = false;
     const bool on_pass = pass_install();
@@ -304,8 +323,7 @@ bool sim_install(HMODULE aircraft_dll) {
 }
 
 void sim_remove(HMODULE aircraft_dll) {
-    MH_STATUS s = MH_RemoveHook(at_rva(aircraft_dll, kUpdateRva));
-    (void)s;  // MH_ERROR_NOT_CREATED is expected
+    mp_hook_remove(L"AircraftObject.dll", aircraft_dll, at_rva(aircraft_dll, kUpdateRva));  // not created is expected
     pass_remove();
 }
 

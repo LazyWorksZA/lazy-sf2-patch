@@ -16,25 +16,36 @@ inline constexpr wchar_t kLobbyScreen[] = L"NetworkConnectScreen";
 /// <summary>The lobby's screens while hosting and while joined (same menu code, see lobby_screen.cpp).</summary>
 inline constexpr wchar_t kLobbyHostScreen[] = L"LazyLobbyHostScreen";
 inline constexpr wchar_t kLobbyJoinScreen[] = L"LazyLobbyJoinScreen";
+/// <summary>The lobby's Hangar (own screen on the stock Hangar's menu code), and the alias of the host screen its Done button opens: the
+/// menu code tells the alias from the host screen by the name it was opened under (lobby_alias_of).</summary>
+inline constexpr wchar_t kLobbyHangarScreen[] = L"LazyLobbyHangarScreen";
+inline constexpr wchar_t kLobbyHostDoneScreen[] = L"LazyLobbyHostDoneScreen";
+/// <summary>The lobby's Debrief after a flight: our own screens (host and pilot) on the stock Debrief's menu code, whose [Navigation] leads
+/// Exit, Refly and the Award screen back to the lobby. The stock Debrief's open turns into one of them (lobby_debrief_screen).</summary>
+inline constexpr wchar_t kLobbyDebriefHostScreen[] = L"LazyLobbyDebriefHostScreen";
+inline constexpr wchar_t kLobbyDebriefJoinScreen[] = L"LazyLobbyDebriefJoinScreen";
+/// <summary>The lobby's Loadout: our own screen on the stock Loadout's menu code and the stock screen file's items, Fly parked. The Hangar and the
+/// briefing open it by name.</summary>
+inline constexpr wchar_t kLobbyLoadoutScreen[] = L"LazyLobbyLoadoutScreen";
+/// <summary>The host's Single Mission: our own screen on the stock screen's menu code and items, Cancel back to the host screen and Accept to the
+/// lobby's Hangar. The stock Single Mission's open turns into it while a lobby is hosted (lobby_single_mission_screen).</summary>
+inline constexpr wchar_t kLobbySingleMissionScreen[] = L"LazyLobbySingleMissionScreen";
 /// <summary>The briefing: one screen (opened by "Briefing..." on the host and join screens) with the map, the flights, the legs and
 /// the loadout. Boards 20 and 21 of the lobby briefing v2 design.</summary>
 inline constexpr wchar_t kLobbyBriefScreen[] = L"LazyLobbyBriefScreen";
+/// <summary>The host's briefing: the same layout under its own name, so the game draws the Ready item's tooltip as Done (own text file, own info key).</summary>
+inline constexpr wchar_t kLobbyBriefHostScreen[] = L"LazyLobbyBriefHostScreen";
 /// <summary>The briefing's edit box (board 21) and its list of changes: stock-style popups over the briefing, both spliced.</summary>
 inline constexpr wchar_t kLobbyBriefPopup[] = L"LazyLobbyBriefPopup";
 inline constexpr wchar_t kLobbyBriefChanges[] = L"LazyLobbyBriefChanges";
-/// <summary>The system-menu icon: the last item of the four full screens, dropped when MenuSystem.ini has no [SystemPopupMenu].</summary>
+/// <summary>The system-menu icon: the last item of the full screens; it opens the stock [SystemPopupMenu].</summary>
 inline constexpr wchar_t kLobbySystemMenuItem[] = L"LazyLobbySystemMenu";
-
-/// <summary>Characters of read-buffer headroom MenuSystem.ini gets (stock 0xf000), and the most the spliced lobby text may
-/// add. The game's buffer is the file plus twice the headroom in bytes; a unit test holds the splice under the budget.</summary>
-inline constexpr int kLobbyIniHeadroom = 0x1e000;
-inline constexpr int kLobbySpliceBudget = 100000;
 
 /// <summary>The initial text of items the menu code fills: a TEXT item created empty gets no text node, and one set later
 /// is created hidden (StaticText SetText copies the old node's visibility), so these start as one space.</summary>
 inline constexpr wchar_t kLobbyBlankKey[] = L"TXT_LAZY_LOBBY_BLANK";
 
-/// <summary>Our English strings, answered by the text hook (menu_hooks.cpp). Keys stay under ~31 characters.</summary>
+/// <summary>Our English strings, written into the lobby cat's .STR files by tools/lobbycat. Keys stay under ~31 characters.</summary>
 struct LobbyText {
     const wchar_t* key;
     const wchar_t* text;
@@ -71,7 +82,22 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_LOBBY_PASS_HINT", L"Required. The host sets it; players type the same."},
     {L"TXT_LAZY_LOBBY_DONE", L"Done"},
     {L"TXT_LAZY_LOBBY_DONE_INFO", L"Back to the lobby: the players get this mission."},
-    {L"TXT_LAZY_LOBBY_HANGAR_READY", L"Ready: back to the lobby."},
+    {L"TXT_LAZY_HANGAR_TITLE", L"HANGAR"},
+    {L"TXT_LAZY_HANGAR_BACK_INFO", L"Back to the previous screen."},
+    {L"TXT_LAZY_DEBRIEF_TITLE", L"DEBRIEFING"},
+    {L"TXT_LAZY_DEBRIEF_HEAD", L"Mission debrief"},
+    {L"TXT_LAZY_DEBRIEF_PAGE", L"Debrief"},
+    {L"TXT_LAZY_DEBRIEF_PAGE_INFO", L"Show the debrief."},
+    {L"TXT_LAZY_DEBRIEF_STATS", L"Stats"},
+    {L"TXT_LAZY_DEBRIEF_STATS_INFO", L"Show the weapon statistics."},
+    {L"TXT_LAZY_DEBRIEF_LOG", L"Log"},
+    {L"TXT_LAZY_DEBRIEF_LOG_INFO", L"Show the log of events."},
+    {L"TXT_LAZY_DEBRIEF_ROSTER", L"Roster"},
+    {L"TXT_LAZY_DEBRIEF_ROSTER_INFO", L"Show the pilot roster."},
+    {L"TXT_LAZY_DEBRIEF_ACCEPT", L"Accept"},
+    {L"TXT_LAZY_DEBRIEF_ACCEPT_INFO", L"Back to the lobby."},
+    {L"TXT_LAZY_DEBRIEF_SAVE_INFO", L"Save this mission."},
+    {L"TXT_LAZY_DEBRIEF_DELETE_INFO", L"Delete this mission."},
     {L"TXT_LAZY_LOBBY_ROW_INFO", L"Click a free seat to take it."},
     {L"TXT_LAZY_LOBBY_LIST_INFO", L"Click a flight to see its seats, or a pilot to open their flight."},
     {L"TXT_LAZY_LOBBY_ROW_BLANK", L"                                        "},
@@ -80,6 +106,7 @@ inline constexpr LobbyText kLobbyTexts[] = {
     {L"TXT_LAZY_BRIEF_BACK_INFO", L"Back to the lobby."},
     {L"TXT_LAZY_BRIEF_ROW_INFO", L"Click to choose."},
     {L"TXT_LAZY_BRIEF_READY_INFO", L"Tell the host you are ready to fly. Click again to cancel."},
+    {L"TXT_LAZY_BRIEF_DONE_INFO", L"Back to the lobby: the players get this mission."},  // the host's briefing names it for the Ready item
     {L"TXT_LAZY_BRIEF_READY_ON", brief::kReadyOn},
     {L"TXT_LAZY_BRIEF_HINT", L"Click a leg to select it. EDIT changes its speed, altitude or hold."},
     {L"TXT_LAZY_BRIEF_TAB_INFO", L"Show this objective's flights on the map."},
@@ -375,18 +402,6 @@ std::wstring lobby_ini_prepare(const std::wstring& raw);
 /// False for an empty file or UTF-16 of odd length.</summary>
 bool lobby_ini_decode(const std::vector<uint8_t>& bytes, std::wstring& out);
 
-/// <summary>
-/// Appends the lobby's screens (from `lobby_ini`, prepared text: see lobby_ini_prepare) to MenuSystem.ini text, with
-/// `menu_code_dll` (an absolute path) as the MenuCodeDLL of each of the four screens, and returns their item numbers in `items`
-/// (if not null). Returns false, `*why` set (if not null) and `text` untouched, if a screen is already defined, the path is
-/// not usable in an ini value, a screen section or a named item is missing, or the text is over kLobbySpliceBudget.
-/// </summary>
-bool splice_lobby_screen(std::wstring& text, const std::wstring& menu_code_dll, const std::wstring& lobby_ini, LobbyItemNumbers* items,
-                         std::wstring* why);
-
-/// <summary>Where the lobby ini text carries the path of the menu code DLL (the mod fills it in).</summary>
-inline constexpr wchar_t kLobbyMenuCodeToken[] = L"%LAZYSF2_MENU_CODE%";
-
 /// <summary>The lobby screens' ini text embedded in the DLL (src/hooks/lobby/LazySF2Lobby.ini), widened; ASCII only.</summary>
 std::wstring lobby_ini_default();
 
@@ -397,30 +412,14 @@ std::wstring lobby_popups_ini();
 /// <summary>The item numbers of the layout the last successful splice used (the default's before any). Menu thread only.</summary>
 const LobbyItemNumbers& lobby_items();
 void set_lobby_items(const LobbyItemNumbers& items);
+/// <summary>Registers the function lobby_items() calls before it answers, so the layout is ready at first use (lobby_geometry.cpp
+/// registers lobby_layout_ensure). Not set in programs that do not link it (the cat generator): they get the built-in numbers.</summary>
+void set_lobby_layout_loader(void (*loader)());
 
 /// <summary>Whether the brief screen's item (by lobby_items()) has an InfoTextStringID: the game then draws that text on the bottom
 /// line while the pointer is over it.</summary>
 bool brief_has_info_text(int item);
 
-/// <summary>
-/// SINGLEMISSIONSCREEN.INI while hosting a lobby session (L5): Cancel goes back to the host screen. The Mission Editor
-/// button stays: world_sync shares the edited mission at the editor's Accept. False (text untouched) if the file is
-/// not as expected.
-/// </summary>
-bool splice_single_mission_for_lobby(std::wstring& text);
-
-/// <summary>
-/// HANGARSCREEN.INI in a lobby session (L5, L6): Fly reads Done (host) or Ready (client), Loadout is kept,
-/// and a hidden button going back to the lobby screen is added as the next MenuItem. Returns that item's
-/// number (the Hangar hook posts it instead of Fly), or 0 and leaves the text untouched if the file is not as expected.
-/// Loadout stays, for the host and the pilots: the briefing seat (briefing_seat.cpp) points it at the pilot's flight.
-/// </summary>
-int splice_hangar_for_lobby(std::wstring& text, bool host);
-/// <summary>DEBRIEFSCREEN.INI in a lobby session (L8): Exit (the Accept button) goes back to the host or join screen,
-/// also through a hidden [LazyLobbyReturn] item (the screen's code sets Exit's destination itself); Refly and the
-/// Mission Editor are moved off the screen. Returns the hidden item's number, or 0 (text untouched) if the file is not
-/// as expected.</summary>
-int splice_debrief_for_lobby(std::wstring& text, bool host);
 /// <summary>The MenuItem number under which [screen] lists item, or 0.</summary>
 int screen_item_number(const std::wstring& text, const wchar_t* screen, const wchar_t* item);
 

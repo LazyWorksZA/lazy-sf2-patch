@@ -1,6 +1,5 @@
-// Client mode (developer tool, part of the probe): the game joins a host, moves its jet onto the host's wing, sends
-// its State, and shows the host and the other clients on AI aircraft (remote_avatar.cpp). Inert unless LAZYSF2_CONNECT
-// is set and the probe is on. Game thread only, from the step callback; the network thread (client_core.cpp) owns ENet
+// Client session (started by the lobby): the game joins a host, moves its jet onto the host's wing, sends
+// its State, and shows the host and the other clients on AI aircraft (remote_avatar.cpp). Game thread only, from the step callback; the network thread (client_core.cpp) owns ENet
 // and the clock. The decisions are in client_logic.h. See the Phase 4 plan, sections 2.2, 2.4 and 2.7.
 #include <windows.h>
 
@@ -13,6 +12,7 @@
 #include <string>
 
 #include "hooks/hooks.h"
+#include "hooks/player_epoch.h"
 #include "hooks/remote_avatar.h"
 #include "hooks/replay_math.h"
 #include "hooks/terrain_export.h"
@@ -44,17 +44,16 @@ constexpr double kParkAfter = 10.0;   // wall seconds without a State before a r
 constexpr double kShownEvery = 0.1;   // RemoteShown records per remote, host seconds (and every Snap)
 constexpr double kTakeEvery = 1.0;    // host seconds between tries to take an aircraft for a remote
 
-// Set by client_install() (LAZYSF2_CONNECT, for the process) or by a lobby session (client_session_start/stop, menus
+// Set by a lobby session (client_session_start/stop, menus
 // only: no step runs then).
 std::atomic<bool> g_enabled{false};
-bool g_from_env = false;
 net::AuthClient g_auth;  // the session password (LAZYSF2_PASSWORD or the lobby), wiped when the session ends
 char g_host[64] = {};
 uint16_t g_port = 0;
 char g_callsign[16] = "PLAYER";  // LAZYSF2_CALLSIGN, printable ASCII, at most 15 characters (the wire field)
-bool g_join_move = true;         // LAZYSF2_NET_JOIN=move (default) or none
+constexpr bool g_join_move = true;  // a joining client moves onto the host's wing
 
-// On the heap, created in client_on_modules_loaded() only when client mode is on. Never freed (as in host.cpp).
+// On the heap, created by the first lobby session. Never freed (as in host.cpp).
 ClientCore* g_core = nullptr;
 net::StreamWriter* g_stream = nullptr;
 std::atomic<bool> g_running{false};   // the step callback is registered and the objects exist
@@ -140,7 +139,7 @@ Remote* g_rm = nullptr;  // kSources entries, indexed by id
 void core_log(const char* line) { LOG("%s", line); }
 
 /// <summary>
-/// ClientCore's log (network thread). Its "connecting to" line names the address, which client_install() logged once
+/// ClientCore's log (network thread). Its "connecting to" line names the address, which the session start logged once
 /// already; during a quiet retry nothing is logged until we are welcomed (a host that refuses before the Welcome stays
 /// quiet).
 /// </summary>
@@ -412,13 +411,6 @@ void handle_welcome(void* player, const ClientEvent& e, double wall) {
     net::WelcomeMsg w;
     if (net::decode(e.data, e.len, w) != net::Status::Ok) return;
     const bool first = !g_session;
-    if (g_puppet_state.load() != 0 || replay_active()) {
-        LOG("net: client: a puppet or replay run started; leaving the session (Bye 1)");
-        g_core->bye(1);  // busy
-        g_leaving = true;
-        end_session("a puppet or replay run is active");
-        return;
-    }
     if (first && net::theatre_mismatch(g_theatre_hash, w.theatre_hash)) {
         LOG("net: client: the host flies in another theatre (its hash %08x; ours %08x, %s); leaving (Bye 5), no retry "
             "until the player changes",
@@ -591,7 +583,7 @@ void handle_state(const ClientEvent& e, double wall) {
 void handle_end(const ClientEvent& e, double wall) {
     const auto why = static_cast<net::ClientEnd>(e.reason);
     if (why == net::ClientEnd::Refused) g_blocked = true;
-    // Our own Bye (a new flight, a puppet or replay run) comes back as Left: that world is not lost.
+    // Our own Bye (a new flight) comes back as Left: that world is not lost.
     if (cl::session_end_hands_back(why == net::ClientEnd::Left ? cl::SessionEnd::Left : cl::SessionEnd::Disconnected))
         world_client_session_lost("disconnected");
     end_session("disconnected");
@@ -801,14 +793,13 @@ void avatar_step(int id, double now, double wall) {
 
 /// <summary>On the player's step with no connection: start one if it is time.</summary>
 void maybe_connect(void* /*player*/, double wall) {
-    const bool busy = g_puppet_state.load() != 0 || replay_active();
     const bool known = sim_player_known();
-    const char* why = cl::wait_reason(known, busy, g_blocked);
+    const char* why = cl::wait_reason(known, g_blocked);
     if (why != g_wait_logged) {
         g_wait_logged = why;
         if (why) LOG("net: client: waiting to connect: %s", why);
     }
-    if (!cl::connect_due(known, true, busy || g_blocked, wall, g_next_try)) return;
+    if (!cl::connect_due(known, true, g_blocked, wall, g_next_try)) return;
     g_next_try = wall + cl::kRetrySeconds;
     g_own_type[0] = 0;
     probe_with_aircraft(player_type_cb, g_own_type);
@@ -843,8 +834,11 @@ void maybe_connect(void* /*player*/, double wall) {
 }
 
 // The shared world's stream (T6): applied on the player's step, after the session's own messages.
+net::WorldPacket* g_world_buf = nullptr;  // allocated on the first pump of a session, freed by client_free_objects()
+
 void pump_world() {
-    static net::WorldPacket* buf = new (std::nothrow) net::WorldPacket[16];
+    if (!g_world_buf) g_world_buf = new (std::nothrow) net::WorldPacket[16];
+    net::WorldPacket* const buf = g_world_buf;
     if (!buf || !g_snap_ok) return;
     for (int round = 0; round < 4; ++round) {
         const size_t n = g_core->poll_world(buf, 16);
@@ -882,14 +876,17 @@ void on_clock(float /*dt*/) {
             refresh_clock(wall);
             if (player || g_session) pump(player, wall);  // a Welcome needs the jet; the rest does not
             pump_world();
-            if (g_session && world_client_tag() && player) {
-                world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
-                stores_tick(player);
-                damage_tick(player);
+            weapons_launch_tick(g_now);
+            if (g_session && world_client_tag()) {
+                if (player) {
+                    world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
+                    stores_tick(player);
+                }
+                damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
             }
         }
         if (g_disconnected && g_core->finished()) {
-            g_core->stop(false);  // the thread has cleaned up: the join returns at once
+            g_core->stop();  // the thread has cleaned up: the join returns at once
             g_link = Link::Idle;
         }
     }
@@ -926,71 +923,7 @@ void on_step(void* aircraft, float /*dt*/, bool is_player) {
     }
 }
 
-/// <summary>An environment variable as printable ASCII; false if unset, too long or not printable.</summary>
-bool env_ascii(const wchar_t* name, char* out, size_t cap) {
-    wchar_t w[96] = {};
-    const DWORD n = GetEnvironmentVariableW(name, w, 96);
-    if (n == 0 || n >= 96 || n >= cap) return false;
-    for (DWORD i = 0; i < n; ++i) {
-        if (w[i] > 0x7e || w[i] < 0x20) return false;
-        out[i] = static_cast<char>(w[i]);
-    }
-    out[n] = 0;
-    return true;
-}
-
-
-// LAZYSF2_PASSWORD as UTF-8 (the developer flows' session password), or empty.
-std::string env_password() {
-    wchar_t w[128] = {};
-    const DWORD n = GetEnvironmentVariableW(L"LAZYSF2_PASSWORD", w, 128);
-    if (n == 0 || n >= 128) return {};
-    char u[512] = {};
-    const int m = WideCharToMultiByte(CP_UTF8, 0, w, static_cast<int>(n), u, sizeof(u) - 1, nullptr, nullptr);
-    std::string s = m > 0 ? std::string(u, static_cast<size_t>(m)) : std::string();
-    net::auth_wipe(w, sizeof(w));
-    net::auth_wipe(u, sizeof(u));
-    return s;
-}
-
 }  // namespace
-
-void client_install() {
-    if (!env_set(L"LAZYSF2_CONNECT")) return;
-    if (env_set(L"LAZYSF2_HOST")) return;  // host_install() logged that both are off
-    if (!probe_output_dir()) {
-        LOG("net: client off (the probe is off: LAZYSF2_PROBE_DIR is not set or not valid)");
-        return;
-    }
-    char spec[96] = {};
-    if (!env_ascii(L"LAZYSF2_CONNECT", spec, sizeof(spec)) ||
-        !cl::parse_connect_spec(spec, g_host, sizeof(g_host), &g_port)) {
-        LOG("net: client off (LAZYSF2_CONNECT must be host:port, the host a numeric IPv4 address or a name: "
-            "100.64.0.1:7777)");
-        return;
-    }
-    wchar_t cs[32] = {};
-    const DWORD nc = GetEnvironmentVariableW(L"LAZYSF2_CALLSIGN", cs, 32);
-    if (nc > 0 && nc < 32) avatar_logic::to_ascii(g_callsign, sizeof(g_callsign), cs);
-    if (!g_callsign[0]) std::snprintf(g_callsign, sizeof(g_callsign), "PLAYER");
-    char join[16] = {};
-    if (env_ascii(L"LAZYSF2_NET_JOIN", join, sizeof(join))) {
-        if (_stricmp(join, "none") == 0) {
-            g_join_move = false;
-        } else if (_stricmp(join, "move") != 0) {
-            LOG("net: client: LAZYSF2_NET_JOIN must be move or none; using move");
-        }
-    }
-    g_auth = net::AuthClient(env_password());
-    if (!g_auth.has_password()) {
-        LOG("net: client off (a session password is required: set LAZYSF2_PASSWORD)");
-        return;
-    }
-    g_from_env = true;
-    g_enabled = true;
-    LOG("net: client on: joins %s:%u as \"%s\" when a flight starts; join %s", g_host, static_cast<unsigned>(g_port),
-        g_callsign, g_join_move ? "move (onto the host's wing)" : "none (fly to the host)");
-}
 
 namespace {
 
@@ -1029,10 +962,6 @@ void reset_link() {
 
 bool client_session_start(const char* host, uint16_t port, const char* callsign, const std::string& password,
                           const char** why) {
-    if (g_from_env) {
-        *why = "LAZYSF2_CONNECT is set for this launch";
-        return false;
-    }
     if (g_enabled.load() || g_running.load()) {
         *why = "a client session is already running";
         return false;
@@ -1057,10 +986,10 @@ bool client_session_start(const char* host, uint16_t port, const char* callsign,
 }
 
 void client_session_stop() {
-    if (g_from_env || !g_running.exchange(false)) return;
+    if (!g_running.exchange(false)) return;
     if (g_link == Link::Running) {
         if (!g_leaving && !g_disconnected) g_core->bye(kByeSessionEnded);
-        g_core->stop(false);  // a Bye gets its short chance to go out, then the thread is joined
+        g_core->stop();  // a Bye gets its short chance to go out, then the thread is joined
     }
     end_session("left the session");
     g_stream->close(false);
@@ -1107,32 +1036,17 @@ bool client_connect_target(char* host, size_t cap, uint16_t* port) {
     return true;
 }
 
-void client_on_modules_loaded() {
-    static std::atomic<bool> once{false};
-    if (!g_from_env || once.exchange(true)) return;
-    g_core = new (std::nothrow) ClientCore;
-    g_stream = new (std::nothrow) net::StreamWriter;
-    g_rm = new (std::nothrow) Remote[kSources];
-    if (!g_core || !g_stream || !g_rm) {
-        LOG("net: client off (out of memory)");
-        return;
-    }
-    if (!sim_register_step_callback(on_step) || !sim_register_clock_callback(on_clock)) {
-        LOG("net: client off (no free step callback slot)");
-        return;
-    }
-    g_epoch = sim_player_change_epoch();
-    g_checked_gen = g_aircraft_generation.load(std::memory_order_acquire);
-    g_running.store(true);
-}
-
-void client_shutdown() {
-    if (!g_running.exchange(false)) return;
-    if (g_link == Link::Running && !g_leaving) g_core->bye(kByeSessionEnded);
-    g_core->stop(true);  // a Bye gets a short chance to go out; waits at most about 1 s, then detaches
-    // DLL unload only: the game no longer steps, so this thread may give the avatars back (as host_shutdown does).
-    end_session("shut down");
-    g_stream->close(true);
+void client_free_objects() {
+    if (g_running.load()) return;  // a session is running: nothing to free
+    if (g_stream) g_stream->join();
+    delete g_core;  // joined by client_session_stop
+    delete g_stream;
+    delete[] g_rm;
+    delete[] g_world_buf;
+    g_core = nullptr;
+    g_stream = nullptr;
+    g_rm = nullptr;
+    g_world_buf = nullptr;
 }
 
 bool client_welcomed() { return g_welcomed.load(std::memory_order_relaxed); }

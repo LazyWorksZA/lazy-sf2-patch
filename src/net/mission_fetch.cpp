@@ -336,6 +336,7 @@ void MissionFetch::run() {
                 } else if (!wt && n >= sizeof(Header) && d[0] == 'L' && d[1] == 'Z' && d[2] != kVersion) {
                     say("net: mission fetch: the host speaks protocol v%u (this client is v%u); not asking again",
                         static_cast<unsigned>(d[2]), static_cast<unsigned>(kVersion));
+                    host_version_.store(d[2], std::memory_order_release);
                     refused = true;
                 } else if (!proved) {
                     // An offer, a chunk or anything else from a host that has not proven the password: unread.

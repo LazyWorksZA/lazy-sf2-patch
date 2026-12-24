@@ -14,7 +14,9 @@
 #include "hooks/gen_filter.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "log.h"
+#include "net/module_thread.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
@@ -59,12 +61,18 @@ bool blocked_sub(uintptr_t sub) {
 }
 
 int __cdecl h_avail1(int sub, int nation, int* date) {
+    DetourGuard guard;
+    if (guard.closing()) return o_avail1(sub, nation, date);
     return blocked_sub(static_cast<uintptr_t>(sub)) ? 0 : o_avail1(sub, nation, date);
 }
 int __cdecl h_avail2(wchar_t* sub, int nation, int* date) {
+    DetourGuard guard;
+    if (guard.closing()) return o_avail2(sub, nation, date);
     return blocked_sub(reinterpret_cast<uintptr_t>(sub)) ? 0 : o_avail2(sub, nation, date);
 }
 unsigned __cdecl h_avail3(wchar_t* sub, int nation) {
+    DetourGuard guard;
+    if (guard.closing()) return o_avail3(sub, nation);
     return blocked_sub(reinterpret_cast<uintptr_t>(sub)) ? 0u : o_avail3(sub, nation);
 }
 // SEH only: swaps the categories of the given records with `with` (a value no picker asks for), keeping the old ones.
@@ -111,6 +119,8 @@ struct HideUnshared {
 };
 
 int __fastcall h_pick2(void* self, void* edx, int category, int mode, int side, int fallback) {
+    DetourGuard guard;
+    if (guard.closing()) return o_pick2(self, edx, category, mode, side, fallback);
     int r;
     {
         HideUnshared hide;
@@ -120,6 +130,8 @@ int __fastcall h_pick2(void* self, void* edx, int category, int mode, int side, 
 }
 
 int __fastcall h_pick(void* self, void* edx, int category, int nation, int fallback, wchar_t* name) {
+    DetourGuard guard;
+    if (guard.closing()) return o_pick(self, edx, category, nation, fallback, name);
     int r;
     {
         HideUnshared hide;
@@ -299,8 +311,8 @@ void gen_inventory_start() {
         job->done = true;
         return;
     }
-    try {
-        std::thread([job, types = std::move(types)] {
+    // The worker holds its own reference to this DLL (module_thread.h): it may outlive a quick visit to the lobby.
+    if (!module_thread::start([job, types = std::move(types)] {
             const ULONGLONG t0 = GetTickCount64();
             std::string why;
             std::vector<ContentEntry> e = gen_hash_types(types);
@@ -319,8 +331,7 @@ void gen_inventory_start() {
             job->entries = std::move(e);
             job->why = why;
             job->done = true;
-        }).detach();
-    } catch (...) {
+        })) {
         std::lock_guard<std::mutex> lock(g_job->mx);
         g_job->why = "no thread";
         g_job->done = true;
@@ -428,17 +439,17 @@ void gen_filter_on_modules_loaded() {
         return;
     }
     bool ok = true;
-    for (DWORD rva : {kAvail1, kAvail2, kAvail3, kGroundPick, kGroundPick2}) (void)MH_RemoveHook(at_rva(m, rva));
-    ok &= create_and_enable(at_rva(m, kAvail1), reinterpret_cast<void*>(&h_avail1), reinterpret_cast<void**>(&o_avail1),
-                            "SingleMission availability 1");
-    ok &= create_and_enable(at_rva(m, kAvail2), reinterpret_cast<void*>(&h_avail2), reinterpret_cast<void**>(&o_avail2),
-                            "SingleMission availability 2");
-    ok &= create_and_enable(at_rva(m, kAvail3), reinterpret_cast<void*>(&h_avail3), reinterpret_cast<void**>(&o_avail3),
-                            "SingleMission availability 3");
-    ok &= create_and_enable(at_rva(m, kGroundPick), reinterpret_cast<void*>(&h_pick), reinterpret_cast<void**>(&o_pick),
-                            "SingleMission ground picker");
-    ok &= create_and_enable(at_rva(m, kGroundPick2), reinterpret_cast<void*>(&h_pick2), reinterpret_cast<void**>(&o_pick2),
-                            "SingleMission ground picker 2");
+    for (DWORD rva : {kAvail1, kAvail2, kAvail3, kGroundPick, kGroundPick2}) mp_hook_remove(L"SingleMission.dll", m, at_rva(m, rva));
+    ok &= mp_hook_create(L"SingleMission.dll", m, at_rva(m, kAvail1), reinterpret_cast<void*>(&h_avail1),
+                         reinterpret_cast<void**>(&o_avail1), "SingleMission availability 1");
+    ok &= mp_hook_create(L"SingleMission.dll", m, at_rva(m, kAvail2), reinterpret_cast<void*>(&h_avail2),
+                         reinterpret_cast<void**>(&o_avail2), "SingleMission availability 2");
+    ok &= mp_hook_create(L"SingleMission.dll", m, at_rva(m, kAvail3), reinterpret_cast<void*>(&h_avail3),
+                         reinterpret_cast<void**>(&o_avail3), "SingleMission availability 3");
+    ok &= mp_hook_create(L"SingleMission.dll", m, at_rva(m, kGroundPick), reinterpret_cast<void*>(&h_pick),
+                         reinterpret_cast<void**>(&o_pick), "SingleMission ground picker");
+    ok &= mp_hook_create(L"SingleMission.dll", m, at_rva(m, kGroundPick2), reinterpret_cast<void*>(&h_pick2),
+                         reinterpret_cast<void**>(&o_pick2), "SingleMission ground picker 2");
     if (ok) g_base = m;
 }
 

@@ -22,6 +22,10 @@ $ErrorActionPreference = 'Stop'
 # tests/net_tests.cpp. The key is group + file:line, so measured values in the text do not split one check.
 # Returns $null for other lines. Numbers in the text are replaced by '#' and returned in Values.
 function Read-FailLine([string]$Line) {
+    # The runner's own line for a child that crashed, hung or stopped without its closing line.
+    if ($Line -match '^\s+- child \((?<names>.*?)\) (?<why>(?:did not start|hung|crashed|ended without|exit code).*)$') {
+        return [pscustomobject]@{ Key = '[runner] child ({0})' -f $Matches.names; Text = $Matches.why; Raw = $Matches.why; Values = @() }
+    }
     if ($Line -notmatch '^\s*\[FAIL\] (?<what>.*?)\s+\{group: (?<group>.*?); (?<where>[^;]+\.\w+:\d+); t=[0-9.]+ s(?:; [^}]*)?\}\s*$') { return $null }
     $what = $Matches.what
     $vals = @([regex]::Matches($what, '(?<![\w.])-?\d+(?:\.\d+)?') | ForEach-Object { [double]::Parse($_.Value, [Globalization.CultureInfo]::InvariantCulture) })
@@ -38,9 +42,10 @@ if ($SelfTest) {
         '  [FAIL] snapshot p95 0.575 m under 0.5  {group: puppet; net_tests.cpp:5301; t=12.3 s}',
         '  [FAIL] snapshot p95 0.588 m under 0.5  {group: puppet; net_tests.cpp:5301; t=40.0 s; after the root cause above}',
         '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s}',
-        '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)')
+        '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)',
+        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line')
     $parsed = @($lines | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
-    $ok = ($parsed.Count -eq 3) -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
+    $ok = ($parsed.Count -eq 4) -and ($parsed[3].Key -eq '[runner] child (bot_loopback_tests, stream_tests)') -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
           ($parsed[0].Text -eq $parsed[1].Text) -and ($parsed[1].Values[0] -eq 0.588) -and ($parsed[2].Values.Count -eq 0)
     $parsed | Format-List Key, Text, Values
     if ($ok) { Write-Host 'self-test passed'; exit 0 } else { Write-Host 'self-test FAILED'; exit 1 }

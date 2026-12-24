@@ -16,6 +16,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/loadout_stores_logic.h"
 #include "log.h"
 #include "net/world_proto.h"
@@ -346,7 +347,9 @@ Exit_t o_exit = nullptr;
 HMODULE g_exit_base = nullptr;
 
 void __fastcall h_exit(void* self, void* edx) {
+    DetourGuard guard;
     o_exit(self, edx);
+    if (guard.closing()) return;
     loadout_moment("the Loadout screen closed");
 }
 
@@ -356,7 +359,7 @@ void* sm_msn_object() { return msn_object(); }
 
 void loadout_on_modules_loaded() {
     HMODULE m = GetModuleHandleW(L"SingleMission.dll");
-    if (!m || lobby_menu_code_path().empty()) return;  // only where the lobby can exist at all
+    if (!m || !lobby_build_ok()) return;  // only where the lobby can exist at all
     const auto* target = static_cast<const BYTE*>(at_rva(m, kRvaLoadoutExit));
     if (m == g_exit_base && *target == 0xE9) return;  // hooked (MinHook writes a JMP rel32)
     static HMODULE bad = nullptr;
@@ -367,9 +370,9 @@ void loadout_on_modules_loaded() {
         LOG("loadout: the Loadout screen's exit is not hooked (build or prologue); edits are sent at the lobby's other moments");
         return;
     }
-    (void)MH_RemoveHook(at_rva(m, kRvaLoadoutExit));  // an entry left by an earlier image at this base
-    if (create_and_enable(at_rva(m, kRvaLoadoutExit), reinterpret_cast<void*>(&h_exit), reinterpret_cast<void**>(&o_exit),
-                          "SingleMission Loadout screen exit"))
+    mp_hook_remove(L"SingleMission.dll", m, at_rva(m, kRvaLoadoutExit));  // an entry left by an earlier image at this base
+    if (mp_hook_create(L"SingleMission.dll", m, at_rva(m, kRvaLoadoutExit), reinterpret_cast<void*>(&h_exit),
+                       reinterpret_cast<void**>(&o_exit), "SingleMission Loadout screen exit"))
         g_exit_base = m;
 }
 

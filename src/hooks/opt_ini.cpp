@@ -48,11 +48,13 @@ Tree::~Tree() {
     reinterpret_cast<Release_t>(vtable_slot(opt_, slot))(opt_, nullptr, &ini_);
 }
 
-void Tree::get(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
+void ini_get(void* ini, const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) {
     out[0] = L'\0';
-    if (!ini_) return;
-    reinterpret_cast<IniGetString_t>(at_rva(GetModuleHandleW(nullptr), kIniGetStringRva))(ini_, nullptr, section, key, L"", out, n, 0);
+    if (!ini) return;
+    reinterpret_cast<IniGetString_t>(at_rva(GetModuleHandleW(nullptr), kIniGetStringRva))(ini, nullptr, section, key, L"", out, n, 0);
 }
+
+void Tree::get(const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n) { ini_get(ini_, section, key, out, n); }
 
 bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value) {
     if (!ini) return false;

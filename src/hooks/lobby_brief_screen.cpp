@@ -1299,7 +1299,7 @@ void brief_screen_frame() {
     }
 }
 
-/// <summary>Loadout...: the stock Loadout screen opens over the brief (the button's DestinationMenu, as the Hangar's does) and its Back or Fly
+/// <summary>Loadout...: our Loadout screen opens over the brief (the button's DestinationMenu, as the Hangar's does) and its Back or Fly
 /// returns here by name; it edits the pilot's own seat flight (briefing_seat). Without a seat the reason goes to the hint strip.</summary>
 static void loadout_click() {
     const brief::ToolState ls = brief::loadout_state(M::who().you);
@@ -1318,7 +1318,7 @@ void brief_screen_click(int item) {
         LOG("brief: item %d ignored (a click carried over from the Loadout screen)", item);
         return;
     }
-    if (item == BR().kBack || item == BR().kReady) LOG("brief: item %d clicked (%s)", item, item == BR().kBack ? "Back" : "Ready");
+    if (item == BR().kBack || item == BR().kReady) LOG("brief: item %d clicked (%s)", item, item == BR().kBack ? "Back" : M::who().host ? "Done" : "Ready");
     if (item == BR().kBack) {
         go_back();
     } else if (item == BR().kReady) {

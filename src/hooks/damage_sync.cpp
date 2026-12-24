@@ -12,6 +12,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/world_logic.h"
@@ -230,6 +231,11 @@ bool damage_peer_dead(int peer) {
 void* g_o_ground_kill_event[3] = {};
 template <int K>
 void __fastcall h_ground_kill_event(void* obj) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        reinterpret_cast<void(__fastcall*)(void*)>(g_o_ground_kill_event[K])(obj);
+        return;
+    }
     uint32_t flags = 0;
     const bool logged = rd(static_cast<BYTE*>(obj) + jet::kFlags, &flags) && (flags & kFlagKillLogged);
     uint32_t rf = 0;
@@ -251,6 +257,11 @@ template void __fastcall h_ground_kill_event<2>(void*);
 
 // Aircraft primary slot 30 (+0x42ac0, __fastcall(obj)): logs the kill (mission event 1) once.
 void __fastcall h_aircraft_kill_event(void* obj) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        reinterpret_cast<void(__fastcall*)(void*)>(g_o_aircraft_kill_event)(obj);
+        return;
+    }
     uint32_t flags = 0;
     // The game asks every frame for a dead aircraft (+0x40a40, +0x687f0); once logged (or blocked) it is a no-op.
     const bool read = rd(static_cast<BYTE*>(obj) + jet::kFlags, &flags);
@@ -269,7 +280,9 @@ void __fastcall h_aircraft_kill_event(void* obj) {
 // IID-10 slot 10 (+0x40d40, thiscall(iface = obj + 0x20, missile id, stage)): an incoming missile. On an avatar the
 // auto-dispense bits it sets are cleared at once, so a copy never pops chaff or flares by itself.
 void __fastcall h_incoming_missile(void* iface, void* edx, int missile, int stage) {
+    DetourGuard guard;
     reinterpret_cast<void(__fastcall*)(void*, void*, int, int)>(g_o_incoming_missile)(iface, edx, missile, stage);
+    if (guard.closing()) return;
     BYTE* obj = static_cast<BYTE*>(iface) - 0x20;
     // Avatars on either side, and on a joined client every remote copy (the host's AI are puppets there too).
     if (!host_drives_object(obj) && !client_drives_object(obj) && !(world_remote_on() && is_remote_copy(obj))) return;

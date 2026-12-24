@@ -57,7 +57,7 @@ double ClientCore::wall_now() {
 bool ClientCore::start(const char* host, uint16_t port, const HelloMsg& hello, LogFn log, const AuthClient& auth,
                        const ClientLimits& limits) {
     if (thread_.joinable() || !host || !*host || std::strlen(host) >= sizeof(host_) || port == 0 || !auth.has_password()) return false;
-    if (started_ && !finished_.load()) return false;  // a thread detached by stop(true) is still cleaning up
+    if (started_ && !finished_.load()) return false;  // the previous run is still cleaning up
     std::snprintf(host_, sizeof(host_), "%s", host);
     port_ = port;
     hello_ = hello;
@@ -97,16 +97,10 @@ bool ClientCore::start(const char* host, uint16_t port, const HelloMsg& hello, L
     return true;
 }
 
-void ClientCore::stop(bool in_loader_lock) {
+void ClientCore::stop() {
     if (!thread_.joinable()) return;
     stop_.store(true);
-    if (in_loader_lock) {
-        // The thread's exit needs the loader lock, which the caller holds: wait for its cleanup, not for its exit.
-        for (int i = 0; i < 1000 && !finished_.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        thread_.detach();
-    } else {
-        thread_.join();
-    }
+    thread_.join();
     {
         std::lock_guard<std::mutex> lock(clock_mx_);
         clock_valid_ = false;

@@ -1,5 +1,5 @@
 // Network sessions started and stopped at run time by the lobby (menus only): the host or client, the shared world,
-// and the trackers they need. LAZYSF2_HOST/CONNECT and the LAZYSF2_WORLD_* variables still configure a launch and win
+// and the trackers they need. The LAZYSF2_WORLD_* variables still configure a launch and win
 // over the lobby. World files go to %LOCALAPPDATA%\LazySF2Patch\Session (the probe folder while the probe is on) and are
 // deleted when the session closes.
 #include <windows.h>
@@ -9,12 +9,33 @@
 #include <string>
 
 #include "hooks/hooks.h"
+#include "hooks/menu_code_pin.h"
+#include "hooks/session_pin.h"
 #include "log.h"
+#include "net/module_thread.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 std::atomic<NetRole> g_role{NetRole::None};
+
+// The pin of 4.2: only in a DLL that unloads (the netcode DLL); menu thread.
+bool pin_take(void** handle) {
+    HMODULE m = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, reinterpret_cast<LPCWSTR>(&pin_take), &m)) return false;
+    *handle = m;
+    return true;
+}
+bool pin_drop(void* handle) {
+    const HMODULE m = static_cast<HMODULE>(handle);
+    return module_thread::start([m] { FreeLibrary(m); });  // a thread with its own reference: this can never be the last one
+}
+SessionPin g_pin(SessionPinOps{&pin_take, &pin_drop}, !kPinMenuCodeModule);
+
+void note_pin(PinResult r, const char* when) {
+    if (r == PinResult::TakeFailed) LOG("session: the DLL could not be pinned for the session (%s)", when);
+    else if (r == PinResult::DropFailed) LOG("session: the session's pin could not be dropped (%s); the DLL stays mapped", when);
+}
 
 // A real folder (not a file, not a junction or link): files are only written and deleted in those.
 bool plain_dir(const std::wstring& dir) {
@@ -84,8 +105,7 @@ bool prepare_dir(std::string* why) {
     return true;
 }
 
-// The trackers (aircraft, weapons) follow the session: installed at its start, removed at its end unless the probe
-// or Tacview Recording still needs them. Menus only.
+// The trackers (aircraft, weapons) follow the session: installed at its start, removed at its end. Menus only.
 void apply_trackers() {
     aircraft_track_reevaluate();
     if (g_role.load() != NetRole::None) handover_on_modules_loaded();  // registers its step callback once
@@ -95,29 +115,18 @@ void apply_trackers() {
 
 NetRole net_session_role() { return g_role.load(); }
 bool net_session_wrong_password() { return g_role.load() == NetRole::Client && world_fetch_wrong_password(); }
+uint8_t net_session_host_version() { return g_role.load() == NetRole::Client ? world_fetch_host_version() : 0; }
 bool net_session_host_unknown() { return g_role.load() == NetRole::Client && world_fetch_host_unknown(); }
 bool net_session_wanted() { return g_role.load() != NetRole::None; }
 
-// The variables configured host or client mode for this launch: the lobby stays out of it.
-static bool env_session(std::string* why) {
-    char host[64];
-    uint16_t port = 0;
-    if (host_configured() || client_connect_target(host, sizeof(host), &port)) {
-        *why = "LAZYSF2_HOST or LAZYSF2_CONNECT is set for this launch";
-        return true;
-    }
-    return false;
-}
-
-bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why) {
+bool net_session_host(uint16_t port, const char* callsign, const std::string& password, std::string* why, const char* bind_address) {
     if (g_role.load() != NetRole::None) {
         *why = "a session is already open";
         return false;
     }
-    if (env_session(why)) return false;
     if (!prepare_dir(why)) return false;
     const char* reason = "";
-    if (!host_session_start("0.0.0.0", port, callsign, password, content_hash(), &reason)) {
+    if (!host_session_start(bind_address, port, callsign, password, content_hash(), &reason)) {
         *why = reason;
         return false;
     }
@@ -127,6 +136,7 @@ bool net_session_host(uint16_t port, const char* callsign, const std::string& pa
         return false;
     }
     g_role = NetRole::Host;
+    note_pin(g_pin.take(), "host");
     apply_trackers();
     LOG("session: hosting on port %u", static_cast<unsigned>(port));
     return true;
@@ -138,7 +148,6 @@ bool net_session_join(const char* host, uint16_t port, const char* callsign, con
         *why = "a session is already open";
         return false;
     }
-    if (env_session(why)) return false;
     if (!prepare_dir(why)) return false;
     const char* reason = "";
     if (!client_session_start(host, port, callsign, password, &reason)) {
@@ -151,6 +160,7 @@ bool net_session_join(const char* host, uint16_t port, const char* callsign, con
         return false;
     }
     g_role = NetRole::Client;
+    note_pin(g_pin.take(), "join");
     apply_trackers();
     LOG("session: joining %s:%u", host, static_cast<unsigned>(port));
     return true;
@@ -166,6 +176,7 @@ void net_session_close() {
     clear_world_files(g_dir);
     g_dir.clear();
     apply_trackers();
+    note_pin(g_pin.drop(), "close");  // last: the pin is given back when the session's threads are all joined
     LOG("session: closed (%s)", role == NetRole::Host ? "host" : "client");
 }
 

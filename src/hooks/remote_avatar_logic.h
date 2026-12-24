@@ -237,7 +237,7 @@ inline const char* tier_name(AvatarTier t) {
 /// <summary>
 /// The frame-order check (R4): does the player step before the avatars in a frame? If an avatar stepped first,
 /// sim_game_time() would still be the previous frame's at its step. Fed every aircraft step with a steady
-/// clock; a frame starts after a gap of more than kGapMs between two steps (as step_order.cpp). Frames without an
+/// clock; a frame starts after a gap of more than kGapMs between two steps. Frames without an
 /// avatar step, and the first, partial frame, are not counted. After kFrames frames it gives one verdict.
 /// </summary>
 class FrameOrderCheck {

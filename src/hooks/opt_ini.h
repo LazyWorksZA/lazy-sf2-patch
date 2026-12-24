@@ -10,6 +10,9 @@ inline constexpr DWORD kOptObjectRva = 0x3ce28;  // the OPT service object (shar
 inline constexpr DWORD kOptVtableRva = 0x31c1c;
 inline constexpr DWORD kOptSaveRva = 0x7270;     // OPT slot 4: Release and write the file, thiscall(ini** p), callee pops 4
 
+/// <summary>GetString on an ini object the game handed out: the value as text ("" when the key is missing).</summary>
+void ini_get(void* ini, const wchar_t* section, const wchar_t* key, wchar_t* out, size_t n);
+
 /// <summary>SetString on an ini object the game handed out (decimal text for numbers).</summary>
 bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value);
 

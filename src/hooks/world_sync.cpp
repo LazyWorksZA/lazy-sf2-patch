@@ -32,12 +32,14 @@
 #include "hooks/mission_content.h"
 #include "hooks/game_files.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/replay_math.h"
 #include "hooks/spawn_draws_logic.h"
 #include "hooks/world_files.h"
 #include "hooks/world_logic.h"
 #include "log.h"
+#include "net/module_thread.h"
 #include "text_codec.h"
 #include "net/client_logic.h"
 #include "net/mission_fetch.h"
@@ -118,7 +120,7 @@ std::wstring g_session_dir;       // lobby session: where the world files go whe
 char g_lobby_callsign[16] = {};   // a joined lobby session: this pilot's callsign for the roster
 uint32_t g_lobby_hash = 0;        // ... and its content hash (0: no lobby)
 std::wstring g_load_path;         // LAZYSF2_WORLD_LOAD, full path
-bool g_join = false;              // LAZYSF2_WORLD_JOIN=1 (with LAZYSF2_CONNECT): fetch the host's mission in menus
+bool g_join = false;              // a joined lobby session: fetch the host's mission in menus
 bool g_seat_from_env = false;     // LAZYSF2_WORLD_SEAT was given: it wins over the host's seat
 uint32_t g_tag = 0;               // join: this launch's world tag (the host keys our seat by it)
 uint32_t g_fetched_id = 0;        // join: the mission id behind g_load_path
@@ -1111,6 +1113,8 @@ void accept_load(const Ctx& c, void* page, bool new_page) {
 }
 
 int __fastcall h_NewEvent(void* page, void* edx, int ev) {
+    DetourGuard guard;
+    if (guard.closing()) return o_NewEvent(page, edx, ev);
     if (g_mode == Mode::Save && (ev == kEventAccept || ev == kEventFly) && net_session_role() == NetRole::Host)
         prepare_host_filter();  // before the page generates (inside the stock handler)
     const int r = o_NewEvent(page, edx, ev);
@@ -1133,6 +1137,8 @@ int __fastcall h_NewEvent(void* page, void* edx, int ev) {
 // one; a client in a world join flies the host's mission instead, as on the New page.
 NewEvent_t o_LoadEvent = nullptr;
 int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
+    DetourGuard guard;
+    if (guard.closing()) return o_LoadEvent(page, edx, ev);
     // Armed before the stock handler loads the file, as on the New page and on a client.
     const bool host_accept = g_mode == Mode::Save && (ev == kEventAccept || ev == kEventFly);
     if (host_accept) prepare_host_filter(true);
@@ -1170,6 +1176,8 @@ int __fastcall h_LoadEvent(void* page, void* edx, int ev) {
 using EditorSave_t = int(__fastcall*)(void* editor, void* edx, int ask_name);
 EditorSave_t o_EditorSave = nullptr;
 int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
+    DetourGuard guard;
+    if (guard.closing()) return o_EditorSave(editor, edx, ask_name);
     briefing_seat_restore("before the editor saves the mission");
     const void* ret = _ReturnAddress();
     HMODULE me = GetModuleHandleW(L"MissionEditor.dll");
@@ -1192,6 +1200,8 @@ int __fastcall h_EditorSave(void* editor, void* edx, int ask_name) {
 }
 
 int __fastcall h_IniGetInt(void* ini, void* edx, const wchar_t* section, const wchar_t* key, int def) {
+    DetourGuard guard;
+    if (guard.closing()) return o_IniGetInt(ini, edx, section, key, def);
     const DWORD t = g_start_thread.load(std::memory_order_acquire);
     if (t == 0 || t != GetCurrentThreadId() || !section || !key) return o_IniGetInt(ini, edx, section, key, def);
     int* seen = nullptr;
@@ -1263,6 +1273,8 @@ bool cursor_slot(size_t cursor, int* slot) {
 }
 
 int __cdecl h_Chance(int pct) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Chance(pct);
     if (on_start_thread()) {
         const uintptr_t ret = reinterpret_cast<uintptr_t>(_ReturnAddress()) - g_spawn.sm;
         const SpawnSite site = ret == kRetFillerDensity  ? SpawnSite::FillerDensity
@@ -1302,15 +1314,30 @@ bool placed_key(const void* rec, const double* area_pos, uint32_t* key) {
 using MsnVoid_t = void(__fastcall*)(void* msn);
 MsnVoid_t o_HelpSetup = nullptr, o_PlayerCalls = nullptr;
 void __fastcall h_HelpSetup(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_HelpSetup(msn);
+        return;
+    }
     if (on_start_thread() && !key_index(SpawnSite::HelpFlight, 0, -1)) ++g_spawn.faults;
     o_HelpSetup(msn);
 }
 void __fastcall h_PlayerCalls(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_PlayerCalls(msn);
+        return;
+    }
     if (on_start_thread() && !key_index(SpawnSite::PlayerCalls, 0, -1)) ++g_spawn.faults;
     o_PlayerCalls(msn);
 }
 
 void __fastcall h_PlacedSetup(void* rec, void* edx, double* area_pos, float* a2, int* a3, int a4, int a5) {
+    DetourGuard guard;
+    if (guard.closing()) {
+        o_PlacedSetup(rec, edx, area_pos, a2, a3, a4, a5);
+        return;
+    }
     if (on_start_thread()) {
         uint32_t key = 0;
         if (!(placed_key(rec, area_pos, &key) && key_index(SpawnSite::Placed, key, -1))) ++g_spawn.faults;
@@ -1575,6 +1602,8 @@ void reset_world_end() {
 }
 
 int __fastcall h_Start(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Start(msn);
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     Armed a;
@@ -2035,6 +2064,8 @@ void host_lobby_seat(void* msn) {
 }
 
 int __fastcall h_Slot32(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Slot32(msn);
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const bool ours = sm && msn == at_rva(sm, kRvaMsn);
     if (ours) briefing_seat_restore("the flight starts");  // the start's player rules read the mission's own player flight
@@ -2261,6 +2292,8 @@ using Dmg6_t = int(__fastcall*)(void*, void*, uint32_t, uint32_t, uint32_t, uint
 // The originals are void; eax is passed through anyway. A blocked call returns 0 and pops the same arguments.
 template <int K>
 int __fastcall h_dmg5(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg5_t>(g_dmg_orig[K])(i, e, a, b, c, d, f);
     const uint32_t args[5] = {a, b, c, d, f};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg5_t>(g_dmg_orig[K])(i, e, a, b, c, d, f);
@@ -2268,12 +2301,16 @@ int __fastcall h_dmg5(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
 template <int K>
 int __fastcall h_dmg8(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f, uint32_t g,
                       uint32_t h, uint32_t j) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
     const uint32_t args[8] = {a, b, c, d, f, g, h, j};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
 }
 template <int K>
 int __fastcall h_dmg6(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f, uint32_t g) {
+    DetourGuard guard;
+    if (guard.closing()) return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
     const uint32_t args[6] = {a, b, c, d, f, g};
     if (damage_blocked(i, K, args)) return 0;
     return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
@@ -3592,9 +3629,8 @@ bool world_anim_sample(void* player, net::JetAnimMsg* out) {
     m.engine_count = c.engine_count;
     m.flags = c.guns & (net::kAnimGun1 | net::kAnimGun2);
     m.config = static_cast<uint16_t>(j.word & net::kAvatarConfigMask);
-    pilot_look_request();
     float ly = 0, lp = 0;
-    if (pilot_look_read(&ly, &lp)) {
+    if (pilot_look_read(player, &ly, &lp)) {
         m.flags |= net::kAnimLook;
         m.look_yaw = net::look_to_wire(ly, net::kLookYawLimit);
         m.look_pitch = net::look_to_wire(lp, net::kLookPitchLimit);
@@ -4229,12 +4265,12 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
             LOG("world: %s not hooked; the world tooling stays off for it", label);
         } else {
             // Entries left by an earlier image at this base: removing them restores identical bytes (same build).
-            for (size_t i = 0; i < n; ++i) (void)MH_RemoveHook(at_rva(m, defs[i].rva));
+            for (size_t i = 0; i < n; ++i) mp_hook_remove(name, m, at_rva(m, defs[i].rva));
             bool all = true;
             for (size_t i = 0; i < n; ++i) all = prologue_ok(m, defs[i]) && all;
             if (all) {
                 for (size_t i = 0; i < n; ++i)
-                    create_and_enable(at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
+                    mp_hook_create(name, m, at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
             } else {
                 bad = m;
                 LOG("world: %s not hooked (prologue check); the world tooling stays off for it", label);
@@ -4272,26 +4308,6 @@ void world_install() {
             "and local damage to REMOTEOBJECT objects is blocked");
     }
     install_save_load();
-    if (env_set(L"LAZYSF2_WORLD_JOIN")) {
-        char host[64] = {};
-        uint16_t port = 0;
-        if (g_mode != Mode::Off) {
-            LOG("world: join off (LAZYSF2_WORLD_SAVE or LAZYSF2_WORLD_LOAD is set too)");
-        } else if (!client_connect_target(host, sizeof(host), &port)) {
-            LOG("world: join off (it needs client mode: LAZYSF2_CONNECT)");
-        } else {
-            g_join = true;
-            LARGE_INTEGER qpc{};
-            QueryPerformanceCounter(&qpc);
-            g_tag = (static_cast<uint32_t>(qpc.QuadPart) ^ static_cast<uint32_t>(qpc.QuadPart >> 32) ^
-                     (GetCurrentProcessId() << 12)) | 1u;  // never 0
-            g_mode = Mode::Load;  // the fetched file is loaded at the New page's Accept, as for LAZYSF2_WORLD_LOAD
-            if (g_seat < 0) g_seat = 1;  // until the host suggests one
-            g_remote = true;  // the host owns the world: every other object is a remote copy (T4), driven by the stream
-            LOG("world: join mode: the host's mission is fetched from %s:%u in menus and flown at the next Accept",
-                host, static_cast<unsigned>(port));
-        }
-    }
 }
 
 void install_save_load() {
@@ -4396,14 +4412,12 @@ void world_session_end() {
         // Off the menu thread: the fetch tells the host this pilot left (the host drops its row at once), then stops
         // and joins its thread, which never waits for the resolver. A fetch cannot be restarted, so the next session
         // makes a new one.
-        try {
-            std::thread([f] {
+        // The thread holds its own reference to this DLL (module_thread.h).
+        if (!module_thread::start([f] {
                 f->leave(600);
                 delete f;
-            }).detach();
-        } catch (...) {
+            }))
             delete f;
-        }
     }
     g_fetch_claimed.store(false);
     AcquireSRWLockExclusive(&g_lock);
@@ -4443,6 +4457,13 @@ void world_session_end() {
     LOG("world: session ended; Single Mission is stock again");
 }
 
+void world_free_streams() {
+    delete g_hs;  // game thread; the session is over (world_session_end), nothing reads them
+    delete g_cs;
+    g_hs = nullptr;
+    g_cs = nullptr;
+}
+
 uint32_t world_client_tag() { return g_join ? g_tag : 0; }
 
 bool world_host_reload_routes(const char* why) {
@@ -4473,6 +4494,7 @@ bool world_route_refusal(net::RouteResult* result, uint32_t* base_seq) {
 int world_own_seat() { return g_seat; }
 
 bool world_fetch_wrong_password() { return g_fetch && g_fetch->wrong_password(); }
+uint8_t world_fetch_host_version() { return g_fetch ? g_fetch->host_version() : 0; }
 
 uint32_t world_lobby_hash() { return g_lobby_hash; }
 

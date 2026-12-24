@@ -16,7 +16,7 @@ using LoadLibraryExW_t = HMODULE(WINAPI*)(LPCWSTR, HANDLE, DWORD);
 LoadLibraryExW_t o_LoadLibraryExW = nullptr;
 
 // May run under the loader lock: handlers must not call the shell, COM or anything that can block, and must not
-// read settings (config::display_mode()); the trackers read nothing but the probe folder.
+// read settings (config::display_mode()); the trackers read nothing but the session state.
 void notify() {
     dxgi_on_modules_loaded();  // behaves as stock unless the display mode is Borderless
     input_on_modules_loaded();  // keyboard Windows key always; mouse only in Cursor mode
@@ -26,17 +26,7 @@ void notify() {
     draw_range_on_modules_loaded();  // terrain, pre-check and area-gate hooks pass through unless Draw Range is Far or Max
     hud_clip_on_modules_loaded();  // hooks created disabled; enabled only while HUD Clip is on
     menu_on_modules_loaded();  // the Display Mode option is offered in every mode
-    lobby_flow_on_modules_loaded();  // HangarScreen.dll: its Fly goes back to the lobby while the lobby's Hangar is up
-    briefing_seat_on_modules_loaded();  // SingleMission.dll: the Loadout screen's Fly button in a lobby session
-    loadout_on_modules_loaded();  // SingleMission.dll: the Loadout screen's exit sends the aircraft the pilot edited
-    remote_wheels_on_modules_loaded();  // remote jets: their wheel step sees the ground
-    aircraft_track_on_modules_loaded();  // hooks only if the probe needs it
-    weapon_track_on_modules_loaded();  // MissileObject.dll: same rule as the aircraft tracker
     device_bindings_on_modules_loaded();  // ControlMap.dll: a stand-in's axes count as unbound; once
-    probe_on_modules_loaded();  // developer probe; does nothing unless LAZYSF2_PROBE_DIR is set
-    host_exit_on_modules_loaded();  // FlightEngine.dll: the lobby host's Esc asks twice while pilots fly
-    host_difficulty_on_modules_loaded();  // FlightEngine.dll: a pilot's own difficulty comes back at the flight unload
-    world_on_modules_loaded();  // developer world tooling; does nothing unless LAZYSF2_WORLD_SAVE/LOAD is set
 }
 
 HMODULE WINAPI h_LoadLibraryExW(LPCWSTR name, HANDLE file, DWORD flags) {

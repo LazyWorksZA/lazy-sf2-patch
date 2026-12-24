@@ -15,13 +15,37 @@ struct PlayerEpoch {
     uint64_t cur_seq = 0;   // the cached player; 0 = none
     uint64_t last_seq = 0;  // the last player found, kept across a loss
     bool lost = false;
+    bool found_in_flight = false;  // a player was found since the last flight end
+    bool change_due = false;       // a flight ended: the next player found counts as a change
 
     void on_found(uint64_t seq) {
         if (cur_seq != 0 && seq != cur_seq) ++epoch;
-        if (last_seq != 0 && seq != last_seq) ++change;
+        if (change_due) {
+            ++change;
+            change_due = false;
+        } else if (last_seq != 0 && seq != last_seq) {
+            ++change;
+        }
         cur_seq = last_seq = seq;
         lost = false;
+        found_in_flight = true;
     }
+    /// <summary>
+    /// The flight's aircraft are all gone. If a player was found in it, epoch moves once more (also after a loss: things
+    /// may have been stored under the epoch since), and the next player found is a change, also after a retarget.
+    /// lost stays set (or is set): the table can empty during a flight (every aircraft destroyed), and the clock must go on
+    /// until the next player is found, as it does after any loss.
+    /// </summary>
+    void on_flight_end() {
+        if (!found_in_flight) return;
+        found_in_flight = false;
+        ++epoch;
+        cur_seq = last_seq = 0;
+        lost = true;
+        change_due = true;
+    }
+    /// <summary>The clock steps (the ObjectManager pass) while a player is cached or was lost in this flight.</summary>
+    bool in_flight(bool player_cached) const { return player_cached || lost; }
     /// <returns>True if a cached player was lost now.</returns>
     bool on_lost() {
         const bool had = cur_seq != 0;
@@ -54,5 +78,11 @@ struct JetLatch {
     }
     void reset() { was_live = gone = false; }
 };
+
+/// <summary>
+/// The jet whose damage is sent: the live one, else a gone one while its object still exists (cached, null once
+/// destroyed). A jet destroyed between two polls stops stepping, and its death would otherwise never be read.
+/// </summary>
+inline void* damage_subject(void* live, bool gone, void* cached) { return live ? live : gone ? cached : nullptr; }
 
 }  // namespace LazyWorks::SF2Patch::hooks

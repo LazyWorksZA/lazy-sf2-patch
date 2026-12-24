@@ -135,8 +135,11 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsResto
 # the game-side readers. MinHook is only on the include path for hook_util.h's is_expected_build; nothing here links it.
 add_library(lazysf2_shared STATIC
     src/log.cpp
+    src/probe_dir.cpp
+    src/hooks/lobby_build.cpp
     src/config.cpp
     src/hooks/game_files.cpp
+    src/hooks/opt_ini.cpp
     src/hooks/wic_jpeg.cpp
     src/hooks/terrain_export.cpp
     src/hooks/mission_areas.cpp
@@ -160,6 +163,86 @@ target_include_directories(lazysf2_shared PUBLIC src "${CMAKE_BINARY_DIR}/genera
 target_include_directories(lazysf2_shared PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(lazysf2_shared PUBLIC miniz::miniz ole32 uuid shell32)
 
+# The netcode proper (protocol, host and client cores, ENet use, streams). Linked by the netcode DLL, the bot and the net tests.
+# host.cpp and client.cpp are in the multiplayer group (LAZYSF2_MP_SOURCES): they call into hooks/.
+add_library(lazysf2_net STATIC
+    src/net/protocol.cpp
+    src/net/auth.cpp
+    src/net/aead.cpp
+    src/net/world_proto.cpp
+    src/net/handover_format.cpp
+    src/net/mission_fetch.cpp
+    src/net/name_lookup.cpp
+    src/net/host_core.cpp
+    src/net/host_session.cpp
+    src/net/client_core.cpp
+    src/net/remote_jet.cpp
+    src/net/stream_format.cpp
+    src/net/stream_record.cpp
+)
+target_compile_features(lazysf2_net PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_net PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(lazysf2_net PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_net PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2_net PUBLIC unofficial::enet::enet miniz::miniz bcrypt)
+
+# The multiplayer source group: all of multiplayer, which only the netcode DLL (and its test DLL) compiles. winmm.dll has none of it.
+set(LAZYSF2_MP_SOURCES
+    src/hooks/lobby_screen.cpp
+    src/hooks/lobby_brief_screen.cpp
+    src/hooks/lobby_cat.cpp
+    src/hooks/lobby_geometry.cpp
+    src/hooks/lobby_splice.cpp
+    src/hooks/lobby_flow.cpp
+    src/hooks/gen_filter.cpp
+    src/hooks/briefing_seat.cpp
+    src/hooks/loadout_sync.cpp
+    src/hooks/stores_sync.cpp
+    src/hooks/route_sync.cpp
+    src/hooks/brief_map.cpp
+    src/hooks/brief_deco.cpp
+    src/hooks/msn_units.cpp
+    src/hooks/perf_data.cpp
+    src/hooks/mission_content.cpp
+    src/hooks/content_hash.cpp
+    src/hooks/mission_clock.cpp
+    src/hooks/flight_msg.cpp
+    src/hooks/host_difficulty.cpp
+    src/hooks/host_exit_gate.cpp
+    src/hooks/net_session.cpp
+    src/hooks/world_sync.cpp
+    src/hooks/seat_takeover.cpp
+    src/hooks/handover.cpp
+    src/hooks/hit_claims.cpp
+    src/hooks/damage_sync.cpp
+    src/hooks/weapon_net.cpp
+    src/hooks/remote_avatar.cpp
+    src/hooks/remote_ground.cpp
+    src/hooks/remote_wheels.cpp
+    src/hooks/pilot_head.cpp
+    src/hooks/pilot_look.cpp
+    src/hooks/jet_mirror.cpp
+    src/hooks/jet_mirror_core.cpp
+    src/hooks/dsp_api.cpp
+    src/hooks/aircraft_track.cpp
+    src/hooks/weapon_track.cpp
+    src/hooks/sim_hooks.cpp
+    src/hooks/mp_lifecycle.cpp
+    src/net/host.cpp
+    src/net/client.cpp
+)
+# The multiplayer group, compiled for the netcode DLL (and its test DLL). The DLL unloads, so its menu code does not pin it
+# (src/hooks/menu_code_pin.h; the session pin of hooks/session_pin.h is taken instead), and its detours count on the DLL's own
+# HookCounter (src/hooks/mp_hooks.h). hooks/mp_hooks_netdll.cpp is not in the group: it is the netcode DLL's implementation of mp_hooks.h.
+# An OBJECT library, so every object is linked whether or not something refers to it.
+add_library(lazysf2_mp_netdll OBJECT ${LAZYSF2_MP_SOURCES})
+target_compile_features(lazysf2_mp_netdll PUBLIC cxx_std_20)
+target_compile_definitions(lazysf2_mp_netdll PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
+                           PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
+target_compile_options(lazysf2_mp_netdll PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2_mp_netdll PUBLIC src "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2_mp_netdll PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
@@ -173,12 +256,12 @@ add_library(lazysf2 SHARED
     src/hooks/joy_proxy.cpp
     src/hooks/device_bindings.cpp
     src/hooks/pilot_twist.cpp
-    src/hooks/pilot_head.cpp
     src/hooks/head_fov.cpp
     src/hooks/hud_clip.cpp
     src/hooks/draw_range.cpp
     src/hooks/smart_scale.cpp
     src/hooks/menu_hooks.cpp
+    src/hooks/main_screen_button.cpp
     src/hooks/options_pane.cpp
     src/hooks/mod_screen.cpp
     src/hooks/menu_code.cpp
@@ -186,69 +269,10 @@ add_library(lazysf2 SHARED
     src/hooks/focus_hooks.cpp
     src/hooks/sound_hooks.cpp
     src/hooks/options_gameplay_splice.cpp
-    src/hooks/lobby_splice.cpp
-    src/hooks/lobby_geometry.cpp
-    src/hooks/lobby_screen.cpp
-    src/hooks/opt_ini.cpp
-    src/hooks/host_difficulty.cpp
-    src/hooks/lobby_brief_screen.cpp
-    src/hooks/brief_map.cpp
-    src/hooks/brief_deco.cpp
-    src/hooks/dsp_api.cpp
-    src/hooks/net_session.cpp
-    src/hooks/content_hash.cpp
-    src/hooks/mission_content.cpp
-    src/hooks/perf_data.cpp
-    src/hooks/gen_filter.cpp
-    src/hooks/lobby_flow.cpp
-    src/hooks/loadout_sync.cpp
-    src/hooks/route_sync.cpp
-    src/hooks/briefing_seat.cpp
-    src/hooks/msn_units.cpp
-    src/hooks/aircraft_track.cpp
-    src/hooks/weapon_track.cpp
     src/hooks/probe_hooks.cpp
-    src/hooks/puppet_hooks.cpp
-    src/hooks/missile_spawn.cpp
-    src/hooks/sim_hooks.cpp
-    src/hooks/recorder.cpp
-    src/hooks/replay.cpp
-    src/hooks/player_jump.cpp
-    src/hooks/lock_probe.cpp
-    src/hooks/bench_lineup.cpp
-    src/hooks/step_order.cpp
-    src/hooks/remote_avatar.cpp
-    src/hooks/jet_census.cpp
-    src/hooks/jet_mirror.cpp
-    src/hooks/jet_mirror_core.cpp
-    src/hooks/hit_claims.cpp
-    src/hooks/weapon_net.cpp
-    src/hooks/stores_sync.cpp
-    src/hooks/damage_sync.cpp
-    src/hooks/mission_clock.cpp
-    src/hooks/flight_msg.cpp
-    src/hooks/host_exit_gate.cpp
-    src/hooks/remote_wheels.cpp
-    src/hooks/remote_ground.cpp
-    src/hooks/seat_takeover.cpp
-    src/hooks/handover.cpp
-    src/hooks/world_sync.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/client_core.cpp
-    src/net/host.cpp
-    src/net/client.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
-    src/net/enet_winmm_shim.cpp
+    src/hooks/session_probe.cpp
+    src/hooks/session_default.cpp
+    src/hooks/session_netdll.cpp
     ${LAZYSF2_SHADER_HEADERS}
 )
 set_target_properties(lazysf2 PROPERTIES OUTPUT_NAME winmm)
@@ -256,12 +280,16 @@ target_compile_features(lazysf2 PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
 target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
-# ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
-# are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
-target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz ws2_32 delayimp shell32 ole32 uuid bcrypt)
-# ws2_32 is delay-loaded: it is only touched by ENet (enet_initialize, on the network thread, which only exists in
-# host mode), so a player with host mode off never has it loaded into the game.
-target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
+# Multiplayer is not in this DLL: it is in the netcode DLL (LazySF2PatchNet.dll). winmm.dll links no ENet and no ws2_32.
+target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook shell32 ole32 uuid)
+
+# Link check (not part of the default build): the multiplayer group on its own, none of the netcode DLL's own files. Its unresolved
+# symbols are what the group takes from them; tools/test/netdll-undefined.ps1 builds it and lists them, and also checks that none
+# of winmm's objects uses the group. The link is expected to fail.
+add_library(lazysf2-netdll-link-check SHARED EXCLUDE_FROM_ALL $<TARGET_OBJECTS:lazysf2_mp_netdll>)
+set_target_properties(lazysf2-netdll-link-check PROPERTIES LINKER_LANGUAGE CXX
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+target_link_libraries(lazysf2-netdll-link-check PRIVATE lazysf2_mp_netdll ws2_32 delayimp shell32 ole32 uuid bcrypt)
 
 # The Tacview exporter: the game loads this DLL itself (Options.ini [MotionExporter] ExporterDLL). No MinHook.
 add_library(lazysf2_exporter SHARED
@@ -277,47 +305,62 @@ target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 # Network protocol and host-core tests (console, not shipped, no game needed). ENet comes from vcpkg.
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
-    src/log.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/client_core.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
     tools/acmi/acmi_convert.cpp
     tools/acmi/net_report.cpp
-    src/acmi/acmi_format.cpp
-    src/acmi/tacview_core.cpp
-    src/acmi/object_types.cpp
-    src/acmi/tacview_terrain.cpp
-    src/acmi/tacview_writer.cpp
-    src/acmi/acmi_zip.cpp
-    src/acmi/terrain_texture.cpp
-    src/acmi/airfields.cpp
-    src/acmi/ini.cpp
-    src/acmi/ground_table.cpp
     src/hooks/joy_proxy.cpp
     src/hooks/options_gameplay_splice.cpp
     src/hooks/lobby_splice.cpp
+    src/hooks/main_screen_button.cpp
+    src/hooks/lobby_cat.cpp
     src/hooks/lobby_geometry.cpp
-    src/hooks/jet_census.cpp
+    src/hooks/session_probe.cpp
+    src/hooks/session_netdll.cpp
     src/hooks/jet_mirror_core.cpp
+    src/netdll/netdll_modules.cpp
+    src/netdll/netdll_unload.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
-target_include_directories(lazysf2-net-tests PRIVATE src tools tools/bot "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
-# The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.
+target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
+target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
+# The developer tools go to their own folder (build\<Config>\tools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# Developer test DLL for the netcode DLL's unload rules: hooks a function of the test program with MinHook and runs its exit from
+# inside the detour. Built into the tools folder, loaded by lazysf2-net-tests only; not installed, not in the installer.
+add_library(lazysf2-netdll-lifetime-test SHARED
+    tests/netdll_life_dll.cpp
+    src/netdll/netdll_modules.cpp
+    src/netdll/netdll_unload.cpp
+    src/netdll/netdll_minhook.cpp
+)
+target_compile_features(lazysf2-netdll-lifetime-test PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netdll-lifetime-test PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
+target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
+set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll lazysf2-netdll-mp-test)
+
+# Build step: the lobby archive. lazysf2-lobbycat writes the screens' files from the embedded layout and text table, and
+# tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
+add_executable(lazysf2-lobbycat tools/lobbycat/lobbycat.cpp src/hooks/lobby_cat.cpp src/hooks/lobby_splice.cpp)
+target_compile_features(lazysf2-lobbycat PRIVATE cxx_std_20)
+target_compile_definitions(lazysf2-lobbycat PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_compile_options(lazysf2-lobbycat PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-lobbycat PRIVATE src "${CMAKE_BINARY_DIR}/generated")
+set_target_properties(lazysf2-lobbycat PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(LAZYSF2_LOBBY_CAT_STAGE "${CMAKE_BINARY_DIR}/lobbycat-stage/$<CONFIG>")
+add_custom_target(lazysf2-lobby-cat ALL
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${LAZYSF2_LOBBY_CAT_STAGE}"
+    COMMAND lazysf2-lobbycat "${LAZYSF2_LOBBY_CAT_STAGE}"
+    COMMAND ${Python3_EXECUTABLE} -I "${CMAKE_SOURCE_DIR}/tools/catx.py" pack "${LAZYSF2_LOBBY_CAT_STAGE}" "${CMAKE_BINARY_DIR}/$<CONFIG>/LazySF2PatchLobby.cat"
+    DEPENDS lazysf2-lobbycat "${CMAKE_SOURCE_DIR}/tools/catx.py"
+    BYPRODUCTS "${CMAKE_BINARY_DIR}/$<CONFIG>/LazySF2PatchLobby.cat"
+    COMMENT "Packing LazySF2PatchLobby.cat"
+    VERBATIM)
 
 # The synthetic client, and synthetic host with --serve (console, developer tool, not shipped). A normal exe, so it
 # links winmm and ws2_32 as usual.
@@ -325,26 +368,12 @@ add_executable(lazysf2-bot
     tools/bot/main.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
-    src/net/protocol.cpp
-    src/net/auth.cpp
-    src/net/aead.cpp
-    src/net/world_proto.cpp
-    src/net/handover_format.cpp
-    src/net/mission_fetch.cpp
-    src/net/name_lookup.cpp
-    src/net/host_core.cpp
-    src/net/host_session.cpp
-    src/net/remote_jet.cpp
-    src/net/stream_format.cpp
-    src/net/stream_record.cpp
-    src/acmi/ini.cpp
-    src/acmi/acmi_format.cpp
 )
 target_compile_features(lazysf2-bot PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2-bot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_compile_options(lazysf2-bot PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-bot PRIVATE src tools/bot)
-target_link_libraries(lazysf2-bot PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
+target_link_libraries(lazysf2-bot PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 set_target_properties(lazysf2-bot PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
 # Converts a recorded host stream to Tacview ACMI text (console, developer tool, not shipped).
@@ -361,3 +390,49 @@ target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
 target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)
 target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
+
+# The netcode DLL, loaded by the game through [System] NetworkLayerDLL. Not next to the winmm proxy, and it must not import winmm.
+set(LAZYSF2_NETDLL_BODY
+    src/netdll/netdll_core.cpp
+    src/netdll/netdll_state.cpp
+    src/netdll/netdll_enet_shim.cpp
+    src/netdll/netdll_modules.cpp
+    src/netdll/netdll_unload.cpp
+    src/netdll/netdll_minhook.cpp
+    src/netdll/netdll_menucode.cpp
+    src/hooks/mp_hooks_netdll.cpp
+    src/hooks/mod_screen.cpp
+    src/net/enet_winmm_shim.cpp
+)
+add_library(lazysf2-netdll SHARED
+    src/netdll/netdll_main.cpp
+    ${LAZYSF2_NETDLL_BODY}
+)
+target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
+# This DLL unloads: its menu code must not pin it (src/hooks/menu_code_pin.h). winmm.dll keeps the pin.
+target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
+# The multiplayer group with ENet and its system libraries. ws2_32 stays delay-loaded; ENet's three winmm imports are satisfied by
+# src/net/enet_winmm_shim.cpp (the system winmm.dll loaded by full path, never the proxy), so the DLL imports no winmm.
+target_compile_definitions(lazysf2-netdll PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
+target_link_libraries(lazysf2-netdll PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
+                      ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_options(lazysf2-netdll PRIVATE /DELAYLOAD:ws2_32.dll)
+set_target_properties(lazysf2-netdll PROPERTIES OUTPUT_NAME LazySF2PatchNet
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/net")
+
+# Developer test DLL (not shipped): the netcode DLL's own body and multiplayer group with a few test exports instead of the five of the
+# real DLL, so that tests can start and end multiplayer in-process without the game. Loaded by lazysf2-net-tests only.
+add_library(lazysf2-netdll-mp-test SHARED
+    tests/netdll_mp_test_dll.cpp
+    ${LAZYSF2_NETDLL_BODY}
+)
+target_compile_features(lazysf2-netdll-mp-test PRIVATE cxx_std_20)
+target_compile_options(lazysf2-netdll-mp-test PRIVATE /W4 /permissive-)
+target_include_directories(lazysf2-netdll-mp-test PRIVATE src src/netdll)
+target_compile_definitions(lazysf2-netdll-mp-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE LAZYSF2_NO_MENU_CODE_PIN)
+target_link_libraries(lazysf2-netdll-mp-test PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
+                      ws2_32 delayimp shell32 ole32 uuid bcrypt)
+target_link_options(lazysf2-netdll-mp-test PRIVATE /DELAYLOAD:ws2_32.dll)
+set_target_properties(lazysf2-netdll-mp-test PROPERTIES OUTPUT_NAME LazySF2NetMpTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")

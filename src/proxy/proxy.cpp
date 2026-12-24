@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include "log.h"
+#include "net/enet_winmm_shim.h"
 
 // Pull in WINMM_EXPORT_COUNT.
 #define WINMM_EXPORT(index, name, ordinal)
@@ -64,6 +65,7 @@ bool init() {
             LOG("proxy: real winmm.dll lacks export '%s' (ordinal %u)", e.name, e.ordinal);
         }
     }
+    // The installer knows our DLL by this text (ModInstaller.IsOurDll, Test-OurDll in scripts/common.ps1): do not reword it.
     LOG("proxy: forwarded %d/%d winmm exports", WINMM_EXPORT_COUNT - missing, WINMM_EXPORT_COUNT);
     return true;
 }
@@ -76,3 +78,7 @@ void shutdown() {
 }
 
 }  // namespace LazyWorks::SF2Patch::proxy
+
+namespace LazyWorks::SF2Patch::enet_shim {
+HMODULE real_winmm() { return proxy::real_module(); }
+}  // namespace LazyWorks::SF2Patch::enet_shim

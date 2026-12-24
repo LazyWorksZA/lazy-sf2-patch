@@ -1,6 +1,6 @@
 // Options menu rows the mod adds: Display Mode and Screen (Graphics), Mouse Pointer and Pilot Twist (Controls), Tacview Recording
 // (Gameplay). Splices menu text as the file service reads it; hooks the OptionsScreen sub-menu classes at fixed RVAs.
-// Also splices the multiplayer lobby screen and button (lobby_splice.h, lobby_screen.cpp).
+// Also shows the multiplayer button (network_layer_logic.h).
 // See lazy-sf2-recon: option-trace.md, recon-notes §28.
 #include <windows.h>
 
@@ -20,14 +20,16 @@
 #include "hooks/draw_range_row.h"
 #include "hooks/aircraft_range_row.h"
 #include "hooks/hooks.h"
-#include "hooks/lobby_geometry.h"
 #include "hooks/lobby_splice.h"
+#include "hooks/network_layer_logic.h"
+#include "netdll/netdll_logic.h"
 #include "hooks/draw_range_menu_logic.h"
 #include "hooks/mod_screen.h"
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/options_pane.h"
 #include "hooks/options_pane_logic.h"
 #include "hooks/options_pane_splice.h"
+#include "hooks/text_service_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -72,7 +74,6 @@ constexpr wchar_t kSection[] = L"GraphicsOptions";
 constexpr wchar_t kKey[] = L"DisplayMode";
 
 // Text service (Core\TextUSEnglish.dll, July 2013).
-constexpr DWORD kTextTimestamp = 0x51d21fb5, kTextImageSize = 0x1e000;
 constexpr DWORD kGetTextRva = 0x1f50;   // const wchar_t* GetText(file, key)   (returns key if unknown)
 constexpr DWORD kCopyTextRva = 0x1ed0;  // int CopyText(file, key, wchar_t* buf, size_t n) (1 = found)
 constexpr wchar_t kHintKey[] = L"TXT_LAZY_DISPLAYMODE_INFO";
@@ -86,7 +87,6 @@ std::atomic<int> g_draw_list_id{0};  // Graphics page: Draw Range list ID (0 = n
 std::atomic<int> g_air_list_id{0};   // Graphics page: Aircraft Draw Range list ID (0 = not injected)
 std::atomic<int> g_smart_list_id{0}; // Gameplay page: Smart Scaling list ID (0 = not injected)
 std::atomic<int> g_tac_list_id{0};   // Gameplay page: Tacview Recording list ID (0 = not injected)
-std::atomic<bool> g_lobby_spliced{false};  // the last MenuSystem.ini read got the lobby screen
 int g_selected = 0;                  // current selection on the Graphics page (UI thread)
 int g_draw_selected = 0;             // Draw Range list index (UI thread)
 bool g_draw_ready = false;           // Init filled the Draw Range list for this page instance; Exit writes only then
@@ -96,9 +96,7 @@ bool g_air_ready = false;            // as g_draw_ready, for the Aircraft Draw R
 int g_smart_selected = 0;            // Smart Scaling list index (UI thread): 0 = Off, 1 = On, 2 = On, not up close
 
 // Menu inis we edit as the file service reads them.
-enum class MenuFile : int { None, Options, MenuSystem, MainScreen, SingleMission, Hangar, Debrief };
-std::atomic<int> g_debrief_return{0};  // the session Debrief's hidden way back while it is the open screen (0: none)
-std::atomic<int> g_hangar_return{0};  // the Hangar's hidden back-to-lobby item in this menu session (0: none)
+enum class MenuFile : int { None, Options, MenuSystem, MainScreen };
 
 bool ends_with_file(const wchar_t* name, const wchar_t* file) {
     const size_t n = wcslen(name), k = wcslen(file);
@@ -108,28 +106,9 @@ bool ends_with_file(const wchar_t* name, const wchar_t* file) {
 
 MenuFile menu_file(const wchar_t* name) {
     if (!name) return MenuFile::None;
-    {
-        // Another screen opens: the Debrief's way back no longer applies (its item numbers mean other buttons there).
-        const size_t n = wcslen(name);
-        if (n >= 10 && _wcsicmp(name + n - 10, L"Screen.ini") == 0 && !ends_with_file(name, L"DebriefScreen.ini"))
-            g_debrief_return = 0;
-    }
-    // The host's briefing Hangar must not outlive its way back: the Single Mission screen and the main menu are stock.
-    if (ends_with_file(name, L"SingleMissionScreen.ini") || ends_with_file(name, L"MainScreen.ini")) lobby_host_briefing_end();
     if (ends_with_file(name, L"OptionsScreen.ini")) return MenuFile::Options;
     if (ends_with_file(name, L"MenuSystem.ini")) return MenuFile::MenuSystem;
     if (ends_with_file(name, L"MainScreen.ini")) return MenuFile::MainScreen;
-    // Only while a lobby session is open: otherwise these screens stay stock.
-    if (net_session_role() != NetRole::None) {
-        if (ends_with_file(name, L"SingleMissionScreen.ini") && net_session_role() == NetRole::Host)
-            return MenuFile::SingleMission;
-        if (ends_with_file(name, L"HangarScreen.ini")) return MenuFile::Hangar;
-        if (ends_with_file(name, L"DebriefScreen.ini")) return MenuFile::Debrief;
-    } else if (ends_with_file(name, L"HangarScreen.ini")) {
-        g_hangar_return = 0;  // a stock Hangar: its Fly is the game's own
-    } else if (ends_with_file(name, L"DebriefScreen.ini")) {
-        g_debrief_return = 0;
-    }
     return MenuFile::None;
 }
 
@@ -456,172 +435,78 @@ size_t encode_ini(const std::wstring& out, bool wide, char* buf, unsigned bytes)
     return need;
 }
 
-// Reads [LazySF2LobbyLayout] of the ini that was spliced; a key that is missing or bad keeps its default, logged once per key per process.
-void set_lobby_geometry_from(const std::wstring& ini) {
-    static std::set<std::wstring> logged;  // menu thread
-    std::vector<std::wstring> defaulted;
-    set_lobby_geometry(parse_lobby_geometry(ini, &defaulted));
-    if (!lobby_geometry_has_section(ini)) {  // an override without the section: one line, not one per key
-        static bool logged_section = false;
-        if (!logged_section) LOG("menu: lobby layout section missing, built-in sizes used");
-        logged_section = true;
-        return;
-    }
-    for (const std::wstring& key : defaulted) {
-        if (logged.insert(key).second) LOG("menu: lobby layout key %ls missing or bad, default used", key.c_str());
-    }
-}
-
-// The player's lobby layout: LazySF2Lobby.ini in the mod's Menu folder, spliced into `text` when it is readable and complete.
-// False (text untouched) when there is none or it is not usable; an unusable one is logged (once per reason).
-bool splice_lobby_override(std::wstring& text, const std::wstring& dll, bool wide, LobbyItemNumbers& items, std::wstring& used_ini) {
-    static std::wstring last_failure;  // menu thread; MenuSystem.ini is read on every return to the menus
-    const std::wstring dir = config::game_data_dir();  // the shell: fine here, once per MenuSystem.ini read
-    if (dir.empty()) return false;
-    const HANDLE h = CreateFileW((dir + L"\\Menu\\LazySF2Lobby.ini").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                 OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    std::wstring why;
-    std::vector<uint8_t> bytes;
-    LARGE_INTEGER size{};
-    DWORD got = 0;
-    if (!GetFileSizeEx(h, &size) || size.QuadPart > (1 << 20)) {
-        why = L"the file is too large or unreadable";
-    } else {
-        bytes.resize(static_cast<size_t>(size.QuadPart));
-        if (!bytes.empty() && (!ReadFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &got, nullptr) || got != bytes.size())) {
-            why = L"the file could not be read";
-        }
-    }
-    CloseHandle(h);
-    std::wstring raw;
-    if (why.empty() && !lobby_ini_decode(bytes, raw)) why = L"the file is empty or not valid text";
-    if (why.empty() && !wide &&
-        std::any_of(raw.begin(), raw.end(), [](wchar_t ch) { return ch > 0xff; })) {
-        why = L"the file has characters outside Latin-1, and MenuSystem.ini is 8-bit";
-    }
-    const std::wstring prepared = lobby_ini_prepare(raw);
-    if (why.empty() && splice_lobby_screen(text, dll, prepared, &items, &why)) {
-        used_ini = prepared;
-        last_failure.clear();
-        return true;
-    }
-    if (why != last_failure) LOG("menu: LazySF2Lobby.ini in the mod Menu folder not used: %ls; using the built-in layout", why.c_str());
-    last_failure = why;
-    return false;
-}
-
-// MenuSystem.ini: adds the lobby screens to `text`; false (text untouched) if they are not added, logged once.
-bool splice_lobby_into(std::wstring& text, bool wide) {
-    lobby_menus_entered();
-    const std::wstring dll = lobby_menu_code_path();
-    if (dll.empty()) return false;
-    static bool refusal_logged = false;  // menu thread; MenuSystem.ini is read on every return to the menus
-    // An 8-bit file can't carry a non-ASCII path: the truncated MenuCodeDLL would give a screen with no way out.
-    if (!wide && std::any_of(dll.begin(), dll.end(), [](wchar_t ch) { return ch > 0x7f; })) {
-        if (!refusal_logged) LOG("menu: MenuSystem.ini is 8-bit and the mod path is not ASCII; lobby not added");
-        refusal_logged = true;
-        return false;
-    }
-    LobbyItemNumbers items;
-    std::wstring why;
-    std::wstring used_ini;
-    const bool from_file = splice_lobby_override(text, dll, wide, items, used_ini);
-    if (!from_file) used_ini = lobby_ini_prepare(lobby_ini_default());
-    if (!from_file && !splice_lobby_screen(text, dll, used_ini, &items, &why)) {
-        if (!refusal_logged) {
-            LOG("menu: lobby not added: %ls (built-in layout; a failed LazySF2Lobby.ini is logged separately)", why.c_str());
-        }
-        refusal_logged = true;
-        return false;
-    }
-    set_lobby_items(items);
-    set_lobby_geometry_from(used_ini);
-    static int last_source = -1;  // menu thread
-    if (last_source != (from_file ? 1 : 0)) {
-        last_source = from_file ? 1 : 0;
-        LOG("menu: lobby layout from %s", from_file ? "the mod Menu folder" : "the built-in default");
-    }
-    return true;
-}
-
-// MenuSystem.ini: the lobby screens and the popups of the mod (mod_screen) go in with one write.
+// MenuSystem.ini: the popups of the mod (mod_screen) go in with one write. The lobby screens are in LazySF2PatchLobby.cat.
 int splice_menu_system_file(char* buf, int n, unsigned bytes) {
-    g_lobby_spliced = false;
+    if (!mod_screen::has_popups()) return n;
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    const bool lobby = splice_lobby_into(text, wide);
-    const bool popups = mod_screen::has_popups() && mod_screen::splice_menu_system(text, wide);
-    if (!lobby && !popups) return n;
+    if (!mod_screen::splice_menu_system(text, wide)) return n;
     const size_t need = encode_ini(text, wide, buf, bytes);
     if (!need) {
         LOG("menu: no room to add the mod's screens to MenuSystem.ini (%u bytes)", bytes);
-        if (popups) mod_screen::splice_not_delivered();
+        mod_screen::splice_not_delivered();
         return n;
     }
-    g_lobby_spliced = lobby;
-    LOG("menu: MenuSystem.ini %d -> %zu bytes (lobby screens %s, mod popups %s)", n, need, lobby ? "added" : "not added",
-        popups ? "added" : "not added");
+    LOG("menu: MenuSystem.ini %d -> %zu bytes (mod popups added)", n, need);
     return static_cast<int>(need);
 }
 
-// MenuSystem.ini: add the lobby screen. MAINSCREEN.INI (read after it): show the Multiplayer button, only while the
-// MenuSystem.ini the menus are running on carries the screen.
-int splice_lobby_file(MenuFile kind, char* buf, int n, unsigned bytes) {
+/// <summary>The game folder's own file, read whole (at most 1 MB), or false.</summary>
+bool read_small_file(const std::wstring& path, std::vector<uint8_t>& out) {
+    const HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    DWORD got = 0;
+    bool ok = GetFileSizeEx(h, &size) && size.QuadPart <= (1 << 20);
+    if (ok) {
+        out.resize(static_cast<size_t>(size.QuadPart));
+        ok = out.empty() || (ReadFile(h, out.data(), static_cast<DWORD>(out.size()), &got, nullptr) && got == out.size());
+    }
+    CloseHandle(h);
+    return ok;
+}
+
+/// <summary>Whether the Multiplayer button shows: StrikeFighters2.ini of the game folder names the netcode DLL in [System] NetworkLayerDLL, and
+/// the DLL and the lobby archive are installed. A reason it stays hidden is logged once per change (the file is read at each MAINSCREEN.INI read,
+/// that is each time the menus start).</summary>
+bool multiplayer_button_allowed() {
+    static NetworkGateLog gate_log;  // menu thread
+    wchar_t exe[MAX_PATH] = {};
+    NetworkGate gate{false, "the game folder is unknown"};
+    if (!lobby_build_ok()) {
+        gate.reason = "unexpected game build";
+    } else if (GetModuleFileNameW(nullptr, exe, MAX_PATH) < MAX_PATH) {
+        const std::wstring path = exe;
+        const size_t slash = path.find_last_of(L'\\');
+        if (slash != std::wstring::npos) {
+            const std::wstring dir = path.substr(0, slash + 1);
+            std::vector<uint8_t> bytes;
+            const bool readable = read_small_file(dir + L"StrikeFighters2.ini", bytes);
+            const bool dll = GetFileAttributesW((dir + L"Core\\LazySF2PatchNet.dll").c_str()) != INVALID_FILE_ATTRIBUTES;
+            const bool cat = GetFileAttributesW(netdll::lobby_cat_path_for_exe(path).c_str()) != INVALID_FILE_ATTRIBUTES;
+            gate = network_gate(readable, network_layer_ini_text(bytes), dll, cat);
+        }
+    }
+    if (gate_log.changed(gate.reason)) {
+        if (gate.show) LOG("menu: NetworkLayerDLL names the netcode DLL; Multiplayer button allowed");
+        else LOG("menu: Multiplayer button left hidden: %s", gate.reason.c_str());
+    }
+    return gate.show;
+}
+
+// MenuSystem.ini: the mod's popups. MAINSCREEN.INI (read after it): show the Multiplayer button, only where multiplayer is installed.
+int splice_menu_file(MenuFile kind, char* buf, int n, unsigned bytes) {
+    if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
+    if (!multiplayer_button_allowed()) return n;
     bool wide = false;
     std::wstring text = decode_ini(buf, n, wide);
-    if ((kind == MenuFile::Debrief || kind == MenuFile::SingleMission || kind == MenuFile::Hangar) &&
-        !g_lobby_spliced.load()) {
-        // The lobby screens these point back to are not in this menu session's MenuSystem.ini.
-        static bool logged = false;
-        if (!logged) LOG("menu: no lobby screens in this menu session; Single Mission, Hangar and Debrief stay stock");
-        logged = true;
-        if (kind == MenuFile::Hangar) g_hangar_return = 0;
-        return n;
-    }
-    if (kind == MenuFile::Debrief) {
-        const bool host = net_session_role() == NetRole::Host;
-        g_debrief_return = 0;
-        const int exit_item = screen_item_number(text, L"DebriefScreen", L"ExitButton");
-        const int item = exit_item ? splice_debrief_for_lobby(text, host) : 0;
-        const size_t need = item ? encode_ini(text, wide, buf, bytes) : 0;
-        if (!need) {
-            LOG("menu: DEBRIEFSCREEN.INI left stock in the lobby session (not as expected, or no room)");
-            return n;
-        }
-        g_debrief_return = item;
-        LOG("menu: Debrief set for the lobby session (Exit returns to the %s screen, no Refly)", host ? "host" : "join");
-        return static_cast<int>(need);
-    }
-    if (kind == MenuFile::SingleMission || kind == MenuFile::Hangar) {
-        const bool host = net_session_role() == NetRole::Host;
-        int item = 0;
-        const bool ok = kind == MenuFile::SingleMission ? splice_single_mission_for_lobby(text)
-                                                        : (item = splice_hangar_for_lobby(text, host)) != 0;
-        const size_t need = ok ? encode_ini(text, wide, buf, bytes) : 0;
-        if (!need) {
-            LOG("menu: %s left stock in the lobby session (not as expected, or no room)",
-                kind == MenuFile::SingleMission ? "SINGLEMISSIONSCREEN.INI" : "HANGARSCREEN.INI");
-            if (kind == MenuFile::Hangar) g_hangar_return = 0;
-            return n;
-        }
-        if (kind == MenuFile::Hangar) g_hangar_return = item;
-        LOG("menu: %s set for the lobby session%s", kind == MenuFile::SingleMission ? "Single Mission" : "Hangar",
-            kind == MenuFile::Hangar ? (host ? " (Fly reads Done)" : " (Fly reads Ready)") : " (Cancel returns to the lobby)");
-        return static_cast<int>(need);
-    }
-    if (kind == MenuFile::MenuSystem) return splice_menu_system_file(buf, n, bytes);
-    if (!g_lobby_spliced.load()) {
-        LOG("menu: no lobby screen in this menu session; Multiplayer button left hidden");
-        return n;
-    }
     if (!splice_main_screen_button(text)) {
         LOG("menu: MAINSCREEN.INI has no usable [MultiplayerHotspot]; Multiplayer button left hidden");
         return n;
     }
     const size_t need = encode_ini(text, wide, buf, bytes);
     if (!need) {
-        LOG("menu: no room to show the Multiplayer button (%u bytes)", bytes);
+        LOG("menu: no room to edit MAINSCREEN.INI (%u bytes)", bytes);
         return n;
     }
     LOG("menu: Multiplayer button shown on the main menu (%d -> %zu bytes)", n, need);
@@ -639,13 +524,10 @@ int __fastcall h_FileRead(void* svc, void* edx, int handle, char* buf, unsigned 
     }
     if (n <= 0 || static_cast<unsigned>(n) >= bytes) {
         LOG("menu: menu ini read of %d/%u bytes is not a whole-file read; not modified", n, bytes);
-        if (kind == MenuFile::MenuSystem) {
-            g_lobby_spliced = false;
-            mod_screen::splice_not_delivered();
-        }
+        if (kind == MenuFile::MenuSystem) mod_screen::splice_not_delivered();
         return n;
     }
-    if (kind != MenuFile::Options) return splice_lobby_file(kind, buf, n, bytes);
+    if (kind != MenuFile::Options) return splice_menu_file(kind, buf, n, bytes);
 
     bool wide = false;
     const std::wstring text = decode_ini(buf, n, wide);
@@ -800,7 +682,6 @@ int ini_read(const wchar_t* key, int def) {
 void* list_by_id(void* self, int id);
 
 void __fastcall h_Init(void* self, void* edx, int* a, int* b) {
-    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_Init(self, edx, a, b);
     g_draw_ready = false;
     if (void* draw = list_by_id(self, g_draw_list_id.load())) {
@@ -967,8 +848,6 @@ void __fastcall h_Exit(void* self, void* edx) {
         if (changed) request_display_mode_apply();  // applied on the window thread once this page has closed
     }
     o_Exit(self, edx);
-    host_difficulty_host_refresh();
-    aircraft_track_reevaluate();  // leaving an Options page: no aircraft exist; apply a changed Tacview setting
     pilot_twist_apply_setting();
     hud_clip_apply_setting();
 }
@@ -1003,7 +882,6 @@ void* twist_list(void* self) {
 }
 
 void __fastcall h_CtlInit(void* self, void* edx, int* a, int* b) {
-    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_CtlInit(self, edx, a, b);
     void* list = list_by_id(self, g_mouse_list_id.load());
     if (!list) return;
@@ -1105,8 +983,6 @@ void __fastcall h_CtlExit(void* self, void* edx) {
         config::set_pilot_twist(on);  // logs a change
     }
     o_CtlExit(self, edx);
-    host_difficulty_host_refresh();
-    aircraft_track_reevaluate();  // as in h_Exit
     pilot_twist_apply_setting();  // in the menus: no view update is running
     hud_clip_apply_setting();
 }
@@ -1123,7 +999,6 @@ int g_clip_selected = 1;    // HUD Clip list index (UI thread): 0 = Off, 1 = On
 bool g_tac_ready = false;   // Init ran for this page instance; Exit writes only then
 
 void __fastcall h_GplInit(void* self, void* edx, int* a, int* b) {
-    host_difficulty_restore("options");  // before the page loads and before the screen saves
     o_GplInit(self, edx, a, b);
     g_smart_ready = false;
     void* list = list_by_id(self, g_tac_list_id.load());
@@ -1219,8 +1094,6 @@ void __fastcall h_GplExit(void* self, void* edx) {
         }
     }
     o_GplExit(self, edx);
-    host_difficulty_host_refresh();  // the host's difficulty keys were just saved
-    aircraft_track_reevaluate();  // after config is updated: installs or removes the aircraft/weapon hooks
     pilot_twist_apply_setting();
     hud_clip_apply_setting();
 }
@@ -1250,23 +1123,13 @@ const wchar_t* our_text(const wchar_t* key) {
     }
     if (const wchar_t* t = head_tracking_text(key)) return t;
     if (wcscmp(key, L"TXT_LAZY_SCREEN_INFO") == 0) return L"Select the monitor to display the game on.";
-    // The host's Done button on the brief shares the Ready button's items: its tooltip is the hangar Done one.
-    if (wcscmp(key, L"TXT_LAZY_BRIEF_READY_INFO") == 0 && net_session_role() == NetRole::Host) return lobby_text(L"TXT_LAZY_LOBBY_DONE_INFO");
-    if (wcsncmp(key, L"TXT_LAZY_LOBBY_", 15) == 0 || wcsncmp(key, L"TXT_LAZY_BRIEF_", 15) == 0) {
-        for (const LobbyText& t : kLobbyTexts) {
-            if (wcscmp(key, t.key) == 0) return t.text;
-        }
-    }
     if (wcscmp(key, L"TXT_LAZY_PILOT_TWIST_INFO") == 0) return L"Looking far behind turns the view further and leans a little.";
     // ~70 characters, like the longer stock hints; one line.
     if (wcscmp(key, L"TXT_LAZY_MOUSE_INFO") == 0) return L"Match Windows puts the game's pointer exactly on the Windows cursor.";
     return nullptr;
 }
 
-void* g_text_self = nullptr;  // the text service object the game last called GetText on (menu thread)
-
 const wchar_t* __fastcall h_GetText(void* self, void* edx, const wchar_t* file, const wchar_t* key) {
-    g_text_self = self;
     if (const wchar_t* t = our_text(key)) return t;
     return o_GetText(self, edx, file, key);
 }
@@ -1366,27 +1229,6 @@ bool old_opts_still_loaded(HMODULE base) {
 
 }  // namespace
 
-bool game_text_file(const wchar_t* file, bool load) {
-    if (!g_text_self || !file) return false;
-    using File_t = int(__fastcall*)(void*, void*, const wchar_t*);
-    __try {
-        void* const* vt = *static_cast<void* const* const*>(g_text_self);
-        reinterpret_cast<File_t>(vt[load ? 0 : 1])(g_text_self, nullptr, file);  // slot 0 loads a .str, slot 1 (+0x04) releases it
-        return true;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
-    }
-}
-
-const wchar_t* game_text(const wchar_t* file, const wchar_t* key) {
-    if (!o_GetText || !g_text_self || !file || !key) return nullptr;
-    const wchar_t* t = o_GetText(g_text_self, nullptr, file, key);
-    return !t || wcscmp(t, key) == 0 ? nullptr : t;
-}
-
-int lobby_hangar_return_item() { return g_hangar_return.load(); }
-int lobby_debrief_return_item() { return g_debrief_return.load(); }
-void lobby_debrief_closed() { g_debrief_return = 0; }
 
 bool pane_graphics_layout(int& bar_id, std::vector<pane::Line>& lines) {
     std::lock_guard<std::mutex> lock(g_pane_mutex);
@@ -1407,7 +1249,6 @@ bool install_menu_hooks() {
                         reinterpret_cast<void**>(&o_FileRead)) == MH_OK;
     LOG("menu: file service hooks %s", ok ? "created" : "FAILED");
     install_head_tracking_popup();
-    install_lobby_popups();
     return ok;
 }
 

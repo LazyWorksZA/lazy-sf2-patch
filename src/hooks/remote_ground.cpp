@@ -9,6 +9,7 @@
 
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/jet_layout.h"
 #include "hooks/world_logic.h"
 #include "log.h"
@@ -64,7 +65,9 @@ int keep_on_ground(BYTE* o, uint32_t mask) {
 }  // namespace
 
 void __fastcall h_ground_contact(void* obj) {
+    DetourGuard guard;
     reinterpret_cast<void(__fastcall*)(void*)>(g_o_ground_contact)(obj);
+    if (guard.closing()) return;
     if (!world_remote_on() && !net_session_active()) return;  // inert outside sessions
     if (keep_on_ground(static_cast<BYTE*>(obj), remote_mask()) == 1 && log_milestone(++g_kept))
         LOG("world: a remote copy on the ground kept its on-ground state (%llu frames so far)",

@@ -215,10 +215,7 @@ DWORD g_last_present_tick = 0;
 unsigned g_frames_since_change = 0;
 
 HRESULT STDMETHODCALLTYPE h_Present(IDXGISwapChain* self, UINT sync, UINT flags) {
-    puppet_on_present();
     draw_range_on_present();
-    missile_spawn_on_present();
-    handover_on_present();
     const bool watch = self == g_swapchain.load() && config::borderless();
     // Flip model unbinds the back buffer from the output merger at Present: rebind what the game had bound.
     ID3D10RenderTargetView* rtvs[D3D10_SIMULTANEOUS_RENDER_TARGET_COUNT] = {};
