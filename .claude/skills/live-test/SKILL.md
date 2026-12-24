@@ -33,7 +33,7 @@ Run `.\scripts\uninstall.ps1` when done unless the owner wants the mod left in p
 
 ## Read the log from a mark
 
-Record the byte length of `lazysf2.log` before the test, then read only what follows (the log persists across runs). `run` does this itself. Check that each hook logged its install line and that no `ERR` lines appear.
+Each game start clears `lazysf2.log` and first copies the old one to `%LOCALAPPDATA%\LazySF2Patch\logs\`. After a run that started the game, read the whole log. Use a byte mark only for a test inside a game that is already running: record the byte length of `lazysf2.log` before the test, then read only what follows (`run` does this itself, once the game is at the main menu). Earlier sessions are in that logs folder. Check that each hook logged its install line and that no `ERR` lines appear.
 
 ## Probe and dev hotkeys
 
