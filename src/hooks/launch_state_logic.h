@@ -106,7 +106,9 @@ public:
             if (e_[i].avatar == avatar) erase(i);
             else ++i;
     }
-    void forget_unguided(const void* avatar) {
+    /// <summary>A new order that was fired replaces one still waiting, whose release will not come; a refused order changes nothing.</summary>
+    void order_given(const void* avatar, bool was_waiting, bool fired) {
+        if (!was_waiting || !fired) return;
         for (size_t i = 0; i < n_;)
             if (e_[i].avatar == avatar && e_[i].unguided) erase(i);
             else ++i;

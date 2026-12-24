@@ -12528,9 +12528,19 @@ void launch_state_tests() {
     guided.unguided = false;
     table.add(guided, 10.0);
     table.add(entry(&jet_a, 5, 2), 10.0);
-    table.forget_unguided(&jet_a);
+    table.order_given(&jet_a, true, true);
     expect(!table.take(is(&jet_a), 5, 10.0, &got) && table.take(is(&jet_a), 7, 10.0, &got),
            "launch match: a fire order that replaces an unused one drops its unguided entry only");
+    table.clear();
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    table.order_given(&jet_a, true, false);
+    expect(table.take(is(&jet_a), 5, 10.0, &got) && got.msg.seq == 1,
+           "launch match: a refused fire order keeps the waiting bomb's entry");
+    table.clear();
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    table.order_given(&jet_a, false, true);
+    expect(table.take(is(&jet_a), 5, 10.0, &got) && got.msg.seq == 1,
+           "launch match: a fire order with no order waiting keeps the entry");
     expect(hk::starts_from_message(0, 0) && !hk::starts_from_message(kLaunchGuided, 0) && !hk::starts_from_message(0, 4),
            "launch start: only a store without a seeker starts from its message; a guided one as before");
 }

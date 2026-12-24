@@ -545,9 +545,11 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet, searches);
     const bool ballistic = starts_from_message(m.flags, guidance_type(static_cast<uint32_t>(weapon)));
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
-    // A request still set is replaced by this order, so the release the earlier one waited for will not come.
-    if (fire_requested(shooter)) g_pending.forget_unguided(shooter);
+    // A fired order replaces a request still waiting, so the release that one waited for will not come; a refused
+    // order leaves it waiting.
+    const bool was_waiting = fire_requested(shooter);
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
+    g_pending.order_given(shooter, was_waiting, nat == 0);
     if (nat == 0) g_queue.ordered(shooter, sim_game_time());
     if (nat == 0 && (role == net::LaunchRole::LiveNative || ballistic)) {
         const double now = sim_game_time();
