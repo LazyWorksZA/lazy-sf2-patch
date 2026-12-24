@@ -5,6 +5,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+- **Bombs and rockets of other pilots follow the real path.** A bomb another pilot dropped no longer lands long on your screen when the news of it arrives late: it starts with the position, the fall and the speed the real one has by then. It also keeps the small random scatter of the real release, so a rocket salvo flies the same pattern on every PC. Damage is still decided on the PC that fired. Guided weapons are unchanged.
+
 ## 1.3.0-alpha
 
 **Alpha.** This is a test build, published as a GitHub pre-release. Every pilot in a multiplayer session needs this same build. To go back to 1.2.x, uninstall this version first: Windows blocks a downgrade.
@@ -14,7 +16,6 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Seats:** only the first four aircraft of each friendly flight can be seated; larger flights fly their other members by AI.
 - **Builds:** every PC in a session must run this same build; it cannot join 1.1.x or an older test build. 1.3.0-alpha.42 to alpha.44 have the same protocol version, so they are not refused, but do not mix them with a later alpha: the later fixes need every PC updated.
 - **Saved missions:** when the host shares a mission from the Load page that uses units a pilot's PC lacks (or has in another version, such as different ground object mods), that pilot is told, and their Ready stays off. The host is warned (see the lobby bullets). The ground units the game places at run time come from the types every joined PC has, but the saved flights keep their aircraft; the aircraft the game picks at run time are not limited, so PCs with different aircraft mods can still see different AI aircraft.
-- **Weapons on the other PCs:** each PC works out the flight of a dropped or fired weapon itself. A bomb can land a little long on another pilot's screen, more so with a high ping. Its damage is decided on the PC that dropped it, so that is not affected.
 - **Guided missiles that switch targets:** a missile fired by a player that picks another target in flight can hit it without doing damage.
 
 ### Player features

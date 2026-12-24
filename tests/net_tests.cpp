@@ -89,6 +89,8 @@
 #include "hooks/weapon_class.h"
 #include "hooks/loadout_stores_logic.h"
 #include "hooks/launch_queue_logic.h"
+#include "hooks/launch_state_logic.h"
+#include "hooks/replay_math.h"
 #include "hooks/probe_keys_logic.h"
 #include "probe_dir.h"
 #include "hooks/world_walk_logic.h"
@@ -12418,6 +12420,121 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+void launch_state_tests() {
+    tprintf("launch state of unguided stores\n");
+    using LazyWorks::SF2Patch::hooks::ballistic_step;
+    using LazyWorks::SF2Patch::hooks::LaunchState;
+    const auto near3 = [](const double a[3], double x, double y, double z, double tol) {
+        return std::fabs(a[0] - x) <= tol && std::fabs(a[1] - y) <= tol && std::fabs(a[2] - z) <= tol;
+    };
+    const LaunchState level{{1000.0, 2000.0, 500.0}, {0.0, 230.0, 0.0}};
+    const LaunchState same = ballistic_step(level, 0.0);
+    expect(near3(same.pos, 1000.0, 2000.0, 500.0, 0.0) && near3(same.vel, 0.0, 230.0, 0.0, 0.0),
+           "ballistic step: age 0 changes nothing");
+    const LaunchState later = ballistic_step(level, 0.1);
+    expect(near3(later.pos, 1000.0, 2023.0, 499.95, 0.002) && near3(later.vel, 0.0, 230.0, -0.981, 0.001),
+           "ballistic step: 0.1 s at 230 m/s level: +23 m forward, -0.05 m height, -0.98 m/s vertical speed");
+    const LaunchState dive = ballistic_step({{0.0, 0.0, 1000.0}, {0.0, 200.0, -100.0}}, 0.5);
+    expect(near3(dive.pos, 0.0, 100.0, 948.774, 0.001) && near3(dive.vel, 0.0, 200.0, -104.903, 0.001),
+           "ballistic step: a dive keeps its sink rate and adds gravity");
+    // No drag: fly the rest of the fall from the stepped state and see where it lands.
+    const auto lands_at = [](const LaunchState& s) {
+        constexpr double g = 9.80665;
+        const double t = (s.vel[2] + std::sqrt(s.vel[2] * s.vel[2] + 2.0 * g * s.pos[2])) / g;
+        return s.pos[1] + s.vel[1] * t;
+    };
+    const LaunchState release{{0.0, 0.0, 1500.0}, {0.0, 162.6, -162.6}};
+    const double real = lands_at(release);  // the real store, never late
+    expect(std::fabs(lands_at(ballistic_step(release, 0.0)) - real) < 1e-6 && std::fabs(lands_at(ballistic_step(release, 0.1)) - real) < 1e-6 &&
+               std::fabs(lands_at(ballistic_step(release, 0.5)) - real) < 1e-6,
+           "ballistic step: the no-drag landing point is the same for ages 0, 0.1 and 0.5 s");
+    const LaunchState old = ballistic_step(level, 3.0), early = ballistic_step(level, -0.5);
+    expect(near3(old.pos, 1000.0, 2230.0, 495.097, 0.001) && near3(old.vel, 0.0, 230.0, -9.807, 0.001) &&
+               near3(early.pos, 1000.0, 2000.0, 500.0, 0.0) && near3(early.vel, 0.0, 230.0, 0.0, 0.0),
+           "ballistic step: an age over 1 s counts as 1 s, a negative one as 0");
+    // Heading east, 30 deg nose up, 45 deg right wing down; the message's body velocity is stale (a scattered rocket).
+    namespace hk = LazyWorks::SF2Patch::hooks;
+    WeaponLaunchMsg lm{};
+    lm.pos[0] = 100000;
+    lm.pos[1] = 200000;
+    lm.pos[2] = 150000;
+    lm.ang[0] = 5461;
+    lm.ang[1] = 16384;
+    lm.ang[2] = 8192;
+    lm.wvel[0] = 4600;
+    lm.wvel[2] = -2000;
+    lm.bvel[1] = 4600;
+    const hk::LaunchStart st = hk::launch_start(lm, 0.5);
+    const auto close = [](float a, double b) { return std::fabs(a - b) <= 0.01; };
+    expect(near3(st.pos, 1115.0, 2000.0, 1448.774, 0.001) && close(st.wvel[0], 230.0) && close(st.wvel[2], -104.903),
+           "launch start: the message's position and world velocity, stepped by the age");
+    expect(st.ang[0] == hk::ang_from_wire(5461) && st.ang[1] == hk::ang_from_wire(16384) && st.ang[2] == hk::ang_from_wire(8192),
+           "launch start: the attitude is the message's, so a rocket keeps its scatter");
+    float built[9];
+    const double att[3] = {st.ang[0], st.ang[1], st.ang[2]};
+    hk::replay_math::build_matrix(att, built);
+    const auto back = hk::pilot_twist::body_to_world(st.mat, {st.bvel[0], st.bvel[1], st.bvel[2]});
+    expect(close(st.bvel[0], 145.554) && close(st.bvel[1], 146.741) && close(st.bvel[2], -145.554) &&
+               std::memcmp(built, st.mat, sizeof(built)) == 0 && std::fabs(back.x - 230.0) <= 0.01 &&
+               std::fabs(back.y) <= 0.01 && std::fabs(back.z + 104.903) <= 0.01,
+           "launch start: body and world velocity agree through the attitude's matrix (banked, pitched, yawed)");
+    using hk::PendingLaunch;
+    using hk::PendingLaunches;
+    int jet_a = 0, jet_b = 0;
+    const auto is = [](const int* j) { return [j](const void* av) { return av == j; }; };
+    const auto entry = [](int* jet, int weapon, uint16_t seq) {
+        PendingLaunch p;
+        p.avatar = jet;
+        p.weapon = weapon;
+        p.unguided = true;
+        p.until = 13.0;
+        p.msg.seq = seq;
+        return p;
+    };
+    PendingLaunch got;
+    PendingLaunches table;
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    expect(!table.take(is(&jet_b), 5, 10.0, &got) && table.take(is(&jet_a), 5, 10.0, &got) && got.msg.seq == 1,
+           "launch match: another avatar's release does not take the entry");
+    table.clear();
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    expect(!table.take(is(&jet_a), 6, 10.0, &got) && table.take(is(&jet_a), 5, 10.0, &got) && got.msg.seq == 1,
+           "launch match: a release of another weapon does not take the entry");
+    table.clear();
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    expect(!table.take(is(&jet_a), 5, 13.5, &got), "launch match: an expired entry is not taken");
+    table.clear();
+    table.add(entry(&jet_a, 7, 1), 10.0);
+    table.add(entry(&jet_a, 5, 2), 10.0);
+    table.add(entry(&jet_a, 5, 3), 10.5);
+    const bool first = table.take(is(&jet_a), 5, 11.0, &got) && got.msg.seq == 2;
+    const bool second = table.take(is(&jet_a), 5, 11.0, &got) && got.msg.seq == 3;
+    expect(first && second && !table.take(is(&jet_a), 5, 11.0, &got) && table.take(is(&jet_a), 7, 11.0, &got) && got.msg.seq == 1,
+           "launch match: two launches in a row from one avatar each get their own message, past another weapon's");
+    table.clear();
+    table.add(entry(&jet_a, 5, 1), 10.0);
+    table.add(entry(&jet_b, 5, 2), 10.0);
+    table.forget(&jet_a);
+    const bool gone = !table.take(is(&jet_a), 5, 10.0, &got);
+    table.clear();
+    expect(gone && !table.take(is(&jet_b), 5, 10.0, &got), "launch match: a gone avatar's entries and a gone flight's are dropped");
+    table.clear();
+    bool filled = true;
+    for (size_t i = 0; i < PendingLaunches::kCap; ++i) filled = table.add(entry(&jet_a, 5, 1), 10.0) && filled;
+    const bool full = !table.add(entry(&jet_b, 5, 2), 10.0);
+    expect(filled && full && table.add(entry(&jet_b, 5, 2), 13.5), "launch match: a full table says so, expired entries make room");
+    table.clear();
+    PendingLaunch guided = entry(&jet_a, 7, 1);
+    guided.unguided = false;
+    table.add(guided, 10.0);
+    table.add(entry(&jet_a, 5, 2), 10.0);
+    table.forget_unguided(&jet_a);
+    expect(!table.take(is(&jet_a), 5, 10.0, &got) && table.take(is(&jet_a), 7, 10.0, &got),
+           "launch match: a fire order that replaces an unused one drops its unguided entry only");
+    expect(hk::starts_from_message(0, 0) && !hk::starts_from_message(kLaunchGuided, 0) && !hk::starts_from_message(0, 4),
+           "launch start: only a store without a seeker starts from its message; a guided one as before");
+}
+
 void weapon_launch_tests() {
     tprintf("weapon launches (Phase 5 T4)\n");
     WeaponLaunchMsg w{};
@@ -23010,6 +23127,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
+    LZ_GROUP(launch_state_tests, 1, 0),
     LZ_GROUP(stores_tests, 5, 0),
     LZ_GROUP(damage_tests, 7, 0),
     LZ_GROUP(clock_ground_tests, 5, 0),
