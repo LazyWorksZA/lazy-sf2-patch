@@ -17312,6 +17312,15 @@ void player_epoch_tests() {
     expect(!j.update(false) && j.gone, "not reported twice");
     j.reset();
     expect(!j.update(false) && !j.gone, "a new player starts clean");
+    {  // the station id is a short with the station's group right behind it
+        namespace jl = LazyWorks::SF2Patch::hooks::jet;
+        unsigned char data[0x80] = {};
+        const int16_t id = 2, group = 2;  // the F-4E's left inner wing station
+        std::memcpy(data + 0x78, &id, 2);
+        std::memcpy(data + 0x7a, &group, 2);
+        expect(jl::station_id(data) == 2, "station id: the group behind it is not read as part of it");
+        expect(jl::station_id(nullptr) == -1, "station id: none without data");
+    }
     {  // damage is still read from a jet that stopped stepping, for as long as its object exists
         using LazyWorks::SF2Patch::hooks::damage_subject;
         int live = 0, cached = 0;

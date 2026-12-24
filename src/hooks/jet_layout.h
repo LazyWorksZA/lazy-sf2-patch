@@ -3,6 +3,7 @@
 // only (stamp and size below). See lazy-sf2-recon: network-recon §11.1 to §11.4.
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 namespace LazyWorks::SF2Patch::hooks::jet {
 
@@ -38,6 +39,13 @@ inline constexpr size_t kGunBits = 0x38, kGunBurst = 0x3c, kGunRounds = 0x3e, kG
 inline constexpr size_t kDispChaff = 0x30, kDispFlares = 0x32, kDispChaffDue = 0x38, kDispFlaresDue = 0x3a;
 // AircraftWeaponStationClass: data (+0x78 station id), its loadout entry, target id, full count.
 inline constexpr size_t kStaData = 0x2c, kStaEntry = 0x38, kStaTarget = 0x7c, kStaFull = 0x80;
+inline constexpr size_t kStaDataId = 0x78;  // short; the station's group follows at +0x7a
+/// <summary>The station id in a station's data, or -1 without data. The caller guards the read.</summary>
+inline int station_id(const void* data) {
+    int16_t id = -1;
+    if (data) std::memcpy(&id, static_cast<const unsigned char*>(data) + kStaDataId, sizeof(id));
+    return id;
+}
 
 /// <summary>System classes by vtable RVA (the factory's types, §11.1); 0 kinds are not told apart.</summary>
 enum class SysKind : uint8_t { Unknown, JetEngine, FuelTank, FixedGun, Station, Dispenser, Animation };

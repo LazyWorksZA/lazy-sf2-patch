@@ -35,7 +35,7 @@ constexpr size_t kMisShooter = 0x100, kMisData = 0x14c, kMisSeeker = 0x154, kMis
 // vtable +0x94344, slot 1 = receive an event: 2 fires one store from a station), the station class.
 constexpr DWORD kRvaObjService = 0xb7b88, kRvaMissileClass = 0xa7700, kRvaMissileGroup = 0xa7704;
 constexpr DWORD kRvaRemoteVtable = 0x94344, kRvaRemoteEvent = 0x4cdb0, kRvaStationVtable = 0x94cdc;
-constexpr size_t kObjId = 0x08, kObjRemote = 0x28, kStaStationId = 0x78;
+constexpr size_t kObjId = 0x08, kObjRemote = 0x28;
 constexpr size_t kCreateSlot = 0x30 / 4, kByIdSlot = 0x3c / 4;
 constexpr size_t kDescSize = 0xc8;
 constexpr double kPendingSeconds = 3.0;  // a native fire's release is expected within this (game time)
@@ -207,9 +207,7 @@ BYTE* station_of(BYTE* obj, int station, uintptr_t ao) {
             BYTE* s = sys[j];
             if (!s || *reinterpret_cast<uintptr_t*>(s) != ao + kRvaStationVtable) continue;
             const BYTE* data = *reinterpret_cast<const BYTE* const*>(s + jet::kStaData);
-            int32_t id = -1;
-            if (data) std::memcpy(&id, data + kStaStationId, 4);
-            if (id == station) return s;
+            if (jet::station_id(data) == station) return s;
         }
     }
     return nullptr;

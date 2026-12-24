@@ -168,9 +168,7 @@ BYTE* station_sys(const SysRef* sys, int n, int station) {
     for (int i = 0; i < n; ++i) {
         if (sys[i].vt != kRvaStation) continue;
         const BYTE* data = *reinterpret_cast<const BYTE* const*>(sys[i].sys + jet::kStaData);
-        int32_t id = -1;
-        if (data) std::memcpy(&id, data + 0x78, 4);
-        if (id == station) return sys[i].sys;
+        if (jet::station_id(data) == station) return sys[i].sys;
     }
     return nullptr;
 }
