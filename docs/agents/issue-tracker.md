@@ -1,33 +1,47 @@
-# Issue tracker: local markdown in the private recon repo
+# Issue tracker: GitHub Issues of the private recon repo
 
-Issues and specs for this repo live as markdown files in the private `lazy-sf2-recon` repository, checked out next to this one, under `issues/`. They are committed there.
+Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-recon` repository. Use the `gh` CLI, and always pass `-R LazyWorksZA/lazy-sf2-recon`: inside this repo, `gh` picks the public one.
 
-**Never put an issue, spec or ticket in this repo.** This repo is public, and specs for game features describe the game engine. Engine findings stay private (see AGENTS.md ground rules 1 and 6).
+**Never put an issue, spec or ticket in this repo**, neither as a file nor as a GitHub issue. This repo is public, and tickets and specs for game features describe the game engine. Engine findings stay private (see AGENTS.md ground rules 1 and 6).
+
+## What lives where
+
+- **Tickets:** GitHub issues, with their comments, labels, milestone and blocking links.
+- **Specs, maps, test checklists and long findings:** markdown files in `../lazy-sf2-recon/issues/<feature-slug>/` (the spec is `spec.md`), committed there on a branch, not on its `master`. Link them from the issue.
+- **Tickets from before 2026-12-24:** files at `../lazy-sf2-recon/issues/<feature-slug>/issues/<NN>-<slug>.md`. The resolved ones stay as history; the ones that were open hold a link to their issue. Don't add new ones.
 
 ## Conventions
 
-- One feature per directory: `../lazy-sf2-recon/issues/<feature-slug>/`
-- The spec is `../lazy-sf2-recon/issues/<feature-slug>/spec.md`
-- Implementation issues are one file per ticket at `../lazy-sf2-recon/issues/<feature-slug>/issues/<NN>-<slug>.md`, numbered from `01`, never a single combined tickets file
-- Triage state is recorded as a `Status:` line near the top of each issue file
-- Comments and conversation history append to the bottom of the file under a `## Comments` heading
-- A ticket belongs to the session working on it. Send that session your findings, and commit only to your own tickets.
+- **Labels:** one category (`bug`, `enhancement`) and one state (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). A new issue gets `needs-triage`.
+- **Create:** `gh issue create -R LazyWorksZA/lazy-sf2-recon --title "..." --body-file <file> --label bug --label needs-triage`. Write the body to a file first: Windows paths get mangled in a shell string.
+- **Read:** `gh issue view <n> -R LazyWorksZA/lazy-sf2-recon --json number,title,body,labels,milestone,comments`. The agent brief is usually in a comment.
+- **List:** `gh issue list -R LazyWorksZA/lazy-sf2-recon --state open`, with `--label` or `--milestone` as needed.
+- **Comment:** `gh issue comment <n> -R LazyWorksZA/lazy-sf2-recon --body-file <file>`
+- **Change the state:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-label "..." --remove-label "..."`
+- **Blocking:** GitHub's issue dependencies: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<n>/dependencies/blocked_by -F issue_id=<id>`. `<id>` is the blocker's database id (`gh api repos/LazyWorksZA/lazy-sf2-recon/issues/<blocker> --jq .id`), not its number.
+- **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met.
+- A ticket belongs to the session working on it. Add your findings to another session's ticket as a comment; don't rewrite its body.
+- In this public repo's commits, code and changelog, don't refer to an issue by a bare `#<n>`: it would link to this repo.
+
+## Pull requests as a triage surface
+
+No.
 
 ## When a skill says "publish to the issue tracker"
 
-Create a new file under `../lazy-sf2-recon/issues/<feature-slug>/` (creating the directory if needed), and commit it in the recon repo on a branch, not on its `master`.
+Create an issue as above. A spec goes into a file, with an issue that links it.
 
 ## When a skill says "fetch the relevant ticket"
 
-Read the file at the referenced path. The user will normally pass the path or the issue number directly.
+Read the issue as above, comments included. A bare number means an issue in `lazy-sf2-recon`.
 
 ## Wayfinding operations
 
-Used by `/wayfinder`. The **map** is a file with one **child** file per ticket.
+Used by `/wayfinder`. The **map** is one issue, with **child** issues as tickets.
 
-- **Map**: `../lazy-sf2-recon/issues/<effort>/map.md` (the Notes / Decisions-so-far / Fog body).
-- **Child ticket**: `../lazy-sf2-recon/issues/<effort>/issues/NN-<slug>.md`, numbered from `01`, with the question in the body. A `Type:` line records the ticket type (`research`/`prototype`/`grilling`/`task`); a `Status:` line records `claimed`/`resolved`.
-- **Blocking**: a `Blocked by: NN, NN` line near the top. A ticket is unblocked when every file it lists is `resolved`.
-- **Frontier**: scan `../lazy-sf2-recon/issues/<effort>/issues/` for files that are open, unblocked, and unclaimed; first by number wins.
-- **Claim**: set `Status: claimed` and save before any work.
-- **Resolve**: append the answer under an `## Answer` heading, set `Status: resolved`, then add a context pointer (gist + link) under the `## Decisions so far` heading in `map.md`.
+- **Map:** an issue with the label `wayfinder:map` (the Notes / Decisions-so-far / Fog body). Create the `wayfinder:` labels when they are first needed.
+- **Child ticket:** a sub-issue of the map: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<map>/sub_issues -F sub_issue_id=<id>` (the child's database id). The label `wayfinder:<type>` gives its type (`research`, `prototype`, `grilling`, `task`).
+- **Blocking:** as above. A ticket is unblocked when every blocker is closed.
+- **Frontier:** the map's open sub-issues without an assignee and without an open blocker; the first in map order wins.
+- **Claim:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-assignee @me`, before any work.
+- **Resolve:** comment with the answer, close the issue, then add a context pointer (gist + link) under `## Decisions so far` in the map.
