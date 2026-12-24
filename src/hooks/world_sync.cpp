@@ -1601,6 +1601,8 @@ void reset_world_end() {
     g_hand_kind = net::client_logic::HandBack::None;
 }
 
+StartPosition read_start_position(const void* msn, int option);
+
 int __fastcall h_Start(void* msn) {
     DetourGuard guard;
     if (guard.closing()) return o_Start(msn);
@@ -1647,9 +1649,8 @@ int __fastcall h_Start(void* msn) {
     g_spawn.rnd = nullptr;
     int idx = -1, sd = -1;
     read_rnd(c.rnd, &idx, &sd);
-    LOG("world: mission objects created (start returned %d): density %d, mission start %d (-1 = not read), RND seed "
-        "%d index %d",
-        result, g_seen_density, g_seen_start, sd, idx);
+    LOG("world: mission objects created (start returned %d): density %d (-1 = not read), RND seed %d index %d; mission start: %s",
+        result, g_seen_density, sd, idx, format_start_position(read_start_position(msn, g_seen_start)).c_str());
     g_spawn_map = read_spawn_map(msn);
     g_spawn_draws = g_spawn.log.slot_draws();
     g_help_type = read_help_type(msn);
@@ -1745,6 +1746,28 @@ bool read_player_flight(const void* msn, PlayerFlight* f) {
         return false;
     }
     return read_flight_at(msn, index, f);
+}
+/// <summary>After the start: the mode and time skip the game used, and where they left the player's flight.</summary>
+StartPosition read_start_position(const void* msn, int option) {
+    constexpr size_t kOffTimeSkip = 0x0c, kFlightStartTime = 0xb8;
+    constexpr uint32_t kFlightOnGround = 0x400;
+    StartPosition s;
+    s.option = option;
+    PlayerFlight f;
+    const bool have_flight = read_player_flight(msn, &f);
+    __try {
+        const BYTE* m = static_cast<const BYTE*>(msn);
+        std::memcpy(&s.mode, m + kOffStartMode, sizeof(s.mode));
+        std::memcpy(&s.skip, m + kOffTimeSkip, sizeof(s.skip));
+        if (have_flight) {
+            std::memcpy(&s.take_off, f.rec + kFlightStartTime, sizeof(s.take_off));
+            s.on_ground = (f.flags & kFlightOnGround) != 0;
+            s.flight = f.index;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        s.flight = -1;
+    }
+    return s;
 }
 int flight_count(const void* msn) {
     int count = 0;

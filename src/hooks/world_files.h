@@ -144,6 +144,25 @@ inline std::string format_manifest(const std::vector<std::string>& header, std::
     return out;
 }
 
+/// <summary>What decided where the player's flight started. See lazy-sf2-recon: recon-notes 24.1.</summary>
+struct StartPosition {
+    int option = -1;         // [GameplayOptions] MissionStart as the game read it; -1 = not read
+    int mode = -1;           // the mode the game used (0 = air start)
+    float skip = 0;          // seconds the game moved every flight along its route
+    int flight = -1;         // the player's flight; -1 = its record was not readable
+    float take_off = 0;      // that flight's StartTime; below 0 the game starts it in the air whatever the mode
+    bool on_ground = false;
+};
+
+inline std::string format_start_position(const StartPosition& s) {
+    char buf[200];
+    int n = std::snprintf(buf, sizeof(buf), "option %d, effective mode %d, time skip %.1f s; the player's flight ", s.option, s.mode, s.skip);
+    std::string out(buf, n > 0 ? static_cast<size_t>(n) : 0);
+    if (s.flight < 0) return out + "was not readable";
+    n = std::snprintf(buf, sizeof(buf), "%d has start time %.1f s and starts %s", s.flight, s.take_off, s.on_ground ? "on the ground" : "in the air");
+    return out + std::string(buf, n > 0 ? static_cast<size_t>(n) : 0);
+}
+
 /// <summary>
 /// What a saved world needs besides the .MSN file: the seed, and the options read at mission start that the file does
 /// not carry. Text, one key=value per line.
