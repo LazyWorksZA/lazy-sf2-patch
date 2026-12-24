@@ -95,10 +95,12 @@ void apply_player(const PlayerCtx& c) {
             // new player.
             LOG("sim: player lost (destroyed); a new player was chosen");
         }
-        if (c.seq != g_pe.cur_seq) g_player_step = 0;
+        if (c.seq != g_pe.cur_seq) {
+            g_player_step = 0;
+            g_jet.reset();  // the last jet's end is not this one's
+        }
         g_player = c.obj;
         g_pe.on_found(c.seq);  // the tracker logs "player chosen"
-        if (c.seq != g_pe.cur_seq) g_jet.reset();
         return;
     }
     g_player = nullptr;
