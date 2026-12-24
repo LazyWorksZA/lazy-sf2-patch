@@ -857,6 +857,9 @@ inline LaunchPlan launch_plan(LaunchRole role, bool guided, bool native_fired) {
     p.live = p.spawn && role != LaunchRole::Visual;
     return p;
 }
+/// <summary>Bits of the missile's guidance flags that Release picks by shooter and Weapon Effectiveness.</summary>
+inline constexpr uint32_t kGuideBest = 0x10000000, kGuideMiddle = 0x20000000, kGuideUsual = 0x40000000, kGuidePlayer = 0x10;
+inline constexpr uint32_t kGuideBehaviourMask = kGuideBest | kGuideMiddle | kGuideUsual | kGuidePlayer;
 /// <summary>
 /// The guidance flags a spawned copy gets in place of the game's most favourable ones for a remote shooter; 0 = keep
 /// the game's own. A missile at a player's jet gets the usual flag, every other one what the game gives its own player
@@ -864,11 +867,13 @@ inline LaunchPlan launch_plan(LaunchRole role, bool guided, bool native_fired) {
 /// </summary>
 inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness) {
     if (!guided || role == LaunchRole::LiveNative) return 0;
-    if (target_is_player_jet) return 0x40000000u;
-    return weapon_effectiveness == 0 ? 0x10000010u : weapon_effectiveness == 1 ? 0x20000010u : 0x40000000u;
+    if (target_is_player_jet) return kGuideUsual;
+    return weapon_effectiveness == 0   ? kGuideBest | kGuidePlayer
+           : weapon_effectiveness == 1 ? kGuideMiddle | kGuidePlayer
+                                       : kGuideUsual;
 }
 inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
-    return behaviour ? (flags & ~0x70000010u) | behaviour : flags;
+    return behaviour ? (flags & ~kGuideBehaviourMask) | behaviour : flags;
 }
 /// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
 /// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked

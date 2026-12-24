@@ -506,8 +506,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     if (!target) tid = 0xffffffffu;
     const bool guided = (m.flags & net::kLaunchGuided) != 0;
     const bool host = host_world_active();
+    const bool at_jet = target && (host ? host_avatar_slot(target) >= 0 : client_drives_object(target));
     const net::LaunchRole role =
-        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && host_avatar_slot(target) < 0);
+        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet);
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     const int nat = native_fire(shooter, m.station, static_cast<uint32_t>(weapon), tid, ao);
     if (nat == 0) g_queue.ordered(shooter, sim_game_time());
@@ -527,7 +528,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     // could not fire: an empty or other station) the recipe makes the copy, live where the role is.
     const net::LaunchPlan plan = net::launch_plan(role, guided, nat == 0);
     int sp = -1;
-    char behaviour[96] = "";
+    char behaviour_note[96] = "";
     if (plan.spawn) {
         double age = host_now - m.host_ms / 1000.0;
         if (!(age > 0)) age = 0;
@@ -542,12 +543,13 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         s.target = guided ? tid : 0xffffffffu;
         s.shooter = shooter;
         s.live = plan.live;
-        const bool at_jet = target && (host ? host_avatar_slot(target) >= 0 : client_drives_object(target));
         const int we = weapon_effectiveness(mo);
         s.behaviour = net::missile_behaviour(role, guided, at_jet, we);
         if (s.behaviour)
-            std::snprintf(behaviour, sizeof(behaviour), "; behaviour 0x%08x (%s, Weapon Effectiveness %d here)",
+            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour 0x%08x (%s, Weapon Effectiveness %d here)",
                           static_cast<unsigned>(s.behaviour), at_jet ? "aimed at a player" : "by the setting", we);
+        else if (guided)
+            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour: the game's own");
         sp = spawn_missile(s, ao, mo);
     }
     ++g_replayed;
@@ -561,7 +563,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
                                                  : "visual-only copy",
             nat == 0 ? "; the avatar fired its own store" : nat == 2 ? "; the avatar's fire FAULTED" : "; the avatar's store was not fired",
             sp < 0 ? "" : sp == 0 ? "; spawned" : sp == 1 ? "; spawn refused" : "; spawn FAULTED",
-            sp == 0 ? behaviour : "");
+            sp == 0 ? behaviour_note : "");
 }
 
 }  // namespace
