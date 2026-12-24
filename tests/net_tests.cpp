@@ -88,6 +88,7 @@
 #include "hooks/options_gameplay_splice.h"
 #include "hooks/weapon_class.h"
 #include "hooks/loadout_stores_logic.h"
+#include "hooks/launch_queue_logic.h"
 #include "hooks/probe_keys_logic.h"
 #include "probe_dir.h"
 #include "hooks/world_walk_logic.h"
@@ -17320,6 +17321,54 @@ void player_epoch_tests() {
         std::memcpy(data + 0x7a, &group, 2);
         expect(jl::station_id(data) == 2, "station id: the group behind it is not read as part of it");
         expect(jl::station_id(nullptr) == -1, "station id: none without data");
+    }
+    {  // one launch order at a time per avatar, in arrival order
+        using LazyWorks::SF2Patch::hooks::LaunchQueue;
+        using Offer = LaunchQueue::Offer;
+        int a = 0, b = 0;
+        bool bit_a = false, bit_b = false;
+        std::vector<int> out;
+        const auto bit = [&](const void* v) { return v == &a ? bit_a : bit_b; };
+        const auto apply = [&](const LazyWorks::SF2Patch::hooks::QueuedLaunch& q) { out.push_back(q.data[0]); };
+        const auto offer = [&](LaunchQueue& lq, int* av, bool set, uint8_t tag, double now) {
+            return lq.offer(av, set, &tag, 1, now);
+        };
+        LaunchQueue q;
+        expect(offer(q, &a, false, 1, 10.0) == Offer::ApplyNow && !q.pending(&a), "launch queue: first goes at once");
+        bit_a = true;
+        expect(offer(q, &a, true, 2, 10.0) == Offer::Queued && q.pending(&a), "launch queue: second waits for the bit");
+        q.tick(10.0, bit, apply);
+        expect(out.empty(), "launch queue: held while the bit is set");
+        bit_a = false;
+        expect(offer(q, &a, false, 3, 10.0) == Offer::Queued, "launch queue: third queues behind the second, bit clear or not");
+        expect(offer(q, &b, false, 9, 10.0) == Offer::ApplyNow, "launch queue: another jet is not held up");
+        bit_b = true;
+        offer(q, &b, true, 8, 10.0);
+        q.tick(10.1, bit, apply);
+        expect(out == std::vector<int>{2}, "launch queue: one per tick per jet, oldest first, the other jet held");
+        bit_a = true;
+        q.tick(10.2, bit, apply);
+        expect(out == std::vector<int>{2}, "launch queue: the released order's bit holds the next");
+        bit_a = false;
+        q.tick(10.2, bit, apply);
+        expect(out == std::vector<int>({2, 3}) && !q.pending(&a) && q.pending(&b), "launch queue: third in order");
+        q.tick(10.5, bit, apply);
+        expect(out.size() == 2, "launch queue: 0.5 s is not yet over");
+        q.tick(10.51, bit, apply);
+        expect(out == std::vector<int>({2, 3, 8}) && !q.pending(&b), "launch queue: applied anyway after 0.5 s");
+        out.clear();
+        offer(q, &a, true, 4, 20.0);
+        bit_a = true;
+        q.tick(19.0, bit, apply);
+        expect(out == std::vector<int>{4}, "launch queue: a clock that went backwards counts as expired");
+        offer(q, &a, true, 5, 20.0);
+        offer(q, &b, true, 6, 20.0);
+        q.forget(&a);
+        expect(!q.pending(&a) && q.pending(&b), "launch queue: forget drops only that jet's");
+        q.clear();
+        expect(!q.pending(&b), "launch queue: clear");
+        for (size_t i = 0; i < LazyWorks::SF2Patch::hooks::kLaunchQueueCap; ++i) offer(q, &a, true, 7, 30.0);
+        expect(offer(q, &a, true, 7, 30.0) == Offer::Full, "launch queue: full is reported");
     }
     {  // damage is still read from a jet that stopped stepping, for as long as its object exists
         using LazyWorks::SF2Patch::hooks::damage_subject;

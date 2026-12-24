@@ -872,6 +872,7 @@ void world_tick(void* player, double now) {
         });
     }
     if (g_nclients > 0) {
+        weapons_launch_tick(now);
         if (player) stores_tick(player);
         damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
         mission_clock_tick();

@@ -919,6 +919,10 @@ double client_host_now();
 bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
+/// <summary>Releases queued launches, one per avatar once its last fire order is consumed. Once per sim step.</summary>
+void weapons_launch_tick(double host_now);
+/// <summary>The avatar has a fire order waiting or launches queued: its station counts are about to change.</summary>
+bool weapons_launch_busy(const void* avatar);
 /// <summary>The weapon type's name for an id here; the id whose name has this weapon_name_hash (-1 none); an
 /// aircraft's remote interface event (slot 1, the game's own remote-aircraft protocol: 2 fire a station, 0x16
 /// rearm, ...; network-recon §11): 0 done, 1 refused (not the interface we read), 2 faulted.</summary>

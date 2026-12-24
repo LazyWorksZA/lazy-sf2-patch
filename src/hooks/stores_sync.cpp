@@ -245,6 +245,8 @@ void apply_entries(int peer_in, const net::LoadoutEntry* entries, size_t count, 
                    const char* what) {
     const int peer = peer_in == kLoadoutSelf ? kLoadoutSelf : loadout_slot(peer_in);
     if (peer < 0) return;
+    // The owner's counts already include drops still to be replayed; its next resend (kLoadoutEvery) applies.
+    if (peer_in != kLoadoutSelf && weapons_launch_busy(avatar)) return;
     if (g_rx.avatar[peer] != avatar) {
         g_rx.avatar[peer] = avatar;
         for (Tried& t : g_rx.tried[peer]) t = Tried{};

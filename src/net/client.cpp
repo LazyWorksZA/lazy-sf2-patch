@@ -876,6 +876,7 @@ void on_clock(float /*dt*/) {
             refresh_clock(wall);
             if (player || g_session) pump(player, wall);  // a Welcome needs the jet; the rest does not
             pump_world();
+            weapons_launch_tick(g_now);
             if (g_session && world_client_tag()) {
                 if (player) {
                     world_avatar_tick(player, g_id, [](const uint8_t* d, size_t n) { return g_core->send_world(d, n); });
