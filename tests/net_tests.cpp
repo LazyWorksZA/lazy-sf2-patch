@@ -1284,6 +1284,7 @@ struct BotSession {
     bot::BotResult res;
     std::vector<StateMsg> states;
     std::vector<double> host_at_rx;
+    std::vector<WeaponLaunchMsg> launches;
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
@@ -1295,7 +1296,7 @@ struct BotSession {
 // Hello with Welcome, and collects what the host would hand to the game. pause_at/pause_len freeze the host clock
 // for a while, as a paused game does.
 BotSession run_bot_session(bot::Script script, double rate, double duration, double pause_at, double pause_len,
-                           double loss, bool drop = false, double jitter_ms = 0.0) {
+                           double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {}) {
     BotSession out;
     HostCore core;
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
@@ -1320,6 +1321,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.loss_pct = loss;
     cfg.jitter_ms = jitter_ms;
     cfg.drop = drop;
+    cfg.launch = launch;
     cfg.callsign = "BOTTEST";
     cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
     std::atomic<bool> done{false};
@@ -1346,6 +1348,11 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
         for (size_t i = 0; i < n; ++i) {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
+            WeaponLaunchMsg wl{};
+            if (decode(e.data, e.len, wl) == Status::Ok) {
+                out.launches.push_back(wl);
+                continue;
+            }
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok) continue;
@@ -12523,14 +12530,14 @@ void weapon_launch_tests() {
     s.cfg.script = bot::Script::Straight;
     s.cfg.has_start = true;
     s.cfg.start[2] = 3000.0;
-    s.cfg.launch = true;
-    s.cfg.launch_weapon = "AIM-9J";
-    s.cfg.launch_guided = true;
-    s.cfg.launch_kind = 1;
-    s.cfg.launch_a = 3;
-    s.cfg.launch_b = 1;
-    s.cfg.launch_shooter_a = 3;
-    s.cfg.launch_every = 1.0;
+    s.cfg.launch.on = true;
+    s.cfg.launch.weapon = "AIM-9J";
+    s.cfg.launch.guided = true;
+    s.cfg.launch.kind = 1;
+    s.cfg.launch.a = 3;
+    s.cfg.launch.b = 1;
+    s.cfg.launch.shooter_a = 3;
+    s.cfg.launch.every = 1.0;
     if (!s.start()) return expect(false, "bot serve listening (--launch)");
     ServeClient c;
     expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
@@ -12560,6 +12567,23 @@ void weapon_launch_tests() {
            "loopback: --launch releases a guided AIM-9J at the client's seat from the bot's jet, about once a second");
     expect(sent && s.res.launches_rx == 1 && s.res.last_rx_weapon == "Mk82",
            "loopback: the client's launch reaches the host with its weapon's name");
+    {
+        bot::LaunchScript l;
+        l.on = l.guided = true;
+        l.weapon = "AIM-9B";
+        l.kind = 1;
+        l.a = 7;
+        l.b = 2;
+        l.shooter_a = 1;
+        l.shooter_b = 3;
+        l.every = 0.5;
+        const BotSession run = run_bot_session(bot::Script::Straight, 20.0, 1.8, 0, 0, 0, false, 0.0, l);
+        expect(run.launches.size() >= 2 && !std::strcmp(run.launches[0].weapon, "AIM-9B") && run.launches[0].flags == kLaunchGuided &&
+                   run.launches[0].target_kind == 1 && run.launches[0].target_a == 7 && run.launches[0].target_b == 2 &&
+                   run.launches[0].shooter_kind == 1 && run.launches[0].shooter_a == 1 && run.launches[0].shooter_b == 3 &&
+                   run.launches[0].peer == 1 && run.launches[1].seq == 2 && run.launches[0].pos[2] == 120000 - 200,
+               "loopback: a client bot's --launch reaches the host from the bot's own seat, again and again");
+    }
 }
 
 static void object_type_tests() {

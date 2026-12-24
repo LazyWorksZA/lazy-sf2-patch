@@ -8,9 +8,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <cstdio>
+#include <string>
 
 #include "net/clock_sync.h"
 #include "net/protocol.h"
+#include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::bot {
 
@@ -250,6 +253,40 @@ inline void jet_script_at(JetScript s, double t, float* throttle, uint8_t* engin
     else if (p < 8.0) *throttle = 0.7f;
     else if (p < 12.0) *throttle = 1.0f;
     else *engines = 0;
+}
+
+/// <summary>--launch: a scripted weapon release from the bot's jet (its mission key: shooter_a, shooter_b) every `every`
+/// seconds: the weapon's name, guided or not, and a target key (kind 0: none).</summary>
+struct LaunchScript {
+    bool on = false;
+    std::string weapon;
+    bool guided = false;
+    uint8_t kind = 0;
+    uint16_t a = 0, b = 0, shooter_a = 0, shooter_b = 0;
+    double every = 0;
+};
+inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq, double host_t, const double pos[3],
+                                            const float vel[3], double heading) {
+    net::WeaponLaunchMsg m{};
+    m.seq = seq;
+    m.shooter_kind = 1;
+    m.shooter_a = l.shooter_a;
+    m.shooter_b = l.shooter_b;
+    m.target_kind = l.kind;
+    m.target_a = l.a;
+    m.target_b = l.b;
+    m.station = 0;
+    m.flags = l.guided ? net::kLaunchGuided : 0;
+    m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
+    for (int i = 0; i < 3; ++i) {
+        m.pos[i] = static_cast<int32_t>(std::lround(pos[i] * 100.0));
+        m.wvel[i] = static_cast<int16_t>(std::lround(vel[i] * 20.0));
+    }
+    m.pos[2] -= 200;  // 2 m below the jet, as from a pylon
+    m.ang[1] = static_cast<int16_t>(std::lround(std::remainder(heading, 2.0 * kPi) / (2.0 * kPi) * 65536.0));
+    m.bvel[1] = static_cast<int16_t>(std::lround(kSpeed * 20.0));  // forward at the jet's speed
+    std::snprintf(m.weapon, sizeof(m.weapon), "%s", l.weapon.c_str());
+    return m;
 }
 
 }  // namespace LazyWorks::SF2Patch::bot

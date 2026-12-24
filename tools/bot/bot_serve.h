@@ -62,14 +62,7 @@ struct ServeConfig {
     uint8_t hit_kind = 1;
     uint16_t hit_a = 0, hit_b = 0;
     double hit_every = 0;
-    /// <summary>--launch: a scripted weapon release (WeaponLaunch from the bot's jet, its seat in the --hit slot or
-    /// slot 0) every `every` seconds: the weapon's name, guided or not, and a target key (kind 0: none).</summary>
-    bool launch = false;
-    std::string launch_weapon;
-    bool launch_guided = false;
-    uint8_t launch_kind = 0;
-    uint16_t launch_a = 0, launch_b = 0, launch_shooter_a = 0;
-    double launch_every = 0;
+    LaunchScript launch;  // the shooter is host_member of the --hit slot, or of slot 0
     /// <summary>--stores: the jet's loadout (one station of `stores_weapon`, by name hash, count 2, every 10 s) and
     /// consumables (fuel from 4,000 kg falling 2 kg/s, a gun's 640 rounds falling 10/s, 30 chaff, 30 flares; every 2 s).</summary>
     bool stores = false;

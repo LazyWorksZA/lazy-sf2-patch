@@ -423,35 +423,19 @@ struct Serve {
         }
         if (launch_t0 < 0) {
             launch_t0 = host_t;
-            launch_next = host_t + cfg.launch_every;
+            launch_next = host_t + cfg.launch.every;
         }
         if (host_t < launch_next) return;
-        launch_next += cfg.launch_every;
+        launch_next += cfg.launch.every;
         const Flight::Sample f = flight.sample();
-        WeaponLaunchMsg m{};
-        m.seq = ++launch_seq;
-        m.shooter_kind = 1;
-        m.shooter_a = cfg.launch_shooter_a;
-        m.shooter_b = static_cast<uint16_t>(cfg.host_member);
-        m.target_kind = cfg.launch_kind;
-        m.target_a = cfg.launch_a;
-        m.target_b = cfg.launch_b;
-        m.station = 0;
-        m.flags = cfg.launch_guided ? kLaunchGuided : 0;
-        m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
-        for (int i = 0; i < 3; ++i) {
-            m.pos[i] = static_cast<int32_t>(std::lround(f.pos[i] * 100.0));
-            m.wvel[i] = static_cast<int16_t>(std::lround(f.vel[i] * 20.0));
-        }
-        m.pos[2] -= 200;  // 2 m below the jet, as from a pylon
-        m.ang[1] = static_cast<int16_t>(std::lround(std::remainder(f.ang[1], 2.0 * kPi) / (2.0 * kPi) * 65536.0));
-        m.bvel[1] = static_cast<int16_t>(std::lround(bot::kSpeed * 20.0));  // forward at the jet's speed
-        std::snprintf(m.weapon, sizeof(m.weapon), "%s", cfg.launch_weapon.c_str());
+        LaunchScript l = cfg.launch;
+        l.shooter_b = static_cast<uint16_t>(cfg.host_member);
+        const WeaponLaunchMsg m = scripted_launch(l, ++launch_seq, host_t, f.pos, f.vel, f.ang[1]);
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.launches_sent;
         say("bot serve: scripted launch %u: %s%s at %s%u.%u", static_cast<unsigned>(res.launches_sent), m.weapon,
-            cfg.launch_guided ? " (guided)" : "", m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ",
+            cfg.launch.guided ? " (guided)" : "", m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
     }
 
@@ -1051,7 +1035,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         if (!cfg.world.empty() || !cfg.world_events.empty()) sv.world_tick();
         if (cfg.jet != JetScript::None) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
-        if (cfg.launch) sv.launch_tick();
+        if (cfg.launch.on) sv.launch_tick();
         if (cfg.stores) sv.stores_tick();
         if (cfg.damage) sv.damage_tick();
         if (cfg.clock) sv.clock_tick();
