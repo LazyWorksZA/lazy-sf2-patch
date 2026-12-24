@@ -8,7 +8,7 @@ function Resolve-GameDir([string]$GameDir) {
         if (-not $exe) { throw "Game folder not found in the registry ($key); pass -GameDir." }
         $GameDir = Split-Path $exe
     }
-    if (-not (Test-Path (Join-Path $GameDir 'StrikeFighters2.exe'))) {
+    if (-not (Test-Path -LiteralPath (Join-Path $GameDir 'StrikeFighters2.exe'))) {
         throw "StrikeFighters2.exe not found in $GameDir"
     }
     return $GameDir
