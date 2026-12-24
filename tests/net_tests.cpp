@@ -19083,8 +19083,8 @@ void lobby_brief_tests() {
     expect(B::banner_text(edits) == L"host: Undo of #2" && B::banner_text({}).empty(), "the banner is the newest edit's summary");
 }
 
-/// <summary>An Options.ini tree with the exe's rules: an entry holds text and number apart, a read or a write picks which one counts,
-/// and that one is written to the file. See lazy-sf2-recon: recon-notes §47.6.</summary>
+/// <summary>An Options.ini tree with the exe's rules (lazy-sf2-recon: recon-notes §47.6), except that a read never adds a missing
+/// key: the game's start-up defaults make all of them.</summary>
 class IniModel : public LazyWorks::SF2Patch::hooks::hostdiff::Values {
 public:
     /// <summary>The file as loaded: an entry made from text has both values.</summary>

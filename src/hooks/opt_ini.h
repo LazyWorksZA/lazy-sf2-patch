@@ -16,8 +16,8 @@ void ini_get(void* ini, const wchar_t* section, const wchar_t* key, wchar_t* out
 /// <summary>SetString on an ini object the game handed out (text only: a number the game reads as one needs ini_set_int).</summary>
 bool ini_set(void* ini, const wchar_t* section, const wchar_t* key, const wchar_t* value);
 
-/// <summary>GetInt on an ini object the game handed out: the value as a number (def when the key is missing). An entry's text and number are
-/// separate, and the last kind of access decides which one the game saves: use one kind per key. See lazy-sf2-recon: recon-notes §47.6.</summary>
+/// <summary>GetInt on an ini object the game handed out: the value as a number (def when the key is missing). Use either
+/// the text or the number calls for a key, never both. See lazy-sf2-recon: recon-notes §47.6.</summary>
 int ini_get_int(void* ini, const wchar_t* section, const wchar_t* key, int def);
 
 /// <summary>SetInt on an ini object the game handed out; the key is added when it is missing.</summary>

@@ -76,8 +76,8 @@ struct SaveAction {
 };
 inline SaveAction save_action(bool swap_active, bool hosting_lobby, bool on_menu_thread) { return {swap_active, hosting_lobby && on_menu_thread}; }
 
-/// <summary>The [GameplayOptions] numbers of an Options.ini tree. Numbers only: the tree holds an entry's text and number apart, the flight
-/// reads the number, and even reading the text makes the game write that to the file. See lazy-sf2-recon: recon-notes §47.6.</summary>
+/// <summary>The [GameplayOptions] numbers of an Options.ini tree. Never read or write these keys as text, not even once.
+/// See lazy-sf2-recon: recon-notes §47.6.</summary>
 class Values {
 public:
     virtual int get(const wchar_t* key, int def) = 0;
@@ -120,8 +120,7 @@ public:
     Swapped write_host(Values& ini, const Block& host) {
         Swapped r;
         for (int i = 0; i < 10; ++i) {
-            ini.set(kKeys[i], host.v[i]);
-            r.in_tree[i] = ini.get(kKeys[i], 0);
+            r.in_tree[i] = put(ini, i, host.v[i]);
             if (r.in_tree[i] != host.v[i]) r.failed |= 1u << i;
         }
         if (!r.ok()) r.own_back = restore(ini);
@@ -130,10 +129,7 @@ public:
     /// <summary>Writes the pilot's own values and leaves the swap active; true when every value took.</summary>
     bool write_own(Values& ini) const {
         bool all = true;
-        for (int i = 0; i < 10; ++i) {
-            ini.set(kKeys[i], own_[i]);
-            all = ini.get(kKeys[i], 0) == own_[i] && all;
-        }
+        for (int i = 0; i < 10; ++i) all = put(ini, i, own_[i]) == own_[i] && all;
         return all;
     }
     /// <summary>Puts the pilot's own values back and ends the swap; false (still active) when one did not take. True when no swap is active.</summary>
@@ -144,6 +140,12 @@ public:
     bool active() const { return active_; }
 
 private:
+    /// <summary>Writes kKeys[i] and returns what the tree holds afterwards.</summary>
+    static int put(Values& ini, int i, int value) {
+        ini.set(kKeys[i], value);
+        return ini.get(kKeys[i], 0);
+    }
+
     int own_[10] = {};
     bool active_ = false;
 };
