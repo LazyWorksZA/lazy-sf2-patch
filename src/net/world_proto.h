@@ -857,6 +857,19 @@ inline LaunchPlan launch_plan(LaunchRole role, bool guided, bool native_fired) {
     p.live = p.spawn && role != LaunchRole::Visual;
     return p;
 }
+/// <summary>
+/// The guidance flags a spawned copy gets in place of the game's most favourable ones for a remote shooter; 0 = keep
+/// the game's own. A missile at a player's jet gets the usual flag, every other one what the game gives its own player
+/// at this Weapon Effectiveness. See lazy-sf2-recon: network-recon §9.9.
+/// </summary>
+inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness) {
+    if (!guided || role == LaunchRole::LiveNative) return 0;
+    if (target_is_player_jet) return 0x40000000u;
+    return weapon_effectiveness == 0 ? 0x10000010u : weapon_effectiveness == 1 ? 0x20000010u : 0x40000000u;
+}
+inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
+    return behaviour ? (flags & ~0x70000010u) | behaviour : flags;
+}
 /// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
 /// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked
 /// from damaging remote copies.</summary>

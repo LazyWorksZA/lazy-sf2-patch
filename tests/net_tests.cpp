@@ -12445,6 +12445,29 @@ void weapon_launch_tests() {
                "role is (also a missile at us the avatar could not fire)");
     }
     {
+        // The values are what the game's Release gives its own player's missile (MissileObject +0x50e0).
+        const auto live = [](int we) { return missile_behaviour(LaunchRole::LiveSpawn, true, false, we); };
+        const auto shown = [](int we) { return missile_behaviour(LaunchRole::Visual, true, false, we); };
+        expect(live(0) == 0x10000010u && live(1) == 0x20000010u && live(2) == 0x40000000u && live(-1) == 0x40000000u,
+               "launch behaviour: the host's live copy follows its Weapon Effectiveness like its own player's missile");
+        expect(shown(0) == 0x10000010u && shown(1) == 0x20000010u && shown(2) == 0x40000000u,
+               "launch behaviour: a display copy at an AI target, or without one, follows this PC's Weapon Effectiveness");
+        bool jet = true, native = true, unguided = true;
+        for (int we = 0; we <= 2; ++we) {
+            jet = jet && missile_behaviour(LaunchRole::Visual, true, true, we) == 0x40000000u;
+            native = native && missile_behaviour(LaunchRole::LiveNative, true, true, we) == 0;
+            unguided = unguided && missile_behaviour(LaunchRole::Visual, false, false, we) == 0;
+        }
+        expect(jet, "launch behaviour: a display copy at a player's jet has the usual flag at every setting");
+        expect(native && unguided, "launch behaviour: a missile at our own jet and an unguided store keep the game's");
+        expect(with_missile_behaviour(0x10000000u, 0x20000010u) == 0x20000010u &&
+                   with_missile_behaviour(0x20000010u, 0x40000000u) == 0x40000000u &&
+                   with_missile_behaviour(0xffffffffu, 0x40000000u) == 0xcfffffefu &&
+                   with_missile_behaviour(0x81040381u, 0x10000010u) == 0x91040391u &&
+                   with_missile_behaviour(0x10040010u, 0) == 0x10040010u,
+               "launch behaviour: only the three behaviour bits and 0x10 change, and 0 changes nothing");
+    }
+    {
         ShotLedger led;
         HitMsg gun{};
         gun.slot = 4;
