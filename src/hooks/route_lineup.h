@@ -1,6 +1,6 @@
 #pragma once
 // After the host generates a lobby mission: space each package's take-offs by their TOT offsets and give each flight a
-// marshal hold, so every flight keeps its TOT. No game calls (unit tested).
+// marshal hold, so the flights keep their TOTs relative to each other. No game calls (unit tested).
 #include <algorithm>
 #include <cmath>
 #include <optional>
