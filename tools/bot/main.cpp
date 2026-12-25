@@ -29,14 +29,14 @@ void usage() {
         "            [--start X,Y,Z,HEADING] [--lag MS] [--pause-at S --pause-for S] [--record DIR] [--duration SECONDS]\n"
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
         "            [--world-event destroyed|awake|asleep,A|G,SLOT,MEMBER,SECONDS ...] [--jet none|ab|guns|ab+guns]\n"
-        "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S]\n"
+        "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N]]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--duration SECONDS] [--log FILE]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
-        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-from FILE]]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N|auto] [--launch-from FILE]]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -72,7 +72,11 @@ void usage() {
         "--hit A,SLOT,MEMBER,EVERY_S sends a scripted 20 kJ gun hit on that jet (the client's seat) every EVERY_S s.\n"
         "--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S releases WEAPON (a weapon type name, GUIDED 0 or 1) from the\n"
         "jet's station 0 at that target (N: none) every EVERY_S s; the jet's own key is its seat in the --hit slot,\n"
-        "or with --lobby the seat the host gave it. --launch-from FILE (with --lobby) releases from the point in FILE\n"
+        "or with --lobby the seat the host gave it (--world-join: the one in the host's SeatState).\n"
+        "--launch-station N releases from station N (0..31) instead. --launch-station auto (--lobby, --world-join) takes\n"
+        "the lowest station of the host's loadout that holds WEAPON and has stores left, one store a release, so the\n"
+        "host's avatar drops its own store; with none, nothing is released.\n"
+        "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
         "rounds, chaff, flares) every 2 s. --damage plays a damage story on the jet (hit 3 s, part lost 6 s, fire 8 s,\n"
@@ -369,6 +373,7 @@ int main(int argc, char** argv) {
     const char* log_path = nullptr;
     bool serve = false, script_given = false;
     bot::LaunchScript launch;
+    bool station_given = false;
     bool client_only = false, serve_only = false;  // options of one mode only
     double pause_at = -1, pause_for = -1;
     std::string fetch_spec, fetch_out, mission_path, password, lobby_spec;
@@ -385,7 +390,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--clock",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--clock",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -544,6 +549,14 @@ int main(int argc, char** argv) {
             launch.kind = kind == 'A' ? 1 : kind == 'G' ? 2 : 0;
             launch.a = static_cast<uint16_t>(la);
             launch.b = static_cast<uint16_t>(lb);
+        } else if (a == "--launch-station" && (v = val())) {
+            station_given = true;
+            launch.auto_station = !std::strcmp(v, "auto");
+            double n = 0;
+            if (!launch.auto_station) {
+                ok = to_double(v, &n) && n >= 0 && n < LazyWorks::SF2Patch::net::kLoadoutStations && n == std::floor(n);
+                launch.station = ok ? static_cast<int>(n) : 0;
+            }
         } else if (a == "--launch-from" && (v = val())) {
             launch.from = v;
         } else if (a == "--seat-state") {
@@ -609,8 +622,18 @@ int main(int argc, char** argv) {
         usage();
         return 1;
     }
-    if (launch.on && !serve && lobby_spec.empty()) {
-        std::printf("--launch needs --serve, --serve-lobby or --lobby\n");
+    if (station_given && !launch.on) {
+        std::printf("--launch-station needs --launch\n");
+        usage();
+        return 1;
+    }
+    if (launch.auto_station && serve) {
+        std::printf("--launch-station auto needs --lobby or --world-join\n");
+        usage();
+        return 1;
+    }
+    if (launch.on && !serve && lobby_spec.empty() && !(station_given && cfg.world_join)) {
+        std::printf("--launch needs --serve, --serve-lobby or --lobby (or --world-join with --launch-station)\n");
         usage();
         return 1;
     }

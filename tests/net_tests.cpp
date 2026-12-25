@@ -1299,7 +1299,8 @@ struct BotSession {
 // Hello with Welcome, and collects what the host would hand to the game. pause_at/pause_len freeze the host clock
 // for a while, as a paused game does.
 BotSession run_bot_session(bot::Script script, double rate, double duration, double pause_at, double pause_len,
-                           double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {}) {
+                           double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {},
+                           const LoadoutMsg* join_stores = nullptr) {  // a world join; the host sends a seat (A 2.1) and this loadout
     BotSession out;
     HostCore core;
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
@@ -1325,6 +1326,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.jitter_ms = jitter_ms;
     cfg.drop = drop;
     cfg.launch = launch;
+    cfg.world_join = join_stores != nullptr;
     cfg.callsign = "BOTTEST";
     cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
     std::atomic<bool> done{false};
@@ -1378,6 +1380,16 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
                 w.host_game_time = host_time;
                 uint8_t b[64];
                 core.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+                if (join_stores) {
+                    SeatStateMsg ss{};
+                    ss.pose.kind = 1;
+                    ss.pose.a = 2;
+                    ss.pose.b = 1;
+                    uint8_t sb[sizeof(ss)];
+                    core.send_world(e.slot, e.gen, sb, encode(ss, sb, sizeof(sb)), true);
+                    uint8_t lb[sizeof(LoadoutMsg)];
+                    core.send_world(e.slot, e.gen, lb, encode(*join_stores, lb, sizeof(lb)), true);
+                }
             } else if (t == MsgType::State) {
                 StateMsg s{};
                 if (decode(e.data, e.len, s) == Status::Ok) {
@@ -12764,8 +12776,55 @@ void launch_state_tests() {
            "launch start: only a store without a seeker starts from its message; a guided one as before");
 }
 
+// A host LoadoutMsg part: entries are {station, weapon name, count}.
+static LoadoutMsg host_loadout(std::initializer_list<std::tuple<int, const char*, int>> entries, uint8_t part = 0,
+                               uint8_t parts = 1, uint16_t seq = 1) {
+    LoadoutMsg m{};
+    m.seq = seq;
+    m.part = part;
+    m.parts = parts;
+    for (const auto& [station, name, count] : entries) {
+        LoadoutEntry& e = m.e[m.n++];
+        e.station = static_cast<uint8_t>(station);
+        e.hash = weapon_name_hash(name);
+        e.count = static_cast<uint8_t>(count);
+        e.state = 1;
+    }
+    return m;
+}
+
+static void launch_station_tests() {
+    const uint16_t mk82 = weapon_name_hash("Mk82"), aim9 = weapon_name_hash("AIM-9J");
+    {
+        bot::LaunchStations s;
+        expect(!s.loaded() && s.take(mk82) == -1, "launch station: nothing before the host's loadout");
+        LoadoutMsg other = host_loadout({{1, "Mk82", 1}});
+        other.peer = 2;
+        expect(!s.add(other) && !s.loaded(), "launch station: another pilot's loadout is not the host's");
+        expect(s.add(host_loadout({{2, "AIM-9J", 1}, {4, "Mk82", 2}, {6, "Mk82", 1}})) && s.loaded(),
+               "launch station: the first whole loadout from the host is reported");
+        char want[96];
+        std::snprintf(want, sizeof(want), "2:%04x:1 4:%04x:2 6:%04x:1", aim9, mk82, mk82);
+        expect(s.listing() == want, "launch station: the listing names station:hash:count for each entry");
+        expect(s.take(mk82) == 4, "launch station: the lowest station that holds the weapon");
+        expect(s.take(weapon_name_hash("Zuni")) == -1, "launch station: none holds another weapon");
+        const int second = s.take(mk82), third = s.take(mk82), fourth = s.take(mk82);
+        expect(second == 4 && third == 6 && fourth == -1,
+               "launch station: one store a release, then the next station, then none");
+        expect(!s.add(host_loadout({{2, "AIM-9J", 1}, {4, "Mk82", 2}, {6, "Mk82", 1}}, 0, 1, 2)) && s.take(mk82) == -1,
+               "launch station: the host's resend does not refill the stations");
+    }
+    {
+        bot::LaunchStations s;
+        const LoadoutMsg first = host_loadout({{1, "Mk82", 1}}, 0, 2, 7), last = host_loadout({{9, "AIM-9J", 1}}, 1, 2, 7);
+        expect(!s.add(last) && !s.loaded(), "launch station: half a loadout is not used");
+        expect(s.add(first) && s.take(mk82) == 1 && s.take(aim9) == 9, "launch station: parts in any order make the loadout");
+    }
+}
+
 void weapon_launch_tests() {
     tprintf("weapon launches (Phase 5 T4)\n");
+    launch_station_tests();
     WeaponLaunchMsg w{};
     w.peer = 2;
     w.seq = 5;
@@ -13058,6 +13117,17 @@ void weapon_launch_tests() {
                    run.launches[0].shooter_kind == 1 && run.launches[0].shooter_a == 1 && run.launches[0].shooter_b == 3 &&
                    run.launches[0].peer == 1 && run.launches[1].seq == 2 && run.launches[0].pos[2] == 120000 - 200,
                "loopback: a client bot's --launch reaches the host from the bot's own seat, again and again");
+        l.station = 5;
+        const BotSession five = run_bot_session(bot::Script::Straight, 20.0, 1.2, 0, 0, 0, false, 0.0, l);
+        expect(!five.launches.empty() && five.launches[0].station == 5, "loopback: --launch-station N releases from station N");
+        l.station = 0;
+        l.auto_station = true;
+        const LoadoutMsg stores = host_loadout({{3, "AIM-9B", 1}, {4, "Mk82", 6}, {5, "AIM-9B", 1}});
+        const BotSession mine = run_bot_session(bot::Script::Straight, 20.0, 2.4, 0, 0, 0, false, 0.0, l, &stores);
+        expect(mine.launches.size() == 2 && mine.launches[0].station == 3 && mine.launches[1].station == 5,
+               "loopback: --launch-station auto releases from the host loadout's stations until they are empty");
+        expect(!mine.launches.empty() && mine.launches[0].shooter_a == 2 && mine.launches[0].shooter_b == 1,
+               "loopback: a world join's launches name the seat's jet of the host's SeatState");
         char dir[MAX_PATH] = {};
         GetTempPathA(MAX_PATH, dir);
         bot::LaunchScript p;
