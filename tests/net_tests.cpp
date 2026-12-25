@@ -12421,6 +12421,156 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+void guided_hit_tests() {
+    tprintf("guided missile hits across PCs\n");
+    uint16_t wire = 0;
+    expect(hit_weapon_to_wire(0x3fff, &wire) && wire == 0xbfff && !hit_weapon_to_wire(0x4000, &wire) &&
+               !hit_weapon_to_wire(0x7fff, &wire),
+           "guided: no store id from 0x4000 up goes on the wire, so bit 0x4000 is free to mark a guided claim");
+    {
+        // An older host runs every store claim through check_hit_shot against the claimer's own launches.
+        ShotLedger old_host;
+        old_host.launch(42, 10.0);
+        HitMsg plain{};
+        plain.seq = 1;
+        plain.weapon = static_cast<uint16_t>(0x8000 | 42);
+        HitMsg marked = plain;
+        marked.seq = 2;
+        marked.weapon = hit_guided_weapon(42);
+        expect(marked.weapon == (0xc000 | 42) && hit_is_guided(marked) && !hit_is_guided(plain) &&
+                   check_hit_shot(plain, old_host, 11.0) == HitVerdict::Ok &&
+                   check_hit_shot(marked, old_host, 11.0) == HitVerdict::NoShot,
+               "guided: an older host answers NoShot to a marked claim, even if the claimer launched that weapon");
+    }
+    {
+        using S = HitShooter;
+        using R = HitRoute;
+        // hit_route(a copy on a client, a client's avatar on the host, guided, shooter, the target is the shooter).
+        const auto client = [](bool guided, S who) { return hit_route(true, false, guided, who, false); };
+        const auto host = [](bool guided, S who, bool self = false) { return hit_route(false, true, guided, who, self); };
+        // A client flies the live copy of another player's missile; it switched to AI, the host's or a client's jet.
+        expect(client(true, S::OtherPlayer) == R::Claim, "route: a client claims its live copy's hit on a remote object");
+        expect(client(true, S::OwnPlayer) == R::NotOurs,
+               "route: the shooter's own copy never claims, so one missile gives one hit");
+        expect(client(true, S::Ai) == R::NotOurs && client(false, S::Ai) == R::NotOurs &&
+                   client(false, S::OwnPlayer) == R::Claim && client(false, S::OtherPlayer) == R::NotOurs,
+               "route: AI missiles are never claimed; guns, bombs and rockets are claimed by their shooter only");
+        expect(host(true, S::OwnPlayer) == R::Forward && host(true, S::OtherPlayer) == R::Forward &&
+                   host(true, S::Ai) == R::Forward,
+               "route: the host forwards its live missile's hit on a client's jet, whoever fired it");
+        expect(host(false, S::OwnPlayer) == R::Forward && host(false, S::OtherPlayer) == R::Forward &&
+                   host(false, S::Ai) == R::Forward,
+               "route: the host forwards gun, bomb and rocket hits on a client's jet as before");
+        expect(host(true, S::OtherPlayer, true) == R::Drop,
+               "route: a client's missile back on its own jet is not sent to it (its own copy takes it)");
+        expect(hit_route(false, false, true, S::OtherPlayer, false) == R::NotOurs &&
+                   hit_route(false, false, true, S::OwnPlayer, false) == R::NotOurs &&
+                   hit_route(false, false, false, S::Ai, false) == R::NotOurs,
+               "route: a hit on an object this PC owns (our jet, the host's objects) is applied here");
+    }
+    const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
+    {
+        // Player C fired weapon 42 (its own id; 17 here) at jet B at t = 10.
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, jet_b, 10.0);
+        uint16_t local = 0;
+        const auto take = [&](ObjKey shooter, uint16_t id, ObjKey claimer, double t) {
+            return launches.take(shooter, id, claimer, ai, 6, t, &local);
+        };
+        expect(take(jet_c, 42, jet_b, 20.0) == HitVerdict::Ok && local == 17,
+               "guided host: the PC the missile was aimed at claims it; the host gets its own id for the weapon");
+        expect(take(host_jet, 42, jet_b, 20.0) == HitVerdict::NoLaunch && take(jet_c, 43, jet_b, 20.0) == HitVerdict::NoLaunch &&
+                   take(jet_c, 42, jet_b, 101.0) == HitVerdict::NoLaunch,
+               "guided host: no launch of that weapon by the named shooter within 90 s is refused");
+        GuidedLaunches other;
+        other.note(1, jet_c, 42, 17, host_jet, 10.0);
+        expect(other.take(jet_c, 42, jet_b, ai, 6, 20.0, &local) == HitVerdict::NotFlown,
+               "guided host: a claim by a PC that was not flying the live copy is refused");
+        uint16_t sender = 0;
+        expect(launches.sender_id(jet_c, 17, &sender) && sender == 42 && !launches.sender_id(jet_b, 17, &sender) &&
+                   !launches.sender_id(jet_c, 42, &sender),
+               "guided client: a received launch names the weapon by its shooter's id");
+    }
+    {
+        // Two missiles of one type, C's at jet B. A blast reaches several objects; a missile does each damage once.
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, jet_b, 10.0);
+        launches.note(1, jet_c, 42, 17, jet_b, 10.5);
+        uint16_t local = 0;
+        const auto take = [&](ObjKey target, uint8_t slot) {
+            return launches.take(jet_c, 42, jet_b, target, slot, 20.0, &local);
+        };
+        expect(take(ai, 5) == HitVerdict::Ok && take(ai, 5) == HitVerdict::Ok && take(ai, 5) == HitVerdict::Repeated,
+               "guided host: two missiles fired one after the other both work, a third hit on that target is refused");
+        expect(take(ai, 6) == HitVerdict::Ok && take(sam, 5) == HitVerdict::Ok,
+               "guided host: one missile may hit another object, or the same one through another damage slot");
+    }
+    {
+        // Jet B claims: C's missile (C's weapon 42), aimed at B, switched and hit the AI.
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, jet_b, 10.0);
+        ShotLedger claimer;
+        uint16_t local = 0, seq = 0;
+        const auto claim = [&](ObjKey shooter, ObjKey target, ShooterSeat who) {
+            HitMsg m{};
+            m.seq = ++seq;
+            m.slot = 6;
+            m.weapon = hit_guided_weapon(42);
+            m.shooter_kind = shooter.kind;
+            m.shooter_a = shooter.a;
+            m.shooter_b = shooter.b;
+            m.target_kind = target.kind;
+            m.target_a = target.a;
+            m.target_b = target.b;
+            return check_guided_shot(m, claimer, launches, jet_b, who, 20.0, &local);
+        };
+        expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Ok && local == 17, "guided claim: accepted");
+        --seq;
+        expect(claim(jet_c, sam, ShooterSeat::Client) == HitVerdict::Replayed, "guided claim: an old seq is refused");
+        expect(claim(ai, sam, ShooterSeat::NotAPlayer) == HitVerdict::NotAPlayer,
+               "guided claim: a shooter that is not a player's jet is refused");
+        expect(claim(jet_b, sam, ShooterSeat::Client) == HitVerdict::SelfShooter &&
+                   claim(jet_c, jet_b, ShooterSeat::Client) == HitVerdict::OwnTarget,
+               "guided claim: the claimer can neither name itself as the shooter nor be the target");
+        expect(claim(jet_c, jet_c, ShooterSeat::Client) == HitVerdict::ShooterTarget,
+               "guided claim: a client's missile back on its own jet is left to that PC's copy");
+        expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Repeated &&
+                   claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::NoLaunch,
+               "guided claim: a repeated hit, and a shooter who did not fire it, are refused");
+        launches.note(-1, host_jet, 42, 42, jet_b, 15.0);
+        expect(claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::Ok && local == 42 &&
+                   claim(jet_c, host_jet, ShooterSeat::Client) == HitVerdict::Ok,
+               "guided claim: the host's own launch counts, and the host's jet can be the new target");
+        for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated, HitVerdict::NotAPlayer,
+                                   HitVerdict::SelfShooter, HitVerdict::OwnTarget, HitVerdict::ShooterTarget})
+            expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
+    }
+    {
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, jet_b, 10.0);
+        launches.note(-1, host_jet, 7, 7, jet_b, 10.0);
+        uint16_t local = 0, sender = 0;
+        launches.forget(1);
+        expect(launches.take(jet_c, 42, jet_b, ai, 6, 11.0, &local) == HitVerdict::NoLaunch &&
+                   !launches.sender_id(jet_c, 17, &sender) && launches.sender_id(host_jet, 7, &sender),
+               "guided: a released slot's launches are forgotten, the others stay");
+        launches.reset();
+        expect(launches.take(host_jet, 7, jet_b, ai, 6, 11.0, &local) == HitVerdict::NoLaunch &&
+                   !launches.sender_id(host_jet, 7, &sender),
+               "guided: a new session or flight forgets every launch");
+    }
+    {
+        HitMsg m{};
+        m.slot = 6;
+        m.weapon = static_cast<uint16_t>(0x8000 | 42);
+        m.energy = 200000000u;  // a 40 kg warhead
+        HitRate rate;
+        expect(check_hit_claim(m, 90000.0, true, rate, 1.0, guided_limits()) == HitVerdict::Ok &&
+                   check_hit_claim(m, 300000.0, true, rate, 1.0, guided_limits()) == HitVerdict::TooFar,
+               "guided claim: a long-range missile's shooter may be 90 km from the target, not 300 km");
+    }
+}
+
 void launch_state_tests() {
     tprintf("launch state of unguided stores\n");
     using LazyWorks::SF2Patch::hooks::ballistic_step;
@@ -23230,6 +23380,7 @@ const Group kGroups[] = {
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(guided_hit_tests, 1, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
     LZ_GROUP(launch_state_tests, 1, 0),
     LZ_GROUP(stores_tests, 5, 0),
