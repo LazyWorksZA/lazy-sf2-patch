@@ -2280,7 +2280,7 @@ void remote_after_start(void* msn) {
 void* g_dmg_orig[12] = {};
 const char* const kDmgClass[4] = {"aircraft", "ground object", "vehicle", "ship"};
 
-// args are the call's arguments (5, 8 or 6 of them); the shooter id is args[3]. A gun hit the hit claims take (a
+// args are the call's arguments (5, 8 or 6 of them); the shooter id is args[3]. A hit the hit claims take (a
 // claim sent for a remote target, or a hit forwarded to the PC that owns the target) is dropped here too.
 bool damage_blocked(void* iface, int k, const uint32_t* args) {
     const uint32_t shooter = args[3];
@@ -2326,18 +2326,18 @@ int __fastcall h_dmg8(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
                       uint32_t h, uint32_t j) {
     DetourGuard guard;
     if (guard.closing()) return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
+    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);  // before a forward takes the args
     const uint32_t args[8] = {a, b, c, d, f, g, h, j};
     if (damage_blocked(i, K, args)) return 0;
-    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);
     return reinterpret_cast<Dmg8_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g, h, j);
 }
 template <int K>
 int __fastcall h_dmg6(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t f, uint32_t g) {
     DetourGuard guard;
     if (guard.closing()) return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
+    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);  // before a forward takes the args
     const uint32_t args[6] = {a, b, c, d, f, g};
     if (damage_blocked(i, K, args)) return 0;
-    c = missile_blast_radius2(static_cast<BYTE*>(i) - kDamageIface, d, f, c);
     return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
 }
 

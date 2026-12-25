@@ -116,6 +116,8 @@ int data_type_of(uint32_t id) {
     }
 }
 
+}  // namespace
+
 int weapon_id_by_name(const char* name) {
     const uintptr_t mo = mo_base();
     if (!mo || !name || !name[0]) return -1;
@@ -137,6 +139,8 @@ int weapon_id_by_name(const char* name) {
     }
     return -1;
 }
+
+namespace {
 
 int16_t ang_to_wire(float a) {
     if (!std::isfinite(a)) return 0;
@@ -518,6 +522,7 @@ void weapons_on_release(void* missile) {
     m.weapon_id = wid >= 0 ? static_cast<uint16_t>(wid) : 0xffff;
     m.weapon[sizeof(m.weapon) - 1] = '\0';
     m.seq = ++g_launch_seq;
+    if (host) hits_note_missile(-1, m);
     // Our own missile does damage only where its target is owned (on the host: not at a client's jet).
     const bool at_client = host && target && host_avatar_slot(target) >= 0;
     if (!net::own_launch_stays_live(r.guided, host, at_client)) set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
@@ -639,6 +644,7 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
     net::WeaponLaunchMsg m;
     if (net::decode(data, len, m) != net::Status::Ok) return;
     queue_check_epoch();
+    if (client_world_active()) hits_note_missile(-1, m);
     if (m.shooter_kind == static_cast<uint8_t>(net::KeyKind::Aircraft) && m.station < jet::kLoadoutStations) {
         uint32_t sid = 0;
         const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
