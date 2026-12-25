@@ -169,6 +169,8 @@ void host_difficulty_host_refresh() {
 
 bool host_difficulty_host_flag() { return g_host_flag; }
 
+bool host_difficulty_pilots_flag() { return g_have && g_flag; }
+
 void host_difficulty_host_set_flag(bool on) {
     g_host_flag = on;
     host_lobby_difficulty(g_host_flag, g_host_block);

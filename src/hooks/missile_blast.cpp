@@ -1,4 +1,4 @@
-// A client's live guided missile on the host gets the blast of the host's own missile, from a scaled copy of the
+// A client's live guided missile or bomb on the host gets the blast of the host's own, from a scaled copy of the
 // warhead record and a scaled radius squared in the direct-hit damage call. The shared weapon data is never written.
 // Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon section 9.4.
 #include <windows.h>
@@ -18,7 +18,7 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr DWORD kMoStamp = 0x51d220d1, kMoSize = 0x46000;
-constexpr DWORD kRvaExplode = 0x56b0, kRvaSubmunitions = 0x5c30, kRvaBlastEffectiveness = 0x40574;
+constexpr DWORD kRvaExplode = 0x56b0, kRvaSubmunitions = 0x5c30;
 constexpr size_t kMisId = 0x08, kMisWarhead = 0x150, kMisShooterId = 0x15c, kMisWeaponId = 0x160, kTargetId = 0x08;
 constexpr int kFirstCluster = 8, kLastCluster = 13;  // warhead types scaled in h_Submunitions
 constexpr uint32_t kNoObject = 0xffffffffu;
@@ -28,7 +28,6 @@ using Submunitions_t = void(__fastcall*)(void* self, void* edx, void* pos, uint3
 Explode_t o_Explode = nullptr;
 Submunitions_t o_Submunitions = nullptr;
 
-uintptr_t g_base = 0;
 SRWLOCK g_lock = SRWLOCK_INIT;
 LiveCopies g_copies;  // guarded by g_lock
 uint64_t g_blasts = 0;
@@ -62,14 +61,12 @@ bool find_copy(const void* missile, LiveCopy* out) {
     return e != nullptr;
 }
 
-// Fills c if this missile is our copy and warhead can be read. SEH only.
-bool read_blast(const void* missile, const void* warhead, Copy* c) {
+// Fills c for our copy of the missile if warhead can be read. SEH only.
+bool read_blast(const void* missile, const LiveCopy& copy, const void* warhead, Copy* c) {
     __try {
         const BYTE* m = static_cast<const BYTE*>(missile);
-        int32_t we = 2;
-        std::memcpy(&we, reinterpret_cast<const void*>(g_base + kRvaBlastEffectiveness), 4);
-        c->effectiveness = we;
-        c->blast = client_blast(we);
+        c->effectiveness = copy.effectiveness;
+        c->blast = client_blast(copy.effectiveness);
         std::memcpy(&c->shooter, m + kMisShooterId, 4);
         std::memcpy(&c->weapon, m + kMisWeaponId, 4);
         if (!warhead) return false;
@@ -88,9 +85,9 @@ void log_blast(const Copy& c, const char* how) {
     char name[32] = "?";
     weapon_name_of(c.weapon, name, sizeof(name));
     LOG("weapons: blast %llu of a client's %s as the host's own: energy x%.2f, radius x%.2f, direct radius squared "
-        "x%.2f (Weapon Effectiveness %d here); %s",
+        "x%.2f (Weapon Effectiveness %d of its launch, %s); %s",
         static_cast<unsigned long long>(n), name, c.blast.energy, c.blast.radius, c.blast.direct_radius2,
-        c.effectiveness, how);
+        c.effectiveness, host_difficulty_host_flag() ? "the host's" : "the shooter's", how);
 }
 
 // The original with the direct-hit factor armed; disarmed on every exit.
@@ -109,7 +106,7 @@ void __fastcall h_Explode(void* self, void* edx, void* warhead, void* impact, in
     DetourGuard guard;
     LiveCopy e;
     Copy c;
-    if (guard.closing() || !find_copy(self, &e) || !read_blast(self, warhead, &c)) {
+    if (guard.closing() || !find_copy(self, &e) || !read_blast(self, e, warhead, &c)) {
         o_Explode(self, edx, warhead, impact, direct, hit);
         return;
     }
@@ -148,7 +145,7 @@ void __fastcall h_Submunitions(void* self, void* edx, void* pos, uint32_t height
                       read_u32(static_cast<BYTE*>(self) + kMisWarhead, &warhead) && warhead &&
                       read_u32(reinterpret_cast<const void*>(static_cast<uintptr_t>(warhead)), &type) &&
                       static_cast<int>(type) >= kFirstCluster && static_cast<int>(type) <= kLastCluster &&
-                      read_blast(self, reinterpret_cast<const void*>(static_cast<uintptr_t>(warhead)), &c);
+                      read_blast(self, e, reinterpret_cast<const void*>(static_cast<uintptr_t>(warhead)), &c);
     if (!ours || !set_warhead(self, c.scaled)) {
         o_Submunitions(self, edx, pos, height);
         return;
@@ -162,7 +159,6 @@ void __fastcall h_Submunitions(void* self, void* edx, void* pos, uint32_t height
 
 void missile_blast_install(HMODULE m) {
     if (!is_expected_build(m, kMoStamp, kMoSize, "MissileObject.dll (blast)")) return;
-    g_base = reinterpret_cast<uintptr_t>(m);
     const bool ok =
         mp_hook_create(L"MissileObject.dll", m, at_rva(m, kRvaExplode), reinterpret_cast<void*>(&h_Explode),
                        reinterpret_cast<void**>(&o_Explode), "MissileObject explosion (client copies' blast)") &&
@@ -170,7 +166,7 @@ void missile_blast_install(HMODULE m) {
                        reinterpret_cast<void**>(&o_Submunitions), "MissileObject submunitions (client copies' blast)");
     if (ok) return;
     missile_blast_remove(m);  // both or neither: one alone would scale some blasts
-    LOG("weapons: a client's missiles keep the weaker blast (hook failed)");
+    LOG("weapons: a client's guided weapons keep the weaker blast (hook failed)");
 }
 
 void missile_blast_remove(HMODULE m) {
@@ -180,13 +176,14 @@ void missile_blast_remove(HMODULE m) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
-void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type) {
+void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type,
+                         int weapon_effectiveness) {
     uint32_t id = kNoObject;
     if (!blast_as_own(role, guided, data_type, guidance_type) ||
         !read_u32(static_cast<const BYTE*>(missile) + kMisId, &id))
         return;
     AcquireSRWLockExclusive(&g_lock);
-    g_copies.add({missile, id, sim_player_change_epoch()});
+    g_copies.add({missile, id, sim_player_change_epoch(), weapon_effectiveness});
     ReleaseSRWLockExclusive(&g_lock);
 }
 

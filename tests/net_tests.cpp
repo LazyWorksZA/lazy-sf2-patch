@@ -2115,7 +2115,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v26") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v27") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -9262,6 +9262,93 @@ void serve_run_for(ServeClient& c, double seconds, F done) {
     }
 }
 
+// A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own
+// use and the relay to the other client (as host.cpp does).
+void launch_relay_tests() {
+    tprintf("a client's weapon launch through the host core, with the host's Weapon Effectiveness\n");
+    HostCore host;
+    host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (host.state() != HostCore::State::Running) return expect(false, "host core running");
+    host.set_host_time(1000.0);
+    ServeClient shooter, other;
+    struct Conn {
+        uint8_t slot = 0;
+        uint32_t gen = 0;
+    };
+    std::vector<Conn> conns;
+    std::vector<int> at_host, at_other;
+    bool sw = false;
+    int host_we = 0;
+    const auto step = [&](bool both) {
+        HostEvent ev[16];
+        const size_t n = host.poll(ev, 16);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            WeaponLaunchMsg wl{};
+            if (decode(e.data, e.len, wl) == Status::Ok) {
+                stamp_host_effectiveness(wl, sw, host_we);
+                at_host.push_back(launch_effectiveness(wl));
+                uint8_t b[sizeof(wl)];
+                const size_t len = encode(wl, b, sizeof(b));
+                for (const Conn& c : conns)
+                    if (c.slot != e.slot) host.send_world(c.slot, c.gen, b, len, true);
+                continue;
+            }
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            host.set_welcomed(e.slot, e.gen, true);
+            WelcomeMsg w{};
+            w.client_id = static_cast<uint16_t>(e.slot + 1);
+            w.host_game_time = 1000.0;
+            uint8_t b[sizeof(w)];
+            host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+            conns.push_back({e.slot, e.gen});
+        }
+        shooter.step();
+        if (both) other.step();
+        WorldPacket wp[8];
+        const size_t k = other.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            WeaponLaunchMsg m{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) at_other.push_back(launch_effectiveness(m));
+        }
+    };
+    const auto until = [&](auto done, bool both) {
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && !done();) {
+            step(both);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    bool joined = shooter.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) &&
+                  until([&] { return !shooter.welcomes.empty(); }, false) &&
+                  other.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) &&
+                  until([&] { return !other.welcomes.empty(); }, true);
+    expect(joined && conns.size() == 2, "relay: two clients joined the host core");
+    std::vector<int> want;
+    for (const bool on : {true, false})
+        for (int h = 0; joined && h <= 2; ++h)
+            for (int sent = 0; sent <= 2; ++sent) {
+                sw = on;
+                host_we = h;
+                want.push_back(on ? h : sent);
+                WeaponLaunchMsg m{};
+                m.flags = kLaunchGuided;
+                set_launch_effectiveness(m, sent);
+                uint8_t b[sizeof(m)];
+                shooter.core.send_world(b, encode(m, b, sizeof(b)));
+                until([&] { return at_other.size() >= want.size(); }, true);
+            }
+    expect(joined && at_host == want, "relay: with the switch on the client's value changes nothing on the host; off, it stays");
+    expect(joined && at_other == want, "relay: the other client gets the same Weapon Effectiveness the host used");
+    shooter.core.stop();
+    other.core.stop();
+    host.stop();
+}
+
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
     {  // a start position, and a 1 s pause 2 s after the jet starts
@@ -12846,6 +12933,39 @@ void weapon_launch_tests() {
                r.pos[0] == -123456789 && r.wvel[1] == 6000 && r.flags == kLaunchGuided && r.weapon[23] == '\0' &&
                std::strlen(r.weapon) == 23 && decode(b, n - 1, r) == Status::Truncated,
            "launch: 80 bytes, the weapon's name always terminated, the sender's weapon id kept");
+    {
+        bool round = true;
+        for (const auto& [in, out] : {std::pair{0, 0}, {1, 1}, {2, 2}, {3, 2}, {7, 2}, {-1, 2}}) {
+            WeaponLaunchMsg m{};
+            m.flags = kLaunchGuided | kLaunchPlacedTarget;
+            set_launch_effectiveness(m, 1);
+            set_launch_effectiveness(m, in);
+            uint8_t wire[sizeof(m)];
+            WeaponLaunchMsg back{};
+            round = round && decode(wire, encode(m, wire, sizeof(wire)), back) == Status::Ok &&
+                    launch_effectiveness(back) == out && (back.flags & kLaunchGuided) && (back.flags & kLaunchPlacedTarget);
+        }
+        expect(round, "launch: Weapon Effectiveness 0, 1 and 2 (and higher) travel in the flags, the other flags kept");
+        WeaponLaunchMsg spare{};
+        spare.flags = 0xff;  // the unused fourth code
+        expect(launch_effectiveness(spare) == 2, "launch: the unused Weapon Effectiveness code reads as 2, no bonus");
+    }
+    {
+        bool on = true, off = true;
+        for (int host = 0; host <= 2; ++host)
+            for (int client = 0; client <= 2; ++client) {
+                WeaponLaunchMsg m{};
+                m.flags = kLaunchGuided;
+                set_launch_effectiveness(m, client);
+                stamp_host_effectiveness(m, true, host);
+                on = on && launch_effectiveness(m) == host && (m.flags & kLaunchGuided);
+                set_launch_effectiveness(m, client);
+                stamp_host_effectiveness(m, false, host);
+                off = off && launch_effectiveness(m) == client;
+            }
+        expect(on, "launch: with the host's difficulty the host's Weapon Effectiveness replaces whatever the client sent");
+        expect(off, "launch: with each pilot's own difficulty the client's Weapon Effectiveness stays");
+    }
     expect(launch_role(false, true, true, true, false) == LaunchRole::Visual &&
                launch_role(true, true, false, false, false) == LaunchRole::LiveNative &&
                launch_role(true, false, true, true, false) == LaunchRole::LiveSpawn &&
@@ -12945,9 +13065,51 @@ void weapon_launch_tests() {
                    who(LaunchRole::LiveSpawn, true, 7, 7) && who(LaunchRole::LiveSpawn, true, 1, 10),
                "client blast: every live guided missile of weapon data type 1 or 7 gets it, the Maverick (1, 5) included");
         expect(!who(LaunchRole::Visual, true, 1, 12) && !who(LaunchRole::LiveNative, true, 1, 12) &&
-                   !who(LaunchRole::LiveSpawn, false, 1, 12) && !who(LaunchRole::LiveSpawn, true, 0, 4) &&
-                   !who(LaunchRole::LiveSpawn, true, 0, 5) && !who(LaunchRole::LiveSpawn, true, 1, 0),
-               "client blast: the host's own and AI missiles, display copies, bombs and rockets are unchanged");
+                   !who(LaunchRole::LiveSpawn, false, 1, 12) && !who(LaunchRole::LiveSpawn, true, 1, 0) &&
+                   !who(LaunchRole::LiveSpawn, false, 0, 4) && !who(LaunchRole::LiveSpawn, true, 0, 0) &&
+                   !who(LaunchRole::Visual, true, 0, 4) && !who(LaunchRole::LiveNative, true, 0, 5),
+               "client blast: the host's own and AI missiles, display copies, rockets and unguided bombs are unchanged");
+        expect(who(LaunchRole::LiveSpawn, true, 0, 4) && who(LaunchRole::LiveSpawn, true, 0, 5),
+               "client blast: a live laser or TV guided bomb gets it");
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            // A client's launch as the host takes it: the wire, the host's stamp, then the live copy's flag and blast.
+            const uint32_t flags_missile[3] = {0x10000010u, 0x20000010u, 0x40000010u};
+            const uint32_t flags_bomb[3] = {0x10000010u, 0x20000010u, 0x40000000u};
+            const float energy[3] = {4.0f, 1.5f, 1.0f}, radius[3] = {2.0f, 1.5f, 1.0f};
+            bool flag_ok = true, blast_ok = true;
+            for (const bool sw : {false, true})
+                for (int host = 0; host <= 2; ++host)
+                    for (int shooter = 0; shooter <= 2; ++shooter)
+                        for (const auto& [data, type] : {std::pair{1, 12}, {0, 4}}) {
+                            WeaponLaunchMsg sent{};
+                            sent.flags = kLaunchGuided;
+                            set_launch_effectiveness(sent, shooter);
+                            uint8_t wire[sizeof(sent)];
+                            WeaponLaunchMsg m{};
+                            decode(wire, encode(sent, wire, sizeof(wire)), m);
+                            stamp_host_effectiveness(m, sw, host);
+                            const int we = launch_effectiveness(m), want = sw ? host : shooter;
+                            flag_ok = flag_ok && missile_behaviour(LaunchRole::LiveSpawn, true, false, we, type, data) ==
+                                                     (data == 1 ? flags_missile : flags_bomb)[want];
+                            h::LiveCopies copies;
+                            int missile = 0;
+                            if (h::blast_as_own(LaunchRole::LiveSpawn, true, data, type)) copies.add({&missile, 1, 1, we});
+                            const h::LiveCopy* c = copies.find(&missile, 1, 1);
+                            const h::Blast got = c ? h::client_blast(c->effectiveness) : h::Blast{};
+                            blast_ok = blast_ok && got.energy == energy[want] && got.radius == radius[want];
+                        }
+            expect(flag_ok, "launch: a missile's and a guided bomb's behaviour flag follows the host's setting with the switch on, the shooter's with it off");
+            expect(blast_ok, "client blast: a missile's and a guided bomb's blast follows the host's setting with the switch on, the shooter's with it off");
+            h::LiveCopies two;
+            int first = 0, second = 0;
+            two.add({&first, 1, 1, 0});
+            two.add({&second, 2, 1, 1});
+            const h::LiveCopy* one = two.find(&first, 1, 1);
+            const h::LiveCopy* other = two.find(&second, 2, 1);
+            expect(one && other && h::client_blast(one->effectiveness).energy == 4.0f && h::client_blast(other->effectiveness).energy == 1.5f,
+                   "client blast: two copies in flight with different settings each get their own");
+        }
         {
             namespace h = LazyWorks::SF2Patch::hooks;
             unsigned char rec[h::kWarheadBytes];
@@ -13112,13 +13274,18 @@ void weapon_launch_tests() {
         l.shooter_b = 3;
         l.every = 0.5;
         const BotSession run = run_bot_session(bot::Script::Straight, 20.0, 1.8, 0, 0, 0, false, 0.0, l);
-        expect(run.launches.size() >= 2 && !std::strcmp(run.launches[0].weapon, "AIM-9B") && run.launches[0].flags == kLaunchGuided &&
+        expect(run.launches.size() >= 2 && !std::strcmp(run.launches[0].weapon, "AIM-9B") && (run.launches[0].flags & kLaunchGuided) &&
                    run.launches[0].target_kind == 1 && run.launches[0].target_a == 7 && run.launches[0].target_b == 2 &&
                    run.launches[0].shooter_kind == 1 && run.launches[0].shooter_a == 1 && run.launches[0].shooter_b == 3 &&
                    run.launches[0].peer == 1 && run.launches[1].seq == 2 && run.launches[0].pos[2] == 120000 - 200,
                "loopback: a client bot's --launch reaches the host from the bot's own seat, again and again");
+        expect(!run.launches.empty() && launch_effectiveness(run.launches[0]) == 2,
+               "loopback: a bot's launch carries Weapon Effectiveness 2 unless --launch-effectiveness says otherwise");
         l.station = 5;
+        l.effectiveness = 0;
         const BotSession five = run_bot_session(bot::Script::Straight, 20.0, 1.2, 0, 0, 0, false, 0.0, l);
+        expect(!five.launches.empty() && launch_effectiveness(five.launches[0]) == 0 && (five.launches[0].flags & kLaunchGuided),
+               "loopback: --launch-effectiveness 0 is what the bot's launch carries");
         expect(!five.launches.empty() && five.launches[0].station == 5, "loopback: --launch-station N releases from station N");
         l.station = 0;
         l.auto_station = true;
@@ -23366,7 +23533,11 @@ void protocol_v2_helpers_group() {
     expect(n == 60 && decode(b, 52, v1) == Status::BadVersion && peek_type(b, 52, t) == Status::BadVersion &&
                decode(b, n, v1) == Status::BadVersion,
            "a v1 Hello is rejected with BadVersion");
-    expect(kVersion == 26 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+    encode(v1, b, sizeof(b));
+    b[2] = 26;
+    expect(peek_type(b, n, t) == Status::BadVersion && decode(b, n, v1) == Status::BadVersion,
+           "a v26 peer is refused with BadVersion: it would ignore a launch's Weapon Effectiveness");
+    expect(kVersion == 27 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
            "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
 }
@@ -23427,6 +23598,7 @@ const Group kGroups[] = {
     LZ_GROUP(bot_relay_tests, 4, 0),
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
+    LZ_GROUP(launch_relay_tests, 2, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
     LZ_GROUP(acmi_tests, 1, 0),

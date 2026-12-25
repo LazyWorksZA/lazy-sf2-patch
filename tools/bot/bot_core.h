@@ -328,6 +328,7 @@ struct LaunchScript {
     uint16_t a = 0, b = 0, shooter_a = 0, shooter_b = 0;
     double every = 0;
     int station = 0;           // --launch-station N
+    int effectiveness = 2;     // --launch-effectiveness: the Weapon Effectiveness the launch carries
     bool auto_station = false;  // --launch-station auto: from the host's loadout (LaunchStations)
     std::string from;  // --launch-from: a file with X Y Z HEADING (m, degrees), read at each release; none yet: no release
 };
@@ -352,6 +353,7 @@ inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq,
     m.target_b = l.b;
     m.station = static_cast<uint8_t>(l.station);
     m.flags = l.guided ? net::kLaunchGuided : 0;
+    net::set_launch_effectiveness(m, l.effectiveness);
     m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
     for (int i = 0; i < 3; ++i) {
         m.pos[i] = static_cast<int32_t>(std::lround(pos[i] * 100.0));

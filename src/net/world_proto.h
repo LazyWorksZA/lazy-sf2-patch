@@ -827,6 +827,23 @@ static_assert(sizeof(WeaponLaunchMsg) == 80);  // 4:2 peer, 6:2 seq, 8:5 shooter
                                                // 78:2 weapon id
 inline constexpr uint8_t kLaunchGuided = 0x01;         // the weapon has a seeker (GuidanceType != 0)
 inline constexpr uint8_t kLaunchPlacedTarget = 0x04;   // aimed at placed scenery: not replicated as a target
+/// <summary>The Weapon Effectiveness a launch flies with (0, 1, or 2 for 2 and higher), in two bits of flags. Every PC
+/// uses it for its copy instead of its own.</summary>
+inline constexpr uint8_t kLaunchEffectivenessShift = 3;
+inline constexpr uint8_t kLaunchEffectivenessMask = 0x18;
+inline void set_launch_effectiveness(WeaponLaunchMsg& m, int weapon_effectiveness) {
+    const int code = weapon_effectiveness == 0 || weapon_effectiveness == 1 ? weapon_effectiveness : 2;
+    m.flags = static_cast<uint8_t>((m.flags & ~kLaunchEffectivenessMask) | (code << kLaunchEffectivenessShift));
+}
+inline int launch_effectiveness(const WeaponLaunchMsg& m) {
+    const int code = (m.flags & kLaunchEffectivenessMask) >> kLaunchEffectivenessShift;
+    return code > 2 ? 2 : code;
+}
+/// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" its own
+/// setting replaces what the client sent.</summary>
+inline void stamp_host_effectiveness(WeaponLaunchMsg& m, bool pilots_use_host, int host_effectiveness) {
+    if (pilots_use_host) set_launch_effectiveness(m, host_effectiveness);
+}
 size_t encode(const WeaponLaunchMsg& m, uint8_t* out, size_t cap);
 Status decode(const uint8_t* data, size_t len, WeaponLaunchMsg& out);
 
