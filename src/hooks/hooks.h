@@ -778,8 +778,8 @@ bool world_object_state(const void* obj, double pos[3], uint32_t* id, bool* aliv
 /// is a function we read. 0 done, 1 refused, 2 faulted.</summary>
 int world_damage_call(void* obj, int slot, const uint32_t* args);
 /// <summary>
-/// From the damage hooks (hit_claims.cpp): a gun hit on a remote copy by our player becomes a claim to the host
-/// (remote), and on the host a gun hit on a client's avatar goes to that client. True if taken (the call is dropped).
+/// From the damage hooks (hit_claims.cpp): a hit this PC must report on a remote copy becomes a claim to the host
+/// (remote), and on the host a hit on a client's avatar goes to that client. True if taken (the call is dropped).
 /// </summary>
 bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote);
 /// <summary>Host: a client's claim (checked, then applied here or forwarded to the target's owner).</summary>
@@ -793,6 +793,11 @@ void hits_session_reset();
 void hits_forget(int slot);
 void hits_note_guns(int slot, uint8_t guns);
 void hits_note_launch(int slot, uint16_t weapon_id);
+/// <summary>A player's guided missile launch: on the host every one (slot: the client's, or -1 for our own), on a
+/// client the received ones (-1).</summary>
+void hits_note_missile(int slot, const net::WeaponLaunchMsg& m);
+/// <summary>This PC's id for a weapon type name (weapon_net.cpp), or -1.</summary>
+int weapon_id_by_name(const char* name);
 /// <summary>Host (host.cpp): the client slot whose avatar obj is, or -1; that slot's avatar; a reliable or unreliable
 /// world message for one client; and whether a shared-world session with clients is running.</summary>
 int host_avatar_slot(const void* obj);
@@ -918,6 +923,16 @@ double client_host_now();
 /// the weapon tracker's Release hook, in flight only); a peer's launch to replay here (host_now in host time).</summary>
 bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
+/// <summary>The blast of a client's live copy on the host (missile_blast.cpp). install and remove go with the weapon
+/// tracker's hooks on MissileObject.dll, after its build check.</summary>
+void missile_blast_install(HMODULE missile_object);
+void missile_blast_remove(HMODULE missile_object);
+/// <summary>A live copy was spawned (track; kept only if blast_as_own), or a missile has exploded or is being
+/// destroyed (forget).</summary>
+void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type);
+void missile_blast_forget(const void* missile);
+/// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
+uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>Releases queued launches, one per avatar once its last fire order is consumed. Once per sim step.</summary>
 void weapons_launch_tick(double host_now);

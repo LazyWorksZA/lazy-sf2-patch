@@ -700,6 +700,7 @@ void handle_message(const HostEvent& e, void* player, double now) {
                 return;
             }
             hits_note_launch(slot, wl.weapon_id);
+            hits_note_missile(slot, wl);
             weapons_apply_launch(e.data, e.len, now);
             for (int s = 0; s < net::kMaxClients; ++s)
                 if (s != slot && g_av[s].active && !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, e.data, e.len, true))

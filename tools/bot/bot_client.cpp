@@ -212,8 +212,11 @@ struct Runner {
     void refuse() { ++res.dropped_rx; }
     KeyTableAssembly world_keys_in;  // --world-join: the host's key table, as it last came whole
     WorldKeyTable world_keys;
+    LaunchStations stations;  // --launch-station auto
+    bool said_no_loadout = false, said_no_store = false;
     bool seat_known = false;  // --world-join: the host's SeatState for us
     double seat_pos[3] = {}, seat_heading = 0;
+    uint16_t seat_a = 0, seat_b = 0;  // its jet's key
 
     /// <summary>A world message: counted (and the mission offer logged), only for a world join.</summary>
     void world_packet(uint8_t wt, const uint8_t* data, size_t len) {
@@ -258,6 +261,8 @@ struct Runner {
                 dequantise(ss.pose, &p);
                 for (int i = 0; i < 3; ++i) seat_pos[i] = p.pos[i];
                 seat_heading = p.ang[1];
+                seat_a = ss.pose.a;
+                seat_b = ss.pose.b;
                 seat_known = true;
                 say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there", static_cast<unsigned>(ss.seat),
                     seat_pos[0], seat_pos[1], seat_pos[2]);
@@ -267,9 +272,33 @@ struct Runner {
             if (decode(data, len, we) == Status::Ok)
                 say("bot: the host ended its flight (WorldEnd): mission 0x%08x, launch %u, reason %u", static_cast<unsigned>(we.mission_id),
                     static_cast<unsigned>(we.launch_seq), static_cast<unsigned>(we.reason));
+        } else if (wt == static_cast<uint8_t>(WorldType::Loadout)) {
+            ++res.world_other;
+            LoadoutMsg m{};
+            if (cfg.launch.auto_station && decode(data, len, m) == Status::Ok && stations.add(m) && cfg.log)
+                cfg.log(("bot: the host's loadout (station:hash:count): " + stations.listing()).c_str());  // may pass say's length
         } else {
             ++res.world_other;
         }
+    }
+
+    /// <summary>The next scripted release with its station filled in; false when the host's loadout holds none to release.</summary>
+    bool pick_station(LaunchScript* shot) {
+        if (!shot->auto_station) return true;
+        const int s = stations.take(weapon_name_hash(shot->weapon.c_str()));
+        if (s >= 0) {
+            shot->station = s;
+            return true;
+        }
+        bool& said = stations.loaded() ? said_no_store : said_no_loadout;
+        if (!said) {
+            said = true;
+            if (stations.loaded())
+                say("bot: nothing released: the host's loadout has no %s left", shot->weapon.c_str());
+            else
+                say("bot: nothing released: no loadout from the host yet");
+        }
+        return false;
     }
 
     /// <summary>A received packet, checked as ClientCore checks it. rx is the wall time it is handled.</summary>
@@ -878,11 +907,17 @@ BotResult run_bot(const BotConfig& cfg) {
                         vel[1] = static_cast<float>(kSpeed * std::cos(hdg));
                         vel[2] = 0;
                     }
-                    if (ready) {
-                        const WeaponLaunchMsg w = scripted_launch(cfg.launch, ++launch_seq, m.game_time, at, vel, hdg);
+                    LaunchScript shot = cfg.launch;
+                    if (cfg.world_join && !cfg.world_tag && r.seat_known) {  // a lobby pilot has its seat already
+                        shot.shooter_a = r.seat_a;
+                        shot.shooter_b = r.seat_b;
+                    }
+                    if (ready && r.pick_station(&shot)) {
+                        const WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, at, vel, hdg);
                         if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) ++res.launches_sent;
-                        r.say("bot: scripted launch %u: %s%s at %s%u.%u from (%.0f, %.0f, %.0f)", static_cast<unsigned>(launch_seq),
-                              w.weapon, cfg.launch.guided ? " (guided)" : "",
+                        r.say("bot: scripted launch %u: %s%s from station %u at %s%u.%u from (%.0f, %.0f, %.0f)",
+                              static_cast<unsigned>(launch_seq), w.weapon, cfg.launch.guided ? " (guided)" : "",
+                              static_cast<unsigned>(w.station),
                               w.target_kind == 1 ? "A " : w.target_kind == 2 ? "G " : "none ",
                               static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b), at[0], at[1], at[2]);
                     }

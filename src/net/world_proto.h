@@ -729,7 +729,7 @@ inline bool avatar_lock_started(const AvatarStateMsg& prev, const AvatarStateMsg
 
 #pragma pack(push, 1)
 /// <summary>
-/// One hit of a gun round or an unguided store (bomb, rocket) as the game's damage interface took it (network-recon
+/// One hit of a gun round, a bomb, a rocket or a guided missile as the game's damage interface took it (network-recon
 /// §9.5): slot 4 kinetic (from, to), 5 directed (pos, velocity), 6 blast (pos). Positions are relative to the target as the sender saw it, in centimetres (about 327 m
 /// either way); a directed hit's velocity is in 0.05 m/s. HitClaim goes from the shooter's PC to the host (the host
 /// sets peer from the connection); HitApply from the host to the PC that owns the target (a player's jet), which
@@ -741,10 +741,10 @@ struct HitMsg {
     uint16_t seq;
     uint8_t target_kind;  // KeyKind
     uint16_t target_a, target_b;
-    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: the host uses the claimer's own jet)
+    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: read for a guided missile's hit only)
     uint16_t shooter_a, shooter_b;
     uint8_t slot;     // damage interface slot 4, 5 or 6
-    uint16_t weapon;  // hit_weapon_to_wire: a gun's data id, or 0x8000 | a store's weapon id
+    uint16_t weapon;  // hit_weapon_to_wire: a gun's data id, or 0x8000 | a store's; hit_guided_weapon
     uint32_t energy;  // joules
     uint32_t radius2;  // directed and blast: radius squared in cm^2
     int16_t p0[3];    // kinetic: from; directed and blast: the position
@@ -763,14 +763,15 @@ Status decode_hit(const uint8_t* data, size_t len, WorldType t, HitMsg& out);
 inline constexpr uint32_t kGunWeaponBase = 0xffff;
 inline bool weapon_is_gun(uint32_t weapon) { return weapon >= kGunWeaponBase && weapon < kGunWeaponBase + 0x8000; }
 inline constexpr uint16_t kHitStoreBit = 0x8000;
-/// <summary>A damage call's weapon id on the wire: guns as their data id, stores (ids below 0x8000) with bit 15. False
+inline constexpr uint16_t kHitGuidedBit = 0x4000;
+/// <summary>A damage call's weapon id on the wire: guns as their data id, stores (ids below 0x4000) with bit 15. False
 /// for an id that fits neither.</summary>
 inline bool hit_weapon_to_wire(uint32_t weapon, uint16_t* out) {
     if (weapon_is_gun(weapon)) {
         *out = static_cast<uint16_t>(weapon - kGunWeaponBase);
         return true;
     }
-    if (weapon < kHitStoreBit) {
+    if (weapon < kHitGuidedBit) {
         *out = static_cast<uint16_t>(kHitStoreBit | weapon);
         return true;
     }
@@ -780,6 +781,10 @@ inline uint32_t hit_weapon_from_wire(uint16_t w) {
     return (w & kHitStoreBit) ? static_cast<uint32_t>(w & ~kHitStoreBit) : kGunWeaponBase + w;
 }
 inline bool hit_is_store(const HitMsg& m) { return (m.weapon & kHitStoreBit) != 0; }
+/// <summary>A claim for a guided missile's hit: bit 14 beside the store bit, with the shooter's own weapon id. An older
+/// host reads it as a store id from 0x4000 up, which no launch has, and refuses the claim.</summary>
+inline bool hit_is_guided(const HitMsg& m) { return (m.weapon & (kHitStoreBit | kHitGuidedBit)) == (kHitStoreBit | kHitGuidedBit); }
+inline uint16_t hit_guided_weapon(uint16_t id) { return static_cast<uint16_t>(kHitStoreBit | kHitGuidedBit | id); }
 /// <summary>A relative offset in metres as the wire's centimetres (clamped; not finite gives 0).</summary>
 inline int16_t hit_rel_to_wire(double m) {
     if (!(m == m) || m > 1e6 || m < -1e6) return 0;
@@ -874,14 +879,19 @@ inline constexpr uint32_t kGuideBehaviourMask = kGuideBest | kGuideMiddle | kGui
 /// <summary>
 /// The guidance flags a spawned copy gets in place of the game's most favourable ones for a remote shooter; 0 = keep
 /// the game's own. A missile at a player's jet gets the usual flag, every other one what the game gives its own player
-/// at this Weapon Effectiveness. See lazy-sf2-recon: network-recon §9.9.
+/// at this Weapon Effectiveness. At 2 and higher, a live copy also gets kGuidePlayer (no close-range reliability roll)
+/// where the host's own missile skips that roll: GuidanceType 10 to 13 with WeaponDataType 1. See lazy-sf2-recon:
+/// network-recon sections 9.3 and 9.9.
 /// </summary>
-inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness) {
+inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_player_jet, int weapon_effectiveness,
+                                  int guidance_type = 0, int data_type = 0) {
     if (!guided || role == LaunchRole::LiveNative) return 0;
     if (target_is_player_jet) return kGuideUsual;
-    return weapon_effectiveness == 0   ? kGuideBest | kGuidePlayer
-           : weapon_effectiveness == 1 ? kGuideMiddle | kGuidePlayer
-                                       : kGuideUsual;
+    if (weapon_effectiveness == 0) return kGuideBest | kGuidePlayer;
+    if (weapon_effectiveness == 1) return kGuideMiddle | kGuidePlayer;
+    const bool skips_roll = role == LaunchRole::LiveSpawn && weapon_effectiveness >= 2 && data_type == 1 &&
+                            guidance_type >= 10 && guidance_type <= 13;
+    return skips_roll ? kGuideUsual | kGuidePlayer : kGuideUsual;
 }
 inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
     return behaviour ? (flags & ~kGuideBehaviourMask) | behaviour : flags;
