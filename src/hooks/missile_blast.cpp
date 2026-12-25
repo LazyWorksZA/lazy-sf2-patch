@@ -1,4 +1,4 @@
-// A client's live guided missile on the host gets the blast of the host's own missile, from a scaled copy of the
+// A client's live guided missile or bomb on the host gets the blast of the host's own, from a scaled copy of the
 // warhead record and a scaled radius squared in the direct-hit damage call. The shared weapon data is never written.
 // Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon section 9.4.
 #include <windows.h>
@@ -170,7 +170,7 @@ void missile_blast_install(HMODULE m) {
                        reinterpret_cast<void**>(&o_Submunitions), "MissileObject submunitions (client copies' blast)");
     if (ok) return;
     missile_blast_remove(m);  // both or neither: one alone would scale some blasts
-    LOG("weapons: a client's missiles keep the weaker blast (hook failed)");
+    LOG("weapons: a client's guided weapons keep the weaker blast (hook failed)");
 }
 
 void missile_blast_remove(HMODULE m) {
@@ -182,7 +182,7 @@ void missile_blast_remove(HMODULE m) {
 
 void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type) {
     uint32_t id = kNoObject;
-    if (!blast_as_own(role, guided, data_type, guidance_type) ||
+    if (!blast_as_own(role, guided, data_type, guidance_type, host_difficulty_host_flag()) ||
         !read_u32(static_cast<const BYTE*>(missile) + kMisId, &id))
         return;
     AcquireSRWLockExclusive(&g_lock);

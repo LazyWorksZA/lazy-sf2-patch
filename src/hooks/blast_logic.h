@@ -1,5 +1,5 @@
 #pragma once
-// A client's live guided missile on the host gets the blast of the host's own missile. Free of game state so the
+// A client's live guided missile or bomb on the host gets the blast of the host's own. Free of game state so the
 // tests can run it. See lazy-sf2-recon: network-recon section 9.4.
 #include <cstddef>
 #include <cstdint>
@@ -9,17 +9,20 @@
 
 namespace LazyWorks::SF2Patch::hooks {
 
-/// <summary>The factors of the blast of the host's own missile.</summary>
+/// <summary>The factors of the blast of the host's own guided weapon.</summary>
 struct Blast {
     float energy = 1, radius = 1;
     float direct_radius2 = 1;  // the direct-hit call only, not the queued area blast
 };
 /// <summary>Whether a launch's live copy on this PC needs that blast. Only a LiveSpawn does: a LiveNative one is aimed
 /// at this PC's own player, also when it had to be spawned. A missile here is a guided weapon of weapon data type 1
-/// or 7, which is not the recorder's classify_weapon (that counts the Maverick as a bomb). Data type 0 is left out,
-/// guided bombs too.</summary>
-inline bool blast_as_own(net::LaunchRole role, bool guided, int data_type, int guidance_type) {
-    return role == net::LaunchRole::LiveSpawn && guided && guidance_type != 0 && (data_type == 1 || data_type == 7);
+/// or 7, which is not the recorder's classify_weapon (that counts the Maverick as a bomb). A guided bomb is data type
+/// 0 with guidance type 4 (laser) or 5 (TV), and gets it only while pilots use the host's difficulty
+/// (host_difficulty): the factors are those of the host's setting.</summary>
+inline bool blast_as_own(net::LaunchRole role, bool guided, int data_type, int guidance_type, bool host_difficulty) {
+    if (role != net::LaunchRole::LiveSpawn || !guided) return false;
+    if (data_type == 0) return host_difficulty && (guidance_type == 4 || guidance_type == 5);
+    return guidance_type != 0 && (data_type == 1 || data_type == 7);
 }
 /// <summary>The factors at this Weapon Effectiveness.</summary>
 inline Blast client_blast(int weapon_effectiveness) {
@@ -42,7 +45,7 @@ inline void scale_warhead(unsigned char* w, const Blast& b) {
     std::memcpy(w + 0xc, &radius, 4);
 }
 
-/// <summary>One of our live copies of a client's missile: what tells it apart.</summary>
+/// <summary>One of our live copies of a client's guided weapon: what tells it apart.</summary>
 struct LiveCopy {
     const void* missile = nullptr;
     uint32_t object_id = 0, flight = 0;

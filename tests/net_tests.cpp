@@ -12927,8 +12927,9 @@ void weapon_launch_tests() {
             namespace h = LazyWorks::SF2Patch::hooks;
             // The avatar's fire failed: a missile at our own jet is spawned live, with the blast the game gives it.
             const LaunchPlan failed = launch_plan(LaunchRole::LiveNative, true, false);
-            expect(failed.spawn && failed.live && !h::blast_as_own(LaunchRole::LiveNative, true, 1, 12) &&
-                       !h::blast_as_own(LaunchRole::Visual, true, 1, 12) && h::blast_as_own(LaunchRole::LiveSpawn, true, 1, 12),
+            expect(failed.spawn && failed.live && !h::blast_as_own(LaunchRole::LiveNative, true, 1, 12, false) &&
+                       !h::blast_as_own(LaunchRole::Visual, true, 1, 12, false) &&
+                       h::blast_as_own(LaunchRole::LiveSpawn, true, 1, 12, false),
                    "client blast: a live spawn aimed at a player on this PC keeps the game's own blast");
         }
         const auto blast = [](int we) { return LazyWorks::SF2Patch::hooks::client_blast(we); };
@@ -12939,7 +12940,7 @@ void weapon_launch_tests() {
         expect(is(0, 4.0f, 2.0f) && is(-1, 4.0f, 2.0f) && is(1, 1.5f, 1.5f) && is(2, 1.0f, 1.0f) && is(3, 1.0f, 1.0f),
                "client blast: the host's own factors at settings 0, 1 and 2, and the direct-hit radius squared doubled");
         const auto who = [](LaunchRole role, bool guided, int data, int type) {
-            return LazyWorks::SF2Patch::hooks::blast_as_own(role, guided, data, type);
+            return LazyWorks::SF2Patch::hooks::blast_as_own(role, guided, data, type, false);
         };
         expect(who(LaunchRole::LiveSpawn, true, 1, 5) && who(LaunchRole::LiveSpawn, true, 1, 4) &&
                    who(LaunchRole::LiveSpawn, true, 7, 7) && who(LaunchRole::LiveSpawn, true, 1, 10),
@@ -12947,7 +12948,28 @@ void weapon_launch_tests() {
         expect(!who(LaunchRole::Visual, true, 1, 12) && !who(LaunchRole::LiveNative, true, 1, 12) &&
                    !who(LaunchRole::LiveSpawn, false, 1, 12) && !who(LaunchRole::LiveSpawn, true, 0, 4) &&
                    !who(LaunchRole::LiveSpawn, true, 0, 5) && !who(LaunchRole::LiveSpawn, true, 1, 0),
-               "client blast: the host's own and AI missiles, display copies, bombs and rockets are unchanged");
+               "client blast: the host's own and AI missiles, display copies, rockets and, at each pilot's own difficulty, bombs are unchanged");
+        const auto bomb = [](bool host_difficulty, int type) {
+            return LazyWorks::SF2Patch::hooks::blast_as_own(LaunchRole::LiveSpawn, true, 0, type, host_difficulty);
+        };
+        expect(bomb(true, 4) && bomb(true, 5) && is(0, 4.0f, 2.0f) && is(1, 1.5f, 1.5f) && is(2, 1.0f, 1.0f),
+               "client blast: with the host's difficulty a live laser or TV guided bomb gets it, at settings 0, 1 and 2");
+        expect(!bomb(false, 4) && !bomb(false, 5),
+               "client blast: with each pilot's own difficulty a guided bomb stays as it is");
+        bool same = true;
+        for (const bool sw : {false, true}) {
+            const auto with = [sw](LaunchRole role, bool guided, int data, int type) {
+                return LazyWorks::SF2Patch::hooks::blast_as_own(role, guided, data, type, sw);
+            };
+            for (const int data : {1, 7})
+                for (const int type : {4, 5, 7, 9, 10, 11, 12, 13}) same = same && with(LaunchRole::LiveSpawn, true, data, type);
+            same = same && !with(LaunchRole::LiveSpawn, false, 0, 0) && !with(LaunchRole::LiveSpawn, true, 0, 0) &&
+                   !with(LaunchRole::LiveSpawn, false, 0, 4) && !with(LaunchRole::LiveSpawn, false, 1, 0) &&
+                   !with(LaunchRole::LiveSpawn, true, 1, 0);
+            for (const LaunchRole role : {LaunchRole::Visual, LaunchRole::LiveNative})
+                same = same && !with(role, true, 0, 4) && !with(role, true, 0, 5) && !with(role, true, 1, 12);
+        }
+        expect(same, "client blast: missiles, unguided bombs, rockets, display copies and missiles at this player do not depend on the switch");
         {
             namespace h = LazyWorks::SF2Patch::hooks;
             unsigned char rec[h::kWarheadBytes];
