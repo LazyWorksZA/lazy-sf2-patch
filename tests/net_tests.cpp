@@ -12475,7 +12475,7 @@ void guided_hit_tests() {
         launches.note(1, jet_c, 42, 17, jet_b, 10.0);
         uint16_t local = 0;
         const auto take = [&](ObjKey shooter, uint16_t id, ObjKey claimer, double t) {
-            return launches.take(shooter, id, claimer, ai, 6, t, &local);
+            return launches.take(shooter, id, claimer, ai, t, &local);
         };
         expect(take(jet_c, 42, jet_b, 20.0) == HitVerdict::Ok && local == 17,
                "guided host: the PC the missile was aimed at claims it; the host gets its own id for the weapon");
@@ -12484,7 +12484,7 @@ void guided_hit_tests() {
                "guided host: no launch of that weapon by the named shooter within 90 s is refused");
         GuidedLaunches other;
         other.note(1, jet_c, 42, 17, host_jet, 10.0);
-        expect(other.take(jet_c, 42, jet_b, ai, 6, 20.0, &local) == HitVerdict::NotFlown,
+        expect(other.take(jet_c, 42, jet_b, ai, 20.0, &local) == HitVerdict::NotFlown,
                "guided host: a claim by a PC that was not flying the live copy is refused");
         uint16_t sender = 0;
         expect(launches.sender_id(jet_c, 17, &sender) && sender == 42 && !launches.sender_id(jet_b, 17, &sender) &&
@@ -12492,18 +12492,23 @@ void guided_hit_tests() {
                "guided client: a received launch names the weapon by its shooter's id");
     }
     {
-        // Two missiles of one type, C's at jet B. A blast reaches several objects; a missile does each damage once.
+        // Two missiles of one type, C's at jet B. A blast reaches several objects; a missile hits each once.
         GuidedLaunches launches;
         launches.note(1, jet_c, 42, 17, jet_b, 10.0);
         launches.note(1, jet_c, 42, 17, jet_b, 10.5);
         uint16_t local = 0;
-        const auto take = [&](ObjKey target, uint8_t slot) {
-            return launches.take(jet_c, 42, jet_b, target, slot, 20.0, &local);
-        };
-        expect(take(ai, 5) == HitVerdict::Ok && take(ai, 5) == HitVerdict::Ok && take(ai, 5) == HitVerdict::Repeated,
+        const auto take = [&](ObjKey target) { return launches.take(jet_c, 42, jet_b, target, 20.0, &local); };
+        expect(take(ai) == HitVerdict::Ok && take(ai) == HitVerdict::Ok && take(ai) == HitVerdict::Repeated,
                "guided host: two missiles fired one after the other both work, a third hit on that target is refused");
-        expect(take(ai, 6) == HitVerdict::Ok && take(sam, 5) == HitVerdict::Ok,
-               "guided host: one missile may hit another object, or the same one through another damage slot");
+        expect(take(sam) == HitVerdict::Ok, "guided host: one missile may hit another object");
+    }
+    {
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, jet_b, 10.0);
+        uint16_t local = 0;
+        const auto take = [&] { return launches.take(jet_c, 42, jet_b, ai, 20.0, &local); };
+        const HitVerdict first = take(), second = take();
+        expect(first == HitVerdict::Ok && second == HitVerdict::Repeated, "guided host: one missile damages a target once");
     }
     {
         // Jet B claims: C's missile (C's weapon 42), aimed at B, switched and hit the AI.
@@ -12524,6 +12529,18 @@ void guided_hit_tests() {
             m.target_b = target.b;
             return check_guided_shot(m, claimer, launches, jet_b, who, 20.0, &local);
         };
+        ++seq;
+        HitMsg gun{};
+        gun.seq = seq;
+        gun.slot = 4;
+        gun.weapon = hit_guided_weapon(42);
+        gun.shooter_kind = jet_c.kind;
+        gun.shooter_a = jet_c.a;
+        gun.target_kind = ai.kind;
+        gun.target_a = ai.a;
+        gun.target_b = ai.b;
+        expect(check_guided_shot(gun, claimer, launches, jet_b, ShooterSeat::Client, 20.0, &local) == HitVerdict::BadSlot,
+               "guided claim: the kinetic damage slot is for guns only");
         expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Ok && local == 17, "guided claim: accepted");
         --seq;
         expect(claim(jet_c, sam, ShooterSeat::Client) == HitVerdict::Replayed, "guided claim: an old seq is refused");
@@ -12546,18 +12563,69 @@ void guided_hit_tests() {
             expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
     }
     {
+        // A parked or unreadable avatar has no key: it must not match the empty target of a launch without one.
+        GuidedLaunches launches;
+        launches.note(1, jet_c, 42, 17, ObjKey{}, 10.0);
+        ShotLedger claimer;
+        uint16_t local = 0;
+        HitMsg m{};
+        m.seq = 1;
+        m.slot = 6;
+        m.weapon = hit_guided_weapon(42);
+        m.shooter_kind = jet_c.kind;
+        m.shooter_a = jet_c.a;
+        m.target_kind = ai.kind;
+        m.target_a = ai.a;
+        m.target_b = ai.b;
+        expect(check_guided_shot(m, claimer, launches, ObjKey{}, ShooterSeat::Client, 20.0, &local) == HitVerdict::NoShooter,
+               "guided claim: a claimer whose own jet is not known is refused");
+    }
+    {
         GuidedLaunches launches;
         launches.note(1, jet_c, 42, 17, jet_b, 10.0);
         launches.note(-1, host_jet, 7, 7, jet_b, 10.0);
         uint16_t local = 0, sender = 0;
         launches.forget(1);
-        expect(launches.take(jet_c, 42, jet_b, ai, 6, 11.0, &local) == HitVerdict::NoLaunch &&
+        expect(launches.take(jet_c, 42, jet_b, ai, 11.0, &local) == HitVerdict::NoLaunch &&
                    !launches.sender_id(jet_c, 17, &sender) && launches.sender_id(host_jet, 7, &sender),
                "guided: a released slot's launches are forgotten, the others stay");
         launches.reset();
-        expect(launches.take(host_jet, 7, jet_b, ai, 6, 11.0, &local) == HitVerdict::NoLaunch &&
+        expect(launches.take(host_jet, 7, jet_b, ai, 11.0, &local) == HitVerdict::NoLaunch &&
                    !launches.sender_id(host_jet, 7, &sender),
                "guided: a new session or flight forgets every launch");
+    }
+    // Jet B claims a hit on jet D, a third client's: the host sends it on to D's owner, credited to the named shooter.
+    for (const auto& [shooter, seat, owner] : {std::tuple{host_jet, ShooterSeat::Host, -1}, std::tuple{jet_c, ShooterSeat::Client, 1}}) {
+        const ObjKey jet_d{1, 4, 0};
+        GuidedLaunches launches;
+        launches.note(owner, shooter, 42, 17, jet_b, 10.0);
+        ShotLedger claimer;
+        uint16_t local = 0;
+        HitMsg m{};
+        m.seq = 1;
+        m.slot = 6;
+        m.weapon = hit_guided_weapon(42);
+        m.shooter_kind = shooter.kind;
+        m.shooter_a = shooter.a;
+        m.shooter_b = shooter.b;
+        m.target_kind = jet_d.kind;
+        m.target_a = jet_d.a;
+        m.target_b = jet_d.b;
+        const HitVerdict v = check_guided_shot(m, claimer, launches, jet_b, seat, 20.0, &local);
+        const HitMsg out = relayed_hit(m, shooter, local);
+        expect(v == HitVerdict::Ok && ObjKey{out.shooter_kind, out.shooter_a, out.shooter_b} == shooter &&
+                   ObjKey{out.target_kind, out.target_a, out.target_b} == jet_d && out.weapon == (0x8000 | 17) &&
+                   !(out.weapon & 0x4000),
+               seat == ShooterSeat::Host
+                   ? "guided relay: the host's missile on a third client's jet goes to its owner as the host's hit"
+                   : "guided relay: a client's missile on a third client's jet goes to its owner as that client's hit");
+    }
+    {
+        HitMsg gun{};
+        gun.weapon = 3;
+        const HitMsg out = relayed_hit(gun, jet_b, 17);
+        expect(ObjKey{out.shooter_kind, out.shooter_a, out.shooter_b} == jet_b && out.weapon == 3,
+               "guided relay: a gun claim keeps its weapon and is credited to the claimer's jet");
     }
     {
         HitMsg m{};
@@ -12796,16 +12864,23 @@ void weapon_launch_tests() {
         expect(aa(LaunchRole::Visual, false, 2) == 0x40000000u && aa(LaunchRole::Visual, true, 2) == 0x40000000u &&
                    aa(LaunchRole::LiveSpawn, true, 2) == 0x40000000u && aa(LaunchRole::LiveNative, false, 2) == 0,
                "launch behaviour: display copies and missiles at a player's jet are unchanged");
-        const auto blast = [](int we) { return LazyWorks::SF2Patch::hooks::client_blast(LaunchRole::LiveSpawn, true, 1, 12, we); };
+        {
+            namespace h = LazyWorks::SF2Patch::hooks;
+            // The avatar's fire failed: a missile at our own jet is spawned live, with the blast the game gives it.
+            const LaunchPlan failed = launch_plan(LaunchRole::LiveNative, true, false);
+            expect(failed.spawn && failed.live && !h::blast_as_own(LaunchRole::LiveNative, true, 1, 12) &&
+                       !h::blast_as_own(LaunchRole::Visual, true, 1, 12) && h::blast_as_own(LaunchRole::LiveSpawn, true, 1, 12),
+                   "client blast: a live spawn aimed at a player on this PC keeps the game's own blast");
+        }
+        const auto blast = [](int we) { return LazyWorks::SF2Patch::hooks::client_blast(we); };
         const auto is = [&](int we, float energy, float radius) {
             const auto b = blast(we);
-            return b.apply && b.energy == energy && b.radius == radius && b.direct_radius2 == 2.0f;
+            return b.energy == energy && b.radius == radius && b.direct_radius2 == 2.0f;
         };
         expect(is(0, 4.0f, 2.0f) && is(-1, 4.0f, 2.0f) && is(1, 1.5f, 1.5f) && is(2, 1.0f, 1.0f) && is(3, 1.0f, 1.0f),
                "client blast: the host's own factors at settings 0, 1 and 2, and the direct-hit radius squared doubled");
         const auto who = [](LaunchRole role, bool guided, int data, int type) {
-            const auto b = LazyWorks::SF2Patch::hooks::client_blast(role, guided, data, type, 0);
-            return b.apply || b.energy != 1.0f || b.radius != 1.0f || b.direct_radius2 != 1.0f;
+            return LazyWorks::SF2Patch::hooks::blast_as_own(role, guided, data, type);
         };
         expect(who(LaunchRole::LiveSpawn, true, 1, 5) && who(LaunchRole::LiveSpawn, true, 1, 4) &&
                    who(LaunchRole::LiveSpawn, true, 7, 7) && who(LaunchRole::LiveSpawn, true, 1, 10),
@@ -12823,7 +12898,7 @@ void weapon_launch_tests() {
             std::memcpy(rec + 0xc, &radius, 4);
             unsigned char was[h::kWarheadBytes];
             std::memcpy(was, rec, sizeof(rec));
-            h::scale_warhead(rec, h::client_blast(LaunchRole::LiveSpawn, true, 1, 12, 0));
+            h::scale_warhead(rec, h::client_blast(0));
             float gotMass = 0, gotRadius = 0;
             std::memcpy(&gotMass, rec + 4, 4);
             std::memcpy(&gotRadius, rec + 0xc, 4);
@@ -12835,14 +12910,14 @@ void weapon_launch_tests() {
             namespace h = LazyWorks::SF2Patch::hooks;
             h::LiveCopies copies;
             int a = 0, second = 0;
-            copies.add({&a, 7, 3, 1, 12});
-            copies.add({&second, 8, 3, 7, 7});
+            copies.add({&a, 7, 3});
+            copies.add({&second, 8, 3});
             const h::LiveCopy* found = copies.find(&a, 7, 3);
-            const bool exact = found && found->data_type == 1 && found->guidance_type == 12 &&
+            const bool exact = found && found->missile == &a &&
                                !copies.find(&a, 8, 3) && !copies.find(&a, 7, 4) && !copies.find(nullptr, 0, 0);
             copies.forget(&a);
             const bool gone = !copies.find(&a, 7, 3) && copies.find(&second, 8, 3);
-            copies.add({&second, 9, 4, 1, 10});
+            copies.add({&second, 9, 4});
             const bool replaced = !copies.find(&second, 8, 3) && copies.find(&second, 9, 4);
             expect(exact && gone && replaced,
                    "client blast: a copy is known by address, object id and flight, until its missile goes away");
@@ -12852,7 +12927,7 @@ void weapon_launch_tests() {
             h::LiveCopies copies;
             constexpr size_t cap = h::LiveCopies::kCapacity;
             int m[cap + 3] = {};
-            const auto add = [&](size_t i) { copies.add({&m[i], static_cast<uint32_t>(i), 1, 1, 12}); };
+            const auto add = [&](size_t i) { copies.add({&m[i], static_cast<uint32_t>(i), 1}); };
             const auto has = [&](size_t i) { return copies.find(&m[i], static_cast<uint32_t>(i), 1) != nullptr; };
             for (size_t i = 0; i < cap; ++i) add(i);
             add(cap);  // full: the oldest (0) gives way

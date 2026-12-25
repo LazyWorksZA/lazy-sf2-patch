@@ -29,7 +29,8 @@ net::HitRate g_gun_rate[net::kMaxClients], g_store_rate[net::kMaxClients];  // p
 net::ShotLedger g_ledger[net::kMaxClients];                   // per claimer slot: its recent shots
 net::GuidedLaunches g_guided;
 uint32_t g_guided_change = 0;
-uint64_t g_guided_refused[16] = {};  // per HitVerdict, so each reason shows at its own milestones
+// Per HitVerdict, so each reason shows at its own milestones.
+uint64_t g_guided_refused[static_cast<size_t>(net::HitVerdict::Count)] = {};
 net::HitLimits g_limits;
 const net::HitLimits g_store_limits = net::store_limits();
 const net::HitLimits g_guided_limits = net::guided_limits();
@@ -254,7 +255,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
                                  wall_s(), guided ? g_guided_limits : store ? g_store_limits : g_limits);
     if (v != net::HitVerdict::Ok) {
         ++g_st.refused;
-        const uint64_t n = guided ? ++g_guided_refused[static_cast<size_t>(v) % 16] : g_st.refused;
+        const uint64_t n = guided ? ++g_guided_refused[static_cast<size_t>(v)] : g_st.refused;
         if (log_milestone(n))
             LOG("hits: client %d's %shit on %c %03u.%02u refused: %s (%llu refused so far)", claimer_slot + 1,
                 guided ? "missile " : "", m.target_kind == 1 ? 'A' : 'G', static_cast<unsigned>(m.target_a),
@@ -262,11 +263,9 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
                 static_cast<unsigned long long>(g_st.refused));
         return;
     }
-    // From here the message goes on as a store hit, with our id for the weapon.
-    if (guided) m.weapon = static_cast<uint16_t>(net::kHitStoreBit | local);
+    m = net::relayed_hit(m, key_of(sid), local);  // from here a guided hit goes on as a store hit
     const int owner = host_avatar_slot(target);
     if (owner >= 0) {  // another client's jet: its owner applies it
-        if (!world_key_of_object(sid, &m.shooter_kind, &m.shooter_a, &m.shooter_b)) m.shooter_kind = 0;
         const bool ok = send_apply_to(owner, m);
         if (log_milestone(ok ? ++g_st.forwarded : ++g_st.forward_fail))
             LOG("hits: client %d's hit on client %d %s", claimer_slot + 1, owner + 1,
