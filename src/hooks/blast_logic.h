@@ -17,11 +17,10 @@ struct Blast {
 /// <summary>Whether a launch's live copy on this PC needs that blast. Only a LiveSpawn does: a LiveNative one is aimed
 /// at this PC's own player, also when it had to be spawned. A missile here is a guided weapon of weapon data type 1
 /// or 7, which is not the recorder's classify_weapon (that counts the Maverick as a bomb). A guided bomb is data type
-/// 0 with guidance type 4 (laser) or 5 (TV), and gets it only while pilots use the host's difficulty
-/// (host_difficulty): the factors are those of the host's setting.</summary>
-inline bool blast_as_own(net::LaunchRole role, bool guided, int data_type, int guidance_type, bool host_difficulty) {
+/// 0 with guidance type 4 (laser) or 5 (TV).</summary>
+inline bool blast_as_own(net::LaunchRole role, bool guided, int data_type, int guidance_type) {
     if (role != net::LaunchRole::LiveSpawn || !guided) return false;
-    if (data_type == 0) return host_difficulty && (guidance_type == 4 || guidance_type == 5);
+    if (data_type == 0) return guidance_type == 4 || guidance_type == 5;
     return guidance_type != 0 && (data_type == 1 || data_type == 7);
 }
 /// <summary>The factors at this Weapon Effectiveness.</summary>
@@ -49,6 +48,7 @@ inline void scale_warhead(unsigned char* w, const Blast& b) {
 struct LiveCopy {
     const void* missile = nullptr;
     uint32_t object_id = 0, flight = 0;
+    int effectiveness = 2;  // of its launch: the factors of its blast
 };
 /// <summary>The live copies in flight. A missile's address and object id can both be reused, so a lookup needs both
 /// and the flight it was spawned in. A copy is forgotten once its blast is done; a missile can also end without one,

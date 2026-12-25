@@ -53,7 +53,7 @@ set once at the end.
 - **Lobby pilot:** `--lobby ADDR:PORT --content HEX` logs the roster as it changes.
 - `--content` is the build check: FNV-1a over the protocol version, the exe's TimeDateStamp and SizeOfImage
   (`src/hooks/content_hash.cpp`). After a protocol bump, compute it again.
-- `--help` lists the rest (`--world-join`, `--seat`, `--launch` with `--launch-station N|auto` for the avatar's own store, `--hit`, `--stores`, `--record`).
+- `--help` lists the rest (`--world-join`, `--seat`, `--launch` with `--launch-station N|auto` for the avatar's own store and `--launch-effectiveness 0|1|2` for the Weapon Effectiveness it carries (default 2), `--hit`, `--stores`, `--record`).
 
 The bot's `--lag`, `--jitter` and `--loss` shape the bot's flight traffic. For the lobby connections, use route 1.
 

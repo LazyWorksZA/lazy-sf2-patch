@@ -362,6 +362,8 @@ void host_difficulty_screen_opening(const wchar_t* name);
 void host_difficulty_host_refresh();
 /// <summary>host_difficulty.cpp: the cached toggle (On when missing or invalid).</summary>
 bool host_difficulty_host_flag();
+/// <summary>host_difficulty.cpp, joined pilot: the newest roster says pilots use the host's difficulty.</summary>
+bool host_difficulty_pilots_flag();
 /// <summary>host_difficulty.cpp, host, menu thread: the toggle was flipped and written; caches it and hands it to the lobby host.</summary>
 void host_difficulty_host_set_flag(bool on);
 /// <summary>lobby_screen.cpp: a game text (file as the screen's TextFilename, key as in the .str), through the TXT service of the open
@@ -929,11 +931,15 @@ void missile_blast_install(HMODULE missile_object);
 void missile_blast_remove(HMODULE missile_object);
 /// <summary>A live copy was spawned (track; kept only if blast_as_own), or a missile has exploded or is being
 /// destroyed (forget).</summary>
-void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type);
+void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type,
+                         int weapon_effectiveness);
 void missile_blast_forget(const void* missile);
 /// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
 uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
+/// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
+/// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>
+void weapons_stamp_host_launch(net::WeaponLaunchMsg& m);
 /// <summary>Releases queued launches, one per avatar once its last fire order is consumed. Once per sim step.</summary>
 void weapons_launch_tick(double host_now);
 /// <summary>The avatar has a fire order waiting or launches queued: its station counts are about to change.</summary>

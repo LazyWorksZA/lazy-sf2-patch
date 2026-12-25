@@ -29,14 +29,16 @@ void usage() {
         "            [--start X,Y,Z,HEADING] [--lag MS] [--pause-at S --pause-for S] [--record DIR] [--duration SECONDS]\n"
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
         "            [--world-event destroyed|awake|asleep,A|G,SLOT,MEMBER,SECONDS ...] [--jet none|ab|guns|ab+guns]\n"
-        "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N]]\n"
+        "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N]\n"
+        "            [--launch-effectiveness 0|1|2]]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--duration SECONDS] [--log FILE]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
-        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N|auto] [--launch-from FILE]]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N|auto] [--launch-from FILE]\n"
+        "            [--launch-effectiveness 0|1|2]]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -76,6 +78,8 @@ void usage() {
         "--launch-station N releases from station N (0..31) instead. --launch-station auto (--lobby, --world-join) takes\n"
         "the lowest station of the host's loadout that holds WEAPON and has stores left, one store a release, so the\n"
         "host's avatar drops its own store; with none, nothing is released.\n"
+        "--launch-effectiveness 0|1|2 is the Weapon Effectiveness the bot's launches carry (default 2); a host with\n"
+        "\"Pilots use my difficulty\" on replaces it with its own.\n"
         "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
@@ -373,7 +377,7 @@ int main(int argc, char** argv) {
     const char* log_path = nullptr;
     bool serve = false, script_given = false;
     bot::LaunchScript launch;
-    bool station_given = false;
+    bool station_given = false, effectiveness_given = false;
     bool client_only = false, serve_only = false;  // options of one mode only
     double pause_at = -1, pause_for = -1;
     std::string fetch_spec, fetch_out, mission_path, password, lobby_spec;
@@ -390,7 +394,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--clock",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -557,6 +561,11 @@ int main(int argc, char** argv) {
                 ok = to_double(v, &n) && n >= 0 && n < LazyWorks::SF2Patch::net::kLoadoutStations && n == std::floor(n);
                 launch.station = ok ? static_cast<int>(n) : 0;
             }
+        } else if (a == "--launch-effectiveness" && (v = val())) {
+            effectiveness_given = true;
+            double n = 0;
+            ok = to_double(v, &n) && (n == 0 || n == 1 || n == 2);
+            launch.effectiveness = ok ? static_cast<int>(n) : 2;
         } else if (a == "--launch-from" && (v = val())) {
             launch.from = v;
         } else if (a == "--seat-state") {
@@ -624,6 +633,11 @@ int main(int argc, char** argv) {
     }
     if (station_given && !launch.on) {
         std::printf("--launch-station needs --launch\n");
+        usage();
+        return 1;
+    }
+    if (effectiveness_given && !launch.on) {
+        std::printf("--launch-effectiveness needs --launch\n");
         usage();
         return 1;
     }

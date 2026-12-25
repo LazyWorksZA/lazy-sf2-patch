@@ -324,6 +324,7 @@ struct Spawn {
     net::LaunchRole role;
     uint32_t behaviour;  // net::missile_behaviour
     int data_type, guidance_type;
+    int effectiveness;  // net::launch_effectiveness: the blast of a live copy
 };
 
 // The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
@@ -375,7 +376,7 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
             std::memcpy(m + kMisFlags, &flags, 4);
             const int32_t zero = 0;
             std::memcpy(m + kMisNoDamage, &zero, 4);
-            missile_blast_track(m, s.role, s.guided, s.data_type, s.guidance_type);
+            missile_blast_track(m, s.role, s.guided, s.data_type, s.guidance_type, s.effectiveness);
         }
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -393,6 +394,12 @@ int weapon_effectiveness(uintptr_t mo) {
         v = 2;
     }
     return v;
+}
+
+// Whose setting a launch from another PC carries.
+const char* setting_owner() {
+    const bool hosts = host_world_active() ? host_difficulty_host_flag() : host_difficulty_pilots_flag();
+    return hosts ? "the host's" : "the shooter's";
 }
 
 // The shooter's selected station (it moves on only after Release returns), or -1.
@@ -454,6 +461,11 @@ int aircraft_remote_event(void* obj, int type, void* payload) {
     }
 }
 
+void weapons_stamp_host_launch(net::WeaponLaunchMsg& m) {
+    const uintptr_t mo = mo_base();
+    net::stamp_host_effectiveness(m, host_difficulty_host_flag(), mo ? weapon_effectiveness(mo) : 2);
+}
+
 void weapons_forget_avatar(const void* avatar) {
     g_queue.forget(avatar);
     g_pending.forget(avatar);
@@ -501,6 +513,8 @@ void weapons_on_release(void* missile) {
         no_key = r.target_id != 0xffffffffu;
     }
     if (r.guided) m.flags |= net::kLaunchGuided;
+    const int we = weapon_effectiveness(mo);
+    net::set_launch_effectiveness(m, we);
     const int16_t station = selected_station(world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr));
     m.station = station >= 0 && station < 32 ? static_cast<uint8_t>(station) : 0xff;
     m.host_ms = static_cast<uint32_t>(net_host_now() * 1000.0);
@@ -524,12 +538,17 @@ void weapons_on_release(void* missile) {
     const bool ok = n && (host ? host_world_send_all(buf, n) : client_world_send(buf, n));
     const uint64_t c = ok ? ++g_sent : ++g_send_fail;
     if (log_milestone(c) || r.guided)
-        LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s", static_cast<unsigned>(m.seq),
+        LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s; Weapon Effectiveness %d, %s",
+            static_cast<unsigned>(m.seq),
             ok ? "sent" : "NOT sent (queue full)", r.name, r.guided ? " (guided)" : "",
             m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), static_cast<int>(station),
             no_key ? "; its target has no mission key, so the others get none" : "",
-            at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "");
+            at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "",
+            net::launch_effectiveness(m),
+            host                             ? "the host's (ours)"
+            : host_difficulty_pilots_flag() ? "ours (the host replaces it with its own)"
+                                             : "the shooter's (ours)");
 }
 
 namespace {
@@ -605,13 +624,15 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         s.live = plan.live;
         s.guided = guided;
         s.role = role;
-        const int we = weapon_effectiveness(mo);
+        const int we = net::launch_effectiveness(m);
+        s.effectiveness = we;
         s.data_type = data_type_of(s.weapon);
         s.guidance_type = guidance_type(s.weapon);
         s.behaviour = net::missile_behaviour(role, guided, at_jet, we, s.guidance_type, s.data_type);
         if (s.behaviour)
-            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour 0x%08x (%s, Weapon Effectiveness %d here)",
-                          static_cast<unsigned>(s.behaviour), at_jet ? "aimed at a player" : "by the setting", we);
+            std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour 0x%08x (%s, Weapon Effectiveness %d, %s)",
+                          static_cast<unsigned>(s.behaviour), at_jet ? "aimed at a player" : "by the setting", we,
+                          setting_owner());
         else if (guided)
             std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour: the game's own");
         sp = spawn_missile(s, ao, mo);
