@@ -86,35 +86,27 @@ bool weapon_record_exists(uint32_t id) {
     }
 }
 
-// The weapon's GuidanceType; 0 = none, or no such weapon.
-int guidance_type(uint32_t id) {
+// A field of the weapon's data record; 0 if there is no such weapon.
+template <class Field>
+Field record_field(uint32_t id, size_t offset) {
     const uintptr_t mo = mo_base();
     if (!mo) return 0;
     __try {
         const BYTE* r = weapon_record(mo, id);
         if (!r) return 0;
-        int16_t g = 0;
-        std::memcpy(&g, r + kRecGuidance, 2);
-        return g;
+        Field v = 0;
+        std::memcpy(&v, r + offset, sizeof(v));
+        return v;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return 0;
     }
 }
 
-// The weapon's WeaponDataType; 0 (a bomb's) if there is no such weapon.
-int data_type_of(uint32_t id) {
-    const uintptr_t mo = mo_base();
-    if (!mo) return 0;
-    __try {
-        const BYTE* r = weapon_record(mo, id);
-        if (!r) return 0;
-        int32_t t = 0;
-        std::memcpy(&t, r + kRecDataType, 4);
-        return t;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return 0;
-    }
-}
+// The weapon's GuidanceType; 0 = none.
+int guidance_type(uint32_t id) { return record_field<int16_t>(id, kRecGuidance); }
+
+// The weapon's WeaponDataType; 0 is a bomb's.
+int data_type_of(uint32_t id) { return record_field<int32_t>(id, kRecDataType); }
 
 }  // namespace
 
@@ -328,7 +320,8 @@ struct Spawn {
     float ang[3], bvel[3];
     uint32_t target;
     void* shooter;
-    bool live;
+    bool live, guided;
+    net::LaunchRole role;
     uint32_t behaviour;  // net::missile_behaviour
     int data_type, guidance_type;
 };
@@ -382,7 +375,7 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
             std::memcpy(m + kMisFlags, &flags, 4);
             const int32_t zero = 0;
             std::memcpy(m + kMisNoDamage, &zero, 4);
-            missile_blast_track(m, s.data_type, s.guidance_type);  // a client's missile: the host's own blast
+            missile_blast_track(m, s.role, s.guided, s.data_type, s.guidance_type);
         }
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
@@ -610,6 +603,8 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         s.target = guided ? tid : 0xffffffffu;
         s.shooter = shooter;
         s.live = plan.live;
+        s.guided = guided;
+        s.role = role;
         const int we = weapon_effectiveness(mo);
         s.data_type = data_type_of(s.weapon);
         s.guidance_type = guidance_type(s.weapon);

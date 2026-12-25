@@ -927,8 +927,9 @@ void weapons_on_release(void* missile);
 /// tracker's hooks on MissileObject.dll, after its build check.</summary>
 void missile_blast_install(HMODULE missile_object);
 void missile_blast_remove(HMODULE missile_object);
-/// <summary>A live copy was spawned (track), or a missile has exploded or is being destroyed (forget).</summary>
-void missile_blast_track(const void* missile, int data_type, int guidance_type);
+/// <summary>A live copy was spawned (track; kept only if blast_as_own), or a missile has exploded or is being
+/// destroyed (forget).</summary>
+void missile_blast_track(const void* missile, net::LaunchRole role, bool guided, int data_type, int guidance_type);
 void missile_blast_forget(const void* missile);
 /// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
 uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
