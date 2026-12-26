@@ -122,7 +122,7 @@ Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format 
 
 ### Issue tracker
 
-GitHub Issues of the private `lazy-sf2-recon` repo, never of this public repo. See `docs/agents/issue-tracker.md`.
+GitHub Issues of the private `lazy-sf2-recon` repo, never of this public repo. Before you read, create, comment on or close a ticket, read `docs/agents/issue-tracker.md`: it has the exact commands.
 
 ### Domain docs
 

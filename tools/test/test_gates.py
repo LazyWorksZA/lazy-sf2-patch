@@ -1,4 +1,4 @@
-"""Tests for the user-path matcher of gates.ps1 (user_paths.py).
+"""Tests for the text checks of gates.ps1 (user_paths.py, utf8_text.py).
 
 Run: python -I tools/test/test_gates.py   (from the repo root; no build needed)
 """
@@ -8,6 +8,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import user_paths  # noqa: E402
+import utf8_text  # noqa: E402
 
 # Built from parts, so that the scan of the tracked files does not report this file.
 DRIVE = 'C' + ':'
@@ -60,6 +61,18 @@ class UserPaths(unittest.TestCase):
         text = path(BS, 'jdoe')
         self.assertEqual(user_paths.decode(text.encode('utf-16')), text)
         self.assertIsNone(user_paths.decode(b'MZ\0\0' + text.encode()))
+
+
+class Utf8Text(unittest.TestCase):
+    def test_a_windows_byte_is_a_hit_on_its_line(self):
+        self.assertEqual(utf8_text.bad_lines(b'a\r\nrecon \xa742.1\r\nb\r\n\xe9'), [2, 4])
+
+    def test_utf8_and_ascii_are_not_hits(self):
+        self.assertEqual(utf8_text.bad_lines(b'plain\nrecon \xc2\xa742.1\n'), [])
+
+    def test_utf16_and_binary_are_skipped(self):
+        self.assertEqual(utf8_text.bad_lines('recon \u00a742.1'.encode('utf-16')), [])
+        self.assertEqual(utf8_text.bad_lines(b'MZ\0\0\xa7'), [])
 
 
 if __name__ == '__main__':

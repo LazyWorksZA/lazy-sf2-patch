@@ -29,6 +29,9 @@ out/
 *.apmx86
 *.trace
 
+# Runtime logs hold user paths
+*.log
+
 # Local tooling state
 .remember/
 .claude/settings.local.json

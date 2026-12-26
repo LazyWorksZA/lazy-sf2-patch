@@ -5,7 +5,7 @@
 .DESCRIPTION
   Expects build\Release (run .\build.ps1 first), except with -SkipSlow. Every check runs, also after a failure. Each prints one
   line (name, ok or FAILED, seconds); the output of a failed check follows its line. The checks: no real user path in a tracked
-  text file, the Python tests and the PowerShell tests (game-state, project-objects) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
+  text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, project-objects) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
   multiplayer objects, lazysf2-net-tests and the installer helper tests.
 
 .PARAMETER Retry
@@ -53,6 +53,7 @@ function Invoke-Check([string]$Name, [scriptblock]$Run, [int]$Tries = 1) {
 Push-Location $repo
 try {
     Invoke-Check 'user paths' { python -I tools/test/user_paths.py }
+    Invoke-Check 'UTF-8 text' { python -I tools/test/utf8_text.py }
     Invoke-Check 'test_gates.py' { python -I tools/test/test_gates.py }
     Invoke-Check 'test_mp_hooks.py' { python -I tools/test/test_mp_hooks.py }
     Invoke-Check 'test_catx_pack.py' { python -I tools/test/test_catx_pack.py }

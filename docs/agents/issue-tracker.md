@@ -17,12 +17,13 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 
 - **Labels:** one category (`bug`, `enhancement`) and one state (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). A new issue gets `needs-triage`.
 - **Create:** `gh issue create -R LazyWorksZA/lazy-sf2-recon --title "..." --body-file <file> --label bug --label needs-triage`. Write the body to a file first: Windows paths get mangled in a shell string.
-- **Read:** `gh issue view <n> -R LazyWorksZA/lazy-sf2-recon --json number,title,body,labels,milestone,comments`. The agent brief is usually in a comment.
+- **Read:** `gh issue view <n> -R LazyWorksZA/lazy-sf2-recon --json number,title,body,labels,milestone,comments`. The agent brief is usually in a comment. Read the body and the comments: `gh issue view <n> --comments` prints only the comments.
 - **List:** `gh issue list -R LazyWorksZA/lazy-sf2-recon --state open`, with `--label` or `--milestone` as needed.
 - **Comment:** `gh issue comment <n> -R LazyWorksZA/lazy-sf2-recon --body-file <file>`. A comment holds at most 65,536 characters.
 - **Read or edit one comment** (a spec or plan): `gh api repos/LazyWorksZA/lazy-sf2-recon/issues/comments/<id> --jq .body`, and `gh api --method PATCH repos/LazyWorksZA/lazy-sf2-recon/issues/comments/<id> -F body=@<file>`. The id is the number at the end of its link.
 - **Change the state:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-label "..." --remove-label "..."`
 - **Blocking:** GitHub's issue dependencies: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<n>/dependencies/blocked_by -F issue_id=<id>`. `<id>` is the blocker's database id (`gh api repos/LazyWorksZA/lazy-sf2-recon/issues/<blocker> --jq .id`), not its number.
+- **Correct a brief:** edit the brief's comment itself, so that the ticket holds one version of each number. If the body or a later comment disagrees with the brief, the newest text wins; fix the brief before you start.
 - **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met.
 - A ticket belongs to the session working on it. Add your findings to another session's ticket as a comment; don't rewrite its body.
 - In this public repo's commits, code and changelog, don't refer to an issue by a bare `#<n>`: it would link to this repo.
