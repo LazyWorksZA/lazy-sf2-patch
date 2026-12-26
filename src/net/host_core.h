@@ -103,9 +103,10 @@ public:
     /// refuse a control message.
     /// </summary>
     static constexpr size_t kOutReserve = 64;
-    /// <summary>At most this many BuildingHits per connection in a second; more are dropped on the network thread.
-    /// Above the game thread's claim rate, so only a flood is cut.</summary>
-    static constexpr uint32_t kMaxBuildingHitsPerSecond = 128;
+    /// <summary>At most this many BuildingHits per connection in a second, and this many waiting for the game thread;
+    /// more are dropped on the network thread. Two dispensers' bomblets at once fit.</summary>
+    static constexpr uint32_t kMaxBuildingHitsPerSecond = 512;
+    static constexpr size_t kMaxBuildingHitsWaiting = 512;
 
 
     // --- Game thread ---
@@ -277,6 +278,8 @@ private:
     // do not reconnect faster than the game drains the ring.
     static_assert(kControlReserve >= 4 * kMaxClients * 2, "the control reserve is too small");
     static_assert(kStateQuota * kMaxClients <= kInCap - kControlReserve, "the State quotas must fit outside the reserve");
+    // BuildingHits come in bursts of hundreds, so they wait in room of their own: kInCap and the reserve count the rest.
+    static constexpr size_t kInRing = kInCap + kMaxClients * kMaxBuildingHitsWaiting;
 
     void run();
     bool push_in(const HostEvent& e, bool control);
@@ -302,10 +305,11 @@ private:
     std::atomic<uint32_t> rtt_[kMaxClients] = {};
 
     std::mutex in_mx_;
-    HostEvent in_[kInCap];
+    std::vector<HostEvent> in_ = std::vector<HostEvent>(kInRing);  // on the heap: about 1 MB
     size_t in_head_ = 0, in_n_ = 0;
     bool ring_logged_ = false;  // net thread: the ring's contents were logged at its first full control drop
     size_t in_states_[kMaxClients] = {};  // States per slot currently in the ring (under in_mx_)
+    size_t in_hits_[kMaxClients] = {}, in_hits_total_ = 0;  // BuildingHits likewise
     std::atomic<uint32_t> in_count_{0};  // mirrors in_n_ for the lock-free emptiness check
 
     struct MissionBlob {

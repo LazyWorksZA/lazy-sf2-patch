@@ -11,14 +11,18 @@ namespace LazyWorks::SF2Patch::net {
 class LaunchBook {
 public:
     static constexpr double kWindow = 90.0;
-    static constexpr int kLaunches = 32, kBlasts = 64, kUnits = 16;
+    /// <summary>kBlasts: a bomb or rocket launch's explosions, one a bomblet for a dispenser (the stock ones have 50).
+    /// </summary>
+    static constexpr int kLaunches = 32, kBlasts = 256, kUnits = 16;
     /// <summary>local_id: the host's id for the weapon. Guided and unguided launches each keep the last kLaunches, so a
     /// volley of rockets does not forget a missile in flight.</summary>
-    void note(uint16_t seq, uint16_t weapon_id, uint16_t local_id, bool guided, bool pilot_decides, double now) {
-        (guided ? guided_ : unguided_).add({true, pilot_decides, seq, weapon_id, local_id, now, guided ? 1 : kBlasts});
+    void note(uint16_t seq, uint16_t weapon_id, uint16_t local_id, bool guided, bool pilot_decides, double now,
+              bool dispenses = false) {
+        (guided ? guided_ : unguided_)
+            .add({true, pilot_decides, seq, weapon_id, local_id, now, guided && !dispenses ? 1 : kBlasts});
     }
     /// <summary>launch_seq 0: the oldest unguided launch of that weapon with blasts left. Guided: that launch, one
-    /// blast.</summary>
+    /// blast, or a dispenser's kBlasts.</summary>
     HitVerdict take_blast(uint16_t launch_seq, uint16_t weapon_id, double now, uint16_t* local_id) {
         if (launch_seq != 0) {
             Launch* l = guided_launch(launch_seq, weapon_id, now);

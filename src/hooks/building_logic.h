@@ -83,7 +83,8 @@ inline bool blast_reaches_box(const double rel[3], const double half[3], double 
 
 /// <summary>What a joined pilot's hit on a building may plausibly be.</summary>
 struct BuildingLimits {
-    double energy_max = 5.0e9;          // joules
+    double energy_max = 2.0e10;         // joules: a 2,000 lb bomb at Weapon Effectiveness 0 is four times its stock energy
+    double shell_energy_max = 5.0e7;    // a cannon shell's blast
     double radius_max = 500.0;          // metres
     double range_max = 40000.0;         // from the pilot's jet to the hit: a bomb or rocket
     double guided_range_max = 200000.0;
@@ -92,8 +93,9 @@ struct BuildingLimits {
 };
 
 /// <summary>The host's verdict on a claim, once its shot is known. shooter_dist: metres from the pilot's jet to the hit.
-/// A gun's weapon also gets a gun hit's energy limit. The rate bucket is charged only for claims that pass the other
-/// checks.</summary>
+/// A gun round gets a gun hit's energy limit. Gun rounds and cannon shells are rate limited; a bomb's or rocket's blasts
+/// are limited by their launch (LaunchBook). The rate bucket is charged only for claims that pass the other checks.
+/// </summary>
 inline net::HitVerdict check_building_hit(const net::BuildingHitMsg& m, double shooter_dist, net::HitRate& rate,
                                           double now, const BuildingLimits& l = {}) {
     const net::HitLimits hit;  // a gun round's energy, and the claim rate
@@ -102,12 +104,12 @@ inline net::HitVerdict check_building_hit(const net::BuildingHitMsg& m, double s
     if (m.kind == 0)
         for (const int32_t p : m.pos)
             if (!(std::fabs(p / 100.0) <= l.world_max)) return net::HitVerdict::BadPlace;
-    const double energy_max = gun && hit.energy_max < l.energy_max ? hit.energy_max : l.energy_max;
-    if (!(m.energy <= energy_max)) return net::HitVerdict::TooMuchEnergy;
+    const double energy_max = m.kind == 1 ? hit.energy_max : gun ? l.shell_energy_max : l.energy_max;
+    if (!(m.energy_10j * 10.0 <= energy_max)) return net::HitVerdict::TooMuchEnergy;
     if (!(std::sqrt(m.radius2 / 1.0e4) <= l.radius_max)) return net::HitVerdict::TooWide;
     const double range = gun ? l.gun_range_max : m.launch_seq != 0 ? l.guided_range_max : l.range_max;
     if (!(shooter_dist <= range)) return net::HitVerdict::TooFar;
-    if (!rate.take(now, hit)) return net::HitVerdict::RateLimited;
+    if (gun && !rate.take(now, hit)) return net::HitVerdict::RateLimited;
     return net::HitVerdict::Ok;
 }
 

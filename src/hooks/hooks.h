@@ -946,6 +946,8 @@ bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
 /// <summary>The weapon id's GuidanceType in this PC's data; 0 = none.</summary>
 int weapon_guidance_type(uint32_t weapon_id);
+/// <summary>This PC's data gives the weapon bomblets (warhead_dispenses).</summary>
+bool weapon_dispenses(uint32_t weapon_id);
 /// <summary>The blast of a client's live copy on the host (missile_blast.cpp). install and remove go with the weapon
 /// tracker's hooks on MissileObject.dll, after its build check.</summary>
 void missile_blast_install(HMODULE missile_object);
@@ -983,8 +985,8 @@ net::LaunchBook* building_book(int slot);
 void building_forget(int slot);
 void building_session_reset();
 /// <summary>Our own guided missiles (missile_blast.cpp), so a blast on a building can name its launch: noted at the
-/// release (decides: launch_pilot_decides); own_launch gives the launch whose explosion was at exactly pos, or 0 if there
-/// is none or another PC decides it.</summary>
+/// release (decides: launch_pilot_decides); own_launch gives the launch whose explosion was at exactly pos, or else the
+/// dispenser whose bomblet that was, or 0 if there is none or another PC decides it.</summary>
 void missile_blast_note_own(const void* missile, uint16_t seq, bool decides);
 uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]);
 void missile_blast_own_reset();

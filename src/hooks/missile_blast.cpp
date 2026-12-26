@@ -21,7 +21,6 @@ namespace {
 constexpr DWORD kMoStamp = 0x51d220d1, kMoSize = 0x46000;
 constexpr DWORD kRvaExplode = 0x56b0, kRvaSubmunitions = 0x5c30;
 constexpr size_t kMisId = 0x08, kMisWarhead = 0x150, kMisShooterId = 0x15c, kMisWeaponId = 0x160, kTargetId = 0x08;
-constexpr int kFirstCluster = 8, kLastCluster = 13;  // warhead types scaled in h_Submunitions
 constexpr uint32_t kNoObject = 0xffffffffu;
 
 using Explode_t = void(__fastcall*)(void* self, void* edx, void* warhead, void* impact, int direct, uint32_t hit);
@@ -124,6 +123,16 @@ void note_explosion(const void* missile, const void* impact) {
     ReleaseSRWLockExclusive(&g_lock);
 }
 
+// Before the original: the bomblets' explosions come later, each at its own place and not through h_Explode.
+void note_dispense(const void* missile, const void* at) {
+    uint32_t id = kNoObject, weapon = kNoObject;
+    double pos[3];
+    if (!read_impact(missile, at, &id, &weapon, pos)) return;
+    AcquireSRWLockExclusive(&g_lock);
+    g_own.dispensed(missile, id, weapon, pos);
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
 // h_Submunitions can come through here, so the copy is forgotten only after the blast.
 void __fastcall h_Explode(void* self, void* edx, void* warhead, void* impact, int direct, uint32_t hit) {
     DetourGuard guard;
@@ -164,11 +173,12 @@ void __fastcall h_Submunitions(void* self, void* edx, void* pos, uint32_t height
     LiveCopy e;
     Copy c;
     uint32_t warhead = 0, type = 0;
+    if (!guard.closing()) note_dispense(self, pos);
     // Other warhead types are scaled in h_Explode.
     const bool ours = !guard.closing() && find_copy(self, &e) &&
                       read_u32(static_cast<BYTE*>(self) + kMisWarhead, &warhead) && warhead &&
                       read_u32(reinterpret_cast<const void*>(static_cast<uintptr_t>(warhead)), &type) &&
-                      static_cast<int>(type) >= kFirstCluster && static_cast<int>(type) <= kLastCluster &&
+                      static_cast<int>(type) >= kFirstClusterType && static_cast<int>(type) <= kLastClusterType &&
                       read_blast(self, e, reinterpret_cast<const void*>(static_cast<uintptr_t>(warhead)), &c);
     if (!ours || !set_warhead(self, c.scaled)) {
         o_Submunitions(self, edx, pos, height);

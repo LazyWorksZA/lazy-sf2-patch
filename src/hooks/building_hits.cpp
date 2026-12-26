@@ -36,6 +36,9 @@ constexpr int kMaxAreas = 8192, kMaxStructures = 4096;
 constexpr uint64_t kLoggedStructures = 5;  // claims that also name a structure, to compare the two PCs
 
 double wall_s() { return static_cast<double>(GetTickCount64()) / 1000.0; }
+// The wire's units of 10 J, and megajoules for the log.
+double joules(const net::BuildingHitMsg& m) { return m.energy_10j * 10.0; }
+double megajoules(const net::BuildingHitMsg& m) { return joules(m) / 1.0e6; }
 
 struct Area {
     bool enabled = false;
@@ -200,8 +203,8 @@ void send_claim(net::BuildingHitMsg& m, const void* msn, const double pos[3]) {
     const uint64_t c = ok ? ++g_claims : ++g_claim_fail;
     if (ok && c <= kLoggedStructures) log_structure("our", m.seq, nearest_structure(msn, pos));
     if (log_milestone(c))
-        LOG("buildings: %s %s %llu, %u J%s", ok ? "claimed" : "could NOT claim", m.kind == 1 ? "gun round" : "blast",
-            static_cast<unsigned long long>(c), static_cast<unsigned>(m.energy), ok ? "" : " (the send queue is full)");
+        LOG("buildings: %s %s %llu, %.2f MJ%s", ok ? "claimed" : "could NOT claim", m.kind == 1 ? "gun round" : "blast",
+            static_cast<unsigned long long>(c), megajoules(m), ok ? "" : " (the send queue is full)");
 }
 
 bool read_d3(const double* p, double out[3]) {
@@ -243,7 +246,7 @@ void claim_blast(const void* msn, const double* at, float energy, float radius2,
             return;
         }
     }
-    m.energy = to_u32(energy);
+    m.energy_10j = to_u32(energy / 10.0);
     m.radius2 = to_u32(static_cast<double>(radius2) * 1.0e4);
     m.warhead = static_cast<uint8_t>(warhead < 0x100 ? warhead : 0);
     m.area = m.index = 0xffff;
@@ -259,7 +262,7 @@ void claim_round(const void* msn, uint32_t id, float energy, uint32_t shooter, u
     Structure s;
     if (!structure_at(msn, m.area, m.index, &s) || !s.damageable) return;
     m.kind = 1;
-    m.energy = to_u32(energy);
+    m.energy_10j = to_u32(energy / 10.0);
     send_claim(m, msn, s.centre);
 }
 
@@ -382,15 +385,15 @@ void building_host_claim(int slot, const uint8_t* data, size_t len) {
     if (v != net::HitVerdict::Ok) return refused(slot, m, v);
 
     const uint32_t weapon = gun ? net::hit_weapon_from_wire(m.weapon) : local;
-    const float energy = static_cast<float>(m.energy);
+    const float energy = static_cast<float>(joules(m));
     const bool done = m.kind == 1
                           ? call_round(sm, placed_id(m.area, m.index), energy, shooter, weapon)
                           : call_blast(sm, pos, energy, static_cast<float>(m.radius2 / 1.0e4), shooter, weapon, m.warhead);
     if (!done)
         LOG("buildings: client %d's %s NOT applied: the call faulted", slot + 1, claim_kind(m));
     else if (log_milestone(++g_applied))
-        LOG("buildings: client %d's %s applied at (%.0f, %.0f), %u J", slot + 1, claim_kind(m), pos[0], pos[1],
-            static_cast<unsigned>(m.energy));
+        LOG("buildings: client %d's %s applied at (%.0f, %.0f), %.2f MJ", slot + 1, claim_kind(m), pos[0], pos[1],
+            megajoules(m));
 }
 
 void building_note_launch(int slot, const net::WeaponLaunchMsg& m) {
@@ -398,7 +401,8 @@ void building_note_launch(int slot, const net::WeaponLaunchMsg& m) {
     const int local = weapon_id_by_name(m.weapon);
     if (local < 0 || local >= net::kHitGuidedBit) return;
     const net::HostLaunchKind kind = net::host_launch_kind(m, weapon_guidance_type(static_cast<uint32_t>(local)));
-    g_books[slot].note(m.seq, m.weapon_id, static_cast<uint16_t>(local), kind.guided, kind.pilot_decides, wall_s());
+    g_books[slot].note(m.seq, m.weapon_id, static_cast<uint16_t>(local), kind.guided, kind.pilot_decides, wall_s(),
+                       weapon_dispenses(static_cast<uint32_t>(local)));
 }
 
 net::LaunchBook* building_book(int slot) {

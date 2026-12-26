@@ -815,7 +815,7 @@ struct BuildingHitMsg {
     uint8_t kind;          // 0 explosion, 1 gun round
     uint16_t launch_seq;   // guided: WeaponLaunchMsg::seq; 0 otherwise
     uint16_t weapon;       // hit_weapon_to_wire (the sender's id)
-    uint32_t energy;       // joules
+    uint32_t energy_10j;   // units of 10 J, not joules: a 2,000 lb bomb at Weapon Effectiveness 0 is over 2^32 J
     uint32_t radius2;      // cm^2; 0 for a gun round
     uint8_t warhead;
     uint16_t area, index;  // gun round: the structure; explosion: 0xffff

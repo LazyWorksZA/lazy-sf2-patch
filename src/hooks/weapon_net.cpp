@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "hooks/blast_logic.h"
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/jet_layout.h"
@@ -34,6 +35,7 @@ constexpr DWORD kRvaWeaponDb = 0x3e16c, kRvaMoRemoteMask = 0x40800, kRvaLinkVtab
 constexpr DWORD kRvaWeaponEffectiveness = 0x40574;  // int, read from [GameplayOptions] when the DLL loads
 constexpr DWORD kRvaRelease = 0x50e0, kRvaSetShooter = 0xa220, kRvaSetTarget = 0x53e0;
 constexpr size_t kDbCount = 0x08, kDbRecords = 0x14, kRecDataType = 0x298, kRecGuidance = 0x398;
+constexpr size_t kRecWarheadType = 0x380, kRecBomblets = 0x390;  // the warhead record's +0x00 and +0x10
 constexpr size_t kMisFlags = 0x0c, kMisLink = 0x14, kMisPos = 0x20, kMisWvel = 0x38, kMisBvel = 0xa0, kMisAng = 0xe8;
 constexpr size_t kMisMatrix = 0xc4;  // float[9], the orientation the angles stand for
 constexpr size_t kMisShooter = 0x100, kMisData = 0x14c, kMisSeeker = 0x154, kMisGuidance = 0x148,
@@ -474,6 +476,9 @@ void weapons_forget_avatar(const void* avatar) {
 bool weapon_guided(uint32_t id) { return guidance_type(id) != 0; }
 
 int weapon_guidance_type(uint32_t id) { return guidance_type(id); }
+bool weapon_dispenses(uint32_t id) {
+    return warhead_dispenses(record_field<int32_t>(id, kRecWarheadType), record_field<int32_t>(id, kRecBomblets));
+}
 
 void weapons_on_release(void* missile) {
     if (g_in_spawn || !missile) return;

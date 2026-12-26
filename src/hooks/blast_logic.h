@@ -31,6 +31,13 @@ inline Blast client_blast(int weapon_effectiveness) {
     b.direct_radius2 = 2.0f;
     return b;
 }
+/// <summary>The warhead types that scatter bomblets, each its own explosion; the game calls the explode function for
+/// none of them.</summary>
+inline constexpr int kFirstClusterType = 8, kLastClusterType = 13;
+/// <summary>type, bomblets: the warhead record's type (+0) and count (+0x10).</summary>
+inline bool warhead_dispenses(int type, int bomblets) {
+    return type >= kFirstClusterType && type <= kLastClusterType && bomblets > 0;
+}
 /// <summary>The head of a warhead record, as far as the blast needs it: type at +0, explosive mass at +4, radius at
 /// +0xc.</summary>
 inline constexpr size_t kWarheadBytes = 0x18;
