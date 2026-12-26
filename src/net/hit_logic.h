@@ -273,11 +273,14 @@ enum class HitShooter : uint8_t { Ai, OwnPlayer, OtherPlayer };
 enum class HitRoute : uint8_t { NotOurs, Claim, Forward, Drop };
 /// <summary>
 /// What a damage call means on this PC. A client claims its player's guns and unguided stores, and the hits of the
-/// live copy it flies of another player's missile; its own missile's copy never claims. The host forwards every hit on
-/// a client's jet, except a missile's on the jet that fired it, which that PC's own copy takes.
+/// live copy it flies of another player's missile. Its own missile's copy claims only with own_decides: no other PC
+/// flies a copy that does damage. The host forwards every hit on a client's jet, except a missile's on the jet that
+/// fired it, which that PC's own copy takes.
 /// </summary>
-inline HitRoute hit_route(bool remote_copy, bool client_avatar, bool guided, HitShooter who, bool target_is_shooter) {
+inline HitRoute hit_route(bool remote_copy, bool client_avatar, bool guided, HitShooter who, bool target_is_shooter,
+                          bool own_decides = false) {
     if (remote_copy) {
+        if (guided && own_decides && who == HitShooter::OwnPlayer) return HitRoute::Claim;
         const HitShooter claims = guided ? HitShooter::OtherPlayer : HitShooter::OwnPlayer;
         return who == claims ? HitRoute::Claim : HitRoute::NotOurs;
     }

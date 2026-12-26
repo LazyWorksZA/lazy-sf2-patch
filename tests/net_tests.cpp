@@ -13124,6 +13124,11 @@ void guided_hit_tests() {
                    hit_route(false, false, true, S::OwnPlayer, false) == R::NotOurs &&
                    hit_route(false, false, false, S::Ai, false) == R::NotOurs,
                "route: a hit on an object this PC owns (our jet, the host's objects) is applied here");
+        // The pilot's own guided missile that no other PC flies: its copy claims the units it hits.
+        expect(hit_route(true, false, true, S::OwnPlayer, false, true) == R::Claim &&
+                   hit_route(true, false, true, S::OwnPlayer, false, false) == R::NotOurs &&
+                   hit_route(true, false, true, S::Ai, false, true) == R::NotOurs,
+               "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
     {
@@ -13293,6 +13298,52 @@ void guided_hit_tests() {
         expect(check_hit_claim(m, 90000.0, true, rate, 1.0, guided_limits()) == HitVerdict::Ok &&
                    check_hit_claim(m, 300000.0, true, rate, 1.0, guided_limits()) == HitVerdict::TooFar,
                "guided claim: a long-range missile's shooter may be 90 km from the target, not 300 km");
+    }
+    {
+        // The pilot's own claim: two Mavericks of one type in flight, launch 1 locked on a building (the pilot's copy
+        // decides), launch 2 on a vehicle (the host flies it).
+        LaunchBook book;
+        book.note(1, 42, 17, true, true, 10.0);
+        book.note(2, 42, 17, true, false, 10.0);
+        ShotLedger ledger;
+        const ObjKey truck{2, 4, 2};
+        uint16_t local = 0, seq = 0;
+        const auto claim = [&](uint16_t launch) {
+            HitMsg m{};
+            m.seq = ++seq;
+            m.slot = 6;
+            m.weapon = hit_guided_weapon(42);
+            m.shooter_a = launch;
+            m.target_kind = truck.kind;
+            m.target_a = truck.a;
+            m.target_b = truck.b;
+            return check_own_guided(m, ledger, book, 20.0, &local);
+        };
+        const HitVerdict first = claim(1);
+        expect(first == HitVerdict::Ok && local == 17 && claim(1) == HitVerdict::Repeated,
+               "own guided claim: the building Maverick's hit on a truck counts once");
+        expect(claim(2) == HitVerdict::HostFlies, "own guided claim: the vehicle Maverick's is the host's");
+        --seq;
+        expect(claim(1) == HitVerdict::Replayed, "own guided claim: an old seq is refused");
+        ++seq;
+        HitMsg round{};
+        round.seq = ++seq;
+        round.slot = 4;
+        round.weapon = hit_guided_weapon(42);
+        round.shooter_a = 1;
+        round.target_kind = 2;
+        round.target_a = 5;
+        expect(check_own_guided(round, ledger, book, 20.0, &local) == HitVerdict::BadSlot,
+               "own guided claim: the kinetic damage slot is for guns only");
+        HitMsg self{};
+        self.seq = ++seq;
+        self.slot = 6;
+        self.weapon = hit_guided_weapon(42);
+        self.shooter_a = 1;
+        self.target_kind = 1;
+        self.target_a = 2;
+        expect(check_own_guided(self, ledger, book, 20.0, &local, ObjKey{1, 2, 0}) == HitVerdict::OwnTarget,
+               "own guided claim: the claimer cannot be the target");
     }
     {
         // A SAM, a radar or a parked aircraft at a base, keyed by area and structure index (KeyKind::Placed).

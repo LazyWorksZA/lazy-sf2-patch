@@ -1,6 +1,7 @@
 // Hits across PCs (Phase 5 T3, T4). A client claims the hits, on objects it does not own (REMOTEOBJECT copies, whose
 // damage the remote block drops), of its player's guns and unguided stores (bombs, rockets), and of the live copy it
-// flies of another player's guided missile (one aimed at its jet that took another target). The host checks a claim
+// flies of another player's guided missile (one aimed at its jet that took another target), and of its player's guided
+// weapons that no other PC flies live (locked on a building, or without a target). The host checks a claim
 // and applies it to its own object, or forwards it to the PC that owns the target when that is a player's jet; the
 // attacker is the player who fired. On the host, hits on a client's avatar go to that client the same way. Display
 // copies of missiles make no damage calls (weapon_net.cpp). Game thread only: the damage calls come from the objects'
@@ -14,6 +15,7 @@
 #include "hooks/world_logic.h"
 #include "log.h"
 #include "net/hit_logic.h"
+#include "net/launch_book.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -184,13 +186,24 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
             if (sh && host_avatar_slot(sh) >= 0) who = net::HitShooter::OtherPlayer;
         }
     }
-    const net::HitRoute route = net::hit_route(remote, s >= 0, guided, who, args[3] == tid);
+    // Our own guided weapon that no other PC flies does its own damage: its launch, found by the blast's place.
+    uint16_t own_launch = 0;
+    double at[3];
+    if (remote && own && guided && (slot == 5 || slot == 6) && read_d3(args[0], at))
+        own_launch = missile_blast_own_launch(args[4], at);
+    const net::HitRoute route = net::hit_route(remote, s >= 0, guided, who, args[3] == tid, own_launch != 0);
     if (route == net::HitRoute::NotOurs) return false;
     if (route == net::HitRoute::Drop) return true;
     m.shooter_kind = shooter.kind;
     m.shooter_a = shooter.a;
     m.shooter_b = shooter.b;
     if (route == net::HitRoute::Claim) {
+        if (own_launch) {  // the launch stands for the shooter
+            shooter_weapon = static_cast<uint16_t>(args[4]);
+            m.shooter_kind = 0;
+            m.shooter_a = own_launch;
+            m.shooter_b = 0;
+        }
         if (guided) m.weapon = net::hit_guided_weapon(shooter_weapon);
         m.seq = ++g_seq;
         uint8_t buf[sizeof(net::HitMsg)];
@@ -221,7 +234,8 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
         claimer_slot >= net::kMaxClients)
         return;
     const bool guided = net::hit_is_guided(m);
-    // The shooter: the claimer's own jet, or for a guided missile the player the claim names.
+    const bool own_guided = guided && m.shooter_kind == 0;  // the claimer's own launch, named by shooter_a
+    // The shooter: the claimer's own jet, or for another player's guided missile the player the claim names.
     void* shooter = host_avatar_object(claimer_slot);
     net::ShooterSeat seat = net::ShooterSeat::NotAPlayer;
     net::ObjKey claimer;
@@ -230,7 +244,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
         uint32_t cid = 0xffffffffu, nid = 0xffffffffu;
         bool a = false;
         if (shooter && world_object_state(shooter, p, &cid, &a)) claimer = key_of(cid);
-        shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &nid);
+        if (!own_guided) shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &nid);
         if (shooter && nid == world_player_id())
             seat = net::ShooterSeat::Host;
         else if (shooter && host_avatar_slot(shooter) >= 0)
@@ -246,9 +260,11 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     const double d = have && have_shooter ? dist3(tpos, spos) : 1e9;
     const bool store = net::hit_is_store(m);
     uint16_t local = 0;
-    net::HitVerdict v = guided ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), claimer, seat,
-                                                        wall_s(), &local)
-                               : net::check_hit_shot(m, g_ledger[claimer_slot], wall_s());
+    net::LaunchBook* book = building_book(claimer_slot);
+    net::HitVerdict v =
+        own_guided ? net::check_own_guided(m, g_ledger[claimer_slot], *book, wall_s(), &local, claimer)
+        : guided   ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), claimer, seat, wall_s(), &local)
+                   : net::check_hit_shot(m, g_ledger[claimer_slot], wall_s());
     if (v == net::HitVerdict::Ok && !have_shooter) v = net::HitVerdict::NoShooter;
     if (v == net::HitVerdict::Ok)
         v = net::check_hit_claim(m, d, have && alive, store ? g_store_rate[claimer_slot] : g_gun_rate[claimer_slot],

@@ -90,4 +90,17 @@ private:
     ShotLedger seq_;  // only its sequence check
 };
 
+/// <summary>The host's shot check of a claim for a unit hit by the claimer's own guided missile (hit_is_guided,
+/// shooter_kind 0): m.shooter_a is the launch. local_id gets the host's id for the weapon. claimer: the key of the
+/// claimer's jet, which its own hit may not target.</summary>
+inline HitVerdict check_own_guided(const HitMsg& m, ShotLedger& ledger, LaunchBook& book, double now,
+                                   uint16_t* local_id, ObjKey claimer = {}) {
+    if (!ledger.fresh(m.seq)) return HitVerdict::Replayed;
+    const ObjKey target{m.target_kind, m.target_a, m.target_b};
+    if (claimer.kind != 0 && target == claimer) return HitVerdict::OwnTarget;
+    if (m.slot == 4) return HitVerdict::BadSlot;  // kinetic: guns only
+    const uint16_t id = static_cast<uint16_t>(m.weapon & ~(kHitStoreBit | kHitGuidedBit));
+    return book.take_unit(m.shooter_a, id, target, now, local_id);
+}
+
 }  // namespace LazyWorks::SF2Patch::net

@@ -744,7 +744,8 @@ inline bool avatar_lock_started(const AvatarStateMsg& prev, const AvatarStateMsg
 /// §9.5): slot 4 kinetic (from, to), 5 directed (pos, velocity), 6 blast (pos). Positions are relative to the target as the sender saw it, in centimetres (about 327 m
 /// either way); a directed hit's velocity is in 0.05 m/s. HitClaim goes from the shooter's PC to the host (the host
 /// sets peer from the connection); HitApply from the host to the PC that owns the target (a player's jet), which
-/// applies it to that jet with the shooter's copy as the attacker.
+/// applies it to that jet with the shooter's copy as the attacker. A guided HitClaim with shooter_kind 0 is a
+/// hit of the claimer's own launch, and shooter_a is its WeaponLaunchMsg::seq.
 /// </summary>
 struct HitMsg {
     Header h;
@@ -752,7 +753,7 @@ struct HitMsg {
     uint16_t seq;
     uint8_t target_kind;  // KeyKind
     uint16_t target_a, target_b;
-    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: read for a guided missile's hit only)
+    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: read for a guided hit only; 0 = own launch)
     uint16_t shooter_a, shooter_b;
     uint8_t slot;     // damage interface slot 4, 5 or 6
     uint16_t weapon;  // hit_weapon_to_wire: a gun's data id, or 0x8000 | a store's; hit_guided_weapon
