@@ -1,7 +1,11 @@
 #pragma once
 // The host's mission log entries that the joined pilots get for their debrief. No game access: see kill_log.cpp.
+#include <algorithm>
+#include <array>
+#include <bit>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
 #include <set>
 #include <tuple>
 
@@ -40,6 +44,97 @@ public:
 private:
     std::set<std::tuple<uint8_t, uint8_t, uint16_t, uint16_t>> sent_;
 };
+
+/// <summary>A log entry of the game, with the host's ids.</summary>
+struct LogEntry {
+    int event;
+    uint32_t shooter, victim, weapon;
+};
+
+/// <summary>Sends (entry x pilot) in one tick at most: the reliable ring is shared by all pilots, and a send it cannot
+/// take drops that pilot.</summary>
+inline constexpr int kLogSendsPerTick = 32;
+static_assert(net::kMaxClients <= kLogSendsPerTick, "an entry for every pilot must fit in one tick");
+
+/// <summary>The host's entries that are not sent yet. No lock of its own.</summary>
+class LogBacklog {
+public:
+    /// <summary>The pilots' jets by client slot, 0xffffffff for none: only their building hits are taken.</summary>
+    void set_jets(const uint32_t (&jets)[net::kMaxClients]) { std::copy(std::begin(jets), std::end(jets), jets_.begin()); }
+    void add(const LogEntry& e) {
+        if (e.event == kLogBuildingHit) {
+            if (e.shooter == 0xffffffffu || std::find(jets_.begin(), jets_.end(), e.shooter) == jets_.end()) return;
+            const auto same = [&e](const LogEntry& h) { return h.shooter == e.shooter && h.victim == e.victim; };
+            if (std::any_of(hits_.begin(), hits_.begin() + hit_count_, same)) return;
+            if (hit_count_ < hits_.size())
+                hits_[hit_count_++] = e;
+            else
+                ++dropped_hits_;
+        } else if (count_ < kills_.size()) {
+            kills_[(head_ + count_++) % kills_.size()] = e;
+        } else {
+            ++lost_kills_;
+        }
+    }
+    /// <summary>The next to send: kills and destroyed buildings before building hits.</summary>
+    bool peek(LogEntry* out) const {
+        if (count_)
+            *out = kills_[head_];
+        else if (hit_sent_ < hit_count_)
+            *out = hits_[hit_sent_];
+        else
+            return false;
+        return true;
+    }
+    /// <summary>Drops the entry peek gave, by its event: a kill may have arrived since.</summary>
+    void pop(int event) {
+        if (event == kLogBuildingHit) {
+            ++hit_sent_;
+        } else {
+            head_ = (head_ + 1) % kills_.size();
+            --count_;
+        }
+    }
+    /// <summary>A mission starts.</summary>
+    void reset() {
+        jets_.fill(0xffffffffu);
+        head_ = count_ = hit_count_ = hit_sent_ = 0;
+        lost_kills_ = dropped_hits_ = 0;
+    }
+    uint64_t lost_kills() const { return lost_kills_; }
+    uint64_t dropped_hits() const { return dropped_hits_; }
+
+private:
+    std::array<uint32_t, net::kMaxClients> jets_{};
+    std::array<LogEntry, 1024> kills_{};
+    size_t head_ = 0, count_ = 0;
+    std::array<LogEntry, 2048> hits_{};  // the mission's: sent ones stay
+    size_t hit_count_ = 0, hit_sent_ = 0;
+    uint64_t lost_kills_ = 0, dropped_hits_ = 0;
+};
+
+/// <summary>One tick's sending. An entry goes to all its pilots in the same tick, or it waits.</summary>
+/// <param name="lock">Returns a guard of the backlog; plan and send run without it.</param>
+/// <param name="plan">The message of an entry, with the pilots' slots as bits in its member `to`.</param>
+template <class Lock, class Plan, class Send>
+void drain_log(LogBacklog& b, Lock lock, Plan plan, Send send) {
+    int used = 0;
+    for (;;) {
+        LogEntry e;
+        {
+            [[maybe_unused]] auto held = lock();
+            if (!b.peek(&e)) return;
+        }
+        const auto p = plan(e);
+        used += std::popcount(static_cast<uint32_t>(p.to));
+        if (used > kLogSendsPerTick) return;
+        {
+            [[maybe_unused]] auto held = lock();
+            b.pop(e.event);
+        }
+        if (p.to) send(p);
+    }
+}
 
 /// <summary>A log entry as the game's log function takes it: 14 ints.</summary>
 /// <param name="event">1, 2 or 10.</param>

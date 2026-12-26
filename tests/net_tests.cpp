@@ -12918,6 +12918,109 @@ void kill_log_tests() {
     expect(logged.first(10, hall) && logged.first(10, hall), "kill log: every building hit is sent");
     logged.reset();
     expect(logged.first(1, tank) && logged.first(2, hall), "kill log: a new mission starts again");
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        const int events[3] = {1, 2, 10};
+        for (uint32_t i = 0; i < 300; ++i) b.add({events[i % 3], 501, 1000 + i, 0});
+        struct Planned {
+            uint32_t to;
+            LogEntry e;
+        };
+        std::vector<LogEntry> sent;
+        int ticks = 0, most = 0;
+        for (; ticks < 1000; ++ticks) {
+            int now = 0;
+            drain_log(
+                b, [] { return 0; }, [](const LogEntry& e) { return Planned{0x7f, e}; },
+                [&](const Planned& p) {
+                    now += 7;
+                    sent.push_back(p.e);
+                });
+            if (!now) break;
+            most = now > most ? now : most;
+        }
+        expect(sent.size() == 300 && ticks > 1 && most <= 32,
+               "kill log: 300 entries for 7 pilots go out over several ticks, none lost, at most 32 sends a tick");
+        bool ordered = true;
+        uint32_t last_kill = 0, last_hit = 0;
+        for (size_t i = 0; i < sent.size(); ++i) {
+            const bool hit = sent[i].event == 10;
+            uint32_t& last = hit ? last_hit : last_kill;
+            ordered = ordered && sent[i].victim > last && (hit || i < 200);
+            last = sent[i].victim;
+        }
+        expect(ordered, "kill log: kills and destroyed buildings go before building hits, each in their order");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1000; ++i) b.add({10, 501, 1000 + i, 0});
+        b.add({1, 501, 77, 0});
+        LogEntry e{};
+        expect(b.peek(&e) && e.event == 1 && e.victim == 77, "kill log: 1,000 building hits do not push out a kill");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501, 502, 0xffffffffu};  // a slot without a jet
+        b.set_jets(jets);
+        b.add({10, 100, 1000, 0});  // the host's jet
+        b.add({10, 900, 1001, 0});  // an AI's
+        b.add({10, 0xffffffffu, 1003, 0});
+        LogEntry e{};
+        expect(!b.peek(&e), "kill log: a building hit of the host or an AI is not taken");
+        b.add({10, 502, 1004, 0});
+        expect(b.peek(&e) && e.victim == 1004, "kill log: a building hit of a pilot's jet is taken");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501, 502};
+        b.set_jets(jets);
+        const auto take = [&b] {
+            std::vector<uint32_t> out;
+            for (LogEntry e{}; b.peek(&e); b.pop(e.event)) out.push_back(e.shooter * 10000 + e.victim);
+            return out;
+        };
+        b.add({10, 501, 1000, 0});
+        b.add({10, 501, 1000, 0});
+        b.add({10, 502, 1000, 0});
+        b.add({10, 501, 1001, 0});
+        expect(take() == std::vector<uint32_t>{5011000, 5021000, 5011001},
+               "kill log: one building hit for each pilot and structure");
+        b.add({10, 501, 1000, 0});
+        expect(take().empty(), "kill log: not again after it is sent");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1100; ++i) b.add({1, 501, i, 0});
+        for (uint32_t i = 0; i < 2050; ++i) b.add({10, 501, i, 0});
+        expect(b.lost_kills() == 1100 - 1024 && b.dropped_hits() == 2, "kill log: what has no room is counted");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1100; ++i) b.add({1, 501, i, 0});
+        for (uint32_t i = 0; i < 2050; ++i) b.add({10, 501, i, 0});
+        b.reset();
+        LogEntry e{};
+        expect(!b.peek(&e) && !b.lost_kills() && !b.dropped_hits(), "kill log: a reset clears the backlog");
+        b.add({10, 501, 3, 0});
+        expect(!b.peek(&e), "kill log: a reset forgets the jets");
+        b.set_jets(jets);
+        b.add({10, 501, 3, 0});
+        expect(b.peek(&e) && e.victim == 3, "kill log: a building hit is taken again after a reset");
+    }
     using LazyWorks::SF2Patch::hooks::build_log_entry;
     int32_t e[14];
     std::memset(e, 0x5a, sizeof(e));
