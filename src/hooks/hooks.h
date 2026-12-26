@@ -27,6 +27,10 @@
 
 struct ID3D10Device;
 
+namespace LazyWorks::SF2Patch::net {
+class LaunchBook;
+}
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>Strips WS_EX_TOPMOST from the game window at creation and keeps it non-topmost (Borderless).</summary>
@@ -795,6 +799,8 @@ void hits_session_reset();
 void hits_forget(int slot);
 void hits_note_guns(int slot, uint8_t guns);
 void hits_note_launch(int slot, uint16_t weapon_id);
+/// <summary>Host: the slot's guns trigger is on now or was just released, so a gun claim of it may be true.</summary>
+bool hits_allow_gun(int slot);
 /// <summary>A player's guided missile launch: on the host every one (slot: the client's, or -1 for our own), on a
 /// client the received ones (-1).</summary>
 void hits_note_missile(int slot, const net::WeaponLaunchMsg& m);
@@ -938,6 +944,8 @@ double client_host_now();
 /// the weapon tracker's Release hook, in flight only); a peer's launch to replay here (host_now in host time).</summary>
 bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
+/// <summary>The weapon id's GuidanceType in this PC's data; 0 = none.</summary>
+int weapon_guidance_type(uint32_t weapon_id);
 /// <summary>The blast of a client's live copy on the host (missile_blast.cpp). install and remove go with the weapon
 /// tracker's hooks on MissileObject.dll, after its build check.</summary>
 void missile_blast_install(HMODULE missile_object);
@@ -953,6 +961,33 @@ uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapo
 /// tracker's hooks on MissileObject.dll.</summary>
 void laser_target_install(HMODULE missile_object);
 void laser_target_remove(HMODULE missile_object);
+/// <summary>Buildings (building_hits.cpp). The hooks are SingleMission's explosion damage and gun-round damage on
+/// buildings (mission, then the call's arguments); world_sync.cpp installs them on a joined client, where the originals
+/// run only while the world is local.</summary>
+using BuildingBlast_t = void(__fastcall*)(void* msn, void* edx, uint32_t id, const double* pos, float energy,
+                                          float radius2, uint32_t shooter, uint32_t weapon, uint32_t warhead);
+using BuildingRound_t = void(__fastcall*)(void* msn, void* edx, uint32_t id, float energy, uint32_t shooter,
+                                          uint32_t weapon);
+extern BuildingBlast_t o_BuildingBlast;
+extern BuildingRound_t o_BuildingRound;
+void __fastcall h_BuildingBlast(void* msn, void* edx, uint32_t id, const double* pos, float energy, float radius2,
+                                uint32_t shooter, uint32_t weapon, uint32_t warhead);
+void __fastcall h_BuildingRound(void* msn, void* edx, uint32_t id, float energy, uint32_t shooter, uint32_t weapon);
+/// <summary>Host, game thread: a client's BuildingHit (checked, then applied with the game's own call), and each of its
+/// launches, which its claims must match.</summary>
+void building_host_claim(int slot, const uint8_t* data, size_t len);
+void building_note_launch(int slot, const net::WeaponLaunchMsg& m);
+/// <summary>Host: what the slot's launches may still claim, or null.</summary>
+net::LaunchBook* building_book(int slot);
+/// <summary>A released client slot; a session start or end (both sides).</summary>
+void building_forget(int slot);
+void building_session_reset();
+/// <summary>Our own guided missiles (missile_blast.cpp), so a blast on a building can name its launch: noted at the
+/// release (decides: launch_pilot_decides); own_launch gives the launch whose explosion was at exactly pos, or 0 if there
+/// is none or another PC decides it.</summary>
+void missile_blast_note_own(const void* missile, uint16_t seq, bool decides);
+uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]);
+void missile_blast_own_reset();
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
 /// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>

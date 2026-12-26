@@ -326,6 +326,10 @@ void hits_note_guns(int slot, uint8_t guns) {
     if (slot >= 0 && slot < net::kMaxClients) g_ledger[slot].guns(guns != 0, wall_s());
 }
 
+bool hits_allow_gun(int slot) {
+    return slot >= 0 && slot < net::kMaxClients && g_ledger[slot].allow_gun(wall_s());
+}
+
 void hits_note_launch(int slot, uint16_t weapon_id) {
     if (slot >= 0 && slot < net::kMaxClients) g_ledger[slot].launch(weapon_id, wall_s());
 }

@@ -666,6 +666,7 @@ void HostCore::run() {
     uint32_t lobby_msgs[kConns] = {};
     uint32_t loadout_msgs[kConns] = {};
     uint32_t route_msgs[kConns] = {};
+    uint32_t building_msgs[kConns] = {};
     uint32_t route_logged = 0;  // lines about route edits this second
     uint32_t loadout_logged = 0;  // lines about edits this second
     uint32_t content_logged[16] = {};  // addresses whose content refusal was logged
@@ -780,6 +781,7 @@ void HostCore::run() {
         std::swap(lobby_msgs[a], lobby_msgs[b]);
         std::swap(loadout_msgs[a], loadout_msgs[b]);
         std::swap(route_msgs[a], route_msgs[b]);
+        std::swap(building_msgs[a], building_msgs[b]);
         std::swap(mission_ask_ms[a], mission_ask_ms[b]);
         std::swap(slot_tag[a], slot_tag[b]);
         std::swap(authed[a], authed[b]);
@@ -960,6 +962,7 @@ void HostCore::run() {
             BuildingHitMsg bm;
             if (channel != kChannelReliable || decode(data, len, bm) != Status::Ok) return drop(n_format_);
             if (!welcomed_now(slot)) return drop(n_state_);
+            if (++building_msgs[slot] > kMaxBuildingHitsPerSecond) return drop(n_state_);
             bm.peer = static_cast<uint16_t>(slot + 1);
             HostEvent e;
             e.kind = HostEvent::Message;
@@ -1616,6 +1619,7 @@ void HostCore::run() {
             for (uint32_t& m : lobby_msgs) m = 0;
             for (uint32_t& m : loadout_msgs) m = 0;
             for (uint32_t& m : route_msgs) m = 0;
+            for (uint32_t& m : building_msgs) m = 0;
             loadout_logged = 0;
             route_logged = 0;
             const HostCounters c = counters();

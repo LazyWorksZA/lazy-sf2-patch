@@ -103,6 +103,10 @@ public:
     /// refuse a control message.
     /// </summary>
     static constexpr size_t kOutReserve = 64;
+    /// <summary>At most this many BuildingHits per connection in a second; more are dropped on the network thread.
+    /// Above the game thread's claim rate, so only a flood is cut.</summary>
+    static constexpr uint32_t kMaxBuildingHitsPerSecond = 128;
+
 
     // --- Game thread ---
     /// <summary>Moves up to max queued events into out. One atomic load when the queue is empty.</summary>

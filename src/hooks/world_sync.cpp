@@ -186,6 +186,7 @@ IniGetInt_t o_IniGetInt = nullptr;
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
 HMODULE g_sm_areas = nullptr, g_sm_areas_bad = nullptr;           // guarded by g_hook_lock (the host's area hook)
+HMODULE g_sm_buildings = nullptr, g_sm_buildings_bad = nullptr;   // the same lock (a client's building hooks)
 HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
 Slot32_t o_Slot32 = nullptr;
@@ -3797,6 +3798,7 @@ void world_avatar_session_reset() {
     for (bool& h : g_arx_have) h = false;
     for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
+    building_session_reset();
     base_wake_reset();
 }
 
@@ -5013,6 +5015,16 @@ void world_on_modules_loaded() {
     // The damage hooks: on a joined client (the remote block and the hit claims), and on a host that serves its
     // mission (gun hits on the clients' avatars go to their owners).
     if (!g_remote && !(g_mode == Mode::Save && host_configured())) return;
+    // On a joined client: the host does the damage to buildings, and our own hits are claimed.
+    static const HookDef kSmBuildings[] = {
+        {0x22aa0, reinterpret_cast<void*>(&h_BuildingBlast), reinterpret_cast<void**>(&o_BuildingBlast),
+         "world: SingleMission explosion on buildings", {0x55, 0x8b, 0xec, 0x56, 0x57, 0x8b, 0xf1, 0x8d, 0xbe}, 9},
+        {0x22a60, reinterpret_cast<void*>(&h_BuildingRound), reinterpret_cast<void**>(&o_BuildingRound),
+         "world: SingleMission gun round on a building", {0x55, 0x8b, 0xec, 0x56, 0x57, 0x8b, 0xf1, 0x8d, 0xbe}, 9},
+    };
+    if (g_remote)
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmBuildings, 2, g_sm_buildings,
+                   g_sm_buildings_bad, "this PC damages its own buildings, and the host does not see the hits");
     // On a host: the bases wake for the joined pilots' jets too.
     static const HookDef kSmHost[] = {
         {0x36010, reinterpret_cast<void*>(&h_AreaUpdate), reinterpret_cast<void**>(&o_AreaUpdate),

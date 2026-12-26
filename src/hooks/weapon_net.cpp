@@ -473,6 +473,8 @@ void weapons_forget_avatar(const void* avatar) {
 
 bool weapon_guided(uint32_t id) { return guidance_type(id) != 0; }
 
+int weapon_guidance_type(uint32_t id) { return guidance_type(id); }
+
 void weapons_on_release(void* missile) {
     if (g_in_spawn || !missile) return;
     const bool host = host_world_active(), client = client_world_active();
@@ -530,6 +532,10 @@ void weapons_on_release(void* missile) {
     m.weapon[sizeof(m.weapon) - 1] = '\0';
     m.seq = ++g_launch_seq;
     if (host) hits_note_missile(-1, m);
+    // Which of our explosions is this missile's, and whether it is ours to claim a building with.
+    if (client && r.guided)
+        missile_blast_note_own(missile, m.seq,
+                               net::launch_pilot_decides(m, guidance_type(wid >= 0 ? static_cast<uint32_t>(wid) : 0xffffffffu)));
     const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     // Our own missile does damage only where its target is owned (on the host: not at a client's jet).
     const bool at_client = host && target && host_avatar_slot(target) >= 0;

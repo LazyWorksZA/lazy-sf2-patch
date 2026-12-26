@@ -10,6 +10,7 @@
 #include "hooks/hook_util.h"
 #include "hooks/hooks.h"
 #include "hooks/mp_hooks.h"
+#include "hooks/own_blasts.h"
 #include "hooks/world_logic.h"
 #include "log.h"
 
@@ -30,6 +31,7 @@ Submunitions_t o_Submunitions = nullptr;
 
 SRWLOCK g_lock = SRWLOCK_INIT;
 LiveCopies g_copies;  // guarded by g_lock
+OwnBlasts g_own;      // our own guided missiles; guarded by g_lock
 uint64_t g_blasts = 0;
 thread_local DirectHit* t_direct = nullptr;  // set only around the original call of one of our copies
 
@@ -101,11 +103,33 @@ void explode_armed(void* self, void* edx, void* warhead, void* impact, int direc
     }
 }
 
+bool read_impact(const void* missile, const void* impact, uint32_t* id, uint32_t* weapon, double pos[3]) {
+    __try {
+        std::memcpy(id, static_cast<const BYTE*>(missile) + kMisId, 4);
+        std::memcpy(weapon, static_cast<const BYTE*>(missile) + kMisWeaponId, 4);
+        std::memcpy(pos, impact, 3 * sizeof(double));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// Before the original, so the place is known when the game's building damage for this explosion comes.
+void note_explosion(const void* missile, const void* impact) {
+    uint32_t id = kNoObject, weapon = kNoObject;
+    double pos[3];
+    if (!read_impact(missile, impact, &id, &weapon, pos)) return;
+    AcquireSRWLockExclusive(&g_lock);
+    g_own.exploded(missile, id, weapon, pos);
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
 // h_Submunitions can come through here, so the copy is forgotten only after the blast.
 void __fastcall h_Explode(void* self, void* edx, void* warhead, void* impact, int direct, uint32_t hit) {
     DetourGuard guard;
     LiveCopy e;
     Copy c;
+    if (!guard.closing()) note_explosion(self, impact);
     if (guard.closing() || !find_copy(self, &e) || !read_blast(self, e, warhead, &c)) {
         o_Explode(self, edx, warhead, impact, direct, hit);
         return;
@@ -173,6 +197,28 @@ void missile_blast_remove(HMODULE m) {
     for (DWORD rva : {kRvaExplode, kRvaSubmunitions}) mp_hook_remove(L"MissileObject.dll", m, at_rva(m, rva));
     AcquireSRWLockExclusive(&g_lock);
     g_copies = LiveCopies{};
+    g_own.reset();
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+void missile_blast_note_own(const void* missile, uint16_t seq, bool decides) {
+    uint32_t id = kNoObject;
+    if (!read_u32(static_cast<const BYTE*>(missile) + kMisId, &id)) return;
+    AcquireSRWLockExclusive(&g_lock);
+    g_own.launched(missile, id, seq, decides);
+    ReleaseSRWLockExclusive(&g_lock);
+}
+
+uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]) {
+    AcquireSRWLockShared(&g_lock);
+    const uint16_t seq = g_own.launch_of(weapon, pos);
+    ReleaseSRWLockShared(&g_lock);
+    return seq;
+}
+
+void missile_blast_own_reset() {
+    AcquireSRWLockExclusive(&g_lock);
+    g_own.reset();
     ReleaseSRWLockExclusive(&g_lock);
 }
 

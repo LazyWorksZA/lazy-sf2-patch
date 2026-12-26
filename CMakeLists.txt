@@ -212,6 +212,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/net_session.cpp
     src/hooks/world_sync.cpp
     src/hooks/base_wake.cpp
+    src/hooks/building_hits.cpp
     src/hooks/seat_takeover.cpp
     src/hooks/handover.cpp
     src/hooks/hit_claims.cpp

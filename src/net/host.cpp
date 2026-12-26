@@ -251,6 +251,7 @@ void release(int slot, const char* why, bool aircraft_live, uint8_t bye_reason, 
     g_join_cache[slot] = JoinCache{};
     world_avatar_forget(slot + 1);
     hits_forget(slot);
+    building_forget(slot);
     handover_host_forget(slot);
     void* const obj = a.h.obj;
     avatar_release(a.h, aircraft_live);
@@ -701,6 +702,7 @@ void handle_message(const HostEvent& e, void* player, double now) {
             }
             hits_note_launch(slot, wl.weapon_id);
             hits_note_missile(slot, wl);
+            building_note_launch(slot, wl);
             // Before both uses below. This is the game's main thread, which also writes the switch (the lobby screen).
             weapons_stamp_host_launch(wl);
             uint8_t launch[sizeof(wl)];
@@ -720,6 +722,10 @@ void handle_message(const HostEvent& e, void* player, double now) {
     }
     if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HitClaim)) {
         if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) hits_host_claim(slot, e.data, e.len);
+        return;
+    }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::BuildingHit)) {
+        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) building_host_claim(slot, e.data, e.len);
         return;
     }
     net::MsgType type{};
@@ -983,6 +989,7 @@ bool start_running() {
     set_clients(0);
     g_avatar_states.clear();
     base_wake_reset();
+    building_session_reset();
     for (auto& c : g_join_cache) c = JoinCache{};
     std::memset(g_world_behind, 0, sizeof(g_world_behind));
     std::memset(g_newest_gen, 0, sizeof(g_newest_gen));

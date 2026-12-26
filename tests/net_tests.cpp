@@ -9918,6 +9918,18 @@ void launch_book_tests() {
     }
     expect(std::string(hit_verdict_name(HitVerdict::HostFlies)) == "another PC flew that missile itself",
            "claims: HostFlies also covers a launch at another pilot's jet");
+    {
+        WeaponLaunchMsg m{};  // a client's Maverick with the guided flag left clear
+        m.target_kind = 2;
+        const HostLaunchKind vehicle = host_launch_kind(m, 3);
+        m.target_kind = 0;
+        const HostLaunchKind building = host_launch_kind(m, 3), arm = host_launch_kind(m, 9);
+        m.flags = kLaunchGuided;
+        const HostLaunchKind bomb = host_launch_kind(m, 0);
+        expect(vehicle.guided && !vehicle.pilot_decides && building.guided && building.pilot_decides && arm.guided &&
+                   !arm.pilot_decides && !bomb.guided && !bomb.pilot_decides,
+               "host: guided follows the host's own data for the weapon, not the client's flag");
+    }
 }  // launch book
 
 void own_blast_tests() {
@@ -12837,7 +12849,79 @@ void laser_target_tests() {
 }
 
 void building_logic_tests() {
-    tprintf("showing the damage of structures\n");
+    tprintf("showing the damage of structures\n");    {
+        using LazyWorks::SF2Patch::hooks::BuildingLimits;
+        using LazyWorks::SF2Patch::hooks::check_building_hit;
+        BuildingHitMsg mk82{};
+        mk82.weapon = static_cast<uint16_t>(kHitStoreBit | 7);
+        mk82.energy = 500'000'000;
+        mk82.radius2 = 36'000'000;  // 60 m, in cm^2
+        mk82.pos[0] = 1'000'000;
+        const auto verdict = [](const BuildingHitMsg& m, double dist, const BuildingLimits& l = {}) {
+            HitRate rate;
+            return check_building_hit(m, dist, rate, 1.0, l);
+        };
+        expect(verdict(mk82, 3000.0) == HitVerdict::Ok, "claim: a Mk82 from 3 km is accepted");
+        BuildingLimits tight;  // the message's joules (32 bits) end below the default limit
+        tight.energy_max = 4.0e8;
+        expect(verdict(mk82, 3000.0, tight) == HitVerdict::TooMuchEnergy, "claim: more joules than the limit");
+        BuildingHitMsg wide = mk82;
+        wide.radius2 = 3'600'000'000u;  // 600 m
+        expect(verdict(wide, 3000.0) == HitVerdict::TooWide, "claim: a radius of 600 m is too wide");
+        BuildingHitMsg guided = mk82;
+        guided.launch_seq = 4;
+        expect(verdict(mk82, 41000.0) == HitVerdict::TooFar && verdict(guided, 41000.0) == HitVerdict::Ok &&
+                   verdict(guided, 201000.0) == HitVerdict::TooFar,
+               "claim: 40 km for an unguided store, 200 km for a guided one");
+        BuildingHitMsg gun = mk82;
+        gun.kind = 1;
+        gun.weapon = 3;
+        gun.energy = 200'000;
+        gun.radius2 = 0;
+        expect(verdict(gun, 4000.0) == HitVerdict::Ok && verdict(gun, 6000.0) == HitVerdict::TooFar,
+               "claim: a gun round from 5 km at most");
+        BuildingHitMsg shell = gun;  // a cannon shell's blast: an explosion with a gun's id
+        shell.kind = 0;
+        expect(verdict(shell, 4000.0) == HitVerdict::Ok && verdict(shell, 6000.0) == HitVerdict::TooFar,
+               "claim: a cannon shell's blast has a gun's range");
+        BuildingHitMsg hot = gun;
+        hot.energy = 5'000'000;
+        expect(verdict(hot, 4000.0) == HitVerdict::TooMuchEnergy, "claim: a gun round has a gun hit's energy limit");
+        BuildingHitMsg store_round = gun;
+        store_round.weapon = mk82.weapon;
+        expect(verdict(store_round, 100.0) == HitVerdict::BadSlot, "claim: a gun round needs a gun");
+        for (int axis = 0; axis < 3; ++axis) {
+            BuildingHitMsg away = mk82;
+            away.pos[axis] = axis == 1 ? -200'000'100 : 200'000'100;
+            expect(verdict(away, 100.0) == HitVerdict::BadPlace, "claim: more than 2,000 km out is not a place");
+        }
+        const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+        expect(verdict(mk82, nan) == HitVerdict::TooFar && verdict(mk82, inf) == HitVerdict::TooFar &&
+                   verdict(gun, nan) == HitVerdict::TooFar,
+               "claim: a distance that is not a number is refused");
+        HitRate rate;
+        int taken = 0;
+        while (taken < 100 && check_building_hit(mk82, 3000.0, rate, 5.0) == HitVerdict::Ok) ++taken;
+        expect(taken == 60 && check_building_hit(mk82, 3000.0, rate, 5.0) == HitVerdict::RateLimited,
+               "claim: the 61st at once is refused");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::blast_reaches_box;
+        const double half[3] = {10.0, 20.0, 5.0};
+        const double east[3] = {40.0, 0.0, 0.0}, on[3] = {0.0, 0.0, 0.0}, corner[3] = {10.8, 50.0, 0.0};
+        expect(!blast_reaches_box(east, half, 20.0 * 20.0) && blast_reaches_box(east, half, 40.0 * 40.0),
+               "reach: a box 30 m away takes a 40 m blast, not a 20 m one");
+        expect(blast_reaches_box(on, half, 20.0 * 20.0), "reach: a blast on the box touches it");
+        expect(blast_reaches_box(corner, half, 30.1 * 30.1), "reach: a part of 1 m or less counts as nothing");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::blast_reaches_area;
+        const double blast2 = 100.0 * 100.0;
+        expect(!blast_reaches_area(5000.0, 0.0, 1000.0, blast2) && blast_reaches_area(300.0, -400.0, 1000.0, blast2) &&
+                   blast_reaches_area(0.0, 1090.0, 1000.0, blast2) && !blast_reaches_area(0.0, 1110.0, 1000.0, blast2),
+               "reach: a blast touches an area inside it or nearer to its edge than the radius");
+    }
+
     using LazyWorks::SF2Patch::hooks::PlacedShow;
     using LazyWorks::SF2Patch::hooks::placed_show;
     expect(placed_show(40, 40, false, false) == PlacedShow::Nothing && placed_show(100, 100, true, true) == PlacedShow::Nothing,
@@ -14466,6 +14550,15 @@ void building_loopback_checks() {
     expect(entries.size() == 1 && entries[0].victim_a == 2 && entries[0].event == 10,
            "building loopback: the host's LogEntry reaches the client's world queue");
     expect(hits_at_client == 0, "building loopback: a host's BuildingHit does not reach the client");
+    hits.clear();
+    for (int i = 0; i < 600; ++i) {  // a flood: more than a jet's weapons can make in the few seconds it takes
+        h.seq = static_cast<uint16_t>(10 + i);
+        raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);
+    }
+    run(1.0, never);
+    expect(!hits.empty() && hits.size() <= 2 * HostCore::kMaxBuildingHitsPerSecond,
+           "building loopback: one slot's flood of claims does not fill the host's queue");
+
     client.core.stop();
     host.stop();
 }

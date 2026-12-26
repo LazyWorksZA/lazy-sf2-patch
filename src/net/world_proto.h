@@ -918,6 +918,17 @@ inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
 inline bool launch_pilot_decides(const WeaponLaunchMsg& m, int guidance_type) {
     return (m.flags & kLaunchGuided) && m.target_kind == 0 && !launch_searches(m, guidance_type);
 }
+/// <summary>What a client's launch may claim, by the host's own data.</summary>
+struct HostLaunchKind {
+    bool guided = false, pilot_decides = false;
+};
+/// <summary>The sender's guided flag is not trusted: guidance_type is the host's for the weapon found by name, so a
+/// missile sent with the flag clear does not get a bomb's claims.</summary>
+inline HostLaunchKind host_launch_kind(WeaponLaunchMsg m, int guidance_type) {
+    const bool guided = guidance_type != 0;
+    m.flags = static_cast<uint8_t>(guided ? m.flags | kLaunchGuided : m.flags & ~kLaunchGuided);
+    return {guided, launch_pilot_decides(m, guidance_type)};
+}
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
 /// we_are_host and target_host_owned: the host, and the target is one of its objects (its AI, vehicles, ships, or
