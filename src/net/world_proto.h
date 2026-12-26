@@ -831,7 +831,7 @@ static_assert(sizeof(LogEntryMsg) == 42);
 size_t encode(const BuildingHitMsg& m, uint8_t* out, size_t cap);
 Status decode(const uint8_t* data, size_t len, BuildingHitMsg& out);
 size_t encode(const LogEntryMsg& m, uint8_t* out, size_t cap);
-/// <summary>Checks the event and the kinds; the weapon name must end in a NUL.</summary>
+/// <summary>Checks the event and the kinds; the weapon name must be printable ASCII and end in a NUL.</summary>
 Status decode(const uint8_t* data, size_t len, LogEntryMsg& out);
 
 

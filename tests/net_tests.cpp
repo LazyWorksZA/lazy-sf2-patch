@@ -13705,6 +13705,7 @@ void building_loopback_checks() {
     } first, second;
     std::vector<HostEvent> hits;
     std::vector<LogEntryMsg> entries;
+    int logs_at_host = 0, hits_at_client = 0;
     const auto step = [&] {
         HostEvent ev[16];
         const size_t n = host.poll(ev, 16);
@@ -13712,6 +13713,7 @@ void building_loopback_checks() {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::BuildingHit)) hits.push_back(e);
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::LogEntry)) ++logs_at_host;
             MsgType t{};
             if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
             if (!first.joined) {
@@ -13733,6 +13735,7 @@ void building_loopback_checks() {
         for (size_t i = 0; i < k; ++i) {
             LogEntryMsg m{};
             if (decode(wp[i].data, wp[i].len, m) == Status::Ok) entries.push_back(m);
+            if (peek_world_type(wp[i].data, wp[i].len) == static_cast<uint8_t>(WorldType::BuildingHit)) ++hits_at_client;
         }
     };
     const auto run = [&](double seconds, auto done) {
@@ -13784,14 +13787,22 @@ void building_loopback_checks() {
     e.event = 10;
     e.victim_kind = 3;
     e.victim_a = 1;
+    hits.clear();
+    raw.send(b, encode(e, b, sizeof(b)), kChannelReliable);  // the wrong direction
+    h.seq = 4;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);  // behind it, so its arrival says the LogEntry was seen
+    run(3.0, [&] { return !hits.empty(); });
+    expect(hits.size() == 1 && logs_at_host == 0, "building loopback: a client's LogEntry does not reach the host");
     host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), false);  // unreliable: refused
     run(0.3, never);
     expect(entries.empty(), "building loopback: a LogEntry on the unreliable channel is dropped");
+    host.send_world(first.slot, first.gen, b, encode(h, b, sizeof(b)), true);  // the wrong direction
     e.victim_a = 2;
     host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), true);
     run(3.0, [&] { return !entries.empty(); });
     expect(entries.size() == 1 && entries[0].victim_a == 2 && entries[0].event == 10,
            "building loopback: the host's LogEntry reaches the client's world queue");
+    expect(hits_at_client == 0, "building loopback: a host's BuildingHit does not reach the client");
     client.core.stop();
     host.stop();
 }
@@ -13866,6 +13877,16 @@ void building_wire_tests() {
     LogEntryMsg full = e;
     std::memset(full.weapon, 'A', sizeof(full.weapon));
     expect(status_of(full) == Status::BadType, "LogEntry: a weapon name without a NUL is refused");
+    const auto named = [&](const char* name) {
+        LogEntryMsg m = e;
+        std::memset(m.weapon, 0, sizeof(m.weapon));
+        set_str(m.weapon, name);
+        return status_of(m);
+    };
+    expect(named("") == Status::Ok && named(" ~") == Status::Ok && named("Mk\n82") == Status::BadType,
+           "LogEntry: a weapon name with a control byte is refused");
+    expect(named("Mk\x80") == Status::BadType && named("\x7f") == Status::BadType,
+           "LogEntry: a weapon name with a byte above printable ASCII is refused");
     building_loopback_checks();
 }
 

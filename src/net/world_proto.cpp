@@ -511,7 +511,8 @@ Status decode(const uint8_t* d, size_t n, LogEntryMsg& out) {
     if (s != Status::Ok) return s;
     constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
     if ((m.event != 1 && m.event != 2 && m.event != 10) || m.shooter_kind > kKeyKindLast || m.victim_kind == 0 ||
-        m.victim_kind > kKeyKindLast || m.weapon_kind > 2 || !std::memchr(m.weapon, 0, sizeof(m.weapon)))
+        m.victim_kind > kKeyKindLast || m.weapon_kind > 2 || !std::memchr(m.weapon, 0, sizeof(m.weapon)) ||
+        !printable_name(m.weapon, 0))
         return Status::BadType;
     out = m;
     return Status::Ok;
