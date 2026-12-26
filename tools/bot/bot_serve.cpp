@@ -109,18 +109,22 @@ struct Serve {
         peers.flush_frames(f.ms);
     }
 
-    explicit Serve(const ServeConfig& s) : cfg(s), lag(s.lag_ms * 0.001) {}
+    explicit Serve(const ServeConfig& s) : cfg(s), lag(s.lag_ms * 0.001), placed(s.placed) {
+        std::stable_sort(placed.begin(), placed.end(), [](const PlacedDamage& a, const PlacedDamage& b) { return a.at < b.at; });
+    }
 
     // The synthetic world stream (T6): from the client's Welcome on, every aircraft of cfg.world flies straight on at
     // 150 m/s at its altitude, sent at 10 Hz of host time; cfg.world_events fire once at their times.
     double world_t0 = -1, world_next = 0;
     uint32_t world_seq = 0, world_eseq = 0;
-    size_t world_ev_done = 0;
+    size_t world_ev_done = 0, placed_done = 0;
+    std::vector<PlacedDamage> placed;  // cfg.placed in time order
     bool world_logged = false;
     void world_tick() {
         if (!c.on) {
             world_t0 = -1;
             world_ev_done = 0;
+            placed_done = 0;
             return;
         }
         const uint32_t ms = static_cast<uint32_t>(host_t * 1000.0);
@@ -137,6 +141,14 @@ struct Serve {
             if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.world_events;
             say("bot serve: world event %u for %u %u.%u at +%.1f s", static_cast<unsigned>(e.event),
                 static_cast<unsigned>(e.kind), static_cast<unsigned>(e.a), static_cast<unsigned>(e.b), host_t - world_t0);
+        }
+        while (placed_done < placed.size() && host_t - world_t0 >= placed[placed_done].at) {
+            const PlacedDamage& p = placed[placed_done++];
+            const WorldEventRec r{kEventPlacedDamage, static_cast<uint8_t>(KeyKind::Placed), p.a, p.b, p.value};
+            const size_t n = encode_world_events(++world_eseq, ms, &r, 1, buf, sizeof(buf));
+            if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.world_events;
+            say("bot serve: building damage %d on P%u.%u at +%.1f s", static_cast<int>(p.value), static_cast<unsigned>(p.a),
+                static_cast<unsigned>(p.b), host_t - world_t0);
         }
         if (cfg.world.empty() || host_t < world_next) return;
         world_next = host_t + 0.1;
@@ -247,7 +259,7 @@ struct Serve {
         m.target_a = cfg.hit_a;
         m.target_b = cfg.hit_b;
         m.shooter_kind = 1;
-        m.shooter_a = cfg.hit_a;
+        m.shooter_a = shooter_slot(true, cfg.hit_kind, cfg.hit_a);
         m.shooter_b = static_cast<uint16_t>(cfg.host_member);
         m.slot = 4;
         m.energy = 20000;
@@ -1034,7 +1046,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         }
 
         if (cfg.lobby) sv.lobby_tick(wall);
-        if (!cfg.world.empty() || !cfg.world_events.empty()) sv.world_tick();
+        if (!cfg.world.empty() || !cfg.world_events.empty() || !cfg.placed.empty()) sv.world_tick();
         if (cfg.jet != JetScript::None) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
         if (cfg.launch.on) sv.launch_tick();

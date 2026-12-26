@@ -1292,6 +1292,8 @@ struct BotSession {
     std::vector<StateMsg> states;
     std::vector<double> host_at_rx;
     std::vector<WeaponLaunchMsg> launches;
+    std::vector<HitMsg> claims;
+    std::vector<double> launch_at, claim_at;  // host time at receipt
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
@@ -1304,7 +1306,8 @@ struct BotSession {
 // for a while, as a paused game does.
 BotSession run_bot_session(bot::Script script, double rate, double duration, double pause_at, double pause_len,
                            double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {},
-                           const LoadoutMsg* join_stores = nullptr) {  // a world join; the host sends a seat (A 2.1) and this loadout
+                           const LoadoutMsg* join_stores = nullptr,  // a world join; the host sends a seat (A 2.1) and this loadout
+                           const std::function<void(bot::BotConfig&)>& setup = {}) {
     BotSession out;
     HostCore core;
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
@@ -1333,6 +1336,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.world_join = join_stores != nullptr;
     cfg.callsign = "BOTTEST";
     cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
+    if (setup) setup(cfg);
     std::atomic<bool> done{false};
     std::thread th([&] {
         out.res = bot::run_bot(cfg);
@@ -1360,6 +1364,13 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
             WeaponLaunchMsg wl{};
             if (decode(e.data, e.len, wl) == Status::Ok) {
                 out.launches.push_back(wl);
+                out.launch_at.push_back(host_time);
+                continue;
+            }
+            HitMsg claim{};
+            if (decode_hit(e.data, e.len, WorldType::HitClaim, claim) == Status::Ok) {
+                out.claims.push_back(claim);
+                out.claim_at.push_back(host_time);
                 continue;
             }
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
@@ -13522,6 +13533,196 @@ void weapon_launch_tests() {
     }
 }
 
+// The bot's options for base objects (key kind 3: area index, structure index).
+void bot_base_tests() {
+    tprintf("bot: hits and launches on base objects\n");
+    {
+        bot::HitScript h;
+        expect(bot::parse_hit("P,12,345,0.5", &h) && h.kind == 3 && h.a == 12 && h.b == 345 && h.every == 0.5,
+               "bot --hit P,AREA,INDEX,EVERY_S: kind 3");
+        bool kept = bot::parse_hit("A,3,1,1", &h) && h.kind == 1 && h.a == 3 && h.b == 1 && h.every == 1.0 &&
+                    bot::parse_hit("G,65535,0,2.5", &h) && h.kind == 2 && h.a == 65535 && h.every == 2.5 &&
+                    bot::parse_hit("A, 3, 1, 1", &h) && h.a == 3 && h.b == 1;
+        expect(kept, "bot --hit: the A and G forms keep their meaning");
+        for (const char* bad : {"", "P", "P,1,2", "P,1,2,", "P,,2,1", "N,1,2,1", "X,1,2,1", "p,1,2,1", "P,65536,2,1", "P,1,65536,1",
+                                "P,4294967297,2,1", "P,-1,2,1", "P,1.5,2,1", "P,1,2,0", "P,1,2,-1", "P,1,2,inf", "P,1,2,nan",
+                                "P,1,2,1e999", "P,1,2,1x", "P,1,2,1,3", "P,1,2,1 "}) {
+            bot::HitScript u;
+            u.a = 7;
+            expect(!bot::parse_hit(bad, &u) && u.a == 7, bad);
+        }
+    }
+    {
+        bot::LaunchScript l;
+        l.station = 5;
+        expect(bot::parse_launch("GBU-12,1,P,4,77,30", &l) && l.on && l.weapon == "GBU-12" && l.guided && l.kind == 3 && l.a == 4 &&
+                   l.b == 77 && l.every == 30.0 && l.station == 5,
+               "bot --launch WEAPON,GUIDED,P,AREA,INDEX,EVERY_S: kind 3; what --launch-station set stays");
+        bool kept = bot::parse_launch("Mk82,0,A,3,1,0.5", &l) && !l.guided && l.kind == 1 && l.a == 3 && l.b == 1 &&
+                    bot::parse_launch("Mk82,0,G,2,1,0.5", &l) && l.kind == 2 &&
+                    bot::parse_launch("AIM-9J,1,N,0,0,1", &l) && l.kind == 0 && l.weapon == "AIM-9J" &&
+                    bot::parse_launch("12345678901234567890123,1,N,0,0,1", &l) && l.weapon.size() == 23;
+        expect(kept, "bot --launch: the A, G and N forms keep their meaning");
+        for (const char* bad : {"", "Mk82,0,P,1,2", ",0,P,1,2,1", "123456789012345678901234,0,P,1,2,1", "Mk82,2,P,1,2,1",
+                                "Mk82,x,P,1,2,1", "Mk82,0,Q,1,2,1", "Mk82,0,PP,1,2,1", "Mk82,0,P,65536,2,1", "Mk82,0,P,1,65536,1",
+                                "Mk82,0,N,x,0,1", "Mk82,0,P,1,2,0", "Mk82,0,P,1,2,inf", "Mk82,0,P,1,2,1s", "Mk82,0,P,1,2,1,9"}) {
+            bot::LaunchScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_launch(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
+        bot::ClaimScript c;
+        expect(bot::parse_claim("P,4,77,GBU-12,500000000,10", &c) && c.on && c.a == 4 && c.b == 77 && c.weapon == "GBU-12" &&
+                   c.energy == 500000000u && c.every == 10.0,
+               "bot --claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S");
+        expect(bot::parse_claim("P,0,0,Mk82,5e8,0.5", &c) && c.energy == 500000000u, "bot --claim: the energy may be 5e8");
+        for (const char* bad : {"", "P,4,77,GBU-12,500000000", "A,4,77,GBU-12,1,10", "N,4,77,GBU-12,1,10",
+                                "P,65536,77,GBU-12,1,10", "P,4,65536,GBU-12,1,10", "P,4,77,,1,10",
+                                "P,4,77,123456789012345678901234,1,10", "P,4,77,GBU-12,0,10", "P,4,77,GBU-12,-1,10",
+                                "P,4,77,GBU-12,1.5,10", "P,4,77,GBU-12,4294967296,10", "P,4,77,GBU-12,inf,10",
+                                "P,4,77,GBU-12,1J,10", "P,4,77,GBU-12,1,0", "P,4,77,GBU-12,1,-1", "P,4,77,GBU-12,1,nan",
+                                "P,4,77,GBU-12,1,10,1"}) {
+            bot::ClaimScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_claim(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
+        double at[2] = {};
+        expect(bot::parse_at("250000,-400000.5", at) && at[0] == 250000.0 && at[1] == -400000.5, "bot --at X,Y: metres");
+        for (const char* bad : {"", "1", "1,", ",1", "1,2,3", "1,2x", "inf,1", "1,nan", "1e999,1", "8000001,0", "0,-8000001"}) {
+            double u[2] = {7, 8};
+            expect(!bot::parse_at(bad, u) && u[0] == 7 && u[1] == 8, bad);
+        }
+        double pos[3] = {}, heading = 1;
+        bot::at_start(at, pos, &heading);
+        bot::Flight f;
+        f.start(bot::Script::Orbit, pos, heading, 0);
+        double lo = 1e18, hi = 0;
+        for (int t = 1; t <= 60; ++t) {
+            f.advance_to(t);
+            const bot::Flight::Sample s = f.sample();
+            const double d = std::hypot(s.pos[0] - at[0], s.pos[1] - at[1]);
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+            expect(std::fabs(s.pos[2] - bot::kAtHeight) < 1.0, "bot --at: level at its height");
+        }
+        tprintf("    --at orbit: %.0f..%.0f m from the point\n", lo, hi);
+        expect(lo > 1500 && hi < 2000, "bot --at: the orbit is around the point");
+    }
+    {
+        bot::PlacedDamage p;
+        expect(bot::parse_placed("4,77,50,12.5", &p) && p.a == 4 && p.b == 77 && p.value == 50 && p.at == 12.5,
+               "bot --placed AREA,INDEX,VALUE,AT_S");
+        expect(bot::parse_placed("0,0,0,0", &p) && p.value == 0 && p.at == 0.0 && bot::parse_placed("65535,65535,100,1", &p) &&
+                   p.value == 100,
+               "bot --placed: 0 to 100, from the Welcome on");
+        for (const char* bad : {"", "4,77,50", "4,77,50,1,2", "65536,77,50,1", "4,65536,50,1", "4,77,101,1", "4,77,-1,1",
+                                "4,77,50.5,1", "4,77,4294967346,1", "4,77,50%,1", "4,77,50,-1", "4,77,50,inf", "4,77,50,nan",
+                                "4,77,50,1s", "4,,50,1"}) {
+            bot::PlacedDamage u;
+            u.value = 7;
+            expect(!bot::parse_placed(bad, &u) && u.value == 7, bad);
+        }
+    }
+    {  // the bot against a loopback host: --claim's launch, then its hit claim
+        bot::ClaimScript c;
+        bot::parse_claim("P,4,77,Mk82,5e8,0.5", &c);
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        const BotSession r = run_bot_session(bot::Script::Straight, 20.0, 3.4, 0, 0, 0, false, 0.0, {}, &stores,
+                                             [&](bot::BotConfig& b) { b.claim = c; });
+        bool launch_ok = !r.launches.empty();
+        for (const WeaponLaunchMsg& w : r.launches)
+            launch_ok = launch_ok && !std::strcmp(w.weapon, "Mk82") && w.target_kind == 3 && w.target_a == 4 && w.target_b == 77 &&
+                        !(w.flags & (kLaunchGuided | kLaunchPlacedTarget)) && w.weapon_id == bot::kClaimWeaponId &&
+                        w.shooter_kind == 1 && w.shooter_a == 2 && w.shooter_b == 1;
+        expect(launch_ok, "loopback: --claim launches its weapon at the placed object from the seat's jet");
+        bool claim_ok = !r.claims.empty();
+        uint16_t wire = 0;
+        hit_weapon_to_wire(bot::kClaimWeaponId, &wire);
+        for (const HitMsg& m : r.claims)
+            claim_ok = claim_ok && m.target_kind == 3 && m.target_a == 4 && m.target_b == 77 && m.slot == 6 && m.weapon == wire &&
+                       hit_is_store(m) && !hit_is_guided(m) && m.energy == 500000000u &&
+                       m.radius2 == static_cast<uint32_t>(bot::kClaimRadius * bot::kClaimRadius * 1e4) && m.p0[0] == 0 &&
+                       m.p0[1] == 0 && m.p0[2] == 0 && m.shooter_a == 2 && m.shooter_b == 1;
+        expect(claim_ok, "loopback: the claim is a store's blast on that object, at its place");
+        expect(!r.claims.empty() && !r.launches.empty() && r.claim_at[0] - r.launch_at[0] > 1.8 &&
+                   r.claim_at[0] - r.launch_at[0] < 2.6,
+               "loopback: a claim follows its launch by 2 s");
+        ShotLedger ledger;
+        for (size_t i = 0; i < r.launches.size(); ++i) ledger.launch(r.launches[i].weapon_id, r.launch_at[i]);
+        HitRate rate;
+        bool accepted = !r.claims.empty();
+        for (size_t i = 0; i < r.claims.size(); ++i)
+            accepted = accepted && check_hit_shot(r.claims[i], ledger, r.claim_at[i]) == HitVerdict::Ok &&
+                       check_hit_claim(r.claims[i], 800.0, true, rate, r.claim_at[i], store_limits()) == HitVerdict::Ok;
+        expect(accepted && r.res.claims_sent == r.claims.size(), "loopback: the host's own checks accept every claim");
+    }
+    for (const bool seat : {false, true}) {  // --at: the flight is there, from the Welcome's place or a seat's
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        const BotSession r = run_bot_session(bot::Script::Orbit, 20.0, 1.5, 0, 0, 0, false, 0.0, {}, seat ? &stores : nullptr,
+                                             [](bot::BotConfig& b) { bot::parse_at("250000,-400000", b.at); b.has_at = true; });
+        bool there = r.states.size() > 10;
+        for (const StateMsg& s : r.states)
+            there = there && std::hypot(s.pos[0] - 250000.0, s.pos[1] + 400000.0) < 2000.0 &&
+                    std::fabs(s.pos[2] - bot::kAtHeight) < 1.0;
+        expect(there, seat ? "loopback: --at with --world-join flies round the point" : "loopback: --at flies its orbit round the point");
+    }
+    {  // the bot as a host: --placed, and --hit on a placed object
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        s.cfg.hit = true;
+        s.cfg.hit_kind = 3;
+        s.cfg.hit_a = 4;
+        s.cfg.hit_b = 77;
+        s.cfg.hit_every = 1.0;
+        for (const char* text : {"4,77,100,1.0", "4,77,50,0.5", "4,80,100,0.5"}) {
+            bot::PlacedDamage p;
+            bot::parse_placed(text, &p);
+            s.cfg.placed.push_back(p);
+        }
+        if (!s.start()) return expect(false, "bot serve listening (--placed)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WorldEventRec> events;
+        std::vector<HitMsg> hits;
+        std::vector<uint32_t> seqs;
+        WorldPacket wp[8];
+        serve_run_for(c, 2.5, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WorldEventsHead head{};
+                const WorldEventRec* e = nullptr;
+                HitMsg m{};
+                if (decode_hit(wp[i].data, wp[i].len, WorldType::HitApply, m) == Status::Ok) hits.push_back(m);
+                if (decode_world_events(wp[i].data, wp[i].len, head, &e) == Status::Ok) {
+                    seqs.push_back(head.seq);
+                    for (size_t j = 0; j < head.count; ++j) events.push_back(e[j]);
+                }
+            }
+            return false;
+        });
+        s.finish();
+        c.core.stop();
+        auto is = [&](size_t i, uint16_t b, int value) {
+            return events[i].event == kEventPlacedDamage && events[i].kind == 3 && events[i].a == 4 && events[i].b == b &&
+                   events[i].value == value;
+        };
+        expect(events.size() == 3 && is(0, 77, 50) && is(1, 80, 100) && is(2, 77, 100) && seqs.size() == 3 && seqs[0] < seqs[1] &&
+                   seqs[1] < seqs[2],
+               "loopback: --placed sends each building damage once, at its time, in time order");
+        expect(!hits.empty() && hits[0].target_kind == 3 && hits[0].target_a == 4 && hits[0].target_b == 77 &&
+                   hits[0].shooter_kind == 1 && hits[0].shooter_a == 0,
+               "loopback: --hit P sends the hit on the placed object, from the bot's jet (not the area's number)");
+        expect(bot::shooter_slot(true, 3, 4) == 0 && bot::shooter_slot(true, 1, 4) == 4 && bot::shooter_slot(true, 2, 4) == 4 &&
+                   bot::shooter_slot(false, 1, 4) == 0,
+               "bot: the serve bot's slot is the --hit aircraft or ground slot, never an area");
+    }
+}
+
 static void object_type_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     auto tags = [](uint8_t cls, const char* name) { return std::string(ground_type_tags(cls, name)); };
@@ -24010,6 +24211,7 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
     LZ_GROUP(acmi_tests, 1, 0),

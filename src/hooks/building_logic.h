@@ -55,7 +55,7 @@ PlacedShown placed_apply(PlacedShow show, int value, bool live, Structure& s) {
     return PlacedShown::ObjectDestroyed;
 }
 
-// <returns>True if the nth NOT shown line of a flight is logged.</returns>
+/// <returns>True if the nth NOT shown line of a flight is logged.</returns>
 inline bool placed_log_due(uint32_t n) { return n <= 20 || log_milestone(n); }
 
 }  // namespace LazyWorks::SF2Patch::hooks

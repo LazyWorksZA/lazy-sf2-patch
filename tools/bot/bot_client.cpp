@@ -282,6 +282,14 @@ struct Runner {
         }
     }
 
+    /// <summary>A world join's releases are from the seat's jet of the host's SeatState.</summary>
+    void seat_shooter(LaunchScript* shot) const {
+        if (cfg.world_join && !cfg.world_tag && seat_known) {  // a lobby pilot has its seat already
+            shot->shooter_a = seat_a;
+            shot->shooter_b = seat_b;
+        }
+    }
+
     /// <summary>The next scripted release with its station filled in; false when the host's loadout holds none to release.</summary>
     bool pick_station(LaunchScript* shot) {
         if (!shot->auto_station) return true;
@@ -802,8 +810,9 @@ BotResult run_bot(const BotConfig& cfg) {
     const double period = 1.0 / cfg.rate;
     double next_ping = wall_now(), next_send = 0, next_log = 0, fly_start = 0, hold_since = 0, last_t = 0;
     bool flying = false, was_logged_hold = false;
-    double next_launch = -1;  // host time
-    uint16_t launch_seq = 0;
+    double next_launch = -1, next_claim_launch = -1;  // host time
+    uint16_t launch_seq = 0, claim_seq = 0;
+    std::deque<std::pair<double, WeaponLaunchMsg>> claims_due;  // host time, the launch it claims
     uint32_t seq = 0, last_logged_sent = 0, last_logged_host = 0, last_logged_relayed = 0;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
 
@@ -853,8 +862,11 @@ BotResult run_bot(const BotConfig& cfg) {
         if (!flying && r.clock.have_pong() && (!cfg.world_join || r.seat_known || wall - r.welcomed_at > 1.0)) {
             const double t0 = r.clock.now(wall);
             // A world join flies its seat from where the host's copy of it is (SeatState), else from the Welcome.
-            r.flight.start(formation ? Script::Straight : cfg.script, r.seat_known ? r.seat_pos : r.welcome.spawn_pos,
-                           r.seat_known ? r.seat_heading : static_cast<double>(r.welcome.spawn_heading), t0);
+            double start[3];
+            double heading = r.seat_known ? r.seat_heading : static_cast<double>(r.welcome.spawn_heading);
+            std::memcpy(start, r.seat_known ? r.seat_pos : r.welcome.spawn_pos, sizeof(start));
+            if (cfg.has_at) at_start(cfg.at, start, &heading);
+            r.flight.start(formation ? Script::Straight : cfg.script, start, heading, t0);
             last_t = t0;
             flying = true;
             fly_start = wall;
@@ -908,10 +920,7 @@ BotResult run_bot(const BotConfig& cfg) {
                         vel[2] = 0;
                     }
                     LaunchScript shot = cfg.launch;
-                    if (cfg.world_join && !cfg.world_tag && r.seat_known) {  // a lobby pilot has its seat already
-                        shot.shooter_a = r.seat_a;
-                        shot.shooter_b = r.seat_b;
-                    }
+                    r.seat_shooter(&shot);
                     if (ready && r.pick_station(&shot)) {
                         const WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, at, vel, hdg);
                         if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) ++res.launches_sent;
@@ -922,6 +931,28 @@ BotResult run_bot(const BotConfig& cfg) {
                               w.target_kind ? at_key : "none ",
                               static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b), at[0], at[1], at[2]);
                     }
+                }
+                if (cfg.claim.on && next_claim_launch < 0) next_claim_launch = target + cfg.claim.every;
+                if (cfg.claim.on && target >= next_claim_launch) {
+                    next_claim_launch += cfg.claim.every;
+                    LaunchScript shot = claim_launch(cfg.claim, cfg.launch);
+                    r.seat_shooter(&shot);
+                    WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, m.pos, m.vel, m.ang[1]);
+                    w.weapon_id = kClaimWeaponId;
+                    if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) {
+                        ++res.launches_sent;
+                        claims_due.emplace_back(target + kClaimDelay, w);
+                        r.say("bot: claim launch %u: %s at P%u.%u", static_cast<unsigned>(launch_seq), w.weapon,
+                              static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b));
+                    }
+                }
+                while (!claims_due.empty() && target >= claims_due.front().first) {
+                    const HitMsg h = claim_hit(cfg.claim, claims_due.front().second, ++claim_seq);
+                    claims_due.pop_front();
+                    if (r.post(buf, encode_hit(h, WorldType::HitClaim, buf, sizeof(buf)), kChannelReliable, false))
+                        ++res.claims_sent;
+                    r.say("bot: hit claim %u: P%u.%u, %u J", static_cast<unsigned>(h.seq), static_cast<unsigned>(h.target_a),
+                          static_cast<unsigned>(h.target_b), static_cast<unsigned>(h.energy));
                 }
                 // The other receivers step with the send tick (their stats need a shown path).
                 for (int id = 0; id < kSources; ++id) {
