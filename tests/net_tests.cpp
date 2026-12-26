@@ -156,6 +156,7 @@
 #include "net/world_proto.h"
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
+#include "net/ai_launch_logic.h"
 #include "net/launch_book.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
@@ -9286,6 +9287,58 @@ void serve_run_for(ServeClient& c, double seconds, F done) {
     for (const double until = ClientCore::wall_now() + seconds; ClientCore::wall_now() < until && !done();) {
         c.step();
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+void ai_launch_tests() {
+    tprintf("ai launches: which ones the host sends\n");
+    {
+        AiLaunchGate g;
+        expect(g.check({true, 1, true, 200000.0}, 0) == AiLaunch::Send, "ai launch: a guided one is sent at any distance");
+        expect(g.check({true, 1, false, 100.0}, 0) == AiLaunch::NoKey, "ai launch: no key, not sent");
+        expect(g.check({true, 7, true, 100.0}, 0) == AiLaunch::Cruise, "ai launch: a cruise missile is not sent");
+        expect(g.check({false, 0, true, 40001.0}, 0) == AiLaunch::TooFar, "ai launch: a bomb beyond 40 km is not");
+        expect(g.check({false, 0, true, 40000.0}, 0) == AiLaunch::Send, "ai launch: a bomb at 40 km is sent");
+    }
+    const AiLaunchIn rocket{false, 2, true, 1000.0}, missile{true, 1, true, 1000.0};
+    {
+        AiLaunchGate g;
+        bool all = true;
+        for (int i = 0; i < 30; ++i) all = g.check(rocket, 5.0) == AiLaunch::Send && all;
+        expect(all, "ai launch: 30 rockets in one second are sent");
+        expect(g.check(rocket, 5.0) == AiLaunch::TooMany, "ai launch: the 31st is not");
+        expect(g.check(missile, 5.0) == AiLaunch::Send, "ai launch: a guided one right after is still sent");
+        expect(g.check(rocket, 6.1) == AiLaunch::Send, "ai launch: a second later a rocket is sent again");
+    }
+    {
+        AiLaunchGate g;
+        for (int i = 0; i < 30; ++i) g.check(rocket, 100.0);
+        expect(g.check(rocket, 5.0) == AiLaunch::Send, "ai launch: a clock that goes back starts the limit again");
+    }
+    {
+        AiLaunchGate g;
+        for (int i = 0; i < 31; ++i) g.check(rocket, 5.0);
+        g.check(missile, 5.0);
+        g.check(rocket, 6.1);
+        const AiLaunchCounts c = g.counts();
+        expect(c.total == 33 && c.sent == 32 && c.too_many == 1 && c.no_key == 0 && c.cruise == 0 && c.too_far == 0,
+               "ai launch: the counts match the calls");
+        g.check({true, 1, false, 100.0}, 7.0);
+        g.check({true, 7, true, 100.0}, 7.0);
+        g.check({false, 0, true, 50000.0}, 7.0);
+        const AiLaunchCounts left = g.counts();
+        expect(left.total == 36 && left.sent == 32 && left.no_key == 1 && left.cruise == 1 && left.too_far == 1,
+               "ai launch: those left out are counted by reason");
+        expect(left.peak_per_second == 32, "ai launch: the peak is the calls in one whole second, sent or not");
+        g.reset();
+        const AiLaunchCounts z = g.counts();
+        expect(z.total == 0 && z.sent == 0 && z.no_key == 0 && z.cruise == 0 && z.too_far == 0 && z.too_many == 0 &&
+                   z.peak_per_second == 0,
+               "ai launch: reset clears the counts");
+        for (int i = 0; i < 30; ++i) g.check(rocket, 8.0);
+        g.reset();
+        expect(g.check(rocket, 8.0) == AiLaunch::Send, "ai launch: reset clears the limit too");
+        // NEXT
     }
 }
 
@@ -25061,6 +25114,7 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
