@@ -7,7 +7,10 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 ## What lives where
 
 - **Tickets:** GitHub issues, with their comments, labels, milestone and blocking links.
-- **Specs, maps, test checklists and long findings:** markdown files in `../lazy-sf2-recon/issues/<feature-slug>/` (the spec is `spec.md`), committed there on a branch, not on its `master`. Link them from the issue.
+- **Specs, plans and test checklists:** comments on their issue, one comment each, starting with a heading that says what it is (`# Spec`, `# Plan`). Edit the comment when it changes; don't post a second version. Link the current ones from the issue's body or its latest status comment. Never add them as files to either repo.
+- **Findings about the game:** the knowledge base and notes in `../lazy-sf2-recon` (`kb/`, `recon-notes.md`, `network-recon.md`), committed there on a branch. Link them from the issue.
+- **Order of work:** the milestones, and the pinned issue "Roadmap".
+- **Files in `../lazy-sf2-recon/issues/`** are from before 2026-12-26 and stay as history. Don't add new ones.
 - **Tickets from before 2026-12-24:** files at `../lazy-sf2-recon/issues/<feature-slug>/issues/<NN>-<slug>.md`. The resolved ones stay as history; the ones that were open hold a link to their issue. Don't add new ones.
 
 ## Conventions
@@ -16,7 +19,8 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 - **Create:** `gh issue create -R LazyWorksZA/lazy-sf2-recon --title "..." --body-file <file> --label bug --label needs-triage`. Write the body to a file first: Windows paths get mangled in a shell string.
 - **Read:** `gh issue view <n> -R LazyWorksZA/lazy-sf2-recon --json number,title,body,labels,milestone,comments`. The agent brief is usually in a comment.
 - **List:** `gh issue list -R LazyWorksZA/lazy-sf2-recon --state open`, with `--label` or `--milestone` as needed.
-- **Comment:** `gh issue comment <n> -R LazyWorksZA/lazy-sf2-recon --body-file <file>`
+- **Comment:** `gh issue comment <n> -R LazyWorksZA/lazy-sf2-recon --body-file <file>`. A comment holds at most 65,536 characters.
+- **Read or edit one comment** (a spec or plan): `gh api repos/LazyWorksZA/lazy-sf2-recon/issues/comments/<id> --jq .body`, and `gh api --method PATCH repos/LazyWorksZA/lazy-sf2-recon/issues/comments/<id> -F body=@<file>`. The id is the number at the end of its link.
 - **Change the state:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-label "..." --remove-label "..."`
 - **Blocking:** GitHub's issue dependencies: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<n>/dependencies/blocked_by -F issue_id=<id>`. `<id>` is the blocker's database id (`gh api repos/LazyWorksZA/lazy-sf2-recon/issues/<blocker> --jq .id`), not its number.
 - **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met.
@@ -29,7 +33,7 @@ No.
 
 ## When a skill says "publish to the issue tracker"
 
-Create an issue as above. A spec goes into a file, with an issue that links it.
+Create an issue as above. A spec or plan goes into a comment on its issue, also when a skill names a file path for it.
 
 ## When a skill says "fetch the relevant ticket"
 
