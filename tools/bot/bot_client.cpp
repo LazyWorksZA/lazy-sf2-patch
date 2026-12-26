@@ -264,8 +264,12 @@ struct Runner {
                 seat_a = ss.pose.a;
                 seat_b = ss.pose.b;
                 seat_known = true;
-                say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there", static_cast<unsigned>(ss.seat),
-                    seat_pos[0], seat_pos[1], seat_pos[2]);
+                if (cfg.has_at)
+                    say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; --at overrides it: flying round (%.0f, %.0f)",
+                        static_cast<unsigned>(ss.seat), seat_pos[0], seat_pos[1], seat_pos[2], cfg.at[0], cfg.at[1]);
+                else
+                    say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there",
+                        static_cast<unsigned>(ss.seat), seat_pos[0], seat_pos[1], seat_pos[2]);
             }
         } else if (wt == static_cast<uint8_t>(WorldType::WorldEnd)) {
             WorldEndMsg we{};
@@ -1000,6 +1004,7 @@ BotResult run_bot(const BotConfig& cfg) {
     res.offset = r.clock.offset();
     res.best_rtt = r.clock.best_rtt();
     res.clock_resets = r.clock.resets();
+    if (!claims_due.empty()) r.say("bot: %zu pending claim(s) not sent: the flight ended first", claims_due.size());
 
     if (cfg.drop) {
         r.say("bot: --drop: leaving without Bye");

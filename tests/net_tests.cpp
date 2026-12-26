@@ -13630,8 +13630,16 @@ void bot_base_tests() {
         bot::ClaimScript c;
         bot::parse_claim("P,4,77,Mk82,5e8,0.5", &c);
         const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
         const BotSession r = run_bot_session(bot::Script::Straight, 20.0, 3.4, 0, 0, 0, false, 0.0, {}, &stores,
-                                             [&](bot::BotConfig& b) { b.claim = c; });
+                                             [&](bot::BotConfig& b) {
+                                                 b.claim = c;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        const std::string unsent = "bot: " + std::to_string(r.res.launches_sent - r.res.claims_sent) +
+                                   " pending claim(s) not sent: the flight ended first";
+        expect(r.res.launches_sent > r.res.claims_sent && std::count(lines.begin(), lines.end(), unsent) == 1,
+               "loopback: claims still pending at the end are counted in the log");
         bool launch_ok = !r.launches.empty();
         for (const WeaponLaunchMsg& w : r.launches)
             launch_ok = launch_ok && !std::strcmp(w.weapon, "Mk82") && w.target_kind == 3 && w.target_a == 4 && w.target_b == 77 &&
@@ -13661,8 +13669,19 @@ void bot_base_tests() {
     }
     for (const bool seat : {false, true}) {  // --at: the flight is there, from the Welcome's place or a seat's
         const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
         const BotSession r = run_bot_session(bot::Script::Orbit, 20.0, 1.5, 0, 0, 0, false, 0.0, {}, seat ? &stores : nullptr,
-                                             [](bot::BotConfig& b) { bot::parse_at("250000,-400000", b.at); b.has_at = true; });
+                                             [&](bot::BotConfig& b) {
+                                                 bot::parse_at("250000,-400000", b.at);
+                                                 b.has_at = true;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        if (seat)
+            expect(std::any_of(lines.begin(), lines.end(), [](const std::string& l) {
+                       return l.find("our seat") != std::string::npos &&
+                              l.find("--at overrides it: flying round (250000, -400000)") != std::string::npos;
+                   }),
+                   "loopback: the seat's log line says --at overrides its position");
         bool there = r.states.size() > 10;
         for (const StateMsg& s : r.states)
             there = there && std::hypot(s.pos[0] - 250000.0, s.pos[1] + 400000.0) < 2000.0 &&

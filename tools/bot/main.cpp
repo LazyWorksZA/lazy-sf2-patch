@@ -96,7 +96,7 @@ void usage() {
         "places are fine, up to 8,000 km), at 3,000 m and 220 m/s, about 1.75 km from it. It implies --script orbit.\n"
         "--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S (--lobby or --world-join) launches WEAPON unguided at that object\n"
         "every EVERY_S s and 2 s later claims the hit: a blast of ENERGY_J joules and 30 m radius at the object. The host\n"
-        "takes it from within 40 km of the object (use --at), up to 5e9 J.\n"
+        "takes it from within 40 km of the object (use --at). ENERGY_J is whole joules, 1 to 4294967295.\n"
         "--placed AREA,INDEX,VALUE,AT_S (--serve, --serve-lobby; may be repeated) sends that building's damage VALUE\n"
         "(0..100) once, AT_S seconds after the client's Welcome. A --hit on P is addressed to the object, but the game's\n"
         "client applies only hits on its own jet, so it drops it.\n"
