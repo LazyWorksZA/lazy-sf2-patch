@@ -949,6 +949,10 @@ void missile_blast_track(const void* missile, net::LaunchRole role, bool guided,
 void missile_blast_forget(const void* missile);
 /// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
 uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
+/// <summary>A joined pilot's laser weapon keeps its target (laser_target.cpp). install and remove go with the weapon
+/// tracker's hooks on MissileObject.dll.</summary>
+void laser_target_install(HMODULE missile_object);
+void laser_target_remove(HMODULE missile_object);
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
 /// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>

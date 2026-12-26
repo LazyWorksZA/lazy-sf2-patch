@@ -218,6 +218,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/damage_sync.cpp
     src/hooks/weapon_net.cpp
     src/hooks/missile_blast.cpp
+    src/hooks/laser_target.cpp
     src/hooks/remote_avatar.cpp
     src/hooks/remote_ground.cpp
     src/hooks/remote_wheels.cpp

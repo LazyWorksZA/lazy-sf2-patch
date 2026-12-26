@@ -168,6 +168,7 @@ void remove_weapon_hooks(HMODULE base) {
         mp_hook_remove(L"MissileObject.dll", base, at_rva(base, rva));  // not created is expected
     }
     missile_blast_remove(base);
+    laser_target_remove(base);
 }
 
 // True if base is still the loaded MissileObject.dll image (not freed, not replaced by another DLL).
@@ -199,7 +200,10 @@ bool install_for(HMODULE m) {
     ok = ok && mp_hook_create(L"MissileObject.dll", m, at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
                               reinterpret_cast<void**>(&o_Dtor), "MissileObject dtor");
     if (!ok) remove_weapon_hooks(m);
-    if (ok) missile_blast_install(m);  // the build is checked by our caller; the tracker stands without it
+    if (ok) {  // the build is checked by our caller; the tracker stands without these
+        missile_blast_install(m);
+        laser_target_install(m);
+    }
     return ok;
 }
 

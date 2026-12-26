@@ -161,6 +161,7 @@
 #include "hooks/placed_keys.h"
 #include "hooks/building_logic.h"
 #include "hooks/remote_wheels_logic.h"
+#include "hooks/laser_target_logic.h"
 #include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
@@ -12601,6 +12602,71 @@ struct FakeStructure {
     bool clear_object() { calls += "clear "; return clear_ok; }
 };
 
+void laser_target_tests() {
+    tprintf("lending an avatar the target of its laser weapon\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    const LaserFacts all{true, 7u, true, true, 0x10u, 0x10u, true, true};
+    expect(laser_lend(all), "laser lend: all conditions hold");
+    {
+        LaserFacts f = all;
+        f.target_object = false;
+        expect(!laser_lend(f), "laser lend: no target object");
+    }
+    {
+        LaserFacts f = all;
+        f.target_id = 0xffffffffu;
+        expect(!laser_lend(f), "laser lend: target id -1");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter = false;
+        expect(!laser_lend(f), "laser lend: no shooter");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter_aircraft = false;
+        expect(!laser_lend(f), "laser lend: the shooter is not an aircraft");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter_flags = 0x20u;
+        expect(!laser_lend(f), "laser lend: the shooter is not REMOTEOBJECT");
+    }
+    {
+        LaserFacts f = all;
+        f.remote_mask = 0;
+        expect(!laser_lend(f), "laser lend: mask not read yet");
+    }
+    {
+        LaserFacts f = all;
+        f.ai = false;
+        expect(!laser_lend(f), "laser lend: no AI");
+    }
+    {
+        LaserFacts f = all;
+        f.ai_aircraft = false;
+        expect(!laser_lend(f), "laser lend: the AI is not the aircraft AI");
+    }
+    {
+        uint32_t field = 0xffffffffu;
+        const uint32_t first = laser_lend_field(field, 7u);
+        expect(field == 7u, "laser lend: the first bomb sees its own target");
+        laser_restore_field(field, 7u, first);
+        const uint32_t second = laser_lend_field(field, 9u);
+        expect(field == 9u, "laser lend: the second bomb sees its own target");
+        laser_restore_field(field, 9u, second);
+        expect(field == 0xffffffffu, "laser lend: the field ends at its old value");
+    }
+    {
+        uint32_t field = 3u;
+        const uint32_t old = laser_lend_field(field, 7u);
+        field = 12u;  // the original set another target
+        laser_restore_field(field, 7u, old);
+        expect(field == 12u, "laser lend: a target the game set is not overwritten");
+    }
+    // next laser case
+}
+
 void building_logic_tests() {
     tprintf("showing the damage of structures\n");
     using LazyWorks::SF2Patch::hooks::PlacedShow;
@@ -24341,6 +24407,7 @@ const Group kGroups[] = {
     LZ_GROUP(world_end_tests, 1, 0),
     LZ_GROUP(world_end_applies_tests, 1, 0),
     LZ_GROUP(building_wire_tests, 2, 0),
+    LZ_GROUP(laser_target_tests, 1, 0),
     LZ_GROUP(esc_gate_tests, 1, 0),
     LZ_GROUP(seat_takeover_tests, 1, 0),
     LZ_GROUP(handover_tests, 1, 0),
