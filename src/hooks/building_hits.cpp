@@ -36,8 +36,8 @@ constexpr int kMaxAreas = 8192, kMaxStructures = 4096;
 constexpr uint64_t kLoggedStructures = 5;  // claims that also name a structure, to compare the two PCs
 
 double wall_s() { return static_cast<double>(GetTickCount64()) / 1000.0; }
-// The wire's units of 10 J, and megajoules for the log.
-double joules(const net::BuildingHitMsg& m) { return m.energy_10j * 10.0; }
+// The wire's units of 100 J, and megajoules for the log.
+double joules(const net::BuildingHitMsg& m) { return m.energy_100j * net::kBuildingEnergyUnit; }
 double megajoules(const net::BuildingHitMsg& m) { return joules(m) / 1.0e6; }
 
 struct Area {
@@ -246,7 +246,7 @@ void claim_blast(const void* msn, const double* at, float energy, float radius2,
             return;
         }
     }
-    m.energy_10j = to_u32(energy / 10.0);
+    m.energy_100j = to_u32(energy / net::kBuildingEnergyUnit);
     m.radius2 = to_u32(static_cast<double>(radius2) * 1.0e4);
     m.warhead = static_cast<uint8_t>(warhead < 0x100 ? warhead : 0);
     m.area = m.index = 0xffff;
@@ -262,7 +262,7 @@ void claim_round(const void* msn, uint32_t id, float energy, uint32_t shooter, u
     Structure s;
     if (!structure_at(msn, m.area, m.index, &s) || !s.damageable) return;
     m.kind = 1;
-    m.energy_10j = to_u32(energy / 10.0);
+    m.energy_100j = to_u32(energy / net::kBuildingEnergyUnit);
     send_claim(m, msn, s.centre);
 }
 

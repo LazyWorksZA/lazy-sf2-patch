@@ -83,7 +83,7 @@ inline bool blast_reaches_box(const double rel[3], const double half[3], double 
 
 /// <summary>What a joined pilot's hit on a building may plausibly be.</summary>
 struct BuildingLimits {
-    double energy_max = 2.0e10;         // joules: a 2,000 lb bomb at Weapon Effectiveness 0 is four times its stock energy
+    double energy_max = 2.0e11;         // joules: 42 MJ per kg, four times at Weapon Effectiveness 0; the largest stock store (907 kg) is 152 GJ
     double shell_energy_max = 5.0e7;    // a cannon shell's blast
     double radius_max = 500.0;          // metres
     double range_max = 40000.0;         // from the pilot's jet to the hit: a bomb or rocket
@@ -105,7 +105,7 @@ inline net::HitVerdict check_building_hit(const net::BuildingHitMsg& m, double s
         for (const int32_t p : m.pos)
             if (!(std::fabs(p / 100.0) <= l.world_max)) return net::HitVerdict::BadPlace;
     const double energy_max = m.kind == 1 ? hit.energy_max : gun ? l.shell_energy_max : l.energy_max;
-    if (!(m.energy_10j * 10.0 <= energy_max)) return net::HitVerdict::TooMuchEnergy;
+    if (!(m.energy_100j * net::kBuildingEnergyUnit <= energy_max)) return net::HitVerdict::TooMuchEnergy;
     if (!(std::sqrt(m.radius2 / 1.0e4) <= l.radius_max)) return net::HitVerdict::TooWide;
     const double range = gun ? l.gun_range_max : m.launch_seq != 0 ? l.guided_range_max : l.range_max;
     if (!(shooter_dist <= range)) return net::HitVerdict::TooFar;

@@ -976,7 +976,7 @@ BotResult run_bot(const BotConfig& cfg) {
                     buildings_due.pop_front();
                     if (r.post(buf, encode(h, buf, sizeof(buf)), kChannelReliable, false)) ++res.claims_sent;
                     r.say("bot: building claim %u: at (%.0f, %.0f, %.0f), %.2f MJ", static_cast<unsigned>(h.seq),
-                          h.pos[0] / 100.0, h.pos[1] / 100.0, h.pos[2] / 100.0, h.energy_10j / 1.0e5);
+                          h.pos[0] / 100.0, h.pos[1] / 100.0, h.pos[2] / 100.0, h.energy_100j * net::kBuildingEnergyUnit / 1.0e6);
                 }
                 // The other receivers step with the send tick (their stats need a shown path).
                 for (int id = 0; id < kSources; ++id) {

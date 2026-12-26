@@ -13191,7 +13191,7 @@ void building_logic_tests() {
         using LazyWorks::SF2Patch::hooks::check_building_hit;
         BuildingHitMsg mk82{};
         mk82.weapon = static_cast<uint16_t>(kHitStoreBit | 7);
-        mk82.energy_10j = 50'000'000;  // 500 MJ
+        mk82.energy_100j = 5'000'000;  // 500 MJ
         mk82.radius2 = 36'000'000;  // 60 m, in cm^2
         mk82.pos[0] = 1'000'000;
         const auto verdict = [](const BuildingHitMsg& m, double dist) {
@@ -13199,11 +13199,18 @@ void building_logic_tests() {
             return check_building_hit(m, dist, rate, 1.0);
         };
         expect(verdict(mk82, 3000.0) == HitVerdict::Ok, "claim: a Mk82 from 3 km is accepted");
+        // 42 MJ per kg, and Weapon Effectiveness 0 multiplies it by 4: an M117 is 30.7 GJ, a Mk84 72.1 GJ, and the
+        // largest stock store (907 kg) 152.4 GJ.
         BuildingHitMsg huge = mk82;
-        huge.energy_10j = 1'500'000'000;  // 15 GJ: a 2,000 lb bomb at Weapon Effectiveness 0 is over 4.29 GJ
-        const bool big = verdict(huge, 3000.0) == HitVerdict::Ok;
-        huge.energy_10j = 3'000'000'000u;  // 30 GJ
-        expect(big && verdict(huge, 3000.0) == HitVerdict::TooMuchEnergy, "claim: 15 GJ passes, 30 GJ is too much");
+        huge.energy_100j = 307'000'000;  // 30.7 GJ, an M117
+        const bool m117 = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 721'000'000;  // 72.1 GJ, a Mk84
+        const bool mk84 = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 1'524'000'000;  // 152.4 GJ, the largest stock store
+        const bool largest = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 2'500'000'000u;  // 250 GJ
+        expect(m117 && mk84 && largest && verdict(huge, 3000.0) == HitVerdict::TooMuchEnergy,
+               "claim: 30.7 GJ, 72.1 GJ and 152.4 GJ pass; 250 GJ is too much");
         BuildingHitMsg wide = mk82;
         wide.radius2 = 3'600'000'000u;  // 600 m
         expect(verdict(wide, 3000.0) == HitVerdict::TooWide, "claim: a radius of 600 m is too wide");
@@ -13215,7 +13222,7 @@ void building_logic_tests() {
         BuildingHitMsg gun = mk82;
         gun.kind = 1;
         gun.weapon = 3;
-        gun.energy_10j = 20'000;  // 200 kJ
+        gun.energy_100j = 2'000;  // 200 kJ
         gun.radius2 = 0;
         expect(verdict(gun, 4000.0) == HitVerdict::Ok && verdict(gun, 6000.0) == HitVerdict::TooFar,
                "claim: a gun round from 5 km at most");
@@ -13224,12 +13231,12 @@ void building_logic_tests() {
         expect(verdict(shell, 4000.0) == HitVerdict::Ok && verdict(shell, 6000.0) == HitVerdict::TooFar,
                "claim: a cannon shell's blast has a gun's range");
         BuildingHitMsg hot = gun;
-        hot.energy_10j = 500'000;  // 5 MJ
+        hot.energy_100j = 50'000;  // 5 MJ
         expect(verdict(hot, 4000.0) == HitVerdict::TooMuchEnergy, "claim: a gun round has a gun hit's energy limit");
         BuildingHitMsg big_shell = shell;
-        big_shell.energy_10j = 4'000'000;  // 40 MJ
+        big_shell.energy_100j = 400'000;  // 40 MJ
         const bool passes = verdict(big_shell, 100.0) == HitVerdict::Ok;
-        big_shell.energy_10j = 6'000'000;  // 60 MJ
+        big_shell.energy_100j = 600'000;  // 60 MJ
         expect(passes && verdict(big_shell, 100.0) == HitVerdict::TooMuchEnergy, "claim: a cannon shell's blast takes 50 MJ");
         BuildingHitMsg store_round = gun;
         store_round.weapon = mk82.weapon;
@@ -14237,14 +14244,14 @@ void bot_base_tests() {
     {
         bot::BuildingScript g;
         expect(bot::parse_building("3000,-4000.5,12,Mk82,5e8,60,10", &g) && g.on && g.pos[0] == 3000.0 && g.pos[1] == -4000.5 &&
-                   g.pos[2] == 12.0 && g.weapon == "Mk82" && g.energy_10j == 50000000u && g.radius2 == 36000000u && g.every == 10.0,
+                   g.pos[2] == 12.0 && g.weapon == "Mk82" && g.energy_100j == 5000000u && g.radius2 == 36000000u && g.every == 10.0,
                "bot --building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S");
-        expect(bot::parse_building("0,0,0,Mk82,42949672950,655,1", &g) && g.energy_10j == 4294967295u,
+        expect(bot::parse_building("0,0,0,Mk82,429496729500,655,1", &g) && g.energy_100j == 4294967295u,
                "bot --building: the largest energy the field takes");
         for (const char* bad : {"", "1,2,3,Mk82,5e8,60", "1,2,3,Mk82,5e8,60,1,1", "x,2,3,Mk82,5e8,60,1", "1,2,,Mk82,5e8,60,1",
                                 "inf,2,3,Mk82,5e8,60,1", "1,nan,3,Mk82,5e8,60,1", "8000001,2,3,Mk82,5e8,60,1", "1,2,3,,5e8,60,1",
                                 "1,2,3,123456789012345678901234,5e8,60,1", "1,2,3,Mk82,-1,60,1", "1,2,3,Mk82,5e8J,60,1",
-                                "1,2,3,Mk82,inf,60,1", "1,2,3,Mk82,42949672960,60,1", "1,2,3,Mk82,5e8,-1,1",
+                                "1,2,3,Mk82,inf,60,1", "1,2,3,Mk82,429496729600,60,1", "1,2,3,Mk82,5e8,-1,1",
                                 "1,2,3,Mk82,5e8,nan,1", "1,2,3,Mk82,5e8,656,1", "1,2,3,Mk82,5e8,60,0", "1,2,3,Mk82,5e8,60,-1",
                                 "1,2,3,Mk82,5e8,60,inf"}) {
             bot::BuildingScript u;
@@ -14352,7 +14359,7 @@ void bot_base_tests() {
         for (size_t i = 0; i < r.buildings.size(); ++i) {
             const BuildingHitMsg& m = r.buildings[i];
             claim_ok = claim_ok && m.seq == i + 1 && m.kind == 0 && m.launch_seq == 0 && m.weapon == wire && m.warhead == 0 &&
-                       m.energy_10j == 50000000u && m.radius2 == 36000000u && m.area == 0xffff && m.index == 0xffff &&
+                       m.energy_100j == 5000000u && m.radius2 == 36000000u && m.area == 0xffff && m.index == 0xffff &&
                        m.pos[0] == 300000 && m.pos[1] == 0 && m.pos[2] == 1000;
         }
         expect(claim_ok, "loopback: the building claim carries the place, energy and radius");
@@ -15023,7 +15030,7 @@ void building_wire_tests() {
     h.kind = 1;
     h.launch_seq = 7;
     h.weapon = 0x8012;
-    h.energy_10j = 150000;
+    h.energy_100j = 15000;
     h.radius2 = 250000;
     h.warhead = 2;
     h.area = 4;
@@ -15035,7 +15042,7 @@ void building_wire_tests() {
     const size_t n = encode(h, b, sizeof(b));
     BuildingHitMsg r{};
     expect(n == 40 && peek_world_type(b, n) == 49 && decode(b, n, r) == Status::Ok && r.peer == 3 && r.seq == 0xbeef &&
-               r.kind == 1 && r.launch_seq == 7 && r.weapon == 0x8012 && r.energy_10j == 150000 && r.radius2 == 250000 &&
+               r.kind == 1 && r.launch_seq == 7 && r.weapon == 0x8012 && r.energy_100j == 15000 && r.radius2 == 250000 &&
                r.warhead == 2 && r.area == 4 && r.index == 0x1234 && r.pos[0] == 100 && r.pos[1] == -200 &&
                r.pos[2] == 30000000 && r.reserved == 0,
            "BuildingHit: 40 bytes, type 49, every field survives");
@@ -15043,6 +15050,14 @@ void building_wire_tests() {
     BuildingHitMsg bad = h;
     bad.kind = 2;
     expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType, "BuildingHit: kind 2 is refused");
+    {
+        BuildingHitMsg store{};
+        store.energy_100j = 1'524'000'000;  // 152.4 GJ, the largest stock store at Weapon Effectiveness 0
+        BuildingHitMsg back{};
+        const size_t nb = encode(store, b, sizeof(b));
+        expect(nb == 40 && decode(b, nb, back) == Status::Ok && std::fabs(back.energy_100j * 100.0 - 152.4e9) <= 100.0,
+               "BuildingHit: 152.4 GJ round-trips to within one unit of 100 J");
+    }
 
     LogEntryMsg e{};
     e.event = 2;
