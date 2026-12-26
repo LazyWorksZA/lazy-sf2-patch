@@ -452,10 +452,13 @@ struct Serve {
         }
         if (host_t < launch_next) return;
         launch_next += cfg.launch.every;
+        if (cfg.launch.shooter.on && !c.got_state) return;  // nothing to point at yet
         const Flight::Sample f = flight.sample();
         LaunchScript l = cfg.launch;
         l.shooter_b = static_cast<uint16_t>(cfg.host_member);
-        const WeaponLaunchMsg m = scripted_launch(l, ++launch_seq, host_t, f.pos, f.vel, f.ang[1]);
+        ++launch_seq;
+        const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t, c.last_pos)
+                                               : scripted_launch(l, launch_seq, host_t, f.pos, f.vel, f.ang[1]);
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.launches_sent;

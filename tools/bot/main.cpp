@@ -34,12 +34,13 @@ void usage() {
         "            [--hit A|G,SLOT,MEMBER,EVERY_S | --hit P,AREA,INDEX,EVERY_S] [--placed AREA,INDEX,VALUE,AT_S ...]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
-        "            [--launch-effectiveness 0|1|2]]\n"
+        "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
+        "            [--launch WEAPON,GUIDED,KIND,A,B,EVERY_S [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
@@ -87,6 +88,8 @@ void usage() {
         "host's avatar drops its own store; with none, nothing is released.\n"
         "--launch-effectiveness 0|1|2 is the Weapon Effectiveness the bot's launches carry (default 2); a host with\n"
         "\"Pilots use my difficulty\" on replaces it with its own.\n"
+        "--launch-shooter G|P|A,A,B,X,Y,Z (--serve, --serve-lobby; needs --launch) makes the launch that object's instead of\n"
+        "the jet's: without a station, from X,Y,Z (m) towards the client's jet at 50 m/s. Such is a launch by the AI.\n"
         "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
@@ -418,7 +421,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -599,6 +602,8 @@ int main(int argc, char** argv) {
             double n = 0;
             ok = to_double(v, &n) && (n == 0 || n == 1 || n == 2);
             launch.effectiveness = ok ? static_cast<int>(n) : 2;
+        } else if (a == "--launch-shooter" && (v = val())) {
+            ok = bot::parse_launch_shooter(v, &launch);
         } else if (a == "--launch-from" && (v = val())) {
             launch.from = v;
         } else if (a == "--seat-state") {
@@ -671,6 +676,11 @@ int main(int argc, char** argv) {
     }
     if (effectiveness_given && !launch.on) {
         std::printf("--launch-effectiveness needs --launch\n");
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::launch_shooter_error(launch.shooter.on, launch.on, serve)) {
+        std::printf("%s\n", why);
         usage();
         return 1;
     }

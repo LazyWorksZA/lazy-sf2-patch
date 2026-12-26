@@ -9439,6 +9439,41 @@ void launch_relay_tests() {
 
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
+    {  // --launch-shooter: the launch is by that object, from its place, towards the client's jet
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AIM-9M,1,A,1,0,0.5", &s.cfg.launch);
+        // About 1,000 km west of and below the client's jet: the launch points east, 45 degrees up.
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-shooter)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WeaponLaunchMsg> got;
+        WorldPacket wp[8];
+        serve_run_for(c, 5.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WeaponLaunchMsg m{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) got.push_back(m);
+            }
+            return !got.empty();
+        });
+        s.finish();
+        c.core.stop();
+        const WeaponLaunchMsg m = got.empty() ? WeaponLaunchMsg{} : got.front();
+        expect(m.shooter_kind == 2 && m.shooter_a == 12 && m.shooter_b == 3 && m.station == 0xff,
+               "loopback: --launch-shooter names the shooter, without a station");
+        expect(m.target_kind == 1 && m.target_a == 1 && m.target_b == 0 && (m.flags & kLaunchGuided),
+               "loopback: ... at --launch's target");
+        expect(m.pos[0] == -99500000 && m.pos[1] == 600000 && m.pos[2] == -99750000, "loopback: ... from the given place");
+        expect(std::abs(m.ang[0] - 8192) < 60 && std::abs(m.ang[1] - 16384) < 60 && m.ang[2] == 0,
+               "loopback: ... pointing at the client's jet");
+        expect(m.bvel[0] == 0 && m.bvel[1] == 1000 && m.bvel[2] == 0 && std::abs(m.wvel[0] - 707) < 8 &&
+                   std::abs(m.wvel[1]) < 8 && std::abs(m.wvel[2] - 707) < 8,
+               "loopback: ... at 50 m/s");
+    }
     {  // a start position, and a 1 s pause 2 s after the jet starts
         ServeRun s;
         s.cfg.script = bot::Script::Orbit;
@@ -14315,6 +14350,27 @@ void bot_base_tests() {
             u.weapon = "keep";
             expect(!bot::parse_launch(bad, &u) && !u.on && u.weapon == "keep", bad);
         }
+    }
+    {
+        bot::LaunchScript l;
+        expect(bot::parse_launch_shooter("G,12,3,1000,-2000.5,30", &l) && l.shooter.on && l.shooter.kind == 2 &&
+                   l.shooter.a == 12 && l.shooter.b == 3 && l.shooter.pos[0] == 1000.0 && l.shooter.pos[1] == -2000.5 &&
+                   l.shooter.pos[2] == 30.0,
+               "bot --launch-shooter G,A,B,X,Y,Z");
+        expect(bot::parse_launch_shooter("P,4,77,0,0,0", &l) && l.shooter.kind == 3 &&
+                   bot::parse_launch_shooter("A,3,1,0,0,0", &l) && l.shooter.kind == 1,
+               "bot --launch-shooter: P is a base object, A an aircraft");
+        for (const char* bad : {"", "G,1,2,1,2", "G,1,2,1,2,3,4", "N,1,2,1,2,3", "Q,1,2,1,2,3", "G,65536,2,1,2,3",
+                                "G,1,x,1,2,3", "G,1,2,1,,3", "G,1,2,inf,2,3", "G,1,2,1,2,3m", "G,1,2,8000001,2,3"}) {
+            bot::LaunchScript u;
+            u.shooter.a = 7;
+            expect(!bot::parse_launch_shooter(bad, &u) && !u.shooter.on && u.shooter.a == 7, bad);
+        }
+        expect(!bot::launch_shooter_error(true, true, true) && !bot::launch_shooter_error(false, false, false),
+               "bot --launch-shooter: fine with --serve and --launch, and nothing to say without it");
+        expect(bot::launch_shooter_error(true, false, true) != nullptr, "bot --launch-shooter needs --launch");
+        expect(bot::launch_shooter_error(true, true, false) != nullptr, "bot --launch-shooter is for a host, not a client");
+        // NEXT-SHOOTER
     }
     {
         bot::ClaimScript c;
