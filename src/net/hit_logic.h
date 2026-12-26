@@ -31,7 +31,7 @@ inline const char* hit_verdict_name(HitVerdict v) {
         case HitVerdict::SelfShooter: return "the claimer names itself as the shooter";
         case HitVerdict::OwnTarget: return "the claimer is the target";
         case HitVerdict::ShooterTarget: return "the target is the shooter, whose own copy takes it";
-        case HitVerdict::HostFlies: return "the host flew that missile itself";
+        case HitVerdict::HostFlies: return "another PC flew that missile itself";
         case HitVerdict::UsedUp: return "that launch has no hits left";
         case HitVerdict::TooWide: return "the blast radius too large";
         case HitVerdict::BadPlace: return "not a place in the world";

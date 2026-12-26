@@ -9908,6 +9908,16 @@ void launch_book_tests() {
                    book.take_blast(33, 42, 20.0, &local) == HitVerdict::Ok && local == 33,
                "book: the 33rd launch replaces the oldest");
     }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, true, true, 10.0);
+        for (int i = 0; i < LaunchBook::kLaunches; ++i) book.note(static_cast<uint16_t>(i + 2), 43, 18, false, false, 10.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::Ok,
+               "book: a volley of rockets does not push out a guided missile in flight");
+    }
+    expect(std::string(hit_verdict_name(HitVerdict::HostFlies)) == "another PC flew that missile itself",
+           "claims: HostFlies also covers a launch at another pilot's jet");
 }  // launch book
 
 void own_blast_tests() {
