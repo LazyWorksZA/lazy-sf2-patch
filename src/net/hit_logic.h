@@ -49,9 +49,8 @@ struct HitLimits {
     double burst = 60.0;        // ... and at once
 };
 
-/// <summary>A bomb or rocket: a big warhead (42 MJ per kg of explosive, four times at Weapon Effectiveness 0; the largest
-/// stock store, 907 kg, then has 152 GJ), a shooter far from the impact, a blast centre up to the wire's 327 m from the
-/// target.</summary>
+/// <summary>A bomb or rocket: a big warhead (see kHitEnergyUnit), a shooter far from the impact, a blast centre up to the
+/// wire's 327 m from the target.</summary>
 inline HitLimits store_limits() {
     HitLimits l;
     l.energy_max = 2.0e11;
