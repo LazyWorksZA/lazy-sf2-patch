@@ -806,6 +806,17 @@ int host_avatar_slot(const void* obj);
 void* host_avatar_object(int slot);
 bool host_world_send_to(int slot, const uint8_t* data, size_t len, bool reliable);
 bool host_world_active();
+/// <summary>Bases wake for every player's jet (base_wake.cpp). The hook is SingleMission's per-area update, which runs on
+/// the game's worker threads; world_sync.cpp installs it on a host.</summary>
+using AreaUpdate_t = void(__fastcall*)(void* area, void* edx, float dt, int moving);
+extern AreaUpdate_t o_AreaUpdate;
+void __fastcall h_AreaUpdate(void* area, void* edx, float dt, int moving);
+/// <summary>Host, game thread, once a clock step: takes the positions of the active, not parked avatars.</summary>
+void base_wake_tick();
+/// <summary>No jets, and no area woken yet.</summary>
+void base_wake_reset();
+/// <summary>The index of a target area in the mission's array, or -1. SEH-guarded.</summary>
+int world_area_index(const void* msn, const void* area);
 /// <summary>Client (client.cpp): a reliable world message for the host, and whether a shared-world session runs.</summary>
 bool client_world_send(const uint8_t* data, size_t len, bool reliable = true);
 bool client_world_active();

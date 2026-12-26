@@ -183,6 +183,7 @@ Start_t o_Start = nullptr;
 IniGetInt_t o_IniGetInt = nullptr;
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
+HMODULE g_sm_areas = nullptr, g_sm_areas_bad = nullptr;           // guarded by g_hook_lock (the host's area hook)
 HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
 Slot32_t o_Slot32 = nullptr;
@@ -1608,6 +1609,7 @@ int __fastcall h_Start(void* msn) {
     if (guard.closing()) return o_Start(msn);
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
+    base_wake_reset();
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
     if (g_mode == Mode::Off) {
@@ -3573,6 +3575,17 @@ void world_avatar_session_reset() {
     for (bool& h : g_arx_have) h = false;
     for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
+    base_wake_reset();
+}
+
+int world_area_index(const void* msn, const void* area) {
+    const BYTE* arr = nullptr;
+    int count = 0;
+    if (!read_areas_head(msn, &arr, &count) || !arr) return -1;
+    const BYTE* const a = static_cast<const BYTE*>(area);
+    if (a < arr) return -1;
+    const size_t off = static_cast<size_t>(a - arr);
+    return off % kAreaBytes == 0 && off / kAreaBytes < static_cast<size_t>(count) ? static_cast<int>(off / kAreaBytes) : -1;
 }
 
 namespace {
@@ -4777,6 +4790,13 @@ void world_on_modules_loaded() {
     // The damage hooks: on a joined client (the remote block and the hit claims), and on a host that serves its
     // mission (gun hits on the clients' avatars go to their owners).
     if (!g_remote && !(g_mode == Mode::Save && host_configured())) return;
+    // On a host: the bases wake for the joined pilots' jets too.
+    static const HookDef kSmHost[] = {
+        {0x36010, reinterpret_cast<void*>(&h_AreaUpdate), reinterpret_cast<void**>(&o_AreaUpdate),
+         "world: SingleMission area update (bases wake for every jet)", {0x55, 0x8b, 0xec, 0x56, 0x8b, 0xf1, 0xf6, 0x46, 0x10}, 9},
+    };
+    if (g_mode == Mode::Save && host_configured())
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmHost, 1, g_sm_areas, g_sm_areas_bad);
 #define LZ_DMG(K, ARGS, RVA, ...)                                                                         \
     {RVA, reinterpret_cast<void*>(&h_dmg##ARGS<K>), &g_dmg_orig[K], "world: damage block " #K, {__VA_ARGS__}, 9}
     static const HookDef kAo[] = {

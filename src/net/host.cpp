@@ -929,6 +929,7 @@ void on_clock(float dt) {
     g_player_dt = dt;
     void* const player = sim_live_player_object();
     pump(player, now);
+    base_wake_tick();  // with the host's pilot dead too: the joined pilots still fly
     if (player && g_nclients > 0) record_host_state(player, now);
     if (player && g_nclients > 0 && g_tick.due(now)) send_host_state(player, now);
     // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
@@ -981,6 +982,7 @@ bool start_running() {
     for (int s = 0; s < net::kMaxClients; ++s) g_av[s] = Avatar{};
     set_clients(0);
     g_avatar_states.clear();
+    base_wake_reset();
     for (auto& c : g_join_cache) c = JoinCache{};
     std::memset(g_world_behind, 0, sizeof(g_world_behind));
     std::memset(g_newest_gen, 0, sizeof(g_newest_gen));

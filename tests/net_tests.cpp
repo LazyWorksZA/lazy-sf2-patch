@@ -60,6 +60,7 @@
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/blast_logic.h"
+#include "hooks/base_wake_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
 #include "hooks/perf_card.h"
@@ -9774,6 +9775,61 @@ void remote_avatar_tests() {
         expect(!c.done() && c.frames() == 0 && !c.avatar_first(), "frame order: no avatar steps -> no frames, no verdict");
         c.reset();
         expect(!c.done() && c.frames() == 0, "frame order: reset");
+    }
+}
+
+void base_wake_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    tprintf("base wake\n");
+    // An area at 0,0, radius 1,000 m; wake 50,000 m, sleep 100,000 m.
+    const auto step = [](bool moving, bool awake, const h::WakeJet* jets, int n) {
+        return h::area_step(moving, awake, 0, 0, 1000, jets, n, 50000, 100000);
+    };
+    expect(step(true, false, nullptr, 0) == h::AreaStep::Stock && step(true, true, nullptr, 0) == h::AreaStep::Stock,
+           "no jets: stock");
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Wake, "asleep, jet at 40 km: wake");
+    }
+    {
+        const h::WakeJet j[] = {{60000, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Stock, "asleep, jet at 60 km: stock");
+    }
+    {
+        const h::WakeJet j[] = {{50005, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Wake, "asleep, jet 5 m past the wake distance but within the radius term: wake");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(false, false, j, 1) == h::AreaStep::Stock, "the game does not move areas: stock");
+    }
+    {
+        const h::WakeJet j[] = {{60000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold, "awake, jet at 60 km: hold");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold, "awake, jet at 40 km: hold, no second wake step");
+    }
+    {
+        const h::WakeJet j[] = {{120000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Stock, "awake, jet at 120 km: stock");
+    }
+    {
+        const h::WakeJet j[] = {{300000, 0}, {0, 40000}};
+        expect(step(true, false, j, 2) == h::AreaStep::Wake, "two jets, the second near: wake");
+        expect(step(true, true, j, 2) == h::AreaStep::Hold, "two jets, the second near: hold");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold && step(true, true, j, 0) == h::AreaStep::Stock,
+               "the jet gone from the list: the game's own rule again");
+    }
+    {
+        const h::WakeJet at_wake[] = {{50000, 0}}, at_sleep[] = {{100000, 0}};
+        const auto flat = [](bool awake, const h::WakeJet* j) { return h::area_step(true, awake, 0, 0, 0, j, 1, 50000, 100000); };
+        expect(flat(false, at_wake) == h::AreaStep::Stock && flat(true, at_sleep) == h::AreaStep::Hold,
+               "edges as the game has them: wake below the distance, keep up to and at it");
     }
 }
 
@@ -23829,6 +23885,7 @@ const Group kGroups[] = {
     LZ_GROUP(sim_host_clock_tests, 1, 0),
     LZ_GROUP(remote_avatar_tests, 1, 0),
     LZ_GROUP(client_logic_tests, 1, 0),
+    LZ_GROUP(base_wake_tests, 1, 0),
     LZ_GROUP(gameplay_row_splice_tests, 1, 0),
     LZ_GROUP(lobby_splice_tests, 1, 0),
     LZ_GROUP(network_layer_tests, 1, 0),
