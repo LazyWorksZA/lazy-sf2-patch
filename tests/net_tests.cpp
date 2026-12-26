@@ -159,6 +159,7 @@
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
 #include "hooks/placed_keys.h"
+#include "hooks/building_logic.h"
 #include "hooks/remote_wheels_logic.h"
 #include <deque>
 
@@ -12578,6 +12579,79 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+/// Records the calls placed_apply makes, in order.
+struct FakeStructure {
+    bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true;
+    std::string calls;
+    bool write_damage(int v) { calls += "write" + std::to_string(v) + " "; return true; }
+    bool refresh() { calls += "refresh "; return refresh_ok; }
+    bool destroy_building() { calls += "building "; return building_ok; }
+    bool destroy_object() { calls += "object "; return destroy_ok; }
+    bool clear_object() { calls += "clear "; return clear_ok; }
+};
+
+void building_logic_tests() {
+    tprintf("showing the damage of structures\n");
+    using LazyWorks::SF2Patch::hooks::PlacedShow;
+    using LazyWorks::SF2Patch::hooks::placed_show;
+    expect(placed_show(40, 40, false, false) == PlacedShow::Nothing && placed_show(100, 100, true, true) == PlacedShow::Nothing,
+           "placed show: the same value shows nothing");
+    expect(placed_show(0, 40, false, false) == PlacedShow::Refresh, "placed show: 0 to 40 refreshes the model");
+    expect(placed_show(40, 100, false, false) == PlacedShow::DestroyBuilding, "placed show: 40 to 100 without an object destroys the building");
+    expect(placed_show(0, 100, true, false) == PlacedShow::DestroyObject && placed_show(0, 100, true, true) == PlacedShow::DestroyObject,
+           "placed show: 0 to 100 with an object destroys the object, also from a snapshot");
+    expect(placed_show(0, 100, false, true) == PlacedShow::Refresh, "placed show: 0 to 100 in a snapshot without an object only refreshes");
+    expect(placed_show(100, 40, false, false) == PlacedShow::Refresh && placed_show(100, 40, true, false) == PlacedShow::Refresh,
+           "placed show: a lower value from the host refreshes: the host wins");
+    using LazyWorks::SF2Patch::hooks::placed_id;
+    expect(placed_id(5, 3) == 0x40030005u, "placed id: area 5, index 3");
+    using LazyWorks::SF2Patch::hooks::placed_id_split;
+    uint16_t area = 1, index = 2;
+    expect(!placed_id_split(0x00030005u, &area, &index) && area == 1 && index == 2, "placed id: no structure bit, no split");
+    expect(placed_id_split(0x40030005u, &area, &index) && area == 5 && index == 3, "placed id: split gives area and index back");
+    using LazyWorks::SF2Patch::hooks::placed_apply;
+    using LazyWorks::SF2Patch::hooks::PlacedShown;
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::DestroyObject, 100, true, f) == PlacedShown::ObjectDestroyed && f.calls == "object clear write100 ",
+               "placed apply: a destroyed object is forgotten by its record, then the damage is 100");
+    }
+    {
+        FakeStructure f;
+        f.destroy_ok = false;
+        FakeStructure g;
+        g.clear_ok = false;
+        expect(placed_apply(PlacedShow::DestroyObject, 100, true, f) == PlacedShown::NotShown && f.calls == "object " &&
+                   placed_apply(PlacedShow::DestroyObject, 100, true, g) == PlacedShown::NotShown && g.calls == "object clear ",
+               "placed apply: an object that stays keeps its pointer and its damage below 100");
+    }
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::Refresh, 40, false, f) == PlacedShown::Refreshed && f.calls == "write40 refresh ",
+               "placed apply: refresh writes the damage first");
+    }
+    {
+        FakeStructure f, g, h;
+        h.refresh_ok = false;
+        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::NotShown && f.calls == "write40 " &&
+                   placed_apply(PlacedShow::Refresh, 0, false, g) == PlacedShown::NotShown && g.calls == "write0 " &&
+                   placed_apply(PlacedShow::Refresh, 40, false, h) == PlacedShown::NotShown,
+               "placed apply: no model over a live object, none for no damage, a failed refresh is not shown");
+    }
+    {
+        FakeStructure f, g;
+        g.building_ok = false;
+        expect(placed_apply(PlacedShow::DestroyBuilding, 100, false, f) == PlacedShown::Destroyed && f.calls == "building " &&
+                   placed_apply(PlacedShow::DestroyBuilding, 100, false, g) == PlacedShown::NotShown && g.calls == "building write100 ",
+               "placed apply: the game destroys a building; if it does not, the damage is still written");
+    }
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::Nothing, 100, true, f) == PlacedShown::Nothing && f.calls.empty(),
+               "placed apply: nothing to show touches nothing");
+    }
+}
+
 void placed_key_tests() {
     tprintf("keys of the objects at bases\n");
     LazyWorks::SF2Patch::hooks::PlacedKeys keys;
@@ -24023,6 +24097,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(placed_key_tests, 1, 0),
+    LZ_GROUP(building_logic_tests, 1, 0),
     LZ_GROUP(guided_hit_tests, 1, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
     LZ_GROUP(launch_state_tests, 1, 0),
