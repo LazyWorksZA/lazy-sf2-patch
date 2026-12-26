@@ -32,6 +32,8 @@ WakeJet g_jets[net::kMaxClients];  // guarded by g_lock
 int g_njets = 0;                   // guarded by g_lock
 std::atomic<bool> g_woke[kMaxAreas];
 std::atomic<uint32_t> g_woke_count{0};
+std::atomic<uint32_t> g_fault_count{0};
+std::atomic<HMODULE> g_sm{nullptr};  // SingleMission.dll, set before its area hook is made
 
 /// <summary>What one update of an area needs to decide.</summary>
 struct Area {
@@ -57,7 +59,8 @@ bool read_area_state(const BYTE* area, const BYTE* msn, Area* a) {
 }
 
 // The game's own wake step (the structures, the awake bit, the sleep timer, the airfield), with its cursor over the
-// structures. A fault leaves the area asleep, so the original then treats it as the stock game would.
+// structures. On false the original gets the call unchanged; a fault after the awake bit is set (in the airfield's wake)
+// leaves the area awake, an earlier one leaves it asleep.
 bool wake_area(BYTE* area, Wake_t structure_wake, Wake_t airfield_wake) {
     __try {
         const int& count = *reinterpret_cast<const int*>(area + kAreaCount);
@@ -104,6 +107,12 @@ void note_wake(const void* msn, const void* area) {
     if (log_milestone(n)) LOG("bases: area %d woke for a joined pilot (%u so far)", index, n);
 }
 
+void note_wake_failed(const void* msn, const void* area) {
+    const uint32_t n = g_fault_count.fetch_add(1) + 1;
+    if (log_milestone(n))
+        LOG("bases: the wake step of area %d failed: unexpected data or a fault (%u so far)", world_area_index(msn, area), n);
+}
+
 }  // namespace
 
 AreaUpdate_t o_AreaUpdate = nullptr;
@@ -117,7 +126,7 @@ void __fastcall h_AreaUpdate(void* area, void* edx, float dt, int moving) {
     const int n = g_njets;
     std::memcpy(jets, g_jets, sizeof(jets));
     ReleaseSRWLockShared(&g_lock);
-    HMODULE sm = n > 0 ? GetModuleHandleW(L"SingleMission.dll") : nullptr;
+    HMODULE sm = n > 0 ? g_sm.load(std::memory_order_acquire) : nullptr;
     BYTE* const a = static_cast<BYTE*>(area);
     const BYTE* const msn = sm ? static_cast<const BYTE*>(at_rva(sm, kRvaMsn)) : nullptr;
     Area s{};
@@ -126,13 +135,17 @@ void __fastcall h_AreaUpdate(void* area, void* edx, float dt, int moving) {
     if (step == AreaStep::Stock) return o_AreaUpdate(area, edx, dt, moving);
     if (step == AreaStep::Wake) {
         if (!wake_area(a, reinterpret_cast<Wake_t>(at_rva(sm, kRvaStructureWake)),
-                       reinterpret_cast<Wake_t>(at_rva(sm, kRvaAirfieldWake))))
+                       reinterpret_cast<Wake_t>(at_rva(sm, kRvaAirfieldWake)))) {
+            note_wake_failed(msn, area);
             return o_AreaUpdate(area, edx, dt, moving);
+        }
         note_wake(msn, area);
     }
     o_AreaUpdate(area, edx, dt, 0);  // not moving: the game neither wakes nor puts the area to sleep
     clear_timer(a);                  // as the game does while a jet keeps the area awake
 }
+
+void base_wake_module(HMODULE sm) { g_sm.store(sm, std::memory_order_release); }
 
 void base_wake_tick() {
     WakeJet jets[net::kMaxClients] = {};
@@ -153,6 +166,7 @@ void base_wake_reset() {
     ReleaseSRWLockExclusive(&g_lock);
     for (auto& w : g_woke) w = false;
     g_woke_count = 0;
+    g_fault_count = 0;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

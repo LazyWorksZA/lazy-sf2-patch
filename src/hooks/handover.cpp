@@ -264,7 +264,10 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
     }
     for (const net::HandoverDead& d : s.dead) {
         uint32_t id = 0xffffffffu;
-        BYTE* o = static_cast<BYTE*>(world_object_of_key(d.kind, d.a, d.b, &id));
+        // Mission members only, as above; a base object can still be the killer.
+        BYTE* o = d.kind == static_cast<uint8_t>(net::KeyKind::Placed)
+                      ? nullptr
+                      : static_cast<BYTE*>(world_object_of_key(d.kind, d.a, d.b, &id));
         int32_t here = 0;
         if (!o || id == player || host_drives_object(o) || client_drives_object(o) || !rd(o + jet::kDamage, &here) ||
             here >= 5)

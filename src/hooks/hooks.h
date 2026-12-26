@@ -813,6 +813,8 @@ extern AreaUpdate_t o_AreaUpdate;
 void __fastcall h_AreaUpdate(void* area, void* edx, float dt, int moving);
 /// <summary>Host, game thread, once a clock step: takes the positions of the active, not parked avatars.</summary>
 void base_wake_tick();
+/// <summary>The SingleMission.dll whose area update is hooked, for the detour.</summary>
+void base_wake_module(HMODULE sm);
 /// <summary>No jets, and no area woken yet.</summary>
 void base_wake_reset();
 /// <summary>The index of a target area in the mission's array, or -1. SEH-guarded.</summary>

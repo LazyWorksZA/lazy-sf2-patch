@@ -3079,6 +3079,17 @@ bool read_placed_object(const BYTE* rec, uint32_t* id, const void** obj) {
     }
 }
 
+// The live object of placed record b in area a, and its id: only while the id still resolves to the record's own object,
+// so an id the game has given to a later object is not taken for the base object.
+bool placed_object(const Om& om, int a, int b, uint32_t* id, BYTE** obj) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* rec = sm ? find_placed(at_rva(sm, kRvaMsn), a, b) : nullptr;
+    const void* live = nullptr;
+    int group = 0;
+    return rec && read_placed_object(rec, id, &live) && live && resolve_obj(om, *id, obj, &group) && group != 0 &&
+           *obj == live;
+}
+
 bool write_i16(BYTE* p, int16_t v) {
     __try {
         std::memcpy(p, &v, 2);
@@ -4249,7 +4260,12 @@ bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
                 return true;
             }
     }
-    if (!g_placed.find(id, a, b)) return false;
+    uint16_t area = 0, index = 0;
+    uint32_t now = 0;
+    BYTE* obj = nullptr;
+    if (!g_placed.find(id, &area, &index) || !placed_object(om, area, index, &now, &obj) || now != id) return false;
+    *a = area;
+    *b = index;
     *kind = static_cast<uint8_t>(net::KeyKind::Placed);
     return true;
 }
@@ -4260,14 +4276,9 @@ void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id_out
     const bool placed = kind == static_cast<uint8_t>(net::KeyKind::Placed);
     if ((kind != 1 && kind != 2 && !placed) || !world_tables(&t, &om, nullptr)) return nullptr;
     if (placed) {  // a = area index, b = structure index
-        HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
-        const BYTE* rec = sm ? find_placed(at_rva(sm, kRvaMsn), a, b) : nullptr;
         uint32_t id = 0;
-        const void* live = nullptr;
         BYTE* obj = nullptr;
-        int group = 0;
-        if (!rec || !read_placed_object(rec, &id, &live) || !live || !resolve_obj(om, id, &obj, &group) || group == 0)
-            return nullptr;
+        if (!placed_object(om, a, b, &id, &obj)) return nullptr;
         if (id_out) *id_out = id;
         return obj;
     }
@@ -4358,7 +4369,7 @@ bool prologue_ok(HMODULE m, const HookDef& d) {
 
 // Hooks a freshly loaded image once. The DLLs can be unloaded and loaded again, so each new image is re-hooked.
 void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size, const HookDef* defs, size_t n,
-                HMODULE& current, HMODULE& bad) {
+                HMODULE& current, HMODULE& bad, const char* off = "the world tooling stays off for it") {
     HMODULE m = GetModuleHandleW(name);
     if (!m || m == bad) return;
     if (m == current && *static_cast<const BYTE*>(at_rva(m, defs[0].rva)) == 0xE9) return;
@@ -4366,7 +4377,7 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
     if (!(m == current && *static_cast<const BYTE*>(at_rva(m, defs[0].rva)) == 0xE9) && m != bad) {
         if (!is_expected_build(m, stamp, size, label)) {
             bad = m;
-            LOG("world: %s not hooked; the world tooling stays off for it", label);
+            LOG("world: %s not hooked; %s", label, off);
         } else {
             // Entries left by an earlier image at this base: removing them restores identical bytes (same build).
             for (size_t i = 0; i < n; ++i) mp_hook_remove(name, m, at_rva(m, defs[i].rva));
@@ -4377,7 +4388,7 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
                     mp_hook_create(name, m, at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
             } else {
                 bad = m;
-                LOG("world: %s not hooked (prologue check); the world tooling stays off for it", label);
+                LOG("world: %s not hooked (prologue check); %s", label, off);
             }
             current = m;
         }
@@ -4861,8 +4872,12 @@ void world_on_modules_loaded() {
         {0x36010, reinterpret_cast<void*>(&h_AreaUpdate), reinterpret_cast<void**>(&o_AreaUpdate),
          "world: SingleMission area update (bases wake for every jet)", {0x55, 0x8b, 0xec, 0x56, 0x8b, 0xf1, 0xf6, 0x46, 0x10}, 9},
     };
-    if (g_mode == Mode::Save && host_configured())
-        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmHost, 1, g_sm_areas, g_sm_areas_bad);
+    if (g_mode == Mode::Save && host_configured()) {
+        // Before the hook is there: the detour runs on worker threads and makes no loader call.
+        if (HMODULE sm = GetModuleHandleW(L"SingleMission.dll")) base_wake_module(sm);
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmHost, 1, g_sm_areas, g_sm_areas_bad,
+                   "bases wake only for the host's jet");
+    }
 #define LZ_DMG(K, ARGS, RVA, ...)                                                                         \
     {RVA, reinterpret_cast<void*>(&h_dmg##ARGS<K>), &g_dmg_orig[K], "world: damage block " #K, {__VA_ARGS__}, 9}
     static const HookDef kAo[] = {
