@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "hooks/world_logic.h"
+
 // How a structure or base object shows the damage the host streams. No game access: see world_sync.cpp.
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -30,7 +32,7 @@ inline PlacedShow placed_show(int now, int value, bool live, bool snapshot) {
 }
 
 /// <summary>What placed_apply did, for the log.</summary>
-enum class PlacedShown { Nothing, Refreshed, Destroyed, ObjectDestroyed, NotShown };
+enum class PlacedShown { Nothing, Refreshed, Destroyed, ObjectDestroyed, Written, NotShown };
 
 /// <summary>Makes the calls for show, in order. A record keeps a pointer to its live object, and the game never clears it
 /// once the damage is 100, so it is cleared before 100 is written, and neither happens unless the object was destroyed.</summary>
@@ -39,7 +41,8 @@ template <class Structure>
 PlacedShown placed_apply(PlacedShow show, int value, bool live, Structure& s) {
     if (show == PlacedShow::Nothing) return PlacedShown::Nothing;
     if (show == PlacedShow::Refresh) {
-        if (!s.write_damage(value) || live || value == 0) return PlacedShown::NotShown;  // a live object is its own look
+        if (!s.write_damage(value)) return PlacedShown::NotShown;
+        if (live || value == 0) return PlacedShown::Written;  // a live object is its own look
         return s.refresh() ? PlacedShown::Refreshed : PlacedShown::NotShown;
     }
     if (show == PlacedShow::DestroyBuilding) {
@@ -51,5 +54,8 @@ PlacedShown placed_apply(PlacedShow show, int value, bool live, Structure& s) {
     s.write_damage(100);
     return PlacedShown::ObjectDestroyed;
 }
+
+// <returns>True if the nth NOT shown line of a flight is logged.</returns>
+inline bool placed_log_due(uint32_t n) { return n <= 20 || log_milestone(n); }
 
 }  // namespace LazyWorks::SF2Patch::hooks

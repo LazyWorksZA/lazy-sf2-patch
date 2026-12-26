@@ -12581,9 +12581,9 @@ void hit_claim_tests() {
 
 /// Records the calls placed_apply makes, in order.
 struct FakeStructure {
-    bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true;
+    bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true, write_ok = true;
     std::string calls;
-    bool write_damage(int v) { calls += "write" + std::to_string(v) + " "; return true; }
+    bool write_damage(int v) { calls += "write" + std::to_string(v) + " "; return write_ok; }
     bool refresh() { calls += "refresh "; return refresh_ok; }
     bool destroy_building() { calls += "building "; return building_ok; }
     bool destroy_object() { calls += "object "; return destroy_ok; }
@@ -12633,10 +12633,10 @@ void building_logic_tests() {
     {
         FakeStructure f, g, h;
         h.refresh_ok = false;
-        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::NotShown && f.calls == "write40 " &&
-                   placed_apply(PlacedShow::Refresh, 0, false, g) == PlacedShown::NotShown && g.calls == "write0 " &&
+        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::Written && f.calls == "write40 " &&
+                   placed_apply(PlacedShow::Refresh, 0, false, g) == PlacedShown::Written && g.calls == "write0 " &&
                    placed_apply(PlacedShow::Refresh, 40, false, h) == PlacedShown::NotShown,
-               "placed apply: no model over a live object, none for no damage, a failed refresh is not shown");
+               "placed apply: no model over a live object, none for no damage (written only); a failed refresh is not shown");
     }
     {
         FakeStructure f, g;
@@ -12650,6 +12650,19 @@ void building_logic_tests() {
         expect(placed_apply(PlacedShow::Nothing, 100, true, f) == PlacedShown::Nothing && f.calls.empty(),
                "placed apply: nothing to show touches nothing");
     }
+    {
+        FakeStructure f, g;
+        f.write_ok = g.write_ok = false;
+        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::NotShown &&
+                   placed_apply(PlacedShow::Refresh, 40, false, g) == PlacedShown::NotShown && g.calls == "write40 ",
+               "placed apply: a damage that cannot be written is not shown");
+    }
+    using LazyWorks::SF2Patch::hooks::placed_log_due;
+    int logged = 0;
+    for (uint32_t n = 1; n <= 1000; ++n) logged += placed_log_due(n);
+    expect(placed_log_due(1) && placed_log_due(19) && placed_log_due(20) && !placed_log_due(21) && placed_log_due(100) &&
+               logged == 22,
+           "placed log: the first 20 failures of a flight, then milestones");
 }
 
 void placed_key_tests() {

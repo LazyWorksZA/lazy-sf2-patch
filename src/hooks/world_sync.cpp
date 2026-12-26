@@ -3158,6 +3158,7 @@ struct StructureRecord {
     uint32_t id;  // placed_id of its area and place in the list
     const Om* om;
     const StreamMasks* masks;  // aircraft, ground
+    const char* why = "the call failed";  // for a NOT shown line
 
     bool write_damage(int v) { return write_i16(rec + kPlacedDamage, static_cast<int16_t>(v)); }
     bool refresh() {
@@ -3179,6 +3180,7 @@ struct StructureRecord {
         return read_i16(rec + kPlacedDamage, &now) && now >= 100;
     }
     bool destroy_object() {
+        why = "the object was not destroyed";
         uint32_t oid = 0;
         const void* live = nullptr;
         BYTE* obj = nullptr;
@@ -3187,7 +3189,9 @@ struct StructureRecord {
             group == 0 || obj != live)
             return false;
         const StreamMasks& mk = masks[group == 2 ? 1 : 0];
-        return set_flags(obj, mk.awake, mk.asleep) && destroy_copy(obj) == 0;
+        if (!set_flags(obj, mk.awake, mk.asleep) || destroy_copy(obj) != 0) return false;
+        why = "the call failed";
+        return true;
     }
     bool clear_object() {
         __try {
@@ -3220,29 +3224,38 @@ PlacedShown show_structure_locked(StructureRecord& r, int value, bool snapshot) 
     return shown;
 }
 
-uint32_t g_structures_shown = 0, g_structures_not_shown = 0;  // this flight, for the log (game thread)
+// This flight's structure lines, for the log (game thread).
+uint32_t g_structures_shown = 0, g_structures_written = 0, g_structures_not_shown = 0;
 
 /// <summary>Shows the host's damage (0..100) of structure index of area here. snapshot: it is state from before we
 /// joined, not something that just happened. Game thread.</summary>
 void show_structure(const Om& om, const StreamMasks* masks, int area, int index, int value, bool snapshot) {
     PlacedShown shown = PlacedShown::NotShown;
+    const char* why = "the build check";
     if (HMODULE sm = structure_calls_module()) {
+        why = "no record";
         BYTE* const msn = static_cast<BYTE*>(at_rva(sm, kRvaMsn));
         int pos = 0;
         if (BYTE* rec = find_placed(msn, area, index, &pos)) {
             StructureRecord r{sm, msn, rec, placed_id(static_cast<uint16_t>(area), static_cast<uint16_t>(pos)), &om, masks};
             shown = show_structure_locked(r, value, snapshot);
+            why = r.why;
         }
     }
     if (shown == PlacedShown::Nothing) return;
-    uint32_t& n = shown == PlacedShown::NotShown ? g_structures_not_shown : g_structures_shown;
-    if (!log_milestone(++n)) return;
+    if (shown == PlacedShown::NotShown) {
+        if (placed_log_due(++g_structures_not_shown))
+            LOG("world: stream: structure P %03u.%02u damage %d: NOT shown (%s)", static_cast<unsigned>(area),
+                static_cast<unsigned>(index), value, why);
+        return;
+    }
+    if (!log_milestone(shown == PlacedShown::Written ? ++g_structures_written : ++g_structures_shown)) return;
     LOG("world: stream: structure P %03u.%02u damage %d: %s", static_cast<unsigned>(area), static_cast<unsigned>(index),
         value,
-        shown == PlacedShown::Refreshed         ? "refreshed"
-        : shown == PlacedShown::Destroyed       ? "destroyed"
-        : shown == PlacedShown::ObjectDestroyed ? "object destroyed"
-                                                : "NOT shown");
+        shown == PlacedShown::Refreshed   ? "refreshed"
+        : shown == PlacedShown::Destroyed ? "destroyed"
+        : shown == PlacedShown::Written   ? "written, no model change"
+                                          : "object destroyed");
 }
 
 /// <summary>Our world is ours again: the host's flight is over or the session is gone. Only a success marks the world
@@ -3352,7 +3365,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         cs.last_ms.clear();
         cs.destroyed.clear();
         cs.snapshot_parts = 0;
-        g_structures_shown = g_structures_not_shown = 0;
+        g_structures_shown = g_structures_written = g_structures_not_shown = 0;
         cs.have_masks = read_stream_masks(cs.masks);
         cs.af = module_if(L"AircraftFormation.dll", kAfStamp, kAfSize, "AircraftFormation.dll");
         cs.ours = key_slots(t, om);
