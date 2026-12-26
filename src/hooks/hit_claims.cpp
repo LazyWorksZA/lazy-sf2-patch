@@ -95,10 +95,10 @@ bool hit_of_call(int slot, const uint32_t* args, const double tpos[3], net::HitM
     if (!read_d3(args[0], p0)) return false;
     if (slot == 4) {
         if (!read_d3(args[1], p1)) return false;
-        m->energy = to_u32(as_float(args[2]), 1.0);
+        m->energy_100j = net::hit_energy_to_wire(as_float(args[2]));
         for (int i = 0; i < 3; ++i) m->p1[i] = net::hit_rel_to_wire(p1[i] - tpos[i]);
     } else {
-        m->energy = to_u32(as_float(args[1]), 1.0);
+        m->energy_100j = net::hit_energy_to_wire(as_float(args[1]));
         m->radius2 = to_u32(as_float(args[2]), 1.0e4);
         m->warhead = static_cast<uint8_t>(args[5]);
         if (slot == 5) {
@@ -126,7 +126,7 @@ int apply_hit(void* target, const double tpos[3], const net::HitMsg& m, uint32_t
     }
     const uint32_t ap0 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p0));
     const uint32_t weapon = net::hit_weapon_from_wire(m.weapon);
-    const uint32_t energy = bits_of(static_cast<float>(m.energy));
+    const uint32_t energy = bits_of(static_cast<float>(net::hit_energy_from_wire(m.energy_100j)));
     const uint32_t r2 = bits_of(static_cast<float>(m.radius2 / 1.0e4));
     uint32_t args[8] = {};
     if (m.slot == 4) {
@@ -211,10 +211,10 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
         const bool ok = n && client_world_send(buf, n);
         const uint64_t c = ok ? ++g_st.claims : ++g_st.claim_fail;
         if (log_milestone(c))
-            LOG("hits: %s %s hit %llu on %c %03u.%02u (slot %d, %u J)%s", ok ? "claimed" : "could NOT claim",
+            LOG("hits: %s %s hit %llu on %c %03u.%02u (slot %d, %.0f J)%s", ok ? "claimed" : "could NOT claim",
                 guided ? "missile" : net::hit_is_store(m) ? "store" : "gun", static_cast<unsigned long long>(c),
                 net::key_letter(m.target_kind), static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), slot,
-                static_cast<unsigned>(m.energy), ok ? "" : " (the send queue is full)");
+                net::hit_energy_from_wire(m.energy_100j), ok ? "" : " (the send queue is full)");
         return true;
     }
     // The host: a hit on a client's avatar goes to that client, who owns the jet.
@@ -290,10 +290,10 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     }
     const int r = apply_hit(target, tpos, m, sid);
     if (r == 0 && log_milestone(++g_st.applied))
-        LOG("hits: client %d's hit applied to %c %03u.%02u (slot %u, %u J, the attacker is the shooter's jet 0x%08lx; "
+        LOG("hits: client %d's hit applied to %c %03u.%02u (slot %u, %.0f J, the attacker is the shooter's jet 0x%08lx; "
             "%llu so far)",
             claimer_slot + 1, net::key_letter(m.target_kind), static_cast<unsigned>(m.target_a),
-            static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.slot), static_cast<unsigned>(m.energy),
+            static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.slot), net::hit_energy_from_wire(m.energy_100j),
             static_cast<unsigned long>(sid), static_cast<unsigned long long>(g_st.applied));
     else if (r != 0)
         LOG("hits: client %d's hit NOT applied: %s", claimer_slot + 1,

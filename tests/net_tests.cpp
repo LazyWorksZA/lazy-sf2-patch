@@ -12720,7 +12720,7 @@ void hit_claim_tests() {
     h.target_b = 1;
     h.slot = 4;
     h.weapon = 12;
-    h.energy = 150000;
+    h.energy_100j = 1500;  // 150 kJ
     h.p0[1] = -300;
     h.p1[1] = 100;
     uint8_t b[64];
@@ -12728,9 +12728,26 @@ void hit_claim_tests() {
     const size_t n = encode_hit(h, WorldType::HitClaim, b, sizeof(b));
     expect(sizeof(HitMsg) == 43 && n == 43 && peek_world_type(b, n) == 27 &&
                decode_hit(b, n, WorldType::HitClaim, r) == Status::Ok && r.peer == 3 && r.weapon == 12 &&
-               r.energy == 150000 && r.p0[1] == -300 && decode_hit(b, n, WorldType::HitApply, r) == Status::BadType &&
+               r.energy_100j == 1500 && r.p0[1] == -300 && decode_hit(b, n, WorldType::HitApply, r) == Status::BadType &&
                decode_hit(b, n - 1, WorldType::HitClaim, r) == Status::Truncated,
            "hit: 43 bytes, claim and apply are told apart, size checked");
+    {
+        // Joules into the message and out again: an M117 (7.7 GJ; 30.7 GJ at Weapon Effectiveness 0), the largest
+        // stock store at 0 (152.4 GJ), and a gun round.
+        bool kept = true;
+        for (const WorldType t : {WorldType::HitClaim, WorldType::HitApply})
+            for (const double joules : {7.7e9, 30.7e9, 152.4e9, 250.0e3}) {
+                HitMsg e = h, back{};
+                e.energy_100j = hit_energy_to_wire(joules);
+                const size_t ne = encode_hit(e, t, b, sizeof(b));
+                kept = kept && ne == 43 && decode_hit(b, ne, t, back) == Status::Ok &&
+                       std::fabs(hit_energy_from_wire(back.energy_100j) - joules) <= 100.0;
+            }
+        expect(kept, "hit: 250 kJ, 7.7 GJ, 30.7 GJ and 152.4 GJ arrive whole, claimed and forwarded");
+        expect(hit_energy_to_wire(250.0e3) == 2500 && hit_energy_to_wire(-1.0) == 0 &&
+                   hit_energy_to_wire(std::numeric_limits<double>::quiet_NaN()) == 0 && hit_energy_to_wire(1.0e12) == 0xffffffffu,
+               "hit: energy goes in units of 100 J; none for a negative or no number, the most for too much");
+    }
     h.slot = 7;
     const size_t n7 = encode_hit(h, WorldType::HitApply, b, sizeof(b));
     expect(n7 == 43 && decode_hit(b, n7, WorldType::HitApply, r) == Status::BadType && encode_hit(h, WorldType::AvatarState, b, sizeof(b)) == 0,
@@ -12748,12 +12765,26 @@ void hit_claim_tests() {
                check_hit_claim(h, 6000.0, true, rate, 10.0, lim) == HitVerdict::TooFar,
            "check: no live target, or the shooter 6 km away, is refused");
     HitMsg big = h;
-    big.energy = 5000000;
+    big.energy_100j = 50000;  // 5 MJ
     HitMsg off = h;
     off.p1[0] = 20000;  // 200 m from the target
     expect(check_hit_claim(big, 800.0, true, rate, 10.0, lim) == HitVerdict::TooMuchEnergy &&
                check_hit_claim(off, 800.0, true, rate, 10.0, lim) == HitVerdict::OffTarget,
            "check: 5 MJ, or a round 200 m from the target, is refused");
+    {
+        const auto verdict = [&](double joules, const HitLimits& l) {
+            HitMsg m = h;
+            m.energy_100j = hit_energy_to_wire(joules);
+            return check_hit_claim(m, 800.0, true, rate, 10.0, l);
+        };
+        for (const HitLimits& l : {store_limits(), guided_limits()})
+            expect(verdict(7.7e9, l) == HitVerdict::Ok && verdict(30.7e9, l) == HitVerdict::Ok &&
+                       verdict(152.4e9, l) == HitVerdict::Ok && verdict(250.0e9, l) == HitVerdict::TooMuchEnergy,
+                   l.range_max > 100000.0 ? "check: a guided weapon may have 152.4 GJ, not 250 GJ"
+                                          : "check: a bomb may have 152.4 GJ, not 250 GJ");
+        expect(verdict(2.0e6, lim) == HitVerdict::Ok && verdict(2.1e6, lim) == HitVerdict::TooMuchEnergy,
+               "check: a gun round may have 2 MJ, not 2.1 MJ");
+    }
     HitRate burst;
     int ok = 0;
     for (int i = 0; i < 80; ++i) ok += check_hit_claim(h, 800.0, true, burst, 20.0, lim) == HitVerdict::Ok;
@@ -12806,7 +12837,7 @@ void hit_claim_tests() {
     c.core.stop();
     expect(saw_guns, "loopback: the host's gun trigger reaches the client in its jet state");
     expect(hits.size() >= 3 && hits[0].target_a == 3 && hits[0].target_b == 1 && hits[0].shooter_kind == 1 &&
-               hits[0].slot == 4 && hits[0].energy == 20000,
+               hits[0].slot == 4 && hits[0].energy_100j == 200,
            "loopback: --hit sends HitApply for the client's seat, about once a second");
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
@@ -13523,7 +13554,7 @@ void guided_hit_tests() {
         HitMsg m{};
         m.slot = 6;
         m.weapon = static_cast<uint16_t>(0x8000 | 42);
-        m.energy = 200000000u;  // a 40 kg warhead
+        m.energy_100j = 16'800'000;  // 1.68 GJ, a 40 kg warhead
         HitRate rate;
         expect(check_hit_claim(m, 90000.0, true, rate, 1.0, guided_limits()) == HitVerdict::Ok &&
                    check_hit_claim(m, 300000.0, true, rate, 1.0, guided_limits()) == HitVerdict::TooFar,
@@ -13592,7 +13623,7 @@ void guided_hit_tests() {
         HitMsg claim{};
         claim.slot = 6;
         claim.weapon = static_cast<uint16_t>(0x8000 | 42);  // a Mk82
-        claim.energy = 300000000u;
+        claim.energy_100j = 37'000'000;  // 3.7 GJ
         claim.seq = 1;
         claim.target_kind = static_cast<uint8_t>(KeyKind::Placed);
         claim.target_a = 12;
@@ -14085,7 +14116,7 @@ void weapon_launch_tests() {
     HitMsg bomb{};
     bomb.slot = 6;
     bomb.weapon = static_cast<uint16_t>(0x8000 | 42);
-    bomb.energy = 1700000000u;
+    bomb.energy_100j = 17'000'000;  // 1.7 GJ
     bomb.p0[0] = 25000;  // the blast 250 m from the target
     HitRate rate;
     expect(check_hit_claim(bomb, 20000.0, true, rate, 1.0, store_limits()) == HitVerdict::Ok &&
@@ -14230,10 +14261,16 @@ void bot_base_tests() {
                    c.energy == 500000000u && c.every == 10.0,
                "bot --claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S");
         expect(bot::parse_claim("P,0,0,Mk82,5e8,0.5", &c) && c.energy == 500000000u, "bot --claim: the energy may be 5e8");
+        expect(bot::parse_claim("P,0,0,Mk84,72.1e9,1", &c) &&
+                   bot::claim_hit(c, WeaponLaunchMsg{}, 1).energy_100j == 721'000'000u,
+               "bot --claim: a Mk84 at Weapon Effectiveness 0, 72.1 GJ");
+        expect(bot::parse_claim("P,0,0,Mk84,429496729500,1", &c) &&
+                   bot::claim_hit(c, WeaponLaunchMsg{}, 1).energy_100j == 4294967295u,
+               "bot --claim: the largest energy the field takes");
         for (const char* bad : {"", "P,4,77,GBU-12,500000000", "A,4,77,GBU-12,1,10", "N,4,77,GBU-12,1,10",
                                 "P,65536,77,GBU-12,1,10", "P,4,65536,GBU-12,1,10", "P,4,77,,1,10",
                                 "P,4,77,123456789012345678901234,1,10", "P,4,77,GBU-12,0,10", "P,4,77,GBU-12,-1,10",
-                                "P,4,77,GBU-12,1.5,10", "P,4,77,GBU-12,4294967296,10", "P,4,77,GBU-12,inf,10",
+                                "P,4,77,GBU-12,1.5,10", "P,4,77,GBU-12,99,10", "P,4,77,GBU-12,429496729501,10", "P,4,77,GBU-12,inf,10",
                                 "P,4,77,GBU-12,1J,10", "P,4,77,GBU-12,1,0", "P,4,77,GBU-12,1,-1", "P,4,77,GBU-12,1,nan",
                                 "P,4,77,GBU-12,1,10,1"}) {
             bot::ClaimScript u;
@@ -14322,7 +14359,7 @@ void bot_base_tests() {
         hit_weapon_to_wire(bot::kClaimWeaponId, &wire);
         for (const HitMsg& m : r.claims)
             claim_ok = claim_ok && m.target_kind == 3 && m.target_a == 4 && m.target_b == 77 && m.slot == 6 && m.weapon == wire &&
-                       hit_is_store(m) && !hit_is_guided(m) && m.energy == 500000000u &&
+                       hit_is_store(m) && !hit_is_guided(m) && m.energy_100j == 5000000u &&
                        m.radius2 == static_cast<uint32_t>(bot::kClaimRadius * bot::kClaimRadius * 1e4) && m.p0[0] == 0 &&
                        m.p0[1] == 0 && m.p0[2] == 0 && m.shooter_a == 2 && m.shooter_b == 1;
         expect(claim_ok, "loopback: the claim is a store's blast on that object, at its place");

@@ -105,7 +105,7 @@ inline net::HitVerdict check_building_hit(const net::BuildingHitMsg& m, double s
         for (const int32_t p : m.pos)
             if (!(std::fabs(p / 100.0) <= l.world_max)) return net::HitVerdict::BadPlace;
     const double energy_max = m.kind == 1 ? hit.energy_max : gun ? l.shell_energy_max : l.energy_max;
-    if (!(m.energy_100j * net::kBuildingEnergyUnit <= energy_max)) return net::HitVerdict::TooMuchEnergy;
+    if (!(net::hit_energy_from_wire(m.energy_100j) <= energy_max)) return net::HitVerdict::TooMuchEnergy;
     if (!(std::sqrt(m.radius2 / 1.0e4) <= l.radius_max)) return net::HitVerdict::TooWide;
     const double range = gun ? l.gun_range_max : m.launch_seq != 0 ? l.guided_range_max : l.range_max;
     if (!(shooter_dist <= range)) return net::HitVerdict::TooFar;

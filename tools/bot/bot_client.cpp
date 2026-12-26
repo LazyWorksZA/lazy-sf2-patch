@@ -955,8 +955,8 @@ BotResult run_bot(const BotConfig& cfg) {
                     claims_due.pop_front();
                     if (r.post(buf, encode_hit(h, WorldType::HitClaim, buf, sizeof(buf)), kChannelReliable, false))
                         ++res.claims_sent;
-                    r.say("bot: hit claim %u: P%u.%u, %u J", static_cast<unsigned>(h.seq), static_cast<unsigned>(h.target_a),
-                          static_cast<unsigned>(h.target_b), static_cast<unsigned>(h.energy));
+                    r.say("bot: hit claim %u: P%u.%u, %.0f J", static_cast<unsigned>(h.seq), static_cast<unsigned>(h.target_a),
+                          static_cast<unsigned>(h.target_b), hit_energy_from_wire(h.energy_100j));
                 }
                 if (cfg.building.on && next_building_launch < 0) next_building_launch = target + cfg.building.every;
                 if (cfg.building.on && target >= next_building_launch) {
@@ -976,7 +976,7 @@ BotResult run_bot(const BotConfig& cfg) {
                     buildings_due.pop_front();
                     if (r.post(buf, encode(h, buf, sizeof(buf)), kChannelReliable, false)) ++res.claims_sent;
                     r.say("bot: building claim %u: at (%.0f, %.0f, %.0f), %.2f MJ", static_cast<unsigned>(h.seq),
-                          h.pos[0] / 100.0, h.pos[1] / 100.0, h.pos[2] / 100.0, h.energy_100j * net::kBuildingEnergyUnit / 1.0e6);
+                          h.pos[0] / 100.0, h.pos[1] / 100.0, h.pos[2] / 100.0, hit_energy_from_wire(h.energy_100j) / 1.0e6);
                 }
                 // The other receivers step with the send tick (their stats need a shown path).
                 for (int id = 0; id < kSources; ++id) {

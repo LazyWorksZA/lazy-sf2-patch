@@ -738,6 +738,17 @@ inline bool avatar_lock_started(const AvatarStateMsg& prev, const AvatarStateMsg
 
 // ---- hits (Phase 5 T3): a shooter's claim, and the damage an owner applies ----
 
+/// <summary>Joules per unit of HitMsg::energy_100j and BuildingHitMsg::energy_100j: 2^32 units is 429 GJ, and the largest
+/// stock store has 152 GJ at Weapon Effectiveness 0.</summary>
+inline constexpr double kHitEnergyUnit = 100.0;
+/// <summary>Joules as the wire's units (rounded and clamped; negative or not a number gives 0).</summary>
+inline uint32_t hit_energy_to_wire(double joules) {
+    if (!(joules > 0)) return 0;
+    const double x = joules / kHitEnergyUnit + 0.5;
+    return x >= 4294967295.0 ? 0xffffffffu : static_cast<uint32_t>(x);
+}
+inline double hit_energy_from_wire(uint32_t units) { return units * kHitEnergyUnit; }
+
 #pragma pack(push, 1)
 /// <summary>
 /// One hit of a gun round, a bomb, a rocket or a guided missile as the game's damage interface took it (network-recon
@@ -757,7 +768,7 @@ struct HitMsg {
     uint16_t shooter_a, shooter_b;
     uint8_t slot;     // damage interface slot 4, 5 or 6
     uint16_t weapon;  // hit_weapon_to_wire: a gun's data id, or 0x8000 | a store's; hit_guided_weapon
-    uint32_t energy;  // joules
+    uint32_t energy_100j;  // units of kHitEnergyUnit (100 J), not joules
     uint32_t radius2;  // directed and blast: radius squared in cm^2
     int16_t p0[3];    // kinetic: from; directed and blast: the position
     int16_t p1[3];    // kinetic: to; directed: velocity (0.05 m/s); blast: 0
@@ -807,9 +818,6 @@ inline double hit_rel_from_wire(int16_t c) { return c / 100.0; }
 
 // ---- buildings and the mission log ----
 
-/// <summary>Joules per unit of BuildingHitMsg::energy_100j.</summary>
-inline constexpr double kBuildingEnergyUnit = 100.0;
-
 #pragma pack(push, 1)
 /// <summary>One hit of the sender's own explosion or gun round on a building. The host sets peer from the connection.
 /// </summary>
@@ -819,7 +827,7 @@ struct BuildingHitMsg {
     uint8_t kind;          // 0 explosion, 1 gun round
     uint16_t launch_seq;   // guided: WeaponLaunchMsg::seq; 0 otherwise
     uint16_t weapon;       // hit_weapon_to_wire (the sender's id)
-    uint32_t energy_100j;  // units of kBuildingEnergyUnit (100 J), not joules: 2^32 units is 429 GJ
+    uint32_t energy_100j;  // units of kHitEnergyUnit (100 J), not joules
     uint32_t radius2;      // cm^2; 0 for a gun round
     uint8_t warhead;
     uint16_t area, index;  // gun round: the structure; explosion: 0xffff
