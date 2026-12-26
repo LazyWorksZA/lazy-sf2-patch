@@ -991,6 +991,15 @@ inline uint32_t missile_behaviour(LaunchRole role, bool guided, bool target_is_p
 inline uint32_t with_missile_behaviour(uint32_t flags, uint32_t behaviour) {
     return behaviour ? (flags & ~kGuideBehaviourMask) | behaviour : flags;
 }
+/// <summary>A joined PC's copy of a weapon the AI released.</summary>
+struct AiCopy {
+    LaunchRole role;
+    LaunchPlan plan;
+    uint32_t behaviour;
+};
+/// <summary>Only shown: the host decides the hit. A guided one gets the usual behaviour, not the game's best for a remote
+/// shooter; Weapon Effectiveness is the player's setting and does not apply.</summary>
+inline AiCopy ai_copy(bool guided) { return {LaunchRole::Visual, {true, false}, guided ? kGuideUsual : 0}; }
 /// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
 /// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked
 /// from damaging remote copies.</summary>

@@ -4,7 +4,8 @@
 // host an object the host owns (spawned here and made live, the avatar credited; also an anti-radiation missile without a
 // target, which finds one of the host's ground objects by itself); everywhere else the copy is
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
-// An unguided store starts from the launch message stepped by its age (launch_state_logic.h).
+// An unguided store starts from the launch message stepped by its age (launch_state_logic.h). The host also sends its
+// AI's launches; a joined PC only shows those.
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
 #include <windows.h>
 #include <cwctype>
@@ -327,6 +328,7 @@ struct Spawn {
     uint32_t behaviour;  // net::missile_behaviour
     int data_type, guidance_type;
     int effectiveness;  // net::launch_effectiveness: the blast of a live copy
+    bool no_damage;     // Release leaves a remote shooter's guided missile at our own jet live
 };
 
 // The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
@@ -366,6 +368,10 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
         g_in_spawn = true;
         reinterpret_cast<void(__fastcall*)(void*, void*, int*)>(release)(link, nullptr, nullptr);
         g_in_spawn = false;
+        if (s.no_damage) {
+            const int32_t set = 1;
+            std::memcpy(m + kMisNoDamage, &set, 4);
+        }
         uint32_t guide = 0;
         std::memcpy(&guide, m + kMisGuideFlags, 4);
         guide = net::with_missile_behaviour(guide, s.behaviour);
@@ -565,6 +571,78 @@ void weapons_on_release(void* missile) {
 
 namespace {
 
+struct Aged {
+    double age, moved;  // s; m, an unguided store's distance from where the message has it
+};
+
+// Where a spawned copy starts: the message's state stepped by its age.
+Aged age_start(const net::WeaponLaunchMsg& m, bool ballistic, double host_now, Spawn* s) {
+    double age = host_now - m.host_ms / 1000.0;
+    if (!(age > 0)) age = 0;
+    if (age > 1.0) age = 1.0;
+    for (int i = 0; i < 3; ++i) {
+        s->pos[i] = m.pos[i] / 100.0 + m.wvel[i] / 20.0 * age;
+        s->ang[i] = ang_from_wire(m.ang[i]);
+        s->bvel[i] = static_cast<float>(m.bvel[i] / 20.0);
+    }
+    double moved = 0;
+    if (ballistic) {
+        const LaunchStart start = launch_start(m, age);
+        double d2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            d2 += (start.pos[i] - m.pos[i] / 100.0) * (start.pos[i] - m.pos[i] / 100.0);
+            s->pos[i] = start.pos[i];
+            s->bvel[i] = start.bvel[i];
+        }
+        moved = std::sqrt(d2);
+    }
+    return {age, moved};
+}
+
+uint64_t g_ai_shown = 0, g_ai_not_shown = 0;
+
+// A launch by the host's AI, on a joined PC: a copy that does no damage. It takes no part in the avatars' fire queue.
+void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
+    const uintptr_t ao = ao_base(), mo = mo_base();
+    if (!ao || !mo) return;
+    void* const shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr);
+    const int weapon = weapon_id_by_name(m.weapon);
+    const char from = net::key_letter(m.shooter_kind);
+    if (!shooter || weapon < 0) {
+        if (log_milestone(++g_ai_not_shown))
+            LOG("weapons: AI launch %u (%s) from %c %03u.%02u: not shown, %s (%llu so far)", static_cast<unsigned>(m.seq),
+                m.weapon, from, static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
+                shooter ? "no such weapon here" : "its shooter is not here",
+                static_cast<unsigned long long>(g_ai_not_shown));
+        return;
+    }
+    uint32_t tid = 0xffffffffu;
+    if (m.target_kind && !world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid)) tid = 0xffffffffu;
+    const bool guided = (m.flags & net::kLaunchGuided) != 0;
+    const net::AiCopy copy = net::ai_copy(guided);
+    Spawn s{};
+    s.weapon = static_cast<uint32_t>(weapon);
+    s.guidance_type = guidance_type(s.weapon);
+    const bool ballistic = starts_from_message(m.flags, s.guidance_type);
+    const Aged aged = age_start(m, ballistic, host_now, &s);
+    s.target = guided ? tid : 0xffffffffu;
+    s.shooter = shooter;
+    s.live = copy.plan.live;
+    s.guided = guided;
+    s.role = copy.role;
+    s.behaviour = copy.behaviour;
+    s.no_damage = true;
+    const int sp = spawn_missile(s, ao, mo);
+    if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
+    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
+    if (log_milestone(++g_ai_shown) || guided || sp > 0)
+        LOG("weapons: AI launch %u (%s) from %c %03u.%02u at %s%03u.%02u: %s", static_cast<unsigned>(m.seq), m.weapon, from,
+            static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
+            m.target_kind ? at : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
+            static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
+            sp == 0 ? "shown" : sp == 1 ? "spawn refused" : "spawn FAULTED");
+}
+
 // Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy.
 void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const uintptr_t ao = ao_base(), mo = mo_base();
@@ -610,27 +688,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     int sp = -1;
     char behaviour_note[96] = "";
     if (plan.spawn) {
-        double age = host_now - m.host_ms / 1000.0;
-        if (!(age > 0)) age = 0;
-        if (age > 1.0) age = 1.0;
         Spawn s{};
         s.weapon = static_cast<uint32_t>(weapon);
-        for (int i = 0; i < 3; ++i) {
-            s.pos[i] = m.pos[i] / 100.0 + m.wvel[i] / 20.0 * age;
-            s.ang[i] = ang_from_wire(m.ang[i]);
-            s.bvel[i] = static_cast<float>(m.bvel[i] / 20.0);
-        }
-        double moved = 0;
-        if (ballistic) {
-            const LaunchStart start = launch_start(m, age);
-            double d2 = 0;
-            for (int i = 0; i < 3; ++i) {
-                d2 += (start.pos[i] - m.pos[i] / 100.0) * (start.pos[i] - m.pos[i] / 100.0);
-                s.pos[i] = start.pos[i];
-                s.bvel[i] = start.bvel[i];
-            }
-            moved = std::sqrt(d2);
-        }
+        const Aged aged = age_start(m, ballistic, host_now, &s);
         s.target = guided ? tid : 0xffffffffu;
         s.shooter = shooter;
         s.live = plan.live;
@@ -648,7 +708,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         else if (guided)
             std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour: the game's own");
         sp = spawn_missile(s, ao, mo);
-        if (sp == 0 && ballistic) note_correction(m, "spawned copy", age, moved);
+        if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
     }
     ++g_replayed;
     const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
@@ -673,7 +733,18 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
     net::WeaponLaunchMsg m;
     if (net::decode(data, len, m) != net::Status::Ok) return;
     queue_check_epoch();
-    if (client_world_active()) hits_note_missile(-1, m);
+    if (client_world_active()) {
+        // The host's AI: its launches are not the players', so they stay out of hits_note_missile.
+        if (m.peer == 0) {
+            uint32_t sid = 0;
+            const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
+            if (!shooter || (sid != world_player_id() && !client_drives_object(shooter))) {
+                show_ai_launch(m, host_now);
+                return;
+            }
+        }
+        hits_note_missile(-1, m);
+    }
     if (m.shooter_kind == static_cast<uint8_t>(net::KeyKind::Aircraft) && m.station < jet::kLoadoutStations) {
         uint32_t sid = 0;
         const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);

@@ -9338,6 +9338,14 @@ void ai_launch_tests() {
         for (int i = 0; i < 30; ++i) g.check(rocket, 8.0);
         g.reset();
         expect(g.check(rocket, 8.0) == AiLaunch::Send, "ai launch: reset clears the limit too");
+    }
+    {
+        const AiCopy shown = ai_copy(true);
+        expect(shown.role == LaunchRole::Visual && shown.plan.spawn && !shown.plan.live && shown.behaviour == kGuideUsual,
+               "ai copy: a guided one is only shown, and can be decoyed");
+        const AiCopy bomb = ai_copy(false);
+        expect(bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0,
+               "ai copy: a bomb is only shown");
         // NEXT
     }
 }
