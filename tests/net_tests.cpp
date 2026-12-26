@@ -12664,6 +12664,10 @@ void laser_target_tests() {
         laser_restore_field(field, 7u, old);
         expect(field == 12u, "laser lend: a target the game set is not overwritten");
     }
+    expect(laser_outcome(false, 0xffffffffu) == LaserOutcome::Hit, "laser outcome: ended and target cleared is a hit");
+    expect(laser_outcome(true, 0xffffffffu) == LaserOutcome::Dropped, "laser outcome: alive and target cleared is a drop");
+    expect(laser_outcome(true, 7u) == LaserOutcome::Kept, "laser outcome: alive with its target is kept");
+    expect(laser_outcome(false, 7u) == LaserOutcome::Hit, "laser outcome: ended with its target still set is a hit");
     // next laser case
 }
 

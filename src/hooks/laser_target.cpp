@@ -1,6 +1,5 @@
-// A laser weapon keeps its target only while the shooter's current target is the same. An avatar (a REMOTEOBJECT jet
-// that we fly) has none, because its AI does not run, so a joined pilot's bomb was dropped at its first update. For the
-// length of each update the avatar's AI is lent the weapon's own target. Fixed RVAs, July 2013 build only.
+// Lends a remote jet its laser weapon's target for each guidance update, so that the game does not drop the weapon.
+// Fixed RVAs, July 2013 build only. See lazy-sf2-recon: kb/multiplayer-issues.
 #include <windows.h>
 
 #include <cstdint>
@@ -23,6 +22,7 @@ constexpr DWORD kRvaLaserUpdate = 0x8720;  // MissileObject laser guidance updat
 constexpr unsigned char kPrologue[] = {0x55, 0x8b, 0xec, 0x83, 0xec, 0x1c, 0x56};
 constexpr DWORD kRvaAircraftVtable = 0x9454c, kRvaAircraftAiVtable = 0x93ecc;  // AircraftObject
 constexpr DWORD kRvaAoRemoteMaskGlobal = 0xb7b28;  // AircraftObject: the REMOTEOBJECT flag mask
+constexpr size_t kMisAlive = 0x04;  // 0 once the weapon has ended
 constexpr size_t kMisShooter = 0x100, kMisTarget = 0x194, kMisTargetId = 0x198;
 constexpr size_t kObjId = 0x08, kObjFlags = 0x0c, kObjAi = 0x130, kAiTargetId = 0x2c;
 constexpr uint32_t kNoTarget = 0xffffffffu;
@@ -36,8 +36,17 @@ struct Flight {
     const BYTE* ao = nullptr;  // AircraftObject.dll, or null if it is not the expected build
     uint32_t mask = 0;         // read again while 0: the game fills it in after the DLL loads
     bool kept_logged = false;
+    bool hit_logged = false;
     uint64_t drops = 0;
 } g_flight;
+
+// Guarded: the DLL could go while the mask is still 0.
+void read_mask() {
+    __try {
+        std::memcpy(&g_flight.mask, g_flight.ao + kRvaAoRemoteMaskGlobal, 4);
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    }
+}
 
 void refresh_flight() {
     if (g_flight.epoch != sim_player_epoch()) {
@@ -47,17 +56,17 @@ void refresh_flight() {
         if (ao && is_expected_build(ao, jet::kAoStamp, jet::kAoSize, "AircraftObject.dll (laser target)"))
             g_flight.ao = reinterpret_cast<const BYTE*>(ao);
     }
-    if (!g_flight.mask && g_flight.ao) std::memcpy(&g_flight.mask, g_flight.ao + kRvaAoRemoteMaskGlobal, 4);
+    if (!g_flight.mask && g_flight.ao) read_mask();
 }
 
 struct Loan {
-    uint32_t* field = nullptr;  // the avatar AI's current target
+    uint32_t* field = nullptr;  // the remote jet AI's current target
     uint32_t target = kNoTarget;
     uint32_t shooter = kNoTarget;
     uint32_t held = kNoTarget;  // what the field held before
 };
 
-// Lends the target if this update is one of an avatar's; false, writing nothing, otherwise. SEH only.
+// Lends the target if this update is one of a remote jet's; false, writing nothing, otherwise. SEH only.
 bool lend(const BYTE* m, Loan* loan) {
     __try {
         LaserFacts f{};
@@ -110,31 +119,37 @@ void update_lent(BYTE* m, void* edx, float dt, const Loan& loan) {
     }
 }
 
-bool read_target_id(const BYTE* m, uint32_t* id) {
+bool read_outcome(const BYTE* m, LaserOutcome* outcome) {
     __try {
-        std::memcpy(id, m + kMisTargetId, 4);
+        uint32_t alive = 0, id = kNoTarget;
+        std::memcpy(&alive, m + kMisAlive, 4);
+        std::memcpy(&id, m + kMisTargetId, 4);
+        *outcome = laser_outcome(alive != 0, id);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-// A drop happens once per weapon (no more updates of this kind follow), so drops are counted without a table.
+// A weapon is dropped or ends only once (no more updates of this kind follow), so no table is needed.
 void note(const BYTE* m, const Loan& loan) {
-    uint32_t id = kNoTarget;
-    if (!read_target_id(m, &id)) return;
-    if (id == kNoTarget) {
+    LaserOutcome outcome{};
+    if (!read_outcome(m, &outcome)) return;
+    const auto shooter = static_cast<unsigned long>(loan.shooter), target = static_cast<unsigned long>(loan.target);
+    if (outcome == LaserOutcome::Dropped) {
         const uint64_t n = ++g_flight.drops;
         if (log_milestone(n))
-            LOG("weapons: laser weapon of avatar 0x%08lx at target 0x%08lx: dropped by its own seeker limits (%llu this "
+            LOG("weapons: laser weapon of remote jet 0x%08lx at target 0x%08lx: the game dropped its target (%llu this "
                 "flight)",
-                static_cast<unsigned long>(loan.shooter), static_cast<unsigned long>(loan.target),
-                static_cast<unsigned long long>(n));
+                shooter, target, static_cast<unsigned long long>(n));
+    } else if (outcome == LaserOutcome::Hit) {
+        if (g_flight.hit_logged) return;
+        g_flight.hit_logged = true;
+        LOG("weapons: laser weapon of remote jet 0x%08lx hit at target 0x%08lx", shooter, target);
     } else if (!g_flight.kept_logged && loan.held != loan.target) {
         g_flight.kept_logged = true;
-        LOG("weapons: laser weapon of avatar 0x%08lx keeps its target 0x%08lx (the avatar's AI had 0x%08lx)",
-            static_cast<unsigned long>(loan.shooter), static_cast<unsigned long>(loan.target),
-            static_cast<unsigned long>(loan.held));
+        LOG("weapons: laser weapon of remote jet 0x%08lx keeps its target 0x%08lx (the jet's AI had 0x%08lx)", shooter,
+            target, static_cast<unsigned long>(loan.held));
     }
 }
 
