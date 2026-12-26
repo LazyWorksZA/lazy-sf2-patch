@@ -349,7 +349,7 @@ struct ClaimScript {
     bool on = false;
     uint16_t a = 0, b = 0;  // area and structure index
     std::string weapon;
-    uint32_t energy = 0;  // joules
+    double energy = 0;  // joules
     double every = 0;
 };
 inline bool parse_claim(const char* s, ClaimScript* out) {
@@ -360,11 +360,11 @@ inline bool parse_claim(const char* s, ClaimScript* out) {
     double energy = 0;
     if (f.size() != 6 || !detail::object_key(f, 0, "P", &kind, &c.a, &c.b) || f[3].empty() ||
         f[3].size() >= sizeof(net::WeaponLaunchMsg::weapon) || !detail::finite_number(f[4], &energy) ||
-        !(energy >= 1 && energy <= 4294967295.0) || energy != std::floor(energy) ||
+        !(energy >= net::kHitEnergyUnit && energy <= 4294967295.0 * net::kHitEnergyUnit) || energy != std::floor(energy) ||
         !detail::finite_number(f[5], &c.every) || !(c.every > 0))
         return false;
     c.weapon = f[3];
-    c.energy = static_cast<uint32_t>(energy);
+    c.energy = energy;
     *out = c;
     return true;
 }
@@ -387,11 +387,11 @@ inline bool parse_building(const char* s, BuildingScript* out) {
     for (int i = 0; i < 3; ++i)
         if (!detail::finite_number(f[i], &b.pos[i]) || !(std::fabs(b.pos[i]) <= kAtLimit)) return false;
     if (f[3].empty() || f[3].size() >= sizeof(net::WeaponLaunchMsg::weapon) || !detail::finite_number(f[4], &energy) ||
-        !(energy >= 0 && energy / net::kBuildingEnergyUnit <= 4294967295.0) || !detail::finite_number(f[5], &radius) ||
+        !(energy >= 0 && energy / net::kHitEnergyUnit <= 4294967295.0) || !detail::finite_number(f[5], &radius) ||
         !(radius >= 0 && radius * radius * 1e4 <= 4294967295.0) || !detail::finite_number(f[6], &b.every) || !(b.every > 0))
         return false;
     b.weapon = f[3];
-    b.energy_100j = static_cast<uint32_t>(std::llround(energy / net::kBuildingEnergyUnit));
+    b.energy_100j = net::hit_energy_to_wire(energy);
     b.radius2 = static_cast<uint32_t>(std::llround(radius * radius * 1e4));
     *out = b;
     return true;
@@ -621,7 +621,7 @@ inline net::HitMsg claim_hit(const ClaimScript& c, const net::WeaponLaunchMsg& l
     m.shooter_b = launch.shooter_b;
     m.slot = 6;
     net::hit_weapon_to_wire(launch.weapon_id, &m.weapon);
-    m.energy = c.energy;
+    m.energy_100j = net::hit_energy_to_wire(c.energy);
     m.radius2 = static_cast<uint32_t>(kClaimRadius * kClaimRadius * 1e4);
     m.warhead = kClaimWarhead;
     return m;

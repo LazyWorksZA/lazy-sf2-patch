@@ -49,11 +49,12 @@ struct HitLimits {
     double burst = 60.0;        // ... and at once
 };
 
-/// <summary>A bomb or rocket: a big warhead (a 2,000 lb bomb is about 1.7 GJ), a shooter far from the impact, a blast
-/// centre up to the wire's 327 m from the target.</summary>
+/// <summary>A bomb or rocket: a big warhead (42 MJ per kg of explosive, four times at Weapon Effectiveness 0; the largest
+/// stock store, 907 kg, then has 152 GJ), a shooter far from the impact, a blast centre up to the wire's 327 m from the
+/// target.</summary>
 inline HitLimits store_limits() {
     HitLimits l;
-    l.energy_max = 5.0e9;
+    l.energy_max = 2.0e11;
     l.range_max = 40000.0;
     l.offset_max = 330.0;
     return l;
@@ -302,7 +303,7 @@ inline HitVerdict check_hit_claim(const HitMsg& m, double shooter_dist, bool tar
                                   const HitLimits& l = HitLimits{}) {
     if (!target_alive) return HitVerdict::TargetGone;
     if (m.slot < 4 || m.slot > 6) return HitVerdict::BadSlot;
-    if (!(m.energy <= l.energy_max)) return HitVerdict::TooMuchEnergy;
+    if (!(hit_energy_from_wire(m.energy_100j) <= l.energy_max)) return HitVerdict::TooMuchEnergy;
     if (!(shooter_dist <= l.range_max)) return HitVerdict::TooFar;
     if (hit_offset_m(m.p0) > l.offset_max || (m.slot == 4 && hit_offset_m(m.p1) > l.offset_max))
         return HitVerdict::OffTarget;

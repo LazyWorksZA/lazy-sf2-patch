@@ -275,7 +275,7 @@ struct Serve {
         m.shooter_a = shooter_slot(true, cfg.hit_kind, cfg.hit_a);
         m.shooter_b = static_cast<uint16_t>(cfg.host_member);
         m.slot = 4;
-        m.energy = 20000;
+        m.energy_100j = hit_energy_to_wire(20000.0);
         const int16_t from[3] = {0, -300, 0}, to[3] = {0, 100, 0};  // 3 m behind to 1 m ahead of the jet's centre
         std::memcpy(m.p0, from, sizeof(from));
         std::memcpy(m.p1, to, sizeof(to));
@@ -701,10 +701,10 @@ struct Serve {
                 return;
             ++res.hit_claims_rx;
             if (res.hit_claims_rx == 1 || res.hit_claims_rx % 50 == 0)
-                say("bot serve: client %u hit claim %u: %c %u.%u slot %u weapon 0x%04x, %u J", static_cast<unsigned>(m.peer),
+                say("bot serve: client %u hit claim %u: %c %u.%u slot %u weapon 0x%04x, %.0f J", static_cast<unsigned>(m.peer),
                     res.hit_claims_rx, key_letter(m.target_kind), static_cast<unsigned>(m.target_a),
                     static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.slot), static_cast<unsigned>(m.weapon),
-                    static_cast<unsigned>(m.energy));
+                    hit_energy_from_wire(m.energy_100j));
             return;
         }
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {
