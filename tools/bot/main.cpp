@@ -26,6 +26,7 @@ void usage() {
         "            [--script straight|orbit|breaks|climb|formation] [--offset R,B,U] [--rate HZ] [--duration SECONDS]\n"
         "            [--loss PERCENT] [--jitter MS] [--config HEX] [--gear up|down] [--lag MS] [--log-remote] [--drop] [--world-join] [--log FILE]\n"
         "            [--at X,Y] [--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S (with --world-join)]\n"
+        "            [--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S (with --world-join)]\n"
         "lazysf2-bot --serve PORT [--bind ADDR] [--callsign BOTHOST] [--aircraft F-4E] [--script straight|orbit|breaks|climb]\n"
         "            [--start X,Y,Z,HEADING] [--lag MS] [--pause-at S --pause-for S] [--record DIR] [--duration SECONDS]\n"
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
@@ -42,6 +43,7 @@ void usage() {
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
         "            [--launch-station N|auto] [--launch-from FILE] [--launch-effectiveness 0|1|2]]\n"
         "            [--at X,Y] [--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S]\n"
+        "            [--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -97,6 +99,10 @@ void usage() {
         "--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S (--lobby or --world-join) launches WEAPON unguided at that object\n"
         "every EVERY_S s and 2 s later claims the hit: a blast of ENERGY_J joules and 30 m radius at the object. The host\n"
         "takes it from within 40 km of the object (use --at). ENERGY_J is whole joules, 1 to 4294967295.\n"
+        "--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S (--lobby or --world-join) launches WEAPON unguided every\n"
+        "EVERY_S s and 2 s later claims its blast on the buildings at X,Y,Z (metres in the mission's world), of ENERGY_J\n"
+        "joules (0 to 42949672950) and RADIUS_M metres (0 to 655). The host refuses the claim if the bot's jet is over\n"
+        "40 km from that place (use --at), over 500 m radius or over 20000000000 J.\n"
         "--placed AREA,INDEX,VALUE,AT_S (--serve, --serve-lobby; may be repeated) sends that building's damage VALUE\n"
         "(0..100) once, AT_S seconds after the client's Welcome. A --hit on P is addressed to the object, but the game's\n"
         "client applies only hits on its own jet, so it drops it.\n"
@@ -407,7 +413,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--at", "--placed",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--building", "--at", "--placed",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -558,6 +564,9 @@ int main(int argc, char** argv) {
         } else if (a == "--claim" && (v = val())) {
             ok = bot::parse_claim(v, &cfg.claim);
             client_only = true;
+        } else if (a == "--building" && (v = val())) {
+            ok = bot::parse_building(v, &cfg.building);
+            client_only = true;
         } else if (a == "--at" && (v = val())) {
             ok = bot::parse_at(v, cfg.at);
             cfg.has_at = ok;
@@ -635,7 +644,7 @@ int main(int argc, char** argv) {
     if (gear == 1) cfg.config |= 0x800;
     if (gear == 0) cfg.config &= static_cast<uint16_t>(~0x800);
     if (serve ? client_only : serve_only) {
-        std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote, --drop, --at and --claim are client options\n"
+        std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote, --drop, --at, --claim and --building are client options\n"
                           : "--bind, --start, --record, --pause-* and --placed need --serve\n");
         usage();
         return 1;
@@ -667,6 +676,11 @@ int main(int argc, char** argv) {
     }
     if (cfg.claim.on && lobby_spec.empty() && !cfg.world_join) {
         std::printf("--claim needs --lobby or --world-join\n");
+        usage();
+        return 1;
+    }
+    if (cfg.building.on && lobby_spec.empty() && !cfg.world_join) {
+        std::printf("--building needs --lobby or --world-join\n");
         usage();
         return 1;
     }

@@ -369,6 +369,34 @@ inline bool parse_claim(const char* s, ClaimScript* out) {
     return true;
 }
 
+/// <summary>--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S: every `every` seconds WEAPON is launched unguided, and
+/// kClaimDelay later the bot claims its blast on the buildings at that place.</summary>
+struct BuildingScript {
+    bool on = false;
+    double pos[3] = {};  // metres, the mission's world
+    std::string weapon;
+    uint32_t energy_10j = 0, radius2 = 0;  // as BuildingHitMsg carries them
+    double every = 0;
+};
+inline bool parse_building(const char* s, BuildingScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    BuildingScript b;
+    b.on = true;
+    double energy = 0, radius = 0;
+    if (f.size() != 7) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!detail::finite_number(f[i], &b.pos[i]) || !(std::fabs(b.pos[i]) <= kAtLimit)) return false;
+    if (f[3].empty() || f[3].size() >= sizeof(net::WeaponLaunchMsg::weapon) || !detail::finite_number(f[4], &energy) ||
+        !(energy >= 0 && energy / 10.0 <= 4294967295.0) || !detail::finite_number(f[5], &radius) ||
+        !(radius >= 0 && radius * radius * 1e4 <= 4294967295.0) || !detail::finite_number(f[6], &b.every) || !(b.every > 0))
+        return false;
+    b.weapon = f[3];
+    b.energy_10j = static_cast<uint32_t>(std::llround(energy / 10.0));
+    b.radius2 = static_cast<uint32_t>(std::llround(radius * radius * 1e4));
+    *out = b;
+    return true;
+}
+
 /// <summary>--placed AREA,INDEX,VALUE,AT_S: one kEventPlacedDamage, AT_S seconds after the client's Welcome.
 /// </summary>
 struct PlacedDamage {
@@ -559,6 +587,28 @@ inline net::HitMsg claim_hit(const ClaimScript& c, const net::WeaponLaunchMsg& l
     m.energy = c.energy;
     m.radius2 = static_cast<uint32_t>(kClaimRadius * kClaimRadius * 1e4);
     m.warhead = kClaimWarhead;
+    return m;
+}
+
+/// <summary>The unguided store release a building claim is for, at no target.</summary>
+inline LaunchScript building_launch(const BuildingScript& b, const LaunchScript& jet) {
+    LaunchScript l;
+    l.on = true;
+    l.weapon = b.weapon;
+    l.shooter_a = jet.shooter_a;
+    l.shooter_b = jet.shooter_b;
+    l.effectiveness = jet.effectiveness;
+    return l;
+}
+/// <summary>The claim for that release, as the game's client sends a bomb's blast near a building.</summary>
+inline net::BuildingHitMsg building_hit(const BuildingScript& b, const net::WeaponLaunchMsg& launch, uint16_t seq) {
+    net::BuildingHitMsg m{};
+    m.seq = seq;
+    net::hit_weapon_to_wire(launch.weapon_id, &m.weapon);
+    m.energy_10j = b.energy_10j;
+    m.radius2 = b.radius2;
+    m.area = m.index = 0xffff;
+    for (int i = 0; i < 3; ++i) m.pos[i] = static_cast<int32_t>(std::llround(b.pos[i] * 100.0));
     return m;
 }
 

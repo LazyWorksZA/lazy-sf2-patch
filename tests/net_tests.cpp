@@ -1297,6 +1297,8 @@ struct BotSession {
     std::vector<WeaponLaunchMsg> launches;
     std::vector<HitMsg> claims;
     std::vector<double> launch_at, claim_at;  // host time at receipt
+    std::vector<BuildingHitMsg> buildings;
+    std::vector<size_t> launches_before;  // how many launches had arrived when each building claim did
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
@@ -1374,6 +1376,12 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
             if (decode_hit(e.data, e.len, WorldType::HitClaim, claim) == Status::Ok) {
                 out.claims.push_back(claim);
                 out.claim_at.push_back(host_time);
+                continue;
+            }
+            BuildingHitMsg building{};
+            if (decode(e.data, e.len, building) == Status::Ok) {
+                out.buildings.push_back(building);
+                out.launches_before.push_back(out.launches.size());
                 continue;
             }
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
@@ -13953,6 +13961,24 @@ void bot_base_tests() {
         }
     }
     {
+        bot::BuildingScript g;
+        expect(bot::parse_building("3000,-4000.5,12,Mk82,5e8,60,10", &g) && g.on && g.pos[0] == 3000.0 && g.pos[1] == -4000.5 &&
+                   g.pos[2] == 12.0 && g.weapon == "Mk82" && g.energy_10j == 50000000u && g.radius2 == 36000000u && g.every == 10.0,
+               "bot --building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S");
+        expect(bot::parse_building("0,0,0,Mk82,42949672950,655,1", &g) && g.energy_10j == 4294967295u,
+               "bot --building: the largest energy the field takes");
+        for (const char* bad : {"", "1,2,3,Mk82,5e8,60", "1,2,3,Mk82,5e8,60,1,1", "x,2,3,Mk82,5e8,60,1", "1,2,,Mk82,5e8,60,1",
+                                "inf,2,3,Mk82,5e8,60,1", "1,nan,3,Mk82,5e8,60,1", "8000001,2,3,Mk82,5e8,60,1", "1,2,3,,5e8,60,1",
+                                "1,2,3,123456789012345678901234,5e8,60,1", "1,2,3,Mk82,-1,60,1", "1,2,3,Mk82,5e8J,60,1",
+                                "1,2,3,Mk82,inf,60,1", "1,2,3,Mk82,42949672960,60,1", "1,2,3,Mk82,5e8,-1,1",
+                                "1,2,3,Mk82,5e8,nan,1", "1,2,3,Mk82,5e8,656,1", "1,2,3,Mk82,5e8,60,0", "1,2,3,Mk82,5e8,60,-1",
+                                "1,2,3,Mk82,5e8,60,inf"}) {
+            bot::BuildingScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_building(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
         double at[2] = {};
         expect(bot::parse_at("250000,-400000.5", at) && at[0] == 250000.0 && at[1] == -400000.5, "bot --at X,Y: metres");
         for (const char* bad : {"", "1", "1,", ",1", "1,2,3", "1,2x", "inf,1", "1,nan", "1e999,1", "8000001,0", "0,-8000001"}) {
@@ -14030,6 +14056,57 @@ void bot_base_tests() {
             accepted = accepted && check_hit_shot(r.claims[i], ledger, r.claim_at[i]) == HitVerdict::Ok &&
                        check_hit_claim(r.claims[i], 800.0, true, rate, r.claim_at[i], store_limits()) == HitVerdict::Ok;
         expect(accepted && r.res.claims_sent == r.claims.size(), "loopback: the host's own checks accept every claim");
+    }
+    {  // the bot against a loopback host: --building's launch, then its claim, through the host's own checks
+        bot::BuildingScript g;
+        bot::parse_building("3000,0,10,Mk82,5e8,60,0.5", &g);
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
+        const BotSession r = run_bot_session(bot::Script::Straight, 20.0, 3.4, 0, 0, 0, false, 0.0, {}, &stores,
+                                             [&](bot::BotConfig& b) {
+                                                 b.building = g;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        bool launch_ok = !r.launches.empty();
+        for (const WeaponLaunchMsg& w : r.launches)
+            launch_ok = launch_ok && !std::strcmp(w.weapon, "Mk82") && w.target_kind == 0 && !(w.flags & kLaunchGuided) &&
+                        w.weapon_id == bot::kClaimWeaponId && w.shooter_a == 2 && w.shooter_b == 1;
+        expect(launch_ok, "loopback: --building launches its weapon unguided from the seat's jet");
+        uint16_t wire = 0;
+        hit_weapon_to_wire(bot::kClaimWeaponId, &wire);
+        bool claim_ok = !r.buildings.empty() && r.res.claims_sent == r.buildings.size();
+        for (size_t i = 0; i < r.buildings.size(); ++i) {
+            const BuildingHitMsg& m = r.buildings[i];
+            claim_ok = claim_ok && m.seq == i + 1 && m.kind == 0 && m.launch_seq == 0 && m.weapon == wire && m.warhead == 0 &&
+                       m.energy_10j == 50000000u && m.radius2 == 36000000u && m.area == 0xffff && m.index == 0xffff &&
+                       m.pos[0] == 300000 && m.pos[1] == 0 && m.pos[2] == 1000;
+        }
+        expect(claim_ok, "loopback: the building claim carries the place, energy and radius");
+        LaunchBook book;
+        HitRate rate;
+        bool accepted = !r.buildings.empty() && !r.states.empty();
+        size_t noted = 0;
+        for (size_t i = 0; accepted && i < r.buildings.size(); ++i) {
+            const BuildingHitMsg& m = r.buildings[i];
+            for (; noted < r.launches_before[i]; ++noted) {
+                const WeaponLaunchMsg& w = r.launches[noted];
+                book.note(w.seq, w.weapon_id, 7, false, true, r.launch_at[noted]);
+            }
+            const double now = r.launch_at[noted ? noted - 1 : 0] + bot::kClaimDelay;
+            const StateMsg& jet = r.states.front();
+            const double dist = std::hypot(3000.0 - jet.pos[0], 0.0 - jet.pos[1], 10.0 - jet.pos[2]);
+            uint16_t local = 0;
+            accepted = noted > 0 && book.fresh(m.seq) &&
+                       book.take_blast(m.launch_seq, static_cast<uint16_t>(m.weapon & ~kHitStoreBit), now, &local) ==
+                           HitVerdict::Ok &&
+                       local == 7 && dist > 2500.0 && dist < 3500.0 &&
+                       LazyWorks::SF2Patch::hooks::check_building_hit(m, dist, rate, now) == HitVerdict::Ok;
+        }
+        expect(accepted, "loopback: the matching launch comes first, and the host's checks accept the claim at 3 km");
+        expect(!r.buildings.empty() && std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+                   return l.rfind("bot: building claim ", 0) == 0;
+               }) == static_cast<std::ptrdiff_t>(r.buildings.size()),
+               "loopback: one log line per building claim");
     }
     for (const bool seat : {false, true}) {  // --at: the flight is there, from the Welcome's place or a seat's
         const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
