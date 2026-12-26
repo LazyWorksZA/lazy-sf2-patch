@@ -408,7 +408,10 @@ void handover_client_welcomed() {
     // We ran the world: offer it to the host, then follow (our copies coast until the host's stream drives them).
     g_owned_epoch = sim_player_epoch();
     g_out.clear();
-    if (!queue_offer(build_snapshot(new_epoch()))) {
+    const net::HandoverSnapshot snapshot = build_snapshot(new_epoch());
+    if (queue_offer(snapshot)) {
+        kill_log_client_offered(snapshot);
+    } else {
         LOG("handover: our world could not be packed; not offered");
         seat_state_offer_answered(net::kHandoverNotOffered);
     }

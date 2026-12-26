@@ -41,12 +41,4 @@ inline void laser_restore_field(uint32_t& field, uint32_t lent, uint32_t old) {
     if (field == lent) field = old;  // else the game set it meanwhile
 }
 
-enum class LaserOutcome { Kept, Hit, Dropped };
-
-/// <summary>What became of a weapon that was lent its target, read after the original.</summary>
-inline LaserOutcome laser_outcome(bool alive, uint32_t target_id) {
-    if (!alive) return LaserOutcome::Hit;  // the game clears the target of a hit too
-    return target_id == 0xffffffffu ? LaserOutcome::Dropped : LaserOutcome::Kept;
-}
-
 }  // namespace LazyWorks::SF2Patch::hooks

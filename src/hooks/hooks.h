@@ -29,6 +29,7 @@ struct ID3D10Device;
 
 namespace LazyWorks::SF2Patch::net {
 class LaunchBook;
+struct HandoverSnapshot;
 }
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -993,6 +994,8 @@ int __fastcall h_MissionLog(void* msn, void* edx, const int32_t* entry);
 void kill_log_host_tick();
 /// <summary>Client, game thread: the host's entry, logged here with this PC's ids.</summary>
 void kill_log_client_apply(const uint8_t* data, size_t len);
+/// <summary>Client, game thread: the world we offer the host; what it reports dead is in our log already.</summary>
+void kill_log_client_offered(const net::HandoverSnapshot& s);
 /// <summary>A mission or a session starts: no earlier entry is sent or logged.</summary>
 void kill_log_reset();
 /// <summary>world_key_of_object, also for a base object that is gone.</summary>

@@ -200,11 +200,7 @@ void kill_log_client_apply(const uint8_t* data, size_t len) {
     if (!g_done.first(m.event, {m.victim_kind, m.victim_a, m.victim_b})) return;
     double at[3];
     const uint32_t shooter = m.shooter_kind ? world_id_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, at) : kNoId;
-    int weapon = -1;
-    if (m.weapon_kind == 1)
-        weapon = weapon_id_by_name(m.weapon);
-    else if (m.weapon_kind == 2)
-        weapon = static_cast<int>(net::kGunWeaponBase + m.gun_id);
+    const int weapon = log_weapon_from_wire(m, weapon_id_by_name);
     int32_t entry[14];
     build_log_entry(m.event, static_cast<int32_t>(shooter), static_cast<int32_t>(victim), weapon, pos[0], pos[1], entry);
     if (!call_log(sm, entry))
@@ -215,6 +211,8 @@ void kill_log_client_apply(const uint8_t* data, size_t len) {
             static_cast<unsigned>(m.victim_b), static_cast<unsigned long>(shooter), weapon,
             static_cast<unsigned long long>(g_applied));
 }
+
+void kill_log_client_offered(const net::HandoverSnapshot& s) { mark_reported_dead(g_done, s); }
 
 void kill_log_reset() {
     {

@@ -12884,10 +12884,6 @@ void laser_target_tests() {
         laser_restore_field(field, 7u, old);
         expect(field == 12u, "laser lend: a target the game set is not overwritten");
     }
-    expect(laser_outcome(false, 0xffffffffu) == LaserOutcome::Hit, "laser outcome: ended and target cleared is a hit");
-    expect(laser_outcome(true, 0xffffffffu) == LaserOutcome::Dropped, "laser outcome: alive and target cleared is a drop");
-    expect(laser_outcome(true, 7u) == LaserOutcome::Kept, "laser outcome: alive with its target is kept");
-    expect(laser_outcome(false, 7u) == LaserOutcome::Hit, "laser outcome: ended with its target still set is a hit");
     // next laser case
 }
 
@@ -13020,6 +13016,42 @@ void kill_log_tests() {
         b.set_jets(jets);
         b.add({10, 501, 3, 0});
         expect(b.peek(&e) && e.victim == 3, "kill log: a building hit is taken again after a reset");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        HandoverSnapshot s;
+        HandoverDead d{};
+        d.kind = 2;
+        d.a = 7;
+        d.b = 1;
+        s.dead.push_back(d);
+        HandoverPlaced razed{}, damaged{};
+        razed.area = 4;
+        razed.index = 70;
+        razed.damage = 100;
+        damaged.area = 4;
+        damaged.index = 71;
+        damaged.damage = 99;
+        s.placed = {razed, damaged};
+        LoggedKills offered;
+        mark_reported_dead(offered, s);
+        const uint8_t placed = static_cast<uint8_t>(KeyKind::Placed);
+        expect(!offered.first(1, {2, 7, 1}) && !offered.first(2, {placed, 4, 70}),
+               "kill log: what our offered world reports dead is logged already");
+        expect(offered.first(2, {placed, 4, 71}) && offered.first(1, {2, 7, 2}), "kill log: the rest is still logged");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::log_weapon_from_wire;
+        const auto id = [](uint8_t kind, uint16_t gun) {
+            LogEntryMsg m{};
+            m.weapon_kind = kind;
+            m.gun_id = gun;
+            std::memcpy(m.weapon, "Mk82", 5);
+            return log_weapon_from_wire(m, [](const char* name) { return std::strcmp(name, "Mk82") ? -1 : 17; });
+        };
+        expect(id(2, 40) == static_cast<int>(kGunWeaponBase + 40) && id(1, 0) == 17 && id(0, 40) == -1,
+               "kill log: the entry's weapon on this PC");
+        expect(id(2, 0x8000) == -1 && id(2, 0xffff) == -1, "kill log: a gun id that names no gun is no weapon");
     }
     using LazyWorks::SF2Patch::hooks::build_log_entry;
     int32_t e[14];

@@ -9,6 +9,7 @@
 #include <set>
 #include <tuple>
 
+#include "net/handover_format.h"
 #include "net/hit_logic.h"
 #include "net/world_proto.h"
 
@@ -134,6 +135,24 @@ void drain_log(LogBacklog& b, Lock lock, Plan plan, Send send) {
         }
         if (p.to) send(p);
     }
+}
+
+/// <summary>A joined PC that flew alone has logged the deaths it offers the host already: the host's entries for them,
+/// from when it writes them into its world, are not logged again.</summary>
+inline void mark_reported_dead(LoggedKills& logged, const net::HandoverSnapshot& s) {
+    for (const net::HandoverDead& d : s.dead) logged.first(kLogObjectDestroyed, {d.kind, d.a, d.b});
+    for (const net::HandoverPlaced& p : s.placed)
+        if (p.damage >= 100)
+            logged.first(kLogBuildingDestroyed, {static_cast<uint8_t>(net::KeyKind::Placed), p.area, p.index});
+}
+
+/// <summary>The entry's weapon on this PC, or -1.</summary>
+/// <param name="by_name">A store's weapon id by its type name, or -1.</param>
+template <class ByName>
+int log_weapon_from_wire(const net::LogEntryMsg& m, ByName by_name) {
+    if (m.weapon_kind == 1) return by_name(m.weapon);
+    const uint32_t gun = net::kGunWeaponBase + m.gun_id;
+    return m.weapon_kind == 2 && net::weapon_is_gun(gun) ? static_cast<int>(gun) : -1;
 }
 
 /// <summary>A log entry as the game's log function takes it: 14 ints.</summary>

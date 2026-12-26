@@ -10,7 +10,6 @@
 #include "hooks/jet_layout.h"
 #include "hooks/laser_target_logic.h"
 #include "hooks/mp_hooks.h"
-#include "hooks/world_logic.h"
 #include "log.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -36,8 +35,6 @@ struct Flight {
     const BYTE* ao = nullptr;  // AircraftObject.dll, or null if it is not the expected build
     uint32_t mask = 0;         // read again while 0: the game fills it in after the DLL loads
     bool kept_logged = false;
-    bool hit_logged = false;
-    uint64_t drops = 0;
 } g_flight;
 
 // Guarded: the DLL could go while the mask is still 0.
@@ -119,38 +116,24 @@ void update_lent(BYTE* m, void* edx, float dt, const Loan& loan) {
     }
 }
 
-bool read_outcome(const BYTE* m, LaserOutcome* outcome) {
+/// <returns>True if the weapon is alive and still has a target.</returns>
+bool still_targeted(const BYTE* m) {
     __try {
         uint32_t alive = 0, id = kNoTarget;
         std::memcpy(&alive, m + kMisAlive, 4);
         std::memcpy(&id, m + kMisTargetId, 4);
-        *outcome = laser_outcome(alive != 0, id);
-        return true;
+        return alive != 0 && id != kNoTarget;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
 }
 
-// A weapon is dropped or ends only once (no more updates of this kind follow), so no table is needed.
 void note(const BYTE* m, const Loan& loan) {
-    LaserOutcome outcome{};
-    if (!read_outcome(m, &outcome)) return;
-    const auto shooter = static_cast<unsigned long>(loan.shooter), target = static_cast<unsigned long>(loan.target);
-    if (outcome == LaserOutcome::Dropped) {
-        const uint64_t n = ++g_flight.drops;
-        if (log_milestone(n))
-            LOG("weapons: laser weapon of remote jet 0x%08lx at target 0x%08lx: the game dropped its target (%llu this "
-                "flight)",
-                shooter, target, static_cast<unsigned long long>(n));
-    } else if (outcome == LaserOutcome::Hit) {
-        if (g_flight.hit_logged) return;
-        g_flight.hit_logged = true;
-        LOG("weapons: laser weapon of remote jet 0x%08lx hit at target 0x%08lx", shooter, target);
-    } else if (!g_flight.kept_logged && loan.held != loan.target) {
-        g_flight.kept_logged = true;
-        LOG("weapons: laser weapon of remote jet 0x%08lx keeps its target 0x%08lx (the jet's AI had 0x%08lx)", shooter,
-            target, static_cast<unsigned long>(loan.held));
-    }
+    if (g_flight.kept_logged || loan.held == loan.target || !still_targeted(m)) return;
+    g_flight.kept_logged = true;
+    LOG("weapons: laser weapon of remote jet 0x%08lx keeps its target 0x%08lx (the jet's AI had 0x%08lx)",
+        static_cast<unsigned long>(loan.shooter), static_cast<unsigned long>(loan.target),
+        static_cast<unsigned long>(loan.held));
 }
 
 void __fastcall h_LaserUpdate(BYTE* m, void* edx, float dt) {
