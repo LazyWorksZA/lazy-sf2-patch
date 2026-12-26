@@ -176,7 +176,7 @@ inline bool cosmetic_key(AircraftIniKind kind, const std::string& key, const std
 /// the livery ([TextureSetNNN]), model ([LODnnn]), [Shadow] and [DamageTexture] sections and the cockpit, screen and
 /// user-list references; in the data ini the [Sound] section and the keys that name sounds, effects, emitters and the
 /// destroyed, pilot and seat models. Model node names (ModelNodeName, DestroyedNodeName and the like) stay: whether
-/// they steer which component a hit lands on is not settled (lazy-sf2-recon: recon-notes ง35).</summary>
+/// they steer which component a hit lands on is not settled (lazy-sf2-recon: recon-notes ยง35).</summary>
 inline std::string canonical_aircraft_ini(const acmi::Ini& ini, AircraftIniKind kind) {
     std::vector<const acmi::IniSection*> secs;
     for (const acmi::IniSection& s : ini.sections)

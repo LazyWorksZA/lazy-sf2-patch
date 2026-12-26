@@ -4748,7 +4748,7 @@ void lobby_splice_tests() {
                    GB.kModalNoteY + BL::kModalNoteLines * GB.kModalNoteStep <= GB.kModalButtonY,
                "board 21's edit box and its buttons lie inside the content area");
 
-        {   // The edit popup: a POPUP_MENU screen of its own (recon §42.1), items relative to its Position.
+        {   // The edit popup: a POPUP_MENU screen of its own (recon Â§42.1), items relative to its Position.
             namespace PI = brief_item::popup;
             const std::wstring pop = kLobbyBriefPopup;
             size_t pcount = 0;
@@ -5005,9 +5005,9 @@ void lobby_logic_tests() {
                !parse_lobby_address(L"host:70000", host, sizeof(host), &port) &&
                !parse_lobby_address(L"host:", host, sizeof(host), &port),
            "bad ports refused");
-    expect(!parse_lobby_address(L"höst", host, sizeof(host), &port), "non-ASCII refused");
+    expect(!parse_lobby_address(L"h\xF6st", host, sizeof(host), &port), "non-ASCII refused");
     expect(lobby_callsign(L"  Phantom ", "PLAYER") == "Phantom", "callsign trimmed");
-    expect(lobby_callsign(L"Ünïcode", "PLAYER") == "ncode", "non-ASCII letters dropped");
+    expect(lobby_callsign(L"\xDCn\xEF" L"code", "PLAYER") == "ncode", "non-ASCII letters dropped");
     expect(lobby_callsign(L"ABCDEFGHIJKLMNOPQRST", "PLAYER") == "ABCDEFGHIJKLMNO", "at most 15 characters");
     expect(lobby_callsign(L"   ", "PLAYER") == "PLAYER" && lobby_callsign(L"", "PLAYER") == "PLAYER",
            "empty uses the fallback");
@@ -5809,7 +5809,7 @@ void texture_tests() {
         const Ini a = parse_ini(u16.data(), u16.size());
         const auto s1 = a.get("targetarea001", "NAME"), s2 = a.get("OTHER", "key");
         expect(s1 && *s1 == "Ramstein Airbase" && s2 && *s2 == "Value", "ini: UTF-16LE with a BOM, case-insensitive, trimmed, comments cut");
-        const auto an = ansi(std::string("[A]\r\nName=Zweibr") + "ü" + "cken\r\n");
+        const auto an = ansi(std::string("[A]\r\nName=Zweibr") + "\xFC" + "cken\r\n");
         const Ini b = parse_ini(an.data(), an.size());
         const auto s3 = b.get("a", "name");
         expect(s3 && *s3 == "Zweibr\xc3\xbc" "cken", "ini: ANSI text read as Latin-1 into UTF-8");
@@ -18069,11 +18069,11 @@ void route_wire_tests() {
 
     // The file's text: UTF-16 with a mark and 8-bit both go through.
     {
-        const std::vector<uint8_t> u16 = R::encode_text(L"[A]\r\nk=é\r\n", true), u8 = R::encode_text(L"[A]\nk=é\n", false);
+        const std::vector<uint8_t> u16 = R::encode_text(L"[A]\r\nk=\xE9\r\n", true), u8 = R::encode_text(L"[A]\nk=\xE9\n", false);
         std::wstring a, b;
         bool w16 = false, w8 = true;
-        expect(R::decode_text(u16, &a, &w16) && w16 && a == L"[A]\r\nk=é\r\n" && R::decode_text(u8, &b, &w8) && !w8 &&
-                   b == L"[A]\nk=é\n" && R::encode_text(b, false) == u8,
+        expect(R::decode_text(u16, &a, &w16) && w16 && a == L"[A]\r\nk=\xE9\r\n" && R::decode_text(u8, &b, &w8) && !w8 &&
+                   b == L"[A]\nk=\xE9\n" && R::encode_text(b, false) == u8,
                "route wire: UTF-16 and 8-bit text round-trip");
         const std::vector<uint8_t> be = {0xFE, 0xFF, 0, 'a'};
         expect(!R::decode_text(be, &a, &w16), "route wire: a big-endian file is refused");
