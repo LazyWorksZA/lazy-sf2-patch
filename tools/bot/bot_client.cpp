@@ -264,8 +264,12 @@ struct Runner {
                 seat_a = ss.pose.a;
                 seat_b = ss.pose.b;
                 seat_known = true;
-                say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there", static_cast<unsigned>(ss.seat),
-                    seat_pos[0], seat_pos[1], seat_pos[2]);
+                if (cfg.has_at)
+                    say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; --at overrides it: flying round (%.0f, %.0f)",
+                        static_cast<unsigned>(ss.seat), seat_pos[0], seat_pos[1], seat_pos[2], cfg.at[0], cfg.at[1]);
+                else
+                    say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there",
+                        static_cast<unsigned>(ss.seat), seat_pos[0], seat_pos[1], seat_pos[2]);
             }
         } else if (wt == static_cast<uint8_t>(WorldType::WorldEnd)) {
             WorldEndMsg we{};
@@ -279,6 +283,14 @@ struct Runner {
                 cfg.log(("bot: the host's loadout (station:hash:count): " + stations.listing()).c_str());  // may pass say's length
         } else {
             ++res.world_other;
+        }
+    }
+
+    /// <summary>A world join's releases are from the seat's jet of the host's SeatState.</summary>
+    void seat_shooter(LaunchScript* shot) const {
+        if (cfg.world_join && !cfg.world_tag && seat_known) {  // a lobby pilot has its seat already
+            shot->shooter_a = seat_a;
+            shot->shooter_b = seat_b;
         }
     }
 
@@ -802,8 +814,9 @@ BotResult run_bot(const BotConfig& cfg) {
     const double period = 1.0 / cfg.rate;
     double next_ping = wall_now(), next_send = 0, next_log = 0, fly_start = 0, hold_since = 0, last_t = 0;
     bool flying = false, was_logged_hold = false;
-    double next_launch = -1;  // host time
-    uint16_t launch_seq = 0;
+    double next_launch = -1, next_claim_launch = -1, next_building_launch = -1;  // host time
+    uint16_t launch_seq = 0, claim_seq = 0, building_seq = 0;
+    std::deque<std::pair<double, WeaponLaunchMsg>> claims_due, buildings_due;  // host time, the launch it claims
     uint32_t seq = 0, last_logged_sent = 0, last_logged_host = 0, last_logged_relayed = 0;
     std::uniform_real_distribution<double> uni(0.0, 1.0);
 
@@ -853,8 +866,11 @@ BotResult run_bot(const BotConfig& cfg) {
         if (!flying && r.clock.have_pong() && (!cfg.world_join || r.seat_known || wall - r.welcomed_at > 1.0)) {
             const double t0 = r.clock.now(wall);
             // A world join flies its seat from where the host's copy of it is (SeatState), else from the Welcome.
-            r.flight.start(formation ? Script::Straight : cfg.script, r.seat_known ? r.seat_pos : r.welcome.spawn_pos,
-                           r.seat_known ? r.seat_heading : static_cast<double>(r.welcome.spawn_heading), t0);
+            double start[3];
+            double heading = r.seat_known ? r.seat_heading : static_cast<double>(r.welcome.spawn_heading);
+            std::memcpy(start, r.seat_known ? r.seat_pos : r.welcome.spawn_pos, sizeof(start));
+            if (cfg.has_at) at_start(cfg.at, start, &heading);
+            r.flight.start(formation ? Script::Straight : cfg.script, start, heading, t0);
             last_t = t0;
             flying = true;
             fly_start = wall;
@@ -908,19 +924,59 @@ BotResult run_bot(const BotConfig& cfg) {
                         vel[2] = 0;
                     }
                     LaunchScript shot = cfg.launch;
-                    if (cfg.world_join && !cfg.world_tag && r.seat_known) {  // a lobby pilot has its seat already
-                        shot.shooter_a = r.seat_a;
-                        shot.shooter_b = r.seat_b;
-                    }
+                    r.seat_shooter(&shot);
                     if (ready && r.pick_station(&shot)) {
                         const WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, at, vel, hdg);
                         if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) ++res.launches_sent;
+                        const char at_key[3] = {key_letter(w.target_kind), ' ', '\0'};
                         r.say("bot: scripted launch %u: %s%s from station %u at %s%u.%u from (%.0f, %.0f, %.0f)",
                               static_cast<unsigned>(launch_seq), w.weapon, cfg.launch.guided ? " (guided)" : "",
                               static_cast<unsigned>(w.station),
-                              w.target_kind == 1 ? "A " : w.target_kind == 2 ? "G " : "none ",
+                              w.target_kind ? at_key : "none ",
                               static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b), at[0], at[1], at[2]);
                     }
+                }
+                if (cfg.claim.on && next_claim_launch < 0) next_claim_launch = target + cfg.claim.every;
+                if (cfg.claim.on && target >= next_claim_launch) {
+                    next_claim_launch += cfg.claim.every;
+                    LaunchScript shot = claim_launch(cfg.claim, cfg.launch);
+                    r.seat_shooter(&shot);
+                    WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, m.pos, m.vel, m.ang[1]);
+                    w.weapon_id = kClaimWeaponId;
+                    if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) {
+                        ++res.launches_sent;
+                        claims_due.emplace_back(target + kClaimDelay, w);
+                        r.say("bot: claim launch %u: %s at P%u.%u", static_cast<unsigned>(launch_seq), w.weapon,
+                              static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b));
+                    }
+                }
+                while (!claims_due.empty() && target >= claims_due.front().first) {
+                    const HitMsg h = claim_hit(cfg.claim, claims_due.front().second, ++claim_seq);
+                    claims_due.pop_front();
+                    if (r.post(buf, encode_hit(h, WorldType::HitClaim, buf, sizeof(buf)), kChannelReliable, false))
+                        ++res.claims_sent;
+                    r.say("bot: hit claim %u: P%u.%u, %u J", static_cast<unsigned>(h.seq), static_cast<unsigned>(h.target_a),
+                          static_cast<unsigned>(h.target_b), static_cast<unsigned>(h.energy));
+                }
+                if (cfg.building.on && next_building_launch < 0) next_building_launch = target + cfg.building.every;
+                if (cfg.building.on && target >= next_building_launch) {
+                    next_building_launch += cfg.building.every;
+                    LaunchScript shot = building_launch(cfg.building, cfg.launch);
+                    r.seat_shooter(&shot);
+                    WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, m.pos, m.vel, m.ang[1]);
+                    w.weapon_id = kClaimWeaponId;
+                    if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) {
+                        ++res.launches_sent;
+                        buildings_due.emplace_back(target + kClaimDelay, w);
+                        r.say("bot: building launch %u: %s", static_cast<unsigned>(launch_seq), w.weapon);
+                    }
+                }
+                while (!buildings_due.empty() && target >= buildings_due.front().first) {
+                    const BuildingHitMsg h = building_hit(cfg.building, buildings_due.front().second, ++building_seq);
+                    buildings_due.pop_front();
+                    if (r.post(buf, encode(h, buf, sizeof(buf)), kChannelReliable, false)) ++res.claims_sent;
+                    r.say("bot: building claim %u: at (%.0f, %.0f, %.0f), %.2f MJ", static_cast<unsigned>(h.seq),
+                          h.pos[0] / 100.0, h.pos[1] / 100.0, h.pos[2] / 100.0, h.energy_100j * net::kBuildingEnergyUnit / 1.0e6);
                 }
                 // The other receivers step with the send tick (their stats need a shown path).
                 for (int id = 0; id < kSources; ++id) {
@@ -968,6 +1024,8 @@ BotResult run_bot(const BotConfig& cfg) {
     res.offset = r.clock.offset();
     res.best_rtt = r.clock.best_rtt();
     res.clock_resets = r.clock.resets();
+    if (const size_t pending = claims_due.size() + buildings_due.size())
+        r.say("bot: %zu pending claim(s) not sent: the flight ended first", pending);
 
     if (cfg.drop) {
         r.say("bot: --drop: leaving without Bye");

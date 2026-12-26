@@ -211,12 +211,16 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/host_exit_gate.cpp
     src/hooks/net_session.cpp
     src/hooks/world_sync.cpp
+    src/hooks/base_wake.cpp
+    src/hooks/building_hits.cpp
+    src/hooks/kill_log.cpp
     src/hooks/seat_takeover.cpp
     src/hooks/handover.cpp
     src/hooks/hit_claims.cpp
     src/hooks/damage_sync.cpp
     src/hooks/weapon_net.cpp
     src/hooks/missile_blast.cpp
+    src/hooks/laser_target.cpp
     src/hooks/remote_avatar.cpp
     src/hooks/remote_ground.cpp
     src/hooks/remote_wheels.cpp

@@ -25,20 +25,27 @@ void usage() {
         "lazysf2-bot --host ADDR:PORT [--callsign BOT1] [--aircraft F-4E]\n"
         "            [--script straight|orbit|breaks|climb|formation] [--offset R,B,U] [--rate HZ] [--duration SECONDS]\n"
         "            [--loss PERCENT] [--jitter MS] [--config HEX] [--gear up|down] [--lag MS] [--log-remote] [--drop] [--world-join] [--log FILE]\n"
+        "            [--at X,Y] [--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S (with --world-join)]\n"
+        "            [--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S (with --world-join)]\n"
         "lazysf2-bot --serve PORT [--bind ADDR] [--callsign BOTHOST] [--aircraft F-4E] [--script straight|orbit|breaks|climb]\n"
         "            [--start X,Y,Z,HEADING] [--lag MS] [--pause-at S --pause-for S] [--record DIR] [--duration SECONDS]\n"
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
         "            [--world-event destroyed|awake|asleep,A|G,SLOT,MEMBER,SECONDS ...] [--jet none|ab|guns|ab+guns]\n"
-        "            [--hit A|G,SLOT,MEMBER,EVERY_S] [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N]\n"
+        "            [--hit A|G,SLOT,MEMBER,EVERY_S | --hit P,AREA,INDEX,EVERY_S] [--placed AREA,INDEX,VALUE,AT_S ...]\n"
+        "            [--kill-log A|G|P,A,B,AT_S ...]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
         "            [--launch-effectiveness 0|1|2]]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
-        "            [--duration SECONDS] [--log FILE]\n"
+        "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
+        "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
-        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S [--launch-station N|auto] [--launch-from FILE]\n"
-        "            [--launch-effectiveness 0|1|2]]\n"
+        "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
+        "            [--launch-station N|auto] [--launch-from FILE] [--launch-effectiveness 0|1|2]]\n"
+        "            [--at X,Y] [--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S]\n"
+        "            [--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S]\n"
         "Every mode needs the session password: --password TEXT, or LAZYSF2_PASSWORD (the host proves it by challenge;\n"
         "the password never travels).\n"
         "Client defaults: 127.0.0.1:7777, BOT1, F-4E, straight, 30 Hz, 30 s, no loss, no jitter, no lag.\n"
@@ -87,6 +94,22 @@ void usage() {
         "ejection 10 s, destroyed 12 s; the attacker A,SLOT,MEMBER if given) and 2 flares every 5 s. --clock S sends\n"
         "the world owner's mission clock (S seconds at the Welcome, then running) every 2 s. --seat-state sends the\n"
         "client its seat's state as a late joiner gets it (airborne 3 km ahead, 2,000 kg fuel, an AIM-9J).\n"
+        "Base objects (placed records of the world manifest, key kind P): AREA and INDEX are the two numbers of its\n"
+        "\"P AAAA.IIII\" line. --launch and --hit take P,AREA,INDEX in place of KIND,SLOT,MEMBER.\n"
+        "--at X,Y (client) flies the orbit round that point of the mission's world (metres, as the manifest's pos; far\n"
+        "places are fine, up to 8,000 km), at 3,000 m and 220 m/s, about 1.75 km from it. It implies --script orbit.\n"
+        "--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S (--lobby or --world-join) launches WEAPON unguided at that object\n"
+        "every EVERY_S s and 2 s later claims the hit: a blast of ENERGY_J joules and 30 m radius at the object. The host\n"
+        "takes it from within 40 km of the object (use --at). ENERGY_J is whole joules, 1 to 4294967295.\n"
+        "--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S (--lobby or --world-join) launches WEAPON unguided every\n"
+        "EVERY_S s and 2 s later claims its blast on the buildings at X,Y,Z (metres in the mission's world), of ENERGY_J\n"
+        "joules (0 to 429496729500) and RADIUS_M metres (0 to 655). The host refuses the claim if the bot's jet is over\n"
+        "40 km from that place (use --at), over 500 m radius or over 200000000000 J.\n"
+        "--kill-log A|G|P,A,B,AT_S (--serve, --serve-lobby; may be repeated) sends one log entry AT_S seconds after the\n"
+        "client's Welcome: the client's seat killed that aircraft or ground object, or destroyed that building (P).\n"
+        "--placed AREA,INDEX,VALUE,AT_S (--serve, --serve-lobby; may be repeated) sends that building's damage VALUE\n"
+        "(0..100) once, AT_S seconds after the client's Welcome. A --hit on P is addressed to the object, but the game's\n"
+        "client applies only hits on its own jet, so it drops it.\n"
         "Serve exit code 0 ok, 1 bad arguments, 2 cannot listen.\n");
 }
 
@@ -394,7 +417,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -532,27 +555,36 @@ int main(int argc, char** argv) {
                  scfg.host_member >= 0 && scfg.host_member < scfg.seat_members;
             serve_only = true;
         } else if (a == "--hit" && (v = val())) {
-            char kind = 0;
-            unsigned ha = 0, hb = 0;
-            ok = sscanf_s(v, "%c,%u,%u,%lf", &kind, 1u, &ha, &hb, &scfg.hit_every) == 4 && (kind == 'A' || kind == 'G') &&
-                 scfg.hit_every > 0 && ha < 0x10000 && hb < 0x10000;
+            bot::HitScript h;
+            ok = bot::parse_hit(v, &h);
             scfg.hit = ok;
-            scfg.hit_kind = kind == 'A' ? 1 : 2;
-            scfg.hit_a = static_cast<uint16_t>(ha);
-            scfg.hit_b = static_cast<uint16_t>(hb);
+            scfg.hit_kind = h.kind;
+            scfg.hit_a = h.a;
+            scfg.hit_b = h.b;
+            scfg.hit_every = h.every;
             serve_only = true;
         } else if (a == "--launch" && (v = val())) {
-            char name[24] = {}, kind = 0;
-            unsigned guided = 0, la = 0, lb = 0;
-            ok = sscanf_s(v, "%23[^,],%u,%c,%u,%u,%lf", name, static_cast<unsigned>(sizeof(name)), &guided, &kind, 1u, &la,
-                          &lb, &launch.every) == 6 &&
-                 (kind == 'A' || kind == 'G' || kind == 'N') && launch.every > 0 && la < 0x10000 && lb < 0x10000;
-            launch.on = ok;
-            launch.weapon = name;
-            launch.guided = guided != 0;
-            launch.kind = kind == 'A' ? 1 : kind == 'G' ? 2 : 0;
-            launch.a = static_cast<uint16_t>(la);
-            launch.b = static_cast<uint16_t>(lb);
+            ok = bot::parse_launch(v, &launch);
+        } else if (a == "--claim" && (v = val())) {
+            ok = bot::parse_claim(v, &cfg.claim);
+            client_only = true;
+        } else if (a == "--building" && (v = val())) {
+            ok = bot::parse_building(v, &cfg.building);
+            client_only = true;
+        } else if (a == "--at" && (v = val())) {
+            ok = bot::parse_at(v, cfg.at);
+            cfg.has_at = ok;
+            client_only = true;
+        } else if (a == "--placed" && (v = val())) {
+            bot::PlacedDamage p;
+            ok = bot::parse_placed(v, &p);
+            if (ok) scfg.placed.push_back(p);
+            serve_only = true;
+        } else if (a == "--kill-log" && (v = val())) {
+            bot::KillLogScript k;
+            ok = bot::parse_kill_log(v, &k);
+            if (ok) scfg.kill_log.push_back(k);
+            serve_only = true;
         } else if (a == "--launch-station" && (v = val())) {
             station_given = true;
             launch.auto_station = !std::strcmp(v, "auto");
@@ -621,8 +653,8 @@ int main(int argc, char** argv) {
     if (gear == 1) cfg.config |= 0x800;
     if (gear == 0) cfg.config &= static_cast<uint16_t>(~0x800);
     if (serve ? client_only : serve_only) {
-        std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote and --drop are client options\n"
-                          : "--bind, --start, --record and --pause-* need --serve\n");
+        std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote, --drop, --at, --claim and --building are client options\n"
+                          : "--bind, --start, --record, --pause-*, --placed and --kill-log need --serve\n");
         usage();
         return 1;
     }
@@ -651,6 +683,21 @@ int main(int argc, char** argv) {
         usage();
         return 1;
     }
+    if (cfg.claim.on && lobby_spec.empty() && !cfg.world_join) {
+        std::printf("--claim needs --lobby or --world-join\n");
+        usage();
+        return 1;
+    }
+    if (cfg.building.on && lobby_spec.empty() && !cfg.world_join) {
+        std::printf("--building needs --lobby or --world-join\n");
+        usage();
+        return 1;
+    }
+    if (cfg.has_at && script_given && cfg.script != bot::Script::Orbit) {
+        std::printf("--at flies an orbit: no other --script\n");
+        usage();
+        return 1;
+    }
     if (slobby_only && !serve_lobby) {
         std::printf("--difficulty and --pilots-use need --serve-lobby\n");
         usage();
@@ -671,9 +718,9 @@ int main(int argc, char** argv) {
         scfg.pause_for = pause_for;
     }
     if (serve && !script_given) scfg.script = bot::Script::Orbit;
-    if (!lobby_spec.empty() && !script_given) cfg.script = bot::Script::Orbit;  // lobby bots fly, so the host sees States
+    if ((!lobby_spec.empty() || cfg.has_at) && !script_given) cfg.script = bot::Script::Orbit;  // lobby bots fly, so the host sees States
     cfg.launch = scfg.launch = launch;  // a lobby bot's shooter is its seat (run_lobby)
-    scfg.launch.shooter_a = scfg.hit ? scfg.hit_a : 0;
+    scfg.launch.shooter_a = bot::shooter_slot(scfg.hit, scfg.hit_kind, scfg.hit_a);
     if (serve && scfg.script == bot::Script::Formation) {
         std::printf("--serve cannot fly formation: it is the lead\n");
         return 1;

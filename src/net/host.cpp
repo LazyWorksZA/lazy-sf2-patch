@@ -251,6 +251,7 @@ void release(int slot, const char* why, bool aircraft_live, uint8_t bye_reason, 
     g_join_cache[slot] = JoinCache{};
     world_avatar_forget(slot + 1);
     hits_forget(slot);
+    building_forget(slot);
     handover_host_forget(slot);
     void* const obj = a.h.obj;
     avatar_release(a.h, aircraft_live);
@@ -701,6 +702,7 @@ void handle_message(const HostEvent& e, void* player, double now) {
             }
             hits_note_launch(slot, wl.weapon_id);
             hits_note_missile(slot, wl);
+            building_note_launch(slot, wl);
             // Before both uses below. This is the game's main thread, which also writes the switch (the lobby screen).
             weapons_stamp_host_launch(wl);
             uint8_t launch[sizeof(wl)];
@@ -720,6 +722,10 @@ void handle_message(const HostEvent& e, void* player, double now) {
     }
     if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HitClaim)) {
         if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) hits_host_claim(slot, e.data, e.len);
+        return;
+    }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::BuildingHit)) {
+        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen) building_host_claim(slot, e.data, e.len);
         return;
     }
     net::MsgType type{};
@@ -929,10 +935,14 @@ void on_clock(float dt) {
     g_player_dt = dt;
     void* const player = sim_live_player_object();
     pump(player, now);
+    base_wake_tick();  // with the host's pilot dead too: the joined pilots still fly
     if (player && g_nclients > 0) record_host_state(player, now);
     if (player && g_nclients > 0 && g_tick.due(now)) send_host_state(player, now);
     // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
-    if (world_host_streaming()) world_tick(player, now);
+    if (world_host_streaming()) {
+        kill_log_host_tick();  // before the world tick, which drops a client whose queue is full
+        world_tick(player, now);
+    }
     if (g_nclients > 0 && now >= g_next_report) {
         report(player, now);
         g_next_report = std::floor(now) + 1.0;
@@ -981,6 +991,9 @@ bool start_running() {
     for (int s = 0; s < net::kMaxClients; ++s) g_av[s] = Avatar{};
     set_clients(0);
     g_avatar_states.clear();
+    base_wake_reset();
+    building_session_reset();
+    kill_log_reset();
     for (auto& c : g_join_cache) c = JoinCache{};
     std::memset(g_world_behind, 0, sizeof(g_world_behind));
     std::memset(g_newest_gen, 0, sizeof(g_newest_gen));
@@ -1211,6 +1224,19 @@ int host_avatar_slot(const void* obj) {
 void* host_avatar_object(int slot) {
     if (!g_av || slot < 0 || slot >= net::kMaxClients || !g_av[slot].active || g_av[slot].parked) return nullptr;
     return g_av[slot].h.obj;
+}
+
+bool host_client_active(int slot) { return g_av && slot >= 0 && slot < net::kMaxClients && g_av[slot].active; }
+
+uint32_t host_client_jet_id(int slot) {
+    if (!host_client_active(slot)) return 0xffffffffu;
+    const Avatar& a = g_av[slot];
+    // The seat's aircraft, also when the avatar is parked or gone: it is still that pilot's jet.
+    if (a.seat >= 0) return world_seat_id(a.seat);
+    double pos[3];
+    uint32_t id = 0;
+    bool alive = false;
+    return !a.parked && a.h.obj && world_object_state(a.h.obj, pos, &id, &alive) ? id : 0xffffffffu;
 }
 
 bool host_world_send_to(int slot, const uint8_t* data, size_t len, bool reliable) {

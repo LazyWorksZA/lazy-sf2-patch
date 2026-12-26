@@ -107,19 +107,36 @@ void HostCore::stop() {
     state_.store(State::Idle, std::memory_order_release);
 }
 
+namespace {
+bool is_building_hit(const HostEvent& e) {
+    return e.kind == HostEvent::Message &&
+           peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::BuildingHit);
+}
+}  // namespace
+
 bool HostCore::push_in(const HostEvent& e, bool control) {
     if (e.slot >= kMaxClients) return true;  // a fetch slot: nothing for the game thread
+    const bool hit = is_building_hit(e);
     bool over_quota = false;
     {
         std::lock_guard<std::mutex> lock(in_mx_);
-        over_quota = !control && in_states_[e.slot] >= kStateQuota;
-        if (!over_quota && in_n_ < (control ? kInCap : kInCap - kControlReserve)) {
-            in_[(in_head_ + in_n_) % kInCap] = e;
+        over_quota = hit ? in_hits_[e.slot] >= kMaxBuildingHitsWaiting : !control && in_states_[e.slot] >= kStateQuota;
+        const size_t others = in_n_ - in_hits_total_;
+        if (!over_quota && (hit || others < (control ? kInCap : kInCap - kControlReserve))) {
+            in_[(in_head_ + in_n_) % kInRing] = e;
             ++in_n_;
+            if (hit) {
+                ++in_hits_[e.slot];
+                ++in_hits_total_;
+            }
             if (!control) ++in_states_[e.slot];
             in_count_.store(static_cast<uint32_t>(in_n_), std::memory_order_release);
             return true;
         }
+    }
+    if (hit) {  // its own bound, so never a lost control event
+        n_quota_[e.slot].fetch_add(1, std::memory_order_relaxed);
+        return false;
     }
     if (control && !ring_logged_) {  // once per host: what filled the ring (net thread; logged outside the lock)
         ring_logged_ = true;
@@ -129,7 +146,7 @@ bool HostCore::push_in(const HostEvent& e, bool control) {
             std::lock_guard<std::mutex> lock(in_mx_);
             held = in_n_;
             for (size_t i = 0; i < in_n_; ++i) {
-                const HostEvent& q = in_[(in_head_ + i) % kInCap];
+                const HostEvent& q = in_[(in_head_ + i) % kInRing];
                 MsgType t{};
                 if (q.kind == HostEvent::Message) peek_type(q.data, q.len, t);
                 const uint8_t wt = q.kind == HostEvent::Message ? peek_world_type(q.data, q.len) : 0;
@@ -156,8 +173,13 @@ size_t HostCore::poll(HostEvent* out, size_t max) {
     size_t n = 0;
     while (n < max && in_n_ > 0) {
         if (in_[in_head_].is_state && in_states_[in_[in_head_].slot] > 0) --in_states_[in_[in_head_].slot];
-        out[n++] = in_[in_head_];
-        in_head_ = (in_head_ + 1) % kInCap;
+        const HostEvent& e = in_[in_head_];
+        if (is_building_hit(e) && in_hits_[e.slot] > 0) {
+            --in_hits_[e.slot];
+            --in_hits_total_;
+        }
+        out[n++] = e;
+        in_head_ = (in_head_ + 1) % kInRing;
         --in_n_;
     }
     in_count_.store(static_cast<uint32_t>(in_n_), std::memory_order_release);
@@ -666,6 +688,7 @@ void HostCore::run() {
     uint32_t lobby_msgs[kConns] = {};
     uint32_t loadout_msgs[kConns] = {};
     uint32_t route_msgs[kConns] = {};
+    uint32_t building_msgs[kConns] = {};
     uint32_t route_logged = 0;  // lines about route edits this second
     uint32_t loadout_logged = 0;  // lines about edits this second
     uint32_t content_logged[16] = {};  // addresses whose content refusal was logged
@@ -780,6 +803,7 @@ void HostCore::run() {
         std::swap(lobby_msgs[a], lobby_msgs[b]);
         std::swap(loadout_msgs[a], loadout_msgs[b]);
         std::swap(route_msgs[a], route_msgs[b]);
+        std::swap(building_msgs[a], building_msgs[b]);
         std::swap(mission_ask_ms[a], mission_ask_ms[b]);
         std::swap(slot_tag[a], slot_tag[b]);
         std::swap(authed[a], authed[b]);
@@ -953,6 +977,21 @@ void HostCore::run() {
             e.gen = gens[slot];
             e.channel = channel;
             e.len = static_cast<uint16_t>(encode_hit(hm, WorldType::HitClaim, e.data, sizeof(e.data)));
+            if (!push_msg(e, true)) drop(n_queue_);
+            return;
+        }
+        if (wt == static_cast<uint8_t>(WorldType::BuildingHit)) {  // a client's hit on a building: to the game thread
+            BuildingHitMsg bm;
+            if (channel != kChannelReliable || decode(data, len, bm) != Status::Ok) return drop(n_format_);
+            if (!welcomed_now(slot)) return drop(n_state_);
+            if (++building_msgs[slot] > kMaxBuildingHitsPerSecond) return drop(n_state_);
+            bm.peer = static_cast<uint16_t>(slot + 1);
+            HostEvent e;
+            e.kind = HostEvent::Message;
+            e.slot = static_cast<uint8_t>(slot);
+            e.gen = gens[slot];
+            e.channel = channel;
+            e.len = static_cast<uint16_t>(encode(bm, e.data, sizeof(e.data)));
             if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
@@ -1602,6 +1641,7 @@ void HostCore::run() {
             for (uint32_t& m : lobby_msgs) m = 0;
             for (uint32_t& m : loadout_msgs) m = 0;
             for (uint32_t& m : route_msgs) m = 0;
+            for (uint32_t& m : building_msgs) m = 0;
             loadout_logged = 0;
             route_logged = 0;
             const HostCounters c = counters();

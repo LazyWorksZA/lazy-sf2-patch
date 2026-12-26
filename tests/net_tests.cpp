@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <random>
 #include <cstdarg>
 #include <source_location>
 #include <set>
@@ -60,6 +61,7 @@
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
 #include "hooks/blast_logic.h"
+#include "hooks/base_wake_logic.h"
 #include "hooks/pilot_head_logic.h"
 #include "hooks/mission_content.h"
 #include "hooks/perf_card.h"
@@ -154,9 +156,15 @@
 #include "net/world_proto.h"
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
+#include "net/launch_book.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
+#include "hooks/placed_keys.h"
+#include "hooks/building_logic.h"
+#include "hooks/kill_log_logic.h"
+#include "hooks/own_blasts.h"
 #include "hooks/remote_wheels_logic.h"
+#include "hooks/laser_target_logic.h"
 #include <deque>
 
 using namespace LazyWorks::SF2Patch::net;
@@ -1288,6 +1296,10 @@ struct BotSession {
     std::vector<StateMsg> states;
     std::vector<double> host_at_rx;
     std::vector<WeaponLaunchMsg> launches;
+    std::vector<HitMsg> claims;
+    std::vector<double> launch_at, claim_at;  // host time at receipt
+    std::vector<BuildingHitMsg> buildings;
+    std::vector<size_t> launches_before;  // how many launches had arrived when each building claim did
     HostCounters counters;
     bool got_hello = false, got_bye = false;
     uint8_t bye_reason = 255;
@@ -1300,7 +1312,8 @@ struct BotSession {
 // for a while, as a paused game does.
 BotSession run_bot_session(bot::Script script, double rate, double duration, double pause_at, double pause_len,
                            double loss, bool drop = false, double jitter_ms = 0.0, const bot::LaunchScript& launch = {},
-                           const LoadoutMsg* join_stores = nullptr) {  // a world join; the host sends a seat (A 2.1) and this loadout
+                           const LoadoutMsg* join_stores = nullptr,  // a world join; the host sends a seat (A 2.1) and this loadout
+                           const std::function<void(bot::BotConfig&)>& setup = {}) {
     BotSession out;
     HostCore core;
     core.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
@@ -1329,6 +1342,7 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
     cfg.world_join = join_stores != nullptr;
     cfg.callsign = "BOTTEST";
     cfg.log = [](const char* l) { tprintf("    [bot] %s\n", l); };
+    if (setup) setup(cfg);
     std::atomic<bool> done{false};
     std::thread th([&] {
         out.res = bot::run_bot(cfg);
@@ -1356,6 +1370,19 @@ BotSession run_bot_session(bot::Script script, double rate, double duration, dou
             WeaponLaunchMsg wl{};
             if (decode(e.data, e.len, wl) == Status::Ok) {
                 out.launches.push_back(wl);
+                out.launch_at.push_back(host_time);
+                continue;
+            }
+            HitMsg claim{};
+            if (decode_hit(e.data, e.len, WorldType::HitClaim, claim) == Status::Ok) {
+                out.claims.push_back(claim);
+                out.claim_at.push_back(host_time);
+                continue;
+            }
+            BuildingHitMsg building{};
+            if (decode(e.data, e.len, building) == Status::Ok) {
+                out.buildings.push_back(building);
+                out.launches_before.push_back(out.launches.size());
                 continue;
             }
             if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::JetFrame)) {  // the bot's jet (v9)
@@ -9777,6 +9804,270 @@ void remote_avatar_tests() {
     }
 }
 
+void launch_book_tests() {
+    tprintf("launch book\n");
+    {
+        WeaponLaunchMsg maverick{}, placed{}, none{}, base{}, mk82{};
+        maverick.flags = placed.flags = none.flags = base.flags = kLaunchGuided;
+        maverick.target_kind = 2;
+        placed.flags |= kLaunchPlacedTarget;
+        base.target_kind = 3;
+        WeaponLaunchMsg arm_placed = placed;
+        expect(!launch_pilot_decides(maverick, 3) && !launch_pilot_decides(base, 3),
+               "pilot decides: not at a vehicle or a base object, the host flies that missile");
+        expect(launch_pilot_decides(placed, 3) && launch_pilot_decides(none, 3), "pilot decides: at a building, or with no target");
+        expect(!launch_pilot_decides(none, 9) && launch_pilot_decides(arm_placed, 9),
+               "pilot decides: a searching anti-radiation missile is the host's, one aimed at scenery is not");
+        expect(!launch_pilot_decides(mk82, 0), "pilot decides: not an unguided bomb");
+    }
+    {
+        for (const HitVerdict v : {HitVerdict::HostFlies, HitVerdict::UsedUp, HitVerdict::TooWide, HitVerdict::BadPlace})
+            expect(std::string(hit_verdict_name(v)) != "?", "claims: every new refusal has its own reason for the log");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, false, false, 10.0);
+        const auto blasts = [&] {
+            int n = 0;
+            while (n < 1000 && book.take_blast(0, 42, 20.0, &local) == HitVerdict::Ok) ++n;
+            return n;
+        };
+        expect(blasts() == LaunchBook::kBlasts && local == 17 &&
+                   book.take_blast(0, 42, 20.0, &local) == HitVerdict::UsedUp,
+               "book: an unguided launch gives 256 blasts of the host's weapon, then no more");
+        book.note(2, 42, 17, false, false, 11.0);
+        book.note(3, 42, 17, false, false, 12.0);
+        expect(blasts() == 2 * LaunchBook::kBlasts, "book: two launches give 512");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        const bool none = book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot;
+        book.note(1, 42, 17, false, false, 10.0);
+        const bool other = book.take_blast(0, 43, 20.0, &local) == HitVerdict::NoShot;
+        const bool late = book.take_blast(0, 42, 101.0, &local) == HitVerdict::NoShot;
+        expect(none && other && late && book.take_blast(0, 42, 100.0, &local) == HitVerdict::Ok,
+               "book: no launch of that weapon in the last 90 s, no blast");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, true, false, 10.0);
+        book.note(2, 42, 18, true, true, 11.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::HostFlies,
+               "book: a guided missile the host flew itself claims nothing");
+        const bool once = book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok && local == 18;
+        expect(once && book.take_blast(2, 42, 20.0, &local) == HitVerdict::UsedUp,
+               "book: the pilot's own guided missile gives one blast");
+        book.note(3, 42, 19, true, true, 12.0);
+        expect(book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(9, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(3, 43, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(3, 42, 103.0, &local) == HitVerdict::NoShot,
+               "book: a guided launch is claimed by its own number, its weapon and within 90 s");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        const auto unit = [](int n) { return ObjKey{2, static_cast<uint16_t>(n), 0}; };
+        book.note(1, 42, 17, true, true, 10.0);
+        const bool first = book.take_unit(1, 42, unit(0), 20.0, &local) == HitVerdict::Ok && local == 17;
+        expect(first && book.take_unit(1, 42, unit(0), 20.0, &local) == HitVerdict::Repeated,
+               "book: one missile damages a unit once");
+        int more = 0;
+        for (int n = 1; n < LaunchBook::kUnits; ++n) more += book.take_unit(1, 42, unit(n), 20.0, &local) == HitVerdict::Ok;
+        expect(more == 15 && book.take_unit(1, 42, unit(16), 20.0, &local) == HitVerdict::UsedUp,
+               "book: one missile damages 16 units at most");
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::Ok, "book: its unit hits do not use up its blast");
+        book.note(2, 42, 17, true, true, 11.0);
+        expect(book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok &&
+                   book.take_unit(2, 42, unit(0), 20.0, &local) == HitVerdict::Ok,
+               "book: its blast does not use up its unit hits");
+        book.note(3, 42, 17, true, false, 12.0);
+        book.note(4, 42, 17, false, false, 12.0);
+        expect(book.take_unit(3, 42, unit(0), 20.0, &local) == HitVerdict::HostFlies &&
+                   book.take_unit(4, 42, unit(0), 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_unit(0, 42, unit(0), 20.0, &local) == HitVerdict::NoShot,
+               "book: unit hits only from the pilot's own guided missile");
+    }
+    {
+        LaunchBook book;
+        const bool once = book.fresh(1) && !book.fresh(1);
+        expect(once && book.fresh(2) && !book.fresh(1), "book: a claim number is accepted once, an older one never");
+        LaunchBook wrap;
+        expect(wrap.fresh(65535) && wrap.fresh(1) && !wrap.fresh(65535), "book: claim numbers wrap at 16 bits");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, false, false, 10.0);
+        const bool before = book.fresh(5);
+        book.reset();
+        expect(before && book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot && book.fresh(5),
+               "book: reset forgets the launches and the claim numbers");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        for (int i = 1; i <= LaunchBook::kLaunches + 1; ++i)
+            book.note(static_cast<uint16_t>(i), 42, static_cast<uint16_t>(i), true, true, 10.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok &&
+                   book.take_blast(33, 42, 20.0, &local) == HitVerdict::Ok && local == 33,
+               "book: the 33rd launch replaces the oldest");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, true, true, 10.0);
+        for (int i = 0; i < LaunchBook::kLaunches; ++i) book.note(static_cast<uint16_t>(i + 2), 43, 18, false, false, 10.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::Ok,
+               "book: a volley of rockets does not push out a guided missile in flight");
+    }
+    expect(std::string(hit_verdict_name(HitVerdict::HostFlies)) == "another PC flew that missile itself",
+           "claims: HostFlies also covers a launch at another pilot's jet");
+    {
+        WeaponLaunchMsg m{};  // a client's Maverick with the guided flag left clear
+        m.target_kind = 2;
+        const HostLaunchKind vehicle = host_launch_kind(m, 3);
+        m.target_kind = 0;
+        const HostLaunchKind building = host_launch_kind(m, 3), arm = host_launch_kind(m, 9);
+        m.flags = kLaunchGuided;
+        const HostLaunchKind bomb = host_launch_kind(m, 0);
+        expect(vehicle.guided && !vehicle.pilot_decides && building.guided && building.pilot_decides && arm.guided &&
+                   !arm.pilot_decides && !bomb.guided && !bomb.pilot_decides,
+               "host: guided follows the host's own data for the weapon, not the client's flag");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, true, true, 10.0, true);
+        int n = 0;
+        while (n < 1000 && book.take_blast(1, 42, 20.0, &local) == HitVerdict::Ok) ++n;
+        expect(LaunchBook::kBlasts == 256 && n == LaunchBook::kBlasts,
+               "book: a guided dispenser gives a dispenser's blasts, one launch of it");
+    }
+    using LazyWorks::SF2Patch::hooks::warhead_dispenses;
+    expect(warhead_dispenses(8, 50) && warhead_dispenses(13, 1) && !warhead_dispenses(7, 50) && !warhead_dispenses(14, 50) &&
+               !warhead_dispenses(9, 0),
+           "dispenser: a cluster warhead type with bomblets");
+}  // launch book
+
+void own_blast_tests() {
+    tprintf("own blasts\n");
+    {
+        LazyWorks::SF2Patch::hooks::OwnBlasts own;
+        int m1 = 0, m2 = 0;
+        const double at1[3] = {100.0, 200.0, 5.0}, at2[3] = {300.0, 400.0, 5.0}, near2[3] = {300.0, 400.0, 5.001};
+        own.launched(&m1, 11, 1, false);  // at a vehicle: the host flies it
+        own.launched(&m2, 12, 2, true);   // at a building
+        expect(own.launch_of(7, at2) == 0, "own blasts: nothing before an explosion");
+        own.exploded(&m1, 11, 7, at1);
+        own.exploded(&m2, 12, 7, at2);
+        expect(own.launch_of(7, at2) == 2 && own.launch_of(7, at1) == 0,
+               "own blasts: of two missiles in flight only the one at the building is claimed");
+        expect(own.launch_of(7, near2) == 0 && own.launch_of(8, at2) == 0, "own blasts: the exact place and weapon only");
+        own.reset();
+        expect(own.launch_of(7, at2) == 0, "own blasts: reset forgets the shots");
+    }
+    {
+        LazyWorks::SF2Patch::hooks::OwnBlasts own;
+        int missile = 0;
+        const double at[3] = {1.0, 2.0, 3.0};
+        own.launched(&missile, 11, 1, true);
+        own.exploded(&missile, 99, 7, at);
+        expect(own.launch_of(7, at) == 0, "own blasts: a reused missile address with a new id is not the old launch");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::OwnBlasts;
+        OwnBlasts own;
+        int missile[OwnBlasts::kLaunches + 1] = {};
+        for (int i = 0; i <= OwnBlasts::kLaunches; ++i)
+            own.launched(&missile[i], 100u + i, static_cast<uint16_t>(i + 1), true);
+        const double first[3] = {1.0, 0.0, 0.0}, last[3] = {2.0, 0.0, 0.0};
+        own.exploded(&missile[0], 100, 7, first);
+        own.exploded(&missile[32], 132, 7, last);
+        expect(own.launch_of(7, first) == 0 && own.launch_of(7, last) == 33, "own blasts: the 33rd shot replaces the oldest");
+    }
+    {
+        LazyWorks::SF2Patch::hooks::OwnBlasts own;
+        int flown = 0, ours = 0, plain = 0;
+        const double far_away[3] = {10000.0, 0.0, 300.0}, here[3] = {0.0, 0.0, 300.0};
+        const double by_ours[3] = {150.0, 40.0, 2.0}, by_flown[3] = {10100.0, 0.0, 2.0}, between[3] = {5000.0, 0.0, 2.0};
+        own.launched(&flown, 11, 1, false);  // a dispenser the host flies
+        own.launched(&ours, 12, 2, true);
+        own.dispensed(&flown, 11, 7, far_away);
+        own.dispensed(&ours, 12, 7, here);
+        expect(own.launch_of(7, by_ours) == 2, "own blasts: a bomblet belongs to the dispenser nearest to it");
+        expect(own.launch_of(7, by_flown) == 0, "own blasts: a dispenser that the host flies has its bomblets claimed by no other");
+        expect(own.launch_of(7, between) == 0 && own.launch_of(8, by_ours) == 0,
+               "own blasts: a bomblet more than 2 km from its dispenser, or of another weapon, is none of ours");
+        own.launched(&plain, 13, 3, true);
+        const double hit[3] = {0.0, 500.0, 2.0}, elsewhere[3] = {20000.0, 0.0, 2.0};
+        own.exploded(&plain, 13, 9, hit);
+        expect(own.launch_of(9, elsewhere) == 0 && own.launch_of(9, by_ours) == 0,
+               "own blasts: a plain guided missile's blast is matched at its own place only");
+        own.dispensed(&ours, 99, 9, here);  // a reused address
+        expect(own.launch_of(9, by_ours) == 0, "own blasts: a dispense by a new object at an old address is not the old launch");
+    }
+}  // own blasts
+
+void base_wake_tests() {
+    namespace h = LazyWorks::SF2Patch::hooks;
+    tprintf("base wake\n");
+    // An area at 0,0, radius 1,000 m; wake 50,000 m, sleep 100,000 m.
+    const auto step = [](bool moving, bool awake, const h::WakeJet* jets, int n) {
+        return h::area_step(moving, awake, 0, 0, 1000, jets, n, 50000, 100000);
+    };
+    expect(step(true, false, nullptr, 0) == h::AreaStep::Stock && step(true, true, nullptr, 0) == h::AreaStep::Stock,
+           "no jets: stock");
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Wake, "asleep, jet at 40 km: wake");
+    }
+    {
+        const h::WakeJet j[] = {{60000, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Stock, "asleep, jet at 60 km: stock");
+    }
+    {
+        const h::WakeJet j[] = {{50005, 0}};
+        expect(step(true, false, j, 1) == h::AreaStep::Wake, "asleep, jet 5 m past the wake distance but within the radius term: wake");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(false, false, j, 1) == h::AreaStep::Stock, "the game does not move areas: stock");
+    }
+    {
+        const h::WakeJet j[] = {{60000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold, "awake, jet at 60 km: hold");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold, "awake, jet at 40 km: hold, no second wake step");
+    }
+    {
+        const h::WakeJet j[] = {{120000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Stock, "awake, jet at 120 km: stock");
+    }
+    {
+        const h::WakeJet j[] = {{300000, 0}, {0, 40000}};
+        expect(step(true, false, j, 2) == h::AreaStep::Wake, "two jets, the second near: wake");
+        expect(step(true, true, j, 2) == h::AreaStep::Hold, "two jets, the second near: hold");
+    }
+    {
+        const h::WakeJet j[] = {{40000, 0}};
+        expect(step(true, true, j, 1) == h::AreaStep::Hold && step(true, true, j, 0) == h::AreaStep::Stock,
+               "the jet gone from the list: the game's own rule again");
+    }
+    {
+        const h::WakeJet at_wake[] = {{50000, 0}}, at_sleep[] = {{100000, 0}};
+        const auto flat = [](bool awake, const h::WakeJet* j) { return h::area_step(true, awake, 0, 0, 0, j, 1, 50000, 100000); };
+        expect(flat(false, at_wake) == h::AreaStep::Stock && flat(true, at_sleep) == h::AreaStep::Hold,
+               "edges as the game has them: wake below the distance, keep up to and at it");
+    }
+}
+
 void client_logic_tests() {
     namespace cl = LazyWorks::SF2Patch::net::client_logic;
     namespace rm = LazyWorks::SF2Patch::hooks::replay_math;
@@ -11959,7 +12250,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 48,
+               kWorldTypeLast == 50,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -12013,8 +12304,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 48,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47 and WorldEnd 48 follow)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 50,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49 and LogEntry 50 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -12520,6 +12811,503 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+/// Records the calls placed_apply makes, in order.
+struct FakeStructure {
+    bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true, write_ok = true;
+    std::string calls;
+    bool write_damage(int v) { calls += "write" + std::to_string(v) + " "; return write_ok; }
+    bool refresh() { calls += "refresh "; return refresh_ok; }
+    bool destroy_building() { calls += "building "; return building_ok; }
+    bool destroy_object() { calls += "object "; return destroy_ok; }
+    bool clear_object() { calls += "clear "; return clear_ok; }
+};
+
+void laser_target_tests() {
+    tprintf("lending an avatar the target of its laser weapon\n");
+    using namespace LazyWorks::SF2Patch::hooks;
+    const LaserFacts all{true, 7u, true, true, 0x10u, 0x10u, true, true};
+    expect(laser_lend(all), "laser lend: all conditions hold");
+    {
+        LaserFacts f = all;
+        f.target_object = false;
+        expect(!laser_lend(f), "laser lend: no target object");
+    }
+    {
+        LaserFacts f = all;
+        f.target_id = 0xffffffffu;
+        expect(!laser_lend(f), "laser lend: target id -1");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter = false;
+        expect(!laser_lend(f), "laser lend: no shooter");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter_aircraft = false;
+        expect(!laser_lend(f), "laser lend: the shooter is not an aircraft");
+    }
+    {
+        LaserFacts f = all;
+        f.shooter_flags = 0x20u;
+        expect(!laser_lend(f), "laser lend: the shooter is not REMOTEOBJECT");
+    }
+    {
+        LaserFacts f = all;
+        f.remote_mask = 0;
+        expect(!laser_lend(f), "laser lend: mask not read yet");
+    }
+    {
+        LaserFacts f = all;
+        f.ai = false;
+        expect(!laser_lend(f), "laser lend: no AI");
+    }
+    {
+        LaserFacts f = all;
+        f.ai_aircraft = false;
+        expect(!laser_lend(f), "laser lend: the AI is not the aircraft AI");
+    }
+    {
+        uint32_t field = 0xffffffffu;
+        const uint32_t first = laser_lend_field(field, 7u);
+        expect(field == 7u, "laser lend: the first bomb sees its own target");
+        laser_restore_field(field, 7u, first);
+        const uint32_t second = laser_lend_field(field, 9u);
+        expect(field == 9u, "laser lend: the second bomb sees its own target");
+        laser_restore_field(field, 9u, second);
+        expect(field == 0xffffffffu, "laser lend: the field ends at its old value");
+    }
+    {
+        uint32_t field = 3u;
+        const uint32_t old = laser_lend_field(field, 7u);
+        field = 12u;  // the original set another target
+        laser_restore_field(field, 7u, old);
+        expect(field == 12u, "laser lend: a target the game set is not overwritten");
+    }
+    // next laser case
+}
+
+void kill_log_tests() {
+    tprintf("kills for the joined pilots' debrief\n");
+    using LazyWorks::SF2Patch::hooks::LogSend;
+    using LazyWorks::SF2Patch::hooks::log_send;
+    expect(log_send(1, false) == LogSend::Everyone && log_send(2, true) == LogSend::Everyone,
+           "kill log: kills and destroyed buildings go to everyone");
+    expect(log_send(10, true) == LogSend::ShooterOnly && log_send(10, false) == LogSend::None,
+           "kill log: a building hit goes to the pilot who made it only");
+    expect(log_send(3, true) == LogSend::None && log_send(4, true) == LogSend::None && log_send(0x17, true) == LogSend::None,
+           "kill log: no other event is sent");
+    using LazyWorks::SF2Patch::hooks::log_send_to;
+    expect(log_send_to(LogSend::Everyone, 0, -1, -1) && log_send_to(LogSend::Everyone, 2, 1, -1),
+           "kill log: everyone gets a kill, whoever made it");
+    expect(!log_send_to(LogSend::Everyone, 1, 0, 1) && log_send_to(LogSend::Everyone, 0, 0, 1),
+           "kill log: the loss of a pilot's own jet goes to the others, not to that pilot");
+    expect(log_send_to(LogSend::ShooterOnly, 1, 1, -1) && !log_send_to(LogSend::ShooterOnly, 0, 1, -1) &&
+               !log_send_to(LogSend::ShooterOnly, 1, -1, -1),
+           "kill log: a building hit reaches its shooter only");
+    expect(!log_send_to(LogSend::None, 0, 0, -1), "kill log: nothing to send");
+    LazyWorks::SF2Patch::hooks::LoggedKills logged;
+    const ObjKey tank{2, 7, 1}, hall{3, 7, 1};
+    expect(logged.first(1, tank) && !logged.first(1, tank), "kill log: a kill is sent once");
+    expect(logged.first(2, hall) && !logged.first(2, hall) && logged.first(1, hall),
+           "kill log: a destroyed building is sent once, apart from kills");
+    expect(logged.first(10, hall) && logged.first(10, hall), "kill log: every building hit is sent");
+    logged.reset();
+    expect(logged.first(1, tank) && logged.first(2, hall), "kill log: a new mission starts again");
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        const int events[3] = {1, 2, 10};
+        for (uint32_t i = 0; i < 300; ++i) b.add({events[i % 3], 501, 1000 + i, 0});
+        struct Planned {
+            uint32_t to;
+            LogEntry e;
+        };
+        std::vector<LogEntry> sent;
+        int ticks = 0, most = 0;
+        for (; ticks < 1000; ++ticks) {
+            int now = 0;
+            drain_log(
+                b, [] { return 0; }, [](const LogEntry& e) { return Planned{0x7f, e}; },
+                [&](const Planned& p) {
+                    now += 7;
+                    sent.push_back(p.e);
+                });
+            if (!now) break;
+            most = now > most ? now : most;
+        }
+        expect(sent.size() == 300 && ticks > 1 && most <= 32,
+               "kill log: 300 entries for 7 pilots go out over several ticks, none lost, at most 32 sends a tick");
+        bool ordered = true;
+        uint32_t last_kill = 0, last_hit = 0;
+        for (size_t i = 0; i < sent.size(); ++i) {
+            const bool hit = sent[i].event == 10;
+            uint32_t& last = hit ? last_hit : last_kill;
+            ordered = ordered && sent[i].victim > last && (hit || i < 200);
+            last = sent[i].victim;
+        }
+        expect(ordered, "kill log: kills and destroyed buildings go before building hits, each in their order");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1000; ++i) b.add({10, 501, 1000 + i, 0});
+        b.add({1, 501, 77, 0});
+        LogEntry e{};
+        expect(b.peek(&e) && e.event == 1 && e.victim == 77, "kill log: 1,000 building hits do not push out a kill");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501, 502, 0xffffffffu};  // a slot without a jet
+        b.set_jets(jets);
+        b.add({10, 100, 1000, 0});  // the host's jet
+        b.add({10, 900, 1001, 0});  // an AI's
+        b.add({10, 0xffffffffu, 1003, 0});
+        LogEntry e{};
+        expect(!b.peek(&e), "kill log: a building hit of the host or an AI is not taken");
+        b.add({10, 502, 1004, 0});
+        expect(b.peek(&e) && e.victim == 1004, "kill log: a building hit of a pilot's jet is taken");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501, 502};
+        b.set_jets(jets);
+        const auto take = [&b] {
+            std::vector<uint32_t> out;
+            for (LogEntry e{}; b.peek(&e); b.pop(e.event)) out.push_back(e.shooter * 10000 + e.victim);
+            return out;
+        };
+        b.add({10, 501, 1000, 0});
+        b.add({10, 501, 1000, 0});
+        b.add({10, 502, 1000, 0});
+        b.add({10, 501, 1001, 0});
+        expect(take() == std::vector<uint32_t>{5011000, 5021000, 5011001},
+               "kill log: one building hit for each pilot and structure");
+        b.add({10, 501, 1000, 0});
+        expect(take().empty(), "kill log: not again after it is sent");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1100; ++i) b.add({1, 501, i, 0});
+        for (uint32_t i = 0; i < 2050; ++i) b.add({10, 501, i, 0});
+        expect(b.lost_kills() == 1100 - 1024 && b.dropped_hits() == 2, "kill log: what has no room is counted");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        LogBacklog b;
+        const uint32_t jets[kMaxClients] = {501};
+        b.set_jets(jets);
+        for (uint32_t i = 0; i < 1100; ++i) b.add({1, 501, i, 0});
+        for (uint32_t i = 0; i < 2050; ++i) b.add({10, 501, i, 0});
+        b.reset();
+        LogEntry e{};
+        expect(!b.peek(&e) && !b.lost_kills() && !b.dropped_hits(), "kill log: a reset clears the backlog");
+        b.add({10, 501, 3, 0});
+        expect(!b.peek(&e), "kill log: a reset forgets the jets");
+        b.set_jets(jets);
+        b.add({10, 501, 3, 0});
+        expect(b.peek(&e) && e.victim == 3, "kill log: a building hit is taken again after a reset");
+    }
+    {
+        using namespace LazyWorks::SF2Patch::hooks;
+        HandoverSnapshot s;
+        HandoverDead d{};
+        d.kind = 2;
+        d.a = 7;
+        d.b = 1;
+        s.dead.push_back(d);
+        HandoverPlaced razed{}, damaged{};
+        razed.area = 4;
+        razed.index = 70;
+        razed.damage = 100;
+        damaged.area = 4;
+        damaged.index = 71;
+        damaged.damage = 99;
+        s.placed = {razed, damaged};
+        LoggedKills offered;
+        mark_reported_dead(offered, s);
+        const uint8_t placed = static_cast<uint8_t>(KeyKind::Placed);
+        expect(!offered.first(1, {2, 7, 1}) && !offered.first(2, {placed, 4, 70}),
+               "kill log: what our offered world reports dead is logged already");
+        expect(offered.first(2, {placed, 4, 71}) && offered.first(1, {2, 7, 2}), "kill log: the rest is still logged");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::log_weapon_from_wire;
+        const auto id = [](uint8_t kind, uint16_t gun) {
+            LogEntryMsg m{};
+            m.weapon_kind = kind;
+            m.gun_id = gun;
+            std::memcpy(m.weapon, "Mk82", 5);
+            return log_weapon_from_wire(m, [](const char* name) { return std::strcmp(name, "Mk82") ? -1 : 17; });
+        };
+        expect(id(2, 40) == static_cast<int>(kGunWeaponBase + 40) && id(1, 0) == 17 && id(0, 40) == -1,
+               "kill log: the entry's weapon on this PC");
+        expect(id(2, 0x8000) == -1 && id(2, 0xffff) == -1, "kill log: a gun id that names no gun is no weapon");
+    }
+    using LazyWorks::SF2Patch::hooks::build_log_entry;
+    int32_t e[14];
+    std::memset(e, 0x5a, sizeof(e));
+    build_log_entry(1, 0x101, 0x202, 17, 1500.5, -2000.25, e);
+    double x = 0, y = 0;
+    std::memcpy(&x, e + 8, sizeof(x));
+    std::memcpy(&y, e + 10, sizeof(y));
+    expect(e[0] == 1 && e[1] == 0x10000 && e[2] == 0x101 && e[3] == 0x202 && e[4] == 17 && e[5] == -1 && e[6] == -1 &&
+               e[7] == 0 && x == 1500.5 && y == -2000.25 && e[12] == 0 && e[13] == 0,
+           "kill log: a kill's 14 ints, the position as two doubles at +0x20 and +0x28");
+    build_log_entry(2, -1, 0x40030005, -1, 0, 0, e);
+    expect(e[0] == 0x10002 && e[1] == 0x10000 && e[2] == -1 && e[3] == 0x40030005 && e[4] == -1,
+           "kill log: a destroyed building, with no known shooter or weapon");
+    build_log_entry(10, 0x101, 0x40030005, 17, 0, 0, e);
+    expect(e[0] == 0x1000a && e[1] == 0x10000, "kill log: a building hit");
+    using LazyWorks::SF2Patch::hooks::log_weapon_to_wire;
+    const auto wired = [](uint32_t weapon, const char* name) {
+        LogEntryMsg m{};
+        log_weapon_to_wire(weapon, name, &m);
+        return m;
+    };
+    LogEntryMsg w = wired(17, "Mk82");
+    expect(w.weapon_kind == 1 && !std::strcmp(w.weapon, "Mk82") && w.gun_id == 0, "kill log: a store goes by its name");
+    w = wired(kGunWeaponBase + 40, nullptr);
+    expect(w.weapon_kind == 2 && w.gun_id == 40 && !w.weapon[0], "kill log: a gun goes by its data id");
+    expect(wired(0xffffffffu, "x").weapon_kind == 0 && wired(17, nullptr).weapon_kind == 0 && wired(17, "").weapon_kind == 0,
+           "kill log: no weapon, or a store without a name");
+    w = wired(17, "ABCDEFGHIJKLMNOPQRSTUVW");  // 23 characters
+    expect(w.weapon_kind == 1 && std::strlen(w.weapon) == 23, "kill log: a name of 23 characters fits");
+    for (const char* bad : {"ABCDEFGHIJKLMNOPQRSTUVWX", "Mk\n82", "Mk\x80", "\x7f"}) {
+        w = wired(17, bad);
+        LogEntryMsg full = w, back{};
+        full.event = 1;
+        full.victim_kind = 1;
+        uint8_t b[kWorldMaxMessage];
+        expect(w.weapon_kind == 0 && !w.weapon[0] && decode(b, encode(full, b, sizeof(b)), back) == Status::Ok,
+               "kill log: a name the wire refuses leaves the kill without a weapon");
+    }
+    {
+        bot::KillLogScript k;
+        expect(bot::parse_kill_log("G,7,1,12.5", &k) && k.kind == 2 && k.a == 7 && k.b == 1 && k.at == 12.5 &&
+                   bot::parse_kill_log("A,0,0,0", &k) && k.kind == 1 && bot::parse_kill_log("P,4,77,1", &k) && k.kind == 3,
+               "bot --kill-log A|G|P,A,B,AT_S");
+        for (const char* bad : {"", "G,7,1", "N,7,1,1", "G,65536,1,1", "G,7,65536,1", "G,7,1,-1", "G,7,1,nan", "G,7,1,1,2"}) {
+            bot::KillLogScript u;
+            u.a = 9;
+            expect(!bot::parse_kill_log(bad, &u) && u.a == 9, bad);
+        }
+        LogEntryMsg m = bot::kill_log_msg(k, 5), back{};
+        uint8_t b[kWorldMaxMessage];
+        expect(m.event == 2 && m.shooter_kind == 1 && m.shooter_a == 1 && m.shooter_b == 1 && m.victim_kind == 3 &&
+                   m.victim_a == 4 && m.victim_b == 77 && m.weapon_kind == 0 &&
+                   decode(b, encode(m, b, sizeof(b)), back) == Status::Ok,
+               "bot --kill-log P: a destroyed building, shot down by the client's seat");
+        k.kind = 2;
+        m = bot::kill_log_msg(k, -1);
+        expect(m.event == 1 && m.shooter_kind == 0, "bot --kill-log G: a kill; without a seat the shooter is unknown");
+    }
+}
+
+void building_logic_tests() {
+    tprintf("showing the damage of structures\n");
+    using LazyWorks::SF2Patch::hooks::PlacedShow;
+    using LazyWorks::SF2Patch::hooks::placed_show;
+    expect(placed_show(40, 40, false, false) == PlacedShow::Nothing && placed_show(100, 100, true, true) == PlacedShow::Nothing,
+           "placed show: the same value shows nothing");
+    expect(placed_show(0, 40, false, false) == PlacedShow::Refresh, "placed show: 0 to 40 refreshes the model");
+    expect(placed_show(40, 100, false, false) == PlacedShow::DestroyBuilding, "placed show: 40 to 100 without an object destroys the building");
+    expect(placed_show(0, 100, true, false) == PlacedShow::DestroyObject && placed_show(0, 100, true, true) == PlacedShow::DestroyObject,
+           "placed show: 0 to 100 with an object destroys the object, also from a snapshot");
+    expect(placed_show(0, 100, false, true) == PlacedShow::Refresh, "placed show: 0 to 100 in a snapshot without an object only refreshes");
+    expect(placed_show(100, 40, false, false) == PlacedShow::Refresh && placed_show(100, 40, true, false) == PlacedShow::Refresh,
+           "placed show: a lower value from the host refreshes: the host wins");
+    using LazyWorks::SF2Patch::hooks::placed_id;
+    expect(placed_id(5, 3) == 0x40030005u, "placed id: area 5, index 3");
+    using LazyWorks::SF2Patch::hooks::placed_id_split;
+    uint16_t area = 1, index = 2;
+    expect(!placed_id_split(0x00030005u, &area, &index) && area == 1 && index == 2, "placed id: no structure bit, no split");
+    expect(placed_id_split(0x40030005u, &area, &index) && area == 5 && index == 3, "placed id: split gives area and index back");
+    using LazyWorks::SF2Patch::hooks::placed_apply;
+    using LazyWorks::SF2Patch::hooks::PlacedShown;
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::DestroyObject, 100, true, f) == PlacedShown::ObjectDestroyed && f.calls == "object clear write100 ",
+               "placed apply: a destroyed object is forgotten by its record, then the damage is 100");
+    }
+    {
+        FakeStructure f;
+        f.destroy_ok = false;
+        FakeStructure g;
+        g.clear_ok = false;
+        expect(placed_apply(PlacedShow::DestroyObject, 100, true, f) == PlacedShown::NotShown && f.calls == "object " &&
+                   placed_apply(PlacedShow::DestroyObject, 100, true, g) == PlacedShown::NotShown && g.calls == "object clear ",
+               "placed apply: an object that stays keeps its pointer and its damage below 100");
+    }
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::Refresh, 40, false, f) == PlacedShown::Refreshed && f.calls == "write40 refresh ",
+               "placed apply: refresh writes the damage first");
+    }
+    {
+        FakeStructure f, g, h;
+        h.refresh_ok = false;
+        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::Written && f.calls == "write40 " &&
+                   placed_apply(PlacedShow::Refresh, 0, false, g) == PlacedShown::Written && g.calls == "write0 " &&
+                   placed_apply(PlacedShow::Refresh, 40, false, h) == PlacedShown::NotShown,
+               "placed apply: no model over a live object, none for no damage (written only); a failed refresh is not shown");
+    }
+    {
+        FakeStructure f, g;
+        g.building_ok = false;
+        expect(placed_apply(PlacedShow::DestroyBuilding, 100, false, f) == PlacedShown::Destroyed && f.calls == "building " &&
+                   placed_apply(PlacedShow::DestroyBuilding, 100, false, g) == PlacedShown::NotShown && g.calls == "building write100 ",
+               "placed apply: the game destroys a building; if it does not, the damage is still written");
+    }
+    {
+        FakeStructure f;
+        expect(placed_apply(PlacedShow::Nothing, 100, true, f) == PlacedShown::Nothing && f.calls.empty(),
+               "placed apply: nothing to show touches nothing");
+    }
+    {
+        FakeStructure f, g;
+        f.write_ok = g.write_ok = false;
+        expect(placed_apply(PlacedShow::Refresh, 40, true, f) == PlacedShown::NotShown &&
+                   placed_apply(PlacedShow::Refresh, 40, false, g) == PlacedShown::NotShown && g.calls == "write40 ",
+               "placed apply: a damage that cannot be written is not shown");
+    }
+    using LazyWorks::SF2Patch::hooks::placed_log_due;
+    int logged = 0;
+    for (uint32_t n = 1; n <= 1000; ++n) logged += placed_log_due(n);
+    expect(placed_log_due(1) && placed_log_due(19) && placed_log_due(20) && !placed_log_due(21) && placed_log_due(100) &&
+               logged == 22,
+           "placed log: the first 20 failures of a flight, then milestones");
+    {
+        using LazyWorks::SF2Patch::hooks::BuildingLimits;
+        using LazyWorks::SF2Patch::hooks::check_building_hit;
+        BuildingHitMsg mk82{};
+        mk82.weapon = static_cast<uint16_t>(kHitStoreBit | 7);
+        mk82.energy_100j = 5'000'000;  // 500 MJ
+        mk82.radius2 = 36'000'000;  // 60 m, in cm^2
+        mk82.pos[0] = 1'000'000;
+        const auto verdict = [](const BuildingHitMsg& m, double dist) {
+            HitRate rate;
+            return check_building_hit(m, dist, rate, 1.0);
+        };
+        expect(verdict(mk82, 3000.0) == HitVerdict::Ok, "claim: a Mk82 from 3 km is accepted");
+        // 42 MJ per kg, and Weapon Effectiveness 0 multiplies it by 4: an M117 is 30.7 GJ, a Mk84 72.1 GJ, and the
+        // largest stock store (907 kg) 152.4 GJ.
+        BuildingHitMsg huge = mk82;
+        huge.energy_100j = 307'000'000;  // 30.7 GJ, an M117
+        const bool m117 = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 721'000'000;  // 72.1 GJ, a Mk84
+        const bool mk84 = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 1'524'000'000;  // 152.4 GJ, the largest stock store
+        const bool largest = verdict(huge, 3000.0) == HitVerdict::Ok;
+        huge.energy_100j = 2'500'000'000u;  // 250 GJ
+        expect(m117 && mk84 && largest && verdict(huge, 3000.0) == HitVerdict::TooMuchEnergy,
+               "claim: 30.7 GJ, 72.1 GJ and 152.4 GJ pass; 250 GJ is too much");
+        BuildingHitMsg wide = mk82;
+        wide.radius2 = 3'600'000'000u;  // 600 m
+        expect(verdict(wide, 3000.0) == HitVerdict::TooWide, "claim: a radius of 600 m is too wide");
+        BuildingHitMsg guided = mk82;
+        guided.launch_seq = 4;
+        expect(verdict(mk82, 41000.0) == HitVerdict::TooFar && verdict(guided, 41000.0) == HitVerdict::Ok &&
+                   verdict(guided, 201000.0) == HitVerdict::TooFar,
+               "claim: 40 km for an unguided store, 200 km for a guided one");
+        BuildingHitMsg gun = mk82;
+        gun.kind = 1;
+        gun.weapon = 3;
+        gun.energy_100j = 2'000;  // 200 kJ
+        gun.radius2 = 0;
+        expect(verdict(gun, 4000.0) == HitVerdict::Ok && verdict(gun, 6000.0) == HitVerdict::TooFar,
+               "claim: a gun round from 5 km at most");
+        BuildingHitMsg shell = gun;  // a cannon shell's blast: an explosion with a gun's id
+        shell.kind = 0;
+        expect(verdict(shell, 4000.0) == HitVerdict::Ok && verdict(shell, 6000.0) == HitVerdict::TooFar,
+               "claim: a cannon shell's blast has a gun's range");
+        BuildingHitMsg hot = gun;
+        hot.energy_100j = 50'000;  // 5 MJ
+        expect(verdict(hot, 4000.0) == HitVerdict::TooMuchEnergy, "claim: a gun round has a gun hit's energy limit");
+        BuildingHitMsg big_shell = shell;
+        big_shell.energy_100j = 400'000;  // 40 MJ
+        const bool passes = verdict(big_shell, 100.0) == HitVerdict::Ok;
+        big_shell.energy_100j = 600'000;  // 60 MJ
+        expect(passes && verdict(big_shell, 100.0) == HitVerdict::TooMuchEnergy, "claim: a cannon shell's blast takes 50 MJ");
+        BuildingHitMsg store_round = gun;
+        store_round.weapon = mk82.weapon;
+        expect(verdict(store_round, 100.0) == HitVerdict::BadSlot, "claim: a gun round needs a gun");
+        for (int axis = 0; axis < 3; ++axis) {
+            BuildingHitMsg away = mk82;
+            away.pos[axis] = axis == 1 ? -200'000'100 : 200'000'100;
+            expect(verdict(away, 100.0) == HitVerdict::BadPlace, "claim: more than 2,000 km out is not a place");
+        }
+        const double nan = std::numeric_limits<double>::quiet_NaN(), inf = std::numeric_limits<double>::infinity();
+        expect(verdict(mk82, nan) == HitVerdict::TooFar && verdict(mk82, inf) == HitVerdict::TooFar &&
+                   verdict(gun, nan) == HitVerdict::TooFar,
+               "claim: a distance that is not a number is refused");
+        HitRate rate;
+        int taken = 0;
+        while (taken < 100 && check_building_hit(gun, 3000.0, rate, 5.0) == HitVerdict::Ok) ++taken;
+        expect(taken == 60 && check_building_hit(gun, 3000.0, rate, 5.0) == HitVerdict::RateLimited &&
+                   check_building_hit(shell, 3000.0, rate, 5.0) == HitVerdict::RateLimited,
+               "claim: the 61st gun round or shell at once is refused");
+        int bombs = 0;
+        while (bombs < 600 && check_building_hit(mk82, 3000.0, rate, 5.0) == HitVerdict::Ok) ++bombs;
+        expect(bombs == 600, "claim: bomb and rocket blasts are limited by their launch, not by the rate");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::blast_reaches_box;
+        const double half[3] = {10.0, 20.0, 5.0};
+        const double east[3] = {40.0, 0.0, 0.0}, on[3] = {0.0, 0.0, 0.0}, corner[3] = {10.8, 50.0, 0.0};
+        expect(!blast_reaches_box(east, half, 20.0 * 20.0) && blast_reaches_box(east, half, 40.0 * 40.0),
+               "reach: a box 30 m away takes a 40 m blast, not a 20 m one");
+        expect(blast_reaches_box(on, half, 20.0 * 20.0), "reach: a blast on the box touches it");
+        expect(blast_reaches_box(corner, half, 30.1 * 30.1), "reach: a part of 1 m or less counts as nothing");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::blast_reaches_area;
+        const double blast2 = 100.0 * 100.0;
+        expect(!blast_reaches_area(5000.0, 0.0, 1000.0, blast2) && blast_reaches_area(300.0, -400.0, 1000.0, blast2) &&
+                   blast_reaches_area(0.0, 1090.0, 1000.0, blast2) && !blast_reaches_area(0.0, 1110.0, 1000.0, blast2),
+               "reach: a blast touches an area inside it or nearer to its edge than the radius");
+    }
+}
+
+void placed_key_tests() {
+    tprintf("keys of the objects at bases\n");
+    LazyWorks::SF2Patch::hooks::PlacedKeys keys;
+    keys.seal();
+    uint16_t area = 7, index = 8;
+    expect(!keys.find(0x01000005u, &area, &index) && keys.size() == 0 && area == 7 && index == 8,
+           "placed keys: an empty table finds nothing");
+    {
+        std::vector<uint32_t> ids;  // one per object: group and slot, as the game numbers them
+        for (uint32_t i = 0; i < 1062; ++i) ids.push_back((1u + i % 2) << 24 | i);
+        std::mt19937 rng(39);
+        std::shuffle(ids.begin(), ids.end(), rng);
+        for (uint32_t id : ids) keys.add(id, static_cast<uint16_t>(id % 97), static_cast<uint16_t>(id & 0xfff));
+        keys.seal();
+        size_t found = 0;
+        for (uint32_t id : ids)
+            found += keys.find(id, &area, &index) && area == id % 97 && index == (id & 0xfff);
+        expect(keys.size() == 1062 && found == 1062, "placed keys: 1,062 ids added in random order are all found");
+        area = 7;
+        expect(!keys.find(0x01000001u, &area, &index) && !keys.find(0xffffffffu, &area, &index) &&
+                   !keys.find(0, &area, &index) && area == 7,
+               "placed keys: an unknown id is not found");
+    }
+    keys.clear();
+    expect(keys.size() == 0 && !keys.find(0x01000000u, &area, &index), "placed keys: clear empties the table");
+    expect(key_letter(0) == '?' && key_letter(1) == 'A' && key_letter(2) == 'G' && key_letter(3) == 'P' &&
+               key_letter(4) == '?',
+           "placed keys: a key kind's log letter");
+}
+
 void guided_hit_tests() {
     tprintf("guided missile hits across PCs\n");
     uint16_t wire = 0;
@@ -12566,6 +13354,11 @@ void guided_hit_tests() {
                    hit_route(false, false, true, S::OwnPlayer, false) == R::NotOurs &&
                    hit_route(false, false, false, S::Ai, false) == R::NotOurs,
                "route: a hit on an object this PC owns (our jet, the host's objects) is applied here");
+        // The pilot's own guided missile that no other PC flies: its copy claims the units it hits.
+        expect(hit_route(true, false, true, S::OwnPlayer, false, true) == R::Claim &&
+                   hit_route(true, false, true, S::OwnPlayer, false, false) == R::NotOurs &&
+                   hit_route(true, false, true, S::Ai, false, true) == R::NotOurs,
+               "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
     {
@@ -12735,6 +13528,85 @@ void guided_hit_tests() {
         expect(check_hit_claim(m, 90000.0, true, rate, 1.0, guided_limits()) == HitVerdict::Ok &&
                    check_hit_claim(m, 300000.0, true, rate, 1.0, guided_limits()) == HitVerdict::TooFar,
                "guided claim: a long-range missile's shooter may be 90 km from the target, not 300 km");
+    }
+    {
+        // The pilot's own claim: two Mavericks of one type in flight, launch 1 locked on a building (the pilot's copy
+        // decides), launch 2 on a vehicle (the host flies it).
+        LaunchBook book;
+        book.note(1, 42, 17, true, true, 10.0);
+        book.note(2, 42, 17, true, false, 10.0);
+        ShotLedger ledger;
+        const ObjKey truck{2, 4, 2};
+        uint16_t local = 0, seq = 0;
+        const auto claim = [&](uint16_t launch) {
+            HitMsg m{};
+            m.seq = ++seq;
+            m.slot = 6;
+            m.weapon = hit_guided_weapon(42);
+            m.shooter_a = launch;
+            m.target_kind = truck.kind;
+            m.target_a = truck.a;
+            m.target_b = truck.b;
+            return check_own_guided(m, ledger, book, 20.0, &local);
+        };
+        const HitVerdict first = claim(1);
+        expect(first == HitVerdict::Ok && local == 17 && claim(1) == HitVerdict::Repeated,
+               "own guided claim: the building Maverick's hit on a truck counts once");
+        expect(claim(2) == HitVerdict::HostFlies, "own guided claim: the vehicle Maverick's is the host's");
+        --seq;
+        expect(claim(1) == HitVerdict::Replayed, "own guided claim: an old seq is refused");
+        ++seq;
+        HitMsg round{};
+        round.seq = ++seq;
+        round.slot = 4;
+        round.weapon = hit_guided_weapon(42);
+        round.shooter_a = 1;
+        round.target_kind = 2;
+        round.target_a = 5;
+        expect(check_own_guided(round, ledger, book, 20.0, &local) == HitVerdict::BadSlot,
+               "own guided claim: the kinetic damage slot is for guns only");
+        HitMsg self{};
+        self.seq = ++seq;
+        self.slot = 6;
+        self.weapon = hit_guided_weapon(42);
+        self.shooter_a = 1;
+        self.target_kind = 1;
+        self.target_a = 2;
+        expect(check_own_guided(self, ledger, book, 20.0, &local, ObjKey{1, 2, 0}) == HitVerdict::OwnTarget,
+               "own guided claim: the claimer cannot be the target");
+    }
+    {
+        // A SAM, a radar or a parked aircraft at a base, keyed by area and structure index (KeyKind::Placed).
+        WeaponLaunchMsg m{};
+        m.flags = kLaunchGuided;
+        m.target_kind = static_cast<uint8_t>(KeyKind::Placed);
+        m.target_a = 12;
+        m.target_b = 4;
+        uint8_t buf[sizeof(HitMsg) + sizeof(WeaponLaunchMsg)];
+        WeaponLaunchMsg got{};
+        const bool launched = decode(buf, encode(m, buf, sizeof(buf)), got) == Status::Ok && got.target_kind == 3 &&
+                              got.target_a == 12 && got.target_b == 4;
+        expect(launched && launch_role(true, false, true, true, launch_searches(got, 9)) == LaunchRole::LiveSpawn &&
+                   !launch_searches(got, 9),
+               "launch: a guided missile at a base object is live on the host, and counts as having a target");
+        HitMsg claim{};
+        claim.slot = 6;
+        claim.weapon = static_cast<uint16_t>(0x8000 | 42);  // a Mk82
+        claim.energy = 300000000u;
+        claim.seq = 1;
+        claim.target_kind = static_cast<uint8_t>(KeyKind::Placed);
+        claim.target_a = 12;
+        claim.target_b = 4;
+        HitMsg in{};
+        ShotLedger led;
+        led.launch(42, 10.0);
+        HitRate rate;
+        expect(decode_hit(buf, encode_hit(claim, WorldType::HitClaim, buf, sizeof(buf)), WorldType::HitClaim, in) ==
+                       Status::Ok &&
+                   in.target_kind == 3 && in.target_a == 12 && in.target_b == 4 &&
+                   check_hit_shot(in, led, 12.0) == HitVerdict::Ok &&
+                   check_hit_claim(in, 5000.0, true, rate, 12.0, store_limits()) == HitVerdict::Ok,
+               "claim: a Mk82 hit on a base object passes the host's checks");
     }
 }
 
@@ -13314,6 +14186,284 @@ void weapon_launch_tests() {
     }
 }
 
+// The bot's options for base objects (key kind 3: area index, structure index).
+void bot_base_tests() {
+    tprintf("bot: hits and launches on base objects\n");
+    {
+        bot::HitScript h;
+        expect(bot::parse_hit("P,12,345,0.5", &h) && h.kind == 3 && h.a == 12 && h.b == 345 && h.every == 0.5,
+               "bot --hit P,AREA,INDEX,EVERY_S: kind 3");
+        bool kept = bot::parse_hit("A,3,1,1", &h) && h.kind == 1 && h.a == 3 && h.b == 1 && h.every == 1.0 &&
+                    bot::parse_hit("G,65535,0,2.5", &h) && h.kind == 2 && h.a == 65535 && h.every == 2.5 &&
+                    bot::parse_hit("A, 3, 1, 1", &h) && h.a == 3 && h.b == 1;
+        expect(kept, "bot --hit: the A and G forms keep their meaning");
+        for (const char* bad : {"", "P", "P,1,2", "P,1,2,", "P,,2,1", "N,1,2,1", "X,1,2,1", "p,1,2,1", "P,65536,2,1", "P,1,65536,1",
+                                "P,4294967297,2,1", "P,-1,2,1", "P,1.5,2,1", "P,1,2,0", "P,1,2,-1", "P,1,2,inf", "P,1,2,nan",
+                                "P,1,2,1e999", "P,1,2,1x", "P,1,2,1,3", "P,1,2,1 "}) {
+            bot::HitScript u;
+            u.a = 7;
+            expect(!bot::parse_hit(bad, &u) && u.a == 7, bad);
+        }
+    }
+    {
+        bot::LaunchScript l;
+        l.station = 5;
+        expect(bot::parse_launch("GBU-12,1,P,4,77,30", &l) && l.on && l.weapon == "GBU-12" && l.guided && l.kind == 3 && l.a == 4 &&
+                   l.b == 77 && l.every == 30.0 && l.station == 5,
+               "bot --launch WEAPON,GUIDED,P,AREA,INDEX,EVERY_S: kind 3; what --launch-station set stays");
+        bool kept = bot::parse_launch("Mk82,0,A,3,1,0.5", &l) && !l.guided && l.kind == 1 && l.a == 3 && l.b == 1 &&
+                    bot::parse_launch("Mk82,0,G,2,1,0.5", &l) && l.kind == 2 &&
+                    bot::parse_launch("AIM-9J,1,N,0,0,1", &l) && l.kind == 0 && l.weapon == "AIM-9J" &&
+                    bot::parse_launch("12345678901234567890123,1,N,0,0,1", &l) && l.weapon.size() == 23;
+        expect(kept, "bot --launch: the A, G and N forms keep their meaning");
+        for (const char* bad : {"", "Mk82,0,P,1,2", ",0,P,1,2,1", "123456789012345678901234,0,P,1,2,1", "Mk82,2,P,1,2,1",
+                                "Mk82,x,P,1,2,1", "Mk82,0,Q,1,2,1", "Mk82,0,PP,1,2,1", "Mk82,0,P,65536,2,1", "Mk82,0,P,1,65536,1",
+                                "Mk82,0,N,x,0,1", "Mk82,0,P,1,2,0", "Mk82,0,P,1,2,inf", "Mk82,0,P,1,2,1s", "Mk82,0,P,1,2,1,9"}) {
+            bot::LaunchScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_launch(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
+        bot::ClaimScript c;
+        expect(bot::parse_claim("P,4,77,GBU-12,500000000,10", &c) && c.on && c.a == 4 && c.b == 77 && c.weapon == "GBU-12" &&
+                   c.energy == 500000000u && c.every == 10.0,
+               "bot --claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S");
+        expect(bot::parse_claim("P,0,0,Mk82,5e8,0.5", &c) && c.energy == 500000000u, "bot --claim: the energy may be 5e8");
+        for (const char* bad : {"", "P,4,77,GBU-12,500000000", "A,4,77,GBU-12,1,10", "N,4,77,GBU-12,1,10",
+                                "P,65536,77,GBU-12,1,10", "P,4,65536,GBU-12,1,10", "P,4,77,,1,10",
+                                "P,4,77,123456789012345678901234,1,10", "P,4,77,GBU-12,0,10", "P,4,77,GBU-12,-1,10",
+                                "P,4,77,GBU-12,1.5,10", "P,4,77,GBU-12,4294967296,10", "P,4,77,GBU-12,inf,10",
+                                "P,4,77,GBU-12,1J,10", "P,4,77,GBU-12,1,0", "P,4,77,GBU-12,1,-1", "P,4,77,GBU-12,1,nan",
+                                "P,4,77,GBU-12,1,10,1"}) {
+            bot::ClaimScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_claim(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
+        bot::BuildingScript g;
+        expect(bot::parse_building("3000,-4000.5,12,Mk82,5e8,60,10", &g) && g.on && g.pos[0] == 3000.0 && g.pos[1] == -4000.5 &&
+                   g.pos[2] == 12.0 && g.weapon == "Mk82" && g.energy_100j == 5000000u && g.radius2 == 36000000u && g.every == 10.0,
+               "bot --building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S");
+        expect(bot::parse_building("0,0,0,Mk82,429496729500,655,1", &g) && g.energy_100j == 4294967295u,
+               "bot --building: the largest energy the field takes");
+        for (const char* bad : {"", "1,2,3,Mk82,5e8,60", "1,2,3,Mk82,5e8,60,1,1", "x,2,3,Mk82,5e8,60,1", "1,2,,Mk82,5e8,60,1",
+                                "inf,2,3,Mk82,5e8,60,1", "1,nan,3,Mk82,5e8,60,1", "8000001,2,3,Mk82,5e8,60,1", "1,2,3,,5e8,60,1",
+                                "1,2,3,123456789012345678901234,5e8,60,1", "1,2,3,Mk82,-1,60,1", "1,2,3,Mk82,5e8J,60,1",
+                                "1,2,3,Mk82,inf,60,1", "1,2,3,Mk82,429496729600,60,1", "1,2,3,Mk82,5e8,-1,1",
+                                "1,2,3,Mk82,5e8,nan,1", "1,2,3,Mk82,5e8,656,1", "1,2,3,Mk82,5e8,60,0", "1,2,3,Mk82,5e8,60,-1",
+                                "1,2,3,Mk82,5e8,60,inf"}) {
+            bot::BuildingScript u;
+            u.weapon = "keep";
+            expect(!bot::parse_building(bad, &u) && !u.on && u.weapon == "keep", bad);
+        }
+    }
+    {
+        double at[2] = {};
+        expect(bot::parse_at("250000,-400000.5", at) && at[0] == 250000.0 && at[1] == -400000.5, "bot --at X,Y: metres");
+        for (const char* bad : {"", "1", "1,", ",1", "1,2,3", "1,2x", "inf,1", "1,nan", "1e999,1", "8000001,0", "0,-8000001"}) {
+            double u[2] = {7, 8};
+            expect(!bot::parse_at(bad, u) && u[0] == 7 && u[1] == 8, bad);
+        }
+        double pos[3] = {}, heading = 1;
+        bot::at_start(at, pos, &heading);
+        bot::Flight f;
+        f.start(bot::Script::Orbit, pos, heading, 0);
+        double lo = 1e18, hi = 0;
+        for (int t = 1; t <= 60; ++t) {
+            f.advance_to(t);
+            const bot::Flight::Sample s = f.sample();
+            const double d = std::hypot(s.pos[0] - at[0], s.pos[1] - at[1]);
+            lo = (std::min)(lo, d);
+            hi = (std::max)(hi, d);
+            expect(std::fabs(s.pos[2] - bot::kAtHeight) < 1.0, "bot --at: level at its height");
+        }
+        tprintf("    --at orbit: %.0f..%.0f m from the point\n", lo, hi);
+        expect(lo > 1500 && hi < 2000, "bot --at: the orbit is around the point");
+    }
+    {
+        bot::PlacedDamage p;
+        expect(bot::parse_placed("4,77,50,12.5", &p) && p.a == 4 && p.b == 77 && p.value == 50 && p.at == 12.5,
+               "bot --placed AREA,INDEX,VALUE,AT_S");
+        expect(bot::parse_placed("0,0,0,0", &p) && p.value == 0 && p.at == 0.0 && bot::parse_placed("65535,65535,100,1", &p) &&
+                   p.value == 100,
+               "bot --placed: 0 to 100, from the Welcome on");
+        for (const char* bad : {"", "4,77,50", "4,77,50,1,2", "65536,77,50,1", "4,65536,50,1", "4,77,101,1", "4,77,-1,1",
+                                "4,77,50.5,1", "4,77,4294967346,1", "4,77,50%,1", "4,77,50,-1", "4,77,50,inf", "4,77,50,nan",
+                                "4,77,50,1s", "4,,50,1"}) {
+            bot::PlacedDamage u;
+            u.value = 7;
+            expect(!bot::parse_placed(bad, &u) && u.value == 7, bad);
+        }
+    }
+    {  // the bot against a loopback host: --claim's launch, then its hit claim
+        bot::ClaimScript c;
+        bot::parse_claim("P,4,77,Mk82,5e8,0.5", &c);
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
+        const BotSession r = run_bot_session(bot::Script::Straight, 20.0, 3.4, 0, 0, 0, false, 0.0, {}, &stores,
+                                             [&](bot::BotConfig& b) {
+                                                 b.claim = c;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        const std::string unsent = "bot: " + std::to_string(r.res.launches_sent - r.res.claims_sent) +
+                                   " pending claim(s) not sent: the flight ended first";
+        expect(r.res.launches_sent > r.res.claims_sent && std::count(lines.begin(), lines.end(), unsent) == 1,
+               "loopback: claims still pending at the end are counted in the log");
+        bool launch_ok = !r.launches.empty();
+        for (const WeaponLaunchMsg& w : r.launches)
+            launch_ok = launch_ok && !std::strcmp(w.weapon, "Mk82") && w.target_kind == 3 && w.target_a == 4 && w.target_b == 77 &&
+                        !(w.flags & (kLaunchGuided | kLaunchPlacedTarget)) && w.weapon_id == bot::kClaimWeaponId &&
+                        w.shooter_kind == 1 && w.shooter_a == 2 && w.shooter_b == 1;
+        expect(launch_ok, "loopback: --claim launches its weapon at the placed object from the seat's jet");
+        bool claim_ok = !r.claims.empty();
+        uint16_t wire = 0;
+        hit_weapon_to_wire(bot::kClaimWeaponId, &wire);
+        for (const HitMsg& m : r.claims)
+            claim_ok = claim_ok && m.target_kind == 3 && m.target_a == 4 && m.target_b == 77 && m.slot == 6 && m.weapon == wire &&
+                       hit_is_store(m) && !hit_is_guided(m) && m.energy == 500000000u &&
+                       m.radius2 == static_cast<uint32_t>(bot::kClaimRadius * bot::kClaimRadius * 1e4) && m.p0[0] == 0 &&
+                       m.p0[1] == 0 && m.p0[2] == 0 && m.shooter_a == 2 && m.shooter_b == 1;
+        expect(claim_ok, "loopback: the claim is a store's blast on that object, at its place");
+        expect(!r.claims.empty() && !r.launches.empty() && r.claim_at[0] - r.launch_at[0] > 1.8 &&
+                   r.claim_at[0] - r.launch_at[0] < 2.6,
+               "loopback: a claim follows its launch by 2 s");
+        ShotLedger ledger;
+        for (size_t i = 0; i < r.launches.size(); ++i) ledger.launch(r.launches[i].weapon_id, r.launch_at[i]);
+        HitRate rate;
+        bool accepted = !r.claims.empty();
+        for (size_t i = 0; i < r.claims.size(); ++i)
+            accepted = accepted && check_hit_shot(r.claims[i], ledger, r.claim_at[i]) == HitVerdict::Ok &&
+                       check_hit_claim(r.claims[i], 800.0, true, rate, r.claim_at[i], store_limits()) == HitVerdict::Ok;
+        expect(accepted && r.res.claims_sent == r.claims.size(), "loopback: the host's own checks accept every claim");
+    }
+    {  // the bot against a loopback host: --building's launch, then its claim, through the host's own checks
+        bot::BuildingScript g;
+        bot::parse_building("3000,0,10,Mk82,5e8,60,0.5", &g);
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
+        const BotSession r = run_bot_session(bot::Script::Straight, 20.0, 3.4, 0, 0, 0, false, 0.0, {}, &stores,
+                                             [&](bot::BotConfig& b) {
+                                                 b.building = g;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        bool launch_ok = !r.launches.empty();
+        for (const WeaponLaunchMsg& w : r.launches)
+            launch_ok = launch_ok && !std::strcmp(w.weapon, "Mk82") && w.target_kind == 0 && !(w.flags & kLaunchGuided) &&
+                        w.weapon_id == bot::kClaimWeaponId && w.shooter_a == 2 && w.shooter_b == 1;
+        expect(launch_ok, "loopback: --building launches its weapon unguided from the seat's jet");
+        uint16_t wire = 0;
+        hit_weapon_to_wire(bot::kClaimWeaponId, &wire);
+        bool claim_ok = !r.buildings.empty() && r.res.claims_sent == r.buildings.size();
+        for (size_t i = 0; i < r.buildings.size(); ++i) {
+            const BuildingHitMsg& m = r.buildings[i];
+            claim_ok = claim_ok && m.seq == i + 1 && m.kind == 0 && m.launch_seq == 0 && m.weapon == wire && m.warhead == 0 &&
+                       m.energy_100j == 5000000u && m.radius2 == 36000000u && m.area == 0xffff && m.index == 0xffff &&
+                       m.pos[0] == 300000 && m.pos[1] == 0 && m.pos[2] == 1000;
+        }
+        expect(claim_ok, "loopback: the building claim carries the place, energy and radius");
+        LaunchBook book;
+        HitRate rate;
+        bool accepted = !r.buildings.empty() && !r.states.empty();
+        size_t noted = 0;
+        for (size_t i = 0; accepted && i < r.buildings.size(); ++i) {
+            const BuildingHitMsg& m = r.buildings[i];
+            for (; noted < r.launches_before[i]; ++noted) {
+                const WeaponLaunchMsg& w = r.launches[noted];
+                book.note(w.seq, w.weapon_id, 7, false, true, r.launch_at[noted]);
+            }
+            const double now = r.launch_at[noted ? noted - 1 : 0] + bot::kClaimDelay;
+            const StateMsg& jet = r.states.front();
+            const double dist = std::hypot(3000.0 - jet.pos[0], 0.0 - jet.pos[1], 10.0 - jet.pos[2]);
+            uint16_t local = 0;
+            accepted = noted > 0 && book.fresh(m.seq) &&
+                       book.take_blast(m.launch_seq, static_cast<uint16_t>(m.weapon & ~kHitStoreBit), now, &local) ==
+                           HitVerdict::Ok &&
+                       local == 7 && dist > 2500.0 && dist < 3500.0 &&
+                       LazyWorks::SF2Patch::hooks::check_building_hit(m, dist, rate, now) == HitVerdict::Ok;
+        }
+        expect(accepted, "loopback: the matching launch comes first, and the host's checks accept the claim at 3 km");
+        expect(!r.buildings.empty() && std::count_if(lines.begin(), lines.end(), [](const std::string& l) {
+                   return l.rfind("bot: building claim ", 0) == 0;
+               }) == static_cast<std::ptrdiff_t>(r.buildings.size()),
+               "loopback: one log line per building claim");
+    }
+    for (const bool seat : {false, true}) {  // --at: the flight is there, from the Welcome's place or a seat's
+        const LoadoutMsg stores = host_loadout({{3, "Mk82", 6}});
+        std::vector<std::string> lines;
+        const BotSession r = run_bot_session(bot::Script::Orbit, 20.0, 1.5, 0, 0, 0, false, 0.0, {}, seat ? &stores : nullptr,
+                                             [&](bot::BotConfig& b) {
+                                                 bot::parse_at("250000,-400000", b.at);
+                                                 b.has_at = true;
+                                                 b.log = [&](const char* l) { lines.emplace_back(l); };
+                                             });
+        if (seat)
+            expect(std::any_of(lines.begin(), lines.end(), [](const std::string& l) {
+                       return l.find("our seat") != std::string::npos &&
+                              l.find("--at overrides it: flying round (250000, -400000)") != std::string::npos;
+                   }),
+                   "loopback: the seat's log line says --at overrides its position");
+        bool there = r.states.size() > 10;
+        for (const StateMsg& s : r.states)
+            there = there && std::hypot(s.pos[0] - 250000.0, s.pos[1] + 400000.0) < 2000.0 &&
+                    std::fabs(s.pos[2] - bot::kAtHeight) < 1.0;
+        expect(there, seat ? "loopback: --at with --world-join flies round the point" : "loopback: --at flies its orbit round the point");
+    }
+    {  // the bot as a host: --placed, and --hit on a placed object
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        s.cfg.hit = true;
+        s.cfg.hit_kind = 3;
+        s.cfg.hit_a = 4;
+        s.cfg.hit_b = 77;
+        s.cfg.hit_every = 1.0;
+        for (const char* text : {"4,77,100,1.0", "4,77,50,0.5", "4,80,100,0.5"}) {
+            bot::PlacedDamage p;
+            bot::parse_placed(text, &p);
+            s.cfg.placed.push_back(p);
+        }
+        if (!s.start()) return expect(false, "bot serve listening (--placed)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WorldEventRec> events;
+        std::vector<HitMsg> hits;
+        std::vector<uint32_t> seqs;
+        WorldPacket wp[8];
+        serve_run_for(c, 2.5, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WorldEventsHead head{};
+                const WorldEventRec* e = nullptr;
+                HitMsg m{};
+                if (decode_hit(wp[i].data, wp[i].len, WorldType::HitApply, m) == Status::Ok) hits.push_back(m);
+                if (decode_world_events(wp[i].data, wp[i].len, head, &e) == Status::Ok) {
+                    seqs.push_back(head.seq);
+                    for (size_t j = 0; j < head.count; ++j) events.push_back(e[j]);
+                }
+            }
+            return false;
+        });
+        s.finish();
+        c.core.stop();
+        auto is = [&](size_t i, uint16_t b, int value) {
+            return events[i].event == kEventPlacedDamage && events[i].kind == 3 && events[i].a == 4 && events[i].b == b &&
+                   events[i].value == value;
+        };
+        expect(events.size() == 3 && is(0, 77, 50) && is(1, 80, 100) && is(2, 77, 100) && seqs.size() == 3 && seqs[0] < seqs[1] &&
+                   seqs[1] < seqs[2],
+               "loopback: --placed sends each building damage once, at its time, in time order");
+        expect(!hits.empty() && hits[0].target_kind == 3 && hits[0].target_a == 4 && hits[0].target_b == 77 &&
+                   hits[0].shooter_kind == 1 && hits[0].shooter_a == 0,
+               "loopback: --hit P sends the hit on the placed object, from the bot's jet (not the area's number)");
+        expect(bot::shooter_slot(true, 3, 4) == 0 && bot::shooter_slot(true, 1, 4) == 4 && bot::shooter_slot(true, 2, 4) == 4 &&
+                   bot::shooter_slot(false, 1, 4) == 0,
+               "bot: the serve bot's slot is the --hit aircraft or ground slot, never an area");
+    }
+}
+
 static void object_type_tests() {
     using namespace LazyWorks::SF2Patch::acmi;
     auto tags = [](uint8_t cls, const char* name) { return std::string(ground_type_tags(cls, name)); };
@@ -13684,7 +14834,282 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 48 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48, the last");
+    expect(kWorldTypeLast == 50 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; LogEntry, 50, is the last");
+}
+
+// Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
+// log entry reaches the client's world queue. This thread is the host's game thread.
+void building_loopback_checks() {
+    HostCore host;
+    host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (host.state() != HostCore::State::Running) return expect(false, "host core running");
+    host.set_host_time(1000.0);
+    ServeClient client;  // the first to join: slot 0
+    TestClient raw;      // slot 1, sends what a ClientCore never would
+    struct Conn {
+        uint8_t slot = 0;
+        uint32_t gen = 0;
+        bool joined = false;
+    } first, second;
+    std::vector<HostEvent> hits;
+    std::vector<LogEntryMsg> entries;
+    int logs_at_host = 0, hits_at_client = 0;
+    double next_ping = 0;
+    const auto keep_raw = [&] {  // the host drops a connection it hears nothing from
+        if (second.joined && ClientCore::wall_now() >= next_ping) {
+            next_ping = ClientCore::wall_now() + 0.5;
+            PingMsg ping{};
+            ping.client_send_time = 1.0;
+            uint8_t pb[64];
+            raw.send(pb, encode(ping, pb, sizeof(pb)), kChannelUnreliable);
+        }
+        raw.service(0);
+    };
+    const auto step = [&] {
+        HostEvent ev[16];
+        const size_t n = host.poll(ev, 16);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::BuildingHit)) hits.push_back(e);
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::LogEntry)) ++logs_at_host;
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            if (!first.joined) {
+                first = {e.slot, e.gen, true};
+                host.set_welcomed(e.slot, e.gen, true);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(e.slot + 1);
+                w.host_game_time = 1000.0;
+                uint8_t b[sizeof(w)];
+                host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+            } else {
+                second = {e.slot, e.gen, true};  // welcomed later, by hand
+            }
+        }
+        client.step();
+        if (raw.host) keep_raw();
+        WorldPacket wp[8];
+        const size_t k = client.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            LogEntryMsg m{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) entries.push_back(m);
+            if (peek_world_type(wp[i].data, wp[i].len) == static_cast<uint8_t>(WorldType::BuildingHit)) ++hits_at_client;
+        }
+    };
+    const auto run = [&](double seconds, auto done) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end && !done();) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    const auto never = [] { return false; };
+    const bool client_in = client.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) &&
+                           run(5.0, [&] { return !client.welcomes.empty(); });
+    raw.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+    if (!client_in || !raw.host) return expect(false, "building loopback: clients set up");
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = host.port();
+    raw.peer = enet_host_connect(raw.host, &addr, kChannelCount, 0);
+    run(5.0, [&] { return raw.challenges > 0; });
+    run(0.1, never);
+    HelloMsg hello{};
+    set_str(hello.callsign, "BOT2");
+    set_str(hello.aircraft, "F-4E");
+    uint8_t b[128];
+    raw.send(b, encode(hello, b, sizeof(b)), kChannelReliable);
+    BuildingHitMsg h{};
+    h.peer = 99;
+    h.seq = 1;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);  // before the Welcome
+    run(5.0, [&] { return second.joined; });
+    run(0.2, never);
+    expect(second.joined && second.slot == 1 && hits.empty(), "building loopback: a BuildingHit before the Welcome is dropped");
+
+    host.set_welcomed(second.slot, second.gen, true);
+    h.seq = 2;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelUnreliable);
+    run(0.3, never);
+    expect(hits.empty(), "building loopback: a BuildingHit on the unreliable channel is dropped");
+
+    h.seq = 3;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);
+    run(3.0, [&] { return !hits.empty(); });
+    BuildingHitMsg got{};
+    expect(hits.size() == 1 && hits[0].slot == 1 && hits[0].gen == second.gen &&
+               decode(hits[0].data, hits[0].len, got) == Status::Ok && got.seq == 3 && got.peer == 2,
+           "building loopback: the client's BuildingHit reaches the host with its slot's peer");
+
+    LogEntryMsg e{};
+    e.event = 10;
+    e.victim_kind = 3;
+    e.victim_a = 1;
+    hits.clear();
+    raw.send(b, encode(e, b, sizeof(b)), kChannelReliable);  // the wrong direction
+    h.seq = 4;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);  // behind it, so its arrival says the LogEntry was seen
+    run(3.0, [&] { return !hits.empty(); });
+    expect(hits.size() == 1 && logs_at_host == 0, "building loopback: a client's LogEntry does not reach the host");
+    host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), false);  // unreliable: refused
+    run(0.3, never);
+    expect(entries.empty(), "building loopback: a LogEntry on the unreliable channel is dropped");
+    host.send_world(first.slot, first.gen, b, encode(h, b, sizeof(b)), true);  // the wrong direction
+    e.victim_a = 2;
+    host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), true);
+    run(3.0, [&] { return !entries.empty(); });
+    expect(entries.size() == 1 && entries[0].victim_a == 2 && entries[0].event == 10,
+           "building loopback: the host's LogEntry reaches the client's world queue");
+    expect(hits_at_client == 0, "building loopback: a host's BuildingHit does not reach the client");
+    run(1.1, never);  // a fresh second for the caps
+    const auto from = [&](int slot) {
+        size_t n = 0;
+        for (const HostEvent& ev : hits) n += ev.slot == slot;
+        return n;
+    };
+    const auto claims = [&](int count) {  // the welcomed client, all in one go
+        int queued = 0;
+        for (int i = 0; i < count; ++i) {
+            h.seq = static_cast<uint16_t>(100 + i);
+            queued += client.core.send_world(b, encode(h, b, sizeof(b)));
+        }
+        return queued;
+    };
+    hits.clear();
+    const int queued = claims(512);
+    run(5.0, [&] { return from(0) >= 512; });
+    expect(queued == 512 && from(0) == 512, "building loopback: two dispensers' claims, queued in one go, all arrive");
+
+    const auto flood = [&](int count) {
+        for (int i = 0; i < count; ++i) {
+            h.seq = static_cast<uint16_t>(1000 + i);
+            raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);
+        }
+    };
+    run(1.1, never);
+    hits.clear();
+    flood(1500);
+    run(1.0, never);
+    expect(from(1) >= 512 && from(1) <= 2 * HostCore::kMaxBuildingHitsPerSecond,
+           "building loopback: one slot's flood of claims is cut to 512 a second");
+
+    // The game thread not polling (paused, or in a menu): what waits is bounded for each connection.
+    run(1.1, never);
+    hits.clear();
+    const auto wait_unpolled = [&](double seconds) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end;) {
+            client.step();
+            keep_raw();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    const uint32_t lost_before = host.counters().dropped_control;
+    claims(512);
+    flood(512);
+    wait_unpolled(1.3);
+    claims(512);
+    flood(512);
+    wait_unpolled(1.3);
+    for (int i = 0; i < 200; ++i) step();
+    expect(from(0) == HostCore::kMaxBuildingHitsWaiting && from(1) == HostCore::kMaxBuildingHitsWaiting &&
+               host.counters().dropped_control == lost_before,
+           "building loopback: unpolled claims wait 512 to a connection, and push no other event out");
+    client.core.stop();
+    host.stop();
+}
+
+void building_wire_tests() {
+    tprintf("building hits and mission log entries\n");
+    uint8_t b[64];
+    BuildingHitMsg h{};
+    h.peer = 3;
+    h.seq = 0xbeef;
+    h.kind = 1;
+    h.launch_seq = 7;
+    h.weapon = 0x8012;
+    h.energy_100j = 15000;
+    h.radius2 = 250000;
+    h.warhead = 2;
+    h.area = 4;
+    h.index = 0x1234;
+    h.pos[0] = 100;
+    h.pos[1] = -200;
+    h.pos[2] = 30000000;
+    static_assert(sizeof(BuildingHitMsg) == 40);
+    const size_t n = encode(h, b, sizeof(b));
+    BuildingHitMsg r{};
+    expect(n == 40 && peek_world_type(b, n) == 49 && decode(b, n, r) == Status::Ok && r.peer == 3 && r.seq == 0xbeef &&
+               r.kind == 1 && r.launch_seq == 7 && r.weapon == 0x8012 && r.energy_100j == 15000 && r.radius2 == 250000 &&
+               r.warhead == 2 && r.area == 4 && r.index == 0x1234 && r.pos[0] == 100 && r.pos[1] == -200 &&
+               r.pos[2] == 30000000 && r.reserved == 0,
+           "BuildingHit: 40 bytes, type 49, every field survives");
+    expect(decode(b, n - 1, r) == Status::Truncated, "BuildingHit: one byte short is Truncated");
+    BuildingHitMsg bad = h;
+    bad.kind = 2;
+    expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType, "BuildingHit: kind 2 is refused");
+    {
+        BuildingHitMsg store{};
+        store.energy_100j = 1'524'000'000;  // 152.4 GJ, the largest stock store at Weapon Effectiveness 0
+        BuildingHitMsg back{};
+        const size_t nb = encode(store, b, sizeof(b));
+        expect(nb == 40 && decode(b, nb, back) == Status::Ok && std::fabs(back.energy_100j * 100.0 - 152.4e9) <= 100.0,
+               "BuildingHit: 152.4 GJ round-trips to within one unit of 100 J");
+    }
+
+    LogEntryMsg e{};
+    e.event = 2;
+    e.shooter_kind = 1;
+    e.shooter_a = 0x0102;
+    e.shooter_b = 3;
+    e.victim_kind = 3;
+    e.victim_a = 0x0405;
+    e.victim_b = 6;
+    e.weapon_kind = 2;
+    e.gun_id = 0x0708;
+    set_str(e.weapon, "M61A1");
+    static_assert(sizeof(LogEntryMsg) == 42);
+    const size_t ne = encode(e, b, sizeof(b));
+    LogEntryMsg q{};
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 50 && decode(b, ne, q) == Status::Ok &&
+               q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
+               q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
+               !std::strcmp(q.weapon, "M61A1"),
+           "LogEntry: 42 bytes, type 50 (the last), every field survives");
+    expect(decode(b, ne - 1, q) == Status::Truncated, "LogEntry: one byte short is Truncated");
+    const auto status_of = [&](const LogEntryMsg& m) { return decode(b, encode(m, b, sizeof(b)), q); };
+    const auto with = [&](uint8_t LogEntryMsg::*field, uint8_t value) {
+        LogEntryMsg m = e;
+        m.*field = value;
+        return status_of(m);
+    };
+    expect(with(&LogEntryMsg::event, 1) == Status::Ok && with(&LogEntryMsg::event, 10) == Status::Ok &&
+               with(&LogEntryMsg::event, 0) == Status::BadType && with(&LogEntryMsg::event, 3) == Status::BadType,
+           "LogEntry: events 1, 2 and 10 only");
+    expect(with(&LogEntryMsg::weapon_kind, 0) == Status::Ok && with(&LogEntryMsg::weapon_kind, 1) == Status::Ok &&
+               with(&LogEntryMsg::weapon_kind, 3) == Status::BadType,
+           "LogEntry: weapon kinds 0 to 2 only");
+    expect(with(&LogEntryMsg::victim_kind, 1) == Status::Ok && with(&LogEntryMsg::victim_kind, 0) == Status::BadType &&
+               with(&LogEntryMsg::victim_kind, 4) == Status::BadType,
+           "LogEntry: the victim is an aircraft, a ground object or a placed one");
+    expect(with(&LogEntryMsg::shooter_kind, 0) == Status::Ok && with(&LogEntryMsg::shooter_kind, 4) == Status::BadType,
+           "LogEntry: the shooter is unknown or a key kind");
+    LogEntryMsg full = e;
+    std::memset(full.weapon, 'A', sizeof(full.weapon));
+    expect(status_of(full) == Status::BadType, "LogEntry: a weapon name without a NUL is refused");
+    const auto named = [&](const char* name) {
+        LogEntryMsg m = e;
+        std::memset(m.weapon, 0, sizeof(m.weapon));
+        set_str(m.weapon, name);
+        return status_of(m);
+    };
+    expect(named("") == Status::Ok && named(" ~") == Status::Ok && named("Mk\n82") == Status::BadType,
+           "LogEntry: a weapon name with a control byte is refused");
+    expect(named("Mk\x80") == Status::BadType && named("\x7f") == Status::BadType,
+           "LogEntry: a weapon name with a byte above printable ASCII is refused");
+    building_loopback_checks();
 }
 
 void world_end_applies_tests() {
@@ -16773,7 +18198,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 48 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 50 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -23599,6 +25024,7 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
     LZ_GROUP(acmi_tests, 1, 0),
@@ -23626,6 +25052,9 @@ const Group kGroups[] = {
     LZ_GROUP(sim_host_clock_tests, 1, 0),
     LZ_GROUP(remote_avatar_tests, 1, 0),
     LZ_GROUP(client_logic_tests, 1, 0),
+    LZ_GROUP(base_wake_tests, 1, 0),
+    LZ_GROUP(launch_book_tests, 1, 0),
+    LZ_GROUP(own_blast_tests, 1, 0),
     LZ_GROUP(gameplay_row_splice_tests, 1, 0),
     LZ_GROUP(lobby_splice_tests, 1, 0),
     LZ_GROUP(network_layer_tests, 1, 0),
@@ -23697,6 +25126,9 @@ const Group kGroups[] = {
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(placed_key_tests, 1, 0),
+    LZ_GROUP(building_logic_tests, 1, 0),
+    LZ_GROUP(kill_log_tests, 1, 0),
     LZ_GROUP(guided_hit_tests, 1, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
     LZ_GROUP(launch_state_tests, 1, 0),
@@ -23705,6 +25137,8 @@ const Group kGroups[] = {
     LZ_GROUP(clock_ground_tests, 5, 0),
     LZ_GROUP(world_end_tests, 1, 0),
     LZ_GROUP(world_end_applies_tests, 1, 0),
+    LZ_GROUP(building_wire_tests, 2, 0),
+    LZ_GROUP(laser_target_tests, 1, 0),
     LZ_GROUP(esc_gate_tests, 1, 0),
     LZ_GROUP(seat_takeover_tests, 1, 0),
     LZ_GROUP(handover_tests, 1, 0),

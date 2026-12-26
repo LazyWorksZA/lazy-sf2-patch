@@ -175,7 +175,10 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
     const uint32_t player = world_player_id();
     for (const net::HandoverAircraft& x : s.aircraft) {
         uint32_t id = 0xffffffffu;
-        BYTE* o = static_cast<BYTE*>(world_object_of_key(x.pose.kind, x.pose.a, x.pose.b, &id));
+        // Snapshots carry mission members only: a base object's key would get an aircraft's writes.
+        BYTE* o = x.pose.kind == static_cast<uint8_t>(net::KeyKind::Placed)
+                      ? nullptr
+                      : static_cast<BYTE*>(world_object_of_key(x.pose.kind, x.pose.a, x.pose.b, &id));
         // Never our own jet (the offerer ran our seat with its AI) nor a player's avatar; nor one destroyed here.
         int32_t here = 0;
         if (!o || id == player || host_drives_object(o) || client_drives_object(o) || !rd(o + jet::kDamage, &here) ||
@@ -236,7 +239,9 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
         ++r.aircraft;
     }
     for (const net::HandoverVehicle& x : s.vehicles) {
-        BYTE* o = static_cast<BYTE*>(world_object_of_key(x.pose.kind, x.pose.a, x.pose.b, nullptr));
+        BYTE* o = x.pose.kind == static_cast<uint8_t>(net::KeyKind::Placed)
+                      ? nullptr
+                      : static_cast<BYTE*>(world_object_of_key(x.pose.kind, x.pose.a, x.pose.b, nullptr));
         int32_t here = 0;
         if (!o || !rd(o + jet::kDamage, &here) || here >= 5) {
             ++r.missing;
@@ -259,7 +264,10 @@ Applied apply_snapshot(const net::HandoverSnapshot& s, double age) {
     }
     for (const net::HandoverDead& d : s.dead) {
         uint32_t id = 0xffffffffu;
-        BYTE* o = static_cast<BYTE*>(world_object_of_key(d.kind, d.a, d.b, &id));
+        // Mission members only, as above; a base object can still be the killer.
+        BYTE* o = d.kind == static_cast<uint8_t>(net::KeyKind::Placed)
+                      ? nullptr
+                      : static_cast<BYTE*>(world_object_of_key(d.kind, d.a, d.b, &id));
         int32_t here = 0;
         if (!o || id == player || host_drives_object(o) || client_drives_object(o) || !rd(o + jet::kDamage, &here) ||
             here >= 5)
@@ -400,7 +408,10 @@ void handover_client_welcomed() {
     // We ran the world: offer it to the host, then follow (our copies coast until the host's stream drives them).
     g_owned_epoch = sim_player_epoch();
     g_out.clear();
-    if (!queue_offer(build_snapshot(new_epoch()))) {
+    const net::HandoverSnapshot snapshot = build_snapshot(new_epoch());
+    if (queue_offer(snapshot)) {
+        kill_log_client_offered(snapshot);
+    } else {
         LOG("handover: our world could not be packed; not offered");
         seat_state_offer_answered(net::kHandoverNotOffered);
     }

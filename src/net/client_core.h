@@ -24,6 +24,7 @@
 #include <memory>
 #include <mutex>
 #include <thread>
+#include <vector>
 
 #include "net/clock_sync.h"
 #include "net/host_core.h"
@@ -142,7 +143,8 @@ public:
     bool send_world(const uint8_t* data, size_t len, bool reliable = true);
     static constexpr size_t kWorldStatesIn = 64, kWorldEventsIn = 256;
 
-    static constexpr size_t kInCap = 1024, kOutCap = 64;
+    // kOutCap: the game thread queues two dispensers' building claims (512) in one frame.
+    static constexpr size_t kInCap = 1024, kOutCap = 1024;
     static constexpr int kSources = kMaxClients + 1;  // State sources: the host (0) and clients 1..kMaxClients
     /// <summary>Entries of the in ring that only control events may use.</summary>
     static constexpr size_t kControlReserve = 192;
@@ -204,7 +206,7 @@ private:
     std::atomic<uint32_t> n_world_{0}, n_world_drop_{0};
 
     std::mutex out_mx_;
-    OutMsg out_[kOutCap];
+    std::vector<OutMsg> out_ = std::vector<OutMsg>(kOutCap);  // on the heap: about 100 KB
     size_t out_head_ = 0, out_n_ = 0;
 
     std::atomic<uint32_t> n_received_{0}, n_format_{0}, n_range_{0}, n_state_{0}, n_queue_{0}, n_control_{0}, n_pings_{0}, n_sealed_{0},

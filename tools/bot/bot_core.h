@@ -10,7 +10,9 @@
 #include <cstdint>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <string>
+#include <vector>
 
 #include "net/clock_sync.h"
 #include "net/protocol.h"
@@ -256,6 +258,205 @@ inline void jet_script_at(JetScript s, double t, float* throttle, uint8_t* engin
     else *engines = 0;
 }
 
+// The options that name a mission object: comma separated fields, parsed strictly (a bad value is never read as a
+// shorter or wrapped one). Numbers may have leading spaces.
+namespace detail {
+inline std::vector<std::string> fields(const char* s) {
+    std::vector<std::string> out(1);
+    for (; s && *s; ++s)
+        if (*s == ',') out.emplace_back();
+        else out.back() += *s;
+    return out;
+}
+inline bool whole_number(const std::string& t, uint32_t max, uint32_t* out) {
+    const char* p = t.c_str();
+    while (*p == ' ') ++p;
+    if (*p == '+') ++p;
+    if (!*p) return false;
+    uint64_t v = 0;
+    for (; *p; ++p) {
+        if (*p < '0' || *p > '9') return false;
+        v = v * 10 + static_cast<uint64_t>(*p - '0');
+        if (v > max) return false;
+    }
+    *out = static_cast<uint32_t>(v);
+    return true;
+}
+inline bool finite_number(const std::string& t, double* out) {
+    char* end = nullptr;
+    const double v = std::strtod(t.c_str(), &end);
+    if (end == t.c_str() || *end || !std::isfinite(v)) return false;
+    *out = v;
+    return true;
+}
+/// <summary>"KIND,A,B": a letter of `allowed` (A aircraft, G ground, P placed, N none) and two numbers to 65535.
+/// </summary>
+inline bool object_key(const std::vector<std::string>& f, size_t at, const char* allowed, uint8_t* kind, uint16_t* a,
+                       uint16_t* b) {
+    if (f[at].size() != 1 || !std::strchr(allowed, f[at][0])) return false;
+    uint32_t x = 0, y = 0;
+    if (!whole_number(f[at + 1], 0xffff, &x) || !whole_number(f[at + 2], 0xffff, &y)) return false;
+    *kind = f[at][0] == 'A' ? 1 : f[at][0] == 'G' ? 2 : f[at][0] == 'P' ? 3 : 0;
+    *a = static_cast<uint16_t>(x);
+    *b = static_cast<uint16_t>(y);
+    return true;
+}
+}  // namespace detail
+
+/// <summary>--at: the height of its orbit, metres (world z).</summary>
+inline constexpr double kAtHeight = 3000.0;
+/// <summary>The farthest --at takes on either axis, metres: a JetFrame holds about 8,388 km.</summary>
+inline constexpr double kAtLimit = 8.0e6;
+/// <summary>--at X,Y.</summary>
+inline bool parse_at(const char* s, double out[2]) {
+    const std::vector<std::string> f = detail::fields(s);
+    double x = 0, y = 0;
+    if (f.size() != 2 || !detail::finite_number(f[0], &x) || !detail::finite_number(f[1], &y) ||
+        !(std::fabs(x) <= kAtLimit && std::fabs(y) <= kAtLimit))
+        return false;
+    out[0] = x;
+    out[1] = y;
+    return true;
+}
+/// <summary>Where the --at orbit (a 3 g right turn) starts, heading north, so that it goes round the point.</summary>
+inline void at_start(const double at[2], double pos[3], double* heading) {
+    const double radius = kSpeed / turn_rate(bank_for_load(3.0));
+    pos[0] = at[0] - radius;
+    pos[1] = at[1];
+    pos[2] = kAtHeight;
+    *heading = 0.0;
+}
+
+/// <summary>--hit KIND,A,B,EVERY_S.</summary>
+struct HitScript {
+    uint8_t kind = 1;
+    uint16_t a = 0, b = 0;
+    double every = 0;
+};
+inline bool parse_hit(const char* s, HitScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    HitScript h;
+    if (f.size() != 4 || !detail::object_key(f, 0, "AGP", &h.kind, &h.a, &h.b) ||
+        !detail::finite_number(f[3], &h.every) || !(h.every > 0))
+        return false;
+    *out = h;
+    return true;
+}
+
+/// <summary>--claim P,AREA,INDEX,WEAPON,ENERGY_J,EVERY_S: every `every` seconds WEAPON is launched at that placed
+/// object, and kClaimDelay later the bot claims the hit.</summary>
+struct ClaimScript {
+    bool on = false;
+    uint16_t a = 0, b = 0;  // area and structure index
+    std::string weapon;
+    uint32_t energy = 0;  // joules
+    double every = 0;
+};
+inline bool parse_claim(const char* s, ClaimScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    ClaimScript c;
+    c.on = true;
+    uint8_t kind = 0;
+    double energy = 0;
+    if (f.size() != 6 || !detail::object_key(f, 0, "P", &kind, &c.a, &c.b) || f[3].empty() ||
+        f[3].size() >= sizeof(net::WeaponLaunchMsg::weapon) || !detail::finite_number(f[4], &energy) ||
+        !(energy >= 1 && energy <= 4294967295.0) || energy != std::floor(energy) ||
+        !detail::finite_number(f[5], &c.every) || !(c.every > 0))
+        return false;
+    c.weapon = f[3];
+    c.energy = static_cast<uint32_t>(energy);
+    *out = c;
+    return true;
+}
+
+/// <summary>--building X,Y,Z,WEAPON,ENERGY_J,RADIUS_M,EVERY_S: every `every` seconds WEAPON is launched unguided, and
+/// kClaimDelay later the bot claims its blast on the buildings at that place.</summary>
+struct BuildingScript {
+    bool on = false;
+    double pos[3] = {};  // metres, the mission's world
+    std::string weapon;
+    uint32_t energy_100j = 0, radius2 = 0;  // as BuildingHitMsg carries them
+    double every = 0;
+};
+inline bool parse_building(const char* s, BuildingScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    BuildingScript b;
+    b.on = true;
+    double energy = 0, radius = 0;
+    if (f.size() != 7) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!detail::finite_number(f[i], &b.pos[i]) || !(std::fabs(b.pos[i]) <= kAtLimit)) return false;
+    if (f[3].empty() || f[3].size() >= sizeof(net::WeaponLaunchMsg::weapon) || !detail::finite_number(f[4], &energy) ||
+        !(energy >= 0 && energy / net::kBuildingEnergyUnit <= 4294967295.0) || !detail::finite_number(f[5], &radius) ||
+        !(radius >= 0 && radius * radius * 1e4 <= 4294967295.0) || !detail::finite_number(f[6], &b.every) || !(b.every > 0))
+        return false;
+    b.weapon = f[3];
+    b.energy_100j = static_cast<uint32_t>(std::llround(energy / net::kBuildingEnergyUnit));
+    b.radius2 = static_cast<uint32_t>(std::llround(radius * radius * 1e4));
+    *out = b;
+    return true;
+}
+
+/// <summary>--placed AREA,INDEX,VALUE,AT_S: one kEventPlacedDamage, AT_S seconds after the client's Welcome.
+/// </summary>
+struct PlacedDamage {
+    uint16_t a = 0, b = 0;  // area and structure index
+    int16_t value = 0;      // damage 0..100
+    double at = 0;
+};
+inline bool parse_placed(const char* s, PlacedDamage* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    uint32_t a = 0, b = 0, value = 0;
+    double at = 0;
+    if (f.size() != 4 || !detail::whole_number(f[0], 0xffff, &a) || !detail::whole_number(f[1], 0xffff, &b) ||
+        !detail::whole_number(f[2], 100, &value) || !detail::finite_number(f[3], &at) || !(at >= 0))
+        return false;
+    *out = PlacedDamage{static_cast<uint16_t>(a), static_cast<uint16_t>(b), static_cast<int16_t>(value), at};
+    return true;
+}
+
+/// <summary>--kill-log A|G|P,A,B,AT_S: one LogEntry, AT_S seconds after the client's Welcome: the client's seat killed
+/// that aircraft or ground object (event 1), or destroyed that building (P, event 2).</summary>
+struct KillLogScript {
+    uint8_t kind = 1;  // net::KeyKind
+    uint16_t a = 0, b = 0;
+    double at = 0;
+};
+inline bool parse_kill_log(const char* s, KillLogScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    if (f.size() != 4 || (f[0] != "A" && f[0] != "G" && f[0] != "P")) return false;
+    uint32_t a = 0, b = 0;
+    double at = 0;
+    if (!detail::whole_number(f[1], 0xffff, &a) || !detail::whole_number(f[2], 0xffff, &b) ||
+        !detail::finite_number(f[3], &at) || !(at >= 0))
+        return false;
+    const net::KeyKind kind = f[0] == "A"   ? net::KeyKind::Aircraft
+                              : f[0] == "G" ? net::KeyKind::Ground
+                                            : net::KeyKind::Placed;
+    *out = KillLogScript{static_cast<uint8_t>(kind), static_cast<uint16_t>(a), static_cast<uint16_t>(b), at};
+    return true;
+}
+/// <param name="seat">The client's seat, or -1: the shooter is then unknown.</param>
+inline net::LogEntryMsg kill_log_msg(const KillLogScript& k, int seat) {
+    net::LogEntryMsg m{};
+    m.event = k.kind == static_cast<uint8_t>(net::KeyKind::Placed) ? 2 : 1;
+    net::Seat st;
+    if (seat >= 0 && net::seat_from_byte(net::seat_wire(seat), &st)) {
+        m.shooter_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
+        m.shooter_a = st.flight;
+        m.shooter_b = st.member;
+    }
+    m.victim_kind = k.kind;
+    m.victim_a = k.a;
+    m.victim_b = k.b;
+    return m;
+}
+
+/// <summary>The --serve bot's own slot: that of --hit's key, or 0 (also when --hit names a placed object).</summary>
+inline uint16_t shooter_slot(bool hit, uint8_t hit_kind, uint16_t hit_a) {
+    return hit && hit_kind != static_cast<uint8_t>(net::KeyKind::Placed) ? hit_a : 0;
+}
+
 /// <summary>--launch-station auto: the station of the host's loadout each release is from.</summary>
 class LaunchStations {
 public:
@@ -332,6 +533,27 @@ struct LaunchScript {
     bool auto_station = false;  // --launch-station auto: from the host's loadout (LaunchStations)
     std::string from;  // --launch-from: a file with X Y Z HEADING (m, degrees), read at each release; none yet: no release
 };
+/// <summary>--launch WEAPON,GUIDED,KIND,A,B,EVERY_S. Sets only what the value says: the station, effectiveness and
+/// release point come from their own options.</summary>
+inline bool parse_launch(const char* s, LaunchScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    uint8_t kind = 0;
+    uint16_t a = 0, b = 0;
+    uint32_t guided = 0;
+    double every = 0;
+    if (f.size() != 6 || f[0].empty() || f[0].size() >= sizeof(net::WeaponLaunchMsg::weapon) ||
+        !detail::whole_number(f[1], 1, &guided) || !detail::object_key(f, 2, "AGPN", &kind, &a, &b) ||
+        !detail::finite_number(f[5], &every) || !(every > 0))
+        return false;
+    out->on = true;
+    out->weapon = f[0];
+    out->guided = guided != 0;
+    out->kind = kind;
+    out->a = a;
+    out->b = b;
+    out->every = every;
+    return true;
+}
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
 inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {
     std::FILE* f = nullptr;
@@ -363,6 +585,67 @@ inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq,
     m.ang[1] = static_cast<int16_t>(std::lround(std::remainder(heading, 2.0 * kPi) / (2.0 * kPi) * 65536.0));
     m.bvel[1] = static_cast<int16_t>(std::lround(kSpeed * 20.0));  // forward at the jet's speed
     std::snprintf(m.weapon, sizeof(m.weapon), "%s", l.weapon.c_str());
+    return m;
+}
+
+/// <summary>--claim: a claim follows its launch by this (the host only accepts one for a launch it has seen).</summary>
+inline constexpr double kClaimDelay = 2.0;
+/// <summary>The weapon id the bot's claim launches carry. The host's game applies the claim with this id, which is not
+/// the id of the named weapon there.</summary>
+inline constexpr uint16_t kClaimWeaponId = 1;
+inline constexpr double kClaimRadius = 30.0;  // metres: the blast radius a claim carries
+inline constexpr uint8_t kClaimWarhead = 0;   // the warhead type a claim carries
+/// <summary>The unguided store release a claim is for. jet gives the shooter key and the effectiveness.</summary>
+inline LaunchScript claim_launch(const ClaimScript& c, const LaunchScript& jet) {
+    LaunchScript l;
+    l.on = true;
+    l.weapon = c.weapon;
+    l.kind = static_cast<uint8_t>(net::KeyKind::Placed);
+    l.a = c.a;
+    l.b = c.b;
+    l.shooter_a = jet.shooter_a;
+    l.shooter_b = jet.shooter_b;
+    l.effectiveness = jet.effectiveness;
+    return l;
+}
+/// <summary>The claim for that release, as the game's client sends an unguided store's blast: at the object's own
+/// place.</summary>
+inline net::HitMsg claim_hit(const ClaimScript& c, const net::WeaponLaunchMsg& launch, uint16_t seq) {
+    net::HitMsg m{};
+    m.seq = seq;
+    m.target_kind = launch.target_kind;
+    m.target_a = launch.target_a;
+    m.target_b = launch.target_b;
+    m.shooter_kind = launch.shooter_kind;
+    m.shooter_a = launch.shooter_a;
+    m.shooter_b = launch.shooter_b;
+    m.slot = 6;
+    net::hit_weapon_to_wire(launch.weapon_id, &m.weapon);
+    m.energy = c.energy;
+    m.radius2 = static_cast<uint32_t>(kClaimRadius * kClaimRadius * 1e4);
+    m.warhead = kClaimWarhead;
+    return m;
+}
+
+/// <summary>The unguided store release a building claim is for, at no target.</summary>
+inline LaunchScript building_launch(const BuildingScript& b, const LaunchScript& jet) {
+    LaunchScript l;
+    l.on = true;
+    l.weapon = b.weapon;
+    l.shooter_a = jet.shooter_a;
+    l.shooter_b = jet.shooter_b;
+    l.effectiveness = jet.effectiveness;
+    return l;
+}
+/// <summary>The claim for that release, as the game's client sends a bomb's blast near a building.</summary>
+inline net::BuildingHitMsg building_hit(const BuildingScript& b, const net::WeaponLaunchMsg& launch, uint16_t seq) {
+    net::BuildingHitMsg m{};
+    m.seq = seq;
+    net::hit_weapon_to_wire(launch.weapon_id, &m.weapon);
+    m.energy_100j = b.energy_100j;
+    m.radius2 = b.radius2;
+    m.area = m.index = 0xffff;
+    for (int i = 0; i < 3; ++i) m.pos[i] = static_cast<int32_t>(std::llround(b.pos[i] * 100.0));
     return m;
 }
 

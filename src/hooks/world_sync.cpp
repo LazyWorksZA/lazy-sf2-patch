@@ -27,6 +27,8 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/flight_msg.h"
 #include "hooks/pilot_head_logic.h"
+#include "hooks/building_logic.h"
+#include "hooks/placed_keys.h"
 #include "hooks/hook_util.h"
 #include "hooks/gen_filter.h"
 #include "hooks/mission_content.h"
@@ -183,6 +185,9 @@ Start_t o_Start = nullptr;
 IniGetInt_t o_IniGetInt = nullptr;
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
+HMODULE g_sm_areas = nullptr, g_sm_areas_bad = nullptr;           // guarded by g_hook_lock (the host's area hook)
+HMODULE g_sm_log = nullptr, g_sm_log_bad = nullptr;               // guarded by g_hook_lock (the host's log hook)
+HMODULE g_sm_buildings = nullptr, g_sm_buildings_bad = nullptr;   // the same lock (a client's building hooks)
 HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
 Slot32_t o_Slot32 = nullptr;
@@ -1603,11 +1608,43 @@ void reset_world_end() {
 
 StartPosition read_start_position(const void* msn, int option);
 
-int __fastcall h_Start(void* msn) {
-    DetourGuard guard;
-    if (guard.closing()) return o_Start(msn);
+// Filled by h_Start after the mission's objects exist and only read until the next one; h_Start and every lookup run
+// on the game's main thread.
+PlacedKeys g_placed;
+
+// The structures with a live object in the active areas, as remote_after_start walks them.
+void key_base_objects(const void* msn) {
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    size_t moved = 0;
+    if (!read_areas_head(msn, &areas, &n_areas)) {
+        LOG("world: ERR the target areas are not as expected; base objects have no key");
+        return;
+    }
+    for (int i = 0; i < n_areas; ++i) {
+        AreaRaw ar{};
+        if (!read_area(areas, i, &ar)) break;
+        if (ar.active != 1) continue;
+        for (int j = 0; j < ar.n_placed; ++j) {
+            PlacedRaw p{};
+            if (!read_placed(ar, j, &p)) continue;
+            if (p.index != j) ++moved;
+            if (p.obj && p.id != 0xffffffffu && p.index >= 0 && p.index <= 0xffff)
+                g_placed.add(p.id, static_cast<uint16_t>(i), static_cast<uint16_t>(p.index));
+        }
+    }
+    g_placed.seal();
+    LOG("world: %zu base objects have a key", g_placed.size());
+    // The game's damage call names a structure by its place in the area's list; the keys and the stream by its index.
+    LOG("world: %s%zu structures have an index that differs from their place in the area's list",
+        moved ? "WARNING " : "", moved);
+}
+
+int start_mission(void* msn) {
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
+    base_wake_reset();
+    kill_log_reset();
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
     if (g_mode == Mode::Off) {
@@ -1678,6 +1715,15 @@ int __fastcall h_Start(void* msn) {
         publish_mission(a);
     }
     write_manifest(c, a, idx, sd);
+    return result;
+}
+
+int __fastcall h_Start(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Start(msn);
+    g_placed.clear();
+    const int result = start_mission(msn);
+    key_base_objects(msn);
     return result;
 }
 
@@ -2880,7 +2926,7 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
             LOG("world: stream: event %s %c %03u.%02u", e.event == net::kEventDestroyed ? "destroyed"
                                                         : e.event == net::kEventAwake   ? "awake"
                                                                                         : "asleep",
-                e.kind == 1 ? 'A' : 'G', static_cast<unsigned>(e.a), static_cast<unsigned>(e.b));
+                net::key_letter(e.kind), static_cast<unsigned>(e.a), static_cast<unsigned>(e.b));
     hs.states += out.size();
     hs.events += ev.size();
     if (!hs.logged_start) {
@@ -2907,10 +2953,11 @@ struct ClientStream {
     std::unordered_map<uint64_t, uint32_t> last_ms;  // per key: the newest state applied
     std::unordered_map<uint64_t, bool> destroyed;    // keys the host destroyed: late states are not written on the wreck
     int skip_parts = 0;  // WorldEvents parts of a snapshot for another mission: not applied
+    int snapshot_parts = 0;  // WorldEvents parts still to come of our mission's snapshot
     uintptr_t af = 0;
     uint64_t applied = 0, stale = 0, missing = 0, not_remote = 0, events = 0, differing = 0, no_table = 0;
     double next_report = 0;
-    bool logged_first = false, logged_refresh = false;
+    bool logged_first = false;
     std::vector<net::WorldKeySlot> ours;  // our key slots, read at the reset while every object is still there
     net::KeyTableMatch match;             // the host's table against ours; empty: none, or for another mission
     uint8_t table = 0;
@@ -3013,17 +3060,62 @@ int destroy_copy(BYTE* obj) {
     }
 }
 
-// Placed record b of area a (by its +0x54 index), or null.
-BYTE* find_placed(const void* msn, int a, int b) {
+struct HookDef {
+    DWORD rva;
+    void* detour;
+    void** original;
+    const char* what;
+    unsigned char prologue[9];  // the first bytes of the stock function (prologue_len of them)
+    size_t prologue_len;
+};
+
+// Self-check before hooking: the function must start with the bytes the decompile was read from. Logs them once.
+bool prologue_ok(HMODULE m, const HookDef& d) {
+    const BYTE* f = static_cast<const BYTE*>(at_rva(m, d.rva));
+    char hex[3 * sizeof(d.prologue) + 1] = {};
+    for (size_t i = 0; i < d.prologue_len; ++i) std::snprintf(hex + 3 * i, 4, "%02x ", f[i]);
+    const bool ok = std::memcmp(f, d.prologue, d.prologue_len) == 0;
+    LOG("%s: prologue at +0x%lx is %s%s", d.what, static_cast<unsigned long>(d.rva), hex,
+        ok ? "(as expected)" : "(NOT as expected: not hooked)");
+    return ok;
+}
+
+// Placed record b of area a (by its +0x54 index), or null. pos: its place in the area's list.
+BYTE* find_placed(const void* msn, int a, int b, int* pos = nullptr) {
     const BYTE* areas = nullptr;
     int n_areas = 0;
     AreaRaw ar{};
     if (!read_areas_head(msn, &areas, &n_areas) || a < 0 || a >= n_areas || !read_area(areas, a, &ar)) return nullptr;
     for (int j = 0; j < ar.n_placed; ++j) {
         PlacedRaw p{};
-        if (read_placed(ar, j, &p) && p.index == b) return const_cast<BYTE*>(ar.placed[j]);
+        if (read_placed(ar, j, &p) && p.index == b) {
+            if (pos) *pos = j;
+            return const_cast<BYTE*>(ar.placed[j]);
+        }
     }
     return nullptr;
+}
+
+// A placed record's live object and its id. SEH only.
+bool read_placed_object(const BYTE* rec, uint32_t* id, const void** obj) {
+    __try {
+        std::memcpy(id, rec + kPlacedId, sizeof(*id));
+        std::memcpy(obj, rec + kPlacedObj, sizeof(*obj));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
+// The live object of placed record b in area a, and its id: only while the id still resolves to the record's own object,
+// so an id the game has given to a later object is not taken for the base object.
+bool placed_object(const Om& om, int a, int b, uint32_t* id, BYTE** obj) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* rec = sm ? find_placed(at_rva(sm, kRvaMsn), a, b) : nullptr;
+    const void* live = nullptr;
+    int group = 0;
+    return rec && read_placed_object(rec, id, &live) && live && resolve_obj(om, *id, obj, &group) && group != 0 &&
+           *obj == live;
 }
 
 bool write_i16(BYTE* p, int16_t v) {
@@ -3033,6 +3125,140 @@ bool write_i16(BYTE* p, int16_t v) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+}
+
+// The game's two calls that show a structure's damage: refresh its model from the record (fastcall(record)) and destroy
+// it with its effect (thiscall(mission targets, placed id)). Neither takes the mission's lock. See lazy-sf2-recon.
+constexpr DWORD kRvaStructureShow = 0x3a6e0, kRvaStructureDestroy = 0x3c690;
+constexpr size_t kMsnLock = 0xf370;  // the CRITICAL_SECTION around the game's own damage to these records
+
+/// <returns>SingleMission.dll if both calls can be made (the expected build and first bytes, checked once per loaded
+/// image), else null. Game thread.</returns>
+HMODULE structure_calls_module() {
+    static HMODULE checked = nullptr;
+    static bool ok = false;
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    if (!sm) return nullptr;
+    if (sm != checked) {
+        static const HookDef kCalls[] = {
+            {kRvaStructureShow, nullptr, nullptr, "world: SingleMission structure model refresh",
+             {0x55, 0x8b, 0xec, 0x83, 0xec, 0x24, 0x56, 0x8b, 0xf1}, 9},
+            {kRvaStructureDestroy, nullptr, nullptr, "world: SingleMission structure destroy",
+             {0x55, 0x8b, 0xec, 0x8b, 0x55, 0x08, 0x83, 0xfa, 0xff}, 9},
+        };
+        checked = sm;
+        ok = is_expected_build(sm, kSmStamp, kSmSize, "SingleMission.dll (structures)") && prologue_ok(sm, kCalls[0]) &&
+             prologue_ok(sm, kCalls[1]);
+    }
+    return ok ? sm : nullptr;
+}
+
+/// <summary>One structure's record for placed_apply. Every step is SEH-guarded.</summary>
+struct StructureRecord {
+    HMODULE sm;
+    BYTE* msn;
+    BYTE* rec;
+    uint32_t id;  // placed_id of its area and place in the list
+    const Om* om;
+    const StreamMasks* masks;  // aircraft, ground
+    const char* why = "the call failed";  // for a NOT shown line
+
+    bool write_damage(int v) { return write_i16(rec + kPlacedDamage, static_cast<int16_t>(v)); }
+    bool refresh() {
+        __try {
+            reinterpret_cast<void(__fastcall*)(void*)>(at_rva(sm, kRvaStructureShow))(rec);
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+    bool destroy_building() {
+        __try {
+            reinterpret_cast<void(__fastcall*)(void*, void*, uint32_t)>(at_rva(sm, kRvaStructureDestroy))(
+                msn + kOffTargets, nullptr, id);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+        int16_t now = 0;
+        return read_i16(rec + kPlacedDamage, &now) && now >= 100;
+    }
+    bool destroy_object() {
+        why = "the object was not destroyed";
+        uint32_t oid = 0;
+        const void* live = nullptr;
+        BYTE* obj = nullptr;
+        int group = 0;
+        if (!om || !masks || !read_placed_object(rec, &oid, &live) || !live || !resolve_obj(*om, oid, &obj, &group) ||
+            group == 0 || obj != live)
+            return false;
+        const StreamMasks& mk = masks[group == 2 ? 1 : 0];
+        if (!set_flags(obj, mk.awake, mk.asleep) || destroy_copy(obj) != 0) return false;
+        why = "the call failed";
+        return true;
+    }
+    bool clear_object() {
+        __try {
+            std::memset(rec + kPlacedObj, 0, sizeof(void*));
+            return true;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+            return false;
+        }
+    }
+};
+
+// Reads and shows under the mission's lock, which is released also after a fault. SEH only.
+PlacedShown show_structure_locked(StructureRecord& r, int value, bool snapshot) {
+    PlacedShown shown = PlacedShown::NotShown;
+    __try {
+        CRITICAL_SECTION* const lock = reinterpret_cast<CRITICAL_SECTION*>(r.msn + kMsnLock);
+        EnterCriticalSection(lock);
+        __try {
+            int16_t now = 0;
+            uint32_t oid = 0;
+            const void* obj = nullptr;
+            if (read_i16(r.rec + kPlacedDamage, &now) && read_placed_object(r.rec, &oid, &obj))
+                shown = placed_apply(placed_show(now, value, obj != nullptr, snapshot), value, obj != nullptr, r);
+        } __finally {
+            LeaveCriticalSection(lock);
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        shown = PlacedShown::NotShown;
+    }
+    return shown;
+}
+
+// This flight's structure lines, for the log (game thread).
+uint32_t g_structures_shown = 0, g_structures_written = 0, g_structures_not_shown = 0;
+
+/// <summary>Shows the host's damage (0..100) of structure index of area here. snapshot: it is state from before we
+/// joined, not something that just happened. Game thread.</summary>
+void show_structure(const Om& om, const StreamMasks* masks, int area, int index, int value, bool snapshot) {
+    PlacedShown shown = PlacedShown::NotShown;
+    const char* why = "the build check";
+    if (HMODULE sm = structure_calls_module()) {
+        why = "no record";
+        BYTE* const msn = static_cast<BYTE*>(at_rva(sm, kRvaMsn));
+        int pos = 0;
+        if (BYTE* rec = find_placed(msn, area, index, &pos)) {
+            StructureRecord r{sm, msn, rec, placed_id(static_cast<uint16_t>(area), static_cast<uint16_t>(pos)), &om, masks};
+            shown = show_structure_locked(r, value, snapshot);
+            why = r.why;
+        }
+    }
+    if (shown == PlacedShown::Nothing) return;
+    if (shown == PlacedShown::NotShown) {
+        if (placed_log_due(++g_structures_not_shown))
+            LOG("world: stream: structure P %03u.%02u damage %d: NOT shown (%s)", static_cast<unsigned>(area),
+                static_cast<unsigned>(index), value, why);
+        return;
+    }
+    if (!log_milestone(shown == PlacedShown::Written ? ++g_structures_written : ++g_structures_shown)) return;
+    LOG("world: stream: structure P %03u.%02u damage %d: %s", static_cast<unsigned>(area), static_cast<unsigned>(index),
+        value,
+        shown == PlacedShown::Refreshed   ? "refreshed"
+        : shown == PlacedShown::Destroyed ? "destroyed"
+        : shown == PlacedShown::Written   ? "written, no model change"
+                                          : "object destroyed");
 }
 
 /// <summary>Our world is ours again: the host's flight is over or the session is gone. Only a success marks the world
@@ -3141,6 +3367,8 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         cs.mission = g_flying_id;
         cs.last_ms.clear();
         cs.destroyed.clear();
+        cs.snapshot_parts = 0;
+        g_structures_shown = g_structures_written = g_structures_not_shown = 0;
         cs.have_masks = read_stream_masks(cs.masks);
         cs.af = module_if(L"AircraftFormation.dll", kAfStamp, kAfSize, "AircraftFormation.dll");
         cs.ours = key_slots(t, om);
@@ -3165,11 +3393,16 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
             static_cast<unsigned long>(sn.mission_id), static_cast<unsigned>(sn.records),
             static_cast<unsigned>(sn.parts), sn.host_ms / 1000.0, sim_game_time(),
             sn.mission_id == g_flying_id ? "" : "; ANOTHER mission: its parts are not applied");
-        if (g_cs && sn.mission_id != g_flying_id) g_cs->skip_parts = sn.parts;
+        if (sn.mission_id != g_flying_id) cs.skip_parts = sn.parts;
+        cs.snapshot_parts = sn.mission_id == g_flying_id ? sn.parts : 0;
         return;
     }
     if (wt == static_cast<uint8_t>(net::WorldType::HitApply)) {
         hits_client_apply(data, len);
+        return;
+    }
+    if (wt == static_cast<uint8_t>(net::WorldType::LogEntry)) {
+        kill_log_client_apply(data, len);
         return;
     }
     if (wt == static_cast<uint8_t>(net::WorldType::WeaponLaunch)) {
@@ -3275,6 +3508,8 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
             --cs.skip_parts;
             return;
         }
+        const bool snapshot = cs.snapshot_parts > 0;  // the parts follow their head on the reliable channel
+        if (snapshot) --cs.snapshot_parts;
         for (size_t i = 0; i < h.count; ++i) {
             net::WorldEventRec e;
             std::memcpy(&e, &r[i], sizeof(e));
@@ -3304,11 +3539,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
                 continue;
             }
             if (e.event == net::kEventPlacedDamage && e.kind == static_cast<uint8_t>(net::KeyKind::Placed)) {
-                if (BYTE* rec = find_placed(msn, e.a, e.b)) write_i16(rec + kPlacedDamage, e.value);
-                if (!cs.logged_refresh) {
-                    cs.logged_refresh = true;
-                    LOG("world: stream: placed damage is written to the record; its model is not refreshed yet");
-                }
+                show_structure(om, cs.masks, e.a, e.b, e.value, snapshot);
                 continue;
             }
             BYTE* obj = nullptr;
@@ -3322,7 +3553,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
             } else if (e.event == net::kEventDestroyed) {
                 cs.destroyed[net::world_key(e.kind, e.a, e.b)] = true;
                 const int r2 = destroy_copy(obj);
-                LOG("world: stream: %c %03u.%02u destroyed on the host: %s", e.kind == 1 ? 'A' : 'G',
+                LOG("world: stream: %c %03u.%02u destroyed on the host: %s", net::key_letter(e.kind),
                     static_cast<unsigned>(e.a), static_cast<unsigned>(e.b),
                     r2 == 0 ? "destroyed here" : r2 == 1 ? "not destroyed (its class is not checked)" : "FAULTED");
             }
@@ -3573,6 +3804,19 @@ void world_avatar_session_reset() {
     for (bool& h : g_arx_have) h = false;
     for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
+    building_session_reset();
+    kill_log_reset();
+    base_wake_reset();
+}
+
+int world_area_index(const void* msn, const void* area) {
+    const BYTE* arr = nullptr;
+    int count = 0;
+    if (!read_areas_head(msn, &arr, &count) || !arr) return -1;
+    const BYTE* const a = static_cast<const BYTE*>(area);
+    if (a < arr) return -1;
+    const size_t off = static_cast<size_t>(a - arr);
+    return off % kAreaBytes == 0 && off / kAreaBytes < static_cast<size_t>(count) ? static_cast<int>(off / kAreaBytes) : -1;
 }
 
 namespace {
@@ -4036,7 +4280,13 @@ int world_raise_placed_damage(uint16_t area, uint16_t index, int damage) {
     if (!rec || !read_i16(rec + kPlacedDamage, &here)) return -1;
     if (damage > 100) damage = 100;
     if (damage <= here) return 0;
-    return write_i16(rec + kPlacedDamage, static_cast<int16_t>(damage)) ? 1 : -1;
+    HMODULE omm = GetModuleHandleW(L"ObjectManager.dll");
+    Om om;
+    StreamMasks masks[2];
+    const bool objects = omm && read_om(omm, &om) && read_stream_masks(masks);
+    show_structure(om, objects ? masks : nullptr, area, index, damage, true);
+    int16_t after = 0;
+    return read_i16(rec + kPlacedDamage, &after) && after > here ? 1 : -1;
 }
 
 int world_flight_count() {
@@ -4185,13 +4435,104 @@ bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
                 return true;
             }
     }
-    return false;
+    uint16_t area = 0, index = 0;
+    uint32_t now = 0;
+    BYTE* obj = nullptr;
+    if (!g_placed.find(id, &area, &index) || !placed_object(om, area, index, &now, &obj) || now != id) return false;
+    *a = area;
+    *b = index;
+    *kind = static_cast<uint8_t>(net::KeyKind::Placed);
+    return true;
+}
+
+bool world_key_of_dead(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
+    if (world_key_of_object(id, kind, a, b)) return true;  // the slot table keeps the dead members' ids
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    uint16_t area = 0, index = 0;
+    if (!sm || id == 0xffffffffu || !g_placed.find(id, &area, &index)) return false;
+    const BYTE* rec = find_placed(at_rva(sm, kRvaMsn), area, index);
+    uint32_t now = 0;
+    const void* obj = nullptr;
+    if (!rec || !read_placed_object(rec, &now, &obj) || now != id) return false;
+    *a = area;
+    *b = index;
+    *kind = static_cast<uint8_t>(net::KeyKind::Placed);
+    return true;
+}
+
+uint32_t world_id_of_key(uint8_t kind, uint16_t a, uint16_t b, double pos[3]) {
+    constexpr uint32_t none = 0xffffffffu;
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    if (!sm) return none;
+    const void* msn = at_rva(sm, kRvaMsn);
+    if (kind == static_cast<uint8_t>(net::KeyKind::Placed)) {
+        const BYTE* areas = nullptr;
+        int n_areas = 0, place = 0;
+        AreaRaw ar{};
+        PlacedRaw p{};
+        if (!find_placed(msn, a, b, &place) || !read_areas_head(msn, &areas, &n_areas) || !read_area(areas, a, &ar) ||
+            !read_placed(ar, place, &p))
+            return none;
+        pos[0] = ar.pos[0] + p.off[0];
+        pos[1] = ar.pos[1] + p.off[1];
+        return p.id;
+    }
+    SlotTable t{};
+    Om om;
+    uint32_t id = none, at = 0;
+    SlotRaw s{};
+    if ((kind != 1 && kind != 2) || !world_tables(&t, &om, nullptr) || a >= t.count || (kind == 1) != (a < t.first_ground) ||
+        !read_slot(t, a, &s) || b >= s.members || !read_member_id(t, a, b, &id))
+        return none;
+    BYTE* obj = nullptr;
+    int group = 0;
+    bool alive = false;
+    double here[3];
+    if (resolve_obj(om, id, &obj, &group) && group != 0 && world_object_state(obj, here, &at, &alive))
+        std::memcpy(pos, here, sizeof(here));
+    return id;
+}
+
+bool world_has_structure(uint16_t area, uint16_t place, double pos[3]) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    AreaRaw ar{};
+    PlacedRaw p{};
+    if (!sm || !read_areas_head(at_rva(sm, kRvaMsn), &areas, &n_areas) || area >= n_areas || !read_area(areas, area, &ar) ||
+        place >= ar.n_placed || !read_placed(ar, place, &p))
+        return false;
+    pos[0] = ar.pos[0] + p.off[0];
+    pos[1] = ar.pos[1] + p.off[1];
+    return true;
+}
+
+uint32_t world_seat_id(int seat) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    net::Seat st;
+    PlayerFlight f{};
+    SlotTable t{};
+    uint32_t id = 0;
+    if (!sm || seat < 0 || !net::seat_from_byte(net::seat_wire(seat), &st)) return 0xffffffffu;
+    const void* msn = at_rva(sm, kRvaMsn);
+    return read_flight_at(msn, st.flight, &f) && st.member < f.members && read_slot_table(msn, &t) &&
+                   read_member_id(t, f.slot, st.member, &id)
+               ? id
+               : 0xffffffffu;
 }
 
 void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id_out) {
     SlotTable t{};
     Om om;
-    if ((kind != 1 && kind != 2) || !world_tables(&t, &om, nullptr)) return nullptr;
+    const bool placed = kind == static_cast<uint8_t>(net::KeyKind::Placed);
+    if ((kind != 1 && kind != 2 && !placed) || !world_tables(&t, &om, nullptr)) return nullptr;
+    if (placed) {  // a = area index, b = structure index
+        uint32_t id = 0;
+        BYTE* obj = nullptr;
+        if (!placed_object(om, a, b, &id, &obj)) return nullptr;
+        if (id_out) *id_out = id;
+        return obj;
+    }
     if (a >= t.count || (kind == 1) != (a < t.first_ground)) return nullptr;
     SlotRaw s{};
     uint32_t id = 0;
@@ -4257,29 +4598,9 @@ namespace {
 
 // ---- hook installation, per image ----
 
-struct HookDef {
-    DWORD rva;
-    void* detour;
-    void** original;
-    const char* what;
-    unsigned char prologue[9];  // the first bytes of the stock function (prologue_len of them)
-    size_t prologue_len;
-};
-
-// Self-check before hooking: the function must start with the bytes the decompile was read from. Logs them once.
-bool prologue_ok(HMODULE m, const HookDef& d) {
-    const BYTE* f = static_cast<const BYTE*>(at_rva(m, d.rva));
-    char hex[3 * sizeof(d.prologue) + 1] = {};
-    for (size_t i = 0; i < d.prologue_len; ++i) std::snprintf(hex + 3 * i, 4, "%02x ", f[i]);
-    const bool ok = std::memcmp(f, d.prologue, d.prologue_len) == 0;
-    LOG("%s: prologue at +0x%lx is %s%s", d.what, static_cast<unsigned long>(d.rva), hex,
-        ok ? "(as expected)" : "(NOT as expected: not hooked)");
-    return ok;
-}
-
 // Hooks a freshly loaded image once. The DLLs can be unloaded and loaded again, so each new image is re-hooked.
 void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size, const HookDef* defs, size_t n,
-                HMODULE& current, HMODULE& bad) {
+                HMODULE& current, HMODULE& bad, const char* off = "the world tooling stays off for it") {
     HMODULE m = GetModuleHandleW(name);
     if (!m || m == bad) return;
     if (m == current && *static_cast<const BYTE*>(at_rva(m, defs[0].rva)) == 0xE9) return;
@@ -4287,7 +4608,7 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
     if (!(m == current && *static_cast<const BYTE*>(at_rva(m, defs[0].rva)) == 0xE9) && m != bad) {
         if (!is_expected_build(m, stamp, size, label)) {
             bad = m;
-            LOG("world: %s not hooked; the world tooling stays off for it", label);
+            LOG("world: %s not hooked; %s", label, off);
         } else {
             // Entries left by an earlier image at this base: removing them restores identical bytes (same build).
             for (size_t i = 0; i < n; ++i) mp_hook_remove(name, m, at_rva(m, defs[i].rva));
@@ -4298,7 +4619,7 @@ void hook_image(const wchar_t* name, const char* label, DWORD stamp, DWORD size,
                     mp_hook_create(name, m, at_rva(m, defs[i].rva), defs[i].detour, defs[i].original, defs[i].what);
             } else {
                 bad = m;
-                LOG("world: %s not hooked (prologue check); the world tooling stays off for it", label);
+                LOG("world: %s not hooked (prologue check); %s", label, off);
             }
             current = m;
         }
@@ -4777,6 +5098,33 @@ void world_on_modules_loaded() {
     // The damage hooks: on a joined client (the remote block and the hit claims), and on a host that serves its
     // mission (gun hits on the clients' avatars go to their owners).
     if (!g_remote && !(g_mode == Mode::Save && host_configured())) return;
+    // On a joined client: the host does the damage to buildings, and our own hits are claimed.
+    static const HookDef kSmBuildings[] = {
+        {0x22aa0, reinterpret_cast<void*>(&h_BuildingBlast), reinterpret_cast<void**>(&o_BuildingBlast),
+         "world: SingleMission explosion on buildings", {0x55, 0x8b, 0xec, 0x56, 0x57, 0x8b, 0xf1, 0x8d, 0xbe}, 9},
+        {0x22a60, reinterpret_cast<void*>(&h_BuildingRound), reinterpret_cast<void**>(&o_BuildingRound),
+         "world: SingleMission gun round on a building", {0x55, 0x8b, 0xec, 0x56, 0x57, 0x8b, 0xf1, 0x8d, 0xbe}, 9},
+    };
+    if (g_remote)
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmBuildings, 2, g_sm_buildings,
+                   g_sm_buildings_bad, "this PC damages its own buildings, and the host does not see the hits");
+    // On a host: the bases wake for the joined pilots' jets too.
+    static const HookDef kSmHost[] = {
+        {0x36010, reinterpret_cast<void*>(&h_AreaUpdate), reinterpret_cast<void**>(&o_AreaUpdate),
+         "world: SingleMission area update (bases wake for every jet)", {0x55, 0x8b, 0xec, 0x56, 0x8b, 0xf1, 0xf6, 0x46, 0x10}, 9},
+    };
+    if (g_mode == Mode::Save && host_configured()) {
+        // Before the hook is there: the detour runs on worker threads and makes no loader call.
+        if (HMODULE sm = GetModuleHandleW(L"SingleMission.dll")) base_wake_module(sm);
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmHost, 1, g_sm_areas, g_sm_areas_bad,
+                   "bases wake only for the host's jet");
+        static const HookDef kSmLog[] = {
+            {0x2e140, reinterpret_cast<void*>(&h_MissionLog), reinterpret_cast<void**>(&o_MissionLog),
+             "world: SingleMission mission log (the joined pilots' debrief)", {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08, 0x53, 0x56, 0x57}, 9},
+        };
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmLog, 1, g_sm_log, g_sm_log_bad,
+                   "the joined pilots' debriefs miss their kills");
+    }
 #define LZ_DMG(K, ARGS, RVA, ...)                                                                         \
     {RVA, reinterpret_cast<void*>(&h_dmg##ARGS<K>), &g_dmg_orig[K], "world: damage block " #K, {__VA_ARGS__}, 9}
     static const HookDef kAo[] = {

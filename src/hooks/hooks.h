@@ -27,6 +27,11 @@
 
 struct ID3D10Device;
 
+namespace LazyWorks::SF2Patch::net {
+class LaunchBook;
+struct HandoverSnapshot;
+}
+
 namespace LazyWorks::SF2Patch::hooks {
 
 /// <summary>Strips WS_EX_TOPMOST from the game window at creation and keeps it non-topmost (Borderless).</summary>
@@ -795,6 +800,8 @@ void hits_session_reset();
 void hits_forget(int slot);
 void hits_note_guns(int slot, uint8_t guns);
 void hits_note_launch(int slot, uint16_t weapon_id);
+/// <summary>Host: the slot's guns trigger is on now or was just released, so a gun claim of it may be true.</summary>
+bool hits_allow_gun(int slot);
 /// <summary>A player's guided missile launch: on the host every one (slot: the client's, or -1 for our own), on a
 /// client the received ones (-1).</summary>
 void hits_note_missile(int slot, const net::WeaponLaunchMsg& m);
@@ -806,6 +813,19 @@ int host_avatar_slot(const void* obj);
 void* host_avatar_object(int slot);
 bool host_world_send_to(int slot, const uint8_t* data, size_t len, bool reliable);
 bool host_world_active();
+/// <summary>Bases wake for every player's jet (base_wake.cpp). The hook is SingleMission's per-area update, which runs on
+/// the game's worker threads; world_sync.cpp installs it on a host.</summary>
+using AreaUpdate_t = void(__fastcall*)(void* area, void* edx, float dt, int moving);
+extern AreaUpdate_t o_AreaUpdate;
+void __fastcall h_AreaUpdate(void* area, void* edx, float dt, int moving);
+/// <summary>Host, game thread, once a clock step: takes the positions of the active, not parked avatars.</summary>
+void base_wake_tick();
+/// <summary>The SingleMission.dll whose area update is hooked, for the detour.</summary>
+void base_wake_module(HMODULE sm);
+/// <summary>No jets, and no area woken yet.</summary>
+void base_wake_reset();
+/// <summary>The index of a target area in the mission's array, or -1. SEH-guarded.</summary>
+int world_area_index(const void* msn, const void* area);
 /// <summary>Client (client.cpp): a reliable world message for the host, and whether a shared-world session runs.</summary>
 bool client_world_send(const uint8_t* data, size_t len, bool reliable = true);
 bool client_world_active();
@@ -925,6 +945,10 @@ double client_host_now();
 /// the weapon tracker's Release hook, in flight only); a peer's launch to replay here (host_now in host time).</summary>
 bool weapon_guided(uint32_t weapon_id);
 void weapons_on_release(void* missile);
+/// <summary>The weapon id's GuidanceType in this PC's data; 0 = none.</summary>
+int weapon_guidance_type(uint32_t weapon_id);
+/// <summary>This PC's data gives the weapon bomblets (warhead_dispenses).</summary>
+bool weapon_dispenses(uint32_t weapon_id);
 /// <summary>The blast of a client's live copy on the host (missile_blast.cpp). install and remove go with the weapon
 /// tracker's hooks on MissileObject.dll, after its build check.</summary>
 void missile_blast_install(HMODULE missile_object);
@@ -936,6 +960,62 @@ void missile_blast_track(const void* missile, net::LaunchRole role, bool guided,
 void missile_blast_forget(const void* missile);
 /// <summary>From the damage hooks: the radius squared (float bits) to pass on to obj's damage call.</summary>
 uint32_t missile_blast_radius2(const void* obj, uint32_t shooter, uint32_t weapon, uint32_t radius2);
+/// <summary>A joined pilot's laser weapon keeps its target (laser_target.cpp). install and remove go with the weapon
+/// tracker's hooks on MissileObject.dll.</summary>
+void laser_target_install(HMODULE missile_object);
+void laser_target_remove(HMODULE missile_object);
+/// <summary>Buildings (building_hits.cpp). The hooks are SingleMission's explosion damage and gun-round damage on
+/// buildings (mission, then the call's arguments); world_sync.cpp installs them on a joined client, where the originals
+/// run only while the world is local.</summary>
+using BuildingBlast_t = void(__fastcall*)(void* msn, void* edx, uint32_t id, const double* pos, float energy,
+                                          float radius2, uint32_t shooter, uint32_t weapon, uint32_t warhead);
+using BuildingRound_t = void(__fastcall*)(void* msn, void* edx, uint32_t id, float energy, uint32_t shooter,
+                                          uint32_t weapon);
+extern BuildingBlast_t o_BuildingBlast;
+extern BuildingRound_t o_BuildingRound;
+void __fastcall h_BuildingBlast(void* msn, void* edx, uint32_t id, const double* pos, float energy, float radius2,
+                                uint32_t shooter, uint32_t weapon, uint32_t warhead);
+void __fastcall h_BuildingRound(void* msn, void* edx, uint32_t id, float energy, uint32_t shooter, uint32_t weapon);
+/// <summary>Host, game thread: a client's BuildingHit (checked, then applied with the game's own call), and each of its
+/// launches, which its claims must match.</summary>
+void building_host_claim(int slot, const uint8_t* data, size_t len);
+void building_note_launch(int slot, const net::WeaponLaunchMsg& m);
+/// <summary>Host: what the slot's launches may still claim, or null.</summary>
+net::LaunchBook* building_book(int slot);
+/// <summary>A released client slot; a session start or end (both sides).</summary>
+void building_forget(int slot);
+void building_session_reset();
+/// <summary>The joined pilots' debrief (kill_log.cpp). The hook is SingleMission's mission log on a host; world_sync.cpp
+/// installs it. It can run on any thread.</summary>
+using MissionLog_t = int(__fastcall*)(void* msn, void* edx, const int32_t* entry);
+extern MissionLog_t o_MissionLog;
+int __fastcall h_MissionLog(void* msn, void* edx, const int32_t* entry);
+/// <summary>Host, game thread: sends the queued entries to the joined pilots.</summary>
+void kill_log_host_tick();
+/// <summary>Client, game thread: the host's entry, logged here with this PC's ids.</summary>
+void kill_log_client_apply(const uint8_t* data, size_t len);
+/// <summary>Client, game thread: the world we offer the host; what it reports dead is in our log already.</summary>
+void kill_log_client_offered(const net::HandoverSnapshot& s);
+/// <summary>A mission or a session starts: no earlier entry is sent or logged.</summary>
+void kill_log_reset();
+/// <summary>world_key_of_object, also for a base object that is gone.</summary>
+bool world_key_of_dead(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b);
+/// <summary>The id a key has in this mission, whether or not the object still exists, or 0xffffffff. pos is written
+/// where it is known.</summary>
+uint32_t world_id_of_key(uint8_t kind, uint16_t a, uint16_t b, double pos[3]);
+/// <summary>The mission has a structure at this place of this area; pos gets where it is.</summary>
+bool world_has_structure(uint16_t area, uint16_t place, double pos[3]);
+/// <summary>The id of a seat's aircraft in this mission, or 0xffffffff.</summary>
+uint32_t world_seat_id(int seat);
+/// <summary>Host (host.cpp): a client holds this slot; and the id of the aircraft it flies, or 0xffffffff.</summary>
+bool host_client_active(int slot);
+uint32_t host_client_jet_id(int slot);
+/// <summary>Our own guided missiles (missile_blast.cpp), so a blast on a building can name its launch: noted at the
+/// release (decides: launch_pilot_decides); own_launch gives the launch whose explosion was at exactly pos, or else the
+/// dispenser whose bomblet that was, or 0 if there is none or another PC decides it.</summary>
+void missile_blast_note_own(const void* missile, uint16_t seq, bool decides);
+uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]);
+void missile_blast_own_reset();
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
 /// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>

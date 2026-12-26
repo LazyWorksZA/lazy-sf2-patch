@@ -37,6 +37,10 @@ struct BotConfig {
     double welcome_wait = 60.0;  // seconds after the Hello before giving up on the Welcome (as the game's client)
     uint32_t world_tag = 0;  // world_join: this tag (a lobby pilot's, whose seat the host keeps) instead of a fresh one
     LaunchScript launch;
+    bool has_at = false;  // --at: fly the orbit round at (metres, world x and y) at kAtHeight
+    double at[2] = {};
+    ClaimScript claim;  // its launches take the shooter key and effectiveness of `launch`
+    BuildingScript building;  // shooter key and effectiveness of `launch`, as claim
     uint32_t rng_seed = 12345;
     std::function<void(const char*)> log;     // may be empty
     const std::atomic<bool>* cancel = nullptr;  // set to end the run early (with a Bye)
@@ -49,7 +53,8 @@ struct BotResult {
     uint32_t sent = 0;       // States handed to ENet
     uint32_t lost = 0;       // States dropped by --loss
     uint32_t pings = 0, pongs = 0;
-    uint32_t launches_sent = 0;  // --launch
+    uint32_t launches_sent = 0;  // --launch, --claim and --building
+    uint32_t claims_sent = 0;    // --claim and --building
     uint32_t held_ticks = 0;  // send slots skipped because the host's clock was frozen or its game time had not advanced
     int clock_resets = 0;
     double offset = 0, best_rtt = 0;  // at the end

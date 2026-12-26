@@ -46,8 +46,10 @@ enum class WorldType : uint8_t {
                           // edit to the host, the host's table to every pilot, answering its status (v18)
     RouteEdit = 47,       // a flight lead's route edit (whole flight states), same paths as AircraftLoadout (v22)
     WorldEnd = 48,        // host to clients, reliable: the host's flight ended, take the world back (v24)
+    BuildingHit = 49,     // client to host, reliable: one hit of the client's own weapon on a building
+    LogEntry = 50,        // host to clients, reliable: one entry of the host's mission log
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 48;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 50;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -428,6 +430,15 @@ bool unpack_mission(const std::vector<uint8_t>& packed, uint32_t id, uint32_t ra
 
 /// <summary>What a stable key names (network-recon §10.3).</summary>
 enum class KeyKind : uint8_t { Aircraft = 1, Ground = 2, Placed = 3 };
+/// <summary>A kind's letter in log lines.</summary>
+inline char key_letter(uint8_t kind) {
+    switch (static_cast<KeyKind>(kind)) {
+        case KeyKind::Aircraft: return 'A';
+        case KeyKind::Ground: return 'G';
+        case KeyKind::Placed: return 'P';
+    }
+    return '?';
+}
 
 #pragma pack(push, 1)
 /// <summary>
@@ -733,7 +744,8 @@ inline bool avatar_lock_started(const AvatarStateMsg& prev, const AvatarStateMsg
 /// §9.5): slot 4 kinetic (from, to), 5 directed (pos, velocity), 6 blast (pos). Positions are relative to the target as the sender saw it, in centimetres (about 327 m
 /// either way); a directed hit's velocity is in 0.05 m/s. HitClaim goes from the shooter's PC to the host (the host
 /// sets peer from the connection); HitApply from the host to the PC that owns the target (a player's jet), which
-/// applies it to that jet with the shooter's copy as the attacker.
+/// applies it to that jet with the shooter's copy as the attacker. A guided HitClaim with shooter_kind 0 is a
+/// hit of the claimer's own launch, and shooter_a is its WeaponLaunchMsg::seq.
 /// </summary>
 struct HitMsg {
     Header h;
@@ -741,7 +753,7 @@ struct HitMsg {
     uint16_t seq;
     uint8_t target_kind;  // KeyKind
     uint16_t target_a, target_b;
-    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: read for a guided missile's hit only)
+    uint8_t shooter_kind;  // KeyKind, 0 = unknown (HitClaim: read for a guided hit only; 0 = own launch)
     uint16_t shooter_a, shooter_b;
     uint8_t slot;     // damage interface slot 4, 5 or 6
     uint16_t weapon;  // hit_weapon_to_wire: a gun's data id, or 0x8000 | a store's; hit_guided_weapon
@@ -792,6 +804,48 @@ inline int16_t hit_rel_to_wire(double m) {
     return static_cast<int16_t>(c > 32767.0 ? 32767 : c < -32768.0 ? -32768 : (c < 0 ? c - 0.5 : c + 0.5));
 }
 inline double hit_rel_from_wire(int16_t c) { return c / 100.0; }
+
+// ---- buildings and the mission log ----
+
+/// <summary>Joules per unit of BuildingHitMsg::energy_100j.</summary>
+inline constexpr double kBuildingEnergyUnit = 100.0;
+
+#pragma pack(push, 1)
+/// <summary>One hit of the sender's own explosion or gun round on a building. The host sets peer from the connection.
+/// </summary>
+struct BuildingHitMsg {
+    Header h;
+    uint16_t peer, seq;
+    uint8_t kind;          // 0 explosion, 1 gun round
+    uint16_t launch_seq;   // guided: WeaponLaunchMsg::seq; 0 otherwise
+    uint16_t weapon;       // hit_weapon_to_wire (the sender's id)
+    uint32_t energy_100j;  // units of kBuildingEnergyUnit (100 J), not joules: 2^32 units is 429 GJ
+    uint32_t radius2;      // cm^2; 0 for a gun round
+    uint8_t warhead;
+    uint16_t area, index;  // gun round: the structure; explosion: 0xffff
+    int32_t pos[3];        // cm, world; gun round: 0
+    uint16_t reserved;     // 0
+};
+/// <summary>A mission log entry of the host: who did what to whom, with what.</summary>
+struct LogEntryMsg {
+    Header h;
+    uint8_t event;         // 1 object destroyed, 2 building destroyed, 10 building hit
+    uint8_t shooter_kind;  // KeyKind, 0 = unknown
+    uint16_t shooter_a, shooter_b;
+    uint8_t victim_kind;  // KeyKind
+    uint16_t victim_a, victim_b;
+    uint8_t weapon_kind;  // 0 none, 1 store (by name), 2 gun (gun_id)
+    uint16_t gun_id;
+    char weapon[24];  // ASCII, NUL padded
+};
+#pragma pack(pop)
+static_assert(sizeof(BuildingHitMsg) == 40);
+static_assert(sizeof(LogEntryMsg) == 42);
+size_t encode(const BuildingHitMsg& m, uint8_t* out, size_t cap);
+Status decode(const uint8_t* data, size_t len, BuildingHitMsg& out);
+size_t encode(const LogEntryMsg& m, uint8_t* out, size_t cap);
+/// <summary>Checks the event and the kinds; the weapon name must be printable ASCII and end in a NUL.</summary>
+Status decode(const uint8_t* data, size_t len, LogEntryMsg& out);
 
 
 // ---- weapon launches (Phase 5 T4) ----
@@ -862,6 +916,22 @@ enum class LaunchRole : uint8_t {
 inline constexpr int kGuidanceAntiRadiation = 9;
 inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
     return guidance_type == kGuidanceAntiRadiation && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
+}
+/// <summary>The pilot's own copy does the damage: guided, and no other PC flies a live copy (a building as target, or
+/// no target).</summary>
+inline bool launch_pilot_decides(const WeaponLaunchMsg& m, int guidance_type) {
+    return (m.flags & kLaunchGuided) && m.target_kind == 0 && !launch_searches(m, guidance_type);
+}
+/// <summary>What a client's launch may claim, by the host's own data.</summary>
+struct HostLaunchKind {
+    bool guided = false, pilot_decides = false;
+};
+/// <summary>The sender's guided flag is not trusted: guidance_type is the host's for the weapon found by name, so a
+/// missile sent with the flag clear does not get a bomb's claims.</summary>
+inline HostLaunchKind host_launch_kind(WeaponLaunchMsg m, int guidance_type) {
+    const bool guided = guidance_type != 0;
+    m.flags = static_cast<uint8_t>(guided ? m.flags | kLaunchGuided : m.flags & ~kLaunchGuided);
+    return {guided, launch_pilot_decides(m, guidance_type)};
 }
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
