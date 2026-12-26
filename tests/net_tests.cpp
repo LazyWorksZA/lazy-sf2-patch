@@ -9346,7 +9346,31 @@ void ai_launch_tests() {
         const AiCopy bomb = ai_copy(false);
         expect(bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0,
                "ai copy: a bomb is only shown");
-        // NEXT
+    }
+    {
+        WeaponLaunchMsg m{};
+        m.flags = kLaunchAi;
+        expect(launch_by_ai(m), "ai launch mark: the flag from the host");
+        m.peer = 2;
+        expect(!launch_by_ai(m), "ai launch mark: a client cannot claim it");
+        m.peer = 0;
+        m.flags = kLaunchGuided;
+        expect(!launch_by_ai(m), "ai launch mark: without the flag it is a player's");
+        m.flags = kLaunchGuided | kLaunchAi;
+        set_launch_effectiveness(m, 2);
+        uint8_t buf[sizeof(m)];
+        WeaponLaunchMsg back{};
+        expect(decode(buf, encode(m, buf, sizeof(buf)), back) == Status::Ok && launch_by_ai(back) &&
+                   (back.flags & kLaunchGuided) && launch_effectiveness(back) == 2,
+               "ai launch mark: it travels with guided and Weapon Effectiveness");
+    }
+    {
+        AiLaunchGate g;
+        g.check({true, 1, true, 100.0}, 0);
+        g.check({true, 1, true, 100.0}, 0);
+        g.not_queued();
+        const AiLaunchCounts c = g.counts();
+        expect(c.total == 2 && c.sent == 1 && c.not_queued == 1, "ai launch: one that could not be queued is not counted as sent");
     }
 }
 
@@ -9473,6 +9497,7 @@ void bot_serve_tests() {
         expect(m.bvel[0] == 0 && m.bvel[1] == 1000 && m.bvel[2] == 0 && std::abs(m.wvel[0] - 707) < 8 &&
                    std::abs(m.wvel[1]) < 8 && std::abs(m.wvel[2] - 707) < 8,
                "loopback: ... at 50 m/s");
+        expect(launch_by_ai(m), "loopback: ... marked as the AI's");
     }
     {  // a start position, and a 1 s pause 2 s after the jet starts
         ServeRun s;
@@ -14370,7 +14395,6 @@ void bot_base_tests() {
                "bot --launch-shooter: fine with --serve and --launch, and nothing to say without it");
         expect(bot::launch_shooter_error(true, false, true) != nullptr, "bot --launch-shooter needs --launch");
         expect(bot::launch_shooter_error(true, true, false) != nullptr, "bot --launch-shooter is for a host, not a client");
-        // NEXT-SHOOTER
     }
     {
         bot::ClaimScript c;

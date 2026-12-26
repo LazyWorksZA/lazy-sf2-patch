@@ -330,7 +330,7 @@ struct Spawn {
     uint32_t behaviour;  // net::missile_behaviour
     int data_type, guidance_type;
     int effectiveness;  // net::launch_effectiveness: the blast of a live copy
-    bool no_damage;     // Release leaves a remote shooter's guided missile at our own jet live
+    bool no_damage;     // else live at our own jet. See lazy-sf2-recon: network-recon §9.5.
 };
 
 // The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
@@ -424,6 +424,15 @@ int16_t selected_station(const void* obj) {
     return s;
 }
 
+struct TargetText {
+    char text[8];
+};
+// What stands before a launch's target numbers in the log.
+TargetText target_text(const net::WeaponLaunchMsg& m) {
+    if (m.target_kind) return {{net::key_letter(m.target_kind), ' '}};
+    return (m.flags & net::kLaunchPlacedTarget) ? TargetText{"placed "} : TargetText{"none "};
+}
+
 // A launch's message but for its number; o->m has the shooter's key.
 struct Outgoing {
     net::WeaponLaunchMsg m{};
@@ -502,17 +511,18 @@ void send_ai_launch(const Released& r) {
     }
     fill_launch(r, 2, 0xff, &o);  // no station; Weapon Effectiveness is the player's setting
     net::WeaponLaunchMsg& m = o.m;
+    m.flags |= net::kLaunchAi;
     m.seq = ++g_launch_seq;
     uint8_t buf[sizeof(m)];
     const size_t n = net::encode(m, buf, sizeof(buf));
     const bool ok = n && host_world_send_all(buf, n);
+    if (!ok) g_ai_gate.not_queued();
     if (!(ok ? log_milestone(++g_ai_sent) || r.guided : log_milestone(++g_ai_send_fail))) return;
     const char from = net::key_letter(m.shooter_kind);
-    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     LOG("weapons: AI launch %u (%s%s) from %c %03u.%02u at %s%03u.%02u: %s%s", static_cast<unsigned>(m.seq), m.weapon,
         r.guided ? ", guided" : "", from, static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
-        m.target_kind ? at : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
-        static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), ok ? "sent" : "NOT sent (queue full)",
+        target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
+        ok ? "sent" : "NOT sent (queue full)",
         o.no_key ? "; its target has no mission key, so the others get none" : "");
 }
 
@@ -626,7 +636,6 @@ void weapons_on_release(void* missile) {
     if (client && r.guided)
         missile_blast_note_own(missile, m.seq,
                                net::launch_pilot_decides(m, guidance_type(wid >= 0 ? static_cast<uint32_t>(wid) : 0xffffffffu)));
-    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     // Our own missile does damage only where its target is owned (on the host: not at a client's jet).
     const bool at_client = host && target && host_avatar_slot(target) >= 0;
     if (!net::own_launch_stays_live(r.guided, host, at_client)) set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
@@ -638,8 +647,8 @@ void weapons_on_release(void* missile) {
         LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s; Weapon Effectiveness %d, %s",
             static_cast<unsigned>(m.seq),
             ok ? "sent" : "NOT sent (queue full)", r.name, r.guided ? " (guided)" : "",
-            m.target_kind ? at : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
-            static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), static_cast<int>(station),
+            target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
+            static_cast<int>(station),
             no_key ? "; its target has no mission key, so the others get none" : "",
             at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "",
             net::launch_effectiveness(m),
@@ -684,14 +693,16 @@ uint64_t g_ai_shown = 0, g_ai_not_shown = 0;
 void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const uintptr_t ao = ao_base(), mo = mo_base();
     if (!ao || !mo) return;
-    void* const shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr);
+    uint32_t sid = 0;
+    void* const shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
+    const bool ours = shooter && sid == world_player_id();
     const int weapon = weapon_id_by_name(m.weapon);
     const char from = net::key_letter(m.shooter_kind);
-    if (!shooter || weapon < 0) {
+    if (!shooter || ours || weapon < 0) {
         if (log_milestone(++g_ai_not_shown))
             LOG("weapons: AI launch %u (%s) from %c %03u.%02u: not shown, %s (%llu so far)", static_cast<unsigned>(m.seq),
                 m.weapon, from, static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
-                shooter ? "no such weapon here" : "its shooter is not here",
+                !shooter ? "its shooter is not here" : ours ? "its shooter is our own jet" : "no such weapon here",
                 static_cast<unsigned long long>(g_ai_not_shown));
         return;
     }
@@ -713,12 +724,10 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     s.no_damage = true;
     const int sp = spawn_missile(s, ao, mo);
     if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
-    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     if (log_milestone(++g_ai_shown) || guided || sp > 0)
         LOG("weapons: AI launch %u (%s) from %c %03u.%02u at %s%03u.%02u: %s", static_cast<unsigned>(m.seq), m.weapon, from,
             static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
-            m.target_kind ? at : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
-            static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
+            target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
             sp == 0 ? "shown" : sp == 1 ? "spawn refused" : "spawn FAULTED");
 }
 
@@ -807,12 +816,12 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
 
 }  // namespace
 
-void weapons_ai_launch_totals() {
+void weapons_ai_launches_reset() {
     const net::AiLaunchCounts c = g_ai_gate.counts();
     if (c.total > 0)
-        LOG("weapons: AI launches: %u in all, %u sent, %u without a key, %u cruise, %u too far, %u over the limit; peak %u "
-            "in a second",
-            c.total, c.sent, c.no_key, c.cruise, c.too_far, c.too_many, c.peak_per_second);
+        LOG("weapons: AI launches: %u in all, %u sent, %u without a key, %u cruise, %u too far, %u over the limit, %u not "
+            "queued; peak %u in a second",
+            c.total, c.sent, c.no_key, c.cruise, c.too_far, c.too_many, c.not_queued, c.peak_per_second);
     g_ai_gate.reset();
 }
 
@@ -823,13 +832,9 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
     queue_check_epoch();
     if (client_world_active()) {
         // The host's AI: its launches are not the players', so they stay out of hits_note_missile.
-        if (m.peer == 0) {
-            uint32_t sid = 0;
-            const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
-            if (!shooter || (sid != world_player_id() && !client_drives_object(shooter))) {
-                show_ai_launch(m, host_now);
-                return;
-            }
+        if (net::launch_by_ai(m)) {
+            show_ai_launch(m, host_now);
+            return;
         }
         hits_note_missile(-1, m);
     }

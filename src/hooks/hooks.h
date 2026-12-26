@@ -1018,7 +1018,7 @@ uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]);
 void missile_blast_own_reset();
 void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
 /// <summary>Host: logs the counts of the AI's launches, if there were any, and starts them again.</summary>
-void weapons_ai_launch_totals();
+void weapons_ai_launches_reset();
 /// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
 /// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>
 void weapons_stamp_host_launch(net::WeaponLaunchMsg& m);

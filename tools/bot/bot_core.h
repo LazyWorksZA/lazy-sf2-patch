@@ -627,6 +627,7 @@ inline net::WeaponLaunchMsg object_launch(const LaunchScript& l, uint16_t seq, d
     m.shooter_a = l.shooter.a;
     m.shooter_b = l.shooter.b;
     m.station = 0xff;
+    m.flags |= net::kLaunchAi;
     m.pos[2] += 200;  // no pylon: it starts at the place itself
     m.ang[0] = static_cast<int16_t>(std::lround(std::atan2(d[2], ground) / (2.0 * kPi) * 65536.0));
     m.bvel[1] = static_cast<int16_t>(std::lround(kObjectSpeed * 20.0));

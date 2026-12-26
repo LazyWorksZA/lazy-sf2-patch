@@ -992,7 +992,7 @@ bool start_running() {
     set_clients(0);
     g_avatar_states.clear();
     base_wake_reset();
-    weapons_ai_launch_totals();
+    weapons_ai_launches_reset();
     building_session_reset();
     kill_log_reset();
     for (auto& c : g_join_cache) c = JoinCache{};
