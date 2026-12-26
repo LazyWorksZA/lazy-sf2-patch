@@ -1,0 +1,84 @@
+#pragma once
+// Which launch of a joined pilot may claim what damage. No game or Windows dependencies.
+#include <cstdint>
+
+#include "net/hit_logic.h"
+
+namespace LazyWorks::SF2Patch::net {
+
+/// <summary>One claimer's store launches, as the host saw them, and what each may still claim. now in seconds.
+/// </summary>
+class LaunchBook {
+public:
+    static constexpr double kWindow = 90.0;
+    static constexpr int kLaunches = 32, kBlasts = 64, kUnits = 16;
+    /// <summary>A launch beyond kLaunches replaces the oldest. local_id: the host's id for the weapon.</summary>
+    void note(uint16_t seq, uint16_t weapon_id, uint16_t local_id, bool guided, bool pilot_decides, double now) {
+        l_[next_++ % kLaunches] = Launch{true, guided, pilot_decides, seq, weapon_id, local_id, now, guided ? 1 : kBlasts};
+    }
+    /// <summary>launch_seq 0: the oldest unguided launch of that weapon with blasts left. Guided: that launch, one
+    /// blast.</summary>
+    HitVerdict take_blast(uint16_t launch_seq, uint16_t weapon_id, double now, uint16_t* local_id) {
+        if (launch_seq != 0) {
+            Launch* l = guided_launch(launch_seq, weapon_id, now);
+            if (!l) return HitVerdict::NoShot;
+            if (!l->pilot_decides) return HitVerdict::HostFlies;
+            return l->take_blast(local_id);
+        }
+        HitVerdict v = HitVerdict::NoShot;
+        for (int i = 0; i < kLaunches; ++i) {
+            Launch& l = l_[(next_ + i) % kLaunches];  // oldest first
+            if (l.guided || !l.matches(weapon_id, now)) continue;
+            v = l.take_blast(local_id);
+            if (v == HitVerdict::Ok) return v;
+        }
+        return v;
+    }
+    /// <summary>A guided launch's hit on a unit: each target once, kUnits at most.</summary>
+    HitVerdict take_unit(uint16_t launch_seq, uint16_t weapon_id, ObjKey target, double now, uint16_t* local_id) {
+        Launch* l = guided_launch(launch_seq, weapon_id, now);
+        if (!l) return HitVerdict::NoShot;
+        if (!l->pilot_decides) return HitVerdict::HostFlies;
+        for (int i = 0; i < l->units; ++i)
+            if (l->unit[i] == target) return HitVerdict::Repeated;
+        if (l->units >= kUnits) return HitVerdict::UsedUp;
+        l->unit[l->units++] = target;
+        *local_id = l->local;
+        return HitVerdict::Ok;
+    }
+    /// <summary>BuildingHitMsg::seq, as ShotLedger::fresh.</summary>
+    bool fresh(uint16_t seq) { return seq_.fresh(seq); }
+    void reset() { *this = LaunchBook{}; }
+
+private:
+    struct Launch {
+        bool live = false, guided = false, pilot_decides = false;
+        uint16_t seq = 0, id = 0, local = 0;
+        double t = 0;
+        int blasts = 0;
+        ObjKey unit[kUnits]{};
+        int units = 0;
+        bool matches(uint16_t weapon_id, double now) const {
+            return live && id == weapon_id && now >= t && now - t <= kWindow;
+        }
+        HitVerdict take_blast(uint16_t* local_id) {
+            if (blasts <= 0) return HitVerdict::UsedUp;
+            --blasts;
+            *local_id = local;
+            return HitVerdict::Ok;
+        }
+    };
+    /// <summary>The newest guided launch with that number.</summary>
+    Launch* guided_launch(uint16_t seq, uint16_t weapon_id, double now) {
+        for (int i = 1; i <= kLaunches; ++i) {
+            Launch& l = l_[(next_ + kLaunches - i) % kLaunches];
+            if (l.guided && l.seq == seq && l.matches(weapon_id, now)) return &l;
+        }
+        return nullptr;
+    }
+    Launch l_[kLaunches];
+    unsigned next_ = 0;
+    ShotLedger seq_;  // only its sequence check
+};
+
+}  // namespace LazyWorks::SF2Patch::net

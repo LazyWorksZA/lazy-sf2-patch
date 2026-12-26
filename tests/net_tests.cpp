@@ -156,10 +156,12 @@
 #include "net/world_proto.h"
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
+#include "net/launch_book.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
 #include "hooks/placed_keys.h"
 #include "hooks/building_logic.h"
+#include "hooks/own_blasts.h"
 #include "hooks/remote_wheels_logic.h"
 #include "hooks/laser_target_logic.h"
 #include <deque>
@@ -9792,6 +9794,159 @@ void remote_avatar_tests() {
         expect(!c.done() && c.frames() == 0, "frame order: reset");
     }
 }
+
+void launch_book_tests() {
+    tprintf("launch book\n");
+    {
+        WeaponLaunchMsg maverick{}, placed{}, none{}, base{}, mk82{};
+        maverick.flags = placed.flags = none.flags = base.flags = kLaunchGuided;
+        maverick.target_kind = 2;
+        placed.flags |= kLaunchPlacedTarget;
+        base.target_kind = 3;
+        WeaponLaunchMsg arm_placed = placed;
+        expect(!launch_pilot_decides(maverick, 3) && !launch_pilot_decides(base, 3),
+               "pilot decides: not at a vehicle or a base object, the host flies that missile");
+        expect(launch_pilot_decides(placed, 3) && launch_pilot_decides(none, 3), "pilot decides: at a building, or with no target");
+        expect(!launch_pilot_decides(none, 9) && launch_pilot_decides(arm_placed, 9),
+               "pilot decides: a searching anti-radiation missile is the host's, one aimed at scenery is not");
+        expect(!launch_pilot_decides(mk82, 0), "pilot decides: not an unguided bomb");
+    }
+    {
+        for (const HitVerdict v : {HitVerdict::HostFlies, HitVerdict::UsedUp, HitVerdict::TooWide, HitVerdict::BadPlace})
+            expect(std::string(hit_verdict_name(v)) != "?", "claims: every new refusal has its own reason for the log");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, false, false, 10.0);
+        const auto blasts = [&] {
+            int n = 0;
+            while (n < 1000 && book.take_blast(0, 42, 20.0, &local) == HitVerdict::Ok) ++n;
+            return n;
+        };
+        expect(blasts() == LaunchBook::kBlasts && local == 17 &&
+                   book.take_blast(0, 42, 20.0, &local) == HitVerdict::UsedUp,
+               "book: an unguided launch gives 64 blasts of the host's weapon, then no more");
+        book.note(2, 42, 17, false, false, 11.0);
+        book.note(3, 42, 17, false, false, 12.0);
+        expect(blasts() == 2 * LaunchBook::kBlasts, "book: two launches give 128");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        const bool none = book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot;
+        book.note(1, 42, 17, false, false, 10.0);
+        const bool other = book.take_blast(0, 43, 20.0, &local) == HitVerdict::NoShot;
+        const bool late = book.take_blast(0, 42, 101.0, &local) == HitVerdict::NoShot;
+        expect(none && other && late && book.take_blast(0, 42, 100.0, &local) == HitVerdict::Ok,
+               "book: no launch of that weapon in the last 90 s, no blast");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, true, false, 10.0);
+        book.note(2, 42, 18, true, true, 11.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::HostFlies,
+               "book: a guided missile the host flew itself claims nothing");
+        const bool once = book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok && local == 18;
+        expect(once && book.take_blast(2, 42, 20.0, &local) == HitVerdict::UsedUp,
+               "book: the pilot's own guided missile gives one blast");
+        book.note(3, 42, 19, true, true, 12.0);
+        expect(book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(9, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(3, 43, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(3, 42, 103.0, &local) == HitVerdict::NoShot,
+               "book: a guided launch is claimed by its own number, its weapon and within 90 s");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        const auto unit = [](int n) { return ObjKey{2, static_cast<uint16_t>(n), 0}; };
+        book.note(1, 42, 17, true, true, 10.0);
+        const bool first = book.take_unit(1, 42, unit(0), 20.0, &local) == HitVerdict::Ok && local == 17;
+        expect(first && book.take_unit(1, 42, unit(0), 20.0, &local) == HitVerdict::Repeated,
+               "book: one missile damages a unit once");
+        int more = 0;
+        for (int n = 1; n < LaunchBook::kUnits; ++n) more += book.take_unit(1, 42, unit(n), 20.0, &local) == HitVerdict::Ok;
+        expect(more == 15 && book.take_unit(1, 42, unit(16), 20.0, &local) == HitVerdict::UsedUp,
+               "book: one missile damages 16 units at most");
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::Ok, "book: its unit hits do not use up its blast");
+        book.note(2, 42, 17, true, true, 11.0);
+        expect(book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok &&
+                   book.take_unit(2, 42, unit(0), 20.0, &local) == HitVerdict::Ok,
+               "book: its blast does not use up its unit hits");
+        book.note(3, 42, 17, true, false, 12.0);
+        book.note(4, 42, 17, false, false, 12.0);
+        expect(book.take_unit(3, 42, unit(0), 20.0, &local) == HitVerdict::HostFlies &&
+                   book.take_unit(4, 42, unit(0), 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_unit(0, 42, unit(0), 20.0, &local) == HitVerdict::NoShot,
+               "book: unit hits only from the pilot's own guided missile");
+    }
+    {
+        LaunchBook book;
+        const bool once = book.fresh(1) && !book.fresh(1);
+        expect(once && book.fresh(2) && !book.fresh(1), "book: a claim number is accepted once, an older one never");
+        LaunchBook wrap;
+        expect(wrap.fresh(65535) && wrap.fresh(1) && !wrap.fresh(65535), "book: claim numbers wrap at 16 bits");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        book.note(1, 42, 17, false, false, 10.0);
+        const bool before = book.fresh(5);
+        book.reset();
+        expect(before && book.take_blast(0, 42, 20.0, &local) == HitVerdict::NoShot && book.fresh(5),
+               "book: reset forgets the launches and the claim numbers");
+    }
+    {
+        LaunchBook book;
+        uint16_t local = 0;
+        for (int i = 1; i <= LaunchBook::kLaunches + 1; ++i)
+            book.note(static_cast<uint16_t>(i), 42, static_cast<uint16_t>(i), true, true, 10.0);
+        expect(book.take_blast(1, 42, 20.0, &local) == HitVerdict::NoShot &&
+                   book.take_blast(2, 42, 20.0, &local) == HitVerdict::Ok &&
+                   book.take_blast(33, 42, 20.0, &local) == HitVerdict::Ok && local == 33,
+               "book: the 33rd launch replaces the oldest");
+    }
+}  // launch book
+
+void own_blast_tests() {
+    tprintf("own blasts\n");
+    {
+        LazyWorks::SF2Patch::hooks::OwnBlasts own;
+        int m1 = 0, m2 = 0;
+        const double at1[3] = {100.0, 200.0, 5.0}, at2[3] = {300.0, 400.0, 5.0}, near2[3] = {300.0, 400.0, 5.001};
+        own.launched(&m1, 11, 1, false);  // at a vehicle: the host flies it
+        own.launched(&m2, 12, 2, true);   // at a building
+        expect(own.launch_of(7, at2) == 0, "own blasts: nothing before an explosion");
+        own.exploded(&m1, 11, 7, at1);
+        own.exploded(&m2, 12, 7, at2);
+        expect(own.launch_of(7, at2) == 2 && own.launch_of(7, at1) == 0,
+               "own blasts: of two missiles in flight only the one at the building is claimed");
+        expect(own.launch_of(7, near2) == 0 && own.launch_of(8, at2) == 0, "own blasts: the exact place and weapon only");
+        own.reset();
+        expect(own.launch_of(7, at2) == 0, "own blasts: reset forgets the shots");
+    }
+    {
+        LazyWorks::SF2Patch::hooks::OwnBlasts own;
+        int missile = 0;
+        const double at[3] = {1.0, 2.0, 3.0};
+        own.launched(&missile, 11, 1, true);
+        own.exploded(&missile, 99, 7, at);
+        expect(own.launch_of(7, at) == 0, "own blasts: a reused missile address with a new id is not the old launch");
+    }
+    {
+        using LazyWorks::SF2Patch::hooks::OwnBlasts;
+        OwnBlasts own;
+        int missile[OwnBlasts::kLaunches + 1] = {};
+        for (int i = 0; i <= OwnBlasts::kLaunches; ++i)
+            own.launched(&missile[i], 100u + i, static_cast<uint16_t>(i + 1), true);
+        const double first[3] = {1.0, 0.0, 0.0}, last[3] = {2.0, 0.0, 0.0};
+        own.exploded(&missile[0], 100, 7, first);
+        own.exploded(&missile[32], 132, 7, last);
+        expect(own.launch_of(7, first) == 0 && own.launch_of(7, last) == 33, "own blasts: the 33rd shot replaces the oldest");
+    }
+}  // own blasts
 
 void base_wake_tests() {
     namespace h = LazyWorks::SF2Patch::hooks;
@@ -24329,6 +24484,8 @@ const Group kGroups[] = {
     LZ_GROUP(remote_avatar_tests, 1, 0),
     LZ_GROUP(client_logic_tests, 1, 0),
     LZ_GROUP(base_wake_tests, 1, 0),
+    LZ_GROUP(launch_book_tests, 1, 0),
+    LZ_GROUP(own_blast_tests, 1, 0),
     LZ_GROUP(gameplay_row_splice_tests, 1, 0),
     LZ_GROUP(lobby_splice_tests, 1, 0),
     LZ_GROUP(network_layer_tests, 1, 0),

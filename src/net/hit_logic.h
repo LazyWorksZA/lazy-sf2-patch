@@ -10,7 +10,7 @@ namespace LazyWorks::SF2Patch::net {
 
 enum class HitVerdict : uint8_t { Ok, RateLimited, TooMuchEnergy, TooFar, OffTarget, TargetGone, BadSlot, NoShot,
                                   NoShooter, Replayed, NoLaunch, NotFlown, Repeated, NotAPlayer, SelfShooter,
-                                  OwnTarget, ShooterTarget, Count };
+                                  OwnTarget, ShooterTarget, HostFlies, UsedUp, TooWide, BadPlace, Count };
 
 inline const char* hit_verdict_name(HitVerdict v) {
     switch (v) {
@@ -31,6 +31,10 @@ inline const char* hit_verdict_name(HitVerdict v) {
         case HitVerdict::SelfShooter: return "the claimer names itself as the shooter";
         case HitVerdict::OwnTarget: return "the claimer is the target";
         case HitVerdict::ShooterTarget: return "the target is the shooter, whose own copy takes it";
+        case HitVerdict::HostFlies: return "the host flew that missile itself";
+        case HitVerdict::UsedUp: return "that launch has no hits left";
+        case HitVerdict::TooWide: return "the blast radius too large";
+        case HitVerdict::BadPlace: return "not a place in the world";
         case HitVerdict::Count: break;
     }
     return "?";

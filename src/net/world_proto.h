@@ -913,6 +913,11 @@ inline constexpr int kGuidanceAntiRadiation = 9;
 inline bool launch_searches(const WeaponLaunchMsg& m, int guidance_type) {
     return guidance_type == kGuidanceAntiRadiation && m.target_kind == 0 && !(m.flags & kLaunchPlacedTarget);
 }
+/// <summary>The pilot's own copy does the damage: guided, and no other PC flies a live copy (a building as target, or
+/// no target).</summary>
+inline bool launch_pilot_decides(const WeaponLaunchMsg& m, int guidance_type) {
+    return (m.flags & kLaunchGuided) && m.target_kind == 0 && !launch_searches(m, guidance_type);
+}
 /// <summary>
 /// The role of a launch on this PC. guided: the weapon has a seeker; target_is_us: the target is our own jet;
 /// we_are_host and target_host_owned: the host, and the target is one of its objects (its AI, vehicles, ships, or
