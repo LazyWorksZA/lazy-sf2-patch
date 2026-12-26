@@ -11959,7 +11959,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 48,
+               kWorldTypeLast == 50,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -12013,8 +12013,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 48,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47 and WorldEnd 48 follow)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 50,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49 and LogEntry 50 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -13684,7 +13684,189 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 48 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48, the last");
+    expect(kWorldTypeLast == 50 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; LogEntry, 50, is the last");
+}
+
+// Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
+// log entry reaches the client's world queue. This thread is the host's game thread.
+void building_loopback_checks() {
+    HostCore host;
+    host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+    for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    if (host.state() != HostCore::State::Running) return expect(false, "host core running");
+    host.set_host_time(1000.0);
+    ServeClient client;  // the first to join: slot 0
+    TestClient raw;      // slot 1, sends what a ClientCore never would
+    struct Conn {
+        uint8_t slot = 0;
+        uint32_t gen = 0;
+        bool joined = false;
+    } first, second;
+    std::vector<HostEvent> hits;
+    std::vector<LogEntryMsg> entries;
+    const auto step = [&] {
+        HostEvent ev[16];
+        const size_t n = host.poll(ev, 16);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::BuildingHit)) hits.push_back(e);
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            if (!first.joined) {
+                first = {e.slot, e.gen, true};
+                host.set_welcomed(e.slot, e.gen, true);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(e.slot + 1);
+                w.host_game_time = 1000.0;
+                uint8_t b[sizeof(w)];
+                host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+            } else {
+                second = {e.slot, e.gen, true};  // welcomed later, by hand
+            }
+        }
+        client.step();
+        if (raw.host) raw.service(0);
+        WorldPacket wp[8];
+        const size_t k = client.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            LogEntryMsg m{};
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) entries.push_back(m);
+        }
+    };
+    const auto run = [&](double seconds, auto done) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end && !done();) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    };
+    const auto never = [] { return false; };
+    const bool client_in = client.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) &&
+                           run(5.0, [&] { return !client.welcomes.empty(); });
+    raw.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
+    if (!client_in || !raw.host) return expect(false, "building loopback: clients set up");
+    ENetAddress addr{};
+    enet_address_set_host_ip(&addr, "127.0.0.1");
+    addr.port = host.port();
+    raw.peer = enet_host_connect(raw.host, &addr, kChannelCount, 0);
+    run(5.0, [&] { return raw.challenges > 0; });
+    run(0.1, never);
+    HelloMsg hello{};
+    set_str(hello.callsign, "BOT2");
+    set_str(hello.aircraft, "F-4E");
+    uint8_t b[128];
+    raw.send(b, encode(hello, b, sizeof(b)), kChannelReliable);
+    BuildingHitMsg h{};
+    h.peer = 99;
+    h.seq = 1;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);  // before the Welcome
+    run(5.0, [&] { return second.joined; });
+    run(0.2, never);
+    expect(second.joined && second.slot == 1 && hits.empty(), "building loopback: a BuildingHit before the Welcome is dropped");
+
+    host.set_welcomed(second.slot, second.gen, true);
+    h.seq = 2;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelUnreliable);
+    run(0.3, never);
+    expect(hits.empty(), "building loopback: a BuildingHit on the unreliable channel is dropped");
+
+    h.seq = 3;
+    raw.send(b, encode(h, b, sizeof(b)), kChannelReliable);
+    run(3.0, [&] { return !hits.empty(); });
+    BuildingHitMsg got{};
+    expect(hits.size() == 1 && hits[0].slot == 1 && hits[0].gen == second.gen &&
+               decode(hits[0].data, hits[0].len, got) == Status::Ok && got.seq == 3 && got.peer == 2,
+           "building loopback: the client's BuildingHit reaches the host with its slot's peer");
+
+    LogEntryMsg e{};
+    e.event = 10;
+    e.victim_kind = 3;
+    e.victim_a = 1;
+    host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), false);  // unreliable: refused
+    run(0.3, never);
+    expect(entries.empty(), "building loopback: a LogEntry on the unreliable channel is dropped");
+    e.victim_a = 2;
+    host.send_world(first.slot, first.gen, b, encode(e, b, sizeof(b)), true);
+    run(3.0, [&] { return !entries.empty(); });
+    expect(entries.size() == 1 && entries[0].victim_a == 2 && entries[0].event == 10,
+           "building loopback: the host's LogEntry reaches the client's world queue");
+    client.core.stop();
+    host.stop();
+}
+
+void building_wire_tests() {
+    tprintf("building hits and mission log entries\n");
+    uint8_t b[64];
+    BuildingHitMsg h{};
+    h.peer = 3;
+    h.seq = 0xbeef;
+    h.kind = 1;
+    h.launch_seq = 7;
+    h.weapon = 0x8012;
+    h.energy = 150000;
+    h.radius2 = 250000;
+    h.warhead = 2;
+    h.area = 4;
+    h.index = 0x1234;
+    h.pos[0] = 100;
+    h.pos[1] = -200;
+    h.pos[2] = 30000000;
+    static_assert(sizeof(BuildingHitMsg) == 40);
+    const size_t n = encode(h, b, sizeof(b));
+    BuildingHitMsg r{};
+    expect(n == 40 && peek_world_type(b, n) == 49 && decode(b, n, r) == Status::Ok && r.peer == 3 && r.seq == 0xbeef &&
+               r.kind == 1 && r.launch_seq == 7 && r.weapon == 0x8012 && r.energy == 150000 && r.radius2 == 250000 &&
+               r.warhead == 2 && r.area == 4 && r.index == 0x1234 && r.pos[0] == 100 && r.pos[1] == -200 &&
+               r.pos[2] == 30000000 && r.reserved == 0,
+           "BuildingHit: 40 bytes, type 49, every field survives");
+    expect(decode(b, n - 1, r) == Status::Truncated, "BuildingHit: one byte short is Truncated");
+    BuildingHitMsg bad = h;
+    bad.kind = 2;
+    expect(decode(b, encode(bad, b, sizeof(b)), r) == Status::BadType, "BuildingHit: kind 2 is refused");
+
+    LogEntryMsg e{};
+    e.event = 2;
+    e.shooter_kind = 1;
+    e.shooter_a = 0x0102;
+    e.shooter_b = 3;
+    e.victim_kind = 3;
+    e.victim_a = 0x0405;
+    e.victim_b = 6;
+    e.weapon_kind = 2;
+    e.gun_id = 0x0708;
+    set_str(e.weapon, "M61A1");
+    static_assert(sizeof(LogEntryMsg) == 42);
+    const size_t ne = encode(e, b, sizeof(b));
+    LogEntryMsg q{};
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 50 && decode(b, ne, q) == Status::Ok &&
+               q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
+               q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
+               !std::strcmp(q.weapon, "M61A1"),
+           "LogEntry: 42 bytes, type 50 (the last), every field survives");
+    expect(decode(b, ne - 1, q) == Status::Truncated, "LogEntry: one byte short is Truncated");
+    const auto status_of = [&](const LogEntryMsg& m) { return decode(b, encode(m, b, sizeof(b)), q); };
+    const auto with = [&](uint8_t LogEntryMsg::*field, uint8_t value) {
+        LogEntryMsg m = e;
+        m.*field = value;
+        return status_of(m);
+    };
+    expect(with(&LogEntryMsg::event, 1) == Status::Ok && with(&LogEntryMsg::event, 10) == Status::Ok &&
+               with(&LogEntryMsg::event, 0) == Status::BadType && with(&LogEntryMsg::event, 3) == Status::BadType,
+           "LogEntry: events 1, 2 and 10 only");
+    expect(with(&LogEntryMsg::weapon_kind, 0) == Status::Ok && with(&LogEntryMsg::weapon_kind, 1) == Status::Ok &&
+               with(&LogEntryMsg::weapon_kind, 3) == Status::BadType,
+           "LogEntry: weapon kinds 0 to 2 only");
+    expect(with(&LogEntryMsg::victim_kind, 1) == Status::Ok && with(&LogEntryMsg::victim_kind, 0) == Status::BadType &&
+               with(&LogEntryMsg::victim_kind, 4) == Status::BadType,
+           "LogEntry: the victim is an aircraft, a ground object or a placed one");
+    expect(with(&LogEntryMsg::shooter_kind, 0) == Status::Ok && with(&LogEntryMsg::shooter_kind, 4) == Status::BadType,
+           "LogEntry: the shooter is unknown or a key kind");
+    LogEntryMsg full = e;
+    std::memset(full.weapon, 'A', sizeof(full.weapon));
+    expect(status_of(full) == Status::BadType, "LogEntry: a weapon name without a NUL is refused");
+    building_loopback_checks();
 }
 
 void world_end_applies_tests() {
@@ -16773,7 +16955,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 48 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 50 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -23705,6 +23887,7 @@ const Group kGroups[] = {
     LZ_GROUP(clock_ground_tests, 5, 0),
     LZ_GROUP(world_end_tests, 1, 0),
     LZ_GROUP(world_end_applies_tests, 1, 0),
+    LZ_GROUP(building_wire_tests, 2, 0),
     LZ_GROUP(esc_gate_tests, 1, 0),
     LZ_GROUP(seat_takeover_tests, 1, 0),
     LZ_GROUP(handover_tests, 1, 0),

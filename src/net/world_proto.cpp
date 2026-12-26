@@ -495,6 +495,27 @@ Status decode_hit(const uint8_t* d, size_t n, WorldType t, HitMsg& out) {
     out = m;
     return Status::Ok;
 }
+size_t encode(const BuildingHitMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::BuildingHit, o, c); }
+Status decode(const uint8_t* d, size_t n, BuildingHitMsg& out) {
+    BuildingHitMsg m;
+    const Status s = decode_fixed(d, n, WorldType::BuildingHit, m);
+    if (s != Status::Ok) return s;
+    if (m.kind > 1) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
+size_t encode(const LogEntryMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::LogEntry, o, c); }
+Status decode(const uint8_t* d, size_t n, LogEntryMsg& out) {
+    LogEntryMsg m;
+    const Status s = decode_fixed(d, n, WorldType::LogEntry, m);
+    if (s != Status::Ok) return s;
+    constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
+    if ((m.event != 1 && m.event != 2 && m.event != 10) || m.shooter_kind > kKeyKindLast || m.victim_kind == 0 ||
+        m.victim_kind > kKeyKindLast || m.weapon_kind > 2 || !std::memchr(m.weapon, 0, sizeof(m.weapon)))
+        return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
 size_t encode(const AvatarStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::AvatarState, o, c); }
 size_t encode(const JetAnimMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::JetAnim, o, c); }
 Status decode(const uint8_t* d, size_t n, JetAnimMsg& out) {

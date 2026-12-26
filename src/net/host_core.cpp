@@ -956,6 +956,20 @@ void HostCore::run() {
             if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
+        if (wt == static_cast<uint8_t>(WorldType::BuildingHit)) {  // a client's hit on a building: to the game thread
+            BuildingHitMsg bm;
+            if (channel != kChannelReliable || decode(data, len, bm) != Status::Ok) return drop(n_format_);
+            if (!welcomed_now(slot)) return drop(n_state_);
+            bm.peer = static_cast<uint16_t>(slot + 1);
+            HostEvent e;
+            e.kind = HostEvent::Message;
+            e.slot = static_cast<uint8_t>(slot);
+            e.gen = gens[slot];
+            e.channel = channel;
+            e.len = static_cast<uint16_t>(encode(bm, e.data, sizeof(e.data)));
+            if (!push_msg(e, true)) drop(n_queue_);
+            return;
+        }
         if (wt == static_cast<uint8_t>(WorldType::LobbyInventory)) {
             LobbyInventoryMsg im;
             if (channel != kChannelReliable || decode(data, len, im) != Status::Ok) return drop(n_format_);

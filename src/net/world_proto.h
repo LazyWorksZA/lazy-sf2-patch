@@ -46,8 +46,10 @@ enum class WorldType : uint8_t {
                           // edit to the host, the host's table to every pilot, answering its status (v18)
     RouteEdit = 47,       // a flight lead's route edit (whole flight states), same paths as AircraftLoadout (v22)
     WorldEnd = 48,        // host to clients, reliable: the host's flight ended, take the world back (v24)
+    BuildingHit = 49,     // client to host, reliable: one hit of the client's own weapon on a building
+    LogEntry = 50,        // host to clients, reliable: one entry of the host's mission log
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 48;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 50;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -792,6 +794,45 @@ inline int16_t hit_rel_to_wire(double m) {
     return static_cast<int16_t>(c > 32767.0 ? 32767 : c < -32768.0 ? -32768 : (c < 0 ? c - 0.5 : c + 0.5));
 }
 inline double hit_rel_from_wire(int16_t c) { return c / 100.0; }
+
+// ---- buildings and the mission log ----
+
+#pragma pack(push, 1)
+/// <summary>One hit of the sender's own explosion or gun round on a building. The host sets peer from the connection.
+/// </summary>
+struct BuildingHitMsg {
+    Header h;
+    uint16_t peer, seq;
+    uint8_t kind;          // 0 explosion, 1 gun round
+    uint16_t launch_seq;   // guided: WeaponLaunchMsg::seq; 0 otherwise
+    uint16_t weapon;       // hit_weapon_to_wire (the sender's id)
+    uint32_t energy;       // joules
+    uint32_t radius2;      // cm^2; 0 for a gun round
+    uint8_t warhead;
+    uint16_t area, index;  // gun round: the structure; explosion: 0xffff
+    int32_t pos[3];        // cm, world; gun round: 0
+    uint16_t reserved;     // 0
+};
+/// <summary>A mission log entry of the host: who did what to whom, with what.</summary>
+struct LogEntryMsg {
+    Header h;
+    uint8_t event;         // 1 object destroyed, 2 building destroyed, 10 building hit
+    uint8_t shooter_kind;  // KeyKind, 0 = unknown
+    uint16_t shooter_a, shooter_b;
+    uint8_t victim_kind;  // KeyKind
+    uint16_t victim_a, victim_b;
+    uint8_t weapon_kind;  // 0 none, 1 store (by name), 2 gun (gun_id)
+    uint16_t gun_id;
+    char weapon[24];  // ASCII, NUL padded
+};
+#pragma pack(pop)
+static_assert(sizeof(BuildingHitMsg) == 40);
+static_assert(sizeof(LogEntryMsg) == 42);
+size_t encode(const BuildingHitMsg& m, uint8_t* out, size_t cap);
+Status decode(const uint8_t* data, size_t len, BuildingHitMsg& out);
+size_t encode(const LogEntryMsg& m, uint8_t* out, size_t cap);
+/// <summary>Checks the event and the kinds; the weapon name must end in a NUL.</summary>
+Status decode(const uint8_t* data, size_t len, LogEntryMsg& out);
 
 
 // ---- weapon launches (Phase 5 T4) ----
