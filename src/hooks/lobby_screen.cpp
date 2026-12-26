@@ -1587,6 +1587,7 @@ void lobby_menus_entered() {
     // The host's flight is over once the menus start again (the debrief comes first): no late joins into it.
     if (!g_launches || g_closed == g_launches || net_session_role() != NetRole::Host) return;
     g_closed = g_launches;
+    weapons_ai_launch_totals();
     host_lobby_launch(g_launches);
     LOG("lobby: the host is back in the menus after Launch %u; late joins closed", g_launches);
     if (host_has_clients()) {  // tell the clients the flight is over, so they take their world back

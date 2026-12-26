@@ -1644,6 +1644,7 @@ int start_mission(void* msn) {
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     base_wake_reset();
+    weapons_ai_launch_totals();
     kill_log_reset();
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
@@ -3807,6 +3808,7 @@ void world_avatar_session_reset() {
     building_session_reset();
     kill_log_reset();
     base_wake_reset();
+    weapons_ai_launch_totals();
 }
 
 int world_area_index(const void* msn, const void* area) {
