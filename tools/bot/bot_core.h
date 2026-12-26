@@ -5,6 +5,7 @@
 // Angle conventions (the same as the game's and protocol.h's): heading in (-pi, pi], measured from north (+y) toward
 // east (+x); pitch positive nose-up; roll positive right-wing-down. Angles and rates are in the order
 // (pitch, heading, roll). z is altitude in metres.
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -255,6 +256,68 @@ inline void jet_script_at(JetScript s, double t, float* throttle, uint8_t* engin
     else *engines = 0;
 }
 
+/// <summary>--launch-station auto: the station of the host's loadout each release is from.</summary>
+class LaunchStations {
+public:
+    /// <summary>Takes one part of a loadout; true when it completes the host's first one. Other pilots' are ignored.
+    /// What has been released stays released through the host's resends.</summary>
+    bool add(const net::LoadoutMsg& m) {
+        constexpr int kParts = (net::kLoadoutStations + net::kLoadoutPart - 1) / net::kLoadoutPart;
+        if (m.peer != 0 || m.parts > kParts) return false;
+        if (m.seq != seq_ || m.parts != parts_) {
+            seq_ = m.seq;
+            parts_ = m.parts;
+            have_ = 0;
+            next_ = {};
+        }
+        for (int i = 0; i < m.n; ++i)
+            if (m.e[i].station < net::kLoadoutStations) next_[m.e[i].station] = {true, m.e[i].hash, m.e[i].count};
+        have_ |= 1u << m.part;
+        if (have_ != (1u << m.parts) - 1) return false;
+        for (int s = 0; s < net::kLoadoutStations; ++s)
+            if (next_[s].hash != stations_[s].hash) released_[s] = 0;  // another weapon: nothing of it released yet
+        stations_ = next_;
+        const bool first = !loaded_;
+        loaded_ = true;
+        return first;
+    }
+    bool loaded() const { return loaded_; }
+    /// <summary>The lowest station with a store of this weapon (net::weapon_name_hash) left, which it uses up; -1: none.</summary>
+    int take(uint16_t hash) {
+        for (int s = 0; s < net::kLoadoutStations; ++s)
+            if (stations_[s].used && stations_[s].hash == hash && released_[s] < stations_[s].count) {
+                ++released_[s];
+                return s;
+            }
+        return -1;
+    }
+    /// <summary>"station:hash:count" of each entry, the hash in hex.</summary>
+    std::string listing() const {
+        std::string out;
+        for (int s = 0; s < net::kLoadoutStations; ++s) {
+            if (!stations_[s].used) continue;
+            char one[24];
+            std::snprintf(one, sizeof(one), "%s%d:%04x:%u", out.empty() ? "" : " ", s, static_cast<unsigned>(stations_[s].hash),
+                          static_cast<unsigned>(stations_[s].count));
+            out += one;
+        }
+        return out;
+    }
+
+private:
+    struct Station {
+        bool used = false;
+        uint16_t hash = 0;
+        uint8_t count = 0;
+    };
+    std::array<Station, net::kLoadoutStations> stations_{}, next_{};  // the last whole loadout, the one still arriving
+    std::array<int, net::kLoadoutStations> released_{};
+    uint16_t seq_ = 0;
+    uint8_t parts_ = 0;
+    uint32_t have_ = 0;
+    bool loaded_ = false;
+};
+
 /// <summary>--launch: a scripted weapon release from the bot's jet (its mission key: shooter_a, shooter_b) every `every`
 /// seconds: the weapon's name, guided or not, and a target key (kind 0: none).</summary>
 struct LaunchScript {
@@ -264,6 +327,9 @@ struct LaunchScript {
     uint8_t kind = 0;
     uint16_t a = 0, b = 0, shooter_a = 0, shooter_b = 0;
     double every = 0;
+    int station = 0;           // --launch-station N
+    int effectiveness = 2;     // --launch-effectiveness: the Weapon Effectiveness the launch carries
+    bool auto_station = false;  // --launch-station auto: from the host's loadout (LaunchStations)
     std::string from;  // --launch-from: a file with X Y Z HEADING (m, degrees), read at each release; none yet: no release
 };
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
@@ -285,8 +351,9 @@ inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq,
     m.target_kind = l.kind;
     m.target_a = l.a;
     m.target_b = l.b;
-    m.station = 0;
+    m.station = static_cast<uint8_t>(l.station);
     m.flags = l.guided ? net::kLaunchGuided : 0;
+    net::set_launch_effectiveness(m, l.effectiveness);
     m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
     for (int i = 0; i < 3; ++i) {
         m.pos[i] = static_cast<int32_t>(std::lround(pos[i] * 100.0));

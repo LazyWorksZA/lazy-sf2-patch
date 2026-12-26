@@ -1,5 +1,5 @@
 #pragma once
-// The host's check of a shooter's hit claim (Phase 5 T3). No game or Windows dependencies. See lazy-sf2-recon:
+// Hit claims: who sends a hit where, and the host's check of a claim (Phase 5 T3). No game or Windows dependencies. See lazy-sf2-recon:
 // network-recon §9.5 and §9.6.
 #include <cmath>
 #include <cstdint>
@@ -9,7 +9,8 @@
 namespace LazyWorks::SF2Patch::net {
 
 enum class HitVerdict : uint8_t { Ok, RateLimited, TooMuchEnergy, TooFar, OffTarget, TargetGone, BadSlot, NoShot,
-                                  NoShooter, Replayed };
+                                  NoShooter, Replayed, NoLaunch, NotFlown, Repeated, NotAPlayer, SelfShooter,
+                                  OwnTarget, ShooterTarget, Count };
 
 inline const char* hit_verdict_name(HitVerdict v) {
     switch (v) {
@@ -19,10 +20,18 @@ inline const char* hit_verdict_name(HitVerdict v) {
         case HitVerdict::TooFar: return "the shooter too far from the target";
         case HitVerdict::OffTarget: return "the hit too far from the target";
         case HitVerdict::TargetGone: return "no live target";
-        case HitVerdict::BadSlot: return "not a damage slot";
+        case HitVerdict::BadSlot: return "not a damage slot for that weapon";
         case HitVerdict::NoShot: return "no recent shot of that weapon by the claimer";
         case HitVerdict::NoShooter: return "the claimer has no avatar here";
         case HitVerdict::Replayed: return "an old or repeated claim";
+        case HitVerdict::NoLaunch: return "no recent launch of that missile by the named shooter";
+        case HitVerdict::NotFlown: return "the claimer did not fly the live missile";
+        case HitVerdict::Repeated: return "the missile already hit that target";
+        case HitVerdict::NotAPlayer: return "the named shooter is not a player's jet";
+        case HitVerdict::SelfShooter: return "the claimer names itself as the shooter";
+        case HitVerdict::OwnTarget: return "the claimer is the target";
+        case HitVerdict::ShooterTarget: return "the target is the shooter, whose own copy takes it";
+        case HitVerdict::Count: break;
     }
     return "?";
 }
@@ -43,6 +52,13 @@ inline HitLimits store_limits() {
     l.energy_max = 5.0e9;
     l.range_max = 40000.0;
     l.offset_max = 330.0;
+    return l;
+}
+
+/// <summary>A guided missile: a bomb's limits, and a shooter as far as the longest missile shot.</summary>
+inline HitLimits guided_limits() {
+    HitLimits l = store_limits();
+    l.range_max = 200000.0;
     return l;
 }
 
@@ -120,6 +136,111 @@ private:
     uint16_t last_seq_ = 0;
 };
 
+/// <summary>A mission object's key (KeyKind, a, b).</summary>
+struct ObjKey {
+    uint8_t kind = 0;
+    uint16_t a = 0, b = 0;
+    bool operator==(const ObjKey&) const = default;
+};
+
+/// <summary>
+/// The guided missile launches of the players, as this PC saw them: on the host every player's (its own too), to check
+/// claims; on a client the received ones, to name a claim's weapon by the shooter's own id (ids are local to each PC).
+/// now in seconds.
+/// </summary>
+class GuidedLaunches {
+public:
+    static constexpr double kWindow = 90.0;
+    static constexpr int kLaunches = 128;
+    /// <summary>owner: the client slot the launch came from, or -1. local_id: this PC's id for the weapon.</summary>
+    void note(int owner, ObjKey shooter, uint16_t sender_id, uint16_t local_id, ObjKey target, double now) {
+        l_[next_++ % kLaunches] = Launch{true, owner, shooter, target, sender_id, local_id, now, {}, 0};
+    }
+    /// <summary>A claimed hit on target by the shooter's weapon sender_id, from the PC that owns the jet claimer: it
+    /// flew the live copy only if the launch was aimed at that jet. One missile hits a target once.</summary>
+    HitVerdict take(ObjKey shooter, uint16_t sender_id, ObjKey claimer, ObjKey target, double now,
+                    uint16_t* local_id) {
+        HitVerdict v = HitVerdict::NoLaunch;
+        for (int i = 0; i < kLaunches; ++i) {
+            Launch& l = l_[(next_ + i) % kLaunches];  // oldest first
+            if (!l.live || !(l.shooter == shooter) || l.id != sender_id || now < l.t || now - l.t > kWindow) continue;
+            if (!(l.target == claimer)) {
+                if (v == HitVerdict::NoLaunch) v = HitVerdict::NotFlown;
+                continue;
+            }
+            if (!l.add_hit(target)) {
+                v = HitVerdict::Repeated;
+                continue;
+            }
+            *local_id = l.local;
+            return HitVerdict::Ok;
+        }
+        return v;
+    }
+    /// <summary>A released client slot: its launches go.</summary>
+    void forget(int owner) {
+        for (Launch& l : l_)
+            if (l.owner == owner) l.live = false;
+    }
+    void reset() {
+        for (Launch& l : l_) l.live = false;
+    }
+    /// <summary>The shooter's id for this PC's weapon local_id, from its newest such launch.</summary>
+    bool sender_id(ObjKey shooter, uint16_t local_id, uint16_t* out) const {
+        for (int i = 1; i <= kLaunches; ++i) {
+            const Launch& l = l_[(next_ + kLaunches - i) % kLaunches];
+            if (!l.live || !(l.shooter == shooter) || l.local != local_id) continue;
+            *out = l.id;
+            return true;
+        }
+        return false;
+    }
+
+private:
+    struct Launch {
+        bool live = false;
+        int owner = -1;
+        ObjKey shooter, target;
+        uint16_t id = 0, local = 0;
+        double t = 0;
+        static constexpr int kHits = 16;  // objects one missile's direct hit and blast may damage
+        ObjKey hit[kHits];
+        int hits = 0;
+        /// <summary>False if the missile already hit target, or has no room for another.</summary>
+        bool add_hit(ObjKey target_key) {
+            for (int i = 0; i < hits; ++i)
+                if (hit[i] == target_key) return false;
+            if (hits >= kHits) return false;
+            hit[hits++] = target_key;
+            return true;
+        }
+    };
+    Launch l_[kLaunches];
+    unsigned next_ = 0;
+};
+
+/// <summary>Who a claim's named shooter is on the host.</summary>
+enum class ShooterSeat : uint8_t { NotAPlayer, Host, Client };
+/// <summary>
+/// The shot check of a guided claim from the PC that owns the jet claimer, before the plausibility checks. The claim
+/// names its shooter and the shooter's own weapon id; local_id gets the host's. who: the named shooter here.
+/// </summary>
+inline HitVerdict check_guided_shot(const HitMsg& m, ShotLedger& claimer_ledger, GuidedLaunches& launches,
+                                    ObjKey claimer, ShooterSeat who, double now, uint16_t* local_id) {
+    if (!claimer_ledger.fresh(m.seq)) return HitVerdict::Replayed;
+    // Without its own key, a parked or unreadable jet would match the empty target of a launch without one.
+    if (claimer.kind == 0) return HitVerdict::NoShooter;
+    const ObjKey shooter{m.shooter_kind, m.shooter_a, m.shooter_b}, target{m.target_kind, m.target_a, m.target_b};
+    if (target == claimer) return HitVerdict::OwnTarget;
+    if (shooter == claimer) return HitVerdict::SelfShooter;
+    if (who == ShooterSeat::NotAPlayer) return HitVerdict::NotAPlayer;
+    // The shooter's own copy is live against its own jet, except the host's when it was aimed at a client's jet.
+    if (who == ShooterSeat::Client && target == shooter) return HitVerdict::ShooterTarget;
+    if (m.slot == 4) return HitVerdict::BadSlot;  // kinetic: guns only
+    const uint16_t id = static_cast<uint16_t>(m.weapon & ~(kHitStoreBit | kHitGuidedBit));
+    return launches.take(shooter, id, claimer, target, now, local_id);
+}
+
 /// <summary>The shot check before the plausibility checks: replay, then the claimer's matching shot.</summary>
 inline HitVerdict check_hit_shot(const HitMsg& m, ShotLedger& ledger, double now) {
     if (!ledger.fresh(m.seq)) return HitVerdict::Replayed;
@@ -129,6 +250,35 @@ inline HitVerdict check_hit_shot(const HitMsg& m, ShotLedger& ledger, double now
         return HitVerdict::NoShot;
     }
     return HitVerdict::Ok;
+}
+
+/// <summary>An accepted claim as the host applies or forwards it: shooter is the object credited here, and a guided
+/// hit goes on as a store hit with the host's own id local_id for the weapon.</summary>
+inline HitMsg relayed_hit(HitMsg m, ObjKey shooter, uint16_t local_id) {
+    if (hit_is_guided(m)) m.weapon = static_cast<uint16_t>(kHitStoreBit | local_id);
+    m.shooter_kind = shooter.kind;
+    m.shooter_a = shooter.a;
+    m.shooter_b = shooter.b;
+    return m;
+}
+
+/// <summary>Whose weapon hit, as this PC sees it. OtherPlayer on a client: a player's launch it received.</summary>
+enum class HitShooter : uint8_t { Ai, OwnPlayer, OtherPlayer };
+/// <summary>NotOurs: the damage call is left alone (applied here, or blocked on a copy). Claim: sent to the host.
+/// Forward: sent to the PC that owns the jet. Drop: neither sent nor applied.</summary>
+enum class HitRoute : uint8_t { NotOurs, Claim, Forward, Drop };
+/// <summary>
+/// What a damage call means on this PC. A client claims its player's guns and unguided stores, and the hits of the
+/// live copy it flies of another player's missile; its own missile's copy never claims. The host forwards every hit on
+/// a client's jet, except a missile's on the jet that fired it, which that PC's own copy takes.
+/// </summary>
+inline HitRoute hit_route(bool remote_copy, bool client_avatar, bool guided, HitShooter who, bool target_is_shooter) {
+    if (remote_copy) {
+        const HitShooter claims = guided ? HitShooter::OtherPlayer : HitShooter::OwnPlayer;
+        return who == claims ? HitRoute::Claim : HitRoute::NotOurs;
+    }
+    if (!client_avatar) return HitRoute::NotOurs;
+    return guided && target_is_shooter ? HitRoute::Drop : HitRoute::Forward;
 }
 
 inline double hit_offset_m(const int16_t p[3]) {

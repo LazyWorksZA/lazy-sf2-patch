@@ -141,6 +141,7 @@ void __fastcall h_Release(void* self, void* edx, int* attached) {
 void* __fastcall h_Dtor(void* self, void* edx, uint32_t flags) {
     DetourGuard guard;
     if (guard.closing()) return o_Dtor(self, edx, flags);
+    missile_blast_forget(self);
     size_t live = 0;
     bool removed = false;
     AcquireSRWLockExclusive(&g_lock);
@@ -166,6 +167,7 @@ void remove_weapon_hooks(HMODULE base) {
     for (DWORD rva : {kReleaseRva, kDtorRva}) {
         mp_hook_remove(L"MissileObject.dll", base, at_rva(base, rva));  // not created is expected
     }
+    missile_blast_remove(base);
 }
 
 // True if base is still the loaded MissileObject.dll image (not freed, not replaced by another DLL).
@@ -197,6 +199,7 @@ bool install_for(HMODULE m) {
     ok = ok && mp_hook_create(L"MissileObject.dll", m, at_rva(m, kDtorRva), reinterpret_cast<void*>(&h_Dtor),
                               reinterpret_cast<void**>(&o_Dtor), "MissileObject dtor");
     if (!ok) remove_weapon_hooks(m);
+    if (ok) missile_blast_install(m);  // the build is checked by our caller; the tracker stands without it
     return ok;
 }
 
