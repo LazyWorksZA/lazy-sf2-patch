@@ -530,6 +530,7 @@ void weapons_on_release(void* missile) {
     m.weapon[sizeof(m.weapon) - 1] = '\0';
     m.seq = ++g_launch_seq;
     if (host) hits_note_missile(-1, m);
+    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     // Our own missile does damage only where its target is owned (on the host: not at a client's jet).
     const bool at_client = host && target && host_avatar_slot(target) >= 0;
     if (!net::own_launch_stays_live(r.guided, host, at_client)) set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
@@ -541,7 +542,7 @@ void weapons_on_release(void* missile) {
         LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s; Weapon Effectiveness %d, %s",
             static_cast<unsigned>(m.seq),
             ok ? "sent" : "NOT sent (queue full)", r.name, r.guided ? " (guided)" : "",
-            m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
+            m.target_kind ? at : (m.flags & net::kLaunchPlacedTarget) ? "placed " : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), static_cast<int>(station),
             no_key ? "; its target has no mission key, so the others get none" : "",
             at_client && r.guided ? "; ours is visual-only, the target's PC flies the live one" : "",
@@ -639,10 +640,11 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
         if (sp == 0 && ballistic) note_correction(m, "spawned copy", age, moved);
     }
     ++g_replayed;
+    const char at[3] = {net::key_letter(m.target_kind), ' ', '\0'};
     if (log_milestone(g_replayed) || guided || nat == 2 || sp > 0)
         LOG("weapons: launch %u of peer %u (%s%s at %s%03u.%02u): %s%s%s%s", static_cast<unsigned>(m.seq),
             static_cast<unsigned>(m.peer), m.weapon, guided ? ", guided" : "",
-            m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ", static_cast<unsigned>(m.target_a),
+            m.target_kind ? at : "none ", static_cast<unsigned>(m.target_a),
             static_cast<unsigned>(m.target_b),
             role == net::LaunchRole::LiveNative  ? "live here (it is aimed at us)"
             : role == net::LaunchRole::LiveSpawn ? (searches ? "live here (it came without a target: it searches for a radar by itself)"

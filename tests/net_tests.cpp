@@ -4,6 +4,7 @@
 #include <bcrypt.h>
 
 #include <algorithm>
+#include <random>
 #include <cstdarg>
 #include <source_location>
 #include <set>
@@ -157,6 +158,7 @@
 #include "net/hit_logic.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
+#include "hooks/placed_keys.h"
 #include "hooks/remote_wheels_logic.h"
 #include <deque>
 
@@ -12576,6 +12578,36 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+void placed_key_tests() {
+    tprintf("keys of the objects at bases\n");
+    LazyWorks::SF2Patch::hooks::PlacedKeys keys;
+    keys.seal();
+    uint16_t area = 7, index = 8;
+    expect(!keys.find(0x01000005u, &area, &index) && keys.size() == 0 && area == 7 && index == 8,
+           "placed keys: an empty table finds nothing");
+    {
+        std::vector<uint32_t> ids;  // one per object: group and slot, as the game numbers them
+        for (uint32_t i = 0; i < 1062; ++i) ids.push_back((1u + i % 2) << 24 | i);
+        std::mt19937 rng(39);
+        std::shuffle(ids.begin(), ids.end(), rng);
+        for (uint32_t id : ids) keys.add(id, static_cast<uint16_t>(id % 97), static_cast<uint16_t>(id & 0xfff));
+        keys.seal();
+        size_t found = 0;
+        for (uint32_t id : ids)
+            found += keys.find(id, &area, &index) && area == id % 97 && index == (id & 0xfff);
+        expect(keys.size() == 1062 && found == 1062, "placed keys: 1,062 ids added in random order are all found");
+        area = 7;
+        expect(!keys.find(0x01000001u, &area, &index) && !keys.find(0xffffffffu, &area, &index) &&
+                   !keys.find(0, &area, &index) && area == 7,
+               "placed keys: an unknown id is not found");
+    }
+    keys.clear();
+    expect(keys.size() == 0 && !keys.find(0x01000000u, &area, &index), "placed keys: clear empties the table");
+    expect(key_letter(0) == '?' && key_letter(1) == 'A' && key_letter(2) == 'G' && key_letter(3) == 'P' &&
+               key_letter(4) == '?',
+           "placed keys: a key kind's log letter");
+}
+
 void guided_hit_tests() {
     tprintf("guided missile hits across PCs\n");
     uint16_t wire = 0;
@@ -12791,6 +12823,39 @@ void guided_hit_tests() {
         expect(check_hit_claim(m, 90000.0, true, rate, 1.0, guided_limits()) == HitVerdict::Ok &&
                    check_hit_claim(m, 300000.0, true, rate, 1.0, guided_limits()) == HitVerdict::TooFar,
                "guided claim: a long-range missile's shooter may be 90 km from the target, not 300 km");
+    }
+    {
+        // A SAM, a radar or a parked aircraft at a base, keyed by area and structure index (KeyKind::Placed).
+        WeaponLaunchMsg m{};
+        m.flags = kLaunchGuided;
+        m.target_kind = static_cast<uint8_t>(KeyKind::Placed);
+        m.target_a = 12;
+        m.target_b = 4;
+        uint8_t buf[sizeof(HitMsg) + sizeof(WeaponLaunchMsg)];
+        WeaponLaunchMsg got{};
+        const bool launched = decode(buf, encode(m, buf, sizeof(buf)), got) == Status::Ok && got.target_kind == 3 &&
+                              got.target_a == 12 && got.target_b == 4;
+        expect(launched && launch_role(true, false, true, true, launch_searches(got, 9)) == LaunchRole::LiveSpawn &&
+                   !launch_searches(got, 9),
+               "launch: a guided missile at a base object is live on the host, and counts as having a target");
+        HitMsg claim{};
+        claim.slot = 6;
+        claim.weapon = static_cast<uint16_t>(0x8000 | 42);  // a Mk82
+        claim.energy = 300000000u;
+        claim.seq = 1;
+        claim.target_kind = static_cast<uint8_t>(KeyKind::Placed);
+        claim.target_a = 12;
+        claim.target_b = 4;
+        HitMsg in{};
+        ShotLedger led;
+        led.launch(42, 10.0);
+        HitRate rate;
+        expect(decode_hit(buf, encode_hit(claim, WorldType::HitClaim, buf, sizeof(buf)), WorldType::HitClaim, in) ==
+                       Status::Ok &&
+                   in.target_kind == 3 && in.target_a == 12 && in.target_b == 4 &&
+                   check_hit_shot(in, led, 12.0) == HitVerdict::Ok &&
+                   check_hit_claim(in, 5000.0, true, rate, 12.0, store_limits()) == HitVerdict::Ok,
+               "claim: a Mk82 hit on a base object passes the host's checks");
     }
 }
 
@@ -23957,6 +24022,7 @@ const Group kGroups[] = {
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(placed_key_tests, 1, 0),
     LZ_GROUP(guided_hit_tests, 1, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
     LZ_GROUP(launch_state_tests, 1, 0),

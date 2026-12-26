@@ -258,7 +258,7 @@ struct Serve {
         const size_t n = encode_hit(m, WorldType::HitApply, buf, sizeof(buf));
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.hits_sent;
         say("bot serve: scripted gun hit %u on %c %u.%u (20 kJ kinetic)", static_cast<unsigned>(res.hits_sent),
-            cfg.hit_kind == 1 ? 'A' : 'G', static_cast<unsigned>(cfg.hit_a), static_cast<unsigned>(cfg.hit_b));
+            key_letter(cfg.hit_kind), static_cast<unsigned>(cfg.hit_a), static_cast<unsigned>(cfg.hit_b));
     }
 
     // A client's world offer (handover task 4): taken unless the bot's --clock is ahead of the offer's.
@@ -434,8 +434,9 @@ struct Serve {
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.launches_sent;
+        const char at[3] = {key_letter(m.target_kind), ' ', '\0'};
         say("bot serve: scripted launch %u: %s%s at %s%u.%u", static_cast<unsigned>(res.launches_sent), m.weapon,
-            cfg.launch.guided ? " (guided)" : "", m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ",
+            cfg.launch.guided ? " (guided)" : "", m.target_kind ? at : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
     }
 
@@ -659,10 +660,11 @@ struct Serve {
             if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, m) != Status::Ok) return;
             ++res.launches_rx;
             res.last_rx_weapon = m.weapon;
+            const char at[3] = {key_letter(m.target_kind), ' ', '\0'};
             say("bot serve: client %u launch %u: %s%s at %s%u.%u from station %u, pos (%.0f, %.0f, %.0f)",
                 static_cast<unsigned>(m.peer), static_cast<unsigned>(m.seq), m.weapon,
                 (m.flags & kLaunchGuided) ? " (guided)" : "",
-                m.target_kind == 1 ? "A " : m.target_kind == 2 ? "G " : "none ", static_cast<unsigned>(m.target_a),
+                m.target_kind ? at : "none ", static_cast<unsigned>(m.target_a),
                 static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.station), m.pos[0] / 100.0,
                 m.pos[1] / 100.0, m.pos[2] / 100.0);
             return;
@@ -675,7 +677,7 @@ struct Serve {
             ++res.hit_claims_rx;
             if (res.hit_claims_rx == 1 || res.hit_claims_rx % 50 == 0)
                 say("bot serve: client %u hit claim %u: %c %u.%u slot %u weapon 0x%04x, %u J", static_cast<unsigned>(m.peer),
-                    res.hit_claims_rx, m.target_kind == 1 ? 'A' : 'G', static_cast<unsigned>(m.target_a),
+                    res.hit_claims_rx, key_letter(m.target_kind), static_cast<unsigned>(m.target_a),
                     static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.slot), static_cast<unsigned>(m.weapon),
                     static_cast<unsigned>(m.energy));
             return;

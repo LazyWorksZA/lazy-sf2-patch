@@ -430,6 +430,15 @@ bool unpack_mission(const std::vector<uint8_t>& packed, uint32_t id, uint32_t ra
 
 /// <summary>What a stable key names (network-recon §10.3).</summary>
 enum class KeyKind : uint8_t { Aircraft = 1, Ground = 2, Placed = 3 };
+/// <summary>A kind's letter in log lines.</summary>
+inline char key_letter(uint8_t kind) {
+    switch (static_cast<KeyKind>(kind)) {
+        case KeyKind::Aircraft: return 'A';
+        case KeyKind::Ground: return 'G';
+        case KeyKind::Placed: return 'P';
+    }
+    return '?';
+}
 
 #pragma pack(push, 1)
 /// <summary>

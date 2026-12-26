@@ -915,10 +915,11 @@ BotResult run_bot(const BotConfig& cfg) {
                     if (ready && r.pick_station(&shot)) {
                         const WeaponLaunchMsg w = scripted_launch(shot, ++launch_seq, m.game_time, at, vel, hdg);
                         if (r.post(buf, encode(w, buf, sizeof(buf)), kChannelReliable, false)) ++res.launches_sent;
+                        const char at_key[3] = {key_letter(w.target_kind), ' ', '\0'};
                         r.say("bot: scripted launch %u: %s%s from station %u at %s%u.%u from (%.0f, %.0f, %.0f)",
                               static_cast<unsigned>(launch_seq), w.weapon, cfg.launch.guided ? " (guided)" : "",
                               static_cast<unsigned>(w.station),
-                              w.target_kind == 1 ? "A " : w.target_kind == 2 ? "G " : "none ",
+                              w.target_kind ? at_key : "none ",
                               static_cast<unsigned>(w.target_a), static_cast<unsigned>(w.target_b), at[0], at[1], at[2]);
                     }
                 }

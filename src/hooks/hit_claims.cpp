@@ -200,7 +200,7 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
         if (log_milestone(c))
             LOG("hits: %s %s hit %llu on %c %03u.%02u (slot %d, %u J)%s", ok ? "claimed" : "could NOT claim",
                 guided ? "missile" : net::hit_is_store(m) ? "store" : "gun", static_cast<unsigned long long>(c),
-                m.target_kind == 1 ? 'A' : 'G', static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), slot,
+                net::key_letter(m.target_kind), static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b), slot,
                 static_cast<unsigned>(m.energy), ok ? "" : " (the send queue is full)");
         return true;
     }
@@ -258,7 +258,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
         const uint64_t n = guided ? ++g_guided_refused[static_cast<size_t>(v)] : g_st.refused;
         if (log_milestone(n))
             LOG("hits: client %d's %shit on %c %03u.%02u refused: %s (%llu refused so far)", claimer_slot + 1,
-                guided ? "missile " : "", m.target_kind == 1 ? 'A' : 'G', static_cast<unsigned>(m.target_a),
+                guided ? "missile " : "", net::key_letter(m.target_kind), static_cast<unsigned>(m.target_a),
                 static_cast<unsigned>(m.target_b), net::hit_verdict_name(v),
                 static_cast<unsigned long long>(g_st.refused));
         return;
@@ -276,7 +276,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     if (r == 0 && log_milestone(++g_st.applied))
         LOG("hits: client %d's hit applied to %c %03u.%02u (slot %u, %u J, the attacker is the shooter's jet 0x%08lx; "
             "%llu so far)",
-            claimer_slot + 1, m.target_kind == 1 ? 'A' : 'G', static_cast<unsigned>(m.target_a),
+            claimer_slot + 1, net::key_letter(m.target_kind), static_cast<unsigned>(m.target_a),
             static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.slot), static_cast<unsigned>(m.energy),
             static_cast<unsigned long>(sid), static_cast<unsigned long long>(g_st.applied));
     else if (r != 0)
@@ -290,7 +290,7 @@ void hits_client_apply(const uint8_t* data, size_t len) {
     uint32_t tid = 0;
     void* target = world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid);
     if (!target || tid != world_player_id()) {
-        LOG("hits: a hit for %c %03u.%02u is not for our jet here; dropped", m.target_kind == 1 ? 'A' : 'G',
+        LOG("hits: a hit for %c %03u.%02u is not for our jet here; dropped", net::key_letter(m.target_kind),
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
         return;
     }
@@ -301,9 +301,10 @@ void hits_client_apply(const uint8_t* data, size_t len) {
     bool alive = false;
     if (!world_object_state(target, tpos, &id2, &alive) || !alive) return;
     const int r = apply_hit(target, tpos, m, sid);
+    const char from[3] = {net::key_letter(m.shooter_kind), ' ', '\0'};
     if (log_milestone(++g_st.applied_here) || r != 0)
         LOG("hits: hit %llu on our jet from %s%03u.%02u: %s", static_cast<unsigned long long>(g_st.applied_here),
-            m.shooter_kind == 1 ? "A " : m.shooter_kind == 2 ? "G " : "unknown ", static_cast<unsigned>(m.shooter_a),
+            m.shooter_kind ? from : "unknown ", static_cast<unsigned>(m.shooter_a),
             static_cast<unsigned>(m.shooter_b),
             r == 0 ? "applied" : r == 1 ? "NOT applied (damage interface not the one we read)" : "FAULTED");
 }

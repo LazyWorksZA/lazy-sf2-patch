@@ -27,6 +27,7 @@
 #include "hooks/aircraft_side.h"
 #include "hooks/flight_msg.h"
 #include "hooks/pilot_head_logic.h"
+#include "hooks/placed_keys.h"
 #include "hooks/hook_util.h"
 #include "hooks/gen_filter.h"
 #include "hooks/mission_content.h"
@@ -1604,9 +1605,39 @@ void reset_world_end() {
 
 StartPosition read_start_position(const void* msn, int option);
 
-int __fastcall h_Start(void* msn) {
-    DetourGuard guard;
-    if (guard.closing()) return o_Start(msn);
+// Filled by h_Start after the mission's objects exist and only read until the next one; h_Start and every lookup run
+// on the game's main thread.
+PlacedKeys g_placed;
+
+// The structures with a live object in the active areas, as remote_after_start walks them.
+void key_base_objects(const void* msn) {
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    size_t moved = 0;
+    if (!read_areas_head(msn, &areas, &n_areas)) {
+        LOG("world: ERR the target areas are not as expected; base objects have no key");
+        return;
+    }
+    for (int i = 0; i < n_areas; ++i) {
+        AreaRaw ar{};
+        if (!read_area(areas, i, &ar)) break;
+        if (ar.active != 1) continue;
+        for (int j = 0; j < ar.n_placed; ++j) {
+            PlacedRaw p{};
+            if (!read_placed(ar, j, &p)) continue;
+            if (p.index != j) ++moved;
+            if (p.obj && p.id != 0xffffffffu && p.index >= 0 && p.index <= 0xffff)
+                g_placed.add(p.id, static_cast<uint16_t>(i), static_cast<uint16_t>(p.index));
+        }
+    }
+    g_placed.seal();
+    LOG("world: %zu base objects have a key", g_placed.size());
+    // The game's damage call names a structure by its place in the area's list; the keys and the stream by its index.
+    LOG("world: %s%zu structures have an index that differs from their place in the area's list",
+        moved ? "WARNING " : "", moved);
+}
+
+int start_mission(void* msn) {
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     base_wake_reset();
@@ -1680,6 +1711,15 @@ int __fastcall h_Start(void* msn) {
         publish_mission(a);
     }
     write_manifest(c, a, idx, sd);
+    return result;
+}
+
+int __fastcall h_Start(void* msn) {
+    DetourGuard guard;
+    if (guard.closing()) return o_Start(msn);
+    g_placed.clear();
+    const int result = start_mission(msn);
+    key_base_objects(msn);
     return result;
 }
 
@@ -2882,7 +2922,7 @@ void world_host_tick(double now, const double (*players)[3], int n_players, Worl
             LOG("world: stream: event %s %c %03u.%02u", e.event == net::kEventDestroyed ? "destroyed"
                                                         : e.event == net::kEventAwake   ? "awake"
                                                                                         : "asleep",
-                e.kind == 1 ? 'A' : 'G', static_cast<unsigned>(e.a), static_cast<unsigned>(e.b));
+                net::key_letter(e.kind), static_cast<unsigned>(e.a), static_cast<unsigned>(e.b));
     hs.states += out.size();
     hs.events += ev.size();
     if (!hs.logged_start) {
@@ -3026,6 +3066,17 @@ BYTE* find_placed(const void* msn, int a, int b) {
         if (read_placed(ar, j, &p) && p.index == b) return const_cast<BYTE*>(ar.placed[j]);
     }
     return nullptr;
+}
+
+// A placed record's live object and its id. SEH only.
+bool read_placed_object(const BYTE* rec, uint32_t* id, const void** obj) {
+    __try {
+        std::memcpy(id, rec + kPlacedId, sizeof(*id));
+        std::memcpy(obj, rec + kPlacedObj, sizeof(*obj));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
 }
 
 bool write_i16(BYTE* p, int16_t v) {
@@ -3324,7 +3375,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
             } else if (e.event == net::kEventDestroyed) {
                 cs.destroyed[net::world_key(e.kind, e.a, e.b)] = true;
                 const int r2 = destroy_copy(obj);
-                LOG("world: stream: %c %03u.%02u destroyed on the host: %s", e.kind == 1 ? 'A' : 'G',
+                LOG("world: stream: %c %03u.%02u destroyed on the host: %s", net::key_letter(e.kind),
                     static_cast<unsigned>(e.a), static_cast<unsigned>(e.b),
                     r2 == 0 ? "destroyed here" : r2 == 1 ? "not destroyed (its class is not checked)" : "FAULTED");
             }
@@ -4198,13 +4249,28 @@ bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
                 return true;
             }
     }
-    return false;
+    if (!g_placed.find(id, a, b)) return false;
+    *kind = static_cast<uint8_t>(net::KeyKind::Placed);
+    return true;
 }
 
 void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id_out) {
     SlotTable t{};
     Om om;
-    if ((kind != 1 && kind != 2) || !world_tables(&t, &om, nullptr)) return nullptr;
+    const bool placed = kind == static_cast<uint8_t>(net::KeyKind::Placed);
+    if ((kind != 1 && kind != 2 && !placed) || !world_tables(&t, &om, nullptr)) return nullptr;
+    if (placed) {  // a = area index, b = structure index
+        HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+        const BYTE* rec = sm ? find_placed(at_rva(sm, kRvaMsn), a, b) : nullptr;
+        uint32_t id = 0;
+        const void* live = nullptr;
+        BYTE* obj = nullptr;
+        int group = 0;
+        if (!rec || !read_placed_object(rec, &id, &live) || !live || !resolve_obj(om, id, &obj, &group) || group == 0)
+            return nullptr;
+        if (id_out) *id_out = id;
+        return obj;
+    }
     if (a >= t.count || (kind == 1) != (a < t.first_ground)) return nullptr;
     SlotRaw s{};
     uint32_t id = 0;
