@@ -415,6 +415,43 @@ inline bool parse_placed(const char* s, PlacedDamage* out) {
     return true;
 }
 
+/// <summary>--kill-log A|G|P,A,B,AT_S: one LogEntry, AT_S seconds after the client's Welcome: the client's seat killed
+/// that aircraft or ground object (event 1), or destroyed that building (P, event 2).</summary>
+struct KillLogScript {
+    uint8_t kind = 1;  // net::KeyKind
+    uint16_t a = 0, b = 0;
+    double at = 0;
+};
+inline bool parse_kill_log(const char* s, KillLogScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    if (f.size() != 4 || (f[0] != "A" && f[0] != "G" && f[0] != "P")) return false;
+    uint32_t a = 0, b = 0;
+    double at = 0;
+    if (!detail::whole_number(f[1], 0xffff, &a) || !detail::whole_number(f[2], 0xffff, &b) ||
+        !detail::finite_number(f[3], &at) || !(at >= 0))
+        return false;
+    const net::KeyKind kind = f[0] == "A"   ? net::KeyKind::Aircraft
+                              : f[0] == "G" ? net::KeyKind::Ground
+                                            : net::KeyKind::Placed;
+    *out = KillLogScript{static_cast<uint8_t>(kind), static_cast<uint16_t>(a), static_cast<uint16_t>(b), at};
+    return true;
+}
+/// <param name="seat">The client's seat, or -1: the shooter is then unknown.</param>
+inline net::LogEntryMsg kill_log_msg(const KillLogScript& k, int seat) {
+    net::LogEntryMsg m{};
+    m.event = k.kind == static_cast<uint8_t>(net::KeyKind::Placed) ? 2 : 1;
+    net::Seat st;
+    if (seat >= 0 && net::seat_from_byte(net::seat_wire(seat), &st)) {
+        m.shooter_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
+        m.shooter_a = st.flight;
+        m.shooter_b = st.member;
+    }
+    m.victim_kind = k.kind;
+    m.victim_a = k.a;
+    m.victim_b = k.b;
+    return m;
+}
+
 /// <summary>The --serve bot's own slot: that of --hit's key, or 0 (also when --hit names a placed object).</summary>
 inline uint16_t shooter_slot(bool hit, uint8_t hit_kind, uint16_t hit_a) {
     return hit && hit_kind != static_cast<uint8_t>(net::KeyKind::Placed) ? hit_a : 0;

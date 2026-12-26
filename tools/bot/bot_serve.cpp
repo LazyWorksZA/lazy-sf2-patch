@@ -109,7 +109,9 @@ struct Serve {
         peers.flush_frames(f.ms);
     }
 
-    explicit Serve(const ServeConfig& s) : cfg(s), lag(s.lag_ms * 0.001), placed(s.placed) {
+    explicit Serve(const ServeConfig& s) : cfg(s), lag(s.lag_ms * 0.001), placed(s.placed), kill_log(s.kill_log) {
+        std::stable_sort(kill_log.begin(), kill_log.end(),
+                         [](const KillLogScript& a, const KillLogScript& b) { return a.at < b.at; });
         std::stable_sort(placed.begin(), placed.end(), [](const PlacedDamage& a, const PlacedDamage& b) { return a.at < b.at; });
     }
 
@@ -117,14 +119,16 @@ struct Serve {
     // 150 m/s at its altitude, sent at 10 Hz of host time; cfg.world_events fire once at their times.
     double world_t0 = -1, world_next = 0;
     uint32_t world_seq = 0, world_eseq = 0;
-    size_t world_ev_done = 0, placed_done = 0;
+    size_t world_ev_done = 0, placed_done = 0, kill_log_done = 0;
     std::vector<PlacedDamage> placed;  // cfg.placed in time order
+    std::vector<KillLogScript> kill_log;  // cfg.kill_log in time order
     bool world_logged = false;
     void world_tick() {
         if (!c.on) {
             world_t0 = -1;
             world_ev_done = 0;
             placed_done = 0;
+            kill_log_done = 0;
             return;
         }
         const uint32_t ms = static_cast<uint32_t>(host_t * 1000.0);
@@ -149,6 +153,15 @@ struct Serve {
             if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.world_events;
             say("bot serve: building damage %d on P%u.%u at +%.1f s", static_cast<int>(p.value), static_cast<unsigned>(p.a),
                 static_cast<unsigned>(p.b), host_t - world_t0);
+        }
+        while (kill_log_done < kill_log.size() && host_t - world_t0 >= kill_log[kill_log_done].at) {
+            const KillLogScript& k = kill_log[kill_log_done++];
+            const LogEntryMsg m = kill_log_msg(k, core.seat_for(c.world_tag));
+            const size_t n = encode(m, buf, sizeof(buf));
+            if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.world_events;
+            say("bot serve: kill log event %u on %c%u.%u by %s at +%.1f s", static_cast<unsigned>(m.event),
+                key_letter(m.victim_kind), static_cast<unsigned>(k.a), static_cast<unsigned>(k.b),
+                m.shooter_kind ? "the client's seat" : "nobody (the client has no seat)", host_t - world_t0);
         }
         if (cfg.world.empty() || host_t < world_next) return;
         world_next = host_t + 0.1;
@@ -1046,7 +1059,8 @@ ServeResult run_serve(const ServeConfig& cfg) {
         }
 
         if (cfg.lobby) sv.lobby_tick(wall);
-        if (!cfg.world.empty() || !cfg.world_events.empty() || !cfg.placed.empty()) sv.world_tick();
+        if (!cfg.world.empty() || !cfg.world_events.empty() || !cfg.placed.empty() || !cfg.kill_log.empty())
+            sv.world_tick();
         if (cfg.jet != JetScript::None) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
         if (cfg.launch.on) sv.launch_tick();

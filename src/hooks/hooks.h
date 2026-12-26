@@ -984,6 +984,29 @@ net::LaunchBook* building_book(int slot);
 /// <summary>A released client slot; a session start or end (both sides).</summary>
 void building_forget(int slot);
 void building_session_reset();
+/// <summary>The joined pilots' debrief (kill_log.cpp). The hook is SingleMission's mission log on a host; world_sync.cpp
+/// installs it. It can run on any thread.</summary>
+using MissionLog_t = int(__fastcall*)(void* msn, void* edx, const int32_t* entry);
+extern MissionLog_t o_MissionLog;
+int __fastcall h_MissionLog(void* msn, void* edx, const int32_t* entry);
+/// <summary>Host, game thread: sends the queued entries to the joined pilots.</summary>
+void kill_log_host_tick();
+/// <summary>Client, game thread: the host's entry, logged here with this PC's ids.</summary>
+void kill_log_client_apply(const uint8_t* data, size_t len);
+/// <summary>A mission or a session starts: no earlier entry is sent or logged.</summary>
+void kill_log_reset();
+/// <summary>world_key_of_object, also for a base object that is gone.</summary>
+bool world_key_of_dead(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b);
+/// <summary>The id a key has in this mission, whether or not the object still exists, or 0xffffffff. pos is written
+/// where it is known.</summary>
+uint32_t world_id_of_key(uint8_t kind, uint16_t a, uint16_t b, double pos[3]);
+/// <summary>The mission has a structure at this place of this area; pos gets where it is.</summary>
+bool world_has_structure(uint16_t area, uint16_t place, double pos[3]);
+/// <summary>The id of a seat's aircraft in this mission, or 0xffffffff.</summary>
+uint32_t world_seat_id(int seat);
+/// <summary>Host (host.cpp): a client holds this slot; and the id of the aircraft it flies, or 0xffffffff.</summary>
+bool host_client_active(int slot);
+uint32_t host_client_jet_id(int slot);
 /// <summary>Our own guided missiles (missile_blast.cpp), so a blast on a building can name its launch: noted at the
 /// release (decides: launch_pilot_decides); own_launch gives the launch whose explosion was at exactly pos, or else the
 /// dispenser whose bomblet that was, or 0 if there is none or another PC decides it.</summary>

@@ -186,6 +186,7 @@ IniGetInt_t o_IniGetInt = nullptr;
 SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
 HMODULE g_sm_areas = nullptr, g_sm_areas_bad = nullptr;           // guarded by g_hook_lock (the host's area hook)
+HMODULE g_sm_log = nullptr, g_sm_log_bad = nullptr;               // guarded by g_hook_lock (the host's log hook)
 HMODULE g_sm_buildings = nullptr, g_sm_buildings_bad = nullptr;   // the same lock (a client's building hooks)
 HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
@@ -1643,6 +1644,7 @@ int start_mission(void* msn) {
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     base_wake_reset();
+    kill_log_reset();
     Armed a;
     AcquireSRWLockExclusive(&g_lock);
     if (g_mode == Mode::Off) {
@@ -3399,6 +3401,10 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         hits_client_apply(data, len);
         return;
     }
+    if (wt == static_cast<uint8_t>(net::WorldType::LogEntry)) {
+        kill_log_client_apply(data, len);
+        return;
+    }
     if (wt == static_cast<uint8_t>(net::WorldType::WeaponLaunch)) {
         weapons_apply_launch(data, len, host_now);
         return;
@@ -3799,6 +3805,7 @@ void world_avatar_session_reset() {
     for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
     building_session_reset();
+    kill_log_reset();
     base_wake_reset();
 }
 
@@ -4438,6 +4445,82 @@ bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
     return true;
 }
 
+bool world_key_of_dead(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b) {
+    if (world_key_of_object(id, kind, a, b)) return true;  // the slot table keeps the dead members' ids
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    uint16_t area = 0, index = 0;
+    if (!sm || id == 0xffffffffu || !g_placed.find(id, &area, &index)) return false;
+    const BYTE* rec = find_placed(at_rva(sm, kRvaMsn), area, index);
+    uint32_t now = 0;
+    const void* obj = nullptr;
+    if (!rec || !read_placed_object(rec, &now, &obj) || now != id) return false;
+    *a = area;
+    *b = index;
+    *kind = static_cast<uint8_t>(net::KeyKind::Placed);
+    return true;
+}
+
+uint32_t world_id_of_key(uint8_t kind, uint16_t a, uint16_t b, double pos[3]) {
+    constexpr uint32_t none = 0xffffffffu;
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    if (!sm) return none;
+    const void* msn = at_rva(sm, kRvaMsn);
+    if (kind == static_cast<uint8_t>(net::KeyKind::Placed)) {
+        const BYTE* areas = nullptr;
+        int n_areas = 0, place = 0;
+        AreaRaw ar{};
+        PlacedRaw p{};
+        if (!find_placed(msn, a, b, &place) || !read_areas_head(msn, &areas, &n_areas) || !read_area(areas, a, &ar) ||
+            !read_placed(ar, place, &p))
+            return none;
+        pos[0] = ar.pos[0] + p.off[0];
+        pos[1] = ar.pos[1] + p.off[1];
+        return p.id;
+    }
+    SlotTable t{};
+    Om om;
+    uint32_t id = none, at = 0;
+    SlotRaw s{};
+    if ((kind != 1 && kind != 2) || !world_tables(&t, &om, nullptr) || a >= t.count || (kind == 1) != (a < t.first_ground) ||
+        !read_slot(t, a, &s) || b >= s.members || !read_member_id(t, a, b, &id))
+        return none;
+    BYTE* obj = nullptr;
+    int group = 0;
+    bool alive = false;
+    double here[3];
+    if (resolve_obj(om, id, &obj, &group) && group != 0 && world_object_state(obj, here, &at, &alive))
+        std::memcpy(pos, here, sizeof(here));
+    return id;
+}
+
+bool world_has_structure(uint16_t area, uint16_t place, double pos[3]) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    AreaRaw ar{};
+    PlacedRaw p{};
+    if (!sm || !read_areas_head(at_rva(sm, kRvaMsn), &areas, &n_areas) || area >= n_areas || !read_area(areas, area, &ar) ||
+        place >= ar.n_placed || !read_placed(ar, place, &p))
+        return false;
+    pos[0] = ar.pos[0] + p.off[0];
+    pos[1] = ar.pos[1] + p.off[1];
+    return true;
+}
+
+uint32_t world_seat_id(int seat) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    net::Seat st;
+    PlayerFlight f{};
+    SlotTable t{};
+    uint32_t id = 0;
+    if (!sm || seat < 0 || !net::seat_from_byte(net::seat_wire(seat), &st)) return 0xffffffffu;
+    const void* msn = at_rva(sm, kRvaMsn);
+    return read_flight_at(msn, st.flight, &f) && st.member < f.members && read_slot_table(msn, &t) &&
+                   read_member_id(t, f.slot, st.member, &id)
+               ? id
+               : 0xffffffffu;
+}
+
 void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id_out) {
     SlotTable t{};
     Om om;
@@ -5035,6 +5118,12 @@ void world_on_modules_loaded() {
         if (HMODULE sm = GetModuleHandleW(L"SingleMission.dll")) base_wake_module(sm);
         hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmHost, 1, g_sm_areas, g_sm_areas_bad,
                    "bases wake only for the host's jet");
+        static const HookDef kSmLog[] = {
+            {0x2e140, reinterpret_cast<void*>(&h_MissionLog), reinterpret_cast<void**>(&o_MissionLog),
+             "world: SingleMission mission log (the joined pilots' debrief)", {0x55, 0x8b, 0xec, 0x83, 0xec, 0x08, 0x53, 0x56, 0x57}, 9},
+        };
+        hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmLog, 1, g_sm_log, g_sm_log_bad,
+                   "the joined pilots' debriefs miss their kills");
     }
 #define LZ_DMG(K, ARGS, RVA, ...)                                                                         \
     {RVA, reinterpret_cast<void*>(&h_dmg##ARGS<K>), &g_dmg_orig[K], "world: damage block " #K, {__VA_ARGS__}, 9}

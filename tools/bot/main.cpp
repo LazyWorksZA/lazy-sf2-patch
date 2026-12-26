@@ -32,12 +32,14 @@ void usage() {
         "            [--mission world_NNN.msn [--seats MEMBERS,HOST_MEMBER]] [--world world_NNN.manifest.txt]\n"
         "            [--world-event destroyed|awake|asleep,A|G,SLOT,MEMBER,SECONDS ...] [--jet none|ab|guns|ab+guns]\n"
         "            [--hit A|G,SLOT,MEMBER,EVERY_S | --hit P,AREA,INDEX,EVERY_S] [--placed AREA,INDEX,VALUE,AT_S ...]\n"
+        "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
         "            [--launch-effectiveness 0|1|2]]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
+        "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
@@ -103,6 +105,8 @@ void usage() {
         "EVERY_S s and 2 s later claims its blast on the buildings at X,Y,Z (metres in the mission's world), of ENERGY_J\n"
         "joules (0 to 42949672950) and RADIUS_M metres (0 to 655). The host refuses the claim if the bot's jet is over\n"
         "40 km from that place (use --at), over 500 m radius or over 20000000000 J.\n"
+        "--kill-log A|G|P,A,B,AT_S (--serve, --serve-lobby; may be repeated) sends one log entry AT_S seconds after the\n"
+        "client's Welcome: the client's seat killed that aircraft or ground object, or destroyed that building (P).\n"
         "--placed AREA,INDEX,VALUE,AT_S (--serve, --serve-lobby; may be repeated) sends that building's damage VALUE\n"
         "(0..100) once, AT_S seconds after the client's Welcome. A --hit on P is addressed to the object, but the game's\n"
         "client applies only hits on its own jet, so it drops it.\n"
@@ -413,7 +417,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--building", "--at", "--placed",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -576,6 +580,11 @@ int main(int argc, char** argv) {
             ok = bot::parse_placed(v, &p);
             if (ok) scfg.placed.push_back(p);
             serve_only = true;
+        } else if (a == "--kill-log" && (v = val())) {
+            bot::KillLogScript k;
+            ok = bot::parse_kill_log(v, &k);
+            if (ok) scfg.kill_log.push_back(k);
+            serve_only = true;
         } else if (a == "--launch-station" && (v = val())) {
             station_given = true;
             launch.auto_station = !std::strcmp(v, "auto");
@@ -645,7 +654,7 @@ int main(int argc, char** argv) {
     if (gear == 0) cfg.config &= static_cast<uint16_t>(~0x800);
     if (serve ? client_only : serve_only) {
         std::printf(serve ? "--host, --rate, --loss, --jitter, --config, --gear, --offset, --log-remote, --drop, --at, --claim and --building are client options\n"
-                          : "--bind, --start, --record, --pause-* and --placed need --serve\n");
+                          : "--bind, --start, --record, --pause-*, --placed and --kill-log need --serve\n");
         usage();
         return 1;
     }

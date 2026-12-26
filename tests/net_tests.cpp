@@ -161,6 +161,7 @@
 #include "net/cm_logic.h"
 #include "hooks/placed_keys.h"
 #include "hooks/building_logic.h"
+#include "hooks/kill_log_logic.h"
 #include "hooks/own_blasts.h"
 #include "hooks/remote_wheels_logic.h"
 #include "hooks/laser_target_logic.h"
@@ -12890,6 +12891,93 @@ void laser_target_tests() {
     // next laser case
 }
 
+void kill_log_tests() {
+    tprintf("kills for the joined pilots' debrief\n");
+    using LazyWorks::SF2Patch::hooks::LogSend;
+    using LazyWorks::SF2Patch::hooks::log_send;
+    expect(log_send(1, false) == LogSend::Everyone && log_send(2, true) == LogSend::Everyone,
+           "kill log: kills and destroyed buildings go to everyone");
+    expect(log_send(10, true) == LogSend::ShooterOnly && log_send(10, false) == LogSend::None,
+           "kill log: a building hit goes to the pilot who made it only");
+    expect(log_send(3, true) == LogSend::None && log_send(4, true) == LogSend::None && log_send(0x17, true) == LogSend::None,
+           "kill log: no other event is sent");
+    using LazyWorks::SF2Patch::hooks::log_send_to;
+    expect(log_send_to(LogSend::Everyone, 0, -1, -1) && log_send_to(LogSend::Everyone, 2, 1, -1),
+           "kill log: everyone gets a kill, whoever made it");
+    expect(!log_send_to(LogSend::Everyone, 1, 0, 1) && log_send_to(LogSend::Everyone, 0, 0, 1),
+           "kill log: the loss of a pilot's own jet goes to the others, not to that pilot");
+    expect(log_send_to(LogSend::ShooterOnly, 1, 1, -1) && !log_send_to(LogSend::ShooterOnly, 0, 1, -1) &&
+               !log_send_to(LogSend::ShooterOnly, 1, -1, -1),
+           "kill log: a building hit reaches its shooter only");
+    expect(!log_send_to(LogSend::None, 0, 0, -1), "kill log: nothing to send");
+    LazyWorks::SF2Patch::hooks::LoggedKills logged;
+    const ObjKey tank{2, 7, 1}, hall{3, 7, 1};
+    expect(logged.first(1, tank) && !logged.first(1, tank), "kill log: a kill is sent once");
+    expect(logged.first(2, hall) && !logged.first(2, hall) && logged.first(1, hall),
+           "kill log: a destroyed building is sent once, apart from kills");
+    expect(logged.first(10, hall) && logged.first(10, hall), "kill log: every building hit is sent");
+    logged.reset();
+    expect(logged.first(1, tank) && logged.first(2, hall), "kill log: a new mission starts again");
+    using LazyWorks::SF2Patch::hooks::build_log_entry;
+    int32_t e[14];
+    std::memset(e, 0x5a, sizeof(e));
+    build_log_entry(1, 0x101, 0x202, 17, 1500.5, -2000.25, e);
+    double x = 0, y = 0;
+    std::memcpy(&x, e + 8, sizeof(x));
+    std::memcpy(&y, e + 10, sizeof(y));
+    expect(e[0] == 1 && e[1] == 0x10000 && e[2] == 0x101 && e[3] == 0x202 && e[4] == 17 && e[5] == -1 && e[6] == -1 &&
+               e[7] == 0 && x == 1500.5 && y == -2000.25 && e[12] == 0 && e[13] == 0,
+           "kill log: a kill's 14 ints, the position as two doubles at +0x20 and +0x28");
+    build_log_entry(2, -1, 0x40030005, -1, 0, 0, e);
+    expect(e[0] == 0x10002 && e[1] == 0x10000 && e[2] == -1 && e[3] == 0x40030005 && e[4] == -1,
+           "kill log: a destroyed building, with no known shooter or weapon");
+    build_log_entry(10, 0x101, 0x40030005, 17, 0, 0, e);
+    expect(e[0] == 0x1000a && e[1] == 0x10000, "kill log: a building hit");
+    using LazyWorks::SF2Patch::hooks::log_weapon_to_wire;
+    const auto wired = [](uint32_t weapon, const char* name) {
+        LogEntryMsg m{};
+        log_weapon_to_wire(weapon, name, &m);
+        return m;
+    };
+    LogEntryMsg w = wired(17, "Mk82");
+    expect(w.weapon_kind == 1 && !std::strcmp(w.weapon, "Mk82") && w.gun_id == 0, "kill log: a store goes by its name");
+    w = wired(kGunWeaponBase + 40, nullptr);
+    expect(w.weapon_kind == 2 && w.gun_id == 40 && !w.weapon[0], "kill log: a gun goes by its data id");
+    expect(wired(0xffffffffu, "x").weapon_kind == 0 && wired(17, nullptr).weapon_kind == 0 && wired(17, "").weapon_kind == 0,
+           "kill log: no weapon, or a store without a name");
+    w = wired(17, "ABCDEFGHIJKLMNOPQRSTUVW");  // 23 characters
+    expect(w.weapon_kind == 1 && std::strlen(w.weapon) == 23, "kill log: a name of 23 characters fits");
+    for (const char* bad : {"ABCDEFGHIJKLMNOPQRSTUVWX", "Mk\n82", "Mk\x80", "\x7f"}) {
+        w = wired(17, bad);
+        LogEntryMsg full = w, back{};
+        full.event = 1;
+        full.victim_kind = 1;
+        uint8_t b[kWorldMaxMessage];
+        expect(w.weapon_kind == 0 && !w.weapon[0] && decode(b, encode(full, b, sizeof(b)), back) == Status::Ok,
+               "kill log: a name the wire refuses leaves the kill without a weapon");
+    }
+    {
+        bot::KillLogScript k;
+        expect(bot::parse_kill_log("G,7,1,12.5", &k) && k.kind == 2 && k.a == 7 && k.b == 1 && k.at == 12.5 &&
+                   bot::parse_kill_log("A,0,0,0", &k) && k.kind == 1 && bot::parse_kill_log("P,4,77,1", &k) && k.kind == 3,
+               "bot --kill-log A|G|P,A,B,AT_S");
+        for (const char* bad : {"", "G,7,1", "N,7,1,1", "G,65536,1,1", "G,7,65536,1", "G,7,1,-1", "G,7,1,nan", "G,7,1,1,2"}) {
+            bot::KillLogScript u;
+            u.a = 9;
+            expect(!bot::parse_kill_log(bad, &u) && u.a == 9, bad);
+        }
+        LogEntryMsg m = bot::kill_log_msg(k, 5), back{};
+        uint8_t b[kWorldMaxMessage];
+        expect(m.event == 2 && m.shooter_kind == 1 && m.shooter_a == 1 && m.shooter_b == 1 && m.victim_kind == 3 &&
+                   m.victim_a == 4 && m.victim_b == 77 && m.weapon_kind == 0 &&
+                   decode(b, encode(m, b, sizeof(b)), back) == Status::Ok,
+               "bot --kill-log P: a destroyed building, shot down by the client's seat");
+        k.kind = 2;
+        m = bot::kill_log_msg(k, -1);
+        expect(m.event == 1 && m.shooter_kind == 0, "bot --kill-log G: a kill; without a seat the shooter is unknown");
+    }
+}
+
 void building_logic_tests() {
     tprintf("showing the damage of structures\n");
     using LazyWorks::SF2Patch::hooks::PlacedShow;
@@ -24890,6 +24978,7 @@ const Group kGroups[] = {
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(placed_key_tests, 1, 0),
     LZ_GROUP(building_logic_tests, 1, 0),
+    LZ_GROUP(kill_log_tests, 1, 0),
     LZ_GROUP(guided_hit_tests, 1, 0),
     LZ_GROUP(weapon_launch_tests, 4, 0),
     LZ_GROUP(launch_state_tests, 1, 0),
