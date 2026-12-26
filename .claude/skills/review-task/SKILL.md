@@ -30,7 +30,8 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
 1. Spec check: each requirement, marked pass or fail, with evidence.
 2. Findings, graded Critical (wrong behaviour, crash, rule break), Important (likely bug, missing test or changelog), Minor (style).
    Each finding: file:line and the concrete failure scenario. No finding without a scenario.
-3. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
+3. If a wire struct or the meaning of a field changed, check that kVersion's history comment in src/net/protocol.h says so.
+4. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
 Do not edit code, commit or merge.
 ```
 
