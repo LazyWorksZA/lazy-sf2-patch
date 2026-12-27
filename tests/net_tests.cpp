@@ -9764,6 +9764,77 @@ void radar_state_tests() {
     }
     expect(needs_radar(11) && needs_radar(12) && !needs_radar(10) && !needs_radar(13) && !needs_radar(0),
            "radar: guidance types 11 and 12 need their shooter's radar");
+    expect(avatar_radar_mode(3, true) == 4, "radar: an avatar's lock counts as mode 4 while its missile guides on it");
+    bool unchanged = avatar_radar_mode(3, false) == 3;
+    for (const uint8_t mode : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{4}})
+        unchanged = unchanged && avatar_radar_mode(mode, true) == mode && avatar_radar_mode(mode, false) == mode;
+    expect(unchanged, "radar: an avatar's radar is left as sent without a lock or without such a missile");
+    {
+        int a = 0, b = 0;
+        expect(avatar_radar_whole(nullptr, &a, false, 0, 0) && avatar_radar_whole(&b, &a, false, 0, 0),
+               "radar: an avatar that was not set yet gets its whole radar");
+        expect(!avatar_radar_whole(&a, &a, false, 5000, 0) && !avatar_radar_whole(&a, &a, true, 999, 1000) &&
+                   avatar_radar_whole(&a, &a, true, 1000, 1000),
+               "radar: a set avatar only again when its target was not here, and no sooner than the next try");
+        AvatarStateMsg lock{};
+        lock.radar_mode = 3;
+        lock.target_kind = 1;
+        expect(avatar_rwr_due(lock, true, false, false) && avatar_rwr_due(lock, false, false, true) &&
+                   avatar_rwr_due(lock, false, true, false) && !avatar_rwr_due(lock, false, false, false),
+               "radar: a lock is heard when started, set late or still due, and not again");
+        AvatarStateMsg search = lock;
+        search.radar_mode = 1;
+        expect(!avatar_rwr_due(search, true, false, true) && !avatar_rwr_due(AvatarStateMsg{}, true, false, false),
+               "radar: without a lock nothing is heard");
+    }
+    {
+        const double from[3] = {100, 200, 300}, ahead[3] = {100, 1200, 300};
+        const float north[3] = {0, 500, 0};
+        const MissileAim a = missile_aim(from, north, ahead);
+        expect(std::fabs(a.range - 1000) < 1e-6 && std::fabs(a.off_deg) < 1e-6,
+               "radar missiles: dead ahead is 0 degrees off");
+        const float east[3] = {500, 0, 0};
+        expect(std::fabs(missile_aim(from, east, ahead).off_deg - 90) < 1e-6, "radar missiles: abeam is 90 degrees off");
+        const float still[3] = {};
+        expect(missile_aim(from, still, ahead).off_deg == 0 && missile_aim(from, north, from).off_deg == 0,
+               "radar missiles: no speed or no distance is 0 degrees, not NaN");
+    }
+    {
+        int m1 = 0, plane = 0;
+        RadarMissiles rm;
+        rm.add({&m1, 7, &plane, 100});
+        expect(rm.guides(&plane, 100), "radar missiles: a held one guides for its shooter and target");
+        int other = 0;
+        rm.add({&other, 8, &plane, 0xffffffffu});
+        expect(!rm.guides(&plane, 101) && !rm.guides(&other, 100) && !rm.guides(&plane, 0xffffffffu) &&
+                   !rm.guides(nullptr, 100),
+               "radar missiles: not for another target, another shooter, no target or no shooter");
+        rm.step([&](RadarMissile& m) { return m.missile != &m1; });
+        expect(!rm.guides(&plane, 100), "radar missiles: an ended one no longer guides");
+        rm.add({&m1, 7, &plane, 100});
+        rm.step([&](RadarMissile& m) {
+            if (m.missile == &m1) m.target = 102;
+            return true;
+        });
+        expect(rm.guides(&plane, 102) && !rm.guides(&plane, 100), "radar missiles: a new target is followed");
+        int m2 = 0;
+        rm.clear();
+        rm.add({&m1, 7, &plane, 100});
+        rm.add({&m2, 8, &plane, 200});
+        rm.step([&](RadarMissile& m) { return m.missile != &m1; });
+        expect(!rm.guides(&plane, 100) && rm.guides(&plane, 200),
+               "radar missiles: of two, one ends and the other still guides");
+        rm.add({&m2, 9, &plane, 201});
+        expect(rm.guides(&plane, 201) && !rm.guides(&plane, 200),
+               "radar missiles: the same missile address replaces its old entry");
+        static int many[RadarMissiles::kCap + 1];
+        for (size_t i = 0; i <= RadarMissiles::kCap; ++i)
+            rm.add({&many[i], static_cast<uint32_t>(i), &plane, static_cast<uint32_t>(1000 + i)});
+        expect(RadarMissiles::kCap == 64 && !rm.guides(&plane, 1000) && rm.guides(&plane, 1001) && rm.guides(&plane, 1064),
+               "radar missiles: 64 fit, then the oldest goes");
+        rm.clear();
+        expect(!rm.guides(&plane, 1001) && !rm.guides(&plane, 1064), "radar missiles: clear forgets all");
+    }
 }
 
 void bot_serve_tests() {
@@ -9852,6 +9923,66 @@ void bot_serve_tests() {
                    std::abs(m.wvel[1]) < 8 && std::abs(m.wvel[2] - 707) < 8,
                "loopback: ... at 50 m/s");
         expect(launch_by_ai(m), "loopback: ... marked as the AI's");
+    }
+    for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AIM-7E,1,A,0,0,4", &s.cfg.launch);
+        std::vector<uint8_t> msn(4000, 7);  // for the seats
+        expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+        s.cfg.jet_lock = true;
+        s.cfg.jet_lock_hold = hold;
+        if (!s.start()) return expect(false, "bot serve listening (--jet-lock)");
+        ServeClient c;
+        HelloMsg hello = cc_hello(0);
+        hello.world_tag = 0x55;
+        expect(c.core.start("127.0.0.1", s.port, hello, cc_client_log, test_auth()), "client start");
+        std::vector<AvatarStateMsg> states;
+        std::vector<WeaponLaunchMsg> launches;
+        AvatarStateMsg at_launch{};
+        uint8_t after = 255;  // the lowest mode seen after the launch
+        double launched_at = -1;
+        double from_launch[3] = {};  // the client, when the launch came
+        WorldPacket wp[8];
+        serve_run_for(c, 9.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                AvatarStateMsg a{};
+                WeaponLaunchMsg m{};
+                if (decode(wp[i].data, wp[i].len, a) == Status::Ok) {
+                    states.push_back(a);
+                    if (!launches.empty() && a.radar_mode < after) after = a.radar_mode;
+                } else if (decode(wp[i].data, wp[i].len, m) == Status::Ok) {
+                    launches.push_back(m);
+                    if (!states.empty()) at_launch = states.back();
+                    launched_at = ClientCore::wall_now();
+                    for (int j = 0; j < 3; ++j) from_launch[j] = c.pos[j];
+                }
+            }
+            return launched_at >= 0 && ClientCore::wall_now() - launched_at > 0.8;
+        });
+        s.finish();
+        c.core.stop();
+        Seat seat{};
+        const bool seated = !c.welcomes.empty() && seat_from_byte(c.welcomes[0].seat, &seat);
+        expect(seated && !launches.empty(), "loopback: --jet-lock: a seat and a launch");
+        if (!seated || launches.empty()) continue;
+        const WeaponLaunchMsg& m = launches.front();
+        expect(at_launch.peer == 0 && at_launch.radar_mode == 3 && at_launch.target_kind == 1 &&
+                   at_launch.target_a == seat.flight && at_launch.target_b == seat.member,
+               "loopback: --jet-lock: a lock on the client's seat before the launch");
+        const double east = from_launch[0] - m.pos[0] / 100.0, north = from_launch[1] - m.pos[1] / 100.0;
+        const double off = std::remainder(std::atan2(m.wvel[0], m.wvel[1]) - std::atan2(east, north), 2 * 3.14159265358979323846) *
+                           180 / 3.14159265358979323846;
+        expect(std::fabs(off - 20.0) < 3.0 && !launch_by_ai(m) && m.station == 0 && m.shooter_kind == 1,
+               "loopback: --jet-lock: the jet's launch leaves 20 degrees right of the client, not as the AI's");
+        if (hold == 0.0)
+            expect((after == 255 || after == 3) && !states.empty() && states.back().radar_mode == 3,
+                   "loopback: --jet-lock HOLD: the lock stays after the launch");
+        else
+            expect(after < 3, "loopback: --jet-lock SECONDS: the lock is dropped after the launch");
     }
     {  // a start position, and a 1 s pause 2 s after the jet starts
         ServeRun s;
@@ -14779,6 +14910,34 @@ void bot_base_tests() {
                "bot --radar-mode: up to four with --serve, and nothing to say without it");
         expect(bot::radar_mode_error(1, false) != nullptr, "bot --radar-mode is for a host, not a client");
         expect(bot::radar_mode_error(5, true) != nullptr, "bot --radar-mode: a fifth is refused");
+        {
+            double hold = 7, secs = 7;
+            expect(bot::parse_jet_lock("HOLD", &hold) && hold == 0 && bot::parse_jet_lock("4.5", &secs) && secs == 4.5,
+                   "bot --jet-lock HOLD or SECONDS");
+            for (const char* bad : {"", "0", "-1", "hold", "HOLD ", "x", "4s", "4,5", "inf", "nan"}) {
+                double u = 7;
+                expect(!bot::parse_jet_lock(bad, &u) && u == 7, bad);
+            }
+            expect(!bot::jet_lock_error(false, false) && !bot::jet_lock_error(true, true) &&
+                       bot::jet_lock_error(true, false) != nullptr,
+                   "bot --jet-lock is for a host, not a client");
+            // hold, the launches' period (0: no --launch)
+            expect(bot::jet_lock_error(true, true, 17, 20) != nullptr && bot::jet_lock_error(true, true, 30, 20) != nullptr &&
+                       !bot::jet_lock_error(true, true, 16.9, 20) && !bot::jet_lock_error(true, true, 0, 2) &&
+                       !bot::jet_lock_error(true, true, 30, 0),
+                   "bot --jet-lock SECONDS: refused when the lock would never drop between launches");
+            uint16_t a = 9, b = 9;
+            bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
+            expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");
+            bot::bot_jet_key(false, seat_of(1, 2), 5, 3, &a, &b);
+            expect(a == 5 && b == 3, "bot: without a lobby, host_member of the slot");
+            // hold 0: HOLD; launches every 20 s.
+            expect(bot::jet_locked(-1, 0, 20) && bot::jet_locked(0, 0, 20) && bot::jet_locked(19, 0, 20),
+                   "bot --jet-lock HOLD: always locked");
+            expect(bot::jet_locked(-1, 5, 20) && bot::jet_locked(0, 5, 20) && bot::jet_locked(4.9, 5, 20) &&
+                       !bot::jet_locked(5, 5, 20) && !bot::jet_locked(16.9, 5, 20) && bot::jet_locked(17, 5, 20),
+                   "bot --jet-lock 5: dropped 5 s after a launch, back 3 s before the next");
+        }
         expect(!bot::launch_shooter_error(true, true, true) && !bot::launch_shooter_error(false, false, false),
                "bot --launch-shooter: fine with --serve and --launch, and nothing to say without it");
         expect(bot::launch_shooter_error(true, false, true) != nullptr, "bot --launch-shooter needs --launch");

@@ -757,6 +757,8 @@ bool pilot_look_read(void* player, float* yaw, float* pitch);
 /// <summary>A received JetFrame's animation inputs onto that peer's avatar (kept for its refresh; with no avatar yet only
 /// kept). Never applied to our own jet.</summary>
 void world_frame_apply(const net::JetFrame& f, void* avatar);
+/// <summary>The avatar is handed back: a retake gets its peer's whole radar again.</summary>
+void world_avatar_radar_forget(const void* avatar);
 /// <summary>A peer left: its next state is applied as new (the RWR hears its lock again).</summary>
 void world_avatar_forget(int peer);
 /// <summary>A session starts or ends: our own state is sent again in full, and every peer's applied as new.</summary>
@@ -769,6 +771,8 @@ void* client_avatar_object(int peer);
 bool world_key_of_object(uint32_t id, uint8_t* kind, uint16_t* a, uint16_t* b);
 /// <summary>The object a key names here (and its id), or null.</summary>
 void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id);
+/// <summary>The aircraft or ground object with this id here, or null.</summary>
+void* world_object_of_id(uint32_t id);
 /// <summary>No v11 stream key (world_key_of).</summary>
 inline constexpr uint16_t kNoWorldKey = 0xffff;
 /// <summary>
@@ -941,6 +945,16 @@ void radar_states_client_tick(double now);
 void radar_states_hand_back();
 /// <summary>radar_lock.cpp: forgets everything, writing to no radar (each mission start and session end).</summary>
 void radar_states_reset();
+/// <summary>radar_missiles.cpp, game thread: a player's live missile here that needs its shooter's radar (guidance
+/// types 11 and 12); weapon names it in the log.</summary>
+void radar_missile_note(void* missile, const char* weapon);
+/// <summary>radar_missiles.cpp, once per simulation step: reads them again, forgets the ended ones and logs.</summary>
+void radar_missiles_tick(double now);
+/// <summary>radar_missiles.cpp: true if a live missile shot by this avatar is on the object with id target.</summary>
+bool radar_missile_guides(const void* avatar, uint32_t target);
+/// <summary>world_sync.cpp: an aircraft's radar stage (the mode, for 2..4) and lock target id (0xffffffff none).
+/// False if not readable.</summary>
+bool world_object_radar(const void* obj, int* stage, uint32_t* target);
 /// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
 /// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
 /// already as high, -1 not found).</summary>

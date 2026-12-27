@@ -1,6 +1,7 @@
 #pragma once
 // Which states of the AI's radars the host sends, and what a joined PC holds them at.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -13,6 +14,21 @@ namespace LazyWorks::SF2Patch::net {
 
 /// <summary>Command and semi-active missiles guide only while their shooter's radar has the lock.</summary>
 inline bool needs_radar(int guidance_type) { return guidance_type == 11 || guidance_type == 12; }
+
+/// <summary>The mode an avatar's radar is set to for the one its player sent (at most 3): 4 while a live missile of
+/// theirs guides on the locked target.</summary>
+inline uint8_t avatar_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
+
+/// <summary>Whether an avatar's whole radar is set again: it is another object than the one set last, or the lock's
+/// target was not here and its next try is due.</summary>
+inline bool avatar_radar_whole(const void* set_to, const void* avatar, bool unresolved, uint64_t now_ms, uint64_t retry_ms) {
+    return set_to != avatar || (unresolved && now_ms >= retry_ms);
+}
+/// <summary>Whether the lock's target is to hear the lock: once for a new one, and for an avatar that was not set yet or
+/// whose target was not here before.</summary>
+inline bool avatar_rwr_due(const AvatarStateMsg& m, bool new_avatar, bool lock_started, bool still_due) {
+    return m.radar_mode == 3 && m.target_kind != 0 && (new_avatar || lock_started || still_due);
+}
 
 struct RadarState {
     uint8_t mode = 0;  // 0 off, 1 search, 2 track, 3 lock, 4 launch
@@ -143,6 +159,65 @@ private:
         RadarState state;
     };
     std::unordered_map<uint64_t, Held> held_;
+};
+
+/// <summary>The distance from a missile to its target and the angle its velocity is off the direction to it.</summary>
+struct MissileAim {
+    double range = 0, off_deg = 0;  // m, degrees (0 for a missile that does not move)
+};
+inline MissileAim missile_aim(const double* from, const float* vel, const double* to) {
+    double dot = 0, v2 = 0, d2 = 0;
+    for (int i = 0; i < 3; ++i) {
+        const double d = to[i] - from[i];
+        dot += d * vel[i];
+        v2 += static_cast<double>(vel[i]) * vel[i];
+        d2 += d * d;
+    }
+    const double len = std::sqrt(v2 * d2);
+    return {std::sqrt(d2), len > 0 ? std::acos(std::clamp(dot / len, -1.0, 1.0)) * 180.0 / 3.14159265358979323846 : 0};
+}
+
+/// <summary>A live missile on this PC, of a player, that needs its shooter's radar.</summary>
+struct RadarMissile {
+    const void* missile = nullptr;
+    uint32_t id = 0;
+    const void* shooter = nullptr;
+    uint32_t target = 0xffffffffu;  // as the missile has it now
+    /// <summary>Only for the log.</summary>
+    struct Log {
+        uint32_t launch_target = 0xffffffffu;
+        char weapon[24] = {};
+        double start = 0, next_line = 0;  // game seconds
+        MissileAim aim{-1, 0};            // to the launch target, as last read; range -1: not yet
+        bool was_guiding = false, lost = false, traced = false;
+    } log;
+};
+
+/// <summary>Held so that an avatar's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
+class RadarMissiles {
+public:
+    static constexpr size_t kCap = 64;
+    /// <summary>The same missile address replaces its old entry; when full the oldest goes.</summary>
+    void add(const RadarMissile& m) {
+        std::erase_if(held_, [&](const RadarMissile& o) { return o.missile == m.missile; });
+        if (held_.size() == kCap) held_.erase(held_.begin());
+        held_.push_back(m);
+    }
+    /// <summary>True if a held missile of that shooter has that target.</summary>
+    bool guides(const void* shooter, uint32_t target) const {
+        if (!shooter || target == 0xffffffffu) return false;
+        return std::any_of(held_.begin(), held_.end(),
+                           [&](const RadarMissile& m) { return m.shooter == shooter && m.target == target; });
+    }
+    void clear() { held_.clear(); }
+    /// <summary>bool read(RadarMissile&) refreshes an entry; false: that missile ended.</summary>
+    template <class Read>
+    void step(Read read) {
+        std::erase_if(held_, [&](RadarMissile& m) { return !read(m); });
+    }
+
+private:
+    std::vector<RadarMissile> held_;
 };
 
 }  // namespace LazyWorks::SF2Patch::net

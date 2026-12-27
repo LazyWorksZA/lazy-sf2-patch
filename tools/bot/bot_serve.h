@@ -76,6 +76,10 @@ struct ServeConfig {
     /// <summary>The jet's controls (throttle, engines) sent as the host's AvatarState (peer 0) to a welcomed client,
     /// on change, from the client's Welcome on.</summary>
     JetScript jet = JetScript::None;
+    /// <summary>--jet-lock: the jet's AvatarState has its radar locked on the client's seat from the Welcome on
+    /// (jet_locked, hold 0: HOLD), and its scripted launches leave 20 degrees right of the client's jet.</summary>
+    bool jet_lock = false;
+    double jet_lock_hold = 0;
     /// <summary>--hit: a scripted gun hit (HitApply, 20 kJ kinetic) on the key every `every` seconds of host time
     /// from the client's Welcome on, as if the bot's jet (shooter key: its seat in the same slot) had hit it.</summary>
     bool hit = false;

@@ -216,7 +216,14 @@ struct Serve {
         }
     }
 
-    // --jet: the host's AvatarState (peer 0) from the client's Welcome on, sent on change as the mod's owner rule does.
+    void jet_key(uint16_t slot, uint16_t* a, uint16_t* b) {
+        bot_jet_key(cfg.lobby, cfg.lobby ? core.host_seat() : -1, slot, cfg.host_member, a, b);
+    }
+
+    // --jet, --jet-lock: the host's AvatarState (peer 0) from the client's Welcome on, sent on change as the mod's owner
+    // rule does.
+    double jet_launch_t = -1;  // --jet-lock: the newest scripted launch of the jet
+    bool jet_no_seat = false;
     double jet_t0 = -1, jet_sent_at = 0;
     bool jet_have = false;
     AvatarStateMsg jet_last{};
@@ -225,6 +232,8 @@ struct Serve {
         if (!c.on) {
             jet_t0 = -1;
             jet_have = false;
+            jet_launch_t = -1;
+            jet_no_seat = false;
             return;
         }
         if (jet_t0 < 0) jet_t0 = host_t;
@@ -232,7 +241,21 @@ struct Serve {
         AvatarStateMsg m{};
         jet_script_at(cfg.jet, host_t - jet_t0, &thr, &m.engines, &m.guns);
         m.throttle = throttle_to_wire(thr);
-        m.engine_count = 8;  // the script switches all of them
+        m.engine_count = cfg.jet != JetScript::None ? 8 : 0;  // the script switches all of them
+        if (cfg.jet_lock) {
+            uint16_t a = 0, b = 0;
+            if (!seat_key(core.seat_for(c.world_tag), &a, &b)) {
+                if (!jet_no_seat) say("bot serve: jet radar: the client has no seat, so no lock");
+                jet_no_seat = true;
+            } else if (jet_locked(jet_launch_t < 0 ? -1 : host_t - jet_launch_t, cfg.jet_lock_hold, cfg.launch.every)) {
+                m.radar_mode = 3;
+                m.target_kind = static_cast<uint8_t>(KeyKind::Aircraft);
+                m.target_a = a;
+                m.target_b = b;
+            } else {
+                m.radar_mode = 1;
+            }
+        }
         if (jet_have && !avatar_state_due(jet_last, m, host_t - jet_sent_at)) return;
         m.peer = 0;
         m.seq = ++jet_seq;
@@ -244,6 +267,9 @@ struct Serve {
             throttle_moved(jet_last.throttle, m.throttle))
             say("bot serve: jet controls: throttle %u/255, engines 0x%02x, guns %u at +%.1f s",
                 static_cast<unsigned>(m.throttle), static_cast<unsigned>(m.engines), static_cast<unsigned>(m.guns),
+                host_t - jet_t0);
+        if (cfg.jet_lock && m.radar_mode != (jet_have ? jet_last.radar_mode : 0))
+            say("bot serve: jet radar: %s at +%.1f s", m.radar_mode == 3 ? "locked on the client's jet" : "lock dropped",
                 host_t - jet_t0);
         jet_last = m;
         jet_have = true;
@@ -270,8 +296,7 @@ struct Serve {
         m.target_a = cfg.hit_a;
         m.target_b = cfg.hit_b;
         m.shooter_kind = 1;
-        m.shooter_a = shooter_slot(true, cfg.hit_kind, cfg.hit_a);
-        m.shooter_b = static_cast<uint16_t>(cfg.host_member);
+        jet_key(shooter_slot(true, cfg.hit_kind, cfg.hit_a), &m.shooter_a, &m.shooter_b);
         m.slot = 4;
         m.energy_100j = hit_energy_to_wire(20000.0);
         const int16_t from[3] = {0, -300, 0}, to[3] = {0, 100, 0};  // 3 m behind to 1 m ahead of the jet's centre
@@ -450,16 +475,23 @@ struct Serve {
         }
         if (host_t < launch_next) return;
         launch_next += cfg.launch.every;
-        if (cfg.launch.shooter.on && !c.got_state) return;  // nothing to point at yet
+        const bool aimed = cfg.jet_lock && !cfg.launch.shooter.on;
+        if ((cfg.launch.shooter.on || aimed) && !c.got_state) return;  // nothing to point at yet
         const Flight::Sample f = flight.sample();
         LaunchScript l = cfg.launch;
-        l.shooter_b = static_cast<uint16_t>(cfg.host_member);
+        jet_key(cfg.launch.shooter_a, &l.shooter_a, &l.shooter_b);
         ++launch_seq;
+        // --jet-lock: off the client, so that a missile that does not guide visibly misses.
+        constexpr double kOffRight = 20.0 * kPi / 180.0;
         const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t, c.last_pos)
+                                  : aimed      ? aimed_launch(l, launch_seq, host_t, f.pos, c.last_pos, kSpeed, kOffRight)
                                                : scripted_launch(l, launch_seq, host_t, f.pos, f.vel, f.ang[1]);
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
-        if (n && core.send_world(c.slot, c.gen, buf, n, true)) ++res.launches_sent;
+        if (n && core.send_world(c.slot, c.gen, buf, n, true)) {
+            ++res.launches_sent;
+            if (!l.shooter.on) jet_launch_t = host_t;
+        }
         const char at[3] = {key_letter(m.target_kind), ' ', '\0'};
         say("bot serve: scripted launch %u: %s%s at %s%u.%u", static_cast<unsigned>(res.launches_sent), m.weapon,
             cfg.launch.guided ? " (guided)" : "", m.target_kind ? at : "none ",
@@ -1090,7 +1122,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         if (cfg.lobby) sv.lobby_tick(wall);
         if (!cfg.world.empty() || !cfg.world_events.empty() || !cfg.placed.empty() || !cfg.kill_log.empty())
             sv.world_tick();
-        if (cfg.jet != JetScript::None) sv.jet_tick();
+        if (cfg.jet != JetScript::None || cfg.jet_lock) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
         if (cfg.launch.on) sv.launch_tick();
         if (!cfg.radar.empty()) sv.radar_tick();
