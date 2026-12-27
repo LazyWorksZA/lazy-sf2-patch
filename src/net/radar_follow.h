@@ -1,6 +1,7 @@
 #pragma once
 // Which states of the AI's radars the host sends, and what a joined PC holds them at.
 #include <algorithm>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <unordered_map>
@@ -160,21 +161,39 @@ private:
     std::unordered_map<uint64_t, Held> held_;
 };
 
+/// <summary>The distance from a missile to its target and the angle its velocity is off the direction to it.</summary>
+struct MissileAim {
+    double range = 0, off_deg = 0;  // m, degrees (0 for a missile that does not move)
+};
+inline MissileAim missile_aim(const double* from, const float* vel, const double* to) {
+    double dot = 0, v2 = 0, d2 = 0;
+    for (int i = 0; i < 3; ++i) {
+        const double d = to[i] - from[i];
+        dot += d * vel[i];
+        v2 += static_cast<double>(vel[i]) * vel[i];
+        d2 += d * d;
+    }
+    const double len = std::sqrt(v2 * d2);
+    return {std::sqrt(d2), len > 0 ? std::acos(std::clamp(dot / len, -1.0, 1.0)) * 180.0 / 3.14159265358979323846 : 0};
+}
+
 /// <summary>A live missile on this PC, of a player, that needs its shooter's radar.</summary>
 struct RadarMissile {
     const void* missile = nullptr;
     uint32_t id = 0;
     const void* shooter = nullptr;
     uint32_t target = 0xffffffffu;  // as the missile has it now
-    // For the log.
-    uint32_t launch_target = 0xffffffffu;
-    char weapon[24] = {};
-    double start = 0, next_line = 0;  // game seconds
-    double range = -1, off_deg = 0;   // to the launch target, as last read; -1: not yet
-    bool was_guiding = false, lost = false, traced = false;
+    /// <summary>Only for the log.</summary>
+    struct Log {
+        uint32_t launch_target = 0xffffffffu;
+        char weapon[24] = {};
+        double start = 0, next_line = 0;  // game seconds
+        MissileAim aim{-1, 0};            // to the launch target, as last read; range -1: not yet
+        bool was_guiding = false, lost = false, traced = false;
+    } log;
 };
 
-/// <summary>Those missiles.</summary>
+/// <summary>Held so that an avatar's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
 class RadarMissiles {
 public:
     static constexpr size_t kCap = 64;

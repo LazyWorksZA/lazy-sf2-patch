@@ -9788,6 +9788,18 @@ void radar_state_tests() {
                "radar: without a lock nothing is heard");
     }
     {
+        const double from[3] = {100, 200, 300}, ahead[3] = {100, 1200, 300};
+        const float north[3] = {0, 500, 0};
+        const MissileAim a = missile_aim(from, north, ahead);
+        expect(std::fabs(a.range - 1000) < 1e-6 && std::fabs(a.off_deg) < 1e-6,
+               "radar missiles: dead ahead is 0 degrees off");
+        const float east[3] = {500, 0, 0};
+        expect(std::fabs(missile_aim(from, east, ahead).off_deg - 90) < 1e-6, "radar missiles: abeam is 90 degrees off");
+        const float still[3] = {};
+        expect(missile_aim(from, still, ahead).off_deg == 0 && missile_aim(from, north, from).off_deg == 0,
+               "radar missiles: no speed or no distance is 0 degrees, not NaN");
+    }
+    {
         int m1 = 0, plane = 0;
         RadarMissiles rm;
         rm.add({&m1, 7, &plane, 100});
@@ -14909,6 +14921,16 @@ void bot_base_tests() {
             expect(!bot::jet_lock_error(false, false) && !bot::jet_lock_error(true, true) &&
                        bot::jet_lock_error(true, false) != nullptr,
                    "bot --jet-lock is for a host, not a client");
+            // hold, the launches' period (0: no --launch)
+            expect(bot::jet_lock_error(true, true, 17, 20) != nullptr && bot::jet_lock_error(true, true, 30, 20) != nullptr &&
+                       !bot::jet_lock_error(true, true, 16.9, 20) && !bot::jet_lock_error(true, true, 0, 2) &&
+                       !bot::jet_lock_error(true, true, 30, 0),
+                   "bot --jet-lock SECONDS: refused when the lock would never drop between launches");
+            uint16_t a = 9, b = 9;
+            bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
+            expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");
+            bot::bot_jet_key(false, seat_of(1, 2), 5, 3, &a, &b);
+            expect(a == 5 && b == 3, "bot: without a lobby, host_member of the slot");
             // hold 0: HOLD; launches every 20 s.
             expect(bot::jet_locked(-1, 0, 20) && bot::jet_locked(0, 0, 20) && bot::jet_locked(19, 0, 20),
                    "bot --jet-lock HOLD: always locked");

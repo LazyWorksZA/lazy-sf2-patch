@@ -97,7 +97,8 @@ void usage() {
         "to MODE (1 search, 2 track, 3 lock, 4 launch) every 10 s, at the client's jet (mode 1: no target), and 5 s\n"
         "later to off.\n"
         "--jet-lock HOLD|SECONDS (--serve, --serve-lobby) locks the radar of the bot's jet on the client's seat from the\n"
-        "Welcome on. SECONDS drops the lock that long after each --launch and has it back 3 s before the next one. The\n"
+        "Welcome on. SECONDS (under the --launch period less 3 s) drops the lock that long after each --launch and has it\n"
+        "back 3 s before the next one. The\n"
         "jet's --launch then leaves 20 degrees right of the client, so a missile that does not guide visibly misses.\n"
         "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
@@ -703,7 +704,8 @@ int main(int argc, char** argv) {
         usage();
         return 1;
     }
-    if (const char* why = bot::jet_lock_error(scfg.jet_lock, serve)) {
+    if (const char* why = bot::jet_lock_error(scfg.jet_lock, serve, scfg.jet_lock_hold,
+                                              launch.on ? launch.every : 0)) {
         std::printf("%s\n", why);
         usage();
         return 1;

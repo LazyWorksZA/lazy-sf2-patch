@@ -604,6 +604,12 @@ inline bool seat_key(int seat, uint16_t* a, uint16_t* b) {
     *b = st.member;
     return true;
 }
+/// <summary>The key of the bot's own jet: in a lobby its seat's, else host_member of `slot`.</summary>
+inline void bot_jet_key(bool lobby, int host_seat, uint16_t slot, int host_member, uint16_t* a, uint16_t* b) {
+    if (lobby && seat_key(host_seat, a, b)) return;
+    *a = slot;
+    *b = static_cast<uint16_t>(host_member);
+}
 /// <summary>One radar's record: on, in its mode, at the client's seat (-1: none; a search has no target); or off.
 /// </summary>
 inline net::RadarStateRec radar_record(const RadarScript& r, bool on, int seat) {
@@ -621,6 +627,8 @@ inline const char* radar_mode_error(size_t count, bool serve) {
     if (count > kRadarScripts) return "--radar-mode can be given up to 4 times";
     return !count || serve ? nullptr : "--radar-mode needs --serve or --serve-lobby";
 }
+/// <summary>--jet-lock SECONDS: the dropped lock is back this long before the next launch.</summary>
+inline constexpr double kJetLockBefore = 3.0;
 /// <summary>--jet-lock HOLD|SECONDS: hold 0 is HOLD.</summary>
 inline bool parse_jet_lock(const char* s, double* hold) {
     if (!std::strcmp(s, "HOLD")) {
@@ -633,13 +641,16 @@ inline bool parse_jet_lock(const char* s, double* hold) {
     return true;
 }
 /// <summary>Why --jet-lock cannot be used as given, or null.</summary>
-inline const char* jet_lock_error(bool on, bool serve) {
-    return !on || serve ? nullptr : "--jet-lock needs --serve or --serve-lobby";
+inline const char* jet_lock_error(bool on, bool serve, double hold = 0, double every = 0) {
+    if (!on) return nullptr;
+    if (!serve) return "--jet-lock needs --serve or --serve-lobby";
+    return hold > 0 && every > 0 && hold >= every - kJetLockBefore
+               ? "--jet-lock SECONDS must be under the --launch period less 3 s, or the lock never drops"
+               : nullptr;
 }
 /// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
 inline bool jet_locked(double since_launch, double hold, double every) {
-    constexpr double kLockBefore = 3.0;  // back this long before the next launch
-    return since_launch < 0 || hold <= 0 || since_launch < hold || since_launch >= every - kLockBefore;
+    return since_launch < 0 || hold <= 0 || since_launch < hold || since_launch >= every - kJetLockBefore;
 }
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
 inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {

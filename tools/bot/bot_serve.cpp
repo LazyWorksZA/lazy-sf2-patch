@@ -216,11 +216,8 @@ struct Serve {
         }
     }
 
-    // The key of the bot's jet: in a lobby its seat's, else host_member of `slot`.
     void jet_key(uint16_t slot, uint16_t* a, uint16_t* b) {
-        if (cfg.lobby && seat_key(core.host_seat(), a, b)) return;
-        *a = slot;
-        *b = static_cast<uint16_t>(cfg.host_member);
+        bot_jet_key(cfg.lobby, cfg.lobby ? core.host_seat() : -1, slot, cfg.host_member, a, b);
     }
 
     // --jet, --jet-lock: the host's AvatarState (peer 0) from the client's Welcome on, sent on change as the mod's owner
