@@ -24,7 +24,7 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 - **Change the state:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-label "..." --remove-label "..."`
 - **Blocking:** GitHub's issue dependencies: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<n>/dependencies/blocked_by -F issue_id=<id>`. `<id>` is the blocker's database id (`gh api repos/LazyWorksZA/lazy-sf2-recon/issues/<blocker> --jq .id`), not its number.
 - **Correct a brief:** edit the brief's comment itself, so that the ticket holds one version of each number. If the body or a later comment disagrees with the brief, the newest text wins; fix the brief before you start.
-- **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met.
+- **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met. Then update the ticket's row in the pinned issue "Roadmap" and every "Waits for" that names it, and the milestone's description if the order or a blocker changed.
 - A ticket belongs to the session working on it. Add your findings to another session's ticket as a comment; don't rewrite its body.
 - In this public repo's commits, code and changelog, don't refer to an issue by a bare `#<n>`: it would link to this repo.
 
