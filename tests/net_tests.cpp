@@ -57,6 +57,7 @@
 #include "acmi/terrain_texture.h"
 #include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
+#include "net/radar_follow.h"
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
@@ -9461,6 +9462,274 @@ void launch_relay_tests() {
     host.stop();
 }
 
+// The host's AI radars as a test sees them, and what RadarWatch sent.
+struct WatchedRadars {
+    std::vector<std::pair<ObjKey, RadarState>> live;
+    std::vector<std::pair<std::vector<RadarStateRec>, uint8_t>> parts;
+    int reads = 0;
+    bool queue = true;
+    auto send() {
+        return [this](const RadarStateRec* r, size_t n, uint8_t flags) {
+            if (queue) parts.push_back({{r, r + n}, flags});
+            return queue;
+        };
+    }
+    /// The records of the parts sent since the last call.
+    std::vector<RadarStateRec> step(RadarWatch& w, double now) {
+        parts.clear();
+        w.step(
+            now,
+            [this](auto visit) {
+                ++reads;
+                for (const auto& [key, state] : live) visit(key, state);
+            },
+            send());
+        return records();
+    }
+    std::vector<RadarStateRec> records() const {
+        std::vector<RadarStateRec> all;
+        for (const auto& [r, flags] : parts) all.insert(all.end(), r.begin(), r.end());
+        return all;
+    }
+};
+
+void radar_state_tests() {
+    tprintf("the states of the AI radars\n");
+    {
+        RadarStateRec r[kRadarStatesMax]{};
+        r[0] = {2, 0x0102, 0x0304, 4, 1, 0x0506, 0x0708};
+        for (size_t i = 1; i < kRadarStatesMax; ++i)
+            r[i] = {3, static_cast<uint16_t>(i), 1, 1, 0, 0, 0};
+        uint8_t buf[1024];
+        RadarStatesHead h{};
+        const RadarStateRec* got = nullptr;
+        const size_t one = encode_radar_states(r, 1, kRadarFullList, buf, sizeof(buf));
+        expect(sizeof(RadarStatesHead) == 6 && sizeof(RadarStateRec) == 11 && one == 17 &&
+                   peek_world_type(buf, one) == 51 && decode_radar_states(buf, one, h, &got) == Status::Ok &&
+                   h.count == 1 && h.flags == kRadarFullList && got[0].radar_kind == 2 && got[0].radar_a == 0x0102 &&
+                   got[0].radar_b == 0x0304 && got[0].mode == 4 && got[0].target_kind == 1 && got[0].target_a == 0x0506 &&
+                   got[0].target_b == 0x0708,
+               "radar states wire: one radar, every field");
+        const size_t all = encode_radar_states(r, kRadarStatesMax, 0, buf, sizeof(buf));
+        expect(all == 6 + 80 * 11 && decode_radar_states(buf, all, h, &got) == Status::Ok && h.count == 80 &&
+                   h.flags == 0 && std::memcmp(got, r, sizeof(r)) == 0,
+               "radar states wire: 80 radars");
+        const size_t none = encode_radar_states(nullptr, 0, kRadarFullList, buf, sizeof(buf));
+        expect(none == 6 && decode_radar_states(buf, none, h, &got) == Status::Ok && h.count == 0 &&
+                   h.flags == kRadarFullList,
+               "radar states wire: an empty full list");
+    }
+    {
+        const RadarStateRec good{1, 1, 0, 3, 3, 4, 7};
+        uint8_t buf[1024] = {};
+        RadarStatesHead h{};
+        const RadarStateRec* got = nullptr;
+        const size_t n = encode_radar_states(&good, 1, 0, buf, sizeof(buf));
+        expect(decode_radar_states(buf, n - 1, h, &got) == Status::BadLength &&
+                   decode_radar_states(buf, n + 1, h, &got) == Status::BadLength,
+               "radar states wire: one byte short or long is refused");
+        buf[offsetof(RadarStatesHead, count)] = 81;
+        expect(decode_radar_states(buf, 6 + 81 * 11, h, &got) != Status::Ok, "radar states wire: 81 radars are refused");
+        const auto refused = [&](RadarStateRec r) {
+            const size_t len = encode_radar_states(&r, 1, 0, buf, sizeof(buf));
+            return decode_radar_states(buf, len, h, &got) != Status::Ok;
+        };
+        RadarStateRec a = good, b = good, c = good, d = good, e = good;
+        a.radar_kind = 0;
+        b.radar_kind = 4;
+        c.mode = 5;
+        d.target_kind = 4;
+        e.target_kind = 0;
+        e.mode = 0;
+        expect(refused(a) && refused(b), "radar states wire: a radar of kind 0 or 4 is refused");
+        expect(refused(c), "radar states wire: mode 5 is refused");
+        expect(refused(d) && !refused(e), "radar states wire: a target of kind 4 is refused, kind 0 is none");
+    }
+    {  // through the real cores, in order with a launch sent right after it
+        HostCore host;
+        host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return expect(false, "host core running");
+        host.set_host_time(1000.0);
+        ServeClient c;
+        bool joined = false, sent = false;
+        uint8_t slot = 0;
+        uint32_t gen = 0;
+        std::vector<int> got;
+        expect(c.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && got.size() < 2;) {
+            HostEvent ev[16];
+            const size_t n = host.poll(ev, 16);
+            for (size_t i = 0; i < n; ++i) {
+                const HostEvent& e = ev[i];
+                MsgType t{};
+                if (e.kind != HostEvent::Message || peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+                host.set_welcomed(e.slot, e.gen, true);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(e.slot + 1);
+                w.host_game_time = 1000.0;
+                uint8_t b[sizeof(w)];
+                host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+                joined = true;
+                slot = e.slot;
+                gen = e.gen;
+            }
+            c.step();
+            if (joined && !sent && !c.welcomes.empty()) {
+                const RadarStateRec r{2, 12, 3, 4, 1, 1, 0};
+                uint8_t b[512];
+                host.send_world(slot, gen, b, encode_radar_states(&r, 1, 0, b, sizeof(b)), true);
+                WeaponLaunchMsg m{};
+                host.send_world(slot, gen, b, encode(m, b, sizeof(b)), true);
+                sent = true;
+            }
+            WorldPacket wp[8];
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) got.push_back(peek_world_type(wp[i].data, wp[i].len));
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        expect(joined && got == std::vector<int>{51, static_cast<int>(WorldType::WeaponLaunch)},
+               "loopback: RadarStates reaches the client's world queue before the launch sent after it");
+        c.core.stop();
+        host.stop();
+    }
+    const ObjKey site{2, 12, 3}, jet{1, 1, 0}, wing{1, 1, 1};
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.live = {{site, {1, {}}}, {wing, {0, jet}}};
+        auto r = s.step(w, 1.0);
+        expect(r.size() == 1 && r[0].radar_kind == 2 && r[0].radar_a == 12 && r[0].radar_b == 3 && r[0].mode == 1 &&
+                   r[0].target_kind == 0,
+               "radar watch: a radar in mode 1 is sent; a new one that is off is not");
+        expect(s.step(w, 2.0).empty() && s.parts.empty(), "radar watch: the same state sends nothing");
+        s.live[0].second = {3, jet};
+        r = s.step(w, 3.0);
+        expect(r.size() == 1 && r[0].mode == 3 && r[0].target_kind == 1 && r[0].target_a == 1 && r[0].target_b == 0 &&
+                   s.step(w, 4.0).empty(),
+               "radar watch: a new mode is sent once");
+        s.live[0].second.target = wing;
+        r = s.step(w, 5.0);
+        expect(r.size() == 1 && r[0].target_b == 1 && s.step(w, 6.0).empty(), "radar watch: a new target is sent once");
+        s.live[0].second.mode = 4;
+        r = s.step(w, 7.0);
+        expect(r.size() == 1 && r[0].mode == 4, "radar watch: mode 4 is sent as 4");
+        s.live[0].second = {};
+        r = s.step(w, 8.0);
+        expect(r.size() == 1 && r[0].mode == 0 && s.step(w, 9.0).empty(), "radar watch: a radar switched off is sent once");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.live = {{site, {1, {}}}};
+        s.step(w, 10.0);
+        s.live[0].second.mode = 3;
+        expect(s.step(w, 10.05).empty() && s.reads == 1, "radar watch: two steps 0.05 s apart read once");
+        expect(s.step(w, 10.11).size() == 1 && s.reads == 2, "radar watch: after 0.1 s it reads again");
+        s.live[0].second.mode = 4;
+        expect(s.step(w, 2.0).size() == 1 && s.reads == 3, "radar watch: a clock that goes back starts again");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.live = {{site, {3, jet}}, {wing, {0, {}}}};
+        s.step(w, 1.0);
+        s.live.clear();
+        auto r = s.step(w, 2.0);
+        expect(r.size() == 1 && r[0].radar_kind == 2 && r[0].radar_a == 12 && r[0].mode == 0 && r[0].target_kind == 0,
+               "radar watch: a radar that is gone is sent as off");
+        expect(s.step(w, 3.0).empty(), "radar watch: ... once; one that was off and goes away sends nothing");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        for (uint16_t i = 0; i < 200; ++i) s.live.push_back({{2, i, 0}, {1, {}}});
+        s.step(w, 1.0);
+        expect(s.parts.size() == 3 && s.parts[0].first.size() == 80 && s.parts[1].first.size() == 80 &&
+                   s.parts[2].first.size() == 40 && !s.parts[0].second && !s.parts[2].second,
+               "radar watch: 200 changes give parts of 80, 80 and 40");
+        expect(s.step(w, 2.0).empty(), "radar watch: ... all of them noted as sent");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.live = {{site, {3, jet}}};
+        s.queue = false;
+        s.step(w, 1.0);
+        s.queue = true;
+        expect(s.step(w, 2.0).size() == 1, "radar watch: a state that was not sent goes out at the next step");
+        s.live.clear();
+        s.queue = false;
+        s.step(w, 3.0);
+        s.queue = true;
+        const auto r = s.step(w, 4.0);
+        expect(r.size() == 1 && r[0].mode == 0 && s.step(w, 5.0).empty(), "radar watch: an end that was not sent is not lost");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.live = {{site, {4, jet}}};
+        w.before_launch(site, s.live[0].second, s.send());
+        auto r = s.records();
+        expect(r.size() == 1 && r[0].mode == 4 && r[0].radar_a == 12 && r[0].target_a == 1,
+               "radar watch: before a launch the change goes out at once");
+        expect(s.step(w, 1.0).empty(), "radar watch: ... and the next step does not send it again");
+        s.parts.clear();
+        w.before_launch(site, s.live[0].second, s.send());
+        w.before_launch(wing, {}, s.send());
+        expect(s.parts.empty(), "radar watch: before a launch nothing goes out without a change");
+    }
+    {
+        RadarWatch w;
+        WatchedRadars s;
+        s.parts.clear();
+        w.full_list(s.send());
+        expect(s.parts.size() == 1 && s.parts[0].first.empty() && s.parts[0].second == kRadarFullList,
+               "radar watch: the full list of nothing is one empty part");
+        for (uint16_t i = 0; i < 100; ++i) s.live.push_back({{2, i, 0}, {1, {}}});
+        s.live.push_back({wing, {0, {}}});
+        s.step(w, 1.0);
+        s.parts.clear();
+        w.full_list(s.send());
+        std::set<uint16_t> radars;
+        for (const RadarStateRec& x : s.records()) radars.insert(x.radar_a);
+        expect(s.parts.size() == 2 && s.records().size() == 100 && radars.size() == 100 &&
+                   s.parts[0].second == kRadarFullList && s.parts[1].second == 0,
+               "radar watch: the full list has each radar that is on once, the flag on the first part only");
+        s.parts.clear();
+        w.reset();
+        const bool silent = s.parts.empty();
+        w.full_list(s.send());
+        expect(silent && s.records().empty(), "radar watch: reset forgets all without sending");
+        expect(s.step(w, 1.05).size() == 100, "radar watch: ... and the period starts again");
+    }
+    {
+        HeldRadars h;
+        const auto all = [&] {
+            std::vector<std::pair<ObjKey, RadarState>> v;
+            h.each([&](const ObjKey& k, const RadarState& s) { v.push_back({k, s}); });
+            return v;
+        };
+        h.set(site, {3, jet});
+        h.set(wing, {1, {}});
+        h.set(site, {4, jet});
+        auto v = all();
+        bool both = v.size() == 2;
+        for (const auto& [k, s] : v) both = both && (k == site ? s == RadarState{4, jet} : k == wing && s.mode == 1);
+        expect(both, "held radars: both are given, each with its newest state");
+        h.set(site, {});
+        v = all();
+        expect(v.size() == 1 && v[0].first == wing, "held radars: one set to mode 0 is gone");
+        h.clear();
+        expect(all().empty(), "held radars: clear forgets all");
+        for (uint16_t i = 0; i < 1000; ++i) h.set({2, i, 0}, {1, {}});
+        expect(all().size() == 1000, "held radars: 1,000 fit");
+    }
+    expect(needs_radar(11) && needs_radar(12) && !needs_radar(10) && !needs_radar(13) && !needs_radar(0),
+           "radar: guidance types 11 and 12 need their shooter's radar");
+}
+
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
     {  // --launch-shooter: the launch is by that object, from its place, towards the client's jet
@@ -12371,7 +12640,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 50,
+               kWorldTypeLast == 51,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -12425,8 +12694,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 50,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49 and LogEntry 50 follow)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 51,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50 and RadarStates 51 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -15012,7 +15281,7 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 50 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; LogEntry, 50, is the last");
+    expect(kWorldTypeLast == 51 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; RadarStates, 51, is the last");
 }
 
 // Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
@@ -15251,11 +15520,11 @@ void building_wire_tests() {
     static_assert(sizeof(LogEntryMsg) == 42);
     const size_t ne = encode(e, b, sizeof(b));
     LogEntryMsg q{};
-    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 50 && decode(b, ne, q) == Status::Ok &&
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 51 && decode(b, ne, q) == Status::Ok &&
                q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
                q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
                !std::strcmp(q.weapon, "M61A1"),
-           "LogEntry: 42 bytes, type 50 (the last), every field survives");
+           "LogEntry: 42 bytes, type 50, every field survives");
     expect(decode(b, ne - 1, q) == Status::Truncated, "LogEntry: one byte short is Truncated");
     const auto status_of = [&](const LogEntryMsg& m) { return decode(b, encode(m, b, sizeof(b)), q); };
     const auto with = [&](uint8_t LogEntryMsg::*field, uint8_t value) {
@@ -18376,7 +18645,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 50 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 51 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -25204,6 +25473,7 @@ const Group kGroups[] = {
     LZ_GROUP(launch_relay_tests, 2, 0),
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
+    LZ_GROUP(radar_state_tests, 2, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
     LZ_GROUP(acmi_tests, 1, 0),
