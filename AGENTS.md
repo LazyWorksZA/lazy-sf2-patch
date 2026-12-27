@@ -52,44 +52,30 @@ The test project is only for development: it is not published or shipped.
 - **Toolchain:** VS 2026 (v18), generator `"Visual Studio 18 2026" -A Win32`, triplet `x86-windows-static`, with a static CRT (`CMAKE_MSVC_RUNTIME_LIBRARY`).
 - **vcpkg:** use the copy bundled with VS. It requires `builtin-baseline` in `vcpkg.json`.
 - **MSVC `C1083 Cannot open compiler generated file: ''`** is the long-path limit. Keep build directories short.
-- **`lazysf2-net-tests`** (run it from `build\Release`) runs its groups in about six child processes at once, each with its own `TEMP` and `LOCALAPPDATA`, then the timing-sensitive groups (the `kAlone` rows of the table in `tests/net_tests.cpp`) one by one; it prints the groups whole and in table order, and ends with `ALL PASSED` or `FAILED (n)`, exit code 0 or 1. A child that crashes, hangs (5 minutes) or stops without its closing line counts as failed and is named. `--serial` runs everything in one process, `--group <text>` the groups whose name contains the text, `--list` shows them, `--jobs <n>` sets the children (default 6); the old modes `latency`, `simclock`, `botloop`, `fetch16`, `loadout`, `route`, `briefv2`, `perf` and `lobby` still work. A new group goes into the table (name, function, seconds, `kAlone` only if its checks depend on timing).
-- **Developer tools** (`lazysf2-bot`, `lazysf2-acmi`, `lazysf2-net-tests`) build into `build\Release\tools\`, not next to `winmm.dll`, so they never load the proxy as their own winmm. The same goes for the test DLLs of the netcode DLL (`lazysf2-netdll-mp-test`, `lazysf2-netdll-lifetime-test`). The installer copies the four shipped files: `winmm.dll`, `LazySF2PatchTacview.dll`, `net\LazySF2PatchNet.dll` and `LazySF2PatchLobby.cat`.
-- **Three DLLs:** the build makes `winmm.dll` (the proxy, with MinHook: Options rows and settings, display, input, draw range, head tracking, Tacview key, device slots, the Multiplayer button and the main-menu splice), `LazySF2PatchNet.dll` (the netcode DLL: all of multiplayer, the lobby screens' code, ENet and ws2_32; it has the multiplayer source group `LAZYSF2_MP_SOURCES` in `CMakeLists.txt` and its own MinHook table) and `LazySF2PatchTacview.dll` (the Tacview recorder, with no hooks). The shared code (log, settings, the ACMI writer and the game file reader) is a static library, compiled into all three. They share no state, except that winmm asks the netcode DLL's `LazySF2NetSessionLive` export whether a session is live (`src/hooks/session_netdll.cpp`). winmm.dll contains none of the multiplayer group, links no ENet and imports no ws2_32; no hook target is made by both DLLs (the gates check it, with `tools/test/test_mp_hooks.py` and `tools/test/netdll-undefined.ps1`). The game loads the netcode DLL itself, through `[System] NetworkLayerDLL`, when the player presses Multiplayer, and unloads it when the main menu is set up again (`src/netdll/`). `install.ps1` and the installer put the exporter and the netcode DLL in the game's own `Core\` folder.
-- **Runtime logs:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when the game folder is not writable (its first line then says why). At each start the previous session's log is copied to `%LOCALAPPDATA%\LazySF2Patch\logs\lazysf2-YYYYMMDD-HHMMSS.log` (the last 10, at most 50 MB); that folder is outside the game folder, so uninstall leaves it. Use it to check that hooks were installed and what they did. The exporter writes its own log, `lazysf2-tacview.log`, next to it (no history copies, no fallback folder), and the netcode DLL (`LazySF2PatchNet.dll`) appends its lines to the same `lazysf2.log` through the shared log (the first opener, normally `winmm.dll`, truncates and publishes the path in `LAZYSF2_LOG_PATH`; every write is one `WriteFile` at the end of the file). Older versions wrote `lazysf2-net.log`: it stays in `lazysf2.manifest.txt` and the uninstaller so an old file is removed. All are in `lazysf2.manifest.txt`.
+- **`lazysf2-net-tests`:** run `tools\lazysf2-net-tests.exe` from `build\Release`; it ends with `ALL PASSED` or `FAILED (n)`. `--group <text>` runs only the groups whose name contains the text.
+- **Three DLLs:** `winmm.dll` (the proxy and all single-player features), `LazySF2PatchNet.dll` (all of multiplayer, ENet and ws2_32) and `LazySF2PatchTacview.dll` (the recorder, no hooks). They share no state (one export excepted, see `docs/agents/build.md`). Keep multiplayer code, ENet and ws2_32 out of `winmm.dll`, and hook a target from one DLL only; the gates check it.
+- **Runtime log:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when that is not writable. Use it to check that hooks were installed and what they did.
 - **`LAZYSF2_DISABLE=1`** runs the mod as a pure pass-through proxy; the netcode DLL then hooks and mounts nothing either.
 
 ## Reference by area
 
 Before you change or test one of these areas, read its file. When you change what it describes, update it in the same change.
 
+- `docs/agents/build.md`: the build targets, which DLL a source file or hook belongs to, a new test group or a test run mode, or where the logs go.
+- `docs/agents/tools.md`: Ghidra, a `.cat` archive, a capture, or a script that drives the game, takes screenshots or saves the player's state.
 - `docs/agents/settings.md`: an Options row, a key in `Options.ini`, or the controller slots (`devices.ini`).
 - `docs/agents/installer.md`: the installer, its C# helper, the payload, the manifest, or how the game folder is found.
 - `docs/agents/tacview.md`: the recorder DLL, the exported terrain and textures, the Tacview add-on, or the ground object table.
 - `docs/agents/dev-switches.md`: any `LAZYSF2_*` variable (the session password is in `bot.md`), the Ctrl+Shift probe hotkeys, or a cost comparison.
 - `docs/agents/bot.md`: a run with `lazysf2-bot`, and its password.
 
-Three rules from there that a change elsewhere can break:
+Rules from there that a change elsewhere can break:
 
 - Keep the literals `proxy: forwarded` and the wide `lazysf2.log` in `winmm.dll`: the installer knows our DLL by them.
 - Keep the `vpk` tool version in step with the `Velopack` package version in the csproj.
 - The mod never touches the registry; only the installer helper does.
-
-## Reverse-engineering tools
-
-| Tool | Use |
-|---|---|
-| Ghidra 12.2 (in the tools folder, needs JDK 25) | The analysed Ghidra project: the exe at the root, then `/Core`, `/Flight`, `/Menu`, `/Objects`. |
-| `tools/ghidra/Invoke-Ghidra.ps1` | Runs a script from `tools/ghidra/` read-only, for example `-Folder /Core -Program MenuSystem.dll -Script StringXrefs.java -ScriptArgs foo`. Only one run at a time, because the project locks. |
-| `tools/ghidra/*.java` | Cross-references from strings, wide tags, imports and addresses; vtable dump; decompile everything. Write output to `decomp` in the recon scratch folder. |
-| `tools/catx.py` | Lists and extracts `.cat` archives. It refuses to extract into the repo. |
-| `tools/recon/` | Inventory of PE imports and exports, a Process Monitor filter generator, and a capture summariser. |
-| `tools/test/sf2drive.ps1` | Unattended game checks: start (optionally with DXVK logs and HUD), focus, screenshot (full size plus a 1280 px `-small` copy), key chords (`key -Key ctrl+shift+t`), `hold -Key <chord> -Ms N [-Out png]` (screenshot while held), `goto -Screen <name>` (main menu to Options and its tabs, Single Mission and other main-menu screens) and `back -Screen options`, `wheel -Delta N [-X vx -Y vy]` (mouse wheel), switch away and back, stop, and `run -Seconds N -Shots DIR`, a full Single Mission flight (Strike by default, `-MissionType`) from launch to quit that prints the new `lazysf2.log` lines; `run -Campaign -Backup DIR` flies a new campaign's first mission, backing up and restoring the player's campaign saves and Options.ini. It sends input to the desktop, so use it only with the user's OK. |
-| `tools/test/tvshot.ps1` | Opens a Tacview recording and captures zoom-step screenshots of its window (`-Recording`, `-Out`, `-Zoom`, `-ZoomOut`, `-Tacview`, `-Settle`, `-Keep`), then prints the add-on lines from Tacview's trace log. Exits 2 if Tacview is already running. It sends input to the desktop, so use it only with the user's OK. |
-| `tools/test/game-state.ps1` | Saves the player's state before a live test (`save -Out <new folder outside the repo>`: the mod's files and `StrikeFighters2.ini` in the game folder, `Options.ini`, `Version.ini`, pilots, `%LOCALAPPDATA%\LazySF2Patch`) and puts it back (`restore -From <that folder>`); the test's changed and new files are moved to `<folder>\after\`, not deleted. Test: `tools/test/test_game_state.ps1` (fake folders, no game). |
-| `tools/test/acmi_jitter.py` | Lists the aircraft in a Tacview recording, or measures how smoothly given aircraft move (jumps over 15 g per minute). For remote-jet jitter (see `net-triage`). No input, no game. |
-| `tools/gen_winmm_proxy.py` | Regenerates `src/proxy/winmm.def` and `winmm_exports.inc` from the system `winmm.dll`. |
-
-**Gotcha:** Ghidra's `.bat` breaks on `(x86)` in a path, so import the game through a junction whose path has no parentheses.
+- Developer tools build into `build\Release\tools\`, never next to `winmm.dll`: they would load the proxy as their own winmm.
+- `sf2drive.ps1` and `tvshot.ps1` send input to the desktop, so use them only with the user's OK.
 
 ## Code conventions
 
