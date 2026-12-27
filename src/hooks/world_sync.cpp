@@ -3731,7 +3731,7 @@ struct AvatarTx {
 AvatarTx g_atx;  // game thread
 net::AvatarStateMsg g_arx[1 + net::kMaxClients] = {};  // per peer: the last state applied (host 0, clients 1..kMaxClients)
 bool g_arx_have[1 + net::kMaxClients] = {};            // ... and whether one came this flight (its controls are kept on the avatar)
-uint32_t g_arx_epoch = 0;
+uint32_t g_arx_epoch = 0xffffffffu;  // none yet: the first flight is epoch 0
 uintptr_t g_arx_ao = 0;  // AircraftObject, checked once per player epoch
 // Per peer: what its avatar's radar was last set to, so that a missile starting or ending changes the mode.
 struct AvatarRadar {
