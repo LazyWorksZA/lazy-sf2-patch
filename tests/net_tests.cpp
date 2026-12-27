@@ -11641,6 +11641,25 @@ void world_key_table_same_order() {
     expect(!skip.add(h1, many.data()) && skip.slots().empty(), "keys: a part out of order is not taken");
 }
 
+void world_key_table_bot_host() {
+    tprintf("world key table: the bot host's slots\n");
+    // Out of order; slot 0's member 0 is the player's jet; slot 3 has no member 1.
+    const std::vector<bot::KeyMember> members = {
+        {3, 2, "MiG-21F"}, {0, 1, "F-4E"}, {3, 0, "MiG-17F"}, {0, 0, "F-105D"}};
+    const std::vector<WorldKeySlot> got = bot::world_key_slots(members);
+    const std::vector<WorldKeySlot> game = {
+        {0, 2, world_type_hash(world_type_hash(0, "F-105D"), "F-4E")},
+        {3, 3, world_type_hash(world_type_hash(world_type_hash(0, "MiG-17F"), "?"), "MiG-21F")}};
+    WorldKeyTable host;
+    host.build(got);
+    const KeyTableMatch m = match_key_tables(host, game);
+    expect(got.size() == 2 && m.differing.empty() && m.keys_ok == 5 && m.keys_off == 0,
+           "keys: the bot host's slots match the game's: every member counted and hashed, a gap as \"?\"");
+    const std::vector<WorldKeySlot> bare = bot::world_key_slots({{1, 1, ""}, {1, 0, ""}});
+    expect(bare.size() == 1 && bare[0].slot == 1 && bare[0].members == 2 && bare[0].hash == 0,
+           "keys: without type names the bot host sends hash 0");
+}
+
 void worldobj2_roundtrip() {
     tprintf("world states v11\n");
     expect(sizeof(WorldObjState2) == 26 && sizeof(WorldStatesHead) == 14 && kWorldStatesMax == 37 && kWorldStatesBytes == 976 &&
@@ -25653,6 +25672,7 @@ const Group kGroups[] = {
     LZ_GROUP(world_seat_tests, 1, 0),
     LZ_GROUP(world_remote_tests, 1, 0),
     LZ_GROUP(world_mission_tests, 1, 0),
+    LZ_GROUP(world_key_table_bot_host, 1, 0),
     LZ_GROUP(world_key_table_same_order, 1, 0),
     LZ_GROUP(worldobj2_roundtrip, 1, 0),
     LZ_GROUP(parked_object_sent_every_5s_only, 1, 0),

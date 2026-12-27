@@ -2,6 +2,7 @@
 // Developer tool, not shipped.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -199,8 +200,9 @@ std::string sidecar_path(const std::string& msn) {
 void fetch_log(const char* line) { log_line(line); }
 
 // The aircraft of a world manifest, for --world: every live aircraft member except member 0 of the player's slot (the
-// host's own jet, which travels as Phase 4 States).
-bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeConfig::WorldObj>* out) {
+// host's own jet, which travels as Phase 4 States). The key table's members take every aircraft member.
+bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeConfig::WorldObj>* out,
+                std::vector<LazyWorks::SF2Patch::bot::KeyMember>* keys) {
     namespace hk = LazyWorks::SF2Patch::hooks;
     FILE* f = nullptr;
     if (fopen_s(&f, path, "r") != 0 || !f) return false;
@@ -213,8 +215,10 @@ bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeCon
         unsigned ps = 0;
         if (sscanf_s(s.c_str(), "H player=A %u.", &ps) == 1) player_slot = static_cast<int>(ps);
         hk::ManifestEntry e;
-        if (hk::parse_manifest_line(s, &e) && e.kind == 'A' && e.state == hk::ManifestEntry::Object && e.has_pose)
-            es.push_back(e);
+        if (!hk::parse_manifest_line(s, &e) || e.kind != 'A' || e.b < 0) continue;
+        keys->push_back({static_cast<uint16_t>(e.a), static_cast<uint8_t>((std::min)(e.b, 254)),
+                         e.state == hk::ManifestEntry::Object ? e.type : "?"});
+        if (e.state == hk::ManifestEntry::Object && e.has_pose) es.push_back(e);
     }
     std::fclose(f);
     for (const auto& e : es) {
@@ -538,7 +542,7 @@ int main(int argc, char** argv) {
             mission_path = v;
             serve_only = true;
         } else if (a == "--world" && (v = val())) {
-            if (!load_world(v, &scfg.world)) {
+            if (!load_world(v, &scfg.world, &scfg.key_members)) {
                 std::printf("cannot read a world from %s\n", v);
                 return 1;
             }

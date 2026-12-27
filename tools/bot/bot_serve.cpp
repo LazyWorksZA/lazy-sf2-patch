@@ -197,17 +197,15 @@ struct Serve {
         }
     }
 
-    // The key table of the synthetic world: one slot per distinct a, its members up to the highest b (no type hash).
+    // The key table of the synthetic world, over cfg.key_members (or else the streamed objects, without type hashes).
     static constexpr uint8_t kBotKeyTable = 1;
     WorldKeyTable world_keys;
     void send_key_table(uint8_t* buf) {
-        std::map<uint16_t, uint8_t> members;
-        for (const auto& o : cfg.world) {
-            uint8_t& m = members[o.a];
-            if (o.b + 1 > m) m = static_cast<uint8_t>(o.b + 1 > 255 ? 255 : o.b + 1);
-        }
-        std::vector<WorldKeySlot> slots;
-        for (const auto& kv : members) slots.push_back(WorldKeySlot{kv.first, kv.second, 0});
+        std::vector<KeyMember> members = cfg.key_members;
+        if (members.empty())
+            for (const auto& o : cfg.world)
+                members.push_back({o.a, static_cast<uint8_t>((std::min)(static_cast<int>(o.b), 254)), {}});
+        const std::vector<WorldKeySlot> slots = world_key_slots(members);
         world_keys.build(slots);
         const size_t parts = (slots.size() + kKeySlotsPerPart - 1) / kKeySlotsPerPart;
         for (size_t p = 0; p < parts && p < kKeyTableMaxParts; ++p) {
@@ -1143,6 +1141,25 @@ ServeResult run_serve(const ServeConfig& cfg) {
     sv.say("bot serve: done: %u client(s), %u Welcome(s), %u refused, %u jet States sent, %u client States, %u paused steps",
            sv.res.clients, sv.res.welcomes, sv.res.refused, sv.res.jet_states, sv.res.client_states, sv.res.paused_steps);
     return sv.res;
+}
+
+std::vector<net::WorldKeySlot> world_key_slots(const std::vector<KeyMember>& members) {
+    std::map<uint16_t, std::map<uint8_t, const std::string*>> by_slot;
+    bool typed = false;
+    for (const KeyMember& m : members) {
+        by_slot[m.slot][m.member] = &m.type;
+        typed = typed || !m.type.empty();
+    }
+    std::vector<net::WorldKeySlot> out;
+    for (const auto& [slot, types] : by_slot) {
+        net::WorldKeySlot k{slot, static_cast<uint8_t>((std::min)(types.rbegin()->first + 1, 255)), 0};
+        for (int m = 0; typed && m < k.members; ++m) {
+            const auto it = types.find(static_cast<uint8_t>(m));
+            k.hash = net::world_type_hash(k.hash, it == types.end() ? "?" : it->second->c_str());
+        }
+        out.push_back(k);
+    }
+    return out;
 }
 
 }  // namespace LazyWorks::SF2Patch::bot
