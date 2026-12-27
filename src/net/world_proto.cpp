@@ -743,6 +743,34 @@ Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead&
     *slots = reinterpret_cast<const WorldKeySlot*>(data + sizeof(WorldKeyTableHead));
     return Status::Ok;
 }
+size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(RadarStatesHead) + n * sizeof(RadarStateRec);
+    if (!out || (!r && n) || n > kRadarStatesMax || cap < len) return 0;
+    RadarStatesHead h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::RadarStates)};
+    h.flags = flags;
+    h.count = static_cast<uint8_t>(n);
+    std::memcpy(out, &h, sizeof(h));
+    if (n) std::memcpy(out + sizeof(h), r, n * sizeof(RadarStateRec));
+    return len;
+}
+Status decode_radar_states(const uint8_t* data, size_t len, RadarStatesHead& head, const RadarStateRec** recs) {
+    const Status st = check(data, len, WorldType::RadarStates);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(RadarStatesHead)) return Status::Truncated;
+    RadarStatesHead h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.count > kRadarStatesMax || len != sizeof(RadarStatesHead) + h.count * sizeof(RadarStateRec))
+        return Status::BadLength;
+    const auto* r = reinterpret_cast<const RadarStateRec*>(data + sizeof(RadarStatesHead));
+    constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
+    for (size_t i = 0; i < h.count; ++i)
+        if (r[i].radar_kind == 0 || r[i].radar_kind > kKeyKindLast || r[i].mode > 4 || r[i].target_kind > kKeyKindLast)
+            return Status::BadType;
+    head = h;
+    *recs = r;
+    return Status::Ok;
+}
 size_t encode_world_events(uint32_t seq, uint32_t host_ms, const WorldEventRec* e, size_t n, uint8_t* out, size_t cap) {
     return encode_batch<WorldEventsHead>(WorldType::WorldEvents, seq, host_ms, e, n, kWorldEventsMax, out, cap);
 }

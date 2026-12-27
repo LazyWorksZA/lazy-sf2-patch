@@ -220,6 +220,7 @@ void end_session(const char* why) {
     if (g_session) {
         world_client_session_end();
         world_avatar_session_reset();
+        radar_states_reset();  // not at the first Welcome: the host's full list can arrive before it is handled
     }
     g_session = false;
     g_join_deferred = false;
@@ -842,7 +843,12 @@ void pump_world() {
     if (!buf || !g_snap_ok) return;
     for (int round = 0; round < 4; ++round) {
         const size_t n = g_core->poll_world(buf, 16);
-        for (size_t i = 0; i < n; ++i) world_client_apply(buf[i].data, buf[i].len, g_now);
+        for (size_t i = 0; i < n; ++i) {
+            // After our Bye: the old session's radar states must not reach the next flight's radars.
+            if (g_leaving && net::peek_world_type(buf[i].data, buf[i].len) == static_cast<uint8_t>(net::WorldType::RadarStates))
+                continue;
+            world_client_apply(buf[i].data, buf[i].len, g_now);
+        }
         if (n < 16) break;
     }
 }
@@ -852,6 +858,7 @@ void on_clock(float /*dt*/) {
     if (!g_running.load(std::memory_order_relaxed)) return;
     const double wall = ClientCore::wall_now();
     world_client_hand_back_tick();
+    radar_states_client_tick(sim_game_time());
     // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
     // first, so only aircraft that still exist get their flags written.
     if (sim_player_change_epoch() != g_epoch) {

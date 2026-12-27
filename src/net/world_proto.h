@@ -48,8 +48,9 @@ enum class WorldType : uint8_t {
     WorldEnd = 48,        // host to clients, reliable: the host's flight ended, take the world back (v24)
     BuildingHit = 49,     // client to host, reliable: one hit of the client's own weapon on a building
     LogEntry = 50,        // host to clients, reliable: one entry of the host's mission log
+    RadarStates = 51,     // host to clients, reliable: the mode and target of the AI radars
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 50;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 51;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -1008,6 +1009,30 @@ inline AiCopy ai_copy(bool guided) { return {LaunchRole::Visual, {true, false}, 
 inline bool own_launch_stays_live(bool guided, bool we_are_host, bool target_is_client_jet) {
     return !(guided && we_are_host && target_is_client_jet);
 }
+
+// ---- the radars of the AI ----
+
+#pragma pack(push, 1)
+struct RadarStatesHead {
+    Header h;
+    uint8_t flags;
+    uint8_t count;
+};
+struct RadarStateRec {
+    uint8_t radar_kind;  // KeyKind
+    uint16_t radar_a, radar_b;
+    uint8_t mode;         // 0 off, 1 search, 2 track, 3 lock, 4 launch
+    uint8_t target_kind;  // KeyKind, 0 = none
+    uint16_t target_a, target_b;
+};
+#pragma pack(pop)
+static_assert(sizeof(RadarStatesHead) == 6);
+static_assert(sizeof(RadarStateRec) == 11);
+/// <summary>The first part of a full list: every AI radar is switched off before its records.</summary>
+inline constexpr uint8_t kRadarFullList = 0x01;
+inline constexpr size_t kRadarStatesMax = 80;  // 6 + 80 * 11 = 886 bytes
+size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap);
+Status decode_radar_states(const uint8_t* data, size_t len, RadarStatesHead& head, const RadarStateRec** recs);
 
 // ---- stores and consumables (Phase 5 T5) ----
 

@@ -5,8 +5,13 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+### Known issues
+
+- **Warning receiver, ships:** when an AI ship launches at a joined pilot, that pilot's receiver shows the ship's lock (line and tone), but not the launch light.
+
 ### Fixed
 
+- **A joined pilot's warning receiver now shows the radars of the AI.** In multiplayer, the radars of AI aircraft, SAM sites, vehicles and ships did not run on a joined pilot's PC, so a joined pilot got no search, lock or launch warning from them. Now the host sends what each of those radars does, and the joined pilot's receiver shows its search, lock and launch warnings. Radars of other pilots are unchanged.
 - **Joined pilots now see the weapons of the AI.** In multiplayer, the missiles, bombs and rockets that AI aircraft, SAM sites, vehicles and ships fired did not show on a joined pilot's PC. Now a joined pilot sees each one leave at the time it is fired. What they see is for show only: the host still decides every hit. Not shown: bombs and rockets fired over 40 km from every joined pilot (or more than 30 of them in one second), cruise missiles, and AI gunfire and flak. A fired store stays on the AI jet.
 - **A base now wakes up for every pilot's jet.** In multiplayer, the AAA, SAM and radar of a base stayed asleep until the host's own jet was near. The host now wakes a base, and keeps it awake, for the jet of any joined pilot too. Single player is unchanged.
 - **Buildings and base objects that the host destroys now look destroyed on every PC.** In multiplayer, a joined pilot saw a destroyed building still standing, and a destroyed AAA, SAM, radar or parked aircraft at a base stayed alive. Now each PC shows the damage, also for a pilot who joins later.

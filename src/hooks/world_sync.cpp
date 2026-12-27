@@ -1644,6 +1644,7 @@ int start_mission(void* msn) {
     if (g_join) reset_world_end();  // every flight, armed or not
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     base_wake_reset();
+    radar_states_reset();
     weapons_ai_launches_reset();
     kill_log_reset();
     Armed a;
@@ -3274,6 +3275,7 @@ void hand_world_back(const char* reason, const wchar_t* text, net::client_logic:
     if (now < g_hand_next_try) return;
     g_hand_next_try = now + 2.0;
     const int n = world_set_remote_all(false);
+    if (n >= 0) radar_states_hand_back();  // the local AI starts from radars that are off
     if (n < 0) {
         if (!g_hand_fail_logged) {
             g_hand_fail_logged = true;
@@ -3339,6 +3341,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         return;
     }
     if (g_world_ended && (wt_in == static_cast<uint8_t>(net::WorldType::WorldStates) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::RadarStates) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::WorldEvents) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::MissionClock) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::SeatState) ||
@@ -3404,6 +3407,10 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     }
     if (wt == static_cast<uint8_t>(net::WorldType::LogEntry)) {
         kill_log_client_apply(data, len);
+        return;
+    }
+    if (wt == static_cast<uint8_t>(net::WorldType::RadarStates)) {
+        radar_states_apply(data, len);
         return;
     }
     if (wt == static_cast<uint8_t>(net::WorldType::WeaponLaunch)) {
@@ -4256,6 +4263,29 @@ void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void
     }
 }
 
+void world_for_each_base_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx) {
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    const BYTE* areas = nullptr;
+    int n_areas = 0;
+    SlotTable t{};
+    Om om;
+    if (!cb || !sm || !world_tables(&t, &om, nullptr) || !read_areas_head(at_rva(sm, kRvaMsn), &areas, &n_areas)) return;
+    for (int i = 0; i < n_areas; ++i) {
+        AreaRaw ar{};
+        if (!read_area(areas, i, &ar)) break;
+        if (ar.active != 1) continue;
+        for (int j = 0; j < ar.n_placed; ++j) {
+            PlacedRaw p{};
+            BYTE* obj = nullptr;
+            int group = 0;
+            if (!read_placed(ar, j, &p) || !p.obj || p.id == 0xffffffffu || p.index < 0 || p.index > 0xffff ||
+                !resolve_obj(om, p.id, &obj, &group) || group == 0 || obj != p.obj)
+                continue;
+            cb(static_cast<uint8_t>(net::KeyKind::Placed), static_cast<uint16_t>(i), static_cast<uint16_t>(p.index), obj, ctx);
+        }
+    }
+}
+
 void world_for_each_placed_damage(void (*cb)(uint16_t area, uint16_t index, int damage, void* ctx), void* ctx) {
     HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
     const BYTE* areas = nullptr;
@@ -4561,6 +4591,19 @@ uint32_t world_player_id() {
     Om om;
     uint32_t player = 0xffffffffu;
     return world_tables(&t, &om, &player) ? player : 0xffffffffu;
+}
+
+bool world_read_awake(WorldAwake* out) {
+    StreamMasks m[2];
+    if (!read_stream_masks(m)) return false;
+    for (int i = 0; i < 2; ++i) out->awake[i] = m[i].awake, out->asleep[i] = m[i].asleep;
+    return true;
+}
+
+bool world_object_awake(const WorldAwake& w, const void* obj, bool aircraft) {
+    const int i = aircraft ? 0 : 1;
+    uint32_t f = 0;
+    return read_flags(static_cast<const BYTE*>(obj), &f) && (f & w.awake[i]) && !(f & w.asleep[i]);
 }
 
 bool world_object_state(const void* obj, double pos[3], uint32_t* id, bool* alive) {

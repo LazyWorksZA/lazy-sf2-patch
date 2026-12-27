@@ -12,6 +12,19 @@
 
 namespace LazyWorks::SF2Patch::bot {
 
+/// <summary>A member of an aircraft slot of the synthetic world, by type name.</summary>
+struct KeyMember {
+    uint16_t slot = 0;
+    uint8_t member = 0;
+    std::string type;
+};
+
+/// <summary>
+/// The key table's slots as the game builds them: members up to the highest one, their type names hashed in member order
+/// (a missing one as "?"). Hash 0 throughout when no member has a type name.
+/// </summary>
+std::vector<net::WorldKeySlot> world_key_slots(const std::vector<KeyMember>& members);
+
 struct ServeConfig {
     uint16_t port = 7777;  // 0: any free port (see port_out)
     std::string bind = "127.0.0.1";  // numeric IPv4
@@ -52,9 +65,14 @@ struct ServeConfig {
         uint16_t a = 0, b = 0;
     };
     std::vector<WorldObj> world;
+    std::vector<KeyMember> key_members;  // every aircraft member of the world, streamed or not, for the key table
     std::vector<WorldEv> world_events;
     std::vector<PlacedDamage> placed;  // --placed: each sent once, at its time after the client's Welcome
     std::vector<KillLogScript> kill_log;  // --kill-log: likewise
+    /// <summary>--radar-mode: every radar_every s of host time from the client's Welcome on, these radars go to their
+    /// mode with the client's seat as target (mode 1: none), and radar_for s later to off.</summary>
+    std::vector<RadarScript> radar;
+    double radar_every = 10.0, radar_for = 5.0;
     /// <summary>The jet's controls (throttle, engines) sent as the host's AvatarState (peer 0) to a welcomed client,
     /// on change, from the client's Welcome on.</summary>
     JetScript jet = JetScript::None;

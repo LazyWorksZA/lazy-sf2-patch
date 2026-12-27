@@ -2,6 +2,7 @@
 // Developer tool, not shipped.
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
@@ -35,12 +36,14 @@ void usage() {
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
         "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
+        "            [--radar-mode K,A,B,MODE ...]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,KIND,A,B,EVERY_S [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
+        "            [--radar-mode K,A,B,MODE ...]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
@@ -90,6 +93,9 @@ void usage() {
         "\"Pilots use my difficulty\" on replaces it with its own.\n"
         "--launch-shooter G|P|A,A,B,X,Y,Z (--serve, --serve-lobby; needs --launch) makes the launch that object's instead of\n"
         "the jet's: without a station, from X,Y,Z (m) towards the client's jet at 50 m/s. Such is a launch by the AI.\n"
+        "--radar-mode K,A,B,MODE (--serve, --serve-lobby; up to 4 times) sets the radar of object K,A,B (K: A, G or P)\n"
+        "to MODE (1 search, 2 track, 3 lock, 4 launch) every 10 s, at the client's jet (mode 1: no target), and 5 s\n"
+        "later to off.\n"
         "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
@@ -194,8 +200,9 @@ std::string sidecar_path(const std::string& msn) {
 void fetch_log(const char* line) { log_line(line); }
 
 // The aircraft of a world manifest, for --world: every live aircraft member except member 0 of the player's slot (the
-// host's own jet, which travels as Phase 4 States).
-bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeConfig::WorldObj>* out) {
+// host's own jet, which travels as Phase 4 States). The key table's members take every aircraft member.
+bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeConfig::WorldObj>* out,
+                std::vector<LazyWorks::SF2Patch::bot::KeyMember>* keys) {
     namespace hk = LazyWorks::SF2Patch::hooks;
     FILE* f = nullptr;
     if (fopen_s(&f, path, "r") != 0 || !f) return false;
@@ -208,8 +215,10 @@ bool load_world(const char* path, std::vector<LazyWorks::SF2Patch::bot::ServeCon
         unsigned ps = 0;
         if (sscanf_s(s.c_str(), "H player=A %u.", &ps) == 1) player_slot = static_cast<int>(ps);
         hk::ManifestEntry e;
-        if (hk::parse_manifest_line(s, &e) && e.kind == 'A' && e.state == hk::ManifestEntry::Object && e.has_pose)
-            es.push_back(e);
+        if (!hk::parse_manifest_line(s, &e) || e.kind != 'A' || e.b < 0) continue;
+        keys->push_back({static_cast<uint16_t>(e.a), static_cast<uint8_t>((std::min)(e.b, 254)),
+                         e.state == hk::ManifestEntry::Object ? e.type : "?"});
+        if (e.state == hk::ManifestEntry::Object && e.has_pose) es.push_back(e);
     }
     std::fclose(f);
     for (const auto& e : es) {
@@ -421,7 +430,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--radar-mode", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -533,7 +542,7 @@ int main(int argc, char** argv) {
             mission_path = v;
             serve_only = true;
         } else if (a == "--world" && (v = val())) {
-            if (!load_world(v, &scfg.world)) {
+            if (!load_world(v, &scfg.world, &scfg.key_members)) {
                 std::printf("cannot read a world from %s\n", v);
                 return 1;
             }
@@ -604,6 +613,10 @@ int main(int argc, char** argv) {
             launch.effectiveness = ok ? static_cast<int>(n) : 2;
         } else if (a == "--launch-shooter" && (v = val())) {
             ok = bot::parse_launch_shooter(v, &launch);
+        } else if (a == "--radar-mode" && (v = val())) {
+            bot::RadarScript r;
+            ok = bot::parse_radar_mode(v, &r);
+            if (ok) scfg.radar.push_back(r);
         } else if (a == "--launch-from" && (v = val())) {
             launch.from = v;
         } else if (a == "--seat-state") {
@@ -680,6 +693,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (const char* why = bot::launch_shooter_error(launch.shooter.on, launch.on, serve)) {
+        std::printf("%s\n", why);
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::radar_mode_error(scfg.radar.size(), serve)) {
         std::printf("%s\n", why);
         usage();
         return 1;
