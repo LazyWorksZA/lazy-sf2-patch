@@ -5,6 +5,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+### Known issues
+
+- **Warning receiver, ships:** when an AI ship launches at a joined pilot, that pilot's receiver shows the ship's lock (line and tone), but not the launch light.
+
 ### Fixed
 
 - **A joined pilot's warning receiver now shows the radars of the AI.** In multiplayer, the radars of AI aircraft, SAM sites, vehicles and ships did not run on a joined pilot's PC, so a joined pilot got no search, lock or launch warning from them. Now the host sends what each of those radars does, and the joined pilot's receiver shows its search, lock and launch warnings. Radars of other pilots are unchanged.
