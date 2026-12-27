@@ -852,6 +852,7 @@ void on_clock(float /*dt*/) {
     if (!g_running.load(std::memory_order_relaxed)) return;
     const double wall = ClientCore::wall_now();
     world_client_hand_back_tick();
+    radar_states_client_tick(sim_game_time());
     // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
     // first, so only aircraft that still exist get their flags written.
     if (sim_player_change_epoch() != g_epoch) {

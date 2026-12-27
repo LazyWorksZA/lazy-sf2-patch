@@ -30,6 +30,7 @@ struct ID3D10Device;
 namespace LazyWorks::SF2Patch::net {
 class LaunchBook;
 struct HandoverSnapshot;
+struct ObjKey;
 }
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -917,6 +918,25 @@ bool world_remote_deferred();
 void world_remote_now();
 int world_set_remote_all(bool remote);
 void world_for_each_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx);
+/// <summary>The same for the live objects of the active bases (kind Placed: area and structure index).</summary>
+void world_for_each_base_object(void (*cb)(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx), void* ctx);
+/// <summary>The awake and asleep flag bits of aircraft [0] and of ground objects [1], read once per pass.</summary>
+struct WorldAwake {
+    uint32_t awake[2], asleep[2];
+};
+bool world_read_awake(WorldAwake* out);
+bool world_object_awake(const WorldAwake& w, const void* obj, bool aircraft);
+/// <summary>radar_lock.cpp, game thread. The host: this radar's state now, if it changed (before a launch that needs
+/// it); once per simulation step; the full list for a joiner.</summary>
+void radar_states_before_launch(const net::ObjKey& radar);
+void radar_states_host_tick(double now);
+void radar_states_send_to(int slot);
+/// <summary>A joined PC: a RadarStates from the host; the held states again once a second; all of them off, once, when
+/// the world is handed back.</summary>
+void radar_states_apply(const uint8_t* data, size_t len);
+void radar_states_client_tick(double now);
+void radar_states_hand_back();
+void radar_states_reset();  // each mission start and session end
 /// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
 /// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
 /// already as high, -1 not found).</summary>
