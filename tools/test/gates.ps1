@@ -57,6 +57,7 @@ try {
     Invoke-Check 'test_gates.py' { python -I tools/test/test_gates.py }
     Invoke-Check 'test_mp_hooks.py' { python -I tools/test/test_mp_hooks.py }
     Invoke-Check 'test_catx_pack.py' { python -I tools/test/test_catx_pack.py }
+    Invoke-Check 'test_flight_log.py' { python -I tools/test/test_flight_log.py }
     Invoke-Check 'test_game_state.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_game_state.ps1') }
     Invoke-Check 'test_project_objects.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_project_objects.ps1') }
     if (-not $SkipSlow) {

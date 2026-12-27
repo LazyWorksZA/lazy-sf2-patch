@@ -1,0 +1,192 @@
+<#
+.SYNOPSIS
+  Flies the installed game as a joined pilot against a bot host, one flight per run, with screenshots and (optionally) sound.
+
+.DESCRIPTION
+  Saves the player's state, installs this checkout's build, flies the runs, and restores the state, also after an error. Each run:
+  starts lazysf2-bot as a lobby host with the run's mission, joins it, flies -Seconds in the cockpit with autopilot, and quits. After
+  each flight flight_log.py reads the log; the batch stops at the first flight whose log shows a problem (-KeepGoing flies on).
+  It sends input to the desktop, so use it only with the user's OK. It starts only when no game, bot or Tacview runs and the PC
+  has been idle for -Idle seconds.
+
+.PARAMETER Runs
+  "name;mission;bot options" each, for example "m3;f4;--radar-mode P,71,39,3". The mission is a file set in -Missions:
+  <mission>.msn, <mission>.manifest.txt and <mission>.sidecar.txt.
+
+.PARAMETER Out
+  A new folder outside the repo: logs, shots.txt (time of each shot), <run>-NN-small.png, <run>.wav, state (the saved state).
+
+.PARAMETER Content
+  The content hash the lobby compares: the value of "lobby: build check 0x..." in lazysf2.log of the same game and mod version.
+
+.PARAMETER SoundPython
+  A python.exe with the packages soundcard and numpy. Without it no sound is recorded.
+
+.EXAMPLE
+  .\tools\test\botflight.ps1 -Out <scratch>\run1 -Missions <scratch>\missions -Content 0x28a0558e -Runs 'm1;f4;--radar-mode P,71,39,1','m3;f4;--radar-mode P,71,39,3'
+#>
+param(
+    [Parameter(Mandatory)] [string]$Out,
+    [Parameter(Mandatory)] [string]$Missions,
+    [Parameter(Mandatory)] [string]$Content,
+    [Parameter(Mandatory)] [string[]]$Runs,
+    [int]$Seconds = 62,
+    [int]$Idle = 45,
+    [string]$SoundPython = '',
+    [switch]$KeepGoing,
+    [string]$GameDir = ''
+)
+$ErrorActionPreference = 'Stop'
+$repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+. (Join-Path $repo 'scripts\common.ps1')
+$GameDir = Resolve-GameDir $GameDir
+$drive = Join-Path $PSScriptRoot 'sf2drive.ps1'
+$state = Join-Path $PSScriptRoot 'game-state.ps1'
+$botExe = Join-Path $repo 'build\Release\tools\lazysf2-bot.exe'
+$log = Join-Path $GameDir 'lazysf2.log'
+$saved = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Saved Games\ThirdWire\StrikeFighters2'
+$options = Join-Path $saved 'Options.ini'
+$tacview = Join-Path $saved 'Tacview'
+$password = 'test'
+$script:bot = $null
+$gameStarted = $false
+$stateSaved = $false
+
+Add-Type @'
+using System; using System.Runtime.InteropServices;
+public class IdleTime {
+    [StructLayout(LayoutKind.Sequential)] struct Info { public uint size; public uint time; }
+    [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info i);
+    public static double Seconds() {
+        Info i = new Info(); i.size = 8; GetLastInputInfo(ref i);
+        return unchecked((uint)Environment.TickCount - i.time) / 1000.0;
+    }
+}
+'@
+
+function Read-LogFrom([long]$From) {
+    $fs = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
+    try { [void]$fs.Seek($From, 'Begin'); (New-Object IO.StreamReader($fs)).ReadToEnd() -split "`r?`n" } finally { $fs.Dispose() }
+}
+function Wait-Log([string]$Pattern, [int]$Timeout, [long]$From = 0) {
+    $end = (Get-Date).AddSeconds($Timeout)
+    while ((Get-Date) -lt $end) {
+        if (Read-LogFrom $From | Where-Object { $_ -match $Pattern }) { return }
+        Start-Sleep -Milliseconds 700
+    }
+    throw "timeout: $Pattern"
+}
+function Click([double]$X, [double]$Y, [double]$Settle) {
+    & $drive click -X $X -Y $Y | Out-Null
+    Start-Sleep -Milliseconds ([int]($Settle * 1000))
+}
+function Press([string]$Key) { & $drive key -Key $Key | Out-Null }
+function Save-Shot([string]$Name) {
+    "$Name $((Get-Date).ToString('HH:mm:ss.fff'))" | Add-Content "$Out\shots.txt"
+    & $drive shot -Out "$Out\$Name.png" | Out-Null
+}
+function Set-Option([string]$Section, [string]$Key, [string]$Value) {
+    $inside = $false; $found = 0
+    $lines = [IO.File]::ReadAllText($options, [Text.Encoding]::Unicode) -split "`r`n" | ForEach-Object {
+        if ($_ -match '^\[(.+)\]') { $inside = $Matches[1] -eq $Section }
+        if ($inside -and $_ -match "^$Key=") { $found++; "$Key=$Value" } else { $_ }
+    }
+    if ($found -ne 1) { throw "Options.ini: [$Section] $Key found $found times" }
+    [IO.File]::WriteAllText($options, ($lines -join "`r`n"), [Text.Encoding]::Unicode)
+}
+function Start-BotHost([string]$Name, [string]$Mission, [string]$Extra) {
+    $botArgs = "--serve-lobby 7777 --content $Content --mission `"$Mission.msn`" --world `"$Mission.manifest.txt`" " +
+        "--password $password --duration 600 --log `"$Out\bot-$Name.log`" $Extra"
+    $script:bot = Start-Process $botExe -ArgumentList $botArgs -PassThru -WindowStyle Hidden `
+        -RedirectStandardOutput "$Out\bot-$Name.out.txt" -RedirectStandardError "$Out\bot-$Name.err.txt"
+    Start-Sleep 2
+    if ($script:bot.HasExited) { throw "the bot stopped at once: see bot-$Name.out.txt" }
+}
+function Stop-BotHost {
+    if ($script:bot -and -not $script:bot.HasExited) { $script:bot.Kill(); [void]$script:bot.WaitForExit(5000) }
+    $script:bot = $null
+}
+function Stop-Game([string]$Name) {
+    Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
+    & $drive stop | Out-Null
+    Start-Sleep 5
+    $script:gameStarted = $false
+    Copy-Item $log "$Out\lazysf2-$Name.log"
+}
+
+if (Get-Process StrikeFighters2, lazysf2-bot, Tacview* -ErrorAction SilentlyContinue) { throw 'the game, the bot or Tacview is running' }
+if (Test-Path "$Out\state") { throw "$Out was used before" }
+if (-not (Test-Path $botExe)) { throw 'the bot is missing: run .\build.ps1 first' }
+$flights = foreach ($r in $Runs) {
+    $name, $mission, $extra = $r -split ';', 3
+    $files = Join-Path $Missions $mission
+    foreach ($e in 'msn', 'manifest.txt', 'sidecar.txt') { if (-not (Test-Path "$files.$e")) { throw "missing: $files.$e" } }
+    [pscustomobject]@{ Name = $name; Files = $files; Extra = $extra }
+}
+$end = (Get-Date).AddMinutes(8)
+while ([IdleTime]::Seconds() -lt $Idle) {
+    if ((Get-Date) -gt $end) { throw 'the PC stayed in use; nothing was started' }
+    Start-Sleep 3
+}
+New-Item -ItemType Directory -Force $Out, "$Out\probe" | Out-Null
+$env:LAZYSF2_PROBE_DIR = "$Out\probe"
+$failed = $false
+try {
+    & $state save -Out "$Out\state" | Select-Object -Last 1
+    $stateSaved = $true
+    $before = @(Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | ForEach-Object Name)
+    & (Join-Path $repo 'scripts\install.ps1') -GameDir $GameDir | Select-Object -Last 2
+    Set-Option SoundOptions SoundVolume 60   # the player's own volume can be 0
+    Set-Option OtherOptions TacviewRecording 1
+    Set-Option OtherOptions LobbyAddress '127.0.0.1'
+    foreach ($f in $flights) {
+        Start-BotHost $f.Name $f.Files $f.Extra
+        $gameStarted = $true
+        & $drive start | Out-Null
+        & $drive goto -Screen multiplayer | Out-Null
+        Wait-Log 'lobby: connect screen opened' 60
+        $mark = (Get-Item $log).Length
+        Click 320 283 0.5
+        1..8 | ForEach-Object { Press backspace }
+        $password.ToCharArray() | ForEach-Object { Press ([string]$_) }
+        Click 257 350 1   # Join
+        Wait-Log 'lobby: join screen opened' 30 $mark
+        Start-Sleep 6
+        Click 108 362 3   # the first free seat
+        Save-Shot "$($f.Name)-lobby"
+        Click 298 576 5; Click 950 694 2   # to the briefing, then Ready
+        Wait-Log 'the host launched' 60 $mark
+        Wait-Log 'join: welcomed into mission' 90 $mark
+        Press shift+a   # autopilot
+        $sound = $null
+        if ($SoundPython) {
+            "audio $($f.Name) $((Get-Date).ToString('HH:mm:ss.fff'))" | Add-Content "$Out\shots.txt"
+            $sound = Start-Process $SoundPython -PassThru -WindowStyle Hidden -RedirectStandardError "$Out\$($f.Name)-sound.err.txt" `
+                -ArgumentList "`"$PSScriptRoot\flight_compare.py`" record `"$Out\$($f.Name).wav`" $Seconds"
+        }
+        $clock = [Diagnostics.Stopwatch]::StartNew()
+        for ($i = 1; $clock.Elapsed.TotalSeconds -lt $Seconds; $i++) { Save-Shot ('{0}-{1:d2}' -f $f.Name, $i) }
+        if ($sound -and -not $sound.WaitForExit(8000)) { $sound.Kill() }
+        Stop-Game $f.Name
+        Stop-BotHost
+        python -I (Join-Path $PSScriptRoot 'flight_log.py') "$Out\lazysf2-$($f.Name).log"
+        if ($LASTEXITCODE -ne 0) {
+            $failed = $true
+            if (-not $KeepGoing) { 'stopped: fix the setup before the next flight'; break }
+        }
+    }
+} catch {
+    $failed = $true
+    "FAILED: $_ $($_.ScriptStackTrace)"
+    if ($gameStarted) { try { Save-Shot 'failed' } catch { "no screenshot: $_" } }
+} finally {
+    Stop-BotHost
+    if ($gameStarted) { try { Stop-Game 'failed' } catch { "the game did not stop: $_" } }
+    if ($stateSaved) {
+        New-Item -ItemType Directory -Force "$Out\tacview" | Out-Null
+        Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
+            ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
+        & $state restore -From "$Out\state" | Select-Object -Last 4
+    }
+}
+exit [int]$failed

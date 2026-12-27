@@ -24,7 +24,7 @@ Before anything installs or starts, run save into a new folder in the recon scra
 ## Build and install
 
 ```powershell
-.\build.ps1                       # output build\Release\winmm.dll, build\Release\LazySF2PatchTacview.dll, build\Release\net\LazySF2PatchNet.dll and build\Release\LazySF2PatchLobby.cat, no warnings allowed
+.\build.ps1                       # output build\Release\winmm.dll, build\Release\LazySF2PatchTacview.dll, build\Release\net\LazySF2PatchNet.dll and build\Release\LazySF2PatchLobby.cat
 .\scripts\install.ps1             # copies winmm.dll, the exporter, the netcode DLL and the lobby archive, sets the NetworkLayerDLL key, writes lazysf2.manifest.txt
 ```
 
@@ -56,6 +56,15 @@ Turn on Tacview Recording in Options > Gameplay, fly, quit. The `.acmi` lands in
 ```
 
 It exits 2 if Tacview is already running. It prints add-on lines from the newest Tacview trace log. Read the `-small.png` shots.
+
+## Bot flights (the game joins a bot host)
+
+1. Write the missions and the run list, then fly **one** run with `.\tools\test\botflight.ps1` (its help has the parameters). It saves and restores the player's state itself.
+2. Read its `flight_log.py` result. Done when it says `ok`: then the game used what the bot sent. A problem line is a fault in the setup or the build; find its cause before any other flight.
+3. Check in that run that the thing under test can show at all: the unit is awake (its `StartTime` has passed), in range and pointed the right way, and inside the receiver's band.
+4. Fly the other runs as a batch, and compare them with `tools\test\flight_compare.py`.
+
+After a multiplayer flight driven any other way, run `python -I tools\test\flight_log.py <lazysf2.log>` too.
 
 ## Network runs (host and client)
 
