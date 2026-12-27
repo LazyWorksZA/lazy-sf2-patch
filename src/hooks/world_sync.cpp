@@ -3672,6 +3672,18 @@ int detect_call(BYTE* obj, uintptr_t ao, size_t slot, DWORD rva, int arg) {
     }
 }
 
+}  // namespace
+
+bool world_object_radar(const void* obj, int* stage, uint32_t* target) {
+    OwnJet j;
+    if (!obj || !read_own_jet(static_cast<const BYTE*>(obj), &j)) return false;
+    *stage = j.stage;
+    *target = j.target_id;
+    return true;
+}
+
+namespace {
+
 // The target's RWR hears the shooter's lock (what the game's own radar update does once per lock, skipped for a
 // REMOTEOBJECT shooter). 0 done, 1 refused, 2 faulted.
 int rwr_lock(BYTE* target, const BYTE* shooter, uintptr_t ao) {
@@ -4575,6 +4587,14 @@ void* world_object_of_key(uint8_t kind, uint16_t a, uint16_t b, uint32_t* id_out
         return nullptr;
     if (id_out) *id_out = id;
     return obj;
+}
+
+void* world_object_of_id(uint32_t id) {
+    SlotTable t{};
+    Om om;
+    BYTE* obj = nullptr;
+    int group = 0;
+    return id != 0xffffffffu && world_tables(&t, &om, nullptr) && resolve_obj(om, id, &obj, &group) && group != 0 ? obj : nullptr;
 }
 
 void* world_player_object() {

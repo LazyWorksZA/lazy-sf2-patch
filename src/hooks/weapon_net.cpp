@@ -24,6 +24,7 @@
 #include "hooks/world_logic.h"
 #include "log.h"
 #include "net/ai_launch_logic.h"
+#include "net/radar_follow.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -335,7 +336,8 @@ struct Spawn {
 
 // The §9.2 recipe: CreateObject, SetTarget before the release, SetShooter, Release(0), then the guidance behaviour (the
 // first update reads it); for a live copy the no-damage flag and REMOTEOBJECT are cleared too. 0 done, 1 refused, 2 faulted.
-int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
+// made: the missile, when done.
+int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo, void** made = nullptr) {
     __try {
         void* service = *reinterpret_cast<void* const*>(ao + kRvaObjService);
         int32_t cls = -1, grp = -1;
@@ -388,6 +390,7 @@ int spawn_missile(const Spawn& s, uintptr_t ao, uintptr_t mo) {
             std::memcpy(m + kMisNoDamage, &zero, 4);
             missile_blast_track(m, s.role, s.guided, s.data_type, s.guidance_type, s.effectiveness);
         }
+        if (made) *made = m;
         return 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         g_in_spawn = false;
@@ -619,6 +622,8 @@ void weapons_on_release(void* missile) {
         } else if (r.guided && p.target != 0xffffffffu && r.target_id != p.target) {
             set_target(static_cast<BYTE*>(missile), p.target, mo);
         }
+        if (!p.unguided && net::needs_radar(guidance_type(static_cast<uint32_t>(p.weapon))))
+            radar_missile_note(missile, r.name);
         return;
     }
     Outgoing o;
@@ -795,7 +800,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
                           setting_owner());
         else if (guided)
             std::snprintf(behaviour_note, sizeof(behaviour_note), "; behaviour: the game's own");
-        sp = spawn_missile(s, ao, mo);
+        void* made = nullptr;
+        sp = spawn_missile(s, ao, mo, &made);
+        if (sp == 0 && plan.live && net::needs_radar(s.guidance_type)) radar_missile_note(made, m.weapon);
         if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
     }
     ++g_replayed;
@@ -855,6 +862,7 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
 
 void weapons_launch_tick(double host_now) {
     queue_check_epoch();
+    radar_missiles_tick(sim_game_time());
     g_queue.tick(sim_game_time(), fire_requested, [host_now](const QueuedLaunch& q) {
         net::WeaponLaunchMsg m;
         if (net::decode(q.data, q.len, m) != net::Status::Ok) return;

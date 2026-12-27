@@ -145,4 +145,45 @@ private:
     std::unordered_map<uint64_t, Held> held_;
 };
 
+/// <summary>A live missile on this PC, of a player, that needs its shooter's radar.</summary>
+struct RadarMissile {
+    const void* missile = nullptr;
+    uint32_t id = 0;
+    const void* shooter = nullptr;
+    uint32_t target = 0xffffffffu;  // as the missile has it now
+    // For the log.
+    uint32_t launch_target = 0xffffffffu;
+    char weapon[24] = {};
+    double start = 0, next_line = 0;  // game seconds
+    double range = -1, off_deg = 0;   // to the launch target, as last read; -1: not yet
+    bool was_guiding = false, lost = false, traced = false;
+};
+
+/// <summary>Those missiles.</summary>
+class RadarMissiles {
+public:
+    static constexpr size_t kCap = 64;
+    /// <summary>The same missile address replaces its old entry; when full the oldest goes.</summary>
+    void add(const RadarMissile& m) {
+        std::erase_if(held_, [&](const RadarMissile& o) { return o.missile == m.missile; });
+        if (held_.size() == kCap) held_.erase(held_.begin());
+        held_.push_back(m);
+    }
+    /// <summary>True if a held missile of that shooter has that target.</summary>
+    bool guides(const void* shooter, uint32_t target) const {
+        if (!shooter || target == 0xffffffffu) return false;
+        return std::any_of(held_.begin(), held_.end(),
+                           [&](const RadarMissile& m) { return m.shooter == shooter && m.target == target; });
+    }
+    void clear() { held_.clear(); }
+    /// <summary>bool read(RadarMissile&) refreshes an entry; false: that missile ended.</summary>
+    template <class Read>
+    void step(Read read) {
+        std::erase_if(held_, [&](RadarMissile& m) { return !read(m); });
+    }
+
+private:
+    std::vector<RadarMissile> held_;
+};
+
 }  // namespace LazyWorks::SF2Patch::net

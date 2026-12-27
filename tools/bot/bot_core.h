@@ -596,6 +596,14 @@ inline bool parse_radar_mode(const char* s, RadarScript* out) {
     *out = r;
     return true;
 }
+/// <summary>The mission key (flight, member) of the aircraft at a seat; false without one.</summary>
+inline bool seat_key(int seat, uint16_t* a, uint16_t* b) {
+    net::Seat st;
+    if (seat < 0 || !net::seat_from_byte(net::seat_wire(seat), &st)) return false;
+    *a = st.flight;
+    *b = st.member;
+    return true;
+}
 /// <summary>One radar's record: on, in its mode, at the client's seat (-1: none; a search has no target); or off.
 /// </summary>
 inline net::RadarStateRec radar_record(const RadarScript& r, bool on, int seat) {
@@ -605,18 +613,33 @@ inline net::RadarStateRec radar_record(const RadarScript& r, bool on, int seat) 
     m.radar_b = r.b;
     if (!on) return m;
     m.mode = r.mode;
-    net::Seat st;
-    if (r.mode > 1 && seat >= 0 && net::seat_from_byte(net::seat_wire(seat), &st)) {
-        m.target_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
-        m.target_a = st.flight;
-        m.target_b = st.member;
-    }
+    if (r.mode > 1 && seat_key(seat, &m.target_a, &m.target_b)) m.target_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
     return m;
 }
 /// <summary>Why `count` uses of --radar-mode cannot be taken, or null.</summary>
 inline const char* radar_mode_error(size_t count, bool serve) {
     if (count > kRadarScripts) return "--radar-mode can be given up to 4 times";
     return !count || serve ? nullptr : "--radar-mode needs --serve or --serve-lobby";
+}
+/// <summary>--jet-lock HOLD|SECONDS: hold 0 is HOLD.</summary>
+inline bool parse_jet_lock(const char* s, double* hold) {
+    if (!std::strcmp(s, "HOLD")) {
+        *hold = 0;
+        return true;
+    }
+    double v = 0;
+    if (!detail::finite_number(s, &v) || !(v > 0)) return false;
+    *hold = v;
+    return true;
+}
+/// <summary>Why --jet-lock cannot be used as given, or null.</summary>
+inline const char* jet_lock_error(bool on, bool serve) {
+    return !on || serve ? nullptr : "--jet-lock needs --serve or --serve-lobby";
+}
+/// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
+inline bool jet_locked(double since_launch, double hold, double every) {
+    constexpr double kLockBefore = 3.0;  // back this long before the next launch
+    return since_launch < 0 || hold <= 0 || since_launch < hold || since_launch >= every - kLockBefore;
 }
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
 inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {
@@ -652,24 +675,34 @@ inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq,
     return m;
 }
 
+/// <summary>scripted_launch from `from` along the line to `at` turned `right` radians, at `speed` m/s, the nose along
+/// it.</summary>
+inline net::WeaponLaunchMsg aimed_launch(const LaunchScript& l, uint16_t seq, double host_t, const double from[3],
+                                         const double at[3], double speed, double right) {
+    double d[3];
+    for (int i = 0; i < 3; ++i) d[i] = at[i] - from[i];
+    const double ground = std::hypot(d[0], d[1]), range = std::hypot(ground, d[2]);
+    const double heading = std::atan2(d[0], d[1]) + right;
+    const double flat = range > 0 ? speed * ground / range : 0;
+    const float vel[3] = {static_cast<float>(flat * std::sin(heading)), static_cast<float>(flat * std::cos(heading)),
+                          static_cast<float>(range > 0 ? speed * d[2] / range : 0)};
+    net::WeaponLaunchMsg m = scripted_launch(l, seq, host_t, from, vel, heading);
+    m.ang[0] = static_cast<int16_t>(std::lround(std::atan2(d[2], ground) / (2.0 * kPi) * 65536.0));
+    m.bvel[1] = static_cast<int16_t>(std::lround(speed * 20.0));
+    return m;
+}
+
 /// <summary>--launch-shooter: the same release by that object instead, without a station, from its place towards
 /// `at` at 50 m/s.</summary>
 inline net::WeaponLaunchMsg object_launch(const LaunchScript& l, uint16_t seq, double host_t, const double at[3]) {
     constexpr double kObjectSpeed = 50.0;  // m/s
-    double d[3];
-    for (int i = 0; i < 3; ++i) d[i] = at[i] - l.shooter.pos[i];
-    const double ground = std::hypot(d[0], d[1]), range = std::hypot(ground, d[2]);
-    float vel[3] = {};
-    for (int i = 0; i < 3 && range > 0; ++i) vel[i] = static_cast<float>(d[i] / range * kObjectSpeed);
-    net::WeaponLaunchMsg m = scripted_launch(l, seq, host_t, l.shooter.pos, vel, std::atan2(d[0], d[1]));
+    net::WeaponLaunchMsg m = aimed_launch(l, seq, host_t, l.shooter.pos, at, kObjectSpeed, 0.0);
     m.shooter_kind = l.shooter.kind;
     m.shooter_a = l.shooter.a;
     m.shooter_b = l.shooter.b;
     m.station = 0xff;
     m.flags |= net::kLaunchAi;
     m.pos[2] += 200;  // no pylon: it starts at the place itself
-    m.ang[0] = static_cast<int16_t>(std::lround(std::atan2(d[2], ground) / (2.0 * kPi) * 65536.0));
-    m.bvel[1] = static_cast<int16_t>(std::lround(kObjectSpeed * 20.0));
     return m;
 }
 
