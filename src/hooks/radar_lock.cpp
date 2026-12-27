@@ -36,6 +36,7 @@ constexpr RadarClass kClasses[] = {
     {L"GroundObject.dll", "GroundObject.dll", kGoStamp, kGoSize, 0x3f504, 0x18a90, 0x18ab0, 0x18b80, 0x18bb0, false},
     {L"GroundMobileObject.dll", "GroundMobileObject.dll", kGmStamp, kGmSize, 0x345cc, 0x11130, 0x11150, 0x11220, 0x11250, false},
     {L"GroundMobileObject.dll", "GroundMobileObject.dll", kGmStamp, kGmSize, 0x3623c, 0x11130, 0x11150, 0x11220, 0x11250, false},
+    {L"NavalObject.dll", "NavalObject.dll", kNvStamp, kNvSize, 0x3741c, 0x1a870, 0x1a890, 0x1a960, 0x1a990, false},
     {L"NavalObject.dll", "NavalObject.dll", kNvStamp, kNvSize, 0x39424, 0x1a870, 0x1a890, 0x1a960, 0x1a990, false},
 };
 constexpr size_t kClassCount = std::size(kClasses);
