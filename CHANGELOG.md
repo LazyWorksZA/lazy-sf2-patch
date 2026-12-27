@@ -7,6 +7,7 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ### Fixed
 
+- **Joined pilots now see the weapons of the AI.** In multiplayer, the missiles, bombs and rockets that AI aircraft, SAM sites, vehicles and ships fired did not show on a joined pilot's PC. Now a joined pilot sees each one leave at the time it is fired. What they see is for show only: the host still decides every hit. Not shown: bombs and rockets fired over 40 km from every joined pilot (or more than 30 of them in one second), cruise missiles, and AI gunfire and flak. A fired store stays on the AI jet.
 - **A base now wakes up for every pilot's jet.** In multiplayer, the AAA, SAM and radar of a base stayed asleep until the host's own jet was near. The host now wakes a base, and keeps it awake, for the jet of any joined pilot too. Single player is unchanged.
 - **Buildings and base objects that the host destroys now look destroyed on every PC.** In multiplayer, a joined pilot saw a destroyed building still standing, and a destroyed AAA, SAM, radar or parked aircraft at a base stayed alive. Now each PC shows the damage, also for a pilot who joins later.
 - **Joined pilots can now hit the AAA, SAM, radar and parked aircraft at bases.** In multiplayer, a joined pilot's guns, bombs, rockets and missiles did no damage to these. They do now, and a base's gun or missile that hits a joined pilot gets the credit.

@@ -519,6 +519,13 @@ private:
     bool loaded_ = false;
 };
 
+/// <summary>--launch-shooter: the object a scripted launch names as its shooter, and where it starts (m).</summary>
+struct LaunchShooter {
+    bool on = false;
+    uint8_t kind = 0;
+    uint16_t a = 0, b = 0;
+    double pos[3] = {};
+};
 /// <summary>--launch: a scripted weapon release from the bot's jet (its mission key: shooter_a, shooter_b) every `every`
 /// seconds: the weapon's name, guided or not, and a target key (kind 0: none).</summary>
 struct LaunchScript {
@@ -532,7 +539,19 @@ struct LaunchScript {
     int effectiveness = 2;     // --launch-effectiveness: the Weapon Effectiveness the launch carries
     bool auto_station = false;  // --launch-station auto: from the host's loadout (LaunchStations)
     std::string from;  // --launch-from: a file with X Y Z HEADING (m, degrees), read at each release; none yet: no release
+    LaunchShooter shooter;
 };
+/// <summary>--launch-shooter G|P|A,A,B,X,Y,Z.</summary>
+inline bool parse_launch_shooter(const char* s, LaunchScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    LaunchShooter v;
+    v.on = true;
+    if (f.size() != 6 || !detail::object_key(f, 0, "AGP", &v.kind, &v.a, &v.b)) return false;
+    for (int i = 0; i < 3; ++i)
+        if (!detail::finite_number(f[3 + i], &v.pos[i]) || std::fabs(v.pos[i]) > kAtLimit) return false;
+    out->shooter = v;
+    return true;
+}
 /// <summary>--launch WEAPON,GUIDED,KIND,A,B,EVERY_S. Sets only what the value says: the station, effectiveness and
 /// release point come from their own options.</summary>
 inline bool parse_launch(const char* s, LaunchScript* out) {
@@ -553,6 +572,12 @@ inline bool parse_launch(const char* s, LaunchScript* out) {
     out->b = b;
     out->every = every;
     return true;
+}
+/// <summary>Why --launch-shooter cannot be used as given, or null.</summary>
+inline const char* launch_shooter_error(bool has_shooter, bool has_launch, bool serve) {
+    if (!has_shooter) return nullptr;
+    if (!has_launch) return "--launch-shooter needs --launch";
+    return serve ? nullptr : "--launch-shooter needs --serve or --serve-lobby";
 }
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
 inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {
@@ -585,6 +610,27 @@ inline net::WeaponLaunchMsg scripted_launch(const LaunchScript& l, uint16_t seq,
     m.ang[1] = static_cast<int16_t>(std::lround(std::remainder(heading, 2.0 * kPi) / (2.0 * kPi) * 65536.0));
     m.bvel[1] = static_cast<int16_t>(std::lround(kSpeed * 20.0));  // forward at the jet's speed
     std::snprintf(m.weapon, sizeof(m.weapon), "%s", l.weapon.c_str());
+    return m;
+}
+
+/// <summary>--launch-shooter: the same release by that object instead, without a station, from its place towards
+/// `at` at 50 m/s.</summary>
+inline net::WeaponLaunchMsg object_launch(const LaunchScript& l, uint16_t seq, double host_t, const double at[3]) {
+    constexpr double kObjectSpeed = 50.0;  // m/s
+    double d[3];
+    for (int i = 0; i < 3; ++i) d[i] = at[i] - l.shooter.pos[i];
+    const double ground = std::hypot(d[0], d[1]), range = std::hypot(ground, d[2]);
+    float vel[3] = {};
+    for (int i = 0; i < 3 && range > 0; ++i) vel[i] = static_cast<float>(d[i] / range * kObjectSpeed);
+    net::WeaponLaunchMsg m = scripted_launch(l, seq, host_t, l.shooter.pos, vel, std::atan2(d[0], d[1]));
+    m.shooter_kind = l.shooter.kind;
+    m.shooter_a = l.shooter.a;
+    m.shooter_b = l.shooter.b;
+    m.station = 0xff;
+    m.flags |= net::kLaunchAi;
+    m.pos[2] += 200;  // no pylon: it starts at the place itself
+    m.ang[0] = static_cast<int16_t>(std::lround(std::atan2(d[2], ground) / (2.0 * kPi) * 65536.0));
+    m.bvel[1] = static_cast<int16_t>(std::lround(kObjectSpeed * 20.0));
     return m;
 }
 

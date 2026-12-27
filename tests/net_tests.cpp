@@ -156,6 +156,7 @@
 #include "net/world_proto.h"
 #include "net/world_stream_logic.h"
 #include "net/hit_logic.h"
+#include "net/ai_launch_logic.h"
 #include "net/launch_book.h"
 #include "net/handover_format.h"
 #include "net/cm_logic.h"
@@ -9289,6 +9290,90 @@ void serve_run_for(ServeClient& c, double seconds, F done) {
     }
 }
 
+void ai_launch_tests() {
+    tprintf("ai launches: which ones the host sends\n");
+    {
+        AiLaunchGate g;
+        expect(g.check({true, 1, true, 200000.0}, 0) == AiLaunch::Send, "ai launch: a guided one is sent at any distance");
+        expect(g.check({true, 1, false, 100.0}, 0) == AiLaunch::NoKey, "ai launch: no key, not sent");
+        expect(g.check({true, 7, true, 100.0}, 0) == AiLaunch::Cruise, "ai launch: a cruise missile is not sent");
+        expect(g.check({false, 0, true, 40001.0}, 0) == AiLaunch::TooFar, "ai launch: a bomb beyond 40 km is not");
+        expect(g.check({false, 0, true, 40000.0}, 0) == AiLaunch::Send, "ai launch: a bomb at 40 km is sent");
+    }
+    const AiLaunchIn rocket{false, 2, true, 1000.0}, missile{true, 1, true, 1000.0};
+    {
+        AiLaunchGate g;
+        bool all = true;
+        for (int i = 0; i < 30; ++i) all = g.check(rocket, 5.0) == AiLaunch::Send && all;
+        expect(all, "ai launch: 30 rockets in one second are sent");
+        expect(g.check(rocket, 5.0) == AiLaunch::TooMany, "ai launch: the 31st is not");
+        expect(g.check(missile, 5.0) == AiLaunch::Send, "ai launch: a guided one right after is still sent");
+        expect(g.check(rocket, 6.1) == AiLaunch::Send, "ai launch: a second later a rocket is sent again");
+    }
+    {
+        AiLaunchGate g;
+        for (int i = 0; i < 30; ++i) g.check(rocket, 100.0);
+        expect(g.check(rocket, 5.0) == AiLaunch::Send, "ai launch: a clock that goes back starts the limit again");
+    }
+    {
+        AiLaunchGate g;
+        for (int i = 0; i < 31; ++i) g.check(rocket, 5.0);
+        g.check(missile, 5.0);
+        g.check(rocket, 6.1);
+        const AiLaunchCounts c = g.counts();
+        expect(c.total == 33 && c.sent == 32 && c.too_many == 1 && c.no_key == 0 && c.cruise == 0 && c.too_far == 0,
+               "ai launch: the counts match the calls");
+        g.check({true, 1, false, 100.0}, 7.0);
+        g.check({true, 7, true, 100.0}, 7.0);
+        g.check({false, 0, true, 50000.0}, 7.0);
+        const AiLaunchCounts left = g.counts();
+        expect(left.total == 36 && left.sent == 32 && left.no_key == 1 && left.cruise == 1 && left.too_far == 1,
+               "ai launch: those left out are counted by reason");
+        expect(left.peak_per_second == 32, "ai launch: the peak is the calls in one whole second, sent or not");
+        g.reset();
+        const AiLaunchCounts z = g.counts();
+        expect(z.total == 0 && z.sent == 0 && z.no_key == 0 && z.cruise == 0 && z.too_far == 0 && z.too_many == 0 &&
+                   z.peak_per_second == 0,
+               "ai launch: reset clears the counts");
+        for (int i = 0; i < 30; ++i) g.check(rocket, 8.0);
+        g.reset();
+        expect(g.check(rocket, 8.0) == AiLaunch::Send, "ai launch: reset clears the limit too");
+    }
+    {
+        const AiCopy shown = ai_copy(true);
+        expect(shown.role == LaunchRole::Visual && shown.plan.spawn && !shown.plan.live && shown.behaviour == kGuideUsual,
+               "ai copy: a guided one is only shown, and can be decoyed");
+        const AiCopy bomb = ai_copy(false);
+        expect(bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0,
+               "ai copy: a bomb is only shown");
+    }
+    {
+        WeaponLaunchMsg m{};
+        m.flags = kLaunchAi;
+        expect(launch_by_ai(m), "ai launch mark: the flag from the host");
+        m.peer = 2;
+        expect(!launch_by_ai(m), "ai launch mark: a client cannot claim it");
+        m.peer = 0;
+        m.flags = kLaunchGuided;
+        expect(!launch_by_ai(m), "ai launch mark: without the flag it is a player's");
+        m.flags = kLaunchGuided | kLaunchAi;
+        set_launch_effectiveness(m, 2);
+        uint8_t buf[sizeof(m)];
+        WeaponLaunchMsg back{};
+        expect(decode(buf, encode(m, buf, sizeof(buf)), back) == Status::Ok && launch_by_ai(back) &&
+                   (back.flags & kLaunchGuided) && launch_effectiveness(back) == 2,
+               "ai launch mark: it travels with guided and Weapon Effectiveness");
+    }
+    {
+        AiLaunchGate g;
+        g.check({true, 1, true, 100.0}, 0);
+        g.check({true, 1, true, 100.0}, 0);
+        g.not_queued();
+        const AiLaunchCounts c = g.counts();
+        expect(c.total == 2 && c.sent == 1 && c.not_queued == 1, "ai launch: one that could not be queued is not counted as sent");
+    }
+}
+
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own
 // use and the relay to the other client (as host.cpp does).
 void launch_relay_tests() {
@@ -9378,6 +9463,42 @@ void launch_relay_tests() {
 
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
+    {  // --launch-shooter: the launch is by that object, from its place, towards the client's jet
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AIM-9M,1,A,1,0,0.5", &s.cfg.launch);
+        // About 1,000 km west of and below the client's jet: the launch points east, 45 degrees up.
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-shooter)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WeaponLaunchMsg> got;
+        WorldPacket wp[8];
+        serve_run_for(c, 5.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WeaponLaunchMsg m{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) got.push_back(m);
+            }
+            return !got.empty();
+        });
+        s.finish();
+        c.core.stop();
+        const WeaponLaunchMsg m = got.empty() ? WeaponLaunchMsg{} : got.front();
+        expect(m.shooter_kind == 2 && m.shooter_a == 12 && m.shooter_b == 3 && m.station == 0xff,
+               "loopback: --launch-shooter names the shooter, without a station");
+        expect(m.target_kind == 1 && m.target_a == 1 && m.target_b == 0 && (m.flags & kLaunchGuided),
+               "loopback: ... at --launch's target");
+        expect(m.pos[0] == -99500000 && m.pos[1] == 600000 && m.pos[2] == -99750000, "loopback: ... from the given place");
+        expect(std::abs(m.ang[0] - 8192) < 60 && std::abs(m.ang[1] - 16384) < 60 && m.ang[2] == 0,
+               "loopback: ... pointing at the client's jet");
+        expect(m.bvel[0] == 0 && m.bvel[1] == 1000 && m.bvel[2] == 0 && std::abs(m.wvel[0] - 707) < 8 &&
+                   std::abs(m.wvel[1]) < 8 && std::abs(m.wvel[2] - 707) < 8,
+               "loopback: ... at 50 m/s");
+        expect(launch_by_ai(m), "loopback: ... marked as the AI's");
+    }
     {  // a start position, and a 1 s pause 2 s after the jet starts
         ServeRun s;
         s.cfg.script = bot::Script::Orbit;
@@ -14254,6 +14375,26 @@ void bot_base_tests() {
             u.weapon = "keep";
             expect(!bot::parse_launch(bad, &u) && !u.on && u.weapon == "keep", bad);
         }
+    }
+    {
+        bot::LaunchScript l;
+        expect(bot::parse_launch_shooter("G,12,3,1000,-2000.5,30", &l) && l.shooter.on && l.shooter.kind == 2 &&
+                   l.shooter.a == 12 && l.shooter.b == 3 && l.shooter.pos[0] == 1000.0 && l.shooter.pos[1] == -2000.5 &&
+                   l.shooter.pos[2] == 30.0,
+               "bot --launch-shooter G,A,B,X,Y,Z");
+        expect(bot::parse_launch_shooter("P,4,77,0,0,0", &l) && l.shooter.kind == 3 &&
+                   bot::parse_launch_shooter("A,3,1,0,0,0", &l) && l.shooter.kind == 1,
+               "bot --launch-shooter: P is a base object, A an aircraft");
+        for (const char* bad : {"", "G,1,2,1,2", "G,1,2,1,2,3,4", "N,1,2,1,2,3", "Q,1,2,1,2,3", "G,65536,2,1,2,3",
+                                "G,1,x,1,2,3", "G,1,2,1,,3", "G,1,2,inf,2,3", "G,1,2,1,2,3m", "G,1,2,8000001,2,3"}) {
+            bot::LaunchScript u;
+            u.shooter.a = 7;
+            expect(!bot::parse_launch_shooter(bad, &u) && !u.shooter.on && u.shooter.a == 7, bad);
+        }
+        expect(!bot::launch_shooter_error(true, true, true) && !bot::launch_shooter_error(false, false, false),
+               "bot --launch-shooter: fine with --serve and --launch, and nothing to say without it");
+        expect(bot::launch_shooter_error(true, false, true) != nullptr, "bot --launch-shooter needs --launch");
+        expect(bot::launch_shooter_error(true, true, false) != nullptr, "bot --launch-shooter is for a host, not a client");
     }
     {
         bot::ClaimScript c;
@@ -25061,6 +25202,7 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
