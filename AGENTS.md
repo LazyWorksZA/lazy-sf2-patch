@@ -51,7 +51,6 @@ The test project is only for development: it is not published or shipped.
 
 - **Toolchain:** VS 2026 (v18), generator `"Visual Studio 18 2026" -A Win32`, triplet `x86-windows-static`, with a static CRT (`CMAKE_MSVC_RUNTIME_LIBRARY`).
 - **vcpkg:** use the copy bundled with VS. It requires `builtin-baseline` in `vcpkg.json`.
-- **MSVC `C1083 Cannot open compiler generated file: ''`** is the long-path limit. Keep build directories short.
 - **`lazysf2-net-tests`:** run `tools\lazysf2-net-tests.exe` from `build\Release`; it ends with `ALL PASSED` or `FAILED (n)`. `--group <text>` runs only the groups whose name contains the text.
 - **Three DLLs:** `winmm.dll` (the proxy and all single-player features), `LazySF2PatchNet.dll` (all of multiplayer, ENet and ws2_32) and `LazySF2PatchTacview.dll` (the recorder, no hooks). They share no state (one export excepted, see `docs/agents/build.md`). Keep multiplayer code, ENet and ws2_32 out of `winmm.dll`, and hook a target from one DLL only; the gates check it.
 - **Runtime log:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when that is not writable. Use it to check that hooks were installed and what they did.
@@ -62,6 +61,7 @@ The test project is only for development: it is not published or shipped.
 Before you change or test one of these areas, read its file. When you change what it describes, update it in the same change.
 
 - `docs/agents/build.md`: the build targets, which DLL a source file or hook belongs to, a new test group or a test run mode, or where the logs go.
+- `docs/agents/text.md`: a string that comes from or goes to the game, a file, the wire or a Windows API.
 - `docs/agents/tools.md`: Ghidra, a `.cat` archive, a capture, or a script that drives the game, takes screenshots or saves the player's state.
 - `docs/agents/settings.md`: an Options row, a key in `Options.ini`, or the controller slots (`devices.ini`).
 - `docs/agents/installer.md`: the installer, its C# helper, the payload, the manifest, or how the game folder is found.
@@ -79,11 +79,10 @@ Rules from there that a change elsewhere can break:
 
 ## Code conventions
 
-- C++20, `/W4 /permissive-`, everything in namespace `LazyWorks::SF2Patch` (C# uses `LazyWorks.SF2Patch.*`). The build must have no warnings.
+- C++20, `/W4 /permissive-`, everything in namespace `LazyWorks::SF2Patch` (C# uses `LazyWorks.SF2Patch.*`).
 - Each feature is its own `src/hooks/*.cpp`. Features that need modules loaded later register with the module watch (`module_watch.cpp`) instead of hooking `LoadLibrary` again.
 - Settings go in `src/config.*`. Defaults must give stock behaviour, unless the brief says a feature is always on.
 - Log every hook install and every behaviour change once, with `LOG(...)`. Don't log every frame.
-- **Text encoding.** A `std::string` in the mod holds UTF-8. Game bytes are decoded where they are read (`acmi::parse_ini` for inis and mission files; `widen_ansi` only for a narrow string read from the game's memory or a Windows ANSI API). Text becomes UTF-16 only through `src/text_codec.h` (`text::utf8_to_wide`), and UTF-16 becomes UTF-8 only through `text::wide_to_utf8`. Exempt: code that copies a file's bytes and writes them back unchanged (the MenuSystem.ini splice, the route wire), which keeps them byte for byte. Exception: content names (theatre and aircraft folder names) and the names on the wire are ASCII by protocol (`content_name_ok`, `printable_name`); a non-ASCII one is refused, not converted.
 - **Comments stay minimal.** Use `///` XML doc comments (`<summary>`, and `<param>`/`<returns>` only when they add something) on functions and types whose purpose isn't obvious. Don't restate the code. Keep short "why" comments for threading, lifetime and other non-obvious constraints. How the game works inside belongs in `lazy-sf2-recon`; point to it (`// See lazy-sf2-recon: recon-notes §4.3.`) instead of explaining it in the code.
 
 ## Skills
@@ -120,5 +119,5 @@ Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `d
 - **Live tests use the scripts in `tools/test/`** (`sf2drive.ps1`, `tvshot.ps1`), not ad-hoc input or screenshot code. Read the `-small.png` copies; the full-size shots are for the user.
 - Each branch adds its user-visible changes to `CHANGELOG.md` under **Unreleased**, in the same branch.
 - End commit messages with the `Co-Authored-By` lines given in your session instructions, if any.
-- Testing needs the live game. Get the user to drive it, ask specific questions, and read `lazysf2.log` yourself.
+- Testing needs the live game. Ask for the user's OK, then drive it yourself with the `live-test` skill; ask the user only about what a script cannot judge, such as feel or mouse behaviour.
 - The user often works over RustDesk. Judge mouse behaviour at the machine, or with Cursor mode on.

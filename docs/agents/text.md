@@ -1,0 +1,3 @@
+# Text encoding
+
+A `std::string` in the mod holds UTF-8. Game bytes are decoded where they are read (`acmi::parse_ini` for inis and mission files; `widen_ansi` only for a narrow string read from the game's memory or a Windows ANSI API). Text becomes UTF-16 only through `src/text_codec.h` (`text::utf8_to_wide`), and UTF-16 becomes UTF-8 only through `text::wide_to_utf8`. Exempt: code that copies a file's bytes and writes them back unchanged (the MenuSystem.ini splice, the route wire), which keeps them byte for byte. Exception: content names (theatre and aircraft folder names) and the names on the wire are ASCII by protocol (`content_name_ok`, `printable_name`); a non-ASCII one is refused, not converted.

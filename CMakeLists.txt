@@ -160,7 +160,7 @@ add_library(lazysf2_shared STATIC
 )
 target_compile_features(lazysf2_shared PUBLIC cxx_std_20)
 target_compile_definitions(lazysf2_shared PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(lazysf2_shared PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2_shared PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2_shared PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_include_directories(lazysf2_shared PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(lazysf2_shared PUBLIC miniz::miniz ole32 uuid shell32)
@@ -184,7 +184,7 @@ add_library(lazysf2_net STATIC
 )
 target_compile_features(lazysf2_net PUBLIC cxx_std_20)
 target_compile_definitions(lazysf2_net PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(lazysf2_net PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2_net PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2_net PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2_net PUBLIC unofficial::enet::enet miniz::miniz bcrypt)
 
@@ -247,7 +247,7 @@ add_library(lazysf2_mp_netdll OBJECT ${LAZYSF2_MP_SOURCES})
 target_compile_features(lazysf2_mp_netdll PUBLIC cxx_std_20)
 target_compile_definitions(lazysf2_mp_netdll PUBLIC WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE
                            PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
-target_compile_options(lazysf2_mp_netdll PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2_mp_netdll PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2_mp_netdll PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2_mp_netdll PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
 
@@ -286,7 +286,7 @@ add_library(lazysf2 SHARED
 set_target_properties(lazysf2 PROPERTIES OUTPUT_NAME winmm)
 target_compile_features(lazysf2 PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2 PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # Multiplayer is not in this DLL: it is in the netcode DLL (LazySF2PatchNet.dll). winmm.dll links no ENet and no ws2_32.
 target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook shell32 ole32 uuid)
@@ -306,7 +306,7 @@ add_library(lazysf2_exporter SHARED
     src/exporter/exporter.def
 )
 set_target_properties(lazysf2_exporter PROPERTIES OUTPUT_NAME LazySF2PatchTacview)
-target_compile_options(lazysf2_exporter PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2_exporter PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2_exporter PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 
@@ -330,7 +330,7 @@ add_executable(lazysf2-net-tests
     src/netdll/netdll_unload.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
-target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-net-tests PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 # The developer tools go to their own folder (build\<Config>\tools): next to the proxy they would load it as their winmm.dll.
@@ -345,7 +345,7 @@ add_library(lazysf2-netdll-lifetime-test SHARED
     src/netdll/netdll_minhook.cpp
 )
 target_compile_features(lazysf2-netdll-lifetime-test PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netdll-lifetime-test PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-netdll-lifetime-test PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
 target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
@@ -356,7 +356,7 @@ add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll l
 add_executable(lazysf2-lobbycat tools/lobbycat/lobbycat.cpp src/hooks/lobby_cat.cpp src/hooks/lobby_splice.cpp)
 target_compile_features(lazysf2-lobbycat PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2-lobbycat PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(lazysf2-lobbycat PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-lobbycat PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-lobbycat PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 set_target_properties(lazysf2-lobbycat PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -379,7 +379,7 @@ add_executable(lazysf2-bot
 )
 target_compile_features(lazysf2-bot PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2-bot PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_compile_options(lazysf2-bot PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-bot PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-bot PRIVATE src tools/bot)
 target_link_libraries(lazysf2-bot PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
 set_target_properties(lazysf2-bot PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
@@ -395,7 +395,7 @@ add_executable(lazysf2-acmi
     src/net/remote_jet.cpp
 )
 target_compile_features(lazysf2-acmi PRIVATE cxx_std_20)
-target_compile_options(lazysf2-acmi PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-acmi PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-acmi PRIVATE src tools)
 set_target_properties(lazysf2-acmi PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
@@ -417,7 +417,7 @@ add_library(lazysf2-netdll SHARED
     ${LAZYSF2_NETDLL_BODY}
 )
 target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netdll PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-netdll PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
 # This DLL unloads: its menu code must not pin it (src/hooks/menu_code_pin.h). winmm.dll keeps the pin.
 target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
@@ -437,7 +437,7 @@ add_library(lazysf2-netdll-mp-test SHARED
     ${LAZYSF2_NETDLL_BODY}
 )
 target_compile_features(lazysf2-netdll-mp-test PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netdll-mp-test PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-netdll-mp-test PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-netdll-mp-test PRIVATE src src/netdll)
 target_compile_definitions(lazysf2-netdll-mp-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE LAZYSF2_NO_MENU_CODE_PIN)
 target_link_libraries(lazysf2-netdll-mp-test PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
