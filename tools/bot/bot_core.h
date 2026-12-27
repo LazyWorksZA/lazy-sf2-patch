@@ -579,6 +579,45 @@ inline const char* launch_shooter_error(bool has_shooter, bool has_launch, bool 
     if (!has_launch) return "--launch-shooter needs --launch";
     return serve ? nullptr : "--launch-shooter needs --serve or --serve-lobby";
 }
+/// <summary>--radar-mode K,A,B,MODE: the radar of one object.</summary>
+struct RadarScript {
+    uint8_t kind = 0;  // net::KeyKind
+    uint16_t a = 0, b = 0;
+    uint8_t mode = 0;  // 1..4
+};
+inline constexpr size_t kRadarScripts = 4;
+inline bool parse_radar_mode(const char* s, RadarScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    RadarScript r;
+    uint32_t mode = 0;
+    if (f.size() != 4 || !detail::object_key(f, 0, "AGP", &r.kind, &r.a, &r.b) || !detail::whole_number(f[3], 4, &mode) || mode == 0)
+        return false;
+    r.mode = static_cast<uint8_t>(mode);
+    *out = r;
+    return true;
+}
+/// <summary>One radar's record: on, in its mode, at the client's seat (-1: none; a search has no target); or off.
+/// </summary>
+inline net::RadarStateRec radar_record(const RadarScript& r, bool on, int seat) {
+    net::RadarStateRec m{};
+    m.radar_kind = r.kind;
+    m.radar_a = r.a;
+    m.radar_b = r.b;
+    if (!on) return m;
+    m.mode = r.mode;
+    net::Seat st;
+    if (r.mode > 1 && seat >= 0 && net::seat_from_byte(net::seat_wire(seat), &st)) {
+        m.target_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
+        m.target_a = st.flight;
+        m.target_b = st.member;
+    }
+    return m;
+}
+/// <summary>Why `count` uses of --radar-mode cannot be taken, or null.</summary>
+inline const char* radar_mode_error(size_t count, bool serve) {
+    if (count > kRadarScripts) return "--radar-mode can be given up to 4 times";
+    return !count || serve ? nullptr : "--radar-mode needs --serve or --serve-lobby";
+}
 /// <summary>The release point in l.from; false while the file is missing or incomplete.</summary>
 inline bool launch_point(const LaunchScript& l, double pos[3], double* heading) {
     std::FILE* f = nullptr;

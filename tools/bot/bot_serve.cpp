@@ -468,6 +468,34 @@ struct Serve {
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
     }
 
+    // --radar-mode: each radar on at every radar_every s from the client's Welcome, off radar_for s later.
+    double radar_next = -1;
+    bool radar_on = false;
+    void radar_tick() {
+        if (!c.on) {
+            radar_next = -1;
+            return;
+        }
+        if (radar_next < 0) {
+            radar_next = host_t + cfg.radar_every;
+            radar_on = false;
+        }
+        if (host_t < radar_next) return;
+        radar_on = !radar_on;
+        radar_next += radar_on ? cfg.radar_for : cfg.radar_every - cfg.radar_for;
+        const int seat = core.seat_for(c.world_tag);
+        RadarStateRec r[kRadarScripts];
+        const size_t count = (std::min)(cfg.radar.size(), kRadarScripts);
+        for (size_t i = 0; i < count; ++i) r[i] = radar_record(cfg.radar[i], radar_on, seat);
+        uint8_t buf[sizeof(RadarStatesHead) + kRadarScripts * sizeof(RadarStateRec)];
+        const size_t n = encode_radar_states(r, count, 0, buf, sizeof(buf));
+        if (n) core.send_world(c.slot, c.gen, buf, n, true);
+        for (size_t i = 0; i < count; ++i)
+            say("bot serve: radar %c%u.%u %s, mode %u%s", key_letter(r[i].radar_kind), static_cast<unsigned>(r[i].radar_a),
+                static_cast<unsigned>(r[i].radar_b), radar_on ? "on" : "off", static_cast<unsigned>(r[i].mode),
+                r[i].target_kind ? " at the client's jet" : radar_on && r[i].mode > 1 ? " (the client has no seat)" : "");
+    }
+
     // --serve-lobby: the roster is logged on every change; 3 s after every pilot is Ready the host launches.
     std::string lobby_shown;
     double lobby_all_ready_since = -1;
@@ -1067,6 +1095,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         if (cfg.jet != JetScript::None) sv.jet_tick();
         if (cfg.hit) sv.hit_tick();
         if (cfg.launch.on) sv.launch_tick();
+        if (!cfg.radar.empty()) sv.radar_tick();
         if (cfg.stores) sv.stores_tick();
         if (cfg.damage) sv.damage_tick();
         if (cfg.clock) sv.clock_tick();

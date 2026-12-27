@@ -55,6 +55,10 @@ struct ServeConfig {
     std::vector<WorldEv> world_events;
     std::vector<PlacedDamage> placed;  // --placed: each sent once, at its time after the client's Welcome
     std::vector<KillLogScript> kill_log;  // --kill-log: likewise
+    /// <summary>--radar-mode: every radar_every s of host time from the client's Welcome on, these radars go to their
+    /// mode with the client's seat as target (mode 1: none), and radar_for s later to off.</summary>
+    std::vector<RadarScript> radar;
+    double radar_every = 10.0, radar_for = 5.0;
     /// <summary>The jet's controls (throttle, engines) sent as the host's AvatarState (peer 0) to a welcomed client,
     /// on change, from the client's Welcome on.</summary>
     JetScript jet = JetScript::None;

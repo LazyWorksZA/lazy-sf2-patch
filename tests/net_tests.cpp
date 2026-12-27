@@ -9732,6 +9732,55 @@ void radar_state_tests() {
 
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
+    {  // --radar-mode: on with the client's seat as target, then off, again and again
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        std::vector<uint8_t> msn(4000, 7);
+        expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+        expect(bot::ServeConfig{}.radar_every == 10.0 && bot::ServeConfig{}.radar_for == 5.0,
+               "bot --radar-mode: every 10 s, off 5 s later");
+        s.cfg.radar_every = 1.0;
+        s.cfg.radar_for = 0.5;
+        s.cfg.radar = {{2, 12, 3, 4}, {1, 3, 1, 1}};
+        if (!s.start()) return expect(false, "bot serve listening (--radar-mode)");
+        ServeClient c;
+        HelloMsg hello = cc_hello(0);
+        hello.world_tag = 0x55;
+        expect(c.core.start("127.0.0.1", s.port, hello, cc_client_log, test_auth()), "client start");
+        std::vector<std::vector<RadarStateRec>> got;
+        std::vector<double> at;
+        WorldPacket wp[8];
+        serve_run_for(c, 8.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                RadarStatesHead h{};
+                const RadarStateRec* r = nullptr;
+                if (decode_radar_states(wp[i].data, wp[i].len, h, &r) != Status::Ok || h.flags) continue;
+                got.push_back({r, r + h.count});
+                at.push_back(ClientCore::wall_now());
+            }
+            return got.size() >= 3;
+        });
+        s.finish();
+        c.core.stop();
+        Seat seat{};
+        const bool seated = !c.welcomes.empty() && seat_from_byte(c.welcomes[0].seat, &seat);
+        expect(seated, "loopback: the client has a seat");
+        const bool three = got.size() >= 3 && got[0].size() == 2 && got[1].size() == 2 && got[2].size() == 2;
+        expect(three, "loopback: --radar-mode sends its radars together, again and again");
+        if (!three) return;
+        const RadarStateRec& site = got[0][0];
+        const RadarStateRec& jet = got[0][1];
+        expect(site.radar_kind == 2 && site.radar_a == 12 && site.radar_b == 3 && site.mode == 4 && site.target_kind == 1 &&
+                   site.target_a == seat.flight && site.target_b == seat.member,
+               "loopback: ... in the given mode at the client's seat");
+        expect(jet.radar_kind == 1 && jet.radar_a == 3 && jet.radar_b == 1 && jet.mode == 1 && jet.target_kind == 0,
+               "loopback: ... a searching radar without a target");
+        expect(got[1][0].mode == 0 && got[1][0].target_kind == 0 && got[1][1].mode == 0 && got[1][0].radar_a == 12,
+               "loopback: ... then off");
+        expect(got[2][0].mode == 4 && got[2][1].mode == 1 && at[1] - at[0] > 0.3 && at[2] - at[1] > 0.3,
+               "loopback: ... then on again, at the given times");
+    }
     {  // --launch-shooter: the launch is by that object, from its place, towards the client's jet
         ServeRun s;
         s.cfg.script = bot::Script::Straight;
@@ -14660,6 +14709,21 @@ void bot_base_tests() {
             u.shooter.a = 7;
             expect(!bot::parse_launch_shooter(bad, &u) && !u.shooter.on && u.shooter.a == 7, bad);
         }
+        bot::RadarScript r;
+        expect(bot::parse_radar_mode("G,12,3,4", &r) && r.kind == 2 && r.a == 12 && r.b == 3 && r.mode == 4 &&
+                   bot::parse_radar_mode("A,1,0,1", &r) && r.kind == 1 && r.mode == 1 &&
+                   bot::parse_radar_mode("P,4,77,3", &r) && r.kind == 3,
+               "bot --radar-mode K,A,B,MODE");
+        for (const char* bad : {"", "G,1,2", "G,1,2,3,4", "N,1,2,3", "Q,1,2,3", "G,65536,2,3", "G,1,x,3", "G,1,2,0",
+                                "G,1,2,5", "G,1,2,x", "G,1,2,"}) {
+            bot::RadarScript u;
+            u.a = 7;
+            expect(!bot::parse_radar_mode(bad, &u) && u.a == 7, bad);
+        }
+        expect(!bot::radar_mode_error(0, false) && !bot::radar_mode_error(1, true) && !bot::radar_mode_error(4, true),
+               "bot --radar-mode: up to four with --serve, and nothing to say without it");
+        expect(bot::radar_mode_error(1, false) != nullptr, "bot --radar-mode is for a host, not a client");
+        expect(bot::radar_mode_error(5, true) != nullptr, "bot --radar-mode: a fifth is refused");
         expect(!bot::launch_shooter_error(true, true, true) && !bot::launch_shooter_error(false, false, false),
                "bot --launch-shooter: fine with --serve and --launch, and nothing to say without it");
         expect(bot::launch_shooter_error(true, false, true) != nullptr, "bot --launch-shooter needs --launch");
