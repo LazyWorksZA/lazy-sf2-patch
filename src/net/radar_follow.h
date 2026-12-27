@@ -27,6 +27,15 @@ inline RadarStateRec radar_rec(const ObjKey& radar, const RadarState& s) {
     return {radar.kind, radar.a, radar.b, s.mode, s.target.kind, s.target.a, s.target.b};
 }
 
+struct KeyedRadarState {
+    ObjKey radar;
+    RadarState state;
+};
+/// <summary>The inverse of radar_rec.</summary>
+inline KeyedRadarState radar_of(const RadarStateRec& r) {
+    return {{r.radar_kind, r.radar_a, r.radar_b}, {r.mode, {r.target_kind, r.target_a, r.target_b}}};
+}
+
 /// <summary>The host's side. Sends each radar whose state differs from the last one sent.</summary>
 class RadarWatch {
 public:
@@ -88,11 +97,11 @@ private:
         if (it == sent_.end() ? s.mode != 0 : !(it->second.state == s)) changed_.push_back(radar_rec(radar, s));
     }
     void note(const RadarStateRec& r) {
-        const ObjKey radar{r.radar_kind, r.radar_a, r.radar_b};
-        if (r.mode == 0)
+        const auto [radar, state] = radar_of(r);
+        if (state.mode == 0)
             sent_.erase(radar_id(radar));
         else
-            sent_[radar_id(radar)] = {radar, {r.mode, {r.target_kind, r.target_a, r.target_b}}, pass_};
+            sent_[radar_id(radar)] = {radar, state, pass_};
     }
     struct Sent {
         ObjKey radar;
@@ -108,6 +117,13 @@ private:
 /// <summary>A joined PC's radars that are on, as the host last reported them.</summary>
 class HeldRadars {
 public:
+    /// <summary>One RadarStates message. True: a full list, so every AI radar goes off before its records.</summary>
+    bool apply(uint8_t flags, const RadarStateRec* r, size_t n) {
+        const bool full = (flags & kRadarFullList) != 0;
+        if (full) clear();
+        for (size_t i = 0; i < n; ++i) set(radar_of(r[i]).radar, radar_of(r[i]).state);
+        return full;
+    }
     void set(const ObjKey& radar, const RadarState& s) {
         if (s.mode == 0)
             held_.erase(radar_id(radar));

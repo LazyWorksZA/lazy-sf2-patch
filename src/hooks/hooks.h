@@ -926,17 +926,21 @@ struct WorldAwake {
 };
 bool world_read_awake(WorldAwake* out);
 bool world_object_awake(const WorldAwake& w, const void* obj, bool aircraft);
-/// <summary>radar_lock.cpp, game thread. The host: this radar's state now, if it changed (before a launch that needs
-/// it); once per simulation step; the full list for a joiner.</summary>
+/// <summary>radar_lock.cpp, game thread, host: before a launch that needs it, this radar's state goes out if it
+/// changed.</summary>
 void radar_states_before_launch(const net::ObjKey& radar);
+/// <summary>radar_lock.cpp, host, once per simulation step: the radars that changed, to every client.</summary>
 void radar_states_host_tick(double now);
+/// <summary>radar_lock.cpp, host: the full list, for a joiner.</summary>
 void radar_states_send_to(int slot);
-/// <summary>A joined PC: a RadarStates from the host; the held states again once a second; all of them off, once, when
-/// the world is handed back.</summary>
+/// <summary>radar_lock.cpp, a joined PC: a RadarStates message from the host.</summary>
 void radar_states_apply(const uint8_t* data, size_t len);
+/// <summary>radar_lock.cpp, a joined PC: the held states are set again, once a second.</summary>
 void radar_states_client_tick(double now);
+/// <summary>radar_lock.cpp, a joined PC whose world is its own again: every AI radar off, once.</summary>
 void radar_states_hand_back();
-void radar_states_reset();  // each mission start and session end
+/// <summary>radar_lock.cpp: forgets everything, writing to no radar (each mission start and session end).</summary>
+void radar_states_reset();
 /// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
 /// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
 /// already as high, -1 not found).</summary>

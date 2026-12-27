@@ -100,7 +100,8 @@ bool read_radar_seh(const Bases& b, BYTE* obj, int* mode, uint32_t* target, bool
     }
 }
 
-// The mode first: setting it can clear the target.
+// The mode first: setting it can clear the target. The aircraft's target setter takes no "none" (it looks the id up),
+// so without a target only its mode setter is used, which drops the old one on the way through 0.
 bool set_radar_seh(const Bases& b, BYTE* obj, int mode, uint32_t target) {
     uintptr_t base = 0;
     const RadarClass* c = class_of(b, obj, &base);
@@ -111,8 +112,11 @@ bool set_radar_seh(const Bases& b, BYTE* obj, int mode, uint32_t target) {
         if (reinterpret_cast<uintptr_t>(vt[kSetMode]) != base + c->set_mode ||
             reinterpret_cast<uintptr_t>(vt[kSetTarget]) != base + c->set_target)
             return false;
-        reinterpret_cast<void(__fastcall*)(void*, void*, int)>(vt[kSetMode])(iface, nullptr, mode);
-        reinterpret_cast<void(__fastcall*)(void*, void*, uint32_t)>(vt[kSetTarget])(iface, nullptr, target);
+        const auto set_mode = reinterpret_cast<void(__fastcall*)(void*, void*, int)>(vt[kSetMode]);
+        const bool none = c->aircraft && target == kNoTarget;
+        if (none && mode >= 2) set_mode(iface, nullptr, 0);
+        set_mode(iface, nullptr, mode);
+        if (!none) reinterpret_cast<void(__fastcall*)(void*, void*, uint32_t)>(vt[kSetTarget])(iface, nullptr, target);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
@@ -148,13 +152,17 @@ bool send_radar_states(int slot, const net::RadarStateRec* r, size_t n, uint8_t 
     const size_t len = net::encode_radar_states(r, n, flags, buf, sizeof(buf));
     if (!len || !(slot < 0 ? host_world_send_all(buf, len) : host_world_send_to(slot, buf, len, true))) return false;
     for (size_t i = 0; i < n; ++i)
-        if (r[i].mode >= 3 && r[i].target_kind && log_milestone(++g_locks_sent))
+        if (r[i].mode >= 2 && r[i].target_kind && log_milestone(++g_locks_sent))
             LOG("radar state: host sends %c %03u.%02u mode %u at %c %03u.%02u (%llu locks so far)",
                 net::key_letter(r[i].radar_kind), static_cast<unsigned>(r[i].radar_a), static_cast<unsigned>(r[i].radar_b),
                 static_cast<unsigned>(r[i].mode), net::key_letter(r[i].target_kind), static_cast<unsigned>(r[i].target_a),
                 static_cast<unsigned>(r[i].target_b), static_cast<unsigned long long>(g_locks_sent));
     return true;
 }
+
+constexpr auto kBroadcast = [](const net::RadarStateRec* r, size_t n, uint8_t flags) {
+    return send_radar_states(-1, r, n, flags);
+};
 
 struct HostWalk {
     Bases bases;
@@ -179,18 +187,28 @@ std::unordered_set<uint64_t> g_logged_locks;
 
 enum class SetRadar { Set, NotThere, Refused };
 
-SetRadar set_copy(const Bases& b, const net::ObjKey& radar, const net::RadarState& s) {
+// Our own jet, read once per pass.
+struct Own {
+    const void* sim;
+    const void* obj;
+    uint32_t id;
+};
+Own own_jet() { return {sim_player_object(), world_player_object(), world_player_id()}; }
+
+SetRadar set_copy(const Bases& b, const Own& own, const net::ObjKey& radar, const net::RadarState& s) {
     void* const obj = world_object_of_key(radar.kind, radar.a, radar.b, nullptr);
     uint32_t tid = kNoTarget;
     if (s.target.kind && !world_object_of_key(s.target.kind, s.target.a, s.target.b, &tid)) tid = kNoTarget;
     SetRadar result = SetRadar::NotThere;
     if (obj) {
         // Never a player's jet: theirs come with their own state, and ours is ours.
-        const bool players = obj == sim_player_object() || obj == world_player_object() || client_drives_object(obj);
+        const bool players = obj == own.sim || obj == own.obj || client_drives_object(obj);
         result = !players && set_radar_seh(b, static_cast<BYTE*>(obj), s.mode, tid) ? SetRadar::Set : SetRadar::Refused;
         if (result == SetRadar::Refused) note_skipped(players ? "it is a player's jet" : "its class is not one we know");
     }
-    if (s.mode >= 2 && tid != kNoTarget && tid == world_player_id() && g_logged_locks.insert(net::radar_id(radar)).second)
+    // At most one line per radar and result, so that "not there yet" is followed by "set".
+    if (s.mode >= 2 && tid != kNoTarget && tid == own.id &&
+        g_logged_locks.insert(net::radar_id(radar) << 2 | static_cast<uint64_t>(result)).second)
         LOG("radar state: %c %03u.%02u mode %u at %c %03u.%02u: %s", net::key_letter(radar.kind),
             static_cast<unsigned>(radar.a), static_cast<unsigned>(radar.b), static_cast<unsigned>(s.mode),
             net::key_letter(s.target.kind), static_cast<unsigned>(s.target.a), static_cast<unsigned>(s.target.b),
@@ -198,15 +216,33 @@ SetRadar set_copy(const Bases& b, const net::ObjKey& radar, const net::RadarStat
     return result;
 }
 
+struct SwitchOff {
+    const Bases* bases;
+    unsigned were_on;
+};
+
 void switch_off(uint8_t, uint16_t, uint16_t, void* obj, void* ctx) {
-    set_radar_seh(*static_cast<const Bases*>(ctx), static_cast<BYTE*>(obj), 0, kNoTarget);
+    SwitchOff& w = *static_cast<SwitchOff*>(ctx);
+    int mode = 0;
+    uint32_t target = kNoTarget;
+    bool aircraft = false;
+    const bool on = read_radar_seh(*w.bases, static_cast<BYTE*>(obj), &mode, &target, &aircraft) && mode != 0;
+    if (set_radar_seh(*w.bases, static_cast<BYTE*>(obj), 0, kNoTarget) && on) ++w.were_on;
 }
 
-void switch_all_off(Bases& b) {
+/// <returns>How many of the radars were on.</returns>
+unsigned switch_all_off(const Bases& b) {
+    SwitchOff w{&b, 0};
+    world_for_each_object(switch_off, &w);  // both leave out the players' jets
+    world_for_each_base_object(switch_off, &w);
+    return w.were_on;
+}
+
+// What a full list asked for, once the world is remote.
+void switch_off_for_list(const Bases& b) {
     if (!g_all_off) return;
     g_all_off = false;
-    world_for_each_object(switch_off, &b);  // both leave out the players' jets
-    world_for_each_base_object(switch_off, &b);
+    LOG("radar state: full list from the host: %u AI radars switched off", switch_all_off(b));
 }
 
 }  // namespace
@@ -227,7 +263,7 @@ void radar_states_host_tick(double now) {
             world_for_each_object(host_object, &w);
             world_for_each_base_object(host_object, &w);
         },
-        [](const net::RadarStateRec* r, size_t n, uint8_t flags) { return send_radar_states(-1, r, n, flags); });
+        kBroadcast);
 }
 
 void radar_states_before_launch(const net::ObjKey& radar) {
@@ -238,9 +274,7 @@ void radar_states_before_launch(const net::ObjKey& radar) {
     if (!obj || host_drives_object(obj) || obj == sim_player_object() || !world_read_awake(&awake) ||
         !host_state(class_bases(), awake, obj, &s))
         return;
-    g_watch.before_launch(radar, s, [](const net::RadarStateRec* r, size_t n, uint8_t flags) {
-        return send_radar_states(-1, r, n, flags);
-    });
+    g_watch.before_launch(radar, s, kBroadcast);
 }
 
 void radar_states_send_to(int slot) {
@@ -253,19 +287,14 @@ void radar_states_apply(const uint8_t* data, size_t len) {
     net::RadarStatesHead head;
     const net::RadarStateRec* recs = nullptr;
     if (net::decode_radar_states(data, len, head, &recs) != net::Status::Ok) return;
-    if (head.flags & net::kRadarFullList) {
-        g_held.clear();
-        g_all_off = true;
-    }
-    const bool remote = world_remote_on();  // else the local AI still runs them: held until it does not
-    Bases bases = class_bases();
-    if (remote) switch_all_off(bases);
+    if (g_held.apply(head.flags, recs, head.count)) g_all_off = true;
+    if (!world_remote_on()) return;  // the local AI still runs them: held until it does not
+    const Bases bases = class_bases();
+    switch_off_for_list(bases);
+    const Own own = own_jet();
     for (size_t i = 0; i < head.count; ++i) {
-        const net::RadarStateRec& r = recs[i];
-        const net::ObjKey radar{r.radar_kind, r.radar_a, r.radar_b};
-        const net::RadarState s{r.mode, {r.target_kind, r.target_a, r.target_b}};
-        g_held.set(radar, s);
-        if (remote) set_copy(bases, radar, s);
+        const net::KeyedRadarState k = net::radar_of(recs[i]);
+        set_copy(bases, own, k.radar, k.state);
     }
 }
 
@@ -273,14 +302,15 @@ void radar_states_client_tick(double now) {
     if (!world_remote_on()) return;
     if (now < g_next_set && g_next_set - now <= 1.0) return;
     g_next_set = now + 1.0;
-    Bases bases = class_bases();
-    switch_all_off(bases);
-    g_held.each([&](const net::ObjKey& radar, const net::RadarState& s) { set_copy(bases, radar, s); });
+    const Bases bases = class_bases();
+    switch_off_for_list(bases);
+    const Own own = own_jet();
+    g_held.each([&](const net::ObjKey& radar, const net::RadarState& s) { set_copy(bases, own, radar, s); });
 }
 
 void radar_states_hand_back() {
-    const Bases bases = class_bases();
-    g_held.each([&](const net::ObjKey& radar, const net::RadarState&) { set_copy(bases, radar, {}); });
+    // Every AI radar, not only the held ones: the list may be gone already (a session that ended, then a retry).
+    LOG("radar state: the world is ours again: %u AI radars switched off", switch_all_off(class_bases()));
     g_held.clear();
     g_all_off = false;
 }

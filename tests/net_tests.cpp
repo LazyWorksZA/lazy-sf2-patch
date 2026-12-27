@@ -9557,8 +9557,18 @@ void radar_state_tests() {
         uint8_t slot = 0;
         uint32_t gen = 0;
         std::vector<int> got;
+        const ObjKey x{2, 12, 3}, y{1, 3, 1}, z{3, 4, 77}, own{1, 1, 0};
+        HeldRadars held;
+        std::vector<std::pair<ObjKey, RadarState>> first, last;
+        std::vector<bool> all_off;
+        const auto snapshot = [&] {
+            std::vector<std::pair<ObjKey, RadarState>> v;
+            held.each([&](const ObjKey& k, const RadarState& s) { v.push_back({k, s}); });
+            std::sort(v.begin(), v.end(), [](const auto& a, const auto& b) { return radar_id(a.first) < radar_id(b.first); });
+            return v;
+        };
         expect(c.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
-        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && got.size() < 2;) {
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && got.size() < 3;) {
             HostEvent ev[16];
             const size_t n = host.poll(ev, 16);
             for (size_t i = 0; i < n; ++i) {
@@ -9577,20 +9587,46 @@ void radar_state_tests() {
             }
             c.step();
             if (joined && !sent && !c.welcomes.empty()) {
-                const RadarStateRec r{2, 12, 3, 4, 1, 1, 0};
-                uint8_t b[512];
-                host.send_world(slot, gen, b, encode_radar_states(&r, 1, 0, b, sizeof(b)), true);
+                RadarWatch w;
+                WatchedRadars s;
+                uint8_t b[1024];
+                const auto wire = [&](const std::vector<std::pair<std::vector<RadarStateRec>, uint8_t>>& parts) {
+                    for (const auto& [r, flags] : parts)
+                        host.send_world(slot, gen, b, encode_radar_states(r.data(), r.size(), flags, b, sizeof(b)), true);
+                };
+                s.live = {{x, {3, own}}, {y, {1, {}}}};
+                s.step(w, 1.0);
+                wire(s.parts);
                 WeaponLaunchMsg m{};
                 host.send_world(slot, gen, b, encode(m, b, sizeof(b)), true);
+                // The changes to this state are not put on the wire: only the full list tells the client.
+                s.live = {{x, {4, own}}, {z, {1, {}}}};
+                s.step(w, 2.0);
+                s.parts.clear();
+                w.full_list(s.send());
+                wire(s.parts);
                 sent = true;
             }
             WorldPacket wp[8];
             const size_t k = c.core.poll_world(wp, 8);
-            for (size_t i = 0; i < k; ++i) got.push_back(peek_world_type(wp[i].data, wp[i].len));
+            for (size_t i = 0; i < k; ++i) {
+                got.push_back(peek_world_type(wp[i].data, wp[i].len));
+                RadarStatesHead h{};
+                const RadarStateRec* r = nullptr;
+                if (decode_radar_states(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
+                all_off.push_back(held.apply(h.flags, r, h.count));
+                (first.empty() ? first : last) = snapshot();
+            }
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        expect(joined && got == std::vector<int>{51, static_cast<int>(WorldType::WeaponLaunch)},
+        expect(joined && got == std::vector<int>{51, static_cast<int>(WorldType::WeaponLaunch), 51},
                "loopback: RadarStates reaches the client's world queue before the launch sent after it");
+        expect(first.size() == 2 && first[0].first == y && first[1].first == x && first[1].second == RadarState{3, own} &&
+                   all_off.size() == 2 && !all_off[0],
+               "loopback: a change is held, mode 3 as 3, and switches nothing else off");
+        expect(last.size() == 2 && last[0].first == x && last[0].second == RadarState{4, own} && last[1].first == z &&
+                   last[1].second == RadarState{1, {}} && all_off.size() == 2 && all_off[1],
+               "loopback: a full list leaves exactly its radars held, and every AI radar goes off first");
         c.core.stop();
         host.stop();
     }

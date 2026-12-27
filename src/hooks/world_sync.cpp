@@ -3815,7 +3815,6 @@ void world_avatar_session_reset() {
     building_session_reset();
     kill_log_reset();
     base_wake_reset();
-    radar_states_reset();
     weapons_ai_launches_reset();
 }
 
