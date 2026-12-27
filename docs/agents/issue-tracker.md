@@ -9,7 +9,7 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 - **Tickets:** GitHub issues, with their comments, labels, milestone and blocking links.
 - **Specs, plans and test checklists:** comments on their issue, one comment each, starting with a heading that says what it is (`# Spec`, `# Plan`). Edit the comment when it changes; don't post a second version. Link the current ones from the issue's body or its latest status comment. Never add them as files to either repo.
 - **Findings about the game:** the knowledge base and notes in `../lazy-sf2-recon` (`kb/`, `recon-notes.md`, `network-recon.md`), committed there on a branch. Link them from the issue.
-- **Order of work:** the milestones, and the pinned issue "Roadmap".
+- **Order of work:** the pinned issue "Roadmap" gives the order of the milestones, one row each. Each milestone's description gives the order of its tickets and what each one waits for. GitHub does not link a bare `#<n>` in a milestone description, so write a full link there.
 - **Files in `../lazy-sf2-recon/issues/`** are from before 2026-12-26 and stay as history. Don't add new ones.
 - **Tickets from before 2026-12-24:** files at `../lazy-sf2-recon/issues/<feature-slug>/issues/<NN>-<slug>.md`. The resolved ones stay as history; the ones that were open hold a link to their issue. Don't add new ones.
 
@@ -24,7 +24,7 @@ Tickets for this repo are GitHub issues of the private `LazyWorksZA/lazy-sf2-rec
 - **Change the state:** `gh issue edit <n> -R LazyWorksZA/lazy-sf2-recon --add-label "..." --remove-label "..."`
 - **Blocking:** GitHub's issue dependencies: `gh api --method POST repos/LazyWorksZA/lazy-sf2-recon/issues/<n>/dependencies/blocked_by -F issue_id=<id>`. `<id>` is the blocker's database id (`gh api repos/LazyWorksZA/lazy-sf2-recon/issues/<blocker> --jq .id`), not its number.
 - **Correct a brief:** edit the brief's comment itself, so that the ticket holds one version of each number. If the body or a later comment disagrees with the brief, the newest text wins; fix the brief before you start.
-- **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met. Then update the ticket's row in the pinned issue "Roadmap" and every "Waits for" that names it, and the milestone's description if the order or a blocker changed.
+- **Close:** comment first with what was done and the commit, then `gh issue close <n> -R LazyWorksZA/lazy-sf2-recon`. Close a fixed bug when the fix is merged and its acceptance criteria are met. Then update the ticket's row in its milestone's description, and every row there or in another milestone that waits for it. Change the Roadmap only when it names the ticket, or when a milestone is closed, added, renamed or moved.
 - A ticket belongs to the session working on it. Add your findings to another session's ticket as a comment; don't rewrite its body.
 - In this public repo's commits, code and changelog, don't refer to an issue by a bare `#<n>`: it would link to this repo.
 
