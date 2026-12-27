@@ -757,6 +757,8 @@ bool pilot_look_read(void* player, float* yaw, float* pitch);
 /// <summary>A received JetFrame's animation inputs onto that peer's avatar (kept for its refresh; with no avatar yet only
 /// kept). Never applied to our own jet.</summary>
 void world_frame_apply(const net::JetFrame& f, void* avatar);
+/// <summary>The avatar is handed back: a retake gets its peer's whole radar again.</summary>
+void world_avatar_radar_forget(const void* avatar);
 /// <summary>A peer left: its next state is applied as new (the RWR hears its lock again).</summary>
 void world_avatar_forget(int peer);
 /// <summary>A session starts or ends: our own state is sent again in full, and every peer's applied as new.</summary>

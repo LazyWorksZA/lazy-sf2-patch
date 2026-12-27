@@ -227,6 +227,7 @@ bool avatar_keep_remote(const AvatarHandle& h) {
 
 void avatar_release(AvatarHandle& h, bool live) {
     weapons_forget_avatar(h.obj);
+    world_avatar_radar_forget(h.obj);
     if (h.obj && live) {
         uint32_t flags;
         obj_read(h.obj, kOffFlags, &flags, 1);

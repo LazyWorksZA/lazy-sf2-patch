@@ -3738,6 +3738,9 @@ struct AvatarRadar {
     const void* avatar = nullptr;  // null: no state applied to an avatar this flight
     uint32_t target = 0xffffffffu;
     uint8_t mode = 0;
+    bool unresolved = false;  // the lock's target was not here: tried again at retry_at
+    bool rwr_due = false;     // ... and it has not heard the lock yet
+    uint64_t retry_at = 0;    // GetTickCount64
 };
 AvatarRadar g_aradar[1 + net::kMaxClients] = {};
 
@@ -4011,6 +4014,11 @@ int set_avatar_radar(int peer, BYTE* av, uintptr_t ao, uint8_t mode) {
     const int rm = detect_call(av, ao, kDetectSetMode, kRvaAoSetMode, mode);
     AvatarRadar& s = g_aradar[peer];
     const bool was = s.avatar == av && s.mode == 4;
+    static uint64_t failed = 0;
+    if (rm != 0 && log_milestone(++failed))
+        LOG("world: peer %u's avatar: radar mode %u %s (%llu so far)", static_cast<unsigned>(peer),
+            static_cast<unsigned>(mode), rm == 1 ? "NOT set (unexpected slot)" : "FAULTED",
+            static_cast<unsigned long long>(failed));
     if (rm == 0 && (mode == 4) != was) {
         if (mode == 4)
             LOG("world: peer %u's radar counts as mode 4 for its missile", static_cast<unsigned>(peer));
@@ -4022,14 +4030,63 @@ int set_avatar_radar(int peer, BYTE* av, uintptr_t ao, uint8_t mode) {
     return rm;
 }
 
-// A missile of the peer started, ended or lost its target since its last state.
+struct AvatarRadarSet {
+    int rm = 0, rt = 0, rw = -1;  // the mode, the target and the RWR call (-1: none)
+    bool have_target = false;
+};
+
+/// <summary>A state's whole radar onto the peer's avatar: the mode first (with the lock's target known, for a missile of
+/// the peer on it), then the target.</summary>
+AvatarRadarSet apply_avatar_radar(int peer, BYTE* av, const net::AvatarStateMsg& m, bool lock_started) {
+    AvatarRadarSet r;
+    const uintptr_t ao = g_arx_ao;
+    if (!ao) return r;
+    HMODULE sm = GetModuleHandleW(L"SingleMission.dll");
+    HMODULE omm = GetModuleHandleW(L"ObjectManager.dll");
+    SlotTable t{};
+    Om om;
+    uint32_t tid = 0xffffffffu;
+    BYTE* tobj = nullptr;
+    int tg = 0;
+    const bool aircraft = m.target_kind == static_cast<uint8_t>(net::KeyKind::Aircraft);
+    r.have_target = aircraft && sm && omm && read_slot_table(at_rva(sm, kRvaMsn), &t) && read_om(omm, &om) &&
+                    read_member_id(t, m.target_a, m.target_b, &tid) && resolve_obj(om, tid, &tobj, &tg) && tg == 1;
+    AvatarRadar& s = g_aradar[peer];
+    const bool due = net::avatar_rwr_due(m, s.avatar != av, lock_started, s.rwr_due);
+    const uint32_t lock = r.have_target ? tid : 0xffffffffu;
+    r.rm = set_avatar_radar(peer, av, ao, net::avatar_radar_mode(m.radar_mode, radar_missile_guides(av, lock)));
+    s.target = lock;
+    s.unresolved = aircraft && !r.have_target;
+    s.rwr_due = due && !r.have_target;
+    s.retry_at = GetTickCount64() + 1000;
+    if (r.have_target) r.rt = detect_call(av, ao, kDetectSetTarget, kRvaAoSetTarget, static_cast<int>(tid));
+    if (r.have_target && due && target_alive(tobj)) r.rw = rwr_lock(tobj, av, ao);
+    return r;
+}
+
+// From the avatar's step. A new avatar gets the whole radar of the last state; else only a missile of the peer that
+// started, ended or lost its target changes the mode.
 void refresh_avatar_radar(int peer, BYTE* av) {
+    if (!g_arx_ao || !g_arx_have[peer] || g_arx_epoch != sim_player_epoch()) return;
     const AvatarRadar& s = g_aradar[peer];
-    if (s.avatar != av || !g_arx_have[peer] || g_arx_epoch != sim_player_epoch()) return;
-    const uint8_t mode = net::avatar_radar_mode(g_arx[peer].radar_mode, radar_missile_guides(av, s.target));
+    const net::AvatarStateMsg& m = g_arx[peer];
+    if (net::avatar_radar_whole(s.avatar, av, s.unresolved, GetTickCount64(), s.retry_at)) {
+        const bool late = s.avatar != av;
+        const AvatarRadarSet r = apply_avatar_radar(peer, av, m, false);
+        if (late)
+            LOG("world: peer %u's radar state applied to its new avatar: mode %u, target %s", static_cast<unsigned>(peer),
+                static_cast<unsigned>(m.radar_mode), r.have_target ? "set" : m.target_kind ? "not found here" : "none");
+        return;
+    }
+    const uint8_t mode = net::avatar_radar_mode(m.radar_mode, radar_missile_guides(av, s.target));
     if (mode != s.mode) set_avatar_radar(peer, av, g_arx_ao, mode);
 }
 }  // namespace
+
+void world_avatar_radar_forget(const void* avatar) {
+    for (auto& r : g_aradar)
+        if (avatar && r.avatar == avatar) r = {};
+}
 
 void world_avatar_refresh(int peer, void* avatar) {
     if (peer < 0 || !net::valid_peer_id(peer) || !avatar) return;
@@ -4098,22 +4155,7 @@ void world_avatar_apply(const uint8_t* data, size_t len, void* avatar) {
             static_cast<unsigned>(m.guns),
             jw.ok ? "" : ", NOT written (input array not readable)", static_cast<unsigned>(std::popcount(jw.engines_set)),
             jw.engines_refused ? ", some engines' class not the one we read" : "");
-    SlotTable t{};
-    Om om;
-    uint32_t tid = 0xffffffffu;
-    BYTE* tobj = nullptr;
-    int tg = 0;
-    const bool have_target = m.target_kind == static_cast<uint8_t>(net::KeyKind::Aircraft) &&
-                             read_slot_table(at_rva(sm, kRvaMsn), &t) && read_om(omm, &om) &&
-                             read_member_id(t, m.target_a, m.target_b, &tid) && resolve_obj(om, tid, &tobj, &tg) &&
-                             tg == 1;
-    // The mode first (with the lock's target known, for a missile of the peer on it), then the target.
-    const uint32_t lock = have_target ? tid : 0xffffffffu;
-    const int rm = set_avatar_radar(m.peer, av, ao, net::avatar_radar_mode(m.radar_mode, radar_missile_guides(av, lock)));
-    g_aradar[m.peer].target = lock;
-    int rt = 0, rw = -1;
-    if (have_target) rt = detect_call(av, ao, kDetectSetTarget, kRvaAoSetTarget, static_cast<int>(tid));
-    if (have_target && net::avatar_lock_started(prev, m) && target_alive(tobj)) rw = rwr_lock(tobj, av, ao);
+    const auto [rm, rt, rw, have_target] = apply_avatar_radar(m.peer, av, m, net::avatar_lock_started(prev, m));
     if (m.radar_mode != prev.radar_mode || m.target_a != prev.target_a || m.target_b != prev.target_b)
         LOG("world: jet state of peer %u: radar mode %u%s, target %s (%s%s)", static_cast<unsigned>(m.peer),
             static_cast<unsigned>(m.radar_mode), rm == 0 ? "" : rm == 1 ? " NOT set (unexpected slot)" : " FAULTED",

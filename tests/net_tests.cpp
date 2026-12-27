@@ -9770,6 +9770,24 @@ void radar_state_tests() {
         unchanged = unchanged && avatar_radar_mode(mode, true) == mode && avatar_radar_mode(mode, false) == mode;
     expect(unchanged, "radar: an avatar's radar is left as sent without a lock or without such a missile");
     {
+        int a = 0, b = 0;
+        expect(avatar_radar_whole(nullptr, &a, false, 0, 0) && avatar_radar_whole(&b, &a, false, 0, 0),
+               "radar: an avatar that was not set yet gets its whole radar");
+        expect(!avatar_radar_whole(&a, &a, false, 5000, 0) && !avatar_radar_whole(&a, &a, true, 999, 1000) &&
+                   avatar_radar_whole(&a, &a, true, 1000, 1000),
+               "radar: a set avatar only again when its target was not here, and no sooner than the next try");
+        AvatarStateMsg lock{};
+        lock.radar_mode = 3;
+        lock.target_kind = 1;
+        expect(avatar_rwr_due(lock, true, false, false) && avatar_rwr_due(lock, false, false, true) &&
+                   avatar_rwr_due(lock, false, true, false) && !avatar_rwr_due(lock, false, false, false),
+               "radar: a lock is heard when started, set late or still due, and not again");
+        AvatarStateMsg search = lock;
+        search.radar_mode = 1;
+        expect(!avatar_rwr_due(search, true, false, true) && !avatar_rwr_due(AvatarStateMsg{}, true, false, false),
+               "radar: without a lock nothing is heard");
+    }
+    {
         int m1 = 0, plane = 0;
         RadarMissiles rm;
         rm.add({&m1, 7, &plane, 100});

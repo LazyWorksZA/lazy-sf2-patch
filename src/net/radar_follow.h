@@ -18,6 +18,17 @@ inline bool needs_radar(int guidance_type) { return guidance_type == 11 || guida
 /// theirs guides on the locked target.</summary>
 inline uint8_t avatar_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
 
+/// <summary>Whether an avatar's whole radar is set again: it is another object than the one set last, or the lock's
+/// target was not here and its next try is due.</summary>
+inline bool avatar_radar_whole(const void* set_to, const void* avatar, bool unresolved, uint64_t now_ms, uint64_t retry_ms) {
+    return set_to != avatar || (unresolved && now_ms >= retry_ms);
+}
+/// <summary>Whether the lock's target is to hear the lock: once for a new one, and for an avatar that was not set yet or
+/// whose target was not here before.</summary>
+inline bool avatar_rwr_due(const AvatarStateMsg& m, bool new_avatar, bool lock_started, bool still_due) {
+    return m.radar_mode == 3 && m.target_kind != 0 && (new_avatar || lock_started || still_due);
+}
+
 struct RadarState {
     uint8_t mode = 0;  // 0 off, 1 search, 2 track, 3 lock, 4 launch
     ObjKey target{};
