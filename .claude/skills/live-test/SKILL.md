@@ -64,7 +64,7 @@ It exits 2 if Tacview is already running. It prints add-on lines from the newest
 3. Check in that run that the thing under test can show at all: the unit is awake (its `StartTime` has passed), in range and pointed the right way, and inside the receiver's band.
 4. Fly the other runs as a batch, and compare them with `tools\test\flight_compare.py`.
 
-After a multiplayer flight driven any other way, run `python -I tools\test\flight_log.py <lazysf2.log>` too.
+After a multiplayer flight driven any other way, run `python -I tools\test\flight_log.py <lazysf2.log>` too, with `--bot-options="<the bot's options>"` if a bot flew.
 
 ## Network runs (host and client)
 

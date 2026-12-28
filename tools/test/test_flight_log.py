@@ -2,8 +2,11 @@
 
 Run: python -I tools/test/test_flight_log.py
 """
+import contextlib
+import io
 import os
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -46,6 +49,39 @@ class FlightLog(unittest.TestCase):
 
     def test_error_line(self):
         self.assertEqual(len(self.problems("1 [1] ERR something")), 1)
+
+    def test_bot_jet_asleep(self):
+        found = flight_log.problems(GOOD, bot_jet=True)
+        self.assertEqual(len(found), 1)
+        self.assertIn("asleep", found[0])
+
+    def test_bot_jet_awake(self):
+        line = '1 [1] net: remote 0 "BOTHOST": first State shown (snap, 218 m from where the avatar was placed)\n'
+        self.assertEqual(flight_log.problems(GOOD + line, bot_jet=True), [])
+
+    def test_first_state_received_is_not_shown(self):
+        line = '1 [1] net: remote 0 "BOTHOST": first State, seq 1, age 24 ms\n'
+        self.assertEqual(len(flight_log.problems(GOOD + line, bot_jet=True)), 1)
+
+    def test_options_that_use_the_bot_jet(self):
+        for options in ("--jet ab", "--jet-lock HOLD", "--launch AIM-7E,1,A,0,1,20",
+                        "--world-event awake,A,6,1,1 --launch AIM-7E,1,A,0,1,20 --jet-lock 4"):
+            self.assertTrue(flight_log.uses_bot_jet(options), options)
+
+    def test_options_that_do_not_use_the_bot_jet(self):
+        for options in ("", "--radar-mode P,71,39,3", "--placed 1,2,3,4",
+                        "--launch SA-2,1,A,0,1,20 --launch-shooter G,14,0,1,2,3"):
+            self.assertFalse(flight_log.uses_bot_jet(options), options)
+
+    def test_main_takes_the_bot_options(self):
+        with tempfile.TemporaryDirectory() as d:
+            log = os.path.join(d, "lazysf2.log")
+            with open(log, "w", encoding="utf-8") as fh:
+                fh.write(GOOD)
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(flight_log.main([log]), 0)
+                self.assertEqual(flight_log.main(["--bot-options=--radar-mode P,71,39,3", log]), 0)
+                self.assertEqual(flight_log.main(["--bot-options=--jet-lock HOLD", log]), 1)
 
 
 if __name__ == "__main__":

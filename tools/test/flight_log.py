@@ -1,7 +1,8 @@
 """Finds the lines in lazysf2.log that say a multiplayer test flight did not test what it should: the game refused the host's
-aircraft or radars, or the mod logged an error. Exit code 1 if there are any.
+aircraft or radars, the mod logged an error, or the bot's jet slept. Exit code 1 if there are any.
 
-Run: python -I tools/test/flight_log.py <lazysf2.log> [more logs]
+Run: python -I tools/test/flight_log.py [--bot-options="<the bot's options>"] <lazysf2.log> [more logs]
+With --bot-options that use the bot's own jet (--jet, --jet-lock, or --launch without --launch-shooter), the jet must have been awake.
 """
 import re
 import sys
@@ -11,6 +12,10 @@ OTHER_MISSION = re.compile(r'world: key table \d+ from the host is for mission .
 STREAM = re.compile(r'world: stream: 0 states applied, (.*)')
 REFUSED = re.compile(r'radar state: .*: REFUSED')
 ERROR = re.compile(r'\bERR\b')
+SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
+ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "
+          'Wake it with --world-event, see docs/agents/bot.md')
+BOT_OPTIONS = '--bot-options='
 
 
 def is_problem(line):
@@ -23,18 +28,28 @@ def is_problem(line):
     return any(p.search(line) for p in (OTHER_MISSION, REFUSED, ERROR))
 
 
-def problems(text):
-    return [line for line in text.splitlines() if is_problem(line)]
+def uses_bot_jet(options):
+    words = options.split()
+    return '--jet' in words or '--jet-lock' in words or ('--launch' in words and '--launch-shooter' not in words)
 
 
-def main(paths):
+def problems(text, bot_jet=False):
+    found = [line for line in text.splitlines() if is_problem(line)]
+    if bot_jet and not SHOWN.search(text):
+        found.insert(0, ASLEEP)
+    return found
+
+
+def main(args):
+    paths = [a for a in args if not a.startswith(BOT_OPTIONS)]
+    bot_jet = any(uses_bot_jet(a[len(BOT_OPTIONS):]) for a in args if a.startswith(BOT_OPTIONS))
     if not paths:
         print(__doc__)
         return 2
     bad = False
     for path in paths:
         with open(path, encoding='utf-8', errors='replace') as fh:
-            found = problems(fh.read())
+            found = problems(fh.read(), bot_jet)
         print(f'{path}: {len(found)} problem(s)' if found else f'{path}: ok')
         for line in found[:10]:
             print('  ' + line[:200])
