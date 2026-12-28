@@ -9938,6 +9938,58 @@ void bot_serve_tests() {
                "loopback: ... at 50 m/s");
         expect(launch_by_ai(m), "loopback: ... marked as the AI's");
     }
+    for (const double hold : {0.0, 0.3}) {  // --radar-lock: the shooter's radar is at launch before each launch
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AA-2,1,A,1,0,0.5", &s.cfg.launch);
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        s.cfg.radar_lock = true;
+        s.cfg.radar_lock_hold = hold;
+        if (!s.start()) return expect(false, "bot serve listening (--radar-lock)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::string order;  // R: a radar state, L: a launch
+        std::vector<RadarStateRec> radars;
+        std::vector<WeaponLaunchMsg> launches;
+        WorldPacket wp[8];
+        serve_run_for(c, 6.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                RadarStatesHead h{};
+                const RadarStateRec* r = nullptr;
+                WeaponLaunchMsg m{};
+                if (decode_radar_states(wp[i].data, wp[i].len, h, &r) == Status::Ok && h.count == 1) {
+                    order += 'R';
+                    radars.push_back(r[0]);
+                } else if (decode(wp[i].data, wp[i].len, m) == Status::Ok) {
+                    order += 'L';
+                    launches.push_back(m);
+                }
+            }
+            return launches.size() >= 2;
+        });
+        s.finish();
+        c.core.stop();
+        const bool got = launches.size() >= 2 && !radars.empty() && order[0] == 'R';
+        expect(got, "loopback: --radar-lock: a radar state comes before the launch");
+        if (!got) continue;
+        const RadarStateRec& on = radars[0];
+        expect(on.radar_kind == 2 && on.radar_a == 12 && on.radar_b == 3 && on.mode == 4 && on.target_kind == 1 &&
+                   on.target_a == 1 && on.target_b == 0,
+               "loopback: --radar-lock: the shooter's radar at mode 4 on the launch's target");
+        const WeaponLaunchMsg& m = launches[0];
+        expect(order[1] == 'L' && m.shooter_kind == 2 && m.shooter_a == 12 && m.shooter_b == 3 && m.station == 0xff,
+               "loopback: --radar-lock: then the launch by that shooter");
+        expect(std::abs(m.ang[1] - 20025) < 60, "loopback: --radar-lock: the launch leaves 20 degrees right of the client");
+        if (hold > 0)
+            expect(order.rfind("RLR", 0) == 0 && radars[1].mode == 0 && radars[1].radar_a == 12 && radars[1].target_kind == 0,
+                   "loopback: --radar-lock SECONDS: the radar is off after the launch");
+        else
+            expect(std::all_of(radars.begin(), radars.end(), [](const RadarStateRec& r) { return r.mode == 4; }),
+                   "loopback: --radar-lock HOLD: the radar never goes off");
+    }
     for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
         ServeRun s;
         s.cfg.script = bot::Script::Straight;
@@ -14995,11 +15047,11 @@ void bot_base_tests() {
         expect(bot::radar_mode_error(5, true) != nullptr, "bot --radar-mode: a fifth is refused");
         {
             double hold = 7, secs = 7;
-            expect(bot::parse_jet_lock("HOLD", &hold) && hold == 0 && bot::parse_jet_lock("4.5", &secs) && secs == 4.5,
-                   "bot --jet-lock HOLD or SECONDS");
+            expect(bot::parse_lock_hold("HOLD", &hold) && hold == 0 && bot::parse_lock_hold("4.5", &secs) && secs == 4.5,
+                   "bot --jet-lock, --radar-lock HOLD or SECONDS");
             for (const char* bad : {"", "0", "-1", "hold", "HOLD ", "x", "4s", "4,5", "inf", "nan"}) {
                 double u = 7;
-                expect(!bot::parse_jet_lock(bad, &u) && u == 7, bad);
+                expect(!bot::parse_lock_hold(bad, &u) && u == 7, bad);
             }
             expect(!bot::jet_lock_error(false, false) && !bot::jet_lock_error(true, true) &&
                        bot::jet_lock_error(true, false) != nullptr,
@@ -15009,6 +15061,15 @@ void bot_base_tests() {
                        !bot::jet_lock_error(true, true, 16.9, 20) && !bot::jet_lock_error(true, true, 0, 2) &&
                        !bot::jet_lock_error(true, true, 30, 0),
                    "bot --jet-lock SECONDS: refused when the lock would never drop between launches");
+            // on, serve, --launch-shooter, hold, the launches' period
+            expect(!bot::radar_lock_error(false, false, false) && !bot::radar_lock_error(true, true, true, 0, 2) &&
+                       !bot::radar_lock_error(true, true, true, 19.9, 20),
+                   "bot --radar-lock: fine with a host and --launch-shooter, and nothing to say without it");
+            expect(bot::radar_lock_error(true, true, false) != nullptr, "bot --radar-lock needs --launch-shooter");
+            expect(bot::radar_lock_error(true, false, true) != nullptr, "bot --radar-lock is for a host, not a client");
+            expect(bot::radar_lock_error(true, true, true, 20, 20) != nullptr &&
+                       bot::radar_lock_error(true, true, true, 30, 20) != nullptr,
+                   "bot --radar-lock SECONDS: refused when not under the launch period");
             uint16_t a = 9, b = 9;
             bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
             expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");

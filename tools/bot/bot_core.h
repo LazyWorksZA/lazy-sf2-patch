@@ -629,8 +629,8 @@ inline const char* radar_mode_error(size_t count, bool serve) {
 }
 /// <summary>--jet-lock SECONDS: the dropped lock is back this long before the next launch.</summary>
 inline constexpr double kJetLockBefore = 3.0;
-/// <summary>--jet-lock HOLD|SECONDS: hold 0 is HOLD.</summary>
-inline bool parse_jet_lock(const char* s, double* hold) {
+/// <summary>--jet-lock, --radar-lock HOLD|SECONDS: hold 0 is HOLD.</summary>
+inline bool parse_lock_hold(const char* s, double* hold) {
     if (!std::strcmp(s, "HOLD")) {
         *hold = 0;
         return true;
@@ -647,6 +647,13 @@ inline const char* jet_lock_error(bool on, bool serve, double hold = 0, double e
     return hold > 0 && every > 0 && hold >= every - kJetLockBefore
                ? "--jet-lock SECONDS must be under the --launch period less 3 s, or the lock never drops"
                : nullptr;
+}
+/// <summary>Why --radar-lock cannot be used as given, or null.</summary>
+inline const char* radar_lock_error(bool on, bool serve, bool has_shooter, double hold = 0, double every = 0) {
+    if (!on) return nullptr;
+    if (!serve) return "--radar-lock needs --serve or --serve-lobby";
+    if (!has_shooter) return "--radar-lock needs --launch-shooter";
+    return hold > 0 && every > 0 && hold >= every ? "--radar-lock SECONDS must be under the --launch period" : nullptr;
 }
 /// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
 inline bool jet_locked(double since_launch, double hold, double every) {
@@ -705,9 +712,10 @@ inline net::WeaponLaunchMsg aimed_launch(const LaunchScript& l, uint16_t seq, do
 
 /// <summary>--launch-shooter: the same release by that object instead, without a station, from its place towards
 /// `at` at 50 m/s.</summary>
-inline net::WeaponLaunchMsg object_launch(const LaunchScript& l, uint16_t seq, double host_t, const double at[3]) {
+inline net::WeaponLaunchMsg object_launch(const LaunchScript& l, uint16_t seq, double host_t, const double at[3],
+                                          double right = 0.0) {
     constexpr double kObjectSpeed = 50.0;  // m/s
-    net::WeaponLaunchMsg m = aimed_launch(l, seq, host_t, l.shooter.pos, at, kObjectSpeed, 0.0);
+    net::WeaponLaunchMsg m = aimed_launch(l, seq, host_t, l.shooter.pos, at, kObjectSpeed, right);
     m.shooter_kind = l.shooter.kind;
     m.shooter_a = l.shooter.a;
     m.shooter_b = l.shooter.b;
