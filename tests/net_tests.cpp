@@ -58,6 +58,7 @@
 #include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/radar_follow.h"
+#include "net/missile_path.h"
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
@@ -9439,9 +9440,161 @@ void missile_end_wire_tests() {
     expect(decode(b, n, r) == Status::Ok && r.kind == 4 && r.near_kind == 3, "missile end wire: kind 4 and near kind 3");
 }
 
+void missile_end_flyer_tests() {
+    expect(launch_end_sent(true, 1) && launch_end_sent(true, 0) && !launch_end_sent(false, 1) && !launch_end_sent(true, 7),
+           "missile end: sent for a guided missile, not for a bomb or a cruise missile");
+    WeaponLaunchMsg m{};
+    m.peer = 3;
+    m.flags = kLaunchGuided;
+    m.target_kind = 1;
+    expect(launch_flyer(m, 1, 0) == 1 && launch_flyer(m, 1, 2) == 3, "missile end: at a client's jet, that client flies it");
+    expect(launch_flyer(m, 1, -1) == 0, "missile end: at one of the host's objects, the host");
+    m.target_kind = 0;
+    expect(launch_flyer(m, 1, -1) == 3, "missile end: no target, the pilot");
+    expect(launch_flyer(m, 9, -1) == 0, "missile end: an anti-radiation missile that searches, the host");
+}
+
+void missile_end_host_record_tests() {
+    LaunchFlyers f;
+    expect(f.take({1, 1}, 1) == EndVerdict::NoLaunch, "missile end: an unknown launch");
+    f.note({1, 1}, 0);
+    expect(f.take({1, 1}, 1) == EndVerdict::NotFlown, "missile end: from a PC that does not fly it");
+    expect(f.take({1, 1}, 0) == EndVerdict::Ok, "missile end: from its flyer");
+    expect(f.take({1, 1}, 0) == EndVerdict::Repeated, "missile end: a second end of the launch");
+    f.note({1, 1}, 2);
+    expect(f.take({1, 1}, 2) == EndVerdict::Ok, "missile end: a new pilot's launch with the same numbers replaces the old one");
+    f.note({2, 7}, 2);  // fired and flown by client 2
+    f.note({2, 8}, 0);  // fired by client 2, flown by the host
+    f.forget_flyer(2);
+    expect(f.take({2, 7}, 2) == EndVerdict::NotFlown, "missile end: a released slot's missiles take no end any more");
+    expect(f.take({2, 8}, 0) == EndVerdict::Ok, "missile end: what it only fired still does");
+    f.note({3, 1}, 3);
+    for (uint16_t i = 0; i < 255; ++i) f.note({4, i}, 4);
+    expect(f.take({3, 1}, 3) == EndVerdict::Ok, "missile end: 256 launches are held");
+    f.note({5, 1}, 5);
+    for (uint16_t i = 0; i < 256; ++i) f.note({6, i}, 6);
+    expect(f.take({5, 1}, 5) == EndVerdict::NoLaunch, "missile end: the 257th back is gone");
+    f.note({7, 1}, 7);
+    f.reset();
+    expect(f.take({7, 1}, 7) == EndVerdict::NoLaunch, "missile end: reset forgets all");
+    expect(std::string(end_verdict_name(EndVerdict::NotFlown)) == "not the flyer" &&
+               std::string(end_verdict_name(EndVerdict::Repeated)) == "already ended",
+           "missile end: the verdicts have names");
+}
+
+void missile_end_flown_tests() {
+    const char mem[3] = {};  // three addresses
+    FlownMissiles f;
+    FlownMissile out{};
+    f.add({{1, 1}, &mem[0], 100, {1, 1, 0}, {2, 5, 6}, {1, 2, 3}, {4, 5, 6}});
+    expect(!f.take(&mem[0], 101, &out) && !f.take(&mem[1], 100, &out),
+           "missile end: a reused address with another object id is not the missile");
+    expect(f.take(&mem[0], 100, &out) && out.id == LaunchId{1, 1} && out.target == ObjKey{2, 5, 6} && out.pos[1] == 2,
+           "missile end: its end is seen");
+    expect(!f.take(&mem[0], 100, &out), "missile end: ... once");
+    f.add({{1, 2}, &mem[0], 100});
+    f.add({{1, 3}, &mem[0], 200});
+    f.add({{1, 4}, &mem[1], 300});
+    expect(!f.take(&mem[0], 100, &out), "missile end: a second add with the address replaces the first");
+    std::vector<int> gone;
+    std::vector<double> at;
+    bool cleared = false;
+    const auto step = [&] {
+        f.step(
+            [&](FlownMissile& m) {
+                if (cleared && m.object == 200) return false;
+                m.pos[0] += 10;
+                return true;
+            },
+            [&](const FlownMissile& m) {
+                gone.push_back(m.id.seq);
+                at.push_back(m.pos[0]);
+            });
+    };
+    step();
+    cleared = true;
+    step();
+    step();
+    expect(gone == std::vector<int>{3} && at == std::vector<double>{10},
+           "missile end: one the game cleared is reported once, where it was last read");
+    expect(f.take(&mem[1], 300, &out) && out.pos[0] == 30, "missile end: the others are refreshed");
+    f.add({{1, 5}, &mem[2], 500});
+    f.clear();
+    expect(!f.take(&mem[2], 500, &out), "missile end: clear forgets the flown ones");
+}
+
+void missile_end_copy_tests() {
+    const auto ends = [](uint16_t peer, uint16_t seq, uint8_t kind) {
+        MissileEndMsg m{};
+        m.peer = peer;
+        m.seq = seq;
+        m.kind = kind;
+        return m;
+    };
+    char mem[4] = {};
+    MissileCopies c;
+    MissileCopy out{};
+    MissileEndMsg early{};
+    expect(!c.add({{1, 1}, &mem[0], 100}, &early), "missile end: a copy before its end is kept");
+    expect(c.end(ends(1, 1, kEndHit), &out) == CopyEnd::Show && out.missile == &mem[0] && out.object == 100,
+           "missile end: the end shows it");
+    expect(c.end(ends(1, 1, kEndHit), &out) == CopyEnd::Gone, "missile end: ... once");
+    expect(c.end(ends(1, 2, kEndWater), &out) == CopyEnd::Early && c.end(ends(1, 2, kEndLand), &out) == CopyEnd::Gone,
+           "missile end: an end before its copy is kept, the first one");
+    expect(c.add({{1, 2}, &mem[1], 200}, &early) && early.kind == kEndWater && early.seq == 2,
+           "missile end: ... and given when the copy comes");
+    expect(!c.hold(&mem[1], 200, 0.0) && c.end(ends(1, 2, kEndWater), &out) == CopyEnd::Gone,
+           "missile end: ... which is then not kept");
+
+    c.add({{1, 3}, &mem[2], 300}, &early);
+    expect(!c.hold(&mem[2], 301, 10.0) && !c.hold(&mem[3], 300, 10.0), "missile end: another object is not held");
+    expect(c.hold(&mem[2], 300, 10.0) && c.hold(&mem[2], 300, 25.0), "missile end: a copy that ends by itself waits");
+    std::vector<int> gone;
+    const auto expire = [&](double now) {
+        c.expire(now, [&](const MissileCopy& m) { gone.push_back(m.id.seq); });
+    };
+    c.add({{1, 4}, &mem[3], 400}, &early);
+    expire(40.0);
+    expect(gone.empty(), "missile end: held 30 s: not yet given up");
+    expire(40.1);
+    expire(100.0);
+    expect(gone == std::vector<int>{3}, "missile end: held over 30 s from the first call: given up, once");
+    expect(!c.hold(&mem[2], 300, 41.0) && c.end(ends(1, 3, kEndHit), &out) == CopyEnd::Gone,
+           "missile end: ... and its late end shows nothing");
+    c.drop(&mem[3], 401);
+    expect(c.hold(&mem[3], 400, 100.0), "missile end: a drop of another object id changes nothing");
+    c.drop(&mem[3], 400);
+    expect(!c.hold(&mem[3], 400, 100.0) && c.end(ends(1, 4, kEndHit), &out) == CopyEnd::Gone,
+           "missile end: an end for a destroyed copy shows nothing");
+
+    expect(!c.add({{1, 1}, &mem[0], 500}, &early) && c.end(ends(1, 1, kEndLand), &out) == CopyEnd::Show &&
+               out.object == 500,
+           "missile end: a new pilot's launch with the same numbers is a new one");
+    c.add({{2, 1}, &mem[1], 600}, &early);
+    c.end(ends(2, 2, kEndLand), &out);
+    c.end(ends(3, 1, kEndLand), &out);
+    c.forget_peer(1);
+    c.forget_peer(2);
+    expect(c.end(ends(1, 2, kEndHit), &out) == CopyEnd::Early, "missile end: a left pilot's ended launches are forgotten");
+    expect(c.end(ends(2, 2, kEndHit), &out) == CopyEnd::Early, "missile end: ... and the ends kept for them");
+    expect(c.end(ends(2, 1, kEndHit), &out) == CopyEnd::Show, "missile end: ... its copies in the air stay");
+    expect(c.end(ends(3, 1, kEndHit), &out) == CopyEnd::Gone, "missile end: ... and the other pilots'");
+
+    c.add({{4, 1}, &mem[0], 700}, &early);
+    for (uint16_t i = 0; i < 600; ++i) c.end(ends(5, i, kEndLand), &out);
+    expect(c.hold(&mem[0], 700, 0.0), "missile end: many ends without copies do not push out a copy");
+    c.clear();
+    expect(!c.hold(&mem[0], 700, 0.0) && c.end(ends(5, 599, kEndLand), &out) == CopyEnd::Early,
+           "missile end: clear forgets all");
+}
+
 void missile_end_tests() {
     tprintf("the end of a guided missile\n");
     missile_end_wire_tests();
+    missile_end_flyer_tests();
+    missile_end_host_record_tests();
+    missile_end_flown_tests();
+    missile_end_copy_tests();
 }
 
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own
