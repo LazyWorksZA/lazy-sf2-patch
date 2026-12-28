@@ -132,6 +132,17 @@ bool revive(void* missile) {
     }
 }
 
+struct PathText {
+    char s[96] = "; it had no path";
+};
+PathText path_text(const net::MissilePath& p) {
+    PathText t;
+    if (p.states())
+        std::snprintf(t.s, sizeof(t.s), "; its path: %d states, off by %.1f m on average, %.1f m at most", p.states(),
+                      p.off_mean(), p.off_max());
+    return t;
+}
+
 // A copy that followed a path gets its own guidance, motor and fuze back; it still does no damage.
 bool let_go(void* missile, uint32_t object) {
     if (!g_base) return false;
@@ -348,13 +359,14 @@ bool step_copy(void* missile, float dt, OnPath* at) {
     double own[3];
     for (int i = 0; i < 3; ++i) own[i] = n.pos[i] + static_cast<double>(n.vel[i]) * dt;
     const bool before = c->path.following();
-    const net::MissilePath::Step s = c->step(g_step_now + dt, own, at->pos, at->vel);
+    const net::MissilePath::Step s = c->step(g_step_now + dt, dt, own, at->pos, at->vel);
     if (s == net::MissilePath::Step::Lost) {
-        let_go(missile, n.id);
+        const bool freed = let_go(missile, n.id);
         if (log_milestone(++g_silent))
-            LOG("missile path: launch %u/%u (%s): no state for %.0f s; the copy flies by itself (%llu so far)",
+            LOG("missile path: launch %u/%u (%s): no state for %.0f s; the copy %s%s (%llu so far)",
                 static_cast<unsigned>(c->id.peer), static_cast<unsigned>(c->id.seq), weapon_text(n.weapon).s,
-                net::kPathSilent, static_cast<unsigned long long>(g_silent));
+                net::kPathSilent, freed ? "flies by itself" : "could not be let go", path_text(c->path).s,
+                static_cast<unsigned long long>(g_silent));
     }
     if (s != net::MissilePath::Step::Follow) return false;
     if (!before && log_milestone(++g_followed))
@@ -398,20 +410,16 @@ void show_copy(const net::MissileCopy& c, const net::MissileEndMsg& m) {
     char waited[64] = "";
     if (c.held_at >= 0)
         std::snprintf(waited, sizeof(waited), ", it had ended here by itself %.1f s before", sim_game_time() - c.held_at);
-    char followed[96] = "; it had no path";
-    if (c.path.states())
-        std::snprintf(followed, sizeof(followed), "; its path: %d states, off by %.1f m on average, %.1f m at most",
-                      c.path.states(), c.path.off_mean(), c.path.off_max());
     LOG("missile end: launch %u/%u (%s) shown: %s %s, the copy was %.0f m away%s%s", static_cast<unsigned>(c.id.peer),
-        static_cast<unsigned>(c.id.seq), weapon_text(was.weapon).s, kind_name(m.kind), near_text(m).s, off, waited, followed);
+        static_cast<unsigned>(c.id.seq), weapon_text(was.weapon).s, kind_name(m.kind), near_text(m).s, off, waited, path_text(c.path).s);
 }
 
 // A held copy whose end will not come goes without an explosion.
 void remove_copy(const net::MissileCopy& c, const char* why) {
     Now n;
     if (!read_now(c.missile, &n)) return;
-    LOG("missile end: launch %u/%u: %s; the copy is given up", static_cast<unsigned>(c.id.peer),
-        static_cast<unsigned>(c.id.seq), why);
+    LOG("missile end: launch %u/%u: %s; the copy is given up%s", static_cast<unsigned>(c.id.peer),
+        static_cast<unsigned>(c.id.seq), why, path_text(c.path).s);
     show_at(c.missile, c.object, net::kEndNothing, n.pos, n.vel);
 }
 
@@ -453,29 +461,18 @@ void poll_flown() {
         });
 }
 
-
 // The missiles we fly as they are now: a joined PC tells the host, the host keeps them for the pilots.
 void send_flown(double now) {
     const bool host = host_world_active();
     if (!host && !client_world_active()) return;
-    net::MissilePathRec recs[net::kPathToHost];
+    net::MissilePathRec recs[net::kFlownMissiles];
     size_t n = 0;
-    const auto send = [&] {
-        uint8_t buf[net::kPathToHostBytes];
-        if (const size_t len = net::encode_missile_path(net::path_ms(now), recs, n, buf, sizeof(buf)))
-            client_world_send(buf, len, false);
-        n = 0;
-    };
     g_flown.each([&](const net::FlownMissile& f) {
         const net::MissilePath::State s{now, {f.pos[0], f.pos[1], f.pos[2]}, {f.vel[0], f.vel[1], f.vel[2]}};
-        if (host) {
-            g_relay.put(f.id, s, 0);
-            return;
-        }
-        recs[n++] = net::path_rec(f.id, s, now);
-        if (n == net::kPathToHost) send();
+        if (host) g_relay.put(f.id, s, 0);
+        else recs[n++] = net::path_rec(f.id, s, now);
     });
-    if (n) send();
+    net::send_paths(recs, n, now, [](const uint8_t* data, size_t len) { client_world_send(data, len, false); });
 }
 
 void relay_paths(double now) {
@@ -582,21 +579,14 @@ void missile_path_host_take(const uint8_t* data, size_t len, int slot) {
     if (net::decode_missile_path(data, len, h, &r) != net::Status::Ok) return;
     check_epoch();
     const double now = net_host_now();
-    const uint16_t from = static_cast<uint16_t>(slot + 1);
-    for (size_t i = 0; i < h.count; ++i) {
-        const net::LaunchId id{r[i].peer, r[i].seq};
-        const net::EndVerdict v = g_flyers.flies(id, from);
-        if (v != net::EndVerdict::Ok) {
-            if (v != net::EndVerdict::Repeated && log_milestone(++g_path_refused))  // a late one after the end is normal
-                LOG("missile path: client %d's state of launch %u/%u refused: %s (%llu so far)", slot + 1,
-                    static_cast<unsigned>(id.peer), static_cast<unsigned>(id.seq), net::end_verdict_name(v),
-                    static_cast<unsigned long long>(g_path_refused));
-            continue;
-        }
-        const net::MissilePath::State s = net::path_state(r[i], h.host_ms, now);
-        g_copies.path(id, s, now);
-        g_relay.put(id, s, from);
-    }
+    net::host_take_paths(
+        h, r, static_cast<uint16_t>(slot + 1), now, g_flyers, g_copies, g_relay,
+        [slot](net::LaunchId id, net::EndVerdict v) {
+            if (v == net::EndVerdict::Repeated || !log_milestone(++g_path_refused)) return;  // a late one after the end is normal
+            LOG("missile path: client %d's state of launch %u/%u refused: %s (%llu so far)", slot + 1,
+                static_cast<unsigned>(id.peer), static_cast<unsigned>(id.seq), net::end_verdict_name(v),
+                static_cast<unsigned long long>(g_path_refused));
+        });
 }
 
 void missile_path_client_apply(const uint8_t* data, size_t len) {
@@ -630,7 +620,11 @@ void missile_end_tick(double now) {
 
 void missile_end_session_over() {
     g_copies.give_up([](const net::MissileCopy& c) { remove_copy(c, "the session is over"); },
-                     [](const net::MissileCopy& c) { let_go(c.missile, c.object); });
+                     [](const net::MissileCopy& c) {
+                         const bool freed = let_go(c.missile, c.object);
+                         LOG("missile path: launch %u/%u: the session is over; the copy %s%s", static_cast<unsigned>(c.id.peer),
+                             static_cast<unsigned>(c.id.seq), freed ? "flies by itself" : "was gone", path_text(c.path).s);
+                     });
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

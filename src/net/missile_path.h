@@ -189,6 +189,9 @@ inline constexpr double kPathFade = 0.2;                 // s over which a corre
 inline constexpr double kPathJump = 300.0;               // m, a larger correction is a jump
 inline constexpr double kPathSilent = 1.0;               // s, a copy with no newer state flies by itself
 
+/// <summary>A state's time this far past the clock is wrong; two PCs' clocks differ by less.</summary>
+inline bool path_ahead(double t, double now) { return t > now + 0.25; }
+
 /// <summary>Where a copy is: the newest state of the real missile, carried forward to now by its age. Times are the
 /// host's, in seconds.</summary>
 class MissilePath {
@@ -199,8 +202,10 @@ public:
     };
     enum class Step { None, Follow, Lost };
 
-    /// <summary>False: not newer than the newest, dropped.</summary>
+    /// <summary>False: not newer than the newest, or far ahead of the clock; dropped.</summary>
     bool push(const State& s, double now) {
+        if (path_ahead(s.t, now)) return false;
+        if (have_ && path_ahead(newest_.t, now)) have_ = false;  // the host's clock went back: that one counts no more
         if (have_ && !(s.t > newest_.t)) return false;
         double before[3], vel[3];
         if (following_) predict(now, before, vel);
@@ -216,6 +221,7 @@ public:
         }
         newest_ = s;
         have_ = true;
+        silent_ = 0;
         ++states_;
         if (following_) {
             const double off = correct_from(now, before);
@@ -232,11 +238,13 @@ public:
     int states() const { return states_; }
     double off_max() const { return off_max_; }
     double off_mean() const { return corrections_ ? off_sum_ / corrections_ : 0.0; }
-    /// <summary>Once per update of the copy. own: where it would be at now by itself; only used when it starts to
+    /// <summary>Once per update of the copy, which simulates dt s: a silence also counts while the host's clock stands
+    /// still. own: where it would be at now by itself; only used when it starts to
     /// follow. Follow: pos and vel are its new state. Lost, once: from now on it flies by itself again, as with
     /// None.</summary>
-    Step step(double now, const double own[3], double pos[3], double vel[3]) {
-        if (!have_ || now - newest_.t > kPathSilent) {
+    Step step(double now, double dt, const double own[3], double pos[3], double vel[3]) {
+        silent_ += dt;
+        if (!have_ || now - newest_.t > kPathSilent || silent_ > kPathSilent) {
             const bool lost = following_;
             following_ = false;
             return lost ? Step::Lost : Step::None;
@@ -296,6 +304,7 @@ private:
     Correction fading_[kFading];
     int next_ = 0;
     double correction_ = 0;
+    double silent_ = 0;  // s of this PC's simulation since the newest state
     bool have_ = false, following_ = false;
     int states_ = 0, corrections_ = 0;
     double off_max_ = 0, off_sum_ = 0;
@@ -319,23 +328,23 @@ inline bool path_attitude(const double vel[3], PathAttitude* a) {
     return true;
 }
 
-/// <summary>Velocity on the wire: 0.1 m/s, clamped; not a number is 0.</summary>
-inline int16_t path_speed(double v) {
+/// <summary>One part of a velocity on the wire: 0.1 m/s, clamped; not a number is 0.</summary>
+inline int16_t wire_vel(double v) {
     const double q = std::isfinite(v) ? std::round(v * 10.0) : 0.0;
     return static_cast<int16_t>(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
 }
-/// <param name="now">The host time of the message's head.</param>
+/// <summary>A state as sent in a message whose head says `now` (host time).</summary>
 inline MissilePathRec path_rec(LaunchId id, const MissilePath::State& s, double now) {
     MissilePathRec r{id.peer, id.seq, 0, {}, {}};
     const double age = std::round((now - s.t) * 1000.0);
     r.age_ms = static_cast<uint16_t>(age > 65535 ? 65535 : age > 0 ? age : 0);
     for (int i = 0; i < 3; ++i) {
         r.pos[i] = static_cast<int32_t>(std::lround(s.pos[i] * 100.0));
-        r.vel[i] = path_speed(s.vel[i]);
+        r.vel[i] = wire_vel(s.vel[i]);
     }
     return r;
 }
-/// <param name="now">The receiver's host time.</param>
+/// <summary>The state in a message with that head, received at `now` (host time).</summary>
 inline MissilePath::State path_state(const MissilePathRec& r, uint32_t head_ms, double now) {
     MissilePath::State s{frame_time(head_ms, now) - r.age_ms / 1000.0, {}, {}};
     for (int i = 0; i < 3; ++i) {
@@ -367,7 +376,7 @@ public:
     size_t take(uint16_t to, double now, MissilePathRec out[kMissilePathMax]) const {
         size_t n = 0;
         for (size_t i = 0; i < n_ && n < kMissilePathMax; ++i)
-            if (items_[i].flyer != to && now - items_[i].state.t <= kPathSilent)
+            if (items_[i].flyer != to && now - items_[i].state.t <= kPathSilent && !path_ahead(items_[i].state.t, now))
                 out[n++] = path_rec(items_[i].id, items_[i].state, now);
         return n;
     }
@@ -391,8 +400,8 @@ struct MissileCopy {
     double held_at = -1.0;  // game time it first waited for the real end, < 0 never
     MissilePath path;
     /// <summary>path.step; a copy that follows does not wait for its end.</summary>
-    MissilePath::Step step(double now, const double own[3], double pos[3], double vel[3]) {
-        const MissilePath::Step s = path.step(now, own, pos, vel);
+    MissilePath::Step step(double now, double dt, const double own[3], double pos[3], double vel[3]) {
+        const MissilePath::Step s = path.step(now, dt, own, pos, vel);
         if (s == MissilePath::Step::Follow) held_at = -1.0;
         return s;
     }
@@ -537,7 +546,7 @@ inline void set_end_near(MissileEndMsg& m, const double end[3], const EndNear* c
     }
 }
 inline void set_end_vel(MissileEndMsg& m, const float v[3]) {
-    for (int i = 0; i < 3; ++i) m.vel[i] = path_speed(v[i]);
+    for (int i = 0; i < 3; ++i) m.vel[i] = wire_vel(v[i]);
 }
 inline void end_vel(const MissileEndMsg& m, float v[3]) {
     for (int i = 0; i < 3; ++i) v[i] = static_cast<float>(m.vel[i] / 10.0);
@@ -545,6 +554,34 @@ inline void end_vel(const MissileEndMsg& m, float v[3]) {
 /// <summary>Where to show the end: near_pos is where this PC draws the near object, null when it has none.</summary>
 inline void end_place(const MissileEndMsg& m, const double* near_pos, double out[3]) {
     for (int i = 0; i < 3; ++i) out[i] = m.near_kind && near_pos ? near_pos[i] + m.near_off[i] / 100.0 : m.pos[i] / 100.0;
+}
+
+/// <summary>A joined PC's states in messages for the host: send(data, len) for each.</summary>
+template <class Send>
+void send_paths(const MissilePathRec* recs, size_t n, double now, Send send) {
+    uint8_t buf[kPathToHostBytes];
+    for (size_t i = 0; i < n; i += kPathToHost) {
+        const size_t part = n - i < kPathToHost ? n - i : kPathToHost;
+        if (const size_t len = encode_missile_path(path_ms(now), recs + i, part, buf, sizeof(buf))) send(buf, len);
+    }
+}
+
+/// <summary>The host, a joined PC's message: the states of missiles that PC flies move the copies here and go on to the
+/// others; refuse(id, why) for the rest.</summary>
+template <class Refuse>
+void host_take_paths(const MissilePathHead& h, const MissilePathRec* r, uint16_t from, double now, LaunchFlyers& flyers,
+                     MissileCopies& copies, PathRelay& relay, Refuse refuse) {
+    for (size_t i = 0; i < h.count; ++i) {
+        const LaunchId id{r[i].peer, r[i].seq};
+        const EndVerdict v = flyers.flies(id, from);
+        if (v != EndVerdict::Ok) {
+            refuse(id, v);
+            continue;
+        }
+        const MissilePath::State s = path_state(r[i], h.host_ms, now);
+        copies.path(id, s, now);
+        relay.put(id, s, from);
+    }
 }
 
 }  // namespace LazyWorks::SF2Patch::net
