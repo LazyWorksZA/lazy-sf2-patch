@@ -545,8 +545,8 @@ void send_ai_launch(const Released& r, void* missile) {
     const net::MissileSide side =
         net::launch_side(net::LaunchSource::Ai, {.guided = r.guided, .data_type = in.data_type, .harmless = harmless});
     if (side != net::MissileSide::None)
-        missile_end_note_flyer(0, m.seq, static_cast<uint16_t>(harmless ? at + 1 : 0));
-    missile_end_note(side, missile, 0, m.seq, {m.target_kind, m.target_a, m.target_b});
+        missile_end_note_flyer({0, m.seq}, static_cast<uint16_t>(harmless ? at + 1 : 0));
+    missile_end_note(side, missile, {0, m.seq}, {m.target_kind, m.target_a, m.target_b});
     const bool missed = r.guided && at >= 0 && !at_sent;
     if (!(ok ? log_milestone(++g_ai_sent) || r.guided : away || log_milestone(++g_ai_send_fail) || missed)) return;
     const char from = net::key_letter(m.shooter_kind);
@@ -660,7 +660,7 @@ void weapons_on_release(void* missile) {
             missile_end_note(net::launch_side(net::LaunchSource::ReleasedForUs,
                                               {.guided = r.guided,
                                                .data_type = data_type_of(static_cast<uint32_t>(p.weapon))}),
-                             missile, p.msg.peer, p.msg.seq, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
+                             missile, {p.msg.peer, p.msg.seq}, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
         return;
     }
     Outgoing o;
@@ -682,22 +682,21 @@ void weapons_on_release(void* missile) {
     uint8_t buf[sizeof(m)];
     const size_t n = net::encode(m, buf, sizeof(buf));
     const bool ok = n && (host ? host_world_send_all(buf, n) : client_world_send(buf, n));
-    // A guided missile does damage only on the PC that flies it. One that did not go out stays ours, with its damage.
     const uint32_t uwid = wid >= 0 ? static_cast<uint32_t>(wid) : 0xffffffffu;
+    const bool decides = net::launch_pilot_decides(m, guidance_type(uwid));
     const net::MissileSide side = net::launch_side(
         host ? net::LaunchSource::OwnHost : net::LaunchSource::OwnClient,
         {.guided = r.guided,
          .data_type = data_type_of(uwid),
          .sent = ok,
          .target_is_client_jet = at >= 0,
-         .pilot_decides = net::launch_pilot_decides(m, guidance_type(uwid))});
-    // The second case: a cruise missile at a client's jet, whose ends are not sent.
-    if (side == net::MissileSide::Copy || (ok && !net::own_launch_stays_live(r.guided, host, at >= 0)))
-        set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
+         .pilot_decides = decides});
+    const bool stays_live = net::own_launch_stays_live(r.guided, ok, host, at >= 0, decides);
+    if (!stays_live) set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
     const uint16_t peer = host ? 0 : client_peer_id();  // the number the others get: the host sets it from the connection
     if (host && side != net::MissileSide::None)
-        missile_end_note_flyer(peer, m.seq, static_cast<uint16_t>(at >= 0 ? at + 1 : 0));
-    missile_end_note(side, missile, peer, m.seq, {m.target_kind, m.target_a, m.target_b});
+        missile_end_note_flyer({peer, m.seq}, static_cast<uint16_t>(at >= 0 ? at + 1 : 0));
+    missile_end_note(side, missile, {peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
     const uint64_t c = ok ? ++g_sent : ++g_send_fail;
     if (log_milestone(c) || r.guided)
         LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s; Weapon Effectiveness %d, %s",
@@ -706,7 +705,7 @@ void weapons_on_release(void* missile) {
             target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
             static_cast<int>(station),
             no_key ? "; its target has no mission key, so the others get none" : "",
-            side == net::MissileSide::Copy ? "; ours is visual-only, another PC flies the live one" : "",
+            !stays_live ? "; ours is visual-only, another PC flies the live one" : "",
             net::launch_effectiveness(m),
             host                             ? "the host's (ours)"
             : host_difficulty_pilots_flag() ? "ours (the host replaces it with its own)"
@@ -788,7 +787,7 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     if (sp == 0)
         missile_end_note(net::launch_side(net::LaunchSource::AiShown,
                                           {.guided = guided, .data_type = data_type_of(s.weapon), .live = s.live}),
-                         made, m.peer, m.seq, {m.target_kind, m.target_a, m.target_b});
+                         made, {m.peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
     if (sp == 0 && s.live) {
         hits_note_ai_missile(-1, m);
         if (net::needs_radar(s.guidance_type)) radar_missile_note(made, m.weapon);
@@ -815,7 +814,7 @@ void note_client_flyer(const net::WeaponLaunchMsg& m) {
     const uint32_t id = static_cast<uint32_t>(weapon);
     const int guidance = guidance_type(id);
     if (net::launch_end_sent(guidance != 0, data_type_of(id)))
-        missile_end_note_flyer(m.peer, m.seq, host_flyer(m, guidance));
+        missile_end_note_flyer({m.peer, m.seq}, host_flyer(m, guidance));
 }
 
 // Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy.
@@ -892,7 +891,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
                                   .live = plan.live,
                                   .host = host,
                                   .flyer = host ? host_flyer(m, s.guidance_type) : uint16_t{0}}),
-                made, m.peer, m.seq, {m.target_kind, m.target_a, m.target_b});
+                made, {m.peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
         if (sp == 0 && plan.live && net::needs_radar(s.guidance_type)) radar_missile_note(made, m.weapon);
         if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
     }

@@ -1031,11 +1031,13 @@ inline AiCopy ai_copy(bool guided, bool target_is_us) {
     if (guided && target_is_us) return {LaunchRole::LiveNative, {true, true}, 0};
     return {LaunchRole::Visual, {true, false}, guided ? kGuideUsual : 0};
 }
-/// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
-/// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked
-/// from damaging remote copies.</summary>
-inline bool own_launch_stays_live(bool guided, bool we_are_host, bool target_is_client_jet) {
-    return !(guided && we_are_host && target_is_client_jet);
+/// <summary>The shooter's own guided weapon does damage only where the real one flies: false once its launch was sent
+/// and another PC flies it (on the host one at a client's jet, on a client all but those launch_pilot_decides).
+/// </summary>
+inline bool own_launch_stays_live(bool guided, bool sent, bool we_are_host, bool target_is_client_jet,
+                                  bool pilot_decides) {
+    const bool another_pc_flies = we_are_host ? target_is_client_jet : !pilot_decides;
+    return !(guided && sent && another_pc_flies);
 }
 
 // ---- the radars of the AI ----

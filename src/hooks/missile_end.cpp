@@ -385,13 +385,11 @@ void missile_end_remove(HMODULE m) {
     missile_end_reset();
 }
 
-void missile_end_note(net::MissileSide side, void* missile, uint16_t peer, uint16_t seq,
-                      const net::ObjKey& launch_target) {
+void missile_end_note(net::MissileSide side, void* missile, net::LaunchId id, const net::ObjKey& launch_target) {
     if (side == net::MissileSide::None || !missile) return;
     check_epoch();
     Now n;
     if (!read_now(missile, &n)) return;
-    const net::LaunchId id{peer, seq};
     if (side == net::MissileSide::Fly) {
         poll_flown();  // the game may have given this address away since the last step
         net::FlownMissile f;
@@ -413,9 +411,9 @@ void missile_end_note(net::MissileSide side, void* missile, uint16_t peer, uint1
     if (g_copies.add(copy, &early)) show_copy(copy, early);
 }
 
-void missile_end_note_flyer(uint16_t peer, uint16_t seq, uint16_t flyer) {
+void missile_end_note_flyer(net::LaunchId id, uint16_t flyer) {
     check_epoch();
-    g_flyers.note({peer, seq}, flyer);
+    g_flyers.note(id, flyer);
 }
 
 bool missile_end_host_take(const uint8_t* data, size_t len, int slot) {
@@ -454,7 +452,7 @@ void missile_end_destroyed(const void* missile) {
 void missile_end_tick(double now) {
     check_epoch();
     poll_flown();
-    g_copies.expire(now, [](const net::MissileCopy& c) { remove_copy(c, "no end came for over 30 s"); });
+    g_copies.expire(now, [](const net::MissileCopy& c) { remove_copy(c, "no end came in time"); });
 }
 
 void missile_end_session_over() {

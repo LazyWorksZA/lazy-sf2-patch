@@ -955,12 +955,11 @@ void missile_end_install(HMODULE missile_object);
 void missile_end_remove(HMODULE missile_object);
 /// <summary>A new session or flight: nothing held belongs to it.</summary>
 void missile_end_reset();
-/// <summary>A launch's missile here is the real one or a copy (net::launch_side); (peer, seq) is its WeaponLaunch's as
+/// <summary>A launch's missile here is the real one or a copy (net::launch_side); id is its WeaponLaunch's as
 /// every PC has it.</summary>
-void missile_end_note(net::MissileSide side, void* missile, uint16_t peer, uint16_t seq,
-                      const net::ObjKey& launch_target);
+void missile_end_note(net::MissileSide side, void* missile, net::LaunchId id, const net::ObjKey& launch_target);
 /// <summary>The host: the peer that flies a launch's real missile.</summary>
-void missile_end_note_flyer(uint16_t peer, uint16_t seq, uint16_t flyer);
+void missile_end_note_flyer(net::LaunchId id, uint16_t flyer);
 /// <summary>The host: a client's MissileEnd. True: taken and shown here, so it goes on to the other clients.</summary>
 bool missile_end_host_take(const uint8_t* data, size_t len, int slot);
 void missile_end_client_apply(const uint8_t* data, size_t len);

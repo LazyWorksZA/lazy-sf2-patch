@@ -9565,11 +9565,11 @@ void missile_end_copy_tests() {
         c.expire(now, [&](const MissileCopy& m) { gone.push_back(m.id.seq); });
     };
     c.add({{1, 4}, &mem[3], 400}, &early);
-    expire(40.0);
-    expect(gone.empty(), "missile end: held 30 s: not yet given up");
-    expire(40.1);
     expire(100.0);
-    expect(gone == std::vector<int>{3}, "missile end: held over 30 s from the first call: given up, once");
+    expect(gone.empty(), "missile end: held 90 s: not yet given up");
+    expire(100.1);
+    expire(200.0);
+    expect(gone == std::vector<int>{3}, "missile end: held over 90 s from the first call: given up, once");
     expect(!c.hold(&mem[2], 300, 41.0) && c.end(ends(1, 3, kEndHit), &out) == CopyEnd::Gone,
            "missile end: ... and its late end shows nothing");
     c.drop(&mem[3], 401);
@@ -15307,9 +15307,19 @@ void weapon_launch_tests() {
                    launch_role(false, false, true, false, true) == LaunchRole::Visual,
                "launch: a searching missile is live on the host only, a display copy on a client");
     }
-    expect(!own_launch_stays_live(true, true, true) && own_launch_stays_live(true, true, false) &&
-               own_launch_stays_live(false, true, true) && own_launch_stays_live(true, false, true),
-           "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
+    {
+        // guided, sent, we are the host, target is a client's jet, the pilot's own copy decides
+        const auto live = own_launch_stays_live;
+        expect(!live(true, true, true, true, false) && live(true, true, true, false, false) &&
+                   live(false, true, true, true, false),
+               "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
+        expect(!live(true, true, false, false, false),
+               "launch: a client's own guided weapon that another PC flies does no damage here, a cruise missile too");
+        expect(live(true, true, false, false, true) && live(false, true, false, false, false),
+               "launch: ... but one only this PC flies, and an unguided store, keep theirs");
+        expect(live(true, false, false, false, false) && live(true, false, true, true, false),
+               "launch: ... and so does one whose launch could not be sent");
+    }
     {
         const LaunchPlan nat_us = launch_plan(LaunchRole::LiveNative, true, true);
         const LaunchPlan fail_us = launch_plan(LaunchRole::LiveNative, true, false);
