@@ -61,7 +61,7 @@ It exits 2 if Tacview is already running. It prints add-on lines from the newest
 
 1. Write the missions and the run list, then fly **one** run with `.\tools\test\botflight.ps1` (its help has the parameters). It saves and restores the player's state itself.
 2. Read its `flight_log.py` result. Done when it says `ok`: then the game used what the bot sent. A problem line is a fault in the setup or the build; find its cause before any other flight.
-3. Check in that run that the thing under test can show at all: the unit is awake (its `StartTime` has passed), in range and pointed the right way, and inside the receiver's band.
+3. Check in that run that the thing under test can show at all: the unit is awake (its `StartTime` has passed), in range and pointed the right way, inside the receiver's band, and on the side the effect needs. A lobby seats only friendly flights: an effect that needs a hostile player cannot occur there.
 4. Fly the other runs as a batch, and compare them with `tools\test\flight_compare.py`.
 
 After a multiplayer flight driven any other way, run `python -I tools\test\flight_log.py <lazysf2.log>` too, with `--bot-options="<the bot's options>"` if a bot flew.
