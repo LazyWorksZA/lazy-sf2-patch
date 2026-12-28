@@ -9613,6 +9613,293 @@ void missile_end_near_tests() {
     expect(at[0] == 1000.0 && at[1] == -2000.0 && at[2] == 500.0, "missile end: ... at the sent place");
 }
 
+// Three PCs for the missile end: this thread is every game thread, each running the module as the game will.
+struct EndPc {
+    struct Shown {
+        uint16_t peer, seq;
+        uint8_t kind;
+        double pos[3];
+    };
+    uint16_t peer = 0;
+    MissileCopies copies;
+    FlownMissiles flown;
+    char mem[32] = {};  // the missiles' addresses, by object id
+    std::vector<std::pair<ObjKey, std::vector<double>>> drawn;  // where it draws the objects
+    std::vector<Shown> shown;
+    int explosions = 0;
+    const std::vector<double>* at(const ObjKey& k) const {
+        for (const auto& [key, pos] : drawn)
+            if (key == k) return &pos;
+        return nullptr;
+    }
+    void show(const MissileEndMsg& m) {
+        const std::vector<double>* near_pos = at({m.near_kind, m.near_a, m.near_b});
+        Shown s{m.peer, m.seq, m.kind, {}};
+        end_place(m, near_pos ? near_pos->data() : nullptr, s.pos);
+        shown.push_back(s);
+        explosions += m.kind != kEndNothing;
+    }
+    void receive(const MissileEndMsg& m) {
+        MissileCopy out{};
+        if (copies.end(m, &out) == CopyEnd::Show) show(m);
+    }
+    void copy(LaunchId id, uint32_t object) {
+        MissileEndMsg early{};
+        if (copies.add({id, &mem[object], object}, &early)) show(early);
+    }
+    int count(uint16_t of, uint16_t seq) const {
+        return static_cast<int>(std::count_if(shown.begin(), shown.end(),
+                                              [&](const Shown& s) { return s.peer == of && s.seq == seq; }));
+    }
+};
+
+struct EndGame {
+    HostCore host;
+    ServeClient client[3];  // the third gets a Welcome but the host never counts it as welcomed
+    std::unique_ptr<EndPc> pc[3] = {std::make_unique<EndPc>(), std::make_unique<EndPc>(), std::make_unique<EndPc>()};
+    LaunchFlyers flyers;
+    struct Conn {
+        uint8_t slot;
+        uint32_t gen;
+    };
+    std::vector<Conn> conns;
+    std::vector<std::pair<int, EndVerdict>> taken;  // the host's answer to each end a client sent: slot, verdict
+    void step() {
+        HostEvent ev[16];
+        const size_t n = host.poll(ev, 16);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            MissileEndMsg m{};
+            if (decode(e.data, e.len, m) == Status::Ok) {
+                const EndVerdict v = flyers.take({m.peer, m.seq}, static_cast<uint16_t>(e.slot + 1));
+                taken.push_back({e.slot, v});
+                if (v != EndVerdict::Ok) continue;
+                for (const Conn& c : conns)
+                    if (c.slot != e.slot) host.send_world(c.slot, c.gen, e.data, e.len, true);
+                pc[0]->receive(m);
+                continue;
+            }
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            if (conns.size() < 2) {
+                host.set_welcomed(e.slot, e.gen, true);
+                conns.push_back({e.slot, e.gen});
+            }
+            WelcomeMsg w{};
+            w.client_id = static_cast<uint16_t>(e.slot + 1);
+            w.host_game_time = 1000.0;
+            uint8_t b[sizeof(w)];
+            host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+        }
+        for (int k = 0; k < 3; ++k) {
+            client[k].step();
+            WorldPacket wp[8];
+            const size_t got = client[k].core.poll_world(wp, 8);
+            for (size_t i = 0; k < 2 && i < got; ++i) {
+                MissileEndMsg m{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) pc[k + 1]->receive(m);
+            }
+        }
+    }
+    template <class Done>
+    bool until(Done done, double seconds = 5.0) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end && !done();) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    }
+    void settle() {
+        until([] { return false; }, 0.3);
+    }
+    /// Three clients in: peers 1 and 2 welcomed, the third not.
+    bool start() {
+        host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return false;
+        host.set_host_time(1000.0);
+        for (int k = 0; k < 3; ++k) {
+            client[k].hold = true;
+            if (!client[k].core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) ||
+                !until([&] { return !client[k].welcomes.empty(); }))
+                return false;
+            pc[k]->peer = static_cast<uint16_t>(k);
+        }
+        pc[1]->peer = 1;
+        pc[2]->peer = 2;
+        return true;
+    }
+    ~EndGame() {
+        for (ServeClient& c : client) c.core.stop();
+        host.stop();
+    }
+    /// A guided launch: the host notes who flies it, the flyer flies the real one, the other two show a copy (but those
+    /// of `late`, which get theirs later).
+    void launch(LaunchId id, int flyer, uint32_t object, ObjKey target = {}, int late = -1) {
+        flyers.note(id, static_cast<uint16_t>(flyer));
+        for (int k = 0; k < 3; ++k) {
+            if (k == flyer)
+                pc[k]->flown.add({id, &pc[k]->mem[object], object, target, target});
+            else if (k != late)
+                pc[k]->copy(id, object);
+        }
+    }
+    bool send(int from, const MissileEndMsg& m, bool reliable = true) {
+        uint8_t b[sizeof(m)];
+        return client[from - 1].core.send_world(b, encode(m, b, sizeof(b)), reliable);
+    }
+    /// The flyer's side of an end: the host's own goes to both clients, a client's to the host.
+    void report(int flyer, const FlownMissile& f, uint8_t kind, const double pos[3]) {
+        MissileEndMsg m{};
+        m.peer = f.id.peer;
+        m.seq = f.id.seq;
+        m.kind = kind;
+        EndNear c[2];
+        size_t n = 0;
+        for (const ObjKey& k : {f.target, f.launch_target})
+            if (const std::vector<double>* p = pc[flyer]->at(k)) c[n++] = {k, {(*p)[0], (*p)[1], (*p)[2]}};
+        set_end_near(m, pos, c, n);
+        if (flyer) {
+            send(flyer, m);
+            return;
+        }
+        if (flyers.take(f.id, 0) != EndVerdict::Ok) return;
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        for (const Conn& c2 : conns) host.send_world(c2.slot, c2.gen, b, len, true);
+    }
+    /// The flyer sees its missile end.
+    void ends(int flyer, uint32_t object, uint8_t kind, double x = 0, double y = 0, double z = 0) {
+        FlownMissile f{};
+        const double pos[3] = {x, y, z};
+        if (pc[flyer]->flown.take(&pc[flyer]->mem[object], object, &f)) report(flyer, f, kind, pos);
+    }
+};
+
+void missile_end_loopback_tests() {
+    {  // one end per launch reaches each other PC, and is shown once, never on the flyer
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        g.launch({0, 1}, 0, 1);  // the host's own
+        g.launch({0, 2}, 1, 2);  // the host's AI's, flown by pilot 1
+        g.launch({2, 1}, 2, 3);  // flown by its shooter, pilot 2
+        g.ends(0, 1, kEndHit, 10, 0, 0);
+        g.ends(1, 2, kEndLand, 20, 0, 0);
+        g.ends(2, 3, kEndWater, 30, 0, 0);
+        g.ends(2, 3, kEndWater, 30, 0, 0);  // seen twice by the game
+        const EndPc &h = *g.pc[0], &a = *g.pc[1], &b = *g.pc[2];
+        g.until([&] { return h.shown.size() >= 2 && a.shown.size() >= 2 && b.shown.size() >= 2; });
+        g.settle();
+        expect(h.shown.size() == 2 && h.count(0, 2) == 1 && h.count(2, 1) == 1,
+               "missile end loopback: the host shows the pilots' two, once each");
+        expect(a.shown.size() == 2 && a.count(0, 1) == 1 && a.count(2, 1) == 1,
+               "missile end loopback: pilot 1 shows the host's and pilot 2's");
+        expect(b.shown.size() == 2 && b.count(0, 1) == 1 && b.count(0, 2) == 1,
+               "missile end loopback: pilot 2 shows the host's and pilot 1's, relayed");
+        expect(b.count(0, 2) == 1 && b.explosions == 2 && !b.shown.empty() && g.taken.size() == 2,
+               "missile end loopback: one end sent per launch");
+    }
+    {  // the host takes an end only from the flyer, once
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        g.launch({0, 3}, 0, 1);
+        g.launch({2, 2}, 2, 2);
+        g.launch({1, 1}, 1, 3);
+        MissileEndMsg m{};
+        m.kind = kEndHit;
+        const auto from = [&](int pilot, uint16_t peer, uint16_t seq, bool reliable = true) {
+            m.peer = peer;
+            m.seq = seq;
+            return g.send(pilot, m, reliable);
+        };
+        const bool unwelcomed = from(3, 1, 1);
+        from(1, 1, 1, false);
+        from(1, 0, 3);
+        from(1, 2, 2);
+        from(1, 9, 9);
+        g.until([&] { return g.taken.size() >= 3; });
+        g.settle();
+        using V = std::vector<std::pair<int, EndVerdict>>;
+        expect(unwelcomed && g.taken == V{{0, EndVerdict::NotFlown}, {0, EndVerdict::NotFlown}, {0, EndVerdict::NoLaunch}},
+               "missile end loopback: another's missile and an unknown launch are refused; nothing from the unreliable "
+               "channel or before the Welcome");
+        expect(g.pc[0]->shown.empty() && g.pc[1]->shown.empty() && g.pc[2]->shown.empty(),
+               "missile end loopback: ... and nothing is relayed");
+        from(2, 2, 2);
+        from(2, 2, 2);
+        g.until([&] { return g.taken.size() >= 5; });
+        g.settle();
+        expect(g.taken.size() == 5 && g.taken[3].second == EndVerdict::Ok && g.taken[4].second == EndVerdict::Repeated &&
+                   g.pc[0]->shown.size() == 1 && g.pc[1]->shown.size() == 1 && g.pc[2]->shown.empty(),
+               "missile end loopback: a second end of a launch is refused too");
+        g.flyers.forget_flyer(1);  // pilot 1 left
+        from(1, 1, 1);
+        g.until([&] { return g.taken.size() >= 6; });
+        expect(g.taken.size() == 6 && g.taken[5].second == EndVerdict::NotFlown && g.pc[2]->shown.empty(),
+               "missile end loopback: a released slot's missile takes no end");
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        const size_t before = g.pc[1]->shown.size();
+        g.pc[1]->copy({2, 9}, 9);
+        m.peer = 2;
+        m.seq = 9;
+        g.host.send_world(g.conns[0].slot, g.conns[0].gen, b, encode(m, b, len), false);
+        g.settle();
+        expect(g.pc[1]->shown.size() == before, "missile end loopback: a host's end on the unreliable channel is dropped");
+    }
+    for (const double off : {299.0, 301.0}) {  // at the target as each PC draws it
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        const ObjKey jet{1, 1, 0};
+        g.pc[1]->drawn = {{jet, {1000.0, 0.0, 0.0}}};
+        g.pc[2]->drawn = {{jet, {1000.0, 40.0, 0.0}}};  // 40 m off; the host has no such object
+        g.launch({0, 1}, 1, 1, jet);
+        g.ends(1, 1, kEndHit, 1000.0 + off, 0.0, 0.0);
+        g.until([&] { return !g.pc[0]->shown.empty() && !g.pc[2]->shown.empty(); });
+        const bool got = g.pc[0]->shown.size() == 1 && g.pc[2]->shown.size() == 1;
+        expect(got, "missile end loopback: the end at a jet arrives");
+        if (!got) continue;
+        expect(g.pc[2]->shown[0].pos[0] == 1000.0 + off && g.pc[2]->shown[0].pos[1] == (off < 300.0 ? 40.0 : 0.0),
+               "missile end loopback: within 300 m at the same offset from the target as drawn here, beyond at the sent place");
+        expect(g.pc[0]->shown[0].pos[0] == 1000.0 + off && g.pc[0]->shown[0].pos[1] == 0.0,
+               "missile end loopback: without the object, at the sent place");
+    }
+    {  // cleared silently; gone, early and held copies
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        EndPc &a = *g.pc[1], &b = *g.pc[2];
+        g.launch({0, 1}, 0, 1);
+        g.pc[0]->flown.step([](FlownMissile&) { return false; },
+                            [&](const FlownMissile& f) { g.report(0, f, kEndNothing, f.pos); });
+        g.until([&] { return !a.shown.empty() && !b.shown.empty(); });
+        expect(a.shown.size() == 1 && a.shown[0].kind == 0 && a.explosions == 0 && !a.copies.hold(&a.mem[1], 1, 0.0),
+               "missile end loopback: a cleared missile's copy goes, without an explosion");
+
+        g.launch({0, 2}, 0, 2, {}, 2);  // pilot 2's copy still waits in its queue
+        g.launch({0, 3}, 0, 3);
+        g.launch({0, 4}, 0, 4);
+        b.copies.drop(&b.mem[3], 3);
+        const bool held = b.copies.hold(&b.mem[4], 4, 1.0);
+        g.ends(0, 2, kEndHit);
+        g.ends(0, 3, kEndHit);
+        g.ends(0, 4, kEndHit);
+        g.until([&] { return a.shown.size() >= 4 && b.count(0, 4) >= 1; });
+        g.settle();
+        expect(a.shown.size() == 4 && b.count(0, 3) == 0, "missile end loopback: an end for a copy already gone shows nothing");
+        expect(b.count(0, 2) == 0, "missile end loopback: an end before its copy waits");
+        b.copy({0, 2}, 2);
+        expect(b.count(0, 2) == 1, "missile end loopback: ... and is shown once the copy is there");
+        expect(held && b.count(0, 4) == 1 && !b.copies.hold(&b.mem[4], 4, 2.0),
+               "missile end loopback: a copy that ended by itself still shows the real end, once");
+    }
+}
+
 void missile_end_tests() {
     tprintf("the end of a guided missile\n");
     missile_end_wire_tests();
@@ -9621,6 +9908,7 @@ void missile_end_tests() {
     missile_end_flown_tests();
     missile_end_copy_tests();
     missile_end_near_tests();
+    missile_end_loopback_tests();
 }
 
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own

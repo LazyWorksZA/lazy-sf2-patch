@@ -362,6 +362,7 @@ void ClientCore::run() {
         WorldSnapshotMsg snm;
         HitMsg hm;
         WeaponLaunchMsg wlm;
+        MissileEndMsg mem;
         LoadoutMsg lom;
         DamageStateMsg dsm;
         MissionClockMsg mcm;
@@ -387,6 +388,8 @@ void ClientCore::run() {
                          decode_hit(data, len, WorldType::HitApply, hm) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::WeaponLaunch) && channel == kChannelReliable &&
                          decode(data, len, wlm) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::MissileEnd) && channel == kChannelReliable &&
+                         decode(data, len, mem) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Loadout) && channel == kChannelReliable &&
                          decode(data, len, lom) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Consumables) && channel == kChannelUnreliable &&
