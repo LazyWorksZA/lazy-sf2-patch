@@ -9588,6 +9588,31 @@ void missile_end_copy_tests() {
            "missile end: clear forgets all");
 }
 
+void missile_end_near_tests() {
+    const double end[3] = {1000.0, -2000.0, 500.0};
+    const EndNear c[] = {{{}, {1000.0, -2000.0, 500.0}},              // no key
+                         {{1, 3, 1}, {699.0, -2000.0, 500.0}},        // 301 m
+                         {{2, 12, 3}, {1000.0, -1701.0, 500.0}},      // 299 m
+                         {{1, 1, 0}, {1000.0, -2000.0, 500.0}}};      // nearer, but later
+    MissileEndMsg m{};
+    set_end_near(m, end, c, 4);
+    expect(m.pos[0] == 100000 && m.pos[1] == -200000 && m.pos[2] == 50000, "missile end: the place, in cm");
+    expect(m.near_kind == 2 && m.near_a == 12 && m.near_b == 3 && m.near_off[0] == 0 && m.near_off[1] == -29900 &&
+               m.near_off[2] == 0,
+           "missile end: the first object with a key within 300 m, and the offset from it");
+    double at[3] = {};
+    const double drawn[3] = {1040.0, -1701.0, 510.0};
+    end_place(m, drawn, at);
+    expect(at[0] == 1040.0 && at[1] == -2000.0 && at[2] == 510.0, "missile end: at the offset from the object as drawn here");
+    end_place(m, nullptr, at);
+    expect(at[0] == 1000.0 && at[1] == -2000.0 && at[2] == 500.0, "missile end: without the object here, at the sent place");
+    set_end_near(m, end, c, 2);
+    expect(m.near_kind == 0 && m.near_a == 0 && m.near_b == 0 && m.near_off[1] == 0,
+           "missile end: nothing within 300 m: none");
+    end_place(m, drawn, at);
+    expect(at[0] == 1000.0 && at[1] == -2000.0 && at[2] == 500.0, "missile end: ... at the sent place");
+}
+
 void missile_end_tests() {
     tprintf("the end of a guided missile\n");
     missile_end_wire_tests();
@@ -9595,6 +9620,7 @@ void missile_end_tests() {
     missile_end_host_record_tests();
     missile_end_flown_tests();
     missile_end_copy_tests();
+    missile_end_near_tests();
 }
 
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own

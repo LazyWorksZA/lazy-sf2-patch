@@ -1,5 +1,6 @@
 #pragma once
 // The end of a guided missile. One PC flies the real one and says where it ended; every other PC's copy ends there.
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
@@ -234,5 +235,32 @@ private:
     Entry entries_[kMissileCopies];
     uint32_t stamp_ = 0;
 };
+
+struct EndNear {
+    ObjKey key;
+    double pos[3];  // m
+};
+inline constexpr double kEndNear = 300.0;  // m, well within near_off's range
+
+/// <summary>Writes the end's place, and the first candidate with a key within kEndNear of it.</summary>
+inline void set_end_near(MissileEndMsg& m, const double end[3], const EndNear* c, size_t n) {
+    for (int i = 0; i < 3; ++i) m.pos[i] = static_cast<int32_t>(std::lround(end[i] * 100.0));
+    m.near_kind = 0;
+    m.near_a = m.near_b = 0;
+    for (int i = 0; i < 3; ++i) m.near_off[i] = 0;
+    for (size_t k = 0; k < n; ++k) {
+        const double d[3] = {end[0] - c[k].pos[0], end[1] - c[k].pos[1], end[2] - c[k].pos[2]};
+        if (!c[k].key.kind || d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > kEndNear * kEndNear) continue;
+        m.near_kind = c[k].key.kind;
+        m.near_a = c[k].key.a;
+        m.near_b = c[k].key.b;
+        for (int i = 0; i < 3; ++i) m.near_off[i] = static_cast<int16_t>(std::lround(d[i] * 100.0));
+        return;
+    }
+}
+/// <summary>Where to show the end: near_pos is where this PC draws the near object, null when it has none.</summary>
+inline void end_place(const MissileEndMsg& m, const double* near_pos, double out[3]) {
+    for (int i = 0; i < 3; ++i) out[i] = m.near_kind && near_pos ? near_pos[i] + m.near_off[i] / 100.0 : m.pos[i] / 100.0;
+}
 
 }  // namespace LazyWorks::SF2Patch::net
