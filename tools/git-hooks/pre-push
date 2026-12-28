@@ -1,0 +1,23 @@
+#!/bin/sh
+# Git LFS's own pre-push step, then the quick checks of gates.ps1: a pushed commit is public at once, before CI looks at it.
+# Install it once per clone, from the repo root: cp tools/git-hooks/pre-push .git/hooks/pre-push
+refs=$(cat)
+command -v git-lfs >/dev/null 2>&1 || { echo "pre-push: git-lfs was not found on the PATH" >&2; exit 2; }
+printf '%s\n' "$refs" | git lfs pre-push "$@" || exit
+
+head=$(git rev-parse HEAD)
+pushes=
+while read -r ref sha _; do
+    case $sha in '' | *[!0]*) ;; *) continue ;; esac   # all zeros: a deleted branch
+    [ -n "$sha" ] || continue
+    pushes=1
+    [ "$(git rev-parse "$sha^{commit}")" = "$head" ] ||
+        echo "pre-push: warning: $ref is not checked out here, so its files were not checked" >&2
+done <<EOF
+$refs
+EOF
+
+[ -n "$pushes" ] && [ -f tools/test/gates.ps1 ] || exit 0
+# Git sets GIT_DIR and more for a hook; the tests in the gates run git in repos of their own.
+unset $(git rev-parse --local-env-vars)
+pwsh -NoProfile -File tools/test/gates.ps1 -SkipSlow >&2 || { echo "pre-push: a check failed, nothing was pushed" >&2; exit 1; }

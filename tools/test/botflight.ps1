@@ -3,6 +3,8 @@
   Flies the installed game as a joined pilot against a bot host, one flight per run, with screenshots and (optionally) sound.
 
 .DESCRIPTION
+  Follow the "Bot flights" steps of the live-test skill (.claude/skills/live-test/SKILL.md): one flight first, and check it.
+
   Saves the player's state, installs this checkout's build, flies the runs, and restores the state, also after an error. Each run:
   starts lazysf2-bot as a lobby host with the run's mission, joins it, flies -Seconds in the cockpit with autopilot, and quits. After
   each flight flight_log.py reads the log; the batch stops at the first flight whose log shows a problem (-KeepGoing flies on).
@@ -169,7 +171,7 @@ try {
         if ($sound -and -not $sound.WaitForExit(8000)) { $sound.Kill() }
         Stop-Game $f.Name
         Stop-BotHost
-        python -I (Join-Path $PSScriptRoot 'flight_log.py') "$Out\lazysf2-$($f.Name).log"
+        python -I (Join-Path $PSScriptRoot 'flight_log.py') "--bot-options=$($f.Extra)" "$Out\lazysf2-$($f.Name).log"
         if ($LASTEXITCODE -ne 0) {
             $failed = $true
             if (-not $KeepGoing) { 'stopped: fix the setup before the next flight'; break }
