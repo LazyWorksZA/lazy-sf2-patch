@@ -436,6 +436,15 @@ Status decode(const uint8_t* d, size_t n, WeaponLaunchMsg& out) {
     if (s == Status::Ok) out.weapon[sizeof(out.weapon) - 1] = '\0';
     return s;
 }
+size_t encode(const MissileEndMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::MissileEnd, o, c); }
+Status decode(const uint8_t* d, size_t n, MissileEndMsg& out) {
+    MissileEndMsg m;
+    const Status s = decode_fixed(d, n, WorldType::MissileEnd, m);
+    if (s != Status::Ok) return s;
+    if (m.kind > kEndSelfDestruct || m.near_kind > static_cast<uint8_t>(KeyKind::Placed)) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
 size_t encode(const SeatStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::SeatState, o, c); }
 Status decode(const uint8_t* d, size_t n, SeatStateMsg& out) {
     SeatStateMsg m;

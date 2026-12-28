@@ -9393,6 +9393,57 @@ void ai_launch_tests() {
     }
 }
 
+// The end of a guided missile: the flyer's PC reports it once, the host checks and relays it, each copy ends there.
+void missile_end_wire_tests() {
+    MissileEndMsg m{};
+    m.peer = 0x0102;
+    m.seq = 0x0304;
+    m.host_ms = 0x05060708;
+    m.kind = 3;
+    m.pos[0] = -100;
+    m.pos[1] = 200;
+    m.pos[2] = 300;
+    m.vel[0] = -1;
+    m.vel[1] = 2;
+    m.vel[2] = 3;
+    m.near_kind = 1;
+    m.near_a = 0x0A0B;
+    m.near_b = 0x0C0D;
+    m.near_off[0] = -5;
+    m.near_off[1] = 6;
+    m.near_off[2] = 7;
+    uint8_t b[64] = {};
+    const size_t n = encode(m, b, sizeof(b));
+    const auto u16 = [&](size_t at) { return static_cast<uint16_t>(b[at] | b[at + 1] << 8); };
+    const auto s16 = [&](size_t at) { return static_cast<int16_t>(u16(at)); };
+    const auto s32 = [&](size_t at) { return static_cast<int32_t>(u16(at) | static_cast<uint32_t>(u16(at + 2)) << 16); };
+    expect(n == 42 && peek_world_type(b, n) == 52, "missile end wire: type 52, 42 bytes");
+    expect(u16(4) == 0x0102 && u16(6) == 0x0304 && s32(8) == 0x05060708 && b[12] == 3 && s32(13) == -100 &&
+               s32(17) == 200 && s32(21) == 300 && s16(25) == -1 && s16(27) == 2 && s16(29) == 3 && b[31] == 1 &&
+               u16(32) == 0x0A0B && u16(34) == 0x0C0D && s16(36) == -5 && s16(38) == 6 && s16(40) == 7,
+           "missile end wire: every field at its offset");
+    MissileEndMsg r{};
+    expect(decode(b, n, r) == Status::Ok && r.peer == 0x0102 && r.seq == 0x0304 && r.host_ms == 0x05060708 &&
+               r.kind == 3 && r.pos[2] == 300 && r.vel[0] == -1 && r.near_kind == 1 && r.near_b == 0x0C0D &&
+               r.near_off[0] == -5,
+           "missile end wire: round trip");
+    r = {};
+    expect(decode(b, n - 1, r) == Status::Truncated && decode(b, n + 1, r) == Status::Oversized && r.peer == 0,
+           "missile end wire: one byte short or long is refused");
+    b[12] = 5;
+    expect(decode(b, n, r) == Status::BadType && r.peer == 0, "missile end wire: kind 5 is refused");
+    b[12] = 4;
+    b[31] = 4;
+    expect(decode(b, n, r) == Status::BadType && r.peer == 0, "missile end wire: near kind 4 is refused");
+    b[31] = 3;
+    expect(decode(b, n, r) == Status::Ok && r.kind == 4 && r.near_kind == 3, "missile end wire: kind 4 and near kind 3");
+}
+
+void missile_end_tests() {
+    tprintf("the end of a guided missile\n");
+    missile_end_wire_tests();
+}
+
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own
 // use and the relay to the other client (as host.cpp does).
 void launch_relay_tests() {
@@ -12945,7 +12996,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 51,
+               kWorldTypeLast == 52,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -12999,7 +13050,7 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 51,
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 52,
            "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50 and RadarStates 51 follow)");
     StateMsg s{};
     s.client_id = 3;
@@ -15707,7 +15758,7 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 51 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; RadarStates, 51, is the last");
+    expect(kWorldTypeLast == 52 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; MissileEnd, 52, is the last");
 }
 
 // Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
@@ -15946,7 +15997,7 @@ void building_wire_tests() {
     static_assert(sizeof(LogEntryMsg) == 42);
     const size_t ne = encode(e, b, sizeof(b));
     LogEntryMsg q{};
-    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 51 && decode(b, ne, q) == Status::Ok &&
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 52 && decode(b, ne, q) == Status::Ok &&
                q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
                q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
                !std::strcmp(q.weapon, "M61A1"),
@@ -19071,7 +19122,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 51 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 52 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -25832,10 +25883,10 @@ void protocol_v2_helpers_group() {
                decode(b, n, v1) == Status::BadVersion,
            "a v1 Hello is rejected with BadVersion");
     encode(v1, b, sizeof(b));
-    b[2] = 26;
+    b[2] = 27;
     expect(peek_type(b, n, t) == Status::BadVersion && decode(b, n, v1) == Status::BadVersion,
-           "a v26 peer is refused with BadVersion: it would ignore a launch's Weapon Effectiveness");
-    expect(kVersion == 27 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+           "a v27 peer is refused with BadVersion: it would drop MissileEnd, so its copies would never end");
+    expect(kVersion == 28 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
            "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
 }
@@ -25897,6 +25948,7 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    {"missile end", missile_end_tests, 5, 0},
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(radar_state_tests, 2, 0),

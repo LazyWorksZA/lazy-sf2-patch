@@ -49,8 +49,10 @@ enum class WorldType : uint8_t {
     BuildingHit = 49,     // client to host, reliable: one hit of the client's own weapon on a building
     LogEntry = 50,        // host to clients, reliable: one entry of the host's mission log
     RadarStates = 51,     // host to clients, reliable: the mode and target of the AI radars
+    MissileEnd = 52,      // both ways, reliable: where the real missile of a guided launch ended; client to host, host
+                          // to clients
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 51;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 52;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -911,6 +913,28 @@ inline void stamp_host_effectiveness(WeaponLaunchMsg& m, bool pilots_use_host, i
 inline bool launch_by_ai(const WeaponLaunchMsg& m) { return m.peer == 0 && (m.flags & kLaunchAi) != 0; }
 size_t encode(const WeaponLaunchMsg& m, uint8_t* out, size_t cap);
 Status decode(const uint8_t* data, size_t len, WeaponLaunchMsg& out);
+
+#pragma pack(push, 1)
+/// <summary>Where the real missile of a guided launch ended: cm in the world, velocity in 0.1 m/s. near_*: an object the
+/// end was close to (kind 0: none) and the offset from it to the end, in cm.</summary>
+struct MissileEndMsg {
+    Header h;
+    uint16_t peer, seq;  // the launch: WeaponLaunchMsg's peer and seq, not the sender's
+    uint32_t host_ms;
+    uint8_t kind;  // kEnd*
+    int32_t pos[3];
+    int16_t vel[3];
+    uint8_t near_kind;  // KeyKind, 0 = none
+    uint16_t near_a, near_b;
+    int16_t near_off[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(MissileEndMsg) == 42);  // 4:2 peer, 6:2 seq, 8:4 ms, 12:1 kind, 13:12 pos, 25:6 vel, 31:5 near key,
+                                             // 36:6 near offset
+inline constexpr uint8_t kEndNothing = 0, kEndLand = 1, kEndWater = 2, kEndHit = 3, kEndSelfDestruct = 4;
+size_t encode(const MissileEndMsg& m, uint8_t* out, size_t cap);
+/// <summary>Refuses an unknown kind or near kind.</summary>
+Status decode(const uint8_t* data, size_t len, MissileEndMsg& out);
 
 /// <summary>Who flies a replicated launch where (the brief's authority model, network-recon §9.4 and §11.7).</summary>
 enum class LaunchRole : uint8_t {
