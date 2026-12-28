@@ -909,6 +909,8 @@ void world_tick(void* player, double now) {
         if (player) stores_tick(player);
         damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
         mission_clock_tick();
+    } else {
+        missile_end_session_over();
     }
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (!g_world_behind[s]) continue;

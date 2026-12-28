@@ -970,6 +970,8 @@ void missile_end_peer_left(int peer);
 void missile_end_destroyed(const void* missile);
 /// <summary>Once per simulation step: reads the flown missiles again and gives up copies held too long.</summary>
 void missile_end_tick(double now);
+/// <summary>The other PCs are gone: the copies that wait for their end go, the others end by themselves again.</summary>
+void missile_end_session_over();
 /// <summary>client.cpp: our own peer number in this session.</summary>
 uint16_t client_peer_id();
 /// <summary>radar_missiles.cpp, game thread: a live missile here (a player's, or the AI's at our jet) that needs its

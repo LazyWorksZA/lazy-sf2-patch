@@ -129,7 +129,10 @@ int show_at(void* missile, uint32_t object, uint8_t kind, const double pos[3], c
         std::memcpy(&id, m + kObjId, 4);
         BYTE* iface = m + kMisRemote;
         void** vt = *reinterpret_cast<void***>(iface);
-        if (id != object || reinterpret_cast<uintptr_t>(vt) != g_base + kRvaRemoteVtable ||
+        int active = 0;
+        std::memcpy(&active, m + kObjActive, 4);
+        // Inactive: the game cleared it without a visual end, and shows nothing for it any more.
+        if (!active || id != object || reinterpret_cast<uintptr_t>(vt) != g_base + kRvaRemoteVtable ||
             reinterpret_cast<uintptr_t>(vt[1]) != g_base + kRvaRemoteEvent)
             return 1;
         std::memcpy(m + kMisPos, pos, 3 * sizeof(double));
@@ -305,6 +308,15 @@ void show_copy(const net::MissileCopy& c, const net::MissileEndMsg& m) {
         static_cast<unsigned>(c.id.seq), weapon_text(was.weapon).s, kind_name(m.kind), near_text(m).s, off, waited);
 }
 
+// A held copy whose end will not come goes without an explosion.
+void remove_copy(const net::MissileCopy& c, const char* why) {
+    Now n;
+    if (!read_now(c.missile, &n)) return;
+    LOG("missile end: launch %u/%u: %s; the copy is given up", static_cast<unsigned>(c.id.peer),
+        static_cast<unsigned>(c.id.seq), why);
+    show_at(c.missile, c.object, net::kEndNothing, n.pos, n.vel);
+}
+
 void apply_end(const net::MissileEndMsg& m) {
     net::MissileCopy c;
     switch (g_copies.end(m, &c)) {
@@ -442,13 +454,11 @@ void missile_end_destroyed(const void* missile) {
 void missile_end_tick(double now) {
     check_epoch();
     poll_flown();
-    g_copies.expire(now, [](const net::MissileCopy& c) {
-        Now n;
-        if (!read_now(c.missile, &n)) return;
-        LOG("missile end: launch %u/%u: no end came for over %.0f s; the copy is given up",
-            static_cast<unsigned>(c.id.peer), static_cast<unsigned>(c.id.seq), net::kHoldFor);
-        show_at(c.missile, c.object, net::kEndNothing, n.pos, n.vel);
-    });
+    g_copies.expire(now, [](const net::MissileCopy& c) { remove_copy(c, "no end came for over 30 s"); });
+}
+
+void missile_end_session_over() {
+    g_copies.give_up([](const net::MissileCopy& c) { remove_copy(c, "the session is over"); });
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

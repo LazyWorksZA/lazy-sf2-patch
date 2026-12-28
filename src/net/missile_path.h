@@ -235,6 +235,14 @@ public:
                 fn(static_cast<const MissileCopy&>(e.copy));
             }
     }
+    /// <summary>The session is over, so no end will come: fn gets the copies that wait for one, and the others end by
+    /// themselves again.</summary>
+    template <class Fn>
+    void give_up(Fn fn) {
+        for (Entry& e : entries_)
+            if (e.state == State::Shown && e.copy.held_at >= 0) fn(static_cast<const MissileCopy&>(e.copy));
+        clear();
+    }
     /// <summary>A pilot left: the next one in the slot restarts its numbers. Copies still shown stay.</summary>
     void forget_peer(uint16_t peer) {
         for (Entry& e : entries_)

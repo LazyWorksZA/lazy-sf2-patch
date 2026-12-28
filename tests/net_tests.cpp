@@ -9577,6 +9577,16 @@ void missile_end_copy_tests() {
     c.drop(&mem[3], 400);
     expect(!c.hold(&mem[3], 400, 100.0) && c.end(ends(1, 4, kEndHit), &out) == CopyEnd::Gone,
            "missile end: an end for a destroyed copy shows nothing");
+    {
+        static MissileCopies s;  // the session ends: no more ends will come
+        std::vector<int> given_up;
+        s.add({{1, 1}, &mem[0], 100}, &early);
+        s.add({{1, 2}, &mem[1], 200}, &early);
+        s.hold(&mem[0], 100, 10.0);
+        s.give_up([&](const MissileCopy& m) { given_up.push_back(m.id.seq); });
+        expect(given_up == std::vector<int>{1}, "missile end: at the session's end the copies that wait are given up");
+        expect(!s.hold(&mem[1], 200, 11.0), "missile end: ... and the others end by themselves again");
+    }
 
     expect(!c.add({{1, 1}, &mem[0], 500}, &early) && c.end(ends(1, 1, kEndLand), &out) == CopyEnd::Show &&
                out.object == 500,

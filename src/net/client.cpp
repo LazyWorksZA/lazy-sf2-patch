@@ -218,6 +218,7 @@ void end_session(const char* why) {
     }
     g_stream->close(false);  // the writer thread drains, flushes and closes the file
     if (g_session) {
+        missile_end_session_over();
         world_client_session_end();
         world_avatar_session_reset();
         radar_states_reset();  // not at the first Welcome: the host's full list can arrive before it is handled
