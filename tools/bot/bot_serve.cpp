@@ -466,6 +466,18 @@ struct Serve {
     uint16_t launch_seq = 0;
     double radar_lock_off = -1;  // --radar-lock SECONDS: when the launch's lock goes, below 0 none pending
     RadarStateRec radar_locked{};
+    double end_due = -1;  // --launch-end: when the newest launch's end goes, below 0 none pending
+    WeaponLaunchMsg end_of{};
+
+    void send_launch_end() {
+        const MissileEndMsg m = scripted_end(cfg.launch_end, end_of, host_t);
+        uint8_t buf[sizeof(MissileEndMsg)];
+        const size_t n = encode(m, buf, sizeof(buf));
+        if (!n || !core.send_world(c.slot, c.gen, buf, n, true)) return;
+        say("bot serve: scripted end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)", static_cast<unsigned>(m.peer),
+            static_cast<unsigned>(m.seq), static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0,
+            m.pos[2] / 100.0);
+    }
 
     /// <summary>--radar-lock: the shooter's radar to mode 4 on the launch's target, or (no launch) off again.</summary>
     void send_radar_lock(const WeaponLaunchMsg* launch) {
@@ -493,7 +505,12 @@ struct Serve {
         if (!c.on || !res.jet_started) {
             launch_t0 = -1;
             radar_lock_off = -1;
+            end_due = -1;
             return;
+        }
+        if (end_due >= 0 && host_t >= end_due) {
+            end_due = -1;
+            send_launch_end();
         }
         if (radar_lock_off >= 0 && host_t >= radar_lock_off) {
             radar_lock_off = -1;
@@ -526,6 +543,10 @@ struct Serve {
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) {
             ++res.launches_sent;
             if (!l.shooter.on) jet_launch_t = host_t;
+            if (cfg.launch_end.on) {
+                end_of = m;
+                end_due = host_t + cfg.launch_end.after;
+            }
         }
         const char at[3] = {key_letter(m.target_kind), ' ', '\0'};
         say("bot serve: scripted launch %u: %s%s at %s%u.%u", static_cast<unsigned>(res.launches_sent), m.weapon,
@@ -788,6 +809,15 @@ struct Serve {
                 m.target_kind ? at : "none ", static_cast<unsigned>(m.target_a),
                 static_cast<unsigned>(m.target_b), static_cast<unsigned>(m.station), m.pos[0] / 100.0,
                 m.pos[1] / 100.0, m.pos[2] / 100.0);
+            return;
+        }
+        if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::MissileEnd)) {
+            MissileEndMsg m{};
+            if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, m) != Status::Ok) return;
+            ++res.ends_rx;
+            say("bot serve: client %u missile end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)",
+                static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(m.peer), static_cast<unsigned>(m.seq),
+                static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0, m.pos[2] / 100.0);
             return;
         }
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::HitClaim)) {
@@ -1205,8 +1235,10 @@ ServeResult run_serve(const ServeConfig& cfg) {
     sv.rec.close(true);
     sv.res.host_time_end = sv.host_t;
     sv.res.code = res.code;
-    sv.say("bot serve: done: %u client(s), %u Welcome(s), %u refused, %u jet States sent, %u client States, %u paused steps",
-           sv.res.clients, sv.res.welcomes, sv.res.refused, sv.res.jet_states, sv.res.client_states, sv.res.paused_steps);
+    sv.say("bot serve: done: %u client(s), %u Welcome(s), %u refused, %u jet States sent, %u client States, %u paused steps, "
+           "%u missile ends from the client",
+           sv.res.clients, sv.res.welcomes, sv.res.refused, sv.res.jet_states, sv.res.client_states, sv.res.paused_steps,
+           sv.res.ends_rx);
     return sv.res;
 }
 

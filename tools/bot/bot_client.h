@@ -55,6 +55,7 @@ struct BotResult {
     uint32_t pings = 0, pongs = 0;
     uint32_t launches_sent = 0;  // --launch, --claim and --building
     uint32_t claims_sent = 0;    // --claim and --building
+    uint32_t ends_rx = 0;        // --world-join: MissileEnds received
     uint32_t held_ticks = 0;  // send slots skipped because the host's clock was frozen or its game time had not advanced
     int clock_resets = 0;
     double offset = 0, best_rtt = 0;  // at the end

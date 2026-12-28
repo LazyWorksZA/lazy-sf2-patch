@@ -655,6 +655,45 @@ inline const char* radar_lock_error(bool on, bool serve, bool has_shooter, doubl
     if (!has_shooter) return "--radar-lock needs --launch-shooter";
     return hold > 0 && every > 0 && hold >= every ? "--radar-lock SECONDS must be under the --launch period" : nullptr;
 }
+/// <summary>--launch-end AFTER_S,KIND,X,Y,Z: the end of each scripted launch's missile, `after` s after it, at (m) from
+/// the launch's place.</summary>
+struct LaunchEndScript {
+    bool on = false;
+    double after = 0;
+    uint8_t kind = 0;
+    double at[3] = {};
+};
+inline bool parse_launch_end(const char* s, LaunchEndScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    LaunchEndScript v;
+    v.on = true;
+    uint32_t kind = 0;
+    if (f.size() != 5 || !detail::finite_number(f[0], &v.after) || !(v.after > 0) ||
+        !detail::whole_number(f[1], net::kEndSelfDestruct, &kind))
+        return false;
+    v.kind = static_cast<uint8_t>(kind);
+    for (int i = 0; i < 3; ++i)
+        if (!detail::finite_number(f[2 + i], &v.at[i]) || std::fabs(v.at[i]) > kAtLimit) return false;
+    *out = v;
+    return true;
+}
+/// <summary>Why --launch-end cannot be used as given, or null. guided_launch: a --launch with GUIDED 1.</summary>
+inline const char* launch_end_error(bool on, bool serve, bool guided_launch, double after = 0, double every = 0) {
+    if (!on) return nullptr;
+    if (!serve) return "--launch-end needs --serve or --serve-lobby";
+    if (!guided_launch) return "--launch-end needs a guided --launch";
+    return after < every ? nullptr : "--launch-end AFTER_S must be under the --launch period";
+}
+/// <summary>--launch-end: the end of `launch`'s missile, `after` s on.</summary>
+inline net::MissileEndMsg scripted_end(const LaunchEndScript& s, const net::WeaponLaunchMsg& launch, double host_t) {
+    net::MissileEndMsg m{};
+    m.peer = launch.peer;
+    m.seq = launch.seq;
+    m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
+    m.kind = s.kind;
+    for (int i = 0; i < 3; ++i) m.pos[i] = launch.pos[i] + static_cast<int32_t>(std::lround(s.at[i] * 100.0));
+    return m;
+}
 /// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
 inline bool jet_locked(double since_launch, double hold, double every) {
     return since_launch < 0 || hold <= 0 || since_launch < hold || since_launch >= every - kJetLockBefore;

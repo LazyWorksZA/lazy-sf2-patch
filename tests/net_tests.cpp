@@ -2145,7 +2145,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v27") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v28") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -10512,6 +10512,72 @@ void bot_serve_tests() {
             expect(std::all_of(radars.begin(), radars.end(), [](const RadarStateRec& r) { return r.mode == 4; }),
                    "loopback: --radar-lock HOLD: the radar never goes off");
     }
+    {  // --launch-end: each launch's missile ends so long after it, at so far from its place
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AA-2,1,A,1,0,1.0", &s.cfg.launch);
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        bot::parse_launch_end("0.5,2,100,-200,50", &s.cfg.launch_end);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-end)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WeaponLaunchMsg> launches;
+        std::vector<MissileEndMsg> ends;
+        WorldPacket wp[8];
+        serve_run_for(c, 6.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WeaponLaunchMsg m{};
+                MissileEndMsg e{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) launches.push_back(m);
+                if (decode(wp[i].data, wp[i].len, e) == Status::Ok) ends.push_back(e);
+            }
+            return ends.size() >= 2;
+        });
+        MissileEndMsg own{};
+        own.peer = 1;
+        own.seq = 1;
+        uint8_t b[sizeof(own)];
+        expect(c.core.send_world(b, encode(own, b, sizeof(b))), "a client's end sent");
+        serve_run_for(c, 0.3, [] { return false; });
+        s.finish();
+        c.core.stop();
+        const bool got = launches.size() >= 2 && ends.size() == 2;
+        expect(got, "loopback: --launch-end: an end for each launch");
+        if (got) {
+            const MissileEndMsg& e = ends[0];
+            expect(e.peer == 0 && e.seq == launches[0].seq && ends[1].seq == launches[1].seq && e.kind == 2,
+                   "loopback: --launch-end: the launch's numbers and the given kind");
+            expect(e.pos[0] == -99490000 && e.pos[1] == 580000 && e.pos[2] == -99745000 && e.near_kind == 0 &&
+                       e.vel[0] == 0 && e.vel[1] == 0 && e.vel[2] == 0,
+                   "loopback: --launch-end: at the given offset from the launch's place, at rest, near nothing");
+            expect(e.host_ms - launches[0].host_ms >= 500 && e.host_ms - launches[0].host_ms < 800,
+                   "loopback: --launch-end: AFTER_S after the launch");
+        }
+        expect(s.res.ends_rx == 1, "loopback: the bot host counts a client's MissileEnd");
+    }
+    {  // a bot that joins the world counts the ends it is sent
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        std::vector<uint8_t> msn(4000, 7);
+        expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+        bot::parse_launch("AA-2,1,A,1,0,0.5", &s.cfg.launch);
+        bot::parse_launch_end("0.2,1,0,0,0", &s.cfg.launch_end);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-end, a bot client)");
+        bot::BotConfig bc;
+        bc.password = kTestPassword;
+        bc.host = "127.0.0.1:" + std::to_string(s.port.load());
+        bc.duration = 2.5;
+        bc.world_join = true;
+        bc.log = bot_log;
+        const bot::BotResult r = bot::run_bot(bc);
+        s.finish();
+        expect(r.code == 0 && r.ends_rx >= 1, "loopback: the bot client counts the MissileEnds it gets");
+    }
     for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
         ServeRun s;
         s.cfg.script = bot::Script::Straight;
@@ -15592,6 +15658,24 @@ void bot_base_tests() {
             expect(bot::radar_lock_error(true, true, true, 20, 20) != nullptr &&
                        bot::radar_lock_error(true, true, true, 30, 20) != nullptr,
                    "bot --radar-lock SECONDS: refused when not under the launch period");
+            bot::LaunchEndScript end;
+            expect(bot::parse_launch_end("0.5,4,100,-200,50.5", &end) && end.on && end.after == 0.5 && end.kind == 4 &&
+                       end.at[0] == 100.0 && end.at[1] == -200.0 && end.at[2] == 50.5,
+                   "bot --launch-end AFTER_S,KIND,X,Y,Z");
+            for (const char* bad : {"", "1,0,0,0", "1,0,0,0,0,0", "0,1,0,0,0", "-1,1,0,0,0", "x,1,0,0,0", "1,5,0,0,0",
+                                    "1,x,0,0,0", "1,1,x,0,0", "1,1,0,inf,0", "1,1,0,0,"}) {
+                bot::LaunchEndScript u;
+                u.after = 7;
+                expect(!bot::parse_launch_end(bad, &u) && !u.on && u.after == 7, bad);
+            }
+            // on, serve, a guided --launch, AFTER_S, the launches' period
+            expect(!bot::launch_end_error(false, false, false) && !bot::launch_end_error(true, true, true, 19.9, 20),
+                   "bot --launch-end: fine with a host and a guided --launch, and nothing to say without it");
+            expect(bot::launch_end_error(true, false, true, 1, 20) != nullptr, "bot --launch-end is for a host, not a client");
+            expect(bot::launch_end_error(true, true, false, 1, 20) != nullptr, "bot --launch-end needs a guided --launch");
+            expect(bot::launch_end_error(true, true, true, 20, 20) != nullptr &&
+                       bot::launch_end_error(true, true, true, 30, 20) != nullptr,
+                   "bot --launch-end AFTER_S: refused when not under the launch period");
             uint16_t a = 9, b = 9;
             bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
             expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");
