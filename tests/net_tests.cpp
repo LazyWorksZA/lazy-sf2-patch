@@ -9347,6 +9347,10 @@ void ai_launch_tests() {
             right = right && ai_launch_stays_live(guided, at_client, sent) == !(guided && at_client && sent);
         }
         expect(right, "ai launch: ours does no damage only when it is guided, aimed at a client's jet and was sent to it");
+        expect(!ai_launch_goes_to(true, true, true), "ai launch: a pilot who is away does not get the missile at their own jet");
+        expect(ai_launch_goes_to(true, true, false) && ai_launch_goes_to(true, false, true) &&
+                   ai_launch_goes_to(false, true, true),
+               "ai launch: every other launch goes to every pilot");
     }
     {
         const AiCopy ours = ai_copy(true, true);

@@ -147,8 +147,9 @@ struct ObjKey {
 };
 
 /// <summary>
-/// The guided missile launches of the players, as this PC saw them: on the host every player's (its own too), to check
-/// claims; on a client the received ones, to name a claim's weapon by the shooter's own id (ids are local to each PC).
+/// Guided missile launches, as this PC saw them; one list for the players' and one for the AI's. On the host every
+/// player's (its own too) and the AI's that a joined pilot flies, to check claims; on a client the received ones, to name a
+/// claim's weapon by the shooter's own id (ids are local to each PC).
 /// now in seconds.
 /// </summary>
 class GuidedLaunches {

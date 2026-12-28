@@ -177,7 +177,7 @@ inline MissileAim missile_aim(const double* from, const float* vel, const double
     return {std::sqrt(d2), len > 0 ? std::acos(std::clamp(dot / len, -1.0, 1.0)) * 180.0 / 3.14159265358979323846 : 0};
 }
 
-/// <summary>A live missile on this PC, of a player, that needs its shooter's radar.</summary>
+/// <summary>A live missile on this PC, of a player or the AI, that needs its shooter's radar.</summary>
 struct RadarMissile {
     const void* missile = nullptr;
     uint32_t id = 0;
@@ -193,7 +193,7 @@ struct RadarMissile {
     } log;
 };
 
-/// <summary>Held so that an avatar's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
+/// <summary>Held so that its shooter's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
 class RadarMissiles {
 public:
     static constexpr size_t kCap = 64;

@@ -524,8 +524,14 @@ void send_ai_launch(const Released& r, void* missile) {
     if (wid >= 0 && net::needs_radar(guidance_type(static_cast<uint32_t>(wid))))
         radar_states_before_launch({m.shooter_kind, m.shooter_a, m.shooter_b});
     const int at = o.target ? host_avatar_slot(o.target) : -1;
-    bool ok = false, at_sent = false;
+    bool ok = false, at_sent = false, away = false;
     for (int s = 0; n && s < net::kMaxClients; ++s) {
+        // A parked pilot has no avatar slot, but the jet is still theirs.
+        const bool its_jet = r.target_id != 0xffffffffu && host_client_jet_id(s) == r.target_id;
+        if (!net::ai_launch_goes_to(r.guided, its_jet, s != at)) {
+            away = true;
+            continue;
+        }
         if (!host_world_send_to(s, buf, n, true)) continue;  // also to a pilot without a jet: they still watch
         ok = true;
         at_sent = at_sent || s == at;
@@ -535,14 +541,15 @@ void send_ai_launch(const Released& r, void* missile) {
                           set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
     if (harmless) hits_note_ai_missile(at, m);
     const bool missed = r.guided && at >= 0 && !at_sent;
-    if (!(ok ? log_milestone(++g_ai_sent) || r.guided : log_milestone(++g_ai_send_fail) || missed)) return;
+    if (!(ok ? log_milestone(++g_ai_sent) || r.guided : away || log_milestone(++g_ai_send_fail) || missed)) return;
     const char from = net::key_letter(m.shooter_kind);
     LOG("weapons: AI launch %u (%s%s) from %c %03u.%02u at %s%03u.%02u: %s%s%s", static_cast<unsigned>(m.seq), m.weapon,
         r.guided ? ", guided" : "", from, static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
         target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
-        ok ? "sent" : "NOT sent (queue full)",
+        ok ? "sent" : away ? "not sent" : "NOT sent (queue full)",
         o.no_key ? "; its target has no mission key, so the others get none" : "",
         harmless ? "; ours is visual-only, the target's PC flies the live one"
+        : away   ? "; its target's pilot is away and does not get it, so ours stays live"
         : missed ? "; NOT queued to its target, so ours stays live"
                  : "");
 }
