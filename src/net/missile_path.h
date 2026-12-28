@@ -125,7 +125,6 @@ struct FlownMissile {
     double pos[3] = {};
     float vel[3] = {};
     uint32_t weapon = 0, target_object = 0xffffffffu;  // target is target_object's key
-    const void* shooter = nullptr;
 };
 
 inline constexpr size_t kFlownMissiles = 128;

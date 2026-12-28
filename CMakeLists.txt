@@ -210,6 +210,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/mission_clock.cpp
     src/hooks/radar_lock.cpp
     src/hooks/radar_missiles.cpp
+    src/hooks/missile_end.cpp
     src/hooks/flight_msg.cpp
     src/hooks/host_difficulty.cpp
     src/hooks/host_exit_gate.cpp
