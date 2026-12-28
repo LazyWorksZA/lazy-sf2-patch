@@ -479,6 +479,25 @@ struct Serve {
             m.pos[2] / 100.0);
     }
 
+    // --launch-path: the newest launch's missile, sent until path_until.
+    WeaponLaunchMsg path_of{};
+    double path_t0 = 0, path_until = -1;
+    SendTicker path_tick{kPathHz};
+    void send_launch_path() {
+        if (path_until < 0 || !path_tick.due(host_t)) return;
+        if (host_t > path_until) {
+            path_until = -1;
+            say("bot serve: scripted path of launch %u.%u stops", static_cast<unsigned>(path_of.peer),
+                static_cast<unsigned>(path_of.seq));
+            return;
+        }
+        const MissilePathRec r =
+            path_rec({path_of.peer, path_of.seq}, scripted_path(cfg.launch_path, path_of, path_t0, host_t - path_t0), host_t);
+        uint8_t buf[kPathToHostBytes];
+        const size_t n = encode_missile_path(path_ms(host_t), &r, 1, buf, sizeof(buf));
+        if (n) core.send_world(c.slot, c.gen, buf, n, false);
+    }
+
     /// <summary>--radar-lock: the shooter's radar to mode 4 on the launch's target, or (no launch) off again.</summary>
     void send_radar_lock(const WeaponLaunchMsg* launch) {
         if (launch) {
@@ -506,8 +525,10 @@ struct Serve {
             launch_t0 = -1;
             radar_lock_off = -1;
             end_due = -1;
+            path_until = -1;
             return;
         }
+        send_launch_path();
         if (end_due >= 0 && host_t >= end_due) {
             end_due = -1;
             send_launch_end();
@@ -546,6 +567,12 @@ struct Serve {
             if (cfg.launch_end.on) {
                 end_of = m;
                 end_due = host_t + cfg.launch_end.after;
+            }
+            if (cfg.launch_path.on) {
+                path_of = m;
+                path_t0 = host_t;
+                path_until = host_t + cfg.launch_path.for_s;
+                path_tick.reset();
             }
         }
         const char at[3] = {key_letter(m.target_kind), ' ', '\0'};
@@ -818,6 +845,17 @@ struct Serve {
             say("bot serve: client %u missile end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)",
                 static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(m.peer), static_cast<unsigned>(m.seq),
                 static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0, m.pos[2] / 100.0);
+            return;
+        }
+        if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::MissilePath)) {
+            MissilePathHead h{};
+            const MissilePathRec* r = nullptr;
+            if (!c.on || e.slot != c.slot || e.gen != c.gen || decode_missile_path(e.data, e.len, h, &r) != Status::Ok) return;
+            if (!res.paths_rx)
+                say("bot serve: client %u sends missile paths, first of launch %u.%u at (%.0f, %.0f, %.0f)",
+                    static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(r->peer), static_cast<unsigned>(r->seq),
+                    r->pos[0] / 100.0, r->pos[1] / 100.0, r->pos[2] / 100.0);
+            res.paths_rx += h.count;
             return;
         }
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::HitClaim)) {
@@ -1236,9 +1274,9 @@ ServeResult run_serve(const ServeConfig& cfg) {
     sv.res.host_time_end = sv.host_t;
     sv.res.code = res.code;
     sv.say("bot serve: done: %u client(s), %u Welcome(s), %u refused, %u jet States sent, %u client States, %u paused steps, "
-           "%u missile ends from the client",
+           "%u missile ends and %u missile states from the client",
            sv.res.clients, sv.res.welcomes, sv.res.refused, sv.res.jet_states, sv.res.client_states, sv.res.paused_steps,
-           sv.res.ends_rx);
+           sv.res.ends_rx, sv.res.paths_rx);
     return sv.res;
 }
 

@@ -85,7 +85,8 @@ struct ServeConfig {
     /// </summary>
     bool radar_lock = false;
     double radar_lock_hold = 0;
-    LaunchEndScript launch_end;  // --launch-end
+    LaunchEndScript launch_end;    // --launch-end
+    LaunchPathScript launch_path;  // --launch-path
     /// <summary>--hit: a scripted gun hit (HitApply, 20 kJ kinetic) on the key every `every` seconds of host time
     /// from the client's Welcome on, as if the bot's jet (shooter key: its seat in the same slot) had hit it.</summary>
     bool hit = false;
@@ -145,6 +146,7 @@ struct ServeResult {
     uint32_t launches_sent = 0;  // --launch WeaponLaunches queued
     uint32_t launches_rx = 0;    // the client's WeaponLaunches received
     uint32_t ends_rx = 0;        // the client's MissileEnds received
+    uint32_t paths_rx = 0;       // the client's missile states received
     std::string last_rx_weapon;
     uint32_t loadouts_sent = 0, consumables_sent = 0;
     uint32_t loadouts_rx = 0, consumables_rx = 0;  // the client's

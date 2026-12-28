@@ -374,6 +374,8 @@ void ClientCore::run() {
         LogEntryMsg lem;
         RadarStatesHead rsh;
         const RadarStateRec* rsr = nullptr;
+        MissilePathHead mph;
+        const MissilePathRec* mpr = nullptr;
         const bool ok =
             (wt == static_cast<uint8_t>(WorldType::WorldSnapshot) && channel == kChannelReliable &&
              decode(data, len, snm) == Status::Ok) || (wt == static_cast<uint8_t>(WorldType::WorldStates) && channel == kChannelUnreliable &&
@@ -390,6 +392,8 @@ void ClientCore::run() {
                          decode(data, len, wlm) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::MissileEnd) && channel == kChannelReliable &&
                          decode(data, len, mem) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::MissilePath) && channel == kChannelUnreliable &&
+                         decode_missile_path(data, len, mph, &mpr) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Loadout) && channel == kChannelReliable &&
                          decode(data, len, lom) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::Consumables) && channel == kChannelUnreliable &&

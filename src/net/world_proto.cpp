@@ -752,6 +752,18 @@ Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead&
     *slots = reinterpret_cast<const WorldKeySlot*>(data + sizeof(WorldKeyTableHead));
     return Status::Ok;
 }
+size_t encode_missile_path(uint32_t host_ms, const MissilePathRec* r, size_t n, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(MissilePathHead) + n * sizeof(MissilePathRec);
+    if (!out || !r || n == 0 || n > kMissilePathMax || cap < len) return 0;
+    const MissilePathHead h{Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::MissilePath)}, host_ms,
+                            static_cast<uint8_t>(n)};
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), r, n * sizeof(MissilePathRec));
+    return len;
+}
+Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& head, const MissilePathRec** recs) {
+    return decode_batch(WorldType::MissilePath, data, len, kMissilePathMax, head, recs);
+}
 size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
     const size_t len = sizeof(RadarStatesHead) + n * sizeof(RadarStateRec);
     if (!out || (!r && n) || n > kRadarStatesMax || cap < len) return 0;

@@ -963,13 +963,19 @@ void missile_end_note_flyer(net::LaunchId id, uint16_t flyer);
 /// <summary>The host: a client's MissileEnd. True: taken and shown here, so it goes on to the other clients.</summary>
 bool missile_end_host_take(const uint8_t* data, size_t len, int slot);
 void missile_end_client_apply(const uint8_t* data, size_t len);
+/// <summary>The host: a client's MissilePath. The states of missiles that client flies move the copies here and go on to
+/// the other clients with the next tick.</summary>
+void missile_path_host_take(const uint8_t* data, size_t len, int slot);
+void missile_path_client_apply(const uint8_t* data, size_t len);
 /// <summary>A pilot left: the next one in the slot restarts its launch numbers.</summary>
 void missile_end_peer_left(int peer);
 /// <summary>A missile object is being destroyed.</summary>
 void missile_end_destroyed(const void* missile);
-/// <summary>Once per simulation step: reads the flown missiles again and gives up copies held too long.</summary>
+/// <summary>Once per simulation step: reads the flown missiles again, sends their path, and gives up copies held too
+/// long.</summary>
 void missile_end_tick(double now);
-/// <summary>The other PCs are gone: the copies that wait for their end go, the others end by themselves again.</summary>
+/// <summary>The other PCs are gone: the copies that wait for their end go, the others fly and end by themselves
+/// again.</summary>
 void missile_end_session_over();
 /// <summary>client.cpp: our own peer number in this session.</summary>
 uint16_t client_peer_id();

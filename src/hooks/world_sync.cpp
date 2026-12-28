@@ -3422,6 +3422,10 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         missile_end_client_apply(data, len);
         return;
     }
+    if (wt == static_cast<uint8_t>(net::WorldType::MissilePath)) {
+        missile_path_client_apply(data, len);
+        return;
+    }
     if (wt == static_cast<uint8_t>(net::WorldType::MissionClock)) {
         mission_clock_apply(data, len, host_now);
         return;

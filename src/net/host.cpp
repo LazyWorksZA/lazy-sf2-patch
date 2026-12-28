@@ -725,6 +725,11 @@ void handle_message(const HostEvent& e, void* player, double now) {
                     g_world_behind[s] = true;
         return;
     }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::MissilePath)) {
+        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen)
+            missile_path_host_take(e.data, e.len, slot);
+        return;
+    }
     if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HandoverBegin) ||
         net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HandoverChunk)) {
         if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen)

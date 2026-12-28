@@ -8,10 +8,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 ### Known issues
 
 - **Warning receiver, ships:** when an AI ship launches at a joined pilot, that pilot's receiver shows the ship's lock (line and tone), but not the launch light.
-- **Guided missiles, other pilots' view:** until its end, the copy of a guided missile that another PC flies still follows its own path, so it can jump to the place of the explosion.
 
 ### Fixed
 
+- **Every PC now shows a guided missile where it really flies.** In multiplayer, each PC let its own copy of a guided missile or guided bomb find its own way, so it could miss on one screen and hit on another, or jump to the place of the explosion. Now the PC that decides its hit sends its path 10 times a second, and the copies on the other PCs follow it, also on the PC of the pilot who fired it. If nothing comes for a second, the copy flies on by itself, without doing damage. Cruise missiles are unchanged.
 - **A guided missile now explodes once, at the same place on every PC.** In multiplayer, each PC showed a guided missile or guided bomb end where its own copy of it ended. Now the PC that decides its hit says where it ended, and every PC shows the explosion there, next to the same target. A missile that ends without an explosion disappears on every PC. Cruise missiles are unchanged.
 - **Your own guided missile now hurts your jet only where the real one ends.** When another PC decides your missile's hit, the copy on your PC did the damage to your own jet if it exploded close to it. Now the real one does.
 - **A guided missile the AI fires at you now flies on your PC.** In multiplayer, a guided missile that the AI fires at a joined pilot now flies on that pilot's PC, so what you see is what hits, and your flares can draw a heat-seeking one away. A radar-guided one steers only while its radar holds the lock.

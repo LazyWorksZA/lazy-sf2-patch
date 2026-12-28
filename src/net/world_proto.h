@@ -51,8 +51,10 @@ enum class WorldType : uint8_t {
     RadarStates = 51,     // host to clients, reliable: the mode and target of the AI radars
     MissileEnd = 52,      // both ways, reliable: where the real missile of a guided launch ended; client to host, host
                           // to clients
+    MissilePath = 53,     // both ways, unreliable, 10 Hz: where the real missiles of guided launches are; client to host,
+                          // host to clients
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 52;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 53;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -935,6 +937,26 @@ inline constexpr uint8_t kEndNothing = 0, kEndLand = 1, kEndWater = 2, kEndHit =
 size_t encode(const MissileEndMsg& m, uint8_t* out, size_t cap);
 /// <summary>Refuses an unknown kind or near kind.</summary>
 Status decode(const uint8_t* data, size_t len, MissileEndMsg& out);
+
+#pragma pack(push, 1)
+struct MissilePathHead {
+    Header h;
+    uint32_t host_ms;
+    uint8_t count;  // 1..kMissilePathMax
+};
+/// <summary>A real missile in flight, age_ms before the head's time: cm in the world, velocity in 0.1 m/s.</summary>
+struct MissilePathRec {
+    uint16_t peer, seq;  // the launch: WeaponLaunchMsg's peer and seq, not the sender's
+    uint16_t age_ms;
+    int32_t pos[3];
+    int16_t vel[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(MissilePathHead) == 9 && sizeof(MissilePathRec) == 24);
+inline constexpr size_t kMissilePathMax = 32;  // 9 + 32 * 24 = 777 bytes
+size_t encode_missile_path(uint32_t host_ms, const MissilePathRec* r, size_t n, uint8_t* out, size_t cap);
+/// <summary>Checks the header, the count and the length; *recs points into data.</summary>
+Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& head, const MissilePathRec** recs);
 
 /// <summary>Who flies a replicated launch where (the brief's authority model, network-recon §9.4 and §11.7).</summary>
 enum class LaunchRole : uint8_t {
