@@ -204,7 +204,10 @@ SetRadar set_copy(const Bases& b, const Own& own, const net::ObjKey& radar, cons
     if (obj) {
         // Never a player's jet: theirs come with their own state, and ours is ours.
         const bool players = obj == own.sim || obj == own.obj || client_drives_object(obj);
-        result = !players && set_radar_seh(b, static_cast<BYTE*>(obj), s.mode, tid) ? SetRadar::Set : SetRadar::Refused;
+        // Held at 4 while our live missile of this radar is on the target: the host's harmless one ends on its own,
+        // and the host then sends 3.
+        const int mode = net::guiding_radar_mode(s.mode, radar_missile_guides(obj, tid));
+        result = !players && set_radar_seh(b, static_cast<BYTE*>(obj), mode, tid) ? SetRadar::Set : SetRadar::Refused;
         if (result == SetRadar::Refused) note_skipped(players ? "it is a player's jet" : "its class is not one we know");
     }
     // At most one line per radar and result, so that "not there yet" is followed by "set".
@@ -247,6 +250,11 @@ void switch_off_for_list(const Bases& b) {
 }
 
 }  // namespace
+
+bool world_radar_state(const void* obj, int* mode, uint32_t* target) {
+    bool aircraft = false;
+    return obj && read_radar_seh(class_bases(), static_cast<BYTE*>(const_cast<void*>(obj)), mode, target, &aircraft);
+}
 
 void radar_states_host_tick(double now) {
     if (!host_world_active()) {  // nobody to tell: the next joiner starts from nothing

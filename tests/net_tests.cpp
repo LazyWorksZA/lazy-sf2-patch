@@ -9778,10 +9778,10 @@ void radar_state_tests() {
     }
     expect(needs_radar(11) && needs_radar(12) && !needs_radar(10) && !needs_radar(13) && !needs_radar(0),
            "radar: guidance types 11 and 12 need their shooter's radar");
-    expect(avatar_radar_mode(3, true) == 4, "radar: an avatar's lock counts as mode 4 while its missile guides on it");
-    bool unchanged = avatar_radar_mode(3, false) == 3;
+    expect(guiding_radar_mode(3, true) == 4, "radar: an avatar's lock counts as mode 4 while its missile guides on it");
+    bool unchanged = guiding_radar_mode(3, false) == 3;
     for (const uint8_t mode : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{4}})
-        unchanged = unchanged && avatar_radar_mode(mode, true) == mode && avatar_radar_mode(mode, false) == mode;
+        unchanged = unchanged && guiding_radar_mode(mode, true) == mode && guiding_radar_mode(mode, false) == mode;
     expect(unchanged, "radar: an avatar's radar is left as sent without a lock or without such a missile");
     {
         int a = 0, b = 0;

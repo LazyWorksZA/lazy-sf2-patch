@@ -266,7 +266,8 @@ inline HitMsg relayed_hit(HitMsg m, ObjKey shooter, uint16_t local_id) {
     return m;
 }
 
-/// <summary>Whose weapon hit, as this PC sees it. OtherPlayer on a client: a player's launch it received.</summary>
+/// <summary>Whose weapon hit, as this PC sees it. OtherPlayer: on a client, a received launch of
+/// another player or of the AI, whose live copy it flies.</summary>
 enum class HitShooter : uint8_t { Ai, OwnPlayer, OtherPlayer };
 /// <summary>NotOurs: the damage call is left alone (applied here, or blocked on a copy). Claim: sent to the host.
 /// Forward: sent to the PC that owns the jet. Drop: neither sent nor applied.</summary>

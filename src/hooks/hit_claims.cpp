@@ -1,11 +1,11 @@
 // Hits across PCs (Phase 5 T3, T4). A client claims the hits, on objects it does not own (REMOTEOBJECT copies, whose
 // damage the remote block drops), of its player's guns and unguided stores (bombs, rockets), and of the live copy it
-// flies of another player's guided missile (one aimed at its jet that took another target), and of its player's guided
-// weapons that no other PC flies live (locked on a building, or without a target). The host checks a claim
-// and applies it to its own object, or forwards it to the PC that owns the target when that is a player's jet; the
-// attacker is the player who fired. On the host, hits on a client's avatar go to that client the same way. Display
-// copies of missiles make no damage calls (weapon_net.cpp). Game thread only: the damage calls come from the objects'
-// updates. See lazy-sf2-recon: network-recon §9.5.
+// flies of another player's or the AI's guided missile (one aimed at its jet that took another target), and of its
+// player's guided weapons that no other PC flies live (locked on a building, or without a target). The host checks a
+// claim and applies it to its own object, or forwards it to the PC that owns the target when that is a player's jet; the
+// attacker is the shooter, a player or the AI. On the host, hits on a client's avatar go to that client the same way.
+// Display copies of missiles make no damage calls (weapon_net.cpp). Game thread only: the damage calls come from the
+// objects' updates. See lazy-sf2-recon: network-recon §9.5.
 #include <windows.h>
 
 #include <cmath>
@@ -56,12 +56,28 @@ uint32_t to_u32(double v, double scale) {
 double wall_s() { return static_cast<double>(GetTickCount64()) / 1000.0; }
 
 // A new flight's launches only. Not sim_player_epoch: that also moves when the player's jet is lost.
-net::GuidedLaunches& guided_launches() {
+void check_flight() {
     if (g_guided_change != sim_player_change_epoch()) {
         g_guided_change = sim_player_change_epoch();
         g_guided.reset();
+        g_ai_guided.reset();
     }
+}
+net::GuidedLaunches& guided_launches() {
+    check_flight();
     return g_guided;
+}
+net::GuidedLaunches& ai_launches() {
+    check_flight();
+    return g_ai_guided;
+}
+
+void note_missile(net::GuidedLaunches& into, int slot, const net::WeaponLaunchMsg& m) {
+    if (!(m.flags & net::kLaunchGuided) || m.weapon_id >= net::kHitGuidedBit) return;
+    const int local = weapon_id_by_name(m.weapon);
+    if (local < 0 || local >= net::kHitGuidedBit) return;
+    into.note(slot, {m.shooter_kind, m.shooter_a, m.shooter_b}, m.weapon_id, static_cast<uint16_t>(local),
+              {m.target_kind, m.target_a, m.target_b}, wall_s());
 }
 
 net::ObjKey key_of(uint32_t id) {
@@ -180,7 +196,9 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
     uint16_t shooter_weapon = 0;  // a client's guided claim names the weapon by the shooter's id
     if (!own && guided) {
         if (remote) {
-            if (guided_launches().sender_id(shooter, static_cast<uint16_t>(args[4]), &shooter_weapon))
+            const uint16_t local_id = static_cast<uint16_t>(args[4]);
+            if (guided_launches().sender_id(shooter, local_id, &shooter_weapon) ||
+                ai_launches().sender_id(shooter, local_id, &shooter_weapon))
                 who = net::HitShooter::OtherPlayer;
         } else {
             const void* sh = world_object_of_key(shooter.kind, shooter.a, shooter.b, nullptr);
@@ -264,7 +282,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     net::LaunchBook* book = building_book(claimer_slot);
     net::HitVerdict v =
         own_guided ? net::check_own_guided(m, g_ledger[claimer_slot], *book, wall_s(), &local, claimer)
-        : guided   ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), g_ai_guided, claimer, seat, wall_s(), &local)
+        : guided   ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), ai_launches(), claimer, seat, wall_s(), &local)
                    : net::check_hit_shot(m, g_ledger[claimer_slot], wall_s());
     if (v == net::HitVerdict::Ok && !have_shooter) v = net::HitVerdict::NoShooter;
     if (v == net::HitVerdict::Ok)
@@ -329,6 +347,7 @@ void hits_client_apply(const uint8_t* data, size_t len) {
 void hits_session_reset() {
     for (int i = 0; i < net::kMaxClients; ++i) hits_forget(i);
     g_guided.reset();
+    g_ai_guided.reset();
 }
 
 void hits_forget(int slot) {
@@ -337,6 +356,7 @@ void hits_forget(int slot) {
     g_store_rate[slot].reset();
     g_ledger[slot].reset();
     g_guided.forget(slot);
+    g_ai_guided.forget(slot);
 }
 
 void hits_note_guns(int slot, uint8_t guns) {
@@ -351,12 +371,8 @@ void hits_note_launch(int slot, uint16_t weapon_id) {
     if (slot >= 0 && slot < net::kMaxClients) g_ledger[slot].launch(weapon_id, wall_s());
 }
 
-void hits_note_missile(int slot, const net::WeaponLaunchMsg& m) {
-    if (!(m.flags & net::kLaunchGuided) || m.weapon_id >= net::kHitGuidedBit) return;
-    const int local = weapon_id_by_name(m.weapon);
-    if (local < 0 || local >= net::kHitGuidedBit) return;
-    guided_launches().note(slot, {m.shooter_kind, m.shooter_a, m.shooter_b}, m.weapon_id, static_cast<uint16_t>(local),
-                           {m.target_kind, m.target_a, m.target_b}, wall_s());
-}
+void hits_note_missile(int slot, const net::WeaponLaunchMsg& m) { note_missile(guided_launches(), slot, m); }
+
+void hits_note_ai_missile(int slot, const net::WeaponLaunchMsg& m) { note_missile(ai_launches(), slot, m); }
 
 }  // namespace LazyWorks::SF2Patch::hooks

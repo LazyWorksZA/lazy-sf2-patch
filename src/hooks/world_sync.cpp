@@ -3675,14 +3675,6 @@ int detect_call(BYTE* obj, uintptr_t ao, size_t slot, DWORD rva, int arg) {
 
 }  // namespace
 
-bool world_object_radar(const void* obj, int* stage, uint32_t* target) {
-    OwnJet j;
-    if (!obj || !read_own_jet(static_cast<const BYTE*>(obj), &j)) return false;
-    *stage = j.stage;
-    *target = j.target_id;
-    return true;
-}
-
 namespace {
 
 // The target's RWR hears the shooter's lock (what the game's own radar update does once per lock, skipped for a
@@ -4054,7 +4046,7 @@ AvatarRadarSet apply_avatar_radar(int peer, BYTE* av, const net::AvatarStateMsg&
     AvatarRadar& s = g_aradar[peer];
     const bool due = net::avatar_rwr_due(m, s.avatar != av, lock_started, s.rwr_due);
     const uint32_t lock = r.have_target ? tid : 0xffffffffu;
-    r.rm = set_avatar_radar(peer, av, ao, net::avatar_radar_mode(m.radar_mode, radar_missile_guides(av, lock)));
+    r.rm = set_avatar_radar(peer, av, ao, net::guiding_radar_mode(m.radar_mode, radar_missile_guides(av, lock)));
     s.target = lock;
     s.unresolved = aircraft && !r.have_target;
     s.rwr_due = due && !r.have_target;
@@ -4078,7 +4070,7 @@ void refresh_avatar_radar(int peer, BYTE* av) {
                 static_cast<unsigned>(m.radar_mode), r.have_target ? "set" : m.target_kind ? "not found here" : "none");
         return;
     }
-    const uint8_t mode = net::avatar_radar_mode(m.radar_mode, radar_missile_guides(av, s.target));
+    const uint8_t mode = net::guiding_radar_mode(m.radar_mode, radar_missile_guides(av, s.target));
     if (mode != s.mode) set_avatar_radar(peer, av, g_arx_ao, mode);
 }
 }  // namespace

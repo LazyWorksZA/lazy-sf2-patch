@@ -15,9 +15,9 @@ namespace LazyWorks::SF2Patch::net {
 /// <summary>Command and semi-active missiles guide only while their shooter's radar has the lock.</summary>
 inline bool needs_radar(int guidance_type) { return guidance_type == 11 || guidance_type == 12; }
 
-/// <summary>The mode an avatar's radar is set to for the one its player sent (at most 3): 4 while a live missile of
-/// theirs guides on the locked target.</summary>
-inline uint8_t avatar_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
+/// <summary>The mode a copy's radar (an avatar's, or on a joined PC the AI's) is set to for the one sent for it: a lock
+/// (3) counts as 4 while a live missile of that radar is on the lock's target.</summary>
+inline uint8_t guiding_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
 
 /// <summary>Whether an avatar's whole radar is set again: it is another object than the one set last, or the lock's
 /// target was not here and its next try is due.</summary>

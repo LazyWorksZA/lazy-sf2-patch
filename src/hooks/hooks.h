@@ -810,6 +810,9 @@ bool hits_allow_gun(int slot);
 /// <summary>A player's guided missile launch: on the host every one (slot: the client's, or -1 for our own), on a
 /// client the received ones (-1).</summary>
 void hits_note_missile(int slot, const net::WeaponLaunchMsg& m);
+/// <summary>An AI guided missile whose live copy a joined pilot flies: on the host slot is that client's, on a client
+/// -1.</summary>
+void hits_note_ai_missile(int slot, const net::WeaponLaunchMsg& m);
 /// <summary>This PC's id for a weapon type name (weapon_net.cpp), or -1.</summary>
 int weapon_id_by_name(const char* name);
 /// <summary>Host (host.cpp): the client slot whose avatar obj is, or -1; that slot's avatar; a reliable or unreliable
@@ -945,16 +948,16 @@ void radar_states_client_tick(double now);
 void radar_states_hand_back();
 /// <summary>radar_lock.cpp: forgets everything, writing to no radar (each mission start and session end).</summary>
 void radar_states_reset();
-/// <summary>radar_missiles.cpp, game thread: a player's live missile here that needs its shooter's radar (guidance
-/// types 11 and 12); weapon names it in the log.</summary>
+/// <summary>radar_missiles.cpp, game thread: a live missile here (a player's, or the AI's at our jet) that needs its
+/// shooter's radar (guidance types 11 and 12); weapon names it in the log.</summary>
 void radar_missile_note(void* missile, const char* weapon);
 /// <summary>radar_missiles.cpp, once per simulation step: reads them again, forgets the ended ones and logs.</summary>
 void radar_missiles_tick(double now);
-/// <summary>radar_missiles.cpp: true if a live missile shot by this avatar is on the object with id target.</summary>
-bool radar_missile_guides(const void* avatar, uint32_t target);
-/// <summary>world_sync.cpp: an aircraft's radar stage (the mode, for 2..4) and lock target id (0xffffffff none).
+/// <summary>radar_missiles.cpp: true if a live missile shot by this object is on the object with id target.</summary>
+bool radar_missile_guides(const void* shooter, uint32_t target);
+/// <summary>radar_lock.cpp: the mode (0..4) and target id (0xffffffff none) of an aircraft's or ground object's radar.
 /// False if not readable.</summary>
-bool world_object_radar(const void* obj, int* stage, uint32_t* target);
+bool world_radar_state(const void* obj, int* mode, uint32_t* target);
 /// <summary>world_sync.cpp: the placed structure and scenery records with damage above 0 (area, record index, 1..100),
 /// and raising one's damage the way the world stream's WorldEvents write it (the record's damage word; 1 raised, 0
 /// already as high, -1 not found).</summary>

@@ -1,5 +1,6 @@
-// The live missiles of players on this PC that need their shooter's radar, and the log of how they guide. Game thread
-// only. No vtable calls: the callers checked that MissileObject is the build we know. See lazy-sf2-recon.
+// The live missiles on this PC that need their shooter's radar (the players', and the AI's aimed at our jet), and the
+// log of how they guide. Game thread only. The callers checked that MissileObject is the build we know; the shooter's
+// radar is read through world_radar_state, which checks its own. See lazy-sf2-recon.
 #include <windows.h>
 
 #include <cstdint>
@@ -78,13 +79,13 @@ Text range_text(const net::RadarMissile& e) {
 }
 
 void log_change(const net::RadarMissile& e, const char* what, double now) {
-    int stage = 0;
+    int mode = 0;
     uint32_t on = kNoTarget;
     char radar[48] = "not readable";
-    if (world_object_radar(e.shooter, &stage, &on))
-        std::snprintf(radar, sizeof(radar), "stage %d, %s", stage,
+    if (world_radar_state(e.shooter, &mode, &on))
+        std::snprintf(radar, sizeof(radar), "mode %d, %s", mode,
                       e.log.launch_target != kNoTarget && on == e.log.launch_target ? "on its target" : "not on its target");
-    LOG("radar missile: %s of avatar %p: %s after %.1f s: %s; the shooter's radar: %s", e.log.weapon, e.shooter, what,
+    LOG("radar missile: %s of shooter %p: %s after %.1f s: %s; the shooter's radar: %s", e.log.weapon, e.shooter, what,
         now - e.log.start, range_text(e).s, radar);
 }
 
@@ -129,16 +130,16 @@ void radar_missiles_tick(double now) {
         }
         if (e.log.traced && now >= e.log.next_line && now - e.log.start < kTracedFor + 0.5) {
             e.log.next_line += 1.0;
-            LOG("radar missile: %s of avatar %p: %.0f s: %s, steering %s", e.log.weapon, e.shooter, now - e.log.start,
+            LOG("radar missile: %s of shooter %p: %.0f s: %s, steering %s", e.log.weapon, e.shooter, now - e.log.start,
                 range_text(e).s, steering ? "yes" : "no");
         }
         return true;
     });
 }
 
-bool radar_missile_guides(const void* avatar, uint32_t target) {
+bool radar_missile_guides(const void* shooter, uint32_t target) {
     check_epoch();
-    return g_missiles.guides(avatar, target);
+    return g_missiles.guides(shooter, target);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
