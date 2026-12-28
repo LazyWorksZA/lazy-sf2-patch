@@ -32,7 +32,8 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
    Each finding: file:line and the concrete failure scenario. No finding without a scenario.
 3. If a wire struct or the meaning of a field changed, check that kVersion's history comment in src/net/protocol.h says so.
 4. If the change lists game classes, vtables or modules, the package must hold the search output that shows the list is complete (`sf2x.py vtables`, in lazy-sf2-recon). Missing output is an Important finding.
-5. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
+5. For each changelog claim, name the test or live check that shows it. A claim with neither is an Important finding: cut it or test it.
+6. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
 Do not edit code, commit or merge.
 ```
 
