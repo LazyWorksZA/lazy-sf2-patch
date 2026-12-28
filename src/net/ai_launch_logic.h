@@ -21,6 +21,12 @@ struct AiLaunchCounts {
     uint32_t total, sent, no_key, cruise, too_far, too_many, peak_per_second, not_queued;
 };
 
+/// <summary>Whether the host's AI missile still does damage here: not once the joined pilot it is aimed at has been sent
+/// its launch, as that PC flies the live one.</summary>
+inline bool ai_launch_stays_live(bool guided, bool target_is_client_jet, bool sent) {
+    return !(guided && target_is_client_jet && sent);
+}
+
 class AiLaunchGate {
 public:
     /// <param name="now">Game seconds.</param>

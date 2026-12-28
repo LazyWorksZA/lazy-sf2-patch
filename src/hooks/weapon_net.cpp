@@ -714,7 +714,7 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     uint32_t tid = 0xffffffffu;
     if (m.target_kind && !world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid)) tid = 0xffffffffu;
     const bool guided = (m.flags & net::kLaunchGuided) != 0;
-    const net::AiCopy copy = net::ai_copy(guided);
+    const net::AiCopy copy = net::ai_copy(guided, false);
     Spawn s{};
     s.weapon = static_cast<uint32_t>(weapon);
     s.guidance_type = guidance_type(s.weapon);

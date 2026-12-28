@@ -1000,9 +1000,13 @@ struct AiCopy {
     LaunchPlan plan;
     uint32_t behaviour;
 };
-/// <summary>Only shown: the host decides the hit. A guided one gets the usual behaviour, not the game's best for a remote
-/// shooter; Weapon Effectiveness is the player's setting and does not apply.</summary>
-inline AiCopy ai_copy(bool guided) { return {LaunchRole::Visual, {true, false}, guided ? kGuideUsual : 0}; }
+/// <summary>A guided one aimed at our jet is live here, with the game's own behaviour. Every other is only shown, as the
+/// host decides its hit; a guided one of those gets the usual behaviour, not the game's best for a remote shooter. Weapon
+/// Effectiveness is the player's setting and does not apply to the behaviour.</summary>
+inline AiCopy ai_copy(bool guided, bool target_is_us) {
+    if (guided && target_is_us) return {LaunchRole::LiveNative, {true, true}, 0};
+    return {LaunchRole::Visual, {true, false}, guided ? kGuideUsual : 0};
+}
 /// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
 /// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked
 /// from damaging remote copies.</summary>

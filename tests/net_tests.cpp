@@ -9341,12 +9341,26 @@ void ai_launch_tests() {
         expect(g.check(rocket, 8.0) == AiLaunch::Send, "ai launch: reset clears the limit too");
     }
     {
-        const AiCopy shown = ai_copy(true);
-        expect(shown.role == LaunchRole::Visual && shown.plan.spawn && !shown.plan.live && shown.behaviour == kGuideUsual,
-               "ai copy: a guided one is only shown, and can be decoyed");
-        const AiCopy bomb = ai_copy(false);
-        expect(bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0,
-               "ai copy: a bomb is only shown");
+        bool right = true;
+        for (int i = 0; i < 8; ++i) {
+            const bool guided = (i & 4) != 0, at_client = (i & 2) != 0, sent = (i & 1) != 0;
+            right = right && ai_launch_stays_live(guided, at_client, sent) == !(guided && at_client && sent);
+        }
+        expect(right, "ai launch: ours does no damage only when it is guided, aimed at a client's jet and was sent to it");
+    }
+    {
+        const AiCopy ours = ai_copy(true, true);
+        expect(ours.role == LaunchRole::LiveNative && ours.plan.spawn && ours.plan.live && ours.behaviour == 0,
+               "ai copy: a guided one aimed at us is live here, with the game's own behaviour");
+        const AiCopy other = ai_copy(true, false);
+        expect(other.role == LaunchRole::Visual && other.plan.spawn && !other.plan.live && other.behaviour == kGuideUsual,
+               "ai copy: a guided one at another is only shown, and can be decoyed");
+        bool shown = true;
+        for (const bool us : {false, true}) {
+            const AiCopy bomb = ai_copy(false, us);
+            shown = shown && bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0;
+        }
+        expect(shown, "ai copy: a bomb is only shown");
     }
     {
         WeaponLaunchMsg m{};
@@ -14017,6 +14031,7 @@ void guided_hit_tests() {
                "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
+    GuidedLaunches no_ai;
     {
         // Player C fired weapon 42 (its own id; 17 here) at jet B at t = 10.
         GuidedLaunches launches;
@@ -14075,7 +14090,7 @@ void guided_hit_tests() {
             m.target_kind = target.kind;
             m.target_a = target.a;
             m.target_b = target.b;
-            return check_guided_shot(m, claimer, launches, jet_b, who, 20.0, &local);
+            return check_guided_shot(m, claimer, launches, no_ai, jet_b, who, 20.0, &local);
         };
         ++seq;
         HitMsg gun{};
@@ -14087,13 +14102,13 @@ void guided_hit_tests() {
         gun.target_kind = ai.kind;
         gun.target_a = ai.a;
         gun.target_b = ai.b;
-        expect(check_guided_shot(gun, claimer, launches, jet_b, ShooterSeat::Client, 20.0, &local) == HitVerdict::BadSlot,
+        expect(check_guided_shot(gun, claimer, launches, no_ai, jet_b, ShooterSeat::Client, 20.0, &local) == HitVerdict::BadSlot,
                "guided claim: the kinetic damage slot is for guns only");
         expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Ok && local == 17, "guided claim: accepted");
         --seq;
         expect(claim(jet_c, sam, ShooterSeat::Client) == HitVerdict::Replayed, "guided claim: an old seq is refused");
-        expect(claim(ai, sam, ShooterSeat::NotAPlayer) == HitVerdict::NotAPlayer,
-               "guided claim: a shooter that is not a player's jet is refused");
+        expect(claim(ai, sam, ShooterSeat::NotAPlayer) == HitVerdict::NoLaunch,
+               "guided claim: an AI shooter without a launch is refused");
         expect(claim(jet_b, sam, ShooterSeat::Client) == HitVerdict::SelfShooter &&
                    claim(jet_c, jet_b, ShooterSeat::Client) == HitVerdict::OwnTarget,
                "guided claim: the claimer can neither name itself as the shooter nor be the target");
@@ -14106,7 +14121,7 @@ void guided_hit_tests() {
         expect(claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::Ok && local == 42 &&
                    claim(jet_c, host_jet, ShooterSeat::Client) == HitVerdict::Ok,
                "guided claim: the host's own launch counts, and the host's jet can be the new target");
-        for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated, HitVerdict::NotAPlayer,
+        for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated,
                                    HitVerdict::SelfShooter, HitVerdict::OwnTarget, HitVerdict::ShooterTarget})
             expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
     }
@@ -14125,7 +14140,7 @@ void guided_hit_tests() {
         m.target_kind = ai.kind;
         m.target_a = ai.a;
         m.target_b = ai.b;
-        expect(check_guided_shot(m, claimer, launches, ObjKey{}, ShooterSeat::Client, 20.0, &local) == HitVerdict::NoShooter,
+        expect(check_guided_shot(m, claimer, launches, no_ai, ObjKey{}, ShooterSeat::Client, 20.0, &local) == HitVerdict::NoShooter,
                "guided claim: a claimer whose own jet is not known is refused");
     }
     {
@@ -14141,6 +14156,74 @@ void guided_hit_tests() {
         expect(launches.take(host_jet, 7, jet_b, ai, 11.0, &local) == HitVerdict::NoLaunch &&
                    !launches.sender_id(host_jet, 7, &sender),
                "guided: a new session or flight forgets every launch");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        players.note(1, jet_c, 42, 17, jet_b, 10.0);
+        for (int i = 0; i < 200; ++i) ai_shots.note(1, ai, 9, 9, jet_b, 10.0);
+        uint16_t local = 0, sender = 0;
+        expect(players.take(jet_c, 42, jet_b, sam, 20.0, &local) == HitVerdict::Ok && players.sender_id(jet_c, 17, &sender) &&
+                   sender == 42,
+               "guided: 200 launches of the AI push no player's launch out");
+    }
+    // The AI shooter 3.012.004 fired weapon 42 at jet B; the claim of the PC that owns claimer_jet, on target.
+    const ObjKey ai_site{3, 12, 4};
+    const auto ai_claim = [&](GuidedLaunches& players, GuidedLaunches& ai_shots, ShotLedger& ledger, uint16_t seq,
+                              ObjKey claimer_jet, ObjKey shooter, ObjKey target, ShooterSeat who, uint16_t* local,
+                              uint8_t slot = 6) {
+        HitMsg m{};
+        m.seq = seq;
+        m.slot = slot;
+        m.weapon = hit_guided_weapon(42);
+        m.shooter_kind = shooter.kind;
+        m.shooter_a = shooter.a;
+        m.shooter_b = shooter.b;
+        m.target_kind = target.kind;
+        m.target_a = target.a;
+        m.target_b = target.b;
+        return check_guided_shot(m, ledger, players, ai_shots, claimer_jet, who, 20.0, local);
+    };
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        const auto claim = [&](uint16_t seq) {
+            return ai_claim(players, ai_shots, ledger, seq, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local);
+        };
+        const HitVerdict first = claim(1), second = claim(2);
+        expect(first == HitVerdict::Ok && local == 17 && second == HitVerdict::Repeated,
+               "guided AI claim: the pilot the AI's missile was aimed at claims its new target once");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, ai_shots, ledger, 1, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local, 4) ==
+                   HitVerdict::BadSlot,
+               "guided AI claim: the kinetic damage slot is for guns only");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, ai_shots, ledger, 1, jet_c, ai_site, sam, ShooterSeat::NotAPlayer, &local) ==
+                   HitVerdict::NotFlown,
+               "guided AI claim: another client's jet did not fly it");
+    }
+    {
+        GuidedLaunches players, ai_shots, empty;
+        players.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ai_shots.note(1, jet_c, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, empty, ledger, 1, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local) ==
+                   HitVerdict::NoLaunch,
+               "guided AI claim: a player's launch does not make an AI claim valid");
+        expect(ai_claim(empty, ai_shots, ledger, 2, jet_b, jet_c, sam, ShooterSeat::Client, &local) == HitVerdict::NoLaunch,
+               "guided claim: the AI's launch does not make a player's claim valid");
     }
     // Jet B claims a hit on jet D, a third client's: the host sends it on to D's owner, credited to the named shooter.
     for (const auto& [shooter, seat, owner] : {std::tuple{host_jet, ShooterSeat::Host, -1}, std::tuple{jet_c, ShooterSeat::Client, 1}}) {
@@ -14159,7 +14242,7 @@ void guided_hit_tests() {
         m.target_kind = jet_d.kind;
         m.target_a = jet_d.a;
         m.target_b = jet_d.b;
-        const HitVerdict v = check_guided_shot(m, claimer, launches, jet_b, seat, 20.0, &local);
+        const HitVerdict v = check_guided_shot(m, claimer, launches, no_ai, jet_b, seat, 20.0, &local);
         const HitMsg out = relayed_hit(m, shooter, local);
         expect(v == HitVerdict::Ok && ObjKey{out.shooter_kind, out.shooter_a, out.shooter_b} == shooter &&
                    ObjKey{out.target_kind, out.target_a, out.target_b} == jet_d && out.weapon == (0x8000 | 17) &&

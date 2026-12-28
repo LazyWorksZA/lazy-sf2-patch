@@ -9,7 +9,7 @@
 namespace LazyWorks::SF2Patch::net {
 
 enum class HitVerdict : uint8_t { Ok, RateLimited, TooMuchEnergy, TooFar, OffTarget, TargetGone, BadSlot, NoShot,
-                                  NoShooter, Replayed, NoLaunch, NotFlown, Repeated, NotAPlayer, SelfShooter,
+                                  NoShooter, Replayed, NoLaunch, NotFlown, Repeated, SelfShooter,
                                   OwnTarget, ShooterTarget, HostFlies, UsedUp, TooWide, BadPlace, Count };
 
 inline const char* hit_verdict_name(HitVerdict v) {
@@ -27,7 +27,6 @@ inline const char* hit_verdict_name(HitVerdict v) {
         case HitVerdict::NoLaunch: return "no recent launch of that missile by the named shooter";
         case HitVerdict::NotFlown: return "the claimer did not fly the live missile";
         case HitVerdict::Repeated: return "the missile already hit that target";
-        case HitVerdict::NotAPlayer: return "the named shooter is not a player's jet";
         case HitVerdict::SelfShooter: return "the claimer names itself as the shooter";
         case HitVerdict::OwnTarget: return "the claimer is the target";
         case HitVerdict::ShooterTarget: return "the target is the shooter, whose own copy takes it";
@@ -227,22 +226,23 @@ private:
 enum class ShooterSeat : uint8_t { NotAPlayer, Host, Client };
 /// <summary>
 /// The shot check of a guided claim from the PC that owns the jet claimer, before the plausibility checks. The claim
-/// names its shooter and the shooter's own weapon id; local_id gets the host's. who: the named shooter here.
+/// names its shooter and the shooter's own weapon id; local_id gets the host's. who: the named shooter here. A player's
+/// launch is looked up in launches, the AI's (NotAPlayer) in ai_launches.
 /// </summary>
 inline HitVerdict check_guided_shot(const HitMsg& m, ShotLedger& claimer_ledger, GuidedLaunches& launches,
-                                    ObjKey claimer, ShooterSeat who, double now, uint16_t* local_id) {
+                                    GuidedLaunches& ai_launches, ObjKey claimer, ShooterSeat who, double now, uint16_t* local_id) {
     if (!claimer_ledger.fresh(m.seq)) return HitVerdict::Replayed;
     // Without its own key, a parked or unreadable jet would match the empty target of a launch without one.
     if (claimer.kind == 0) return HitVerdict::NoShooter;
     const ObjKey shooter{m.shooter_kind, m.shooter_a, m.shooter_b}, target{m.target_kind, m.target_a, m.target_b};
     if (target == claimer) return HitVerdict::OwnTarget;
     if (shooter == claimer) return HitVerdict::SelfShooter;
-    if (who == ShooterSeat::NotAPlayer) return HitVerdict::NotAPlayer;
     // The shooter's own copy is live against its own jet, except the host's when it was aimed at a client's jet.
     if (who == ShooterSeat::Client && target == shooter) return HitVerdict::ShooterTarget;
     if (m.slot == 4) return HitVerdict::BadSlot;  // kinetic: guns only
     const uint16_t id = static_cast<uint16_t>(m.weapon & ~(kHitStoreBit | kHitGuidedBit));
-    return launches.take(shooter, id, claimer, target, now, local_id);
+    GuidedLaunches& shots = who == ShooterSeat::NotAPlayer ? ai_launches : launches;
+    return shots.take(shooter, id, claimer, target, now, local_id);
 }
 
 /// <summary>The shot check before the plausibility checks: replay, then the claimer's matching shot.</summary>

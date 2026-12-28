@@ -30,6 +30,7 @@ uint16_t g_seq = 0;
 net::HitRate g_gun_rate[net::kMaxClients], g_store_rate[net::kMaxClients];  // per claimer slot (client 1..kMaxClients)
 net::ShotLedger g_ledger[net::kMaxClients];                   // per claimer slot: its recent shots
 net::GuidedLaunches g_guided;
+net::GuidedLaunches g_ai_guided;
 uint32_t g_guided_change = 0;
 // Per HitVerdict, so each reason shows at its own milestones.
 uint64_t g_guided_refused[static_cast<size_t>(net::HitVerdict::Count)] = {};
@@ -263,7 +264,7 @@ void hits_host_claim(int claimer_slot, const uint8_t* data, size_t len) {
     net::LaunchBook* book = building_book(claimer_slot);
     net::HitVerdict v =
         own_guided ? net::check_own_guided(m, g_ledger[claimer_slot], *book, wall_s(), &local, claimer)
-        : guided   ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), claimer, seat, wall_s(), &local)
+        : guided   ? net::check_guided_shot(m, g_ledger[claimer_slot], guided_launches(), g_ai_guided, claimer, seat, wall_s(), &local)
                    : net::check_hit_shot(m, g_ledger[claimer_slot], wall_s());
     if (v == net::HitVerdict::Ok && !have_shooter) v = net::HitVerdict::NoShooter;
     if (v == net::HitVerdict::Ok)
