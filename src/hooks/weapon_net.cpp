@@ -526,7 +526,7 @@ void send_ai_launch(const Released& r, void* missile) {
     const int at = o.target ? host_avatar_slot(o.target) : -1;
     bool ok = false, at_sent = false;
     for (int s = 0; n && s < net::kMaxClients; ++s) {
-        if (!host_avatar_object(s) || !host_world_send_to(s, buf, n, true)) continue;
+        if (!host_world_send_to(s, buf, n, true)) continue;  // also to a pilot without a jet: they still watch
         ok = true;
         at_sent = at_sent || s == at;
     }
