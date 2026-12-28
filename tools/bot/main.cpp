@@ -36,14 +36,14 @@ void usage() {
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
         "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
-        "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS]\n"
+        "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,KIND,A,B,EVERY_S [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
-        "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS]\n"
+        "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
@@ -100,6 +100,9 @@ void usage() {
         "Welcome on. SECONDS (under the --launch period less 3 s) drops the lock that long after each --launch and has it\n"
         "back 3 s before the next one. The\n"
         "jet's --launch then leaves 20 degrees right of the client, so a missile that does not guide visibly misses.\n"
+        "--radar-lock HOLD|SECONDS (--serve, --serve-lobby; needs --launch-shooter) puts the shooter's radar at mode 4 on\n"
+        "the launch's target right before each launch, and with SECONDS (under the --launch period) off that long after\n"
+        "it. The launch then leaves 20 degrees right of the client, so a missile that does not guide visibly misses.\n"
         "--launch-from FILE (with --lobby) releases from the point in FILE\n"
         "(X Y Z HEADING, degrees), read at each release, instead of from the jet; nothing is released while it is missing.\n"
         "--stores sends the jet's loadout (station 1: WEAPON x2, default AIM-9J) every 10 s and its consumables (fuel,\n"
@@ -435,7 +438,7 @@ int main(int argc, char** argv) {
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
                                                  "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--radar-mode", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
-                                                 "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use", "--jet-lock"};
+                                                 "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use", "--jet-lock", "--radar-lock"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
         if (needs_value && i + 1 >= argc) {
@@ -649,8 +652,11 @@ int main(int argc, char** argv) {
             ok = bot::parse_jet_script(v, &scfg.jet);
             serve_only = true;
         } else if (a == "--jet-lock" && (v = val())) {
-            ok = bot::parse_jet_lock(v, &scfg.jet_lock_hold);
+            ok = bot::parse_lock_hold(v, &scfg.jet_lock_hold);
             scfg.jet_lock = ok;
+        } else if (a == "--radar-lock" && (v = val())) {
+            ok = bot::parse_lock_hold(v, &scfg.radar_lock_hold);
+            scfg.radar_lock = ok;
         } else if (a == "--fetch" && (v = val())) {
             fetch_spec = v;
         } else if (a == "--out" && (v = val())) {
@@ -706,6 +712,12 @@ int main(int argc, char** argv) {
     }
     if (const char* why = bot::jet_lock_error(scfg.jet_lock, serve, scfg.jet_lock_hold,
                                               launch.on ? launch.every : 0)) {
+        std::printf("%s\n", why);
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::radar_lock_error(scfg.radar_lock, serve, launch.shooter.on, scfg.radar_lock_hold,
+                                                launch.on ? launch.every : 0)) {
         std::printf("%s\n", why);
         usage();
         return 1;

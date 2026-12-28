@@ -464,10 +464,40 @@ struct Serve {
     // --launch: a scripted release from the bot's jet.
     double launch_t0 = -1, launch_next = 0;
     uint16_t launch_seq = 0;
+    double radar_lock_off = -1;  // --radar-lock SECONDS: when the launch's lock goes, below 0 none pending
+    RadarStateRec radar_locked{};
+
+    /// <summary>--radar-lock: the shooter's radar to mode 4 on the launch's target, or (no launch) off again.</summary>
+    void send_radar_lock(const WeaponLaunchMsg* launch) {
+        if (launch) {
+            radar_locked = {};
+            radar_locked.radar_kind = launch->shooter_kind;
+            radar_locked.radar_a = launch->shooter_a;
+            radar_locked.radar_b = launch->shooter_b;
+        }
+        RadarStateRec r = radar_locked;
+        if (launch) {
+            r.mode = 4;
+            r.target_kind = launch->target_kind;
+            r.target_a = launch->target_a;
+            r.target_b = launch->target_b;
+        }
+        uint8_t buf[sizeof(RadarStatesHead) + sizeof(RadarStateRec)];
+        const size_t n = encode_radar_states(&r, 1, 0, buf, sizeof(buf));
+        if (!n || !core.send_world(c.slot, c.gen, buf, n, true)) return;
+        say("bot serve: radar lock: %c%u.%u %s", key_letter(r.radar_kind), static_cast<unsigned>(r.radar_a),
+            static_cast<unsigned>(r.radar_b), launch ? "on the launch's target" : "off");
+    }
+
     void launch_tick() {
         if (!c.on || !res.jet_started) {
             launch_t0 = -1;
+            radar_lock_off = -1;
             return;
+        }
+        if (radar_lock_off >= 0 && host_t >= radar_lock_off) {
+            radar_lock_off = -1;
+            send_radar_lock(nullptr);
         }
         if (launch_t0 < 0) {
             launch_t0 = host_t;
@@ -481,11 +511,16 @@ struct Serve {
         LaunchScript l = cfg.launch;
         jet_key(cfg.launch.shooter_a, &l.shooter_a, &l.shooter_b);
         ++launch_seq;
-        // --jet-lock: off the client, so that a missile that does not guide visibly misses.
+        // --jet-lock, --radar-lock: off the client, so that a missile that does not guide visibly misses.
         constexpr double kOffRight = 20.0 * kPi / 180.0;
-        const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t, c.last_pos)
+        const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t, c.last_pos,
+                                                               cfg.radar_lock ? kOffRight : 0.0)
                                   : aimed      ? aimed_launch(l, launch_seq, host_t, f.pos, c.last_pos, kSpeed, kOffRight)
                                                : scripted_launch(l, launch_seq, host_t, f.pos, f.vel, f.ang[1]);
+        if (cfg.radar_lock && l.shooter.on) {
+            send_radar_lock(&m);
+            radar_lock_off = cfg.radar_lock_hold > 0 ? host_t + cfg.radar_lock_hold : -1;
+        }
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
         if (n && core.send_world(c.slot, c.gen, buf, n, true)) {

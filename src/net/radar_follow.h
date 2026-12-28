@@ -15,9 +15,9 @@ namespace LazyWorks::SF2Patch::net {
 /// <summary>Command and semi-active missiles guide only while their shooter's radar has the lock.</summary>
 inline bool needs_radar(int guidance_type) { return guidance_type == 11 || guidance_type == 12; }
 
-/// <summary>The mode an avatar's radar is set to for the one its player sent (at most 3): 4 while a live missile of
-/// theirs guides on the locked target.</summary>
-inline uint8_t avatar_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
+/// <summary>The mode a copy's radar (an avatar's, or on a joined PC the AI's) is set to for the one sent for it: a lock
+/// (3) counts as 4 while a live missile of that radar is on the lock's target.</summary>
+inline uint8_t guiding_radar_mode(uint8_t sent, bool guides_on_lock) { return guides_on_lock && sent == 3 ? uint8_t{4} : sent; }
 
 /// <summary>Whether an avatar's whole radar is set again: it is another object than the one set last, or the lock's
 /// target was not here and its next try is due.</summary>
@@ -177,7 +177,7 @@ inline MissileAim missile_aim(const double* from, const float* vel, const double
     return {std::sqrt(d2), len > 0 ? std::acos(std::clamp(dot / len, -1.0, 1.0)) * 180.0 / 3.14159265358979323846 : 0};
 }
 
-/// <summary>A live missile on this PC, of a player, that needs its shooter's radar.</summary>
+/// <summary>A live missile on this PC, of a player or the AI, that needs its shooter's radar.</summary>
 struct RadarMissile {
     const void* missile = nullptr;
     uint32_t id = 0;
@@ -193,7 +193,7 @@ struct RadarMissile {
     } log;
 };
 
-/// <summary>Held so that an avatar's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
+/// <summary>Held so that its shooter's radar can count as mode 4 for them, and so that each is logged until it ends.</summary>
 class RadarMissiles {
 public:
     static constexpr size_t kCap = 64;

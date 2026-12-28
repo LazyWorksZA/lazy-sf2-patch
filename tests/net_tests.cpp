@@ -9341,12 +9341,30 @@ void ai_launch_tests() {
         expect(g.check(rocket, 8.0) == AiLaunch::Send, "ai launch: reset clears the limit too");
     }
     {
-        const AiCopy shown = ai_copy(true);
-        expect(shown.role == LaunchRole::Visual && shown.plan.spawn && !shown.plan.live && shown.behaviour == kGuideUsual,
-               "ai copy: a guided one is only shown, and can be decoyed");
-        const AiCopy bomb = ai_copy(false);
-        expect(bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0,
-               "ai copy: a bomb is only shown");
+        bool right = true;
+        for (int i = 0; i < 8; ++i) {
+            const bool guided = (i & 4) != 0, at_client = (i & 2) != 0, sent = (i & 1) != 0;
+            right = right && ai_launch_stays_live(guided, at_client, sent) == !(guided && at_client && sent);
+        }
+        expect(right, "ai launch: ours does no damage only when it is guided, aimed at a client's jet and was sent to it");
+        expect(!ai_launch_goes_to(true, true, true), "ai launch: a pilot who is away does not get the missile at their own jet");
+        expect(ai_launch_goes_to(true, true, false) && ai_launch_goes_to(true, false, true) &&
+                   ai_launch_goes_to(false, true, true),
+               "ai launch: every other launch goes to every pilot");
+    }
+    {
+        const AiCopy ours = ai_copy(true, true);
+        expect(ours.role == LaunchRole::LiveNative && ours.plan.spawn && ours.plan.live && ours.behaviour == 0,
+               "ai copy: a guided one aimed at us is live here, with the game's own behaviour");
+        const AiCopy other = ai_copy(true, false);
+        expect(other.role == LaunchRole::Visual && other.plan.spawn && !other.plan.live && other.behaviour == kGuideUsual,
+               "ai copy: a guided one at another is only shown, and can be decoyed");
+        bool shown = true;
+        for (const bool us : {false, true}) {
+            const AiCopy bomb = ai_copy(false, us);
+            shown = shown && bomb.role == LaunchRole::Visual && bomb.plan.spawn && !bomb.plan.live && bomb.behaviour == 0;
+        }
+        expect(shown, "ai copy: a bomb is only shown");
     }
     {
         WeaponLaunchMsg m{};
@@ -9764,10 +9782,10 @@ void radar_state_tests() {
     }
     expect(needs_radar(11) && needs_radar(12) && !needs_radar(10) && !needs_radar(13) && !needs_radar(0),
            "radar: guidance types 11 and 12 need their shooter's radar");
-    expect(avatar_radar_mode(3, true) == 4, "radar: an avatar's lock counts as mode 4 while its missile guides on it");
-    bool unchanged = avatar_radar_mode(3, false) == 3;
+    expect(guiding_radar_mode(3, true) == 4, "radar: an avatar's lock counts as mode 4 while its missile guides on it");
+    bool unchanged = guiding_radar_mode(3, false) == 3;
     for (const uint8_t mode : {uint8_t{0}, uint8_t{1}, uint8_t{2}, uint8_t{4}})
-        unchanged = unchanged && avatar_radar_mode(mode, true) == mode && avatar_radar_mode(mode, false) == mode;
+        unchanged = unchanged && guiding_radar_mode(mode, true) == mode && guiding_radar_mode(mode, false) == mode;
     expect(unchanged, "radar: an avatar's radar is left as sent without a lock or without such a missile");
     {
         int a = 0, b = 0;
@@ -9923,6 +9941,58 @@ void bot_serve_tests() {
                    std::abs(m.wvel[1]) < 8 && std::abs(m.wvel[2] - 707) < 8,
                "loopback: ... at 50 m/s");
         expect(launch_by_ai(m), "loopback: ... marked as the AI's");
+    }
+    for (const double hold : {0.0, 0.3}) {  // --radar-lock: the shooter's radar is at launch before each launch
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AA-2,1,A,1,0,0.5", &s.cfg.launch);
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        s.cfg.radar_lock = true;
+        s.cfg.radar_lock_hold = hold;
+        if (!s.start()) return expect(false, "bot serve listening (--radar-lock)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::string order;  // R: a radar state, L: a launch
+        std::vector<RadarStateRec> radars;
+        std::vector<WeaponLaunchMsg> launches;
+        WorldPacket wp[8];
+        serve_run_for(c, 6.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                RadarStatesHead h{};
+                const RadarStateRec* r = nullptr;
+                WeaponLaunchMsg m{};
+                if (decode_radar_states(wp[i].data, wp[i].len, h, &r) == Status::Ok && h.count == 1) {
+                    order += 'R';
+                    radars.push_back(r[0]);
+                } else if (decode(wp[i].data, wp[i].len, m) == Status::Ok) {
+                    order += 'L';
+                    launches.push_back(m);
+                }
+            }
+            return launches.size() >= 2;
+        });
+        s.finish();
+        c.core.stop();
+        const bool got = launches.size() >= 2 && !radars.empty() && order[0] == 'R';
+        expect(got, "loopback: --radar-lock: a radar state comes before the launch");
+        if (!got) continue;
+        const RadarStateRec& on = radars[0];
+        expect(on.radar_kind == 2 && on.radar_a == 12 && on.radar_b == 3 && on.mode == 4 && on.target_kind == 1 &&
+                   on.target_a == 1 && on.target_b == 0,
+               "loopback: --radar-lock: the shooter's radar at mode 4 on the launch's target");
+        const WeaponLaunchMsg& m = launches[0];
+        expect(order[1] == 'L' && m.shooter_kind == 2 && m.shooter_a == 12 && m.shooter_b == 3 && m.station == 0xff,
+               "loopback: --radar-lock: then the launch by that shooter");
+        expect(std::abs(m.ang[1] - 20025) < 60, "loopback: --radar-lock: the launch leaves 20 degrees right of the client");
+        if (hold > 0)
+            expect(order.rfind("RLR", 0) == 0 && radars[1].mode == 0 && radars[1].radar_a == 12 && radars[1].target_kind == 0,
+                   "loopback: --radar-lock SECONDS: the radar is off after the launch");
+        else
+            expect(std::all_of(radars.begin(), radars.end(), [](const RadarStateRec& r) { return r.mode == 4; }),
+                   "loopback: --radar-lock HOLD: the radar never goes off");
     }
     for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
         ServeRun s;
@@ -14017,6 +14087,7 @@ void guided_hit_tests() {
                "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
+    GuidedLaunches no_ai;
     {
         // Player C fired weapon 42 (its own id; 17 here) at jet B at t = 10.
         GuidedLaunches launches;
@@ -14075,7 +14146,7 @@ void guided_hit_tests() {
             m.target_kind = target.kind;
             m.target_a = target.a;
             m.target_b = target.b;
-            return check_guided_shot(m, claimer, launches, jet_b, who, 20.0, &local);
+            return check_guided_shot(m, claimer, launches, no_ai, jet_b, who, 20.0, &local);
         };
         ++seq;
         HitMsg gun{};
@@ -14087,13 +14158,13 @@ void guided_hit_tests() {
         gun.target_kind = ai.kind;
         gun.target_a = ai.a;
         gun.target_b = ai.b;
-        expect(check_guided_shot(gun, claimer, launches, jet_b, ShooterSeat::Client, 20.0, &local) == HitVerdict::BadSlot,
+        expect(check_guided_shot(gun, claimer, launches, no_ai, jet_b, ShooterSeat::Client, 20.0, &local) == HitVerdict::BadSlot,
                "guided claim: the kinetic damage slot is for guns only");
         expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Ok && local == 17, "guided claim: accepted");
         --seq;
         expect(claim(jet_c, sam, ShooterSeat::Client) == HitVerdict::Replayed, "guided claim: an old seq is refused");
-        expect(claim(ai, sam, ShooterSeat::NotAPlayer) == HitVerdict::NotAPlayer,
-               "guided claim: a shooter that is not a player's jet is refused");
+        expect(claim(ai, sam, ShooterSeat::NotAPlayer) == HitVerdict::NoLaunch,
+               "guided claim: an AI shooter without a launch is refused");
         expect(claim(jet_b, sam, ShooterSeat::Client) == HitVerdict::SelfShooter &&
                    claim(jet_c, jet_b, ShooterSeat::Client) == HitVerdict::OwnTarget,
                "guided claim: the claimer can neither name itself as the shooter nor be the target");
@@ -14106,7 +14177,7 @@ void guided_hit_tests() {
         expect(claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::Ok && local == 42 &&
                    claim(jet_c, host_jet, ShooterSeat::Client) == HitVerdict::Ok,
                "guided claim: the host's own launch counts, and the host's jet can be the new target");
-        for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated, HitVerdict::NotAPlayer,
+        for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated,
                                    HitVerdict::SelfShooter, HitVerdict::OwnTarget, HitVerdict::ShooterTarget})
             expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
     }
@@ -14125,7 +14196,7 @@ void guided_hit_tests() {
         m.target_kind = ai.kind;
         m.target_a = ai.a;
         m.target_b = ai.b;
-        expect(check_guided_shot(m, claimer, launches, ObjKey{}, ShooterSeat::Client, 20.0, &local) == HitVerdict::NoShooter,
+        expect(check_guided_shot(m, claimer, launches, no_ai, ObjKey{}, ShooterSeat::Client, 20.0, &local) == HitVerdict::NoShooter,
                "guided claim: a claimer whose own jet is not known is refused");
     }
     {
@@ -14141,6 +14212,74 @@ void guided_hit_tests() {
         expect(launches.take(host_jet, 7, jet_b, ai, 11.0, &local) == HitVerdict::NoLaunch &&
                    !launches.sender_id(host_jet, 7, &sender),
                "guided: a new session or flight forgets every launch");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        players.note(1, jet_c, 42, 17, jet_b, 10.0);
+        for (int i = 0; i < 200; ++i) ai_shots.note(1, ai, 9, 9, jet_b, 10.0);
+        uint16_t local = 0, sender = 0;
+        expect(players.take(jet_c, 42, jet_b, sam, 20.0, &local) == HitVerdict::Ok && players.sender_id(jet_c, 17, &sender) &&
+                   sender == 42,
+               "guided: 200 launches of the AI push no player's launch out");
+    }
+    // The AI shooter 3.012.004 fired weapon 42 at jet B; the claim of the PC that owns claimer_jet, on target.
+    const ObjKey ai_site{3, 12, 4};
+    const auto ai_claim = [&](GuidedLaunches& players, GuidedLaunches& ai_shots, ShotLedger& ledger, uint16_t seq,
+                              ObjKey claimer_jet, ObjKey shooter, ObjKey target, ShooterSeat who, uint16_t* local,
+                              uint8_t slot = 6) {
+        HitMsg m{};
+        m.seq = seq;
+        m.slot = slot;
+        m.weapon = hit_guided_weapon(42);
+        m.shooter_kind = shooter.kind;
+        m.shooter_a = shooter.a;
+        m.shooter_b = shooter.b;
+        m.target_kind = target.kind;
+        m.target_a = target.a;
+        m.target_b = target.b;
+        return check_guided_shot(m, ledger, players, ai_shots, claimer_jet, who, 20.0, local);
+    };
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        const auto claim = [&](uint16_t seq) {
+            return ai_claim(players, ai_shots, ledger, seq, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local);
+        };
+        const HitVerdict first = claim(1), second = claim(2);
+        expect(first == HitVerdict::Ok && local == 17 && second == HitVerdict::Repeated,
+               "guided AI claim: the pilot the AI's missile was aimed at claims its new target once");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, ai_shots, ledger, 1, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local, 4) ==
+                   HitVerdict::BadSlot,
+               "guided AI claim: the kinetic damage slot is for guns only");
+    }
+    {
+        GuidedLaunches players, ai_shots;
+        ai_shots.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, ai_shots, ledger, 1, jet_c, ai_site, sam, ShooterSeat::NotAPlayer, &local) ==
+                   HitVerdict::NotFlown,
+               "guided AI claim: another client's jet did not fly it");
+    }
+    {
+        GuidedLaunches players, ai_shots, empty;
+        players.note(1, ai_site, 42, 17, jet_b, 10.0);
+        ai_shots.note(1, jet_c, 42, 17, jet_b, 10.0);
+        ShotLedger ledger;
+        uint16_t local = 0;
+        expect(ai_claim(players, empty, ledger, 1, jet_b, ai_site, sam, ShooterSeat::NotAPlayer, &local) ==
+                   HitVerdict::NoLaunch,
+               "guided AI claim: a player's launch does not make an AI claim valid");
+        expect(ai_claim(empty, ai_shots, ledger, 2, jet_b, jet_c, sam, ShooterSeat::Client, &local) == HitVerdict::NoLaunch,
+               "guided claim: the AI's launch does not make a player's claim valid");
     }
     // Jet B claims a hit on jet D, a third client's: the host sends it on to D's owner, credited to the named shooter.
     for (const auto& [shooter, seat, owner] : {std::tuple{host_jet, ShooterSeat::Host, -1}, std::tuple{jet_c, ShooterSeat::Client, 1}}) {
@@ -14159,7 +14298,7 @@ void guided_hit_tests() {
         m.target_kind = jet_d.kind;
         m.target_a = jet_d.a;
         m.target_b = jet_d.b;
-        const HitVerdict v = check_guided_shot(m, claimer, launches, jet_b, seat, 20.0, &local);
+        const HitVerdict v = check_guided_shot(m, claimer, launches, no_ai, jet_b, seat, 20.0, &local);
         const HitMsg out = relayed_hit(m, shooter, local);
         expect(v == HitVerdict::Ok && ObjKey{out.shooter_kind, out.shooter_a, out.shooter_b} == shooter &&
                    ObjKey{out.target_kind, out.target_a, out.target_b} == jet_d && out.weapon == (0x8000 | 17) &&
@@ -14912,11 +15051,11 @@ void bot_base_tests() {
         expect(bot::radar_mode_error(5, true) != nullptr, "bot --radar-mode: a fifth is refused");
         {
             double hold = 7, secs = 7;
-            expect(bot::parse_jet_lock("HOLD", &hold) && hold == 0 && bot::parse_jet_lock("4.5", &secs) && secs == 4.5,
-                   "bot --jet-lock HOLD or SECONDS");
+            expect(bot::parse_lock_hold("HOLD", &hold) && hold == 0 && bot::parse_lock_hold("4.5", &secs) && secs == 4.5,
+                   "bot --jet-lock, --radar-lock HOLD or SECONDS");
             for (const char* bad : {"", "0", "-1", "hold", "HOLD ", "x", "4s", "4,5", "inf", "nan"}) {
                 double u = 7;
-                expect(!bot::parse_jet_lock(bad, &u) && u == 7, bad);
+                expect(!bot::parse_lock_hold(bad, &u) && u == 7, bad);
             }
             expect(!bot::jet_lock_error(false, false) && !bot::jet_lock_error(true, true) &&
                        bot::jet_lock_error(true, false) != nullptr,
@@ -14926,6 +15065,15 @@ void bot_base_tests() {
                        !bot::jet_lock_error(true, true, 16.9, 20) && !bot::jet_lock_error(true, true, 0, 2) &&
                        !bot::jet_lock_error(true, true, 30, 0),
                    "bot --jet-lock SECONDS: refused when the lock would never drop between launches");
+            // on, serve, --launch-shooter, hold, the launches' period
+            expect(!bot::radar_lock_error(false, false, false) && !bot::radar_lock_error(true, true, true, 0, 2) &&
+                       !bot::radar_lock_error(true, true, true, 19.9, 20),
+                   "bot --radar-lock: fine with a host and --launch-shooter, and nothing to say without it");
+            expect(bot::radar_lock_error(true, true, false) != nullptr, "bot --radar-lock needs --launch-shooter");
+            expect(bot::radar_lock_error(true, false, true) != nullptr, "bot --radar-lock is for a host, not a client");
+            expect(bot::radar_lock_error(true, true, true, 20, 20) != nullptr &&
+                       bot::radar_lock_error(true, true, true, 30, 20) != nullptr,
+                   "bot --radar-lock SECONDS: refused when not under the launch period");
             uint16_t a = 9, b = 9;
             bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
             expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");

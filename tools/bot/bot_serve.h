@@ -80,6 +80,11 @@ struct ServeConfig {
     /// (jet_locked, hold 0: HOLD), and its scripted launches leave 20 degrees right of the client's jet.</summary>
     bool jet_lock = false;
     double jet_lock_hold = 0;
+    /// <summary>--radar-lock: right before each --launch-shooter launch the shooter's radar goes to mode 4 on the launch's
+    /// target, and radar_lock_hold s later to off (0: never); the launch leaves 20 degrees right of the client's jet.
+    /// </summary>
+    bool radar_lock = false;
+    double radar_lock_hold = 0;
     /// <summary>--hit: a scripted gun hit (HitApply, 20 kJ kinetic) on the key every `every` seconds of host time
     /// from the client's Welcome on, as if the bot's jet (shooter key: its seat in the same slot) had hit it.</summary>
     bool hit = false;

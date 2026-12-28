@@ -5,7 +5,8 @@
 // target, which finds one of the host's ground objects by itself); everywhere else the copy is
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
 // An unguided store starts from the launch message stepped by its age (launch_state_logic.h). The host also sends its
-// AI's launches; a joined PC only shows those.
+// AI's launches. A guided AI missile aimed at a joined pilot's jet is live on that pilot's PC, and the host's own then
+// does no damage; every other AI copy is visual-only.
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
 #include <windows.h>
 #include <cwctype>
@@ -485,8 +486,9 @@ double nearest_pilot(const double pos[3]) {
 net::AiLaunchGate g_ai_gate;
 uint64_t g_ai_sent = 0, g_ai_send_fail = 0, g_ai_of_avatar = 0;
 
-// The host: a release that is neither ours nor one of the fires we asked an avatar for. The missile stays as it is.
-void send_ai_launch(const Released& r) {
+// The host: a release that is neither ours nor one of the fires we asked an avatar for. The missile does no damage once
+// the pilot it is aimed at has been sent its launch.
+void send_ai_launch(const Released& r, void* missile) {
     Outgoing o;
     const bool has_key = world_key_of_object(r.shooter_id, &o.m.shooter_kind, &o.m.shooter_a, &o.m.shooter_b);
     if (has_key) {
@@ -518,15 +520,38 @@ void send_ai_launch(const Released& r) {
     m.seq = ++g_launch_seq;
     uint8_t buf[sizeof(m)];
     const size_t n = net::encode(m, buf, sizeof(buf));
-    const bool ok = n && host_world_send_all(buf, n);
+    // The radar's state first: the pilot's live missile needs its lock from the start.
+    if (wid >= 0 && net::needs_radar(guidance_type(static_cast<uint32_t>(wid))))
+        radar_states_before_launch({m.shooter_kind, m.shooter_a, m.shooter_b});
+    const int at = o.target ? host_avatar_slot(o.target) : -1;
+    bool ok = false, at_sent = false, away = false;
+    for (int s = 0; n && s < net::kMaxClients; ++s) {
+        // A parked pilot has no avatar slot, but the jet is still theirs.
+        const bool its_jet = r.target_id != 0xffffffffu && host_client_jet_id(s) == r.target_id;
+        if (!net::ai_launch_goes_to(r.guided, its_jet, s != at)) {
+            away = true;
+            continue;
+        }
+        if (!host_world_send_to(s, buf, n, true)) continue;  // also to a pilot without a jet: they still watch
+        ok = true;
+        at_sent = at_sent || s == at;
+    }
     if (!ok) g_ai_gate.not_queued();
-    if (!(ok ? log_milestone(++g_ai_sent) || r.guided : log_milestone(++g_ai_send_fail))) return;
+    const bool harmless = !net::ai_launch_stays_live(r.guided, at >= 0, at_sent) &&
+                          set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
+    if (harmless) hits_note_ai_missile(at, m);
+    const bool missed = r.guided && at >= 0 && !at_sent;
+    if (!(ok ? log_milestone(++g_ai_sent) || r.guided : away || log_milestone(++g_ai_send_fail) || missed)) return;
     const char from = net::key_letter(m.shooter_kind);
-    LOG("weapons: AI launch %u (%s%s) from %c %03u.%02u at %s%03u.%02u: %s%s", static_cast<unsigned>(m.seq), m.weapon,
+    LOG("weapons: AI launch %u (%s%s) from %c %03u.%02u at %s%03u.%02u: %s%s%s", static_cast<unsigned>(m.seq), m.weapon,
         r.guided ? ", guided" : "", from, static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
         target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
-        ok ? "sent" : "NOT sent (queue full)",
-        o.no_key ? "; its target has no mission key, so the others get none" : "");
+        ok ? "sent" : away ? "not sent" : "NOT sent (queue full)",
+        o.no_key ? "; its target has no mission key, so the others get none" : "",
+        harmless ? "; ours is visual-only, the target's PC flies the live one"
+        : away   ? "; its target's pilot is away and does not get it, so ours stays live"
+        : missed ? "; NOT queued to its target, so ours stays live"
+                 : "");
 }
 
 }  // namespace
@@ -611,7 +636,7 @@ void weapons_on_release(void* missile) {
         };
         PendingLaunch p;
         if (!g_pending.take(is_shooter, weapon_id_by_name(r.name), sim_game_time(), &p)) {
-            if (host) send_ai_launch(r);
+            if (host) send_ai_launch(r, missile);
             return;
         }
         if (p.unguided) {
@@ -694,7 +719,8 @@ Aged age_start(const net::WeaponLaunchMsg& m, bool ballistic, double host_now, S
 
 uint64_t g_ai_shown = 0, g_ai_not_shown = 0;
 
-// A launch by the host's AI, on a joined PC: a copy that does no damage. It takes no part in the avatars' fire queue.
+// A launch by the host's AI, on a joined PC: a copy that does no damage, except a guided one aimed at our jet, which is
+// live here. It takes no part in the avatars' fire queue.
 void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const uintptr_t ao = ao_base(), mo = mo_base();
     if (!ao || !mo) return;
@@ -714,7 +740,7 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     uint32_t tid = 0xffffffffu;
     if (m.target_kind && !world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid)) tid = 0xffffffffu;
     const bool guided = (m.flags & net::kLaunchGuided) != 0;
-    const net::AiCopy copy = net::ai_copy(guided);
+    const net::AiCopy copy = net::ai_copy(guided, guided && tid != 0xffffffffu && tid == world_player_id());
     Spawn s{};
     s.weapon = static_cast<uint32_t>(weapon);
     s.guidance_type = guidance_type(s.weapon);
@@ -726,14 +752,23 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     s.guided = guided;
     s.role = copy.role;
     s.behaviour = copy.behaviour;
-    s.no_damage = true;
-    const int sp = spawn_missile(s, ao, mo);
+    s.no_damage = !s.live;
+    if (s.live) {
+        s.effectiveness = net::launch_effectiveness(m);
+        s.data_type = data_type_of(s.weapon);
+    }
+    void* made = nullptr;
+    const int sp = spawn_missile(s, ao, mo, &made);
+    if (sp == 0 && s.live) {
+        hits_note_ai_missile(-1, m);
+        if (net::needs_radar(s.guidance_type)) radar_missile_note(made, m.weapon);
+    }
     if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
     if (log_milestone(++g_ai_shown) || guided || sp > 0)
         LOG("weapons: AI launch %u (%s) from %c %03u.%02u at %s%03u.%02u: %s", static_cast<unsigned>(m.seq), m.weapon, from,
             static_cast<unsigned>(m.shooter_a), static_cast<unsigned>(m.shooter_b),
             target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
-            sp == 0 ? "shown" : sp == 1 ? "spawn refused" : "spawn FAULTED");
+            sp == 0 ? s.live ? "live here (it is aimed at us)" : "shown" : sp == 1 ? "spawn refused" : "spawn FAULTED");
 }
 
 // Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy.
@@ -838,7 +873,8 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
     if (net::decode(data, len, m) != net::Status::Ok) return;
     queue_check_epoch();
     if (client_world_active()) {
-        // The host's AI: its launches are not the players', so they stay out of hits_note_missile.
+        // The host's AI: its launches are not the players', so they stay out of hits_note_missile (a live one goes in
+        // the AI's list).
         if (net::launch_by_ai(m)) {
             show_ai_launch(m, host_now);
             return;
