@@ -21,6 +21,8 @@ Before anything installs or starts, run save into a new folder in the recon scra
 .\tools\test\game-state.ps1 save -Out <scratch>\<run>\state
 ```
 
+Then silence the game before it starts: set `SoundVolume`, `SpeechVolume` and `MusicVolume` in `[SoundOptions]` of `Options.ini` to 0 (`botflight.ps1` does this itself). The restore puts the player's values back. Ask the user before a run that must record sound.
+
 ## Build and install
 
 ```powershell

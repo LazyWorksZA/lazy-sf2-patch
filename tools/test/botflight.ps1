@@ -138,7 +138,10 @@ try {
     $stateSaved = $true
     $before = @(Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | ForEach-Object Name)
     & (Join-Path $repo 'scripts\install.ps1') -GameDir $GameDir | Select-Object -Last 2
-    Set-Option SoundOptions SoundVolume 60   # the player's own volume can be 0
+    # Silent, by the owner's wish; only a run that records the sound needs it on.
+    Set-Option SoundOptions SoundVolume $(if ($SoundPython) { 60 } else { 0 })
+    Set-Option SoundOptions SpeechVolume 0
+    Set-Option SoundOptions MusicVolume 0
     Set-Option OtherOptions TacviewRecording 1
     Set-Option OtherOptions LobbyAddress '127.0.0.1'
     foreach ($f in $flights) {
