@@ -210,9 +210,8 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
     double at[3];
     if (remote && own && guided && (slot == 5 || slot == 6) && read_d3(args[0], at))
         own_launch = missile_blast_own_launch(args[4], at);
-    const net::HitRoute route = net::hit_route(remote, s >= 0, guided, who, args[3] == tid, own_launch != 0);
+    const net::HitRoute route = net::hit_route(remote, s >= 0, guided, who, own_launch != 0);
     if (route == net::HitRoute::NotOurs) return false;
-    if (route == net::HitRoute::Drop) return true;
     m.shooter_kind = shooter.kind;
     m.shooter_a = shooter.a;
     m.shooter_b = shooter.b;

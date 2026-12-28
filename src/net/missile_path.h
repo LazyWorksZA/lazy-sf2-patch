@@ -37,6 +37,41 @@ inline const char* end_verdict_name(EndVerdict v) {
 
 inline constexpr int kEndLaunches = 256;
 
+enum class LaunchSource : uint8_t { OwnHost, OwnClient, Ai, ReleasedForUs, Replayed, AiShown };
+enum class MissileSide : uint8_t { None, Fly, Copy };
+struct LaunchFacts {
+    bool guided = false;
+    int data_type = 0;
+    bool sent = true;                  // Own*: the launch went out
+    bool target_is_client_jet = false; // OwnHost
+    bool pilot_decides = false;        // OwnClient: launch_pilot_decides
+    bool harmless = false;             // Ai: ours was made harmless
+    bool live = false;                 // Replayed, AiShown: the spawned copy
+    bool host = false;                 // Replayed
+    uint16_t flyer = 0;                // Replayed, on the host: launch_flyer
+};
+/// <summary>Whether this PC flies a launch's real missile, shows a copy of it, or leaves it alone (a bomb, a cruise
+/// missile, an own launch that did not go out).</summary>
+inline MissileSide launch_side(LaunchSource source, const LaunchFacts& f) {
+    if (!launch_end_sent(f.guided, f.data_type)) return MissileSide::None;
+    bool fly = true;  // ReleasedForUs
+    switch (source) {
+        case LaunchSource::OwnHost:
+            if (!f.sent) return MissileSide::None;
+            fly = !f.target_is_client_jet;
+            break;
+        case LaunchSource::OwnClient:
+            if (!f.sent) return MissileSide::None;
+            fly = f.pilot_decides;
+            break;
+        case LaunchSource::Ai: fly = !f.harmless; break;
+        case LaunchSource::ReleasedForUs: break;
+        case LaunchSource::Replayed: fly = f.live || (f.host && f.flyer == 0); break;
+        case LaunchSource::AiShown: fly = f.live; break;
+    }
+    return fly ? MissileSide::Fly : MissileSide::Copy;
+}
+
 /// <summary>The host's record of who flies each launch: the newest kEndLaunches.</summary>
 class LaunchFlyers {
 public:
@@ -89,6 +124,8 @@ struct FlownMissile {
     ObjKey launch_target, target;
     double pos[3] = {};
     float vel[3] = {};
+    uint32_t weapon = 0, target_object = 0xffffffffu;  // target is target_object's key
+    const void* shooter = nullptr;
 };
 
 inline constexpr size_t kFlownMissiles = 128;
@@ -142,6 +179,7 @@ struct MissileCopy {
     LaunchId id;
     void* missile = nullptr;
     uint32_t object = 0;
+    double held_at = -1.0;  // game time it first waited for the real end, < 0 never
 };
 
 enum class CopyEnd { Show, Gone, Early };
@@ -161,7 +199,7 @@ public:
             return true;
         }
         Entry& n = e ? *e : room();
-        n = {copy, {}, State::Shown, -1.0, ++stamp_};
+        n = {copy, {}, State::Shown, ++stamp_};
         return false;
     }
     /// <summary>Show: out gets the copy, which is not kept. Gone: the launch had its copy or end already. Early: kept
@@ -174,7 +212,7 @@ public:
             e->state = State::Done;
             return CopyEnd::Show;
         }
-        room() = {{id}, m, State::Early, -1.0, ++stamp_};
+        room() = {{id}, m, State::Early, ++stamp_};
         return CopyEnd::Early;
     }
     /// <summary>A copy ends by itself on this PC. True: it is one of these and waits for the real end, so the caller
@@ -182,7 +220,7 @@ public:
     bool hold(const void* missile, uint32_t object, double now) {
         Entry* e = shown(missile, object);
         if (!e) return false;
-        if (e->held_at < 0) e->held_at = now;
+        if (e->copy.held_at < 0) e->copy.held_at = now;
         return true;
     }
     /// <summary>The copy is destroyed.</summary>
@@ -193,7 +231,7 @@ public:
     template <class Fn>
     void expire(double now, Fn fn) {
         for (Entry& e : entries_)
-            if (e.state == State::Shown && e.held_at >= 0 && now - e.held_at > kHoldFor) {
+            if (e.state == State::Shown && e.copy.held_at >= 0 && now - e.copy.held_at > kHoldFor) {
                 e.state = State::Done;
                 fn(static_cast<const MissileCopy&>(e.copy));
             }
@@ -211,7 +249,6 @@ private:
         MissileCopy copy;
         MissileEndMsg end{};
         State state = State::Free;
-        double held_at = -1.0;
         uint32_t stamp = 0;
     };
     Entry* find(LaunchId id) {
@@ -257,6 +294,15 @@ inline void set_end_near(MissileEndMsg& m, const double end[3], const EndNear* c
         for (int i = 0; i < 3; ++i) m.near_off[i] = static_cast<int16_t>(std::lround(d[i] * 100.0));
         return;
     }
+}
+inline void set_end_vel(MissileEndMsg& m, const float v[3]) {
+    for (int i = 0; i < 3; ++i) {
+        const double q = std::isfinite(v[i]) ? std::round(static_cast<double>(v[i]) * 10.0) : 0.0;
+        m.vel[i] = static_cast<int16_t>(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
+    }
+}
+inline void end_vel(const MissileEndMsg& m, float v[3]) {
+    for (int i = 0; i < 3; ++i) v[i] = static_cast<float>(m.vel[i] / 10.0);
 }
 /// <summary>Where to show the end: near_pos is where this PC draws the near object, null when it has none.</summary>
 inline void end_place(const MissileEndMsg& m, const double* near_pos, double out[3]) {

@@ -9549,6 +9549,17 @@ void missile_end_copy_tests() {
     c.add({{1, 3}, &mem[2], 300}, &early);
     expect(!c.hold(&mem[2], 301, 10.0) && !c.hold(&mem[3], 300, 10.0), "missile end: another object is not held");
     expect(c.hold(&mem[2], 300, 10.0) && c.hold(&mem[2], 300, 25.0), "missile end: a copy that ends by itself waits");
+    {
+        MissileCopies h;
+        h.add({{1, 1}, &mem[0], 100}, &early);
+        h.add({{1, 2}, &mem[1], 200}, &early);
+        h.hold(&mem[0], 100, 10.0);
+        h.hold(&mem[0], 100, 12.0);
+        MissileCopy held{}, free{};
+        h.end(ends(1, 1, kEndHit), &held);
+        h.end(ends(1, 2, kEndHit), &free);
+        expect(held.held_at == 10.0 && free.held_at < 0, "missile end: a shown copy says since when it had waited");
+    }
     std::vector<int> gone;
     const auto expire = [&](double now) {
         c.expire(now, [&](const MissileCopy& m) { gone.push_back(m.id.seq); });
@@ -9900,6 +9911,50 @@ void missile_end_loopback_tests() {
     }
 }
 
+void missile_end_side_tests() {
+    using S = LaunchSource;
+    using M = MissileSide;
+    const auto side = [](S s, LaunchFacts f) {
+        f.guided = true;
+        f.data_type = 1;
+        return launch_side(s, f);
+    };
+    expect(side(S::OwnHost, {}) == M::Fly && side(S::OwnHost, {.target_is_client_jet = true}) == M::Copy,
+           "missile end: the host's own release is flown unless it is at a client's jet");
+    expect(side(S::OwnClient, {.pilot_decides = true}) == M::Fly && side(S::OwnClient, {}) == M::Copy,
+           "missile end: a client flies its own release only when its copy decides");
+    expect(side(S::OwnHost, {.sent = false}) == M::None && side(S::OwnClient, {.sent = false}) == M::None &&
+               side(S::OwnHost, {.sent = false, .target_is_client_jet = true}) == M::None &&
+               side(S::OwnClient, {.sent = false, .pilot_decides = true}) == M::None,
+           "missile end: an own launch that was not sent is neither flown nor a copy");
+    expect(side(S::Ai, {}) == M::Fly && side(S::Ai, {.harmless = true}) == M::Copy,
+           "missile end: the host flies its AI's missile unless it made it harmless");
+    expect(side(S::ReleasedForUs, {}) == M::Fly, "missile end: the avatar's release for us is flown");
+    expect(side(S::Replayed, {.live = true}) == M::Fly && side(S::Replayed, {.flyer = 2}) == M::Copy,
+           "missile end: a replayed live copy is flown, a visual one is a copy");
+    expect(side(S::Replayed, {.host = true, .flyer = 0}) == M::Fly && side(S::Replayed, {.host = true, .flyer = 2}) == M::Copy &&
+               side(S::Replayed, {.flyer = 0}) == M::Copy,
+           "missile end: the host also flies what it decides it flies");
+    expect(side(S::AiShown, {.live = true}) == M::Fly && side(S::AiShown, {}) == M::Copy,
+           "missile end: an AI copy on a client is flown only when live");
+    expect(launch_side(S::ReleasedForUs, {.guided = false, .data_type = 1}) == M::None &&
+               launch_side(S::Ai, {.guided = true, .data_type = kCruiseDataType}) == M::None,
+           "missile end: bombs, rockets and cruise missiles are left alone");
+}
+
+void missile_end_velocity_tests() {
+    MissileEndMsg m{};
+    const float v[3] = {100.04f, -250.06f, 9000.0f};
+    set_end_vel(m, v);
+    expect(m.vel[0] == 1000 && m.vel[1] == -2501 && m.vel[2] == 32767, "missile end: the velocity in 0.1 m/s, clamped");
+    float out[3] = {};
+    end_vel(m, out);
+    expect(out[0] == 100.0f && std::fabs(out[1] + 250.1f) < 0.001f, "missile end: ... and back");
+    const float bad[3] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+    set_end_vel(m, bad);
+    expect(m.vel[0] == 0, "missile end: ... a value that is not a number is 0");
+}
+
 void missile_end_tests() {
     tprintf("the end of a guided missile\n");
     missile_end_wire_tests();
@@ -9908,6 +9963,8 @@ void missile_end_tests() {
     missile_end_flown_tests();
     missile_end_copy_tests();
     missile_end_near_tests();
+    missile_end_side_tests();
+    missile_end_velocity_tests();
     missile_end_loopback_tests();
 }
 
@@ -14642,9 +14699,9 @@ void guided_hit_tests() {
     {
         using S = HitShooter;
         using R = HitRoute;
-        // hit_route(a copy on a client, a client's avatar on the host, guided, shooter, the target is the shooter).
-        const auto client = [](bool guided, S who) { return hit_route(true, false, guided, who, false); };
-        const auto host = [](bool guided, S who, bool self = false) { return hit_route(false, true, guided, who, self); };
+        // hit_route(a copy on a client, a client's avatar on the host, guided, shooter).
+        const auto client = [](bool guided, S who) { return hit_route(true, false, guided, who); };
+        const auto host = [](bool guided, S who) { return hit_route(false, true, guided, who); };
         // A client flies the live copy of another player's missile; it switched to AI, the host's or a client's jet.
         expect(client(true, S::OtherPlayer) == R::Claim, "route: a client claims its live copy's hit on a remote object");
         expect(client(true, S::OwnPlayer) == R::NotOurs,
@@ -14658,16 +14715,15 @@ void guided_hit_tests() {
         expect(host(false, S::OwnPlayer) == R::Forward && host(false, S::OtherPlayer) == R::Forward &&
                    host(false, S::Ai) == R::Forward,
                "route: the host forwards gun, bomb and rocket hits on a client's jet as before");
-        expect(host(true, S::OtherPlayer, true) == R::Drop,
-               "route: a client's missile back on its own jet is not sent to it (its own copy takes it)");
-        expect(hit_route(false, false, true, S::OtherPlayer, false) == R::NotOurs &&
-                   hit_route(false, false, true, S::OwnPlayer, false) == R::NotOurs &&
-                   hit_route(false, false, false, S::Ai, false) == R::NotOurs,
+        // Also a client's missile back on its own jet: its copy there does no damage.
+        expect(hit_route(false, false, true, S::OtherPlayer) == R::NotOurs &&
+                   hit_route(false, false, true, S::OwnPlayer) == R::NotOurs &&
+                   hit_route(false, false, false, S::Ai) == R::NotOurs,
                "route: a hit on an object this PC owns (our jet, the host's objects) is applied here");
         // The pilot's own guided missile that no other PC flies: its copy claims the units it hits.
-        expect(hit_route(true, false, true, S::OwnPlayer, false, true) == R::Claim &&
-                   hit_route(true, false, true, S::OwnPlayer, false, false) == R::NotOurs &&
-                   hit_route(true, false, true, S::Ai, false, true) == R::NotOurs,
+        expect(hit_route(true, false, true, S::OwnPlayer, true) == R::Claim &&
+                   hit_route(true, false, true, S::OwnPlayer, false) == R::NotOurs &&
+                   hit_route(true, false, true, S::Ai, true) == R::NotOurs,
                "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
@@ -14752,8 +14808,8 @@ void guided_hit_tests() {
         expect(claim(jet_b, sam, ShooterSeat::Client) == HitVerdict::SelfShooter &&
                    claim(jet_c, jet_b, ShooterSeat::Client) == HitVerdict::OwnTarget,
                "guided claim: the claimer can neither name itself as the shooter nor be the target");
-        expect(claim(jet_c, jet_c, ShooterSeat::Client) == HitVerdict::ShooterTarget,
-               "guided claim: a client's missile back on its own jet is left to that PC's copy");
+        expect(claim(jet_c, jet_c, ShooterSeat::Client) == HitVerdict::Ok,
+               "guided claim: a client's missile back on its own jet is accepted");
         expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Repeated &&
                    claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::NoLaunch,
                "guided claim: a repeated hit, and a shooter who did not fire it, are refused");
@@ -14762,7 +14818,7 @@ void guided_hit_tests() {
                    claim(jet_c, host_jet, ShooterSeat::Client) == HitVerdict::Ok,
                "guided claim: the host's own launch counts, and the host's jet can be the new target");
         for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated,
-                                   HitVerdict::SelfShooter, HitVerdict::OwnTarget, HitVerdict::ShooterTarget})
+                                   HitVerdict::SelfShooter, HitVerdict::OwnTarget})
             expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
     }
     {
