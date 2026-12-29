@@ -28654,6 +28654,11 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
         std::string files;
         for (size_t i = 0; i < runs.size(); ++i)
             if (!runs[i].problem.empty() || runs[i].tr.fails) files += (files.empty() ? "c" : ", c") + std::to_string(i) + "\\out.txt";
+        // The next build overwrites the maps.
+        if (std::any_of(runs.begin(), runs.end(), [](const Run& r) { return !r.tr.crash.empty(); }))
+            for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(exe_path()).parent_path(), ec))
+                if (f.path().extension() == L".map" && !std::filesystem::copy_file(f.path(), std::filesystem::path(root) / f.path().filename(), ec))
+                    std::printf("runner: cannot copy %s: %s\n", f.path().filename().string().c_str(), ec.message().c_str());
         std::printf("kept: %s (output of the failed children: %s)\n", LazyWorks::SF2Patch::text::wide_to_utf8(root).c_str(), files.c_str());
     } else {
         std::filesystem::remove_all(root, ec);
@@ -28664,20 +28669,72 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
     return fails ? 1 : 0;
 }
 
+/// <summary>A real access violation, in a function that is easy to find in the map.</summary>
+__declspec(noinline) void fake_bad_write() { *reinterpret_cast<volatile int*>(0x1230) = 84; }
+
+/// <summary>Made before main, so it goes last at the end of the process: a crash there comes after everything else is gone.</summary>
+struct CrashAtExit {
+    bool on = false;
+    ~CrashAtExit() {
+        if (on) fake_bad_write();
+    }
+} g_crash_at_exit;
+
+__declspec(noinline) int fake_overflow(int n) {
+    volatile char fill[4096];
+    fill[0] = static_cast<char>(n);
+    return n == 0 ? 0 : fake_overflow(n + 1) + fill[0];
+}
+
+/// <summary>The same inside a Windows function, called from here.</summary>
+__declspec(noinline) void fake_bad_windows_call() {
+    using Memset = void*(__cdecl*)(void*, int, size_t);
+    const auto fill = reinterpret_cast<Memset>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "memset")));
+    fill(reinterpret_cast<void*>(0x1230), 84, 4);
+    std::printf("still here\n");  // no tail call: this function stays on the stack
+}
+
 /// <summary>A stand-in for a child of the runner, for runner_logic_tests: it ends well, crashes, hangs, stops without its closing
 /// line, ends with a failed check (in its group or after it), or reports its folders.</summary>
 int fake_child(const char* mode) {
-    SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     const auto env = [](const wchar_t* name) {
         wchar_t v[MAX_PATH * 2] = {};
         const DWORD n = GetEnvironmentVariableW(name, v, static_cast<DWORD>(std::size(v)));
         return n > 0 && n < std::size(v) ? LazyWorks::SF2Patch::text::wide_to_utf8(v) : std::string();
     };
-    std::printf("\n@@begin 0 fake_group\n  [ok] fake group says %s\n", mode);
+    std::printf("\n@@begin 0 fake_group\n  [ok] fake group says %s, error mode 0x%x\n", mode, GetErrorMode());
     if (!std::strcmp(mode, "env"))
         std::printf("  TEMP=%s\n  TMP=%s\n  LOCALAPPDATA=%s\n  APPDATA=%s\n", env(L"TEMP").c_str(), env(L"TMP").c_str(), env(L"LOCALAPPDATA").c_str(),
                     env(L"APPDATA").c_str());
     if (!std::strcmp(mode, "crash")) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
+    if (!std::strcmp(mode, "write")) fake_bad_write();
+    if (!std::strcmp(mode, "threadwrite")) std::thread([] { fake_bad_write(); }).join();
+    if (!std::strcmp(mode, "windowswrite")) fake_bad_windows_call();
+    if (!std::strcmp(mode, "exitcrash")) g_crash_at_exit.on = true;
+    if (!std::strcmp(mode, "overflow")) std::printf("%d\n", fake_overflow(1));
+    if (!std::strcmp(mode, "heapbusy")) {
+        for (int i = 0; i < 4; ++i)
+            std::thread([] {
+                for (size_t n = 1;; n = n * 7 % 4001) std::free(std::malloc(n));
+            }).detach();
+        std::thread([] {
+            Sleep(20);
+            fake_bad_write();
+        }).join();
+    }
+    if (!std::strcmp(mode, "crashatend")) {  // the main thread gets to its end while the other one still reports
+        static std::atomic<bool> go{false};
+        std::thread([] {
+            volatile char deep[800 * 1024];  // a stack that takes long to look through
+            for (size_t i = 0; i < sizeof(deep); ++i) deep[i] = 0;
+            go = true;
+            fake_bad_write();
+            deep[0] = 1;
+        }).detach();
+        while (!go) {}
+        const double until = run_seconds() + 0.01;
+        while (run_seconds() < until) {}
+    }
     if (!std::strcmp(mode, "hang")) Sleep(INFINITE);
     if (!std::strcmp(mode, "failcheck")) {
         g_table_name = "fake group";
@@ -28773,6 +28830,29 @@ void runner_logic_tests() {
                    tr::child_problem(hung, in_group) == "hung: no end after 300 s, killed, while running second_tests" &&
                    tr::child_problem(ok, in_group) == "ended without its closing line, while running second_tests",
                "verdict: a child that crashed, hung or stopped early names the group that was running");
+        const std::string report = "0xC0000005 on another thread at a.exe+0x12, reading 0x00000004, stack: a.exe+0x34";
+        const std::string in_second = "\n@@begin 3 first_tests\n\n@@end 3 0 1 0.5\n\n@@begin 4 second_tests\nhalf\n\n@@crash " + report;
+        expect(tr::child_problem(crashed, tr::parse_transcript(in_second + "\n")) ==
+                   "crashed: exit code 0xC0000005, no closing line, while running second_tests; " + report,
+               "verdict: a crash report follows the group");
+        expect(tr::child_problem(crashed, tr::parse_transcript(in_second)) ==
+                       "crashed: exit code 0xC0000005, no closing line, while running second_tests; " + report + " (cut off)" &&
+                   tr::child_problem(crashed, tr::parse_transcript("\n@@begin 4 second_tests\n\n@@crash ")) ==
+                       "crashed: exit code 0xC0000005, no closing line, while running second_tests; (cut off)" &&
+                   tr::child_problem(crashed, tr::parse_transcript("\n@@begin 4 second_tests\n\n@@cra")) ==
+                       "crashed: exit code 0xC0000005, no closing line, while running second_tests",
+               "verdict: a crash report that is cut off says so");
+        // The other threads run on while one reports: what they print then does not count, nor does an exit code of theirs.
+        const std::string ran_on = "\n\n@@end 4 0 1 0.5\n\n@@done 0 5\n";
+        expect(tr::child_problem(ok, tr::parse_transcript(in_second + ran_on)) ==
+                   "crashed: exit code 0x00000000, no closing line, while running second_tests; " + report,
+               "verdict: a child that reported a crash has failed, also if its main thread still got to the end");
+        expect(tr::child_problem(ok, tr::parse_transcript("\n@@done 0 5\n\n@@crash " + report + "\n")) ==
+                   "crashed: exit code 0x00000000, after its closing line, while running no group; " + report,
+               "verdict: a crash report after the closing line is a failure");
+        expect(tr::child_problem(hung, tr::parse_transcript(in_second + "\n")) ==
+                   "hung: no end after 300 s, killed, while running second_tests; " + report,
+               "verdict: a child that hangs after its crash report still gives the report");
         const tr::Transcript between = tr::parse_transcript("\n@@begin 3 first_tests\n\n@@end 3 0 1 0.5\n");
         expect(tr::child_problem(crashed, none) == "crashed: exit code 0xC0000005, no closing line, while running no group" &&
                    tr::child_problem(crashed, between) == "crashed: exit code 0xC0000005, no closing line, while running no group",
@@ -28797,6 +28877,8 @@ void runner_logic_tests() {
                "runs: a run never takes the kept folder of an earlier one, also with the same process id");
         HANDLE job = tr::make_kill_on_close_job();
         expect(job != nullptr, "children: the kill-on-close job is made");
+        // What agents' shells pass on: it turns the crash report of Windows off, and with it any message box.
+        const UINT mode_before = SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
         if (job) {
             const auto res = tr::run_children(job, {spec(L"ok", 0), spec(L"crash", 1), spec(L"nodone", 2), spec(L"failexit", 3), spec(L"env", 4),
                                                     spec(L"failcheck", 7)}, 60000);
@@ -28823,13 +28905,68 @@ void runner_logic_tests() {
             expect(has("TEMP") && has("TMP") && has("LOCALAPPDATA") && has("APPDATA"),
                    "children: each has its own TEMP, TMP, LOCALAPPDATA and APPDATA folders, not the player's");
 
+            // Children that really crash.
+            const auto crashes = tr::run_children(job, {spec(L"write", 20), spec(L"threadwrite", 21), spec(L"windowswrite", 22)}, 15000);
+            std::vector<std::string> crash_why;
+            for (const auto& r : crashes) crash_why.push_back(tr::child_problem(r, tr::parse_transcript(r.output)));
+            expect(crashes[0].output.find("error mode 0x3") != std::string::npos, "crash: the child starts with the error mode of an agent's shell");
+            const std::string start = "crashed: exit code 0xC0000005, no closing line, while running fake_group; ";
+            const std::string where = "0xC0000005 on the main thread at lazysf2-net-tests.exe+0x";
+            expect(crash_why[0].find(start + where) == 0 && crash_why[0].find(", writing 0x00001230") != std::string::npos,
+                   "crash: the verdict has the code, the group, the thread, the module with an offset and the address written");
+            expect(std::all_of(crashes.begin(), crashes.end(), [](const auto& r) { return r.exit_code == EXCEPTION_ACCESS_VIOLATION; }),
+                   "crash: the exit code is that of the crash");
+            expect(crash_why[1].find(start + "0xC0000005 on another thread at lazysf2-net-tests.exe+0x") == 0,
+                   "crash: a crash on a second thread is reported as such");
+            const size_t stack = crash_why[2].find(", stack: ");
+            expect(crash_why[2].find("on the main thread at ntdll.dll+0x") != std::string::npos && stack != std::string::npos &&
+                       crash_why[2].find("lazysf2-net-tests.exe+0x", stack) != std::string::npos,
+                   "crash: a fault inside a Windows function leads to the test program by the return addresses on the stack");
+
+            const auto dump_of = [&](int n) { return std::filesystem::path(root) / (L"f" + std::to_wstring(n)) / "crash.dmp"; };
+            const auto is_dump = [](const std::filesystem::path& p) {
+                std::ifstream f(p, std::ios::binary);
+                char magic[4] = {};
+                f.read(magic, 4);
+                return f && std::memcmp(magic, "MDMP", 4) == 0;
+            };
+            expect(is_dump(dump_of(20)) && is_dump(dump_of(21)) && is_dump(dump_of(22)), "crash: the child's folder has a dump");
+            const auto written = [&](const wchar_t* file) {
+                std::error_code e;
+                return std::filesystem::last_write_time(std::filesystem::path(root) / L"f20" / file, e);  // the least time if it is not there
+            };
+            expect(written(L"out.txt") <= written(L"crash.dmp"), "crash: the report goes out before the dump is written");
+            expect(why[0].empty() && t[0].crash.empty() && !std::filesystem::exists(dump_of(0)), "crash: a child that ends well gives no report and no dump");
+
+            const auto busy = tr::run_children(job, {spec(L"heapbusy", 30), spec(L"heapbusy", 31), spec(L"heapbusy", 32)}, 15000);
+            bool busy_ok = true;
+            for (int i = 0; i < 3; ++i)
+                busy_ok = busy_ok && busy[i].exit_code == EXCEPTION_ACCESS_VIOLATION && is_dump(dump_of(30 + i)) &&
+                          !tr::parse_transcript(busy[i].output).crash.empty();
+            expect(busy_ok, "crash: the report, the dump and the exit code come also while other threads use the heap");
+            const auto at_end = tr::run_children(job, {spec(L"crashatend", 33), spec(L"crashatend", 34), spec(L"crashatend", 35), spec(L"crashatend", 36)}, 15000);
+            // One is enough: under load the main thread can be gone before the other one is at its crash.
+            expect(std::any_of(at_end.begin(), at_end.end(), [](const auto& r) { return !tr::child_problem(r, tr::parse_transcript(r.output)).empty(); }),
+                   "crash: a crash while the main thread is ending is not lost");
+            const auto exiting = tr::run_children(job, {spec(L"exitcrash", 38)}, 15000);
+            const std::string exit_why = tr::child_problem(exiting[0], tr::parse_transcript(exiting[0].output));
+            note("exitcrash: %s", exit_why.c_str());
+            expect(exit_why.find("crashed: exit code 0xC0000005, after its closing line, while running no group; " + where) == 0 && is_dump(dump_of(38)),
+                   "crash: a crash while the process ends gives a report, a dump and its exit code");
+            const auto over = tr::run_children(job, {spec(L"overflow", 37)}, 15000);
+            const std::string over_why = tr::child_problem(over[0], tr::parse_transcript(over[0].output));
+            note("overflow: %s", over_why.c_str());
+            expect(over[0].exit_code == EXCEPTION_STACK_OVERFLOW && over_why.find("; 0xC00000FD on the main thread at ") != std::string::npos && is_dump(dump_of(37)),
+                   "crash: a stack overflow gives a report, a dump and its own exit code");
+
             // Whole runs of the runner, each over one fake child. Their own TEMP is f<n>\T, so the folder of a run lands there.
             const auto run_spec = [&](const wchar_t* mode, int n) {
                 tr::ChildSpec s = spec(mode, n);
                 s.cmdline = L"\"" + exe + L"\" --fake-run " + mode;
                 return s;
             };
-            const auto runs = tr::run_children(job, {run_spec(L"ok", 10), run_spec(L"crash", 11), run_spec(L"failcheck", 12), run_spec(L"latefail", 13)}, 60000);
+            const auto runs = tr::run_children(job, {run_spec(L"ok", 10), run_spec(L"crash", 11), run_spec(L"failcheck", 12), run_spec(L"latefail", 13),
+                                                     run_spec(L"write", 14), run_spec(L"windowswrite", 15)}, 60000);
             const auto left = [&](int n) {
                 std::vector<std::filesystem::path> v;
                 std::error_code e;
@@ -28854,6 +28991,32 @@ void runner_logic_tests() {
                        runs[0].output.find("kept:") == std::string::npos,
                    "runs: a run that passes deletes its folder");
 
+            // A crashed child: what the kept folder has, and what the maps in it make of the offsets.
+            const auto crash_dirs = left(14), windows_dirs = left(15);
+            const auto has_file = [&](const char* name) {
+                std::error_code e;
+                return crash_dirs.size() == 1 && std::filesystem::file_size(crash_dirs[0] / name, e) > 0 && !e;
+            };
+            expect(crash_dirs.size() == 1 && is_dump(crash_dirs[0] / "c0" / "crash.dmp"), "runs: the kept folder of a crashed run has the dump");
+            const bool maps = has_file("lazysf2-net-tests.map") && has_file("LazySF2NetLifeTest.map") && has_file("LazySF2NetMpTest.map");
+            expect(maps, "runs: the kept folder of a crashed run has the maps of the test program and its test DLLs");
+            const auto resolved = [&](const std::string& output, const char* after, const std::vector<std::filesystem::path>& dirs, int n) {
+                const std::string module = "lazysf2-net-tests.exe+";
+                const size_t from = output.find(after), at = from == std::string::npos ? from : output.find(module, from);
+                if (at == std::string::npos || dirs.size() != 1) return std::string("no offset");
+                const std::string offset = output.substr(at + module.size(), output.find_first_of(",\r\n", at) - at - module.size());
+                tr::ChildSpec s = spec(L"", n);
+                s.cmdline = L"\"" + exe + L"\" --resolve \"" + (dirs[0] / "lazysf2-net-tests.map").wstring() + L"\" " + std::wstring(offset.begin(), offset.end());
+                return tr::run_children(job, {s}, 60000)[0].output;
+            };
+            if (maps) {
+                const std::string place = resolved(runs[4].output, " thread at ", crash_dirs, 16);
+                const std::string caller = resolved(runs[5].output, ", stack: ", windows_dirs, 17);
+                note("place: %s caller: %s", place.c_str(), caller.c_str());
+                expect(place.find("fake_bad_write") != std::string::npos, "runs: the map resolves the offset of a crash to its function");
+                expect(caller.find("fake_bad_windows_call") != std::string::npos, "runs: the map resolves a return address to the calling function");
+            }
+
             const DWORD t0 = GetTickCount();
             const auto hang = tr::run_children(job, {spec(L"hang", 5)}, 1500);
             const DWORD took = GetTickCount() - t0;
@@ -28862,6 +29025,7 @@ void runner_logic_tests() {
                    "children: a child that hangs is killed at its limit and named as hung");
             CloseHandle(job);
         }
+        SetErrorMode(mode_before);
         {  // the job ends its children with the runner
             HANDLE job2 = tr::make_kill_on_close_job();
             const tr::Spawned sp = job2 ? tr::spawn_child(job2, spec(L"hang", 6)) : tr::Spawned{};
@@ -28881,10 +29045,33 @@ void runner_logic_tests() {
     }
 }
 
+/// <summary>The functions at the offsets of a crash report, from the map file of its module.</summary>
+int resolve_offsets(const char* map, char** offsets, int count) {
+    for (int i = 0; i < count; ++i) {
+        std::ifstream f(map);
+        if (!f) {
+            std::printf("cannot read %s\n", map);
+            return 2;
+        }
+        const char* plus = std::strrchr(offsets[i], '+');  // "module+0xoffset", as in the report
+        const char* number = plus ? plus + 1 : offsets[i];
+        char* end = nullptr;
+        const unsigned long offset = std::strtoul(number, &end, 16);
+        if (end == number || (*end && *end != ',')) {
+            std::printf("not an offset: %s\n", offsets[i]);
+            return 2;
+        }
+        const std::string at = testrun::resolve_in_map(f, offset);
+        std::printf("%s  %s\n", offsets[i], at.empty() ? "nothing in the map" : at.c_str());
+    }
+    return 0;
+}
+
 int usage() {
-    std::printf("usage: lazysf2-net-tests [--serial | --group <text> | --list | --jobs <n>]\n"
+    std::printf("usage: lazysf2-net-tests [--serial | --group <text> | --list | --jobs <n> | --resolve <map> <offset>...]\n"
                 "  no argument: the groups run in several child processes at once; --serial: all in this process (as with --group);\n"
-                "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6).\n"
+                "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6);\n"
+                "  --resolve <map> <offset>...: the functions at the offsets of a crash report.\n"
                 "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n");
     return 2;
 }
@@ -28899,9 +29086,12 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         const bool has_next = i + 1 < argc;
-        if (a == "--fake-child" && has_next) return fake_child(argv[i + 1]);
+        if ((a == "--child" || a == "--fake-child") && has_next) {
+            testrun::crash::install();
+            return a == "--child" ? run_child(argv[i + 1]) : fake_child(argv[i + 1]);
+        }
+        if (a == "--resolve" && i + 2 < argc) return resolve_offsets(argv[i + 1], argv + i + 2, argc - i - 2);
         if (a == "--fake-run" && has_next) return run_parallel(1, LazyWorks::SF2Patch::text::utf8_to_wide(argv[i + 1]).c_str());
-        if (a == "--child" && has_next) return run_child(argv[i + 1]);
         if (a == "--jobs" && has_next) {
             jobs = static_cast<size_t>(std::atoi(argv[++i]));
             if (jobs == 0) return usage();

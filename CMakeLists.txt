@@ -334,7 +334,7 @@ add_executable(lazysf2-net-tests
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
 target_compile_options(lazysf2-net-tests PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
-target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt)
+target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt dbghelp)
 # The developer tools go to their own folder (build\<Config>\tools): next to the proxy they would load it as their winmm.dll.
 set_target_properties(lazysf2-net-tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 
@@ -352,6 +352,9 @@ target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
 target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll lazysf2-netdll-mp-test)
+# Maps, to turn an offset of a crash report into a function (docs/agents/build.md). For the test program and its test DLLs only.
+target_link_options(lazysf2-net-tests PRIVATE "/MAP:${CMAKE_BINARY_DIR}/$<CONFIG>/tools/lazysf2-net-tests.map")
+target_link_options(lazysf2-netdll-lifetime-test PRIVATE "/MAP:${CMAKE_BINARY_DIR}/$<CONFIG>/tools/LazySF2NetLifeTest.map")
 
 # Build step: the lobby archive. lazysf2-lobbycat writes the screens' files from the embedded layout and text table, and
 # tools/catx.py packs them into LazySF2PatchLobby.cat next to winmm.dll (scripts/install.ps1 and the installer pick it up there).
@@ -444,5 +447,5 @@ target_include_directories(lazysf2-netdll-mp-test PRIVATE src src/netdll)
 target_compile_definitions(lazysf2-netdll-mp-test PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE LAZYSF2_NO_MENU_CODE_PIN)
 target_link_libraries(lazysf2-netdll-mp-test PRIVATE lazysf2_mp_netdll lazysf2_net lazysf2_shared minhook::minhook unofficial::enet::enet miniz::miniz
                       ws2_32 delayimp shell32 ole32 uuid bcrypt)
-target_link_options(lazysf2-netdll-mp-test PRIVATE /DELAYLOAD:ws2_32.dll)
+target_link_options(lazysf2-netdll-mp-test PRIVATE /DELAYLOAD:ws2_32.dll "/MAP:${CMAKE_BINARY_DIR}/$<CONFIG>/tools/LazySF2NetMpTest.map")
 set_target_properties(lazysf2-netdll-mp-test PROPERTIES OUTPUT_NAME LazySF2NetMpTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
