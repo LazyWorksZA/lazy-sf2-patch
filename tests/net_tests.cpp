@@ -28609,12 +28609,14 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
     int fails = 0, checks = 0;
     std::vector<const testrun::GroupOut*> out(kGroupCount, nullptr);
     for (const Run& r : runs) {
+        int in_groups = 0;
         for (const testrun::GroupOut& g : r.tr.groups)
             if (g.id < kGroupCount) {
                 out[g.id] = &g;
-                fails += g.fails;
+                in_groups += g.fails;
                 checks += g.checks;
             }
+        fails += std::max(in_groups, r.tr.fails);  // a leftover thread can fail a check between two groups
     }
     for (size_t i = 0; i < kGroupCount; ++i) {
         if ((kGroups[i].flags & kOptIn) || (fake_mode && i != 0)) continue;
@@ -28648,8 +28650,14 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
             for (const std::string& s : r.tr.failed) std::printf("  - %s\n", s.c_str());
         for (const std::string& s : problems) std::printf("  - %s\n", s.c_str());
     }
-    if (fails) std::printf("kept: %s (c<n>\\out.txt is the full output of child n)\n", LazyWorks::SF2Patch::text::wide_to_utf8(root).c_str());
-    else std::filesystem::remove_all(root, ec);
+    if (fails) {
+        std::string files;
+        for (size_t i = 0; i < runs.size(); ++i)
+            if (!runs[i].problem.empty() || runs[i].tr.fails) files += (files.empty() ? "c" : ", c") + std::to_string(i) + "\\out.txt";
+        std::printf("kept: %s (output of the failed children: %s)\n", LazyWorks::SF2Patch::text::wide_to_utf8(root).c_str(), files.c_str());
+    } else {
+        std::filesystem::remove_all(root, ec);
+    }
     std::printf("%d checks, %zu children, %.1f s\n", checks, runs.size(), run_seconds() - t0);
     std::printf(fails ? "FAILED (%d)\n" : "ALL PASSED\n", fails);
     CloseHandle(job);
@@ -28657,7 +28665,7 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
 }
 
 /// <summary>A stand-in for a child of the runner, for runner_logic_tests: it ends well, crashes, hangs, stops without its closing
-/// line, ends with a failed check, or reports its folders.</summary>
+/// line, ends with a failed check (in its group or after it), or reports its folders.</summary>
 int fake_child(const char* mode) {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     const auto env = [](const wchar_t* name) {
@@ -28679,6 +28687,10 @@ int fake_child(const char* mode) {
     const bool failed = !std::strcmp(mode, "failexit") || g_fail;
     std::printf("\n@@end 0 %d 1 0.1\n", failed ? 1 : 0);
     if (!std::strcmp(mode, "nodone")) return 0;
+    if (!std::strcmp(mode, "latefail")) {
+        std::printf("\n@@failed a check after the group\n\n@@done 1 1\n");
+        return 1;
+    }
     std::printf("\n@@done %d 1\n", failed ? 1 : 0);
     return failed ? 1 : 0;
 }
@@ -28817,7 +28829,7 @@ void runner_logic_tests() {
                 s.cmdline = L"\"" + exe + L"\" --fake-run " + mode;
                 return s;
             };
-            const auto runs = tr::run_children(job, {run_spec(L"ok", 10), run_spec(L"crash", 11), run_spec(L"failcheck", 12)}, 60000);
+            const auto runs = tr::run_children(job, {run_spec(L"ok", 10), run_spec(L"crash", 11), run_spec(L"failcheck", 12), run_spec(L"latefail", 13)}, 60000);
             const auto left = [&](int n) {
                 std::vector<std::filesystem::path> v;
                 std::error_code e;
@@ -28834,6 +28846,10 @@ void runner_logic_tests() {
             };
             expect(keeps(runs[1], 11, "fake group says crash"), "runs: a run with a crashed child keeps its folder with the full output and prints the path near the end");
             expect(keeps(runs[2], 12, "a check that fails"), "runs: a run with a failed check keeps its folder too");
+            expect(keeps(runs[3], 13, "says latefail") && runs[3].output.find("FAILED (1)") != std::string::npos,
+                   "runs: a check that fails outside the groups fails the run");
+            expect(runs[1].output.find("(output of the failed children: c0\\out.txt)") != std::string::npos,
+                   "runs: the line of the kept folder names the output files of the failed children");
             expect(runs[0].exit_code == 0 && runs[0].output.find("ALL PASSED") != std::string::npos && left(10).empty() &&
                        runs[0].output.find("kept:") == std::string::npos,
                    "runs: a run that passes deletes its folder");
