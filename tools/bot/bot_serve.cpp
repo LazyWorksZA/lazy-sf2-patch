@@ -57,6 +57,10 @@ double dist3(const double a[3], const double b[3]) {
     return std::sqrt(dx * dx + dy * dy + dz * dz);
 }
 
+struct PathCount {
+    uint32_t n = 0, first_ms = 0, last_ms = 0;
+};
+
 struct Client {
     Client() = default;  // not an aggregate: RemoteJet's constructor is explicit
     bool on = false;
@@ -73,6 +77,8 @@ struct Client {
     double last_pos[3] = {}, last_state_wall = 0;  // the newest accepted State's position, and when
     double last_game_time = 0, next_shown = 0;
     uint32_t rx = 0;
+    uint32_t paths_rx = 0;
+    std::map<std::pair<unsigned, unsigned>, PathCount> paths;  // its missiles in flight, by launch (peer, seq)
     double shown[3] = {}, shown_a[3] = {};  // the last position and angles written (Coast keeps them)
     bool have_shown = false;
     LookLog look;
@@ -757,7 +763,8 @@ struct Serve {
             p.reason = reason;
             rec.record(StreamKind::ClientLeft, host_t, &p, sizeof(p));
         }
-        say("bot serve: client %u \"%s\" left (%s) after %u States", static_cast<unsigned>(c.slot + 1), c.callsign, why, c.rx);
+        say("bot serve: client %u \"%s\" left (%s) after %u States, %u missile states", static_cast<unsigned>(c.slot + 1),
+            c.callsign, why, c.rx, c.paths_rx);
         c = Client{};
     }
 
@@ -842,9 +849,12 @@ struct Serve {
             MissileEndMsg m{};
             if (!c.on || e.slot != c.slot || e.gen != c.gen || decode(e.data, e.len, m) != Status::Ok) return;
             ++res.ends_rx;
-            say("bot serve: client %u missile end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)",
+            const PathCount p = c.paths[{m.peer, m.seq}];
+            c.paths.erase({m.peer, m.seq});
+            say("bot serve: client %u missile end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f), after %u path states in %.1f s",
                 static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(m.peer), static_cast<unsigned>(m.seq),
-                static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0, m.pos[2] / 100.0);
+                static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0, m.pos[2] / 100.0, p.n,
+                (p.last_ms - p.first_ms) / 1000.0);
             return;
         }
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::MissilePath)) {
@@ -856,6 +866,12 @@ struct Serve {
                     static_cast<unsigned>(c.slot + 1), static_cast<unsigned>(r->peer), static_cast<unsigned>(r->seq),
                     r->pos[0] / 100.0, r->pos[1] / 100.0, r->pos[2] / 100.0);
             res.paths_rx += h.count;
+            c.paths_rx += h.count;
+            for (size_t i = 0; i < h.count; ++i) {
+                PathCount& p = c.paths[{r[i].peer, r[i].seq}];
+                if (!p.n++) p.first_ms = p.last_ms = h.host_ms;
+                p.last_ms = (std::max)(p.last_ms, h.host_ms);
+            }
             return;
         }
         if (peek_world_type(e.data, e.len) == static_cast<uint8_t>(WorldType::HitClaim)) {
