@@ -8,6 +8,7 @@
 #include <cstdarg>
 #include <source_location>
 #include <set>
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -19019,24 +19020,55 @@ void missile_path_wait_tests() {
         r.step(0.0);
         int let_go = 0, steps_waited = 0;
         double at_let_go = -1;
-        for (int i = 0; i < 48; ++i) {
-            if (i == 18) r.push(r.real(10.05));  // still before the target: the wait goes on
+        for (int i = 0; i < 60; ++i) {
+            if (i == 18) r.push(r.real(10.05));  // still before the target: a message, so the 0.5 s start again
             const MissilePath::Step s = r.step();
             steps_waited += r.path.waiting();
             if (s == MissilePath::Step::LetGo) ++let_go, at_let_go = r.now;
             if (let_go && s == MissilePath::Step::Follow) let_go = 100;
         }
-        expect(let_go == 1 && std::fabs(at_let_go - 10.6) < 0.035 && !r.path.following(),
+        expect(let_go == 1 && std::fabs(at_let_go - 10.8) < 0.035 && !r.path.following(),
                "missile path wait: without any message it is let go after 0.5 s, and only once");
         expect(!r.path.push(r.real(10.04), r.now), "missile path wait: after that an older state is still dropped");
-        r.pos[1] = 90.0;
+        r.pos[1] = 60.0;
         const double before = r.pos[1] + 900.0 / 60.0;
-        r.push(r.real(r.now - 0.05, 80.0));
+        r.push(r.real(r.now - 0.05, 40.0));
         const MissilePath::Step s = r.step();
         const bool from_there = s == MissilePath::Step::Follow && std::fabs(r.pos[1] - before) < 0.01;
         for (int i = 0; i < 15; ++i) r.step();
-        expect(from_there && !r.path.waiting() && r.pos[1] > 200.0,
-               "missile path wait: a new state makes it follow again from where it is, without a second wait");
+        expect(from_there && r.path.waiting() && r.at(0, 90.0),
+               "missile path wait: a new state makes it follow again from where it is; still before the target, it waits again");
+    }
+    for (const auto& [age, speed, drawn] : {std::array{0.6, 900.0, 0.0}, std::array{0.4, 100.0, 15.0}}) {  // a hit, seen late
+        WaitRig r;
+        r.now = 10.0 + age;
+        r.vel[1] = speed;
+        r.pos[1] = 0;
+        r.target.pos[1] = 1.2 * speed;  // the real one hits 1.2 s after 10.0
+        double next = 10.0, most = 0;
+        int let_go = 0;
+        while (r.now < 11.2 + age + 0.02) {
+            for (; next < 11.2 && next + age <= r.now; next += 0.1)
+                r.push({next, {0, speed * (next - 10.0) + drawn, 5000.0}, {0, speed, 0}});
+            let_go += r.step() == MissilePath::Step::LetGo;
+            most = (std::max)(most, r.pos[1]);
+        }
+        expect(let_go == 0 && most < r.target.pos[1] + 0.01,
+               "missile path wait: while states of a missile before its target come, it waits longer than 0.5 s");
+    }
+    {  // a slow miss: the first 20 m past the target take 0.2 s, the states release the copy
+        WaitRig r;
+        r.now = 10.3;
+        r.vel[1] = 100.0;
+        r.target.pos[1] = 100.0;
+        double next = 10.0;
+        int let_go = 0;
+        while (r.now < 12.5) {
+            for (; next + 0.3 <= r.now; next += 0.1) r.push({next, {0, 100.0 * (next - 10.0), 5000.0}, {0, 100.0, 0}});
+            let_go += r.step() == MissilePath::Step::LetGo;
+        }
+        expect(let_go == 0 && r.at(0, 100.0 * (r.now - 10.0), 0.1),
+               "missile path wait: a slow miss is let on by its states, not by the 0.5 s");
     }
     {  // a path that passes 400 m from the target
         WaitRig r;
@@ -27959,7 +27991,7 @@ const Group kGroups[] = {
     LZ_GROUP(launch_relay_tests, 2, 0),
     {"missile end", missile_end_tests, 5, 0},
     {"missile path", missile_path_tests, 40, 0},
-    {"bot launch hit", bot_launch_hit_tests, 30, 0},
+    {"bot launch hit", bot_launch_hit_tests, 30, kAlone},
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(radar_state_tests, 2, 0),

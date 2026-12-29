@@ -565,11 +565,11 @@ struct Serve {
             if (hit) {
                 EndNear jet{{static_cast<uint8_t>(KeyKind::Aircraft), homing_of.target_a, homing_of.target_b}, {}};
                 for (int i = 0; i < 3; ++i) jet.pos[i] = homing.jet_at[i];
-                return end_homing(3, at, &jet);
+                return end_homing(kEndHit, at, &jet);
             }
             homing_end = at + 3.0;
         }
-        if (homing_end >= 0 && homing_t >= homing_end) return end_homing(4, homing_t, nullptr);
+        if (homing_end >= 0 && homing_t >= homing_end) return end_homing(kEndSelfDestruct, homing_t, nullptr);
         if (!homing_tick.due(host_t)) return;
         MissilePath::State st{homing_t, {}, {}};
         for (int i = 0; i < 3; ++i) {
@@ -657,7 +657,7 @@ struct Serve {
         const Flight::Sample f = flight.sample();
         LaunchScript l = cfg.launch;
         jet_key(cfg.launch.shooter_a, &l.shooter_a, &l.shooter_b);
-        if (homing_on) end_homing(homing_end < 0 ? 0 : 4, host_t, nullptr);  // not arrived, or still flying on
+        if (homing_on) end_homing(homing_end < 0 ? kEndNothing : kEndSelfDestruct, host_t, nullptr);  // not arrived, or still flying on
         if (cfg.launch_hit.on) {
             l.kind = static_cast<uint8_t>(KeyKind::Aircraft);
             const int seat = cfg.lobby ? core.host_seat() : cfg.mission.empty() ? -1 : cfg.host_member;

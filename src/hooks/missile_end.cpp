@@ -1,7 +1,7 @@
 // The path and the end of a guided missile across PCs. The PC that flies the real one (weapon_net.cpp says which) sends
 // where it is, 10 times a second, and where it ended. Every other PC moves its copy along that path (as a REMOTEOBJECT,
 // which the game does not steer or end), and without a state for 1 s lets it fly by itself again. A copy does not pass
-// the point closest to the launch's target: it waits there up to 0.5 s for the end. The host sends each pilot the paths
+// the point closest to the launch's target: it waits there for the end, up to 0.5 s without a state. The host sends each pilot the paths
 // of the 32 missiles nearest to their jet. A PC keeps its copy from ending by itself, and ends it at the real one's place
 // through the game's own remote interface, which shows the explosion and does no damage.
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: kb/missile-flight.md.
@@ -512,7 +512,7 @@ void relay_paths(double now) {
     net::MissilePathRec recs[net::kMissilePathMax];
     uint8_t buf[sizeof(net::MissilePathHead) + sizeof(recs)];
     for (int s = 0; s < net::kMaxClients; ++s) {
-        const void* const avatar = host_avatar_object(s);
+        const void* const avatar = world_object_of_id(host_client_jet_id(s));  // also while it is parked
         double jet[3];
         uint32_t id = kNoObject;
         bool alive = false;

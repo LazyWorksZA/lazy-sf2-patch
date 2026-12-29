@@ -191,7 +191,7 @@ inline constexpr double kPathJump = 300.0;               // m, a larger correcti
 inline constexpr double kPathSilent = 1.0;               // s, a copy with no newer state flies by itself
 inline constexpr double kEndNear = 300.0;                // m, well within near_off's range
 inline constexpr double kPathPassed = 20.0;              // m past the target: more than PCs differ in where they draw it
-inline constexpr double kPathWait = 0.5;                 // s a copy waits at its target for the end
+inline constexpr double kPathWait = 0.5;                 // s a copy waits at its target without a message
 
 /// <summary>A state's time this far past the clock is wrong; two PCs' clocks differ by less.</summary>
 inline bool path_ahead(double t, double now) { return t > now + 0.25; }
@@ -231,7 +231,8 @@ public:
         newest_ = s;
         have_ = true;
         silent_ = 0;
-        gone_ = false;
+        waited_ = 0;
+        let_go_ = false;
         ++states_;
         if (following_) {
             evaluate(now);
@@ -254,8 +255,8 @@ public:
     double off_mean() const { return corrections_ ? off_sum_ / corrections_ : 0.0; }
     /// <summary>Once per update of the copy, which simulates dt s: a silence also counts while the host's clock stands
     /// still. own: where it would be at now by itself; only used when it starts to
-    /// follow. Follow: pos and vel are its new state. Lost or LetGo (it waited kPathWait at its target), once: from
-    /// now on it flies by itself again, as with None. target: null without one or when it is not found.</summary>
+    /// follow. Follow: pos and vel are its new state. Lost, or LetGo (it waited kPathWait at its target without a new
+    /// state), once: from now on it flies by itself again, as with None. target: null without one or when it is not found.</summary>
     Step step(double now, double dt, const double own[3], double pos[3], double vel[3], const PathTarget* target = nullptr) {
         silent_ += dt;
         if (target) {
@@ -269,7 +270,7 @@ public:
             stop_waiting();
             return lost ? Step::Lost : Step::None;
         }
-        if (gone_) return Step::None;
+        if (let_go_) return Step::None;
         if (!following_) {
             for (Correction& c : fading_) c = Correction{};
             stop_waiting();
@@ -284,7 +285,7 @@ public:
             waited_total_ += dt;
             if (waited_ > kPathWait) {
                 following_ = false;
-                gone_ = long_enough_ = true;
+                let_go_ = true;
                 stop_waiting();
                 return Step::LetGo;
             }
@@ -333,11 +334,7 @@ private:
         double rel[3], vel[3];
         const double at_state = past(newest_.t, rel, vel);
         if (at_state > kPathPassed) return false;
-        if (past(now, rel, vel) <= 0) {
-            long_enough_ = false;
-            return false;
-        }
-        if (long_enough_) return false;
+        if (past(now, rel, vel) <= 0) return false;
         double lo = newest_.t, hi = at_state < 0 ? now : newest_.t;
         for (int i = 0; i < 40 && at_state < 0; ++i) {
             const double mid = 0.5 * (lo + hi);
@@ -356,7 +353,7 @@ private:
     }
     // The fading corrections must not carry the copy past a target the real missile has not passed.
     void hold_back(double now, double pos[3]) const {
-        if (!has_target_ || long_enough_) return;
+        if (!has_target_) return;
         double rel[3], vel[3], tp[3];
         if (past(newest_.t, rel, vel) > kPathPassed) return;
         double at[3];
@@ -417,10 +414,9 @@ private:
     bool have_ = false, following_ = false;
     PathTarget target_;
     double target_at_ = 0, off_[3] = {}, wait_vel_[3] = {};
-    double waited_ = 0, waited_total_ = 0;  // s: this wait, all of them
+    double waited_ = 0, waited_total_ = 0;  // s: this wait since the newest state, all waits
     bool has_target_ = false, waiting_ = false;
-    bool long_enough_ = false;  // at this target: no other wait until it is ahead again
-    bool gone_ = false;         // let go: it flies by itself until a newer state
+    bool let_go_ = false;  // it flies by itself until a newer state
     int states_ = 0, corrections_ = 0;
     double off_max_ = 0, off_sum_ = 0;
 };
