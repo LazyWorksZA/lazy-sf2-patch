@@ -963,8 +963,13 @@ void gun_states_apply(const uint8_t* data, size_t len);
 void gun_states_client_tick(double now);
 /// <summary>gun_fire.cpp, a joined PC whose world is about to be its own again: every trigger we set, off.</summary>
 void gun_states_hand_back();
-/// <summary>gun_fire.cpp: logs the host's counts and forgets everything, writing to no aircraft.</summary>
+/// <summary>gun_fire.cpp: logs the counts and forgets everything, writing to no object.</summary>
 void gun_states_reset();
+/// <summary>gun_fire.cpp, a joined PC: WorldManager's explosion queue (+0x25a0, thiscall, one record). The explosions
+/// that the guns of copies queue are dropped. world_sync.cpp makes the hook.</summary>
+using QueueBlast_t = void(__fastcall*)(void* wld, void* edx, void* rec);
+extern QueueBlast_t o_QueueBlast;
+void __fastcall h_QueueBlast(void* wld, void* edx, void* rec);
 /// <summary>The end of a guided missile (missile_end.cpp), game thread. install and remove go with the weapon hooks,
 /// after their build check.</summary>
 void missile_end_install(HMODULE missile_object);

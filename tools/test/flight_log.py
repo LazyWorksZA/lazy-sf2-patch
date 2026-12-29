@@ -11,7 +11,7 @@ import sys
 KEYS = re.compile(r'world: key table \d+ from the host: (\d+) of (\d+) keys match')
 OTHER_MISSION = re.compile(r'world: key table \d+ from the host is for mission .* not ours')
 STREAM = re.compile(r'world: stream: 0 states applied, (.*)')
-REFUSED = re.compile(r'(?:radar state|gun states): .*: REFUSED')
+REFUSED = re.compile(r'(?:radar state|gun states): .*(?:: REFUSED|not fired, its target)')
 # A pilot who comes back to their jet just as the host orders its guns is normal; a bot's order for that jet is a wrong setup.
 PLAYERS_GUN = re.compile(r"gun states: (\w) (\d+)\.(\d+) .*: REFUSED \(it is a player's jet\)")
 ERROR = re.compile(r'\bERR\b')
