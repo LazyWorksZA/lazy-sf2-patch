@@ -61,10 +61,10 @@ It exits 2 if Tacview is already running. It prints add-on lines from the newest
 
 ## Bot flights (the game joins a bot host)
 
-1. Write the missions and the run list, then fly **one** run with `.\tools\test\botflight.ps1` (its help has the parameters). It saves and restores the player's state itself.
+1. Write the missions and the run list, then fly **one** run with `.\tools\test\botflight.ps1` (its help has the parameters). It saves and restores the player's state itself. On a PC with a machine lease, pass `-Lease` and `-LeaseWho` and don't take the lease yourself: the script queues only once the PC is idle. Run it in the background then, because it can wait for more than an hour. If the user has said that they will keep their hands off, pass `-Idle 0`.
 2. Read its `flight_log.py` result. Done when it says `ok`: then the game used what the bot sent. A problem line is a fault in the setup or the build; find its cause before any other flight.
 3. Check in that run that the thing under test can show at all: the unit is awake (its `StartTime` has passed), in range and pointed the right way, inside the receiver's band, and on the side the effect needs. A lobby seats only friendly flights: an effect that needs a hostile player cannot occur there.
-4. Fly the other runs as a batch, and compare them with `tools\test\flight_compare.py`.
+4. Fly the other runs as a batch, and compare them with the `flight_compare.py` commands that `botflight.ps1` prints at its end. For guns, `rounds` counts what the recording shows.
 
 After a multiplayer flight driven any other way, run `python -I tools\test\flight_log.py <lazysf2.log>` too, with `--bot-options="<the bot's options>"` if a bot flew.
 
@@ -79,7 +79,7 @@ Developer tools, off unless enabled. Bots build to `build\Release\tools\` (not n
 - Bot lobby host (one PC): `lazysf2-bot.exe --serve-lobby PORT --content HEX --mission world_NNN.msn [--world ...manifest.txt] [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1]` hosts a lobby on 127.0.0.1 that the game joins as a pilot; it launches 3 s after every pilot is Ready. `--lobby ADDR:PORT --content HEX` is the bot as a lobby pilot and logs the roster's difficulty.
 - Driving the briefing: its "Changes..." and "Loadout..." react only on their text, not on the button around it. Click the text (Changes: virtual 960,628). The host's Done is logged as `brief: item N clicked (Done)`, a pilot's Ready as `(Ready)`.
 - Ending a hosted flight: while pilots fly, press Esc twice within 3 seconds (the first press only shows a message and logs `host exit: Esc held`).
-- Unit tests: run `build\Release\tools\lazysf2-net-tests.exe` from `build\Release` (about a minute; options in `docs/agents/net-tests.md`; loopback tests are sometimes flaky, so rerun once before calling a failure; `tools\test\net-tests-loop.ps1` repeats the run).
+- Unit tests: run `build\Release\tools\lazysf2-net-tests.exe` from `build\Release` (options in `docs/agents/net-tests.md`; loopback tests are sometimes flaky, so rerun once before calling a failure; `tools\test\net-tests-loop.ps1` repeats the run).
 
 ## Report
 

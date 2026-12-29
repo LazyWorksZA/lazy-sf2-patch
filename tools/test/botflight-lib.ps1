@@ -1,0 +1,57 @@
+# Functions of botflight.ps1 that need no game. Tests: test_botflight_lib.ps1.
+
+# Waits until the PC has been idle for $Idle seconds, then queues for the machine with $Acquire (true: it is ours). If the PC is in
+# use again by then, gives the machine back with $Release and starts over: nobody waits for this flight while a person works.
+function Wait-FlightTurn {
+    param(
+        [Parameter(Mandatory)] [scriptblock]$IdleSeconds,
+        [Parameter(Mandatory)] [double]$Idle,
+        [Parameter(Mandatory)] [double]$Minutes,
+        [scriptblock]$Acquire,
+        [scriptblock]$Release,
+        [int]$PollMs = 3000
+    )
+    $end = (Get-Date).AddMinutes($Minutes)
+    while ($true) {
+        while ((& $IdleSeconds) -lt $Idle) {
+            if ((Get-Date) -gt $end) { throw 'the PC stayed in use; nothing was started' }
+            Start-Sleep -Milliseconds $PollMs
+        }
+        if (-not $Acquire) { return }
+        if (-not (& $Acquire)) { throw 'no turn on this machine; nothing was started' }
+        if ((& $IdleSeconds) -ge $Idle) { return }
+        & $Release
+    }
+}
+
+# The flight_compare.py commands that fit these runs. Its switch times are those of --radar-mode and --gun-fire.
+function Get-CompareCommands {
+    param([Parameter(Mandatory)] [string]$Out, [Parameter(Mandatory)] [object[]]$Flights, [switch]$Sound)
+    $tool = 'python tools/test/flight_compare.py'
+    $switched = @($Flights | Where-Object { $_.Extra -match '--(radar-mode|gun-fire)\b' }).Name -join ','
+    $guns = @($Flights | Where-Object { $_.Extra -match '--gun-fire\b' }).Name -join ','
+    if (-not $switched) { return "$tool sheet `"$Out`" $($Flights.Name -join ',') `"$Out\sheet.png`"" }
+    "$tool onoff `"$Out`" $switched `"$Out\onoff.png`""
+    if ($guns) { "$tool rounds `"$Out`" $guns" }
+    if ($Sound) { "$tool sound `"$Out`" $switched" }
+}
+
+# Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was
+# running already: that one is the user's, and the clean-up must leave it alone.
+function Start-OwnGame {
+    param([Parameter(Mandatory)] [scriptblock]$Start, [Parameter(Mandatory)] [scriptblock]$CurrentId, [Parameter(Mandatory)] [ref]$Id)
+    $Id.Value = 0
+    try { & $Start | Out-Null } catch {
+        if ("$_" -notmatch 'already running') { $Id.Value = [int](& $CurrentId) }
+        throw
+    }
+    $Id.Value = [int](& $CurrentId)
+}
+
+# Runs every step of an ordered name-to-scriptblock table, also after one that fails; names each failure and sets $Failed.
+function Invoke-EachStep {
+    param([Parameter(Mandatory)] $Steps, [Parameter(Mandatory)] [ref]$Failed)
+    foreach ($name in $Steps.Keys) {
+        try { & $Steps[$name] } catch { $Failed.Value = $true; "FAILED: ${name}: $_" }
+    }
+}

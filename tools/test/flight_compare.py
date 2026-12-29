@@ -3,15 +3,25 @@
   sheet   <out folder> <runs> <png> [--box L,T,R,B] [--at 8,12,17]   the same crop of each run at the given times, one row per run
   onoff   <out folder> <runs> <png> [--box ...] [--every 10 --on 5]  mean picture with the bot's switch on, off, and the difference
   sound   <out folder> <runs> [--every 10 --on 5]                    the frequencies that are louder with the switch on
+  rounds  <out folder> <runs> [--every 10 --on 5]                    gun rounds of each shooter with the switch on and off, from the
+                                                                     Tacview recordings in <out folder>/tacview (they hold
+                                                                     tracers only: a gun without them shows no rounds)
   record  <wav> <seconds>                                            records what the PC plays (botflight.ps1 calls it)
 
 <runs> is a comma-separated list of run names. The switch is on from 10, 20, ... s, for --on seconds, as with lazysf2-bot
 --radar-mode. The box is in pixels of the -small.png shots. Needs Pillow and numpy; record needs soundcard.
 """
 import argparse
+import collections
 import datetime
+import glob
+import os
 import re
+import sys
 import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from acmi_jitter import read_acmi  # noqa: E402
 
 
 def clock(text):
@@ -106,6 +116,54 @@ def sound(a):
         print(f'{run}: level {level:.3f}; louder with the switch on: {top}')
 
 
+def recording(folder, run):
+    """The text of the run's recording, and how many seconds after the Welcome it starts."""
+    # A recording belongs to the run with the nearest Welcome: a run without one must not take its neighbour's.
+    logs = glob.glob(glob.escape(folder) + '/lazysf2-*.log')
+    welcomes = {}
+    for name in (os.path.basename(p)[len('lazysf2-'):-len('.log')] for p in logs):
+        try:
+            welcomes[name] = welcome_time(folder, name)
+        except TypeError:   # a failed flight, without a Welcome
+            pass
+    welcome, found = welcome_time(folder, run), []
+    for path in glob.glob(glob.escape(folder) + '/tacview/*.acmi'):
+        text = read_acmi(path)
+        start = datetime.datetime.strptime(re.search(r'ReferenceTime=([^,\n]*)Z', text)[1] + '+0000', '%Y-%m-%dT%H:%M:%S%z')
+        local = clock(start.astimezone().strftime('%H:%M:%S.%f'))
+        if min(welcomes, key=lambda r: abs((local - welcomes[r]).total_seconds())) == run:
+            found.append(((local - welcome).total_seconds(), text))
+    lag, text = min(found, key=lambda f: abs(f[0]), default=(None, None))
+    if lag is None or abs(lag) > 120:
+        raise SystemExit(f'{run}: no Tacview recording that starts near its Welcome')
+    return text, lag
+
+
+def rounds(a):
+    for run in a.runs.split(','):
+        text, t = recording(a.folder, run)
+        begin, names, fired = t, {}, collections.defaultdict(list)
+        for line in text.splitlines():
+            if line.startswith('#'):
+                t = begin + float(line[1:])
+                continue
+            oid = line.split(',', 1)[0]
+            prop = dict(p.split('=', 1) for p in line.split(',') if '=' in p)
+            if 'Name' in prop:
+                names[oid] = f"{prop['Name']} {prop.get('Pilot', '')}".strip()
+            if prop.get('Type') == 'Projectile+Bullet':
+                fired[prop.get('Parent')].append(t)
+        if not fired:
+            print(f'{run}: no rounds')
+        for shooter, times in fired.items():
+            # The recording gives its start in whole seconds, so times can be 1 s off. Before its first time on the switch is off too.
+            margin = 1.3
+            n = collections.Counter('off' if t < a.every - margin else phase(t, a.every, a.on, margin) for t in times)
+            seconds = ' '.join(f'{s}:{k}' for s, k in sorted(collections.Counter(int(t // 1) for t in times).items()))
+            print(f"{run}: {names.get(shooter, 'unknown shooter')}: {n['on']} on, {n['off']} off, {n[None]} near a change; "
+                  f'by second: {seconds}')
+
+
 def record(a):
     import numpy as np
     import soundcard
@@ -123,15 +181,15 @@ def numbers(kind):
     return lambda text: tuple(kind(v) for v in text.split(','))
 
 
-def main():
+def main(args=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(required=True)
-    for name, fn in (('sheet', sheet), ('onoff', onoff), ('sound', sound)):
+    for name, fn in (('sheet', sheet), ('onoff', onoff), ('sound', sound), ('rounds', rounds)):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument('folder')
         s.add_argument('runs')
-        if fn is not sound:
+        if fn not in (sound, rounds):
             s.add_argument('png')
             s.add_argument('--box', type=numbers(int), default=(0, 0, 1280, 720))
         if fn is sheet:
@@ -143,7 +201,7 @@ def main():
     s.set_defaults(fn=record)
     s.add_argument('wav')
     s.add_argument('seconds', type=int)
-    a = p.parse_args()
+    a = p.parse_args(args)
     a.fn(a)
 
 

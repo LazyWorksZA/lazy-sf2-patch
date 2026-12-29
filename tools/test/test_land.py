@@ -1,0 +1,174 @@
+"""Tests for tools/land.ps1: real merges and pushes between throwaway repos, with stand-ins for build.ps1 and gates.ps1.
+
+Run: python -I tools/test/test_land.py   (needs git and pwsh)
+"""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+LAND = os.path.join(HERE, '..', 'land.ps1')
+GATES_OK = "Add-Content '{ran}' 'gates'; exit 0"
+
+
+class Land(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(temp.cleanup)
+        self.dir = temp.name
+        self.ran = os.path.join(self.dir, 'ran.txt')
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+        for who in ('AUTHOR', 'COMMITTER'):
+            self.env.update({f'GIT_{who}_NAME': 'Test', f'GIT_{who}_EMAIL': 'test@example.invalid'})
+        self.main, self.work = os.path.join(self.dir, 'main'), os.path.join(self.dir, 'work')
+        self.git('init', '-q', '--bare', 'remote', cwd=self.dir)
+        self.git('init', '-q', '-b', 'rel', 'main', cwd=self.dir)
+        self.git('config', 'commit.gpgsign', 'false')
+        self.git('remote', 'add', 'origin', os.path.join(self.dir, 'remote'))
+        with open(LAND, encoding='utf-8') as fh:
+            self.land_script = fh.read()
+        self.write('.gitignore', '*.log\nbuild/\n')
+        self.write('build.ps1', f"Add-Content '{self.ran}' 'build'")
+        self.write('tools/test/gates.ps1', GATES_OK.format(ran=self.ran))
+        self.write('tools/land.ps1', self.land_script)
+        self.commit('first')
+        self.git('push', '-q', 'origin', 'rel')
+        self.git('worktree', 'add', '-q', '-b', 'topic', self.work)
+        self.write('topic.txt', 'topic', self.work)
+        self.commit('topic work', self.work)
+        self.message = os.path.join(self.dir, 'message.txt')
+        with open(self.message, 'w', encoding='utf-8') as fh:
+            fh.write("Merge branch 'topic': what it does\n\nCo-Authored-By: Someone <x@example.invalid>\n")
+
+    def git(self, *args, cwd=None):
+        r = subprocess.run(['git', *args], cwd=cwd or self.main, env=self.env, capture_output=True, text=True, encoding='utf-8')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def write(self, name, text, root=None):
+        path = os.path.join(root or self.main, name)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(text)
+
+    def commit(self, message, cwd=None):
+        self.git('add', '-A', cwd=cwd)
+        self.git('commit', '-q', '-m', message, cwd=cwd)
+
+    def land(self):
+        r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(self.work, 'tools', 'land.ps1'), '-Into', 'rel',
+                            '-MessageFile', self.message], cwd=self.dir, env=self.env, capture_output=True, text=True, encoding='utf-8')
+        return r.returncode, r.stdout + r.stderr
+
+    def steps(self):
+        if not os.path.exists(self.ran):
+            return []
+        with open(self.ran, encoding='utf-8') as fh:
+            return fh.read().split()
+
+    def remote_head(self):
+        return self.git('ls-remote', 'origin', 'refs/heads/rel').split()[0]
+
+    def assert_stopped(self, why, steps):
+        before = self.remote_head()
+        local = self.git('rev-parse', 'rel')
+        code, text = self.land()
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: ' + why, text)
+        self.assertNotIn('LANDED', text)
+        self.assertEqual(self.steps(), steps)
+        self.assertEqual((self.remote_head(), self.git('rev-parse', 'rel')), (before, local))
+
+    def test_lands_with_the_newest_release_branch(self):
+        self.write('other.txt', 'other')
+        self.commit('work of another session')
+        self.git('push', '-q', 'origin', 'rel')
+        code, text = self.land()
+        self.assertEqual(code, 0, text)
+        self.assertIn('LANDED', text)
+        self.assertEqual(self.steps(), ['build', 'gates'])
+        self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel'))
+        self.assertEqual(self.git('log', '-1', '--format=%s', 'rel'), "Merge branch 'topic': what it does")
+        # What was built and tested is what landed.
+        self.assertEqual(self.git('rev-parse', 'rel^{tree}'), self.git('rev-parse', 'topic^{tree}'))
+        self.assertTrue(os.path.exists(os.path.join(self.main, 'other.txt')) and os.path.exists(os.path.join(self.main, 'topic.txt')))
+
+    def test_stops_when_there_is_nothing_to_land(self):
+        self.git('reset', '-q', '--hard', 'rel', cwd=self.work)
+        self.assert_stopped('topic has no commits that rel lacks', [])
+
+    def test_stops_on_an_empty_message(self):
+        with open(self.message, 'w', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assert_stopped('the message file is empty', [])
+
+    def test_a_failed_merge_leaves_the_release_checkout_clean(self):
+        self.write('.git/hooks/commit-msg', '#!/bin/sh\n! grep -q "what it does" "$1"\n')
+        os.chmod(os.path.join(self.main, '.git', 'hooks', 'commit-msg'), 0o755)
+        self.assert_stopped('the merge into rel failed', ['build', 'gates'])
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assertFalse(os.path.exists(os.path.join(self.main, '.git', 'MERGE_HEAD')))
+
+    def test_stops_when_a_gate_fails(self):
+        self.write('tools/test/gates.ps1', f"Add-Content '{self.ran}' 'gates'; 'net tests FAILED'; exit 1", self.work)
+        self.commit('break a gate', self.work)
+        self.assert_stopped('the gates failed', ['build', 'gates'])
+
+    def test_stops_when_the_build_fails(self):
+        self.write('build.ps1', f"Add-Content '{self.ran}' 'build'; throw 'no'", self.work)
+        self.commit('break the build', self.work)
+        self.assert_stopped('the build failed', ['build'])
+
+    def test_stops_on_a_build_warning(self):
+        self.write('build.ps1', f"Add-Content '{self.ran}' 'build'; 'a.cpp(3): warning C4189: not used'", self.work)
+        self.commit('add a warning', self.work)
+        self.assert_stopped('the build has warnings', ['build'])
+
+    def test_stops_on_a_conflict_and_leaves_the_branch_clean(self):
+        self.write('topic.txt', 'something else')
+        self.commit('the same file')
+        self.git('push', '-q', 'origin', 'rel')
+        self.assert_stopped('rel does not merge cleanly', [])
+        self.assertEqual(self.git('status', '--porcelain', cwd=self.work), '')
+
+    def test_stops_on_uncommitted_work(self):
+        self.write('new.txt', 'x', self.work)
+        self.assert_stopped('uncommitted changes in', [])
+
+    def test_stops_on_uncommitted_work_in_the_release_checkout(self):
+        self.write('new.txt', 'x')
+        self.assert_stopped('uncommitted changes in', [])
+
+    def test_stops_when_the_release_branch_is_not_pushed(self):
+        self.write('local.txt', 'x')
+        self.commit('not pushed')
+        self.assert_stopped('rel and origin/rel differ', [])
+
+    def test_stops_when_the_release_branch_moves_during_the_gates(self):
+        other = os.path.join(self.dir, 'other')
+        self.git('clone', '-q', '-b', 'rel', os.path.join(self.dir, 'remote'), 'other', cwd=self.dir)
+        self.write('tools/test/gates.ps1', f"Add-Content '{self.ran}' 'gates'; git -C '{other}' commit -q --allow-empty -m moved; "
+                                           f"git -C '{other}' push -q origin rel; exit 0", self.work)
+        self.commit('another session pushes meanwhile', self.work)
+        local = self.git('rev-parse', 'rel')
+        code, text = self.land()
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: rel and origin/rel differ', text)
+        self.assertEqual(self.git('rev-parse', 'rel'), local)
+        self.assertEqual(self.git('log', '-1', '--format=%s', self.remote_head(), cwd=other), 'moved')
+
+    def test_a_refused_push_is_not_landed(self):
+        self.write('.git/hooks/pre-push', '#!/bin/sh\nexit 1\n')
+        os.chmod(os.path.join(self.main, '.git', 'hooks', 'pre-push'), 0o755)
+        before = self.remote_head()
+        code, text = self.land()
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: the push failed; rel holds the merge, only locally', text)
+        self.assertNotIn('LANDED', text)
+        self.assertEqual(self.remote_head(), before)
+
+
+if __name__ == '__main__':
+    unittest.main()

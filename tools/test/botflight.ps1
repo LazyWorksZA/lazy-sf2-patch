@@ -9,7 +9,7 @@
   starts lazysf2-bot as a lobby host with the run's mission, joins it, flies -Seconds in the cockpit with autopilot, and quits. After
   each flight flight_log.py reads the log; the batch stops at the first flight whose log shows a problem (-KeepGoing flies on).
   It sends input to the desktop, so use it only with the user's OK. It starts only when no game, bot or Tacview runs and the PC
-  has been idle for -Idle seconds.
+  has been idle for -Idle seconds. It ends with the flight_compare.py commands that fit the runs.
 
 .PARAMETER Runs
   "name;mission;bot options" each, for example "m3;f4;--radar-mode P,71,39,3". The mission is a file set in -Missions:
@@ -20,6 +20,17 @@
 
 .PARAMETER Content
   The content hash the lobby compares: the value of "lobby: build check 0x..." in lazysf2.log of the same game and mod version.
+
+.PARAMETER Idle
+  Seconds without keyboard or mouse input before it starts. 0 starts at once: only when the user said that they will keep their
+  hands off.
+
+.PARAMETER IdleMinutes
+  How long it waits for that before it gives up: 8 minutes, or 60 with -Lease.
+
+.PARAMETER Lease
+  The machine lease script (acquire and release), on a PC that several agents share. It queues only once the PC is idle, so don't
+  take the lease yourself. Needs -LeaseWho, the name to queue under.
 
 .PARAMETER SoundPython
   A python.exe with the packages soundcard and numpy. Without it no sound is recorded.
@@ -34,6 +45,9 @@ param(
     [Parameter(Mandatory)] [string[]]$Runs,
     [int]$Seconds = 62,
     [int]$Idle = 45,
+    [int]$IdleMinutes = 0,
+    [string]$Lease = '',
+    [string]$LeaseWho = '',
     [string]$SoundPython = '',
     [switch]$KeepGoing,
     [string]$GameDir = ''
@@ -41,6 +55,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 . (Join-Path $repo 'scripts\common.ps1')
+. (Join-Path $PSScriptRoot 'botflight-lib.ps1')
 $GameDir = Resolve-GameDir $GameDir
 $drive = Join-Path $PSScriptRoot 'sf2drive.ps1'
 $state = Join-Path $PSScriptRoot 'game-state.ps1'
@@ -51,7 +66,7 @@ $options = Join-Path $saved 'Options.ini'
 $tacview = Join-Path $saved 'Tacview'
 $password = 'test'
 $script:bot = $null
-$gameStarted = $false
+$gameId = 0   # the process id of the game that this script started
 $stateSaved = $false
 
 Add-Type @'
@@ -108,15 +123,24 @@ function Stop-BotHost {
     if ($script:bot -and -not $script:bot.HasExited) { $script:bot.Kill(); [void]$script:bot.WaitForExit(5000) }
     $script:bot = $null
 }
+function Get-GameId { [int](Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1).Id }
 function Stop-Game([string]$Name) {
-    Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
-    & $drive stop | Out-Null
-    Start-Sleep 5
-    $script:gameStarted = $false
+    $running = Get-GameId
+    if ($running -and $running -ne $gameId) { $script:gameId = 0; throw 'the game that runs now is not the one this script started: left alone' }
+    if ($running) {
+        Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
+        & $drive stop | Out-Null
+        Start-Sleep 5
+    }
+    $script:gameId = 0
     Copy-Item $log "$Out\lazysf2-$Name.log"
 }
 
-if (Get-Process StrikeFighters2, lazysf2-bot, Tacview* -ErrorAction SilentlyContinue) { throw 'the game, the bot or Tacview is running' }
+function Assert-NoGame {
+    if (Get-Process StrikeFighters2, lazysf2-bot, Tacview* -ErrorAction SilentlyContinue) { throw 'the game, the bot or Tacview is running' }
+}
+
+Assert-NoGame
 if (Test-Path "$Out\state") { throw "$Out was used before" }
 if (-not (Test-Path $botExe)) { throw 'the bot is missing: run .\build.ps1 first' }
 $flights = foreach ($r in $Runs) {
@@ -126,15 +150,28 @@ $flights = foreach ($r in $Runs) {
     python -I (Join-Path $PSScriptRoot 'flight_log.py') "--bot-options=$extra" | ForEach-Object { Write-Warning "${name}: $_" }
     [pscustomobject]@{ Name = $name; Files = $files; Extra = $extra }
 }
-$end = (Get-Date).AddMinutes(8)
-while ([IdleTime]::Seconds() -lt $Idle) {
-    if ((Get-Date) -gt $end) { throw 'the PC stayed in use; nothing was started' }
-    Start-Sleep 3
+$queue = @{}
+if ($Lease) {
+    if (-not $LeaseWho) { throw '-Lease needs -LeaseWho' }
+    if (-not (Test-Path -LiteralPath $Lease)) { throw "missing: $Lease" }
+    $leaseMinutes = 5 + [math]::Ceiling(@($flights).Count * ($Seconds + 150) / 60)
+    if ($leaseMinutes -gt 30) { throw "these runs need the machine for $leaseMinutes minutes and a lease lasts 30: split them" }
+    # --pid: the lease also ends when this script is killed.
+    $queue.Acquire = {
+        python $Lease acquire --who $LeaseWho --minutes $leaseMinutes --what 'bot flights' --wait 60 --pid $PID | Out-Host
+        $LASTEXITCODE -eq 0
+    }
+    $queue.Release = { python $Lease release --who $LeaseWho | Out-Host }
 }
-New-Item -ItemType Directory -Force $Out, "$Out\probe" | Out-Null
-$env:LAZYSF2_PROBE_DIR = "$Out\probe"
+if (-not $IdleMinutes) { $IdleMinutes = if ($Lease) { 60 } else { 8 } }
 $failed = $false
+$ours = $false
 try {
+    Wait-FlightTurn -IdleSeconds { [IdleTime]::Seconds() } -Idle $Idle -Minutes $IdleMinutes @queue
+    $ours = $true
+    Assert-NoGame   # again: the user can have started it during the wait
+    New-Item -ItemType Directory -Force $Out, "$Out\probe" | Out-Null
+    $env:LAZYSF2_PROBE_DIR = "$Out\probe"
     & $state save -Out "$Out\state" | Select-Object -Last 1
     $stateSaved = $true
     $before = @(Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | ForEach-Object Name)
@@ -147,8 +184,7 @@ try {
     Set-Option OtherOptions LobbyAddress '127.0.0.1'
     foreach ($f in $flights) {
         Start-BotHost $f.Name $f.Files $f.Extra
-        $gameStarted = $true
-        & $drive start | Out-Null
+        Start-OwnGame -Start { & $drive start } -CurrentId { Get-GameId } -Id ([ref]$gameId)
         & $drive goto -Screen multiplayer | Out-Null
         Wait-Log 'lobby: connect screen opened' 60
         $mark = (Get-Item $log).Length
@@ -184,15 +220,26 @@ try {
 } catch {
     $failed = $true
     "FAILED: $_ $($_.ScriptStackTrace)"
-    if ($gameStarted) { try { Save-Shot 'failed' } catch { "no screenshot: $_" } }
+    if ($gameId) { try { Save-Shot 'failed' } catch { "no screenshot: $_" } }
 } finally {
-    Stop-BotHost
-    if ($gameStarted) { try { Stop-Game 'failed' } catch { "the game did not stop: $_" } }
+    # Every step runs, whatever happens to the others: the player's state must come back and the lease must go.
+    $steps = [ordered]@{ 'stop the bot' = { Stop-BotHost } }
+    if ($gameId) { $steps['stop the game'] = { Stop-Game 'failed' } }
     if ($stateSaved) {
-        New-Item -ItemType Directory -Force "$Out\tacview" | Out-Null
-        Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
-            ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
-        & $state restore -From "$Out\state" | Select-Object -Last 4
+        $steps['keep the recordings'] = {
+            New-Item -ItemType Directory -Force "$Out\tacview" | Out-Null
+            Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
+                ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
+        }
+        $steps['restore the state (game-state.ps1 restore)'] = {
+            $global:LASTEXITCODE = 0
+            & $state restore -From "$Out\state" | Select-Object -Last 4
+            if ($LASTEXITCODE) { throw "not everything is back; the saved files are in $Out\state" }
+        }
     }
+    if ($ours -and $Lease) { $steps['release the lease'] = { & $queue.Release } }
+    Invoke-EachStep $steps -Failed ([ref]$failed)
 }
+$flown = @($flights | Where-Object { Test-Path "$Out\lazysf2-$($_.Name).log" })
+if ($flown) { 'compare the shots, rounds and sound with:'; Get-CompareCommands -Out $Out -Flights $flown -Sound:([bool]$SoundPython) }
 exit [int]$failed
