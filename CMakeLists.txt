@@ -315,6 +315,8 @@ target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 # Network protocol and host-core tests (console, not shipped, no game needed). ENet comes from vcpkg.
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
+    tests/runner_tests.cpp
+    tests/test_checks.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
     tools/acmi/acmi_convert.cpp
@@ -352,7 +354,7 @@ target_include_directories(lazysf2-netdll-lifetime-test PRIVATE src src/netdll)
 target_link_libraries(lazysf2-netdll-lifetime-test PRIVATE lazysf2_shared minhook::minhook)
 set_target_properties(lazysf2-netdll-lifetime-test PROPERTIES OUTPUT_NAME LazySF2NetLifeTest RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/$<CONFIG>/tools")
 add_dependencies(lazysf2-net-tests lazysf2-netdll-lifetime-test lazysf2-netdll lazysf2-netdll-mp-test)
-# Maps, to turn an offset of a crash report into a function (docs/agents/build.md). For the test program and its test DLLs only.
+# Maps, to turn an offset of a crash report into a function (docs/agents/net-tests.md). For the test program and its test DLLs only.
 target_link_options(lazysf2-net-tests PRIVATE "/MAP:${CMAKE_BINARY_DIR}/$<CONFIG>/tools/lazysf2-net-tests.map")
 target_link_options(lazysf2-netdll-lifetime-test PRIVATE "/MAP:${CMAKE_BINARY_DIR}/$<CONFIG>/tools/LazySF2NetLifeTest.map")
 

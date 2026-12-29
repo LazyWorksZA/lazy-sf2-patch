@@ -1,7 +1,7 @@
 #pragma once
 // The parallel runner of lazysf2-net-tests: shares the groups out over child processes, runs them (each in a private
 // temporary folder, all in one kill-on-close job object), and reads each child's transcript back. Windows only; no
-// dependency on the test macros, so the logic has tests of its own (see runner_logic_tests in net_tests.cpp).
+// dependency on the test macros, so the logic has tests of its own (see runner_tests.cpp).
 //
 // A child prints marker lines, each in front of a newline of its own:
 //   @@begin <id> <name>  /  @@end <id> <fails> <checks> <secs>   around the output of one group
@@ -210,6 +210,13 @@ inline std::string child_problem(const ChildResult& r, const Transcript& t) {
         return buf + while_running(t);
     }
     return {};
+}
+
+/// <summary>The path of this program.</summary>
+inline std::wstring exe_path() {
+    wchar_t exe[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return exe;
 }
 
 /// <summary>A job object that kills its processes when its last handle closes (the runner's end, however it comes).</summary>
