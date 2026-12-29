@@ -4,7 +4,7 @@
 // dependency on the test macros, so the logic has tests of its own (see runner_logic_tests in net_tests.cpp).
 //
 // A child prints marker lines, each in front of a newline of its own:
-//   @@begin <id>  /  @@end <id> <fails> <checks> <secs>   around the output of one group
+//   @@begin <id> <name>  /  @@end <id> <fails> <checks> <secs>   around the output of one group
 //   @@failed <text>  /  @@root <text>                       the failed checks and root causes of the child
 //   @@done <fails> <checks>                                 the closing line: without it the child counts as failed
 
@@ -44,6 +44,7 @@ inline std::vector<std::vector<size_t>> plan_shares(const std::vector<size_t>& i
 
 struct GroupOut {
     size_t id = 0;
+    std::string name;
     std::string text;
     int fails = 0, checks = 0;
     double secs = 0;
@@ -98,6 +99,7 @@ inline Transcript parse_transcript(std::string text) {
                 t.groups.push_back({});
                 cur = &t.groups.back();
                 cur->id = static_cast<size_t>(id);
+                if (*num == ' ') cur->name = num + 1;
             }
         } else if (starts(line, "@@end ")) {
             num += 6;
@@ -140,22 +142,29 @@ struct ChildResult {
     std::string output;
 };
 
-/// <summary>Why a child counts as failed, or empty if it ran to its closing line and its exit code agrees with it.</summary>
+/// <summary>", while running <group>" for the group the child was in at its end, "no group" if it was in none.</summary>
+inline std::string while_running(const Transcript& t) {
+    const bool in_group = !t.groups.empty() && !t.groups.back().ended;
+    return ", while running " + (in_group ? t.groups.back().name : "no group");
+}
+
+/// <summary>Why a child counts as failed, or empty if it ran to its closing line and its exit code agrees with it. Its start is
+/// parsed by tools/test/net-tests-loop.ps1.</summary>
 inline std::string child_problem(const ChildResult& r, const Transcript& t) {
     char buf[160];
     if (!r.started) return "did not start: " + r.error;
     if (r.timed_out) {
         std::snprintf(buf, sizeof(buf), "hung: no end after %lu s, killed", static_cast<unsigned long>(r.limit_ms / 1000));
-        return buf;
+        return buf + while_running(t);
     }
     if (!t.done) {
         if (r.exit_code != 0) std::snprintf(buf, sizeof(buf), "crashed: exit code 0x%08lX, no closing line", static_cast<unsigned long>(r.exit_code));
         else std::snprintf(buf, sizeof(buf), "ended without its closing line");
-        return buf;
+        return buf + while_running(t);
     }
-    if ((r.exit_code == 0) != (t.fails == 0)) {
+    if (r.exit_code != (t.fails ? 1u : 0u)) {
         std::snprintf(buf, sizeof(buf), "exit code %lu does not match its closing line (%d failed)", static_cast<unsigned long>(r.exit_code), t.fails);
-        return buf;
+        return buf + while_running(t);
     }
     return {};
 }
@@ -196,6 +205,15 @@ inline std::wstring make_env_block(const std::vector<std::pair<std::wstring, std
     }
     block.push_back(L'\0');
     return block;
+}
+
+/// <summary>Makes a new folder at path, or at path-2, path-3... if a failed run with the same process id left one there. Returns
+/// its path.</summary>
+inline std::wstring make_run_folder(const std::wstring& path) {
+    std::wstring dir = path;
+    std::error_code ec;
+    for (int n = 2; !std::filesystem::create_directories(dir, ec) && !ec; ++n) dir = path + L"-" + std::to_wstring(n);
+    return dir;
 }
 
 struct Spawned {
