@@ -595,13 +595,14 @@ void avatar_step(int slot, double now) {
     }
 }
 
-// A parked slot's States resumed: take an aircraft again (same picker), placed on the State, and start the receiver
-// afresh so the State snaps. At most one try a second; false while it has no aircraft.
+// A parked slot's States resumed: take an aircraft again (its seat's if that is free, else the same picker), placed
+// on the State, and start the receiver afresh so the State snaps. At most one try a second; false while it has no aircraft.
 bool retake(int slot, const net::StateMsg& s, double now) {
     Avatar& a = g_av[slot];
     if (now < a.next_retake) return false;
     a.next_retake = now + 1.0;
-    const AvatarPick pick{a.aircraft, {s.pos[0], s.pos[1], s.pos[2]}, s.ang[1], {s.vel[0], s.vel[1], s.vel[2]}};
+    const AvatarPick pick{a.aircraft, {s.pos[0], s.pos[1], s.pos[2]}, s.ang[1], {s.vel[0], s.vel[1], s.vel[2]},
+                          world_member_object(a.seat)};
     AvatarHandle taken[net::kMaxClients];
     handles(taken);
     AvatarHandle got;
@@ -709,9 +710,11 @@ void handle_message(const HostEvent& e, void* player, double now) {
             weapons_stamp_host_launch(wl);
             uint8_t launch[sizeof(wl)];
             const size_t len = net::encode(wl, launch, sizeof(launch));
-            weapons_apply_launch(launch, len, now);
+            const net::LaunchDecision decision = weapons_decide_launch(wl);
+            weapons_apply_launch(launch, len, now, decision);
             for (int s = 0; s < net::kMaxClients; ++s)
-                if (s != slot && g_av[s].active && !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, launch, len, true))
+                if (s != slot && g_av[s].active && decision.goes_to(s) &&
+                    !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, launch, len, true))
                     g_world_behind[s] = true;
         }
         return;

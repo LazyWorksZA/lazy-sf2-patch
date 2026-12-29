@@ -21,6 +21,7 @@
 #include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
+#include "net/launch_decision.h"
 #include "net/missile_path.h"
 #include "net/route_table.h"
 #include "net/world_proto.h"
@@ -1090,12 +1091,16 @@ uint32_t host_client_jet_id(int slot);
 void missile_blast_note_own(const void* missile, uint16_t seq, bool decides);
 uint16_t missile_blast_own_launch(uint32_t weapon, const double pos[3]);
 void missile_blast_own_reset();
-void weapons_apply_launch(const uint8_t* data, size_t len, double host_now);
+/// <summary>decision: on the host, weapons_decide_launch's for this launch; a client has none.</summary>
+void weapons_apply_launch(const uint8_t* data, size_t len, double host_now, const net::LaunchDecision& decision = {});
 /// <summary>Host: logs the counts of the AI's launches, if there were any, and starts them again.</summary>
 void weapons_ai_launches_reset();
 /// <summary>The host, on a client's launch before it replays or relays it: with "Pilots use my difficulty" the Weapon
 /// Effectiveness in effect here replaces the client's (net::stamp_host_effectiveness).</summary>
 void weapons_stamp_host_launch(net::WeaponLaunchMsg& m);
+/// <summary>The host, once for each client's launch, before it replays or relays it: who flies the missile, and which
+/// client does not get the launch.</summary>
+net::LaunchDecision weapons_decide_launch(const net::WeaponLaunchMsg& m);
 /// <summary>Releases queued launches, one per avatar once its last fire order is consumed. Once per sim step.</summary>
 void weapons_launch_tick(double host_now);
 /// <summary>The avatar has a fire order waiting or launches queued: its station counts are about to change.</summary>

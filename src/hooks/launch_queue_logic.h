@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstring>
 
+#include "net/launch_decision.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -12,19 +13,22 @@ namespace LazyWorks::SF2Patch::hooks {
 inline constexpr size_t kLaunchQueueCap = 64;  // all avatars together
 inline constexpr double kLaunchWaitSeconds = 0.5;  // game time; a station that never fires keeps the request set
 
-/// <summary>A WeaponLaunch as it came off the wire. The avatar is only the queue key.</summary>
+/// <summary>A WeaponLaunch as it came off the wire. The avatar is only the queue key. decision: the
+/// host's, made when the launch arrived.</summary>
 struct QueuedLaunch {
     const void* avatar;
     double queued;
     size_t len;
     uint8_t data[sizeof(net::WeaponLaunchMsg)];
+    net::LaunchDecision decision;
 };
 
 class LaunchQueue {
 public:
     enum class Offer { ApplyNow, Queued, Full };
 
-    Offer offer(const void* avatar, bool fire_set, const uint8_t* data, size_t len, double now) {
+    Offer offer(const void* avatar, bool fire_set, const uint8_t* data, size_t len, double now,
+                const net::LaunchDecision& decision = {}) {
         if (!pending(avatar) && !waiting(avatar, fire_set, now)) return Offer::ApplyNow;
         if (n_ == kLaunchQueueCap || len > sizeof(QueuedLaunch::data)) return Offer::Full;
         QueuedLaunch& q = e_[n_++];
@@ -32,6 +36,7 @@ public:
         q.queued = now;
         q.len = len;
         std::memcpy(q.data, data, len);
+        q.decision = decision;
         return Offer::Queued;
     }
 

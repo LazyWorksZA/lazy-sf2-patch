@@ -6,7 +6,8 @@
 // visual-only. Bombs and rockets are visual-only copies; their hits come from the shooter's claims (hit_claims.cpp).
 // An unguided store starts from the launch message stepped by its age (launch_state_logic.h). The host also sends its
 // AI's launches. A guided AI missile aimed at a joined pilot's jet is live on that pilot's PC, and the host's own then
-// does no damage; every other AI copy is visual-only.
+// does no damage; every other AI copy is visual-only. A guided missile at the jet of a parked pilot (paused) stays with
+// the host, and that pilot does not get the launch (net/launch_decision.h).
 // A guided missile has one real one, on one PC, which says where it ended; every other PC's copy ends there
 // (missile_end.cpp). A joined pilot's own missile that another PC flies does no damage here.
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: network-recon §9.2, §9.4 and §11.7.
@@ -17,6 +18,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <optional>
 
 #include "hooks/blast_logic.h"
 #include "hooks/hook_util.h"
@@ -27,6 +29,7 @@
 #include "hooks/world_logic.h"
 #include "log.h"
 #include "net/ai_launch_logic.h"
+#include "net/launch_decision.h"
 #include "net/radar_follow.h"
 #include "net/world_proto.h"
 
@@ -485,6 +488,30 @@ double nearest_pilot(const double pos[3]) {
     return best;
 }
 
+// Whose jet an object is, for the host's decision about a launch at it.
+net::LaunchTarget launch_target(const void* target, uint32_t id) {
+    net::LaunchTarget t;
+    if (!target) return t;
+    t.avatar = host_avatar_slot(target);
+    for (int s = 0; s < net::kMaxClients && t.jet_of < 0; ++s)
+        if (host_client_jet_id(s) == id) t.jet_of = s;
+    return t;
+}
+
+std::optional<int> known_guidance(int weapon) {
+    if (weapon < 0) return std::nullopt;
+    return guidance_type(static_cast<uint32_t>(weapon));
+}
+
+void log_held_back(const net::WeaponLaunchMsg& m, const net::LaunchDecision& d) {
+    if (d.held_back < 0) return;
+    char flyer[24] = "the host flies it";
+    if (d.flyer != 0) std::snprintf(flyer, sizeof(flyer), "client %u flies it", static_cast<unsigned>(d.flyer));
+    LOG("weapons: launch %u of peer %u (%s) held back from client %d: it is aimed at that pilot's jet and the pilot is "
+        "away; %s",
+        static_cast<unsigned>(m.seq), static_cast<unsigned>(m.peer), m.weapon, d.held_back + 1, flyer);
+}
+
 net::AiLaunchGate g_ai_gate;
 uint64_t g_ai_sent = 0, g_ai_send_fail = 0, g_ai_of_avatar = 0;
 
@@ -530,7 +557,7 @@ void send_ai_launch(const Released& r, void* missile) {
     for (int s = 0; n && s < net::kMaxClients; ++s) {
         // A parked pilot has no avatar slot, but the jet is still theirs.
         const bool its_jet = r.target_id != 0xffffffffu && host_client_jet_id(s) == r.target_id;
-        if (!net::ai_launch_goes_to(r.guided, its_jet, s != at)) {
+        if (!net::launch_goes_to(r.guided, its_jet, s != at)) {
             away = true;
             continue;
         }
@@ -678,10 +705,16 @@ void weapons_on_release(void* missile) {
     if (client && r.guided)
         missile_blast_note_own(missile, m.seq,
                                net::launch_pilot_decides(m, guidance_type(wid >= 0 ? static_cast<uint32_t>(wid) : 0xffffffffu)));
-    const int at = host && target ? host_avatar_slot(target) : -1;
+    const net::LaunchDecision decision =
+        host ? net::decide_launch(m, known_guidance(wid), launch_target(target, r.target_id)) : net::LaunchDecision{};
+    const int at = decision.target_client;
     uint8_t buf[sizeof(m)];
     const size_t n = net::encode(m, buf, sizeof(buf));
-    const bool ok = n && (host ? host_world_send_all(buf, n) : client_world_send(buf, n));
+    int sent = 0, failed = 0;
+    for (int s = 0; host && n && s < net::kMaxClients; ++s)
+        if (host_client_active(s) && decision.goes_to(s)) ++(host_world_send_to(s, buf, n, true) ? sent : failed);
+    const bool ok = n && (host ? net::launch_went_out(sent, failed) : client_world_send(buf, n));
+    log_held_back(m, decision);
     const uint32_t uwid = wid >= 0 ? static_cast<uint32_t>(wid) : 0xffffffffu;
     const bool decides = net::launch_pilot_decides(m, guidance_type(uwid));
     const net::MissileSide side = net::launch_side(
@@ -695,13 +728,14 @@ void weapons_on_release(void* missile) {
     if (!stays_live) set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
     const uint16_t peer = host ? 0 : client_peer_id();  // the number the others get: the host sets it from the connection
     if (host && side != net::MissileSide::None)
-        missile_end_note_flyer({peer, m.seq}, static_cast<uint16_t>(at >= 0 ? at + 1 : 0));
+        missile_end_note_flyer({peer, m.seq}, decision.flyer);
     missile_end_note(side, missile, {peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
     const uint64_t c = ok ? ++g_sent : ++g_send_fail;
     if (log_milestone(c) || r.guided)
         LOG("weapons: launch %u %s: %s%s at %s%03u.%02u from station %d%s%s; Weapon Effectiveness %d, %s",
             static_cast<unsigned>(m.seq),
-            ok ? "sent" : "NOT sent (queue full)", r.name, r.guided ? " (guided)" : "",
+            !ok ? "NOT sent (queue full)" : host && !sent ? "not sent (no one else to send it to)" : "sent",
+            r.name, r.guided ? " (guided)" : "",
             target_text(m).text, static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b),
             static_cast<int>(station),
             no_key ? "; its target has no mission key, so the others get none" : "",
@@ -800,25 +834,9 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
             sp == 0 ? s.live ? "live here (it is aimed at us)" : "shown" : sp == 1 ? "spawn refused" : "spawn FAULTED");
 }
 
-// The peer that flies the real missile of a launch, by the host's own data for the weapon.
-uint16_t host_flyer(const net::WeaponLaunchMsg& m, int guidance) {
-    const void* target =
-        m.target_kind ? world_object_of_key(m.target_kind, m.target_a, m.target_b, nullptr) : nullptr;
-    return net::launch_flyer(m, guidance, target ? host_avatar_slot(target) : -1);
-}
-
-// The host notes who flies a client's launch, before it can be queued or relayed.
-void note_client_flyer(const net::WeaponLaunchMsg& m) {
-    const int weapon = weapon_id_by_name(m.weapon);
-    if (weapon < 0) return;
-    const uint32_t id = static_cast<uint32_t>(weapon);
-    const int guidance = guidance_type(id);
-    if (net::launch_end_sent(guidance != 0, data_type_of(id)))
-        missile_end_note_flyer({m.peer, m.seq}, host_flyer(m, guidance));
-}
-
-// Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy.
-void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
+// Replays one launch now: the avatar's own fire and, where the plan says so, a spawned copy. On the host, decision
+// says who flies it; a client has none.
+void replay_launch(const net::WeaponLaunchMsg& m, double host_now, const net::LaunchDecision& decision) {
     const uintptr_t ao = ao_base(), mo = mo_base();
     if (!ao || !mo) return;
     uint32_t sid = 0;
@@ -835,12 +853,13 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
     uint32_t tid = 0xffffffffu;
     void* target = m.target_kind ? world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid) : nullptr;
     if (!target) tid = 0xffffffffu;
-    const bool guided = (m.flags & net::kLaunchGuided) != 0;
     const bool host = host_world_active();
-    const bool at_jet = target && (host ? host_avatar_slot(target) >= 0 : client_drives_object(target));
+    const bool guided = host ? decision.guided : (m.flags & net::kLaunchGuided) != 0;
+    const bool at_jet = target && (host ? decision.target_client >= 0 : client_drives_object(target));
     const bool searches = net::launch_searches(m, guidance_type(static_cast<uint32_t>(weapon)));
-    const net::LaunchRole role =
-        net::launch_role(guided, tid != 0xffffffffu && tid == player, host, target && !at_jet, searches);
+    const bool at_us = tid != 0xffffffffu && tid == player;
+    const net::LaunchRole role = host ? net::host_launch_role(decision, at_us, target != nullptr, searches)
+                                      : net::launch_role(guided, at_us, false, false, searches);
     const bool ballistic = starts_from_message(m.flags, guidance_type(static_cast<uint32_t>(weapon)));
     // Also for a live spawn: a guided store from a REMOTEOBJECT shooter only leaves the rail, so the avatar shows it.
     // A fired order replaces a request still waiting, so the release that one waited for will not come; a refused
@@ -890,7 +909,7 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now) {
                                   .data_type = s.data_type,
                                   .live = plan.live,
                                   .host = host,
-                                  .flyer = host ? host_flyer(m, s.guidance_type) : uint16_t{0}}),
+                                  .flyer = decision.flyer}),
                 made, {m.peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
         if (sp == 0 && plan.live && net::needs_radar(s.guidance_type)) radar_missile_note(made, m.weapon);
         if (sp == 0 && ballistic) note_correction(m, "spawned copy", aged.age, aged.moved);
@@ -922,8 +941,19 @@ void weapons_ai_launches_reset() {
     g_ai_gate.reset();
 }
 
+net::LaunchDecision weapons_decide_launch(const net::WeaponLaunchMsg& m) {
+    const int weapon = weapon_id_by_name(m.weapon);
+    uint32_t tid = 0xffffffffu;
+    const void* target = m.target_kind ? world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid) : nullptr;
+    const net::LaunchDecision d = net::decide_launch(m, known_guidance(weapon), launch_target(target, tid));
+    if (weapon >= 0 && net::launch_end_sent(d.guided, data_type_of(static_cast<uint32_t>(weapon))))
+        missile_end_note_flyer({m.peer, m.seq}, d.flyer);
+    log_held_back(m, d);
+    return d;
+}
+
 // Every aircraft shooter's launches take turns, also those the avatar will not fire itself (a spawned copy only).
-void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
+void weapons_apply_launch(const uint8_t* data, size_t len, double host_now, const net::LaunchDecision& decision) {
     net::WeaponLaunchMsg m;
     if (net::decode(data, len, m) != net::Status::Ok) return;
     queue_check_epoch();
@@ -935,14 +965,13 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
             return;
         }
         hits_note_missile(-1, m);
-    } else {
-        note_client_flyer(m);
     }
     if (m.shooter_kind == static_cast<uint8_t>(net::KeyKind::Aircraft) && m.station < jet::kLoadoutStations) {
         uint32_t sid = 0;
         const void* shooter = world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, &sid);
         if (shooter && sid != world_player_id()) {
-            const LaunchQueue::Offer o = g_queue.offer(shooter, fire_requested(shooter), data, len, sim_game_time());
+            const LaunchQueue::Offer o =
+                g_queue.offer(shooter, fire_requested(shooter), data, len, sim_game_time(), decision);
             if (o == LaunchQueue::Offer::Queued) return;
             if (o == LaunchQueue::Offer::Full && log_milestone(++g_queue_full))
                 LOG("weapons: launch queue full (%llu so far); launch %u of peer %u replayed at once",
@@ -950,7 +979,7 @@ void weapons_apply_launch(const uint8_t* data, size_t len, double host_now) {
                     static_cast<unsigned>(m.peer));
         }
     }
-    replay_launch(m, host_now);
+    replay_launch(m, host_now, decision);
 }
 
 void weapons_launch_tick(double host_now) {
@@ -961,7 +990,7 @@ void weapons_launch_tick(double host_now) {
         net::WeaponLaunchMsg m;
         if (net::decode(q.data, q.len, m) != net::Status::Ok) return;
         if (world_object_of_key(m.shooter_kind, m.shooter_a, m.shooter_b, nullptr) != q.avatar) return;
-        replay_launch(m, host_now);
+        replay_launch(m, host_now, q.decision);
     });
 }
 

@@ -27,12 +27,6 @@ inline bool ai_launch_stays_live(bool guided, bool target_is_client_jet, bool se
     return !(guided && target_is_client_jet && sent);
 }
 
-/// <summary>Whether a client gets the launch: not a pilot who is away (paused) and whose own jet it is aimed at. The host's
-/// missile stays live then, and that PC would fly a second one when the pilot is back.</summary>
-inline bool ai_launch_goes_to(bool guided, bool at_its_jet, bool away) {
-    return !(guided && at_its_jet && away);
-}
-
 class AiLaunchGate {
 public:
     /// <param name="now">Game seconds.</param>
