@@ -18,7 +18,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 
-# Parses a "  [FAIL] text  {group: G; file.cpp:N; t=1.2 s[; after the root cause above]}" line from
+# Parses a "  [FAIL] text  {group: G; file.cpp:N; t=1.2 s[; after the root cause above][; repeat: --group "name"]}" line from
 # tests/net_tests.cpp. The key is group + file:line, so measured values in the text do not split one check.
 # Returns $null for other lines. Numbers in the text are replaced by '#' and returned in Values.
 function Read-FailLine([string]$Line) {
@@ -41,7 +41,7 @@ if ($SelfTest) {
     $lines = @(
         '  [FAIL] snapshot p95 0.575 m under 0.5  {group: puppet; net_tests.cpp:5301; t=12.3 s}',
         '  [FAIL] snapshot p95 0.588 m under 0.5  {group: puppet; net_tests.cpp:5301; t=40.0 s; after the root cause above}',
-        '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s}',
+        '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s; repeat: --group "lobby_loopback_tests"}',
         '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)',
         '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line')
     $parsed = @($lines | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
