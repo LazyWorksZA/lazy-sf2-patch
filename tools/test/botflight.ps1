@@ -231,7 +231,11 @@ try {
             Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
                 ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
         }
-        $steps['restore the state (game-state.ps1 restore)'] = { & $state restore -From "$Out\state" | Select-Object -Last 4 }
+        $steps['restore the state (game-state.ps1 restore)'] = {
+            $global:LASTEXITCODE = 0
+            & $state restore -From "$Out\state" | Select-Object -Last 4
+            if ($LASTEXITCODE) { throw "not everything is back; the saved files are in $Out\state" }
+        }
     }
     if ($ours -and $Lease) { $steps['release the lease'] = { & $queue.Release } }
     Invoke-EachStep $steps -Failed ([ref]$failed)
