@@ -1,5 +1,5 @@
 #pragma once
-// Which of the AI's weapon releases the host sends to the joined pilots.
+// Which of the AI's weapon releases the host sends to the joined pilots, and who does not get a launch (a player's too).
 #include <cmath>
 #include <cstdint>
 
@@ -27,9 +27,9 @@ inline bool ai_launch_stays_live(bool guided, bool target_is_client_jet, bool se
     return !(guided && target_is_client_jet && sent);
 }
 
-/// <summary>Whether a client gets the launch: not a pilot who is away (paused) and whose own jet it is aimed at. The host's
+/// <summary>Whether a client gets a launch, the AI's or a player's: not a pilot who is away (paused) and whose own jet it is aimed at. The host's
 /// missile stays live then, and that PC would fly a second one when the pilot is back.</summary>
-inline bool ai_launch_goes_to(bool guided, bool at_its_jet, bool away) {
+inline bool launch_goes_to(bool guided, bool at_its_jet, bool away) {
     return !(guided && at_its_jet && away);
 }
 

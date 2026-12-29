@@ -709,9 +709,11 @@ void handle_message(const HostEvent& e, void* player, double now) {
             weapons_stamp_host_launch(wl);
             uint8_t launch[sizeof(wl)];
             const size_t len = net::encode(wl, launch, sizeof(launch));
-            weapons_apply_launch(launch, len, now);
+            const net::LaunchDecision decision = weapons_decide_launch(wl);
+            weapons_apply_launch(launch, len, now, decision);
             for (int s = 0; s < net::kMaxClients; ++s)
-                if (s != slot && g_av[s].active && !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, launch, len, true))
+                if (s != slot && g_av[s].active && decision.goes_to(s) &&
+                    !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, launch, len, true))
                     g_world_behind[s] = true;
         }
         return;

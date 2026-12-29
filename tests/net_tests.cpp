@@ -60,6 +60,7 @@
 #include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/radar_follow.h"
+#include "net/launch_decision.h"
 #include "net/missile_path.h"
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
@@ -9586,9 +9587,9 @@ void ai_launch_tests() {
             right = right && ai_launch_stays_live(guided, at_client, sent) == !(guided && at_client && sent);
         }
         expect(right, "ai launch: ours does no damage only when it is guided, aimed at a client's jet and was sent to it");
-        expect(!ai_launch_goes_to(true, true, true), "ai launch: a pilot who is away does not get the missile at their own jet");
-        expect(ai_launch_goes_to(true, true, false) && ai_launch_goes_to(true, false, true) &&
-                   ai_launch_goes_to(false, true, true),
+        expect(!launch_goes_to(true, true, true), "ai launch: a pilot who is away does not get the missile at their own jet");
+        expect(launch_goes_to(true, true, false) && launch_goes_to(true, false, true) &&
+                   launch_goes_to(false, true, true),
                "ai launch: every other launch goes to every pilot");
     }
     {
@@ -9690,6 +9691,70 @@ void missile_end_flyer_tests() {
     m.target_kind = 0;
     expect(launch_flyer(m, 1, -1) == 3, "missile end: no target, the pilot");
     expect(launch_flyer(m, 9, -1) == 0, "missile end: an anti-radiation missile that searches, the host");
+}
+
+void launch_decision_tests() {
+    // The shooter: the pilot in slot 2 (peer 3), or the host's own player (peer 0). The target is an aircraft.
+    for (const uint16_t peer : {uint16_t{3}, uint16_t{0}}) {
+        const std::string who = peer ? "launch decision, a joined pilot's: " : "launch decision, the host's own: ";
+        WeaponLaunchMsg m{};
+        m.peer = peer;
+        m.flags = kLaunchGuided;
+        m.target_kind = 1;
+        const LaunchDecision parked = decide_launch(m, 4, {.avatar = -1, .jet_of = 0});
+        expect(parked.flyer == 0 && !parked.goes_to(0) && parked.goes_to(1) && parked.goes_to(3),
+               (who + "at a parked pilot, the host flies it and only that pilot does not get it").c_str());
+        const LaunchDecision here = decide_launch(m, 4, {.avatar = 0, .jet_of = 0});
+        expect(here.flyer == 1 && here.goes_to(0) && here.goes_to(1),
+               (who + "at a pilot who is not parked, that pilot flies it and everyone gets it").c_str());
+        const LaunchDecision ai = decide_launch(m, 4, {});
+        expect(ai.flyer == 0 && ai.goes_to(0) && ai.goes_to(1), (who + "at an AI object, the host flies it").c_str());
+        WeaponLaunchMsg none = m;
+        none.target_kind = 0;
+        const LaunchDecision free = decide_launch(none, 4, {});
+        expect(free.flyer == peer && free.goes_to(0) && free.goes_to(1), (who + "without a target, the shooter flies it").c_str());
+        const LaunchDecision bomb = decide_launch(m, 0, {.avatar = -1, .jet_of = 0});
+        expect(!bomb.guided && bomb.goes_to(0), (who + "an unguided weapon at a parked pilot goes to everyone, whatever the flag says").c_str());
+        WeaponLaunchMsg clear = m;
+        clear.flags = 0;
+        const LaunchDecision unflagged = decide_launch(clear, 4, {.avatar = -1, .jet_of = 0});
+        expect(unflagged.guided && !unflagged.goes_to(0), (who + "a guided one is held back also without the sender's flag").c_str());
+        const LaunchDecision unknown = decide_launch(m, std::nullopt, {.avatar = -1, .jet_of = 0});
+        expect(!unknown.guided && unknown.goes_to(0), (who + "a weapon the host does not know goes to everyone").c_str());
+    }
+    expect(launch_went_out(1, 0) && launch_went_out(1, 1) && !launch_went_out(0, 1),
+           "launch decision: the host's own went out if one client took it");
+    expect(launch_went_out(0, 0), "launch decision: ... and held back from the only client is not a failure");
+}
+
+// The target parks or returns while the launch waits behind another one of the same jet.
+void launch_decision_queue_tests() {
+    using LazyWorks::SF2Patch::hooks::LaunchQueue;
+    using LazyWorks::SF2Patch::hooks::QueuedLaunch;
+    WeaponLaunchMsg m{};
+    m.peer = 3;
+    m.flags = kLaunchGuided;
+    m.target_kind = 1;
+    const auto replayed = [&](const LaunchTarget& on_arrival) {
+        LaunchQueue q;
+        int jet = 0;
+        uint8_t buf[sizeof(m)];
+        const size_t n = encode(m, buf, sizeof(buf));
+        q.ordered(&jet, 10.0);
+        LaunchDecision out;
+        const bool queued =
+            q.offer(&jet, true, buf, n, 10.0, decide_launch(m, 4, on_arrival)) == LaunchQueue::Offer::Queued;
+        q.tick(10.2, [](const void*) { return false; }, [&](const QueuedLaunch& l) { out = l.decision; });
+        expect(queued && out.guided, "launch decision: the launch waited, and has its decision");
+        return out;
+    };
+    const LaunchDecision returned = replayed({.avatar = -1, .jet_of = 0});
+    expect(returned.flyer == 0 && !returned.goes_to(0) &&
+               host_launch_role(returned, false, true, false) == LaunchRole::LiveSpawn,
+           "launch decision: the target returns while it waits: the host still flies it");
+    const LaunchDecision parked = replayed({.avatar = 0, .jet_of = 0});
+    expect(parked.flyer == 1 && parked.goes_to(0) && host_launch_role(parked, false, true, false) == LaunchRole::Visual,
+           "launch decision: the target parks while it waits: its pilot still flies it, the host shows a copy");
 }
 
 void missile_end_host_record_tests() {
@@ -10207,6 +10272,8 @@ void missile_end_tests() {
     tprintf("the end of a guided missile\n");
     missile_end_wire_tests();
     missile_end_flyer_tests();
+    launch_decision_tests();
+    launch_decision_queue_tests();
     missile_end_host_record_tests();
     missile_end_flown_tests();
     missile_end_copy_tests();
