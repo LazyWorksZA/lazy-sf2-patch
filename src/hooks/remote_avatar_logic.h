@@ -225,6 +225,47 @@ inline size_t pick_avatar(const AvatarCandidate* list, size_t n, const char* wan
     return p.found() ? p.index() : n;
 }
 
+/// <summary>The entry that is the player: own (the jet we fly) if it is listed, else the last one flagged; n if none.</summary>
+template <typename L>
+size_t avatar_player(const L* list, size_t n, const void* own) {
+    size_t player = n;
+    for (size_t i = 0; i < n; ++i) {
+        if (list[i].obj == own) return i;
+        if (list[i].is_player) player = i;
+    }
+    return player;
+}
+
+/// <summary>
+/// The choice from a LiveAircraft-like list: prefer (a seat's aircraft) if it is listed, free and not the player's,
+/// else the picker's. read_pos(entry, double[3]) gives a position; distances are from ref. Index, or n if none.
+/// </summary>
+template <typename L, typename ReadPos>
+size_t choose_avatar(const L* list, size_t n, const void* own, const void* prefer, const char* want_type,
+                     const AvatarHandle* taken, int n_taken, const double ref[3], ReadPos&& read_pos, AvatarRank* rank) {
+    *rank = AvatarRank{};
+    for (size_t i = 0; prefer && i < n; ++i)
+        if (list[i].obj == prefer && !list[i].is_player && list[i].obj != own &&
+            !avatar_logic::is_taken(taken, n_taken, list[i].obj, list[i].seq)) {
+            rank->tier = AvatarTier::Wingman;
+            rank->seq = list[i].seq;
+            rank->nearby = true;
+            return i;
+        }
+    const size_t player = avatar_player(list, n, own);
+    AvatarPicker picker(player < n ? list[player].name : nullptr, want_type);
+    for (size_t i = 0; i < n; ++i) {
+        double p[3];
+        read_pos(list[i], p);
+        AvatarCandidate c = avatar_candidate(list[i], p, ref, taken, n_taken);
+        c.is_player = c.is_player || list[i].obj == own;
+        picker.offer(i, c);
+    }
+    if (!picker.found()) return n;
+    *rank = picker.best();
+    return picker.index();
+}
+
 inline const char* tier_name(AvatarTier t) {
     switch (t) {
         case AvatarTier::Wingman: return "the player's wingman (first free slot of the flight)";

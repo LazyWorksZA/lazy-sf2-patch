@@ -24,11 +24,16 @@ void obj_write(void* obj, size_t off, const T* in, size_t n) {
 
 /// <summary>What to take: the remote player's aircraft type, and where to put the avatar (world metres, radians, m/s).</summary>
 struct AvatarPick {
+    /// <summary>No default, so that a caller that leaves the seat out does not compile.</summary>
+    struct Seat {
+        const void* jet;
+        Seat(const void* seat_jet) : jet(seat_jet) {}
+    };
     const char* want_type;
     const double place[3];
     float heading;
     float vel[3];
-    const void* prefer = nullptr;  // take this aircraft if it is live and free (a shared world's seat), else pick
+    Seat seat;  // take this aircraft if it is live and free (a shared world's seat), else pick
 };
 
 /// <summary>What avatar_take chose, for the caller's log line.</summary>

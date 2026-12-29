@@ -11385,6 +11385,39 @@ void remote_avatar_tests() {
         expect(same && perms == 720, "pick: the choice does not depend on the list order (720 orders)");
     }
 
+    // The whole choice from the game's list: a pilot's own seat aircraft first, if it is there and free.
+    {
+        struct Jet {
+            const void* obj;
+            const wchar_t* name;
+            const char* type_name;
+            unsigned long long seq;
+            AircraftSide side;
+            bool is_player;
+            double x;
+        };
+        int o[5] = {};
+        const Jet jets[] = {
+            {&o[0], L"DENVER 11", "F-105D", 1, F, true, 0},
+            {&o[1], L"DENVER 12", "F-105D", 2, F, false, 10},
+            {&o[2], L"DENVER 13", "F-105D", 3, F, false, 90000},
+            {&o[3], L"COLT 11", "F-105D", 4, F, false, 20},
+        };
+        const double at[3] = {};
+        const auto pos = [](const Jet& j, double p[3]) { p[0] = j.x, p[1] = p[2] = 0; };
+        const auto choose = [&](const void* prefer, const void* own, const std::vector<AvatarHandle>& held) {
+            return choose_avatar(jets, 4, own, prefer, "F-105D", held.data(), static_cast<int>(held.size()), at, pos, &r);
+        };
+        expect(choose(nullptr, &o[0], {}) == 1, "choose: without a seat, my #2");
+        expect(choose(&o[2], &o[0], {}) == 2 && r.tier == AvatarTier::Wingman && r.nearby,
+               "choose: a pilot back from a pause gets their seat's jet, not a nearer wingman");
+        expect(choose(&o[2], &o[0], {{&o[2], 3}}) == 1, "choose: the seat's jet is held by another pilot -> my #2");
+        expect(choose(&o[2], &o[0], {{&o[2], 99}}) == 2, "choose: a handle of an older jet at the same address does not hold it");
+        expect(choose(&o[4], &o[0], {}) == 1, "choose: the seat's jet is gone -> my #2");
+        expect(choose(&o[0], &o[0], {}) == 1, "choose: never the player's jet, also as the seat");
+        expect(choose(&o[2], &o[2], {}) == 1, "choose: never our own jet, also when the game does not flag it as the player");
+    }
+
     // A second flight with the same callsign (DENVER 21-24) is not the player's flight.
     {
         const AvatarCandidate two[] = {

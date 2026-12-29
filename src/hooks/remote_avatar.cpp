@@ -57,50 +57,22 @@ struct TakeCtx {
 
 void take_cb(const LiveAircraft* list, size_t n, void* vctx) {  // under the shared lock: no logging, no allocation
     auto& c = *static_cast<TakeCtx*>(vctx);
-    const LiveAircraft* player = nullptr;
-    for (size_t i = 0; i < n; ++i) {
-        if (list[i].obj == c.own) {
-            if (!list[i].is_player) c.own_unflagged = true;
-            player = &list[i];
-            break;
-        }
-        if (list[i].is_player) player = &list[i];
-    }
+    const size_t player = avatar_player(list, n, c.own);
+    c.own_unflagged = player < n && !list[player].is_player;
     // Distances from where the avatar goes (the join position on the host, the remote's State on the client); from the
     // player only if the placement is not a finite position.
     double ref[3];
     const double* pl = c.pick->place;
-    if ((std::isfinite(pl[0]) && std::isfinite(pl[1]) && std::isfinite(pl[2])) || !player) {
+    if ((std::isfinite(pl[0]) && std::isfinite(pl[1]) && std::isfinite(pl[2])) || player == n) {
         std::memcpy(ref, pl, sizeof(ref));
     } else {
-        obj_read(player->obj, kOffPos, ref, 3);
+        obj_read(list[player].obj, kOffPos, ref, 3);
     }
-    size_t chosen = n;
     AvatarRank rank;
-    if (c.pick->prefer) {
-        for (size_t i = 0; i < n && chosen == n; ++i)
-            if (list[i].obj == c.pick->prefer && !list[i].is_player && list[i].obj != c.own &&
-                !avatar_logic::is_taken(c.taken, c.n_taken, list[i].obj, list[i].seq))
-                chosen = i;
-        if (chosen < n) {
-            rank.tier = AvatarTier::Wingman;
-            rank.seq = list[chosen].seq;
-            rank.nearby = true;
-        }
-    }
-    if (chosen == n) {
-        AvatarPicker picker(player ? player->name : nullptr, c.pick->want_type);
-        for (size_t i = 0; i < n; ++i) {
-            double p[3];
-            obj_read(list[i].obj, kOffPos, p, 3);
-            LiveAircraft a = list[i];
-            if (a.obj == c.own) a.is_player = true;
-            picker.offer(i, avatar_candidate(a, p, ref, c.taken, c.n_taken));
-        }
-        if (!picker.found()) return;
-        chosen = picker.index();
-        rank = picker.best();
-    }
+    const auto read_pos = [](const LiveAircraft& a, double p[3]) { obj_read(a.obj, kOffPos, p, 3); };
+    const size_t chosen = choose_avatar(list, n, c.own, c.pick->seat.jet, c.pick->want_type, c.taken, c.n_taken, ref,
+                                        read_pos, &rank);
+    if (chosen == n) return;
     const LiveAircraft& a = list[chosen];
     c.found = true;
     c.obj = a.obj;

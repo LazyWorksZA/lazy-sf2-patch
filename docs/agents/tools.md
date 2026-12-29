@@ -15,6 +15,7 @@ The reverse-engineering and test tools, and what each is for.
 | `tools/test/botflight.ps1` | Joins the game to a bot host and flies a list of runs: saves and restores the player's state, takes screenshots, records sound, and stops at the first flight whose log fails `flight_log.py`. Sends input to the desktop. |
 | `tools/test/flight_log.py` | Fails on lines in `lazysf2.log` that mean a multiplayer flight tested nothing: refused keys, dropped states, refused radars, errors, and with `--bot-options` a bot jet that slept. |
 | `tools/test/flight_compare.py` | Contact sheets of a `botflight.ps1` run, and what looks or sounds different while the bot's switch is on. |
+| `tools/test/break_check.py` | Shows that new net tests can fail, when they passed at once: breaks the code as a JSON file says, one break at a time, names the checks each break turns red and those that never went red, and restores the files. No input, no game. |
 | `tools/test/acmi_jitter.py` | Lists the aircraft in a Tacview recording, or measures how smoothly given aircraft move (jumps over 15 g per minute). For remote-jet jitter (see `net-triage`). No input, no game. |
 | `tools/gen_winmm_proxy.py` | Regenerates `src/proxy/winmm.def` and `winmm_exports.inc` from the system `winmm.dll`. |
 
