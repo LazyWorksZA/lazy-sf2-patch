@@ -26,6 +26,22 @@ int engine_count(const BYTE* o) {
     return n < 0 ? 0 : n > 8 ? 8 : n;
 }
 
+constexpr int kGunPlaces = 256;  // a gun's place goes on the wire in one byte
+
+// The input channel (12 or 13) that fires this system, 0 if it is no such fixed gun. SEH only.
+int gun_channel(const SysRef& s) {
+    if (s.vt == 0 || jet::sys_kind(s.vt, nullptr) != jet::SysKind::FixedGun) return 0;
+    __try {
+        const BYTE* data = *reinterpret_cast<const BYTE* const*>(s.sys + jet::kGunData);
+        if (!data) return 0;
+        int32_t channel = 0;
+        std::memcpy(&channel, data + jet::kGunDataInput, 4);
+        return channel == jet::kInputGun1 || channel == jet::kInputGun2 ? channel : 0;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return 0;
+    }
+}
+
 }  // namespace
 
 int jet_list_systems(void* obj, uintptr_t ao, SysRef* out, int max) {
@@ -56,6 +72,51 @@ int jet_list_systems(void* obj, uintptr_t ao, SysRef* out, int max) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
     }
     return k;
+}
+
+int jet_read_guns_at(void* obj, uintptr_t ao, GunRef* out, int max) {
+    SysRef sys[kGunPlaces];
+    const int n = jet_list_systems(obj, ao, sys, kGunPlaces);
+    int k = 0;
+    for (int i = 0; i < n && k < max; ++i) {
+        if (!gun_channel(sys[i])) continue;
+        __try {
+            int32_t working = 0;
+            std::memcpy(&working, sys[i].sys + jet::kSysWorking, 4);
+            out[k] = {static_cast<uint8_t>(i), working && (sys[i].sys[jet::kGunBits] & 1)};
+            ++k;
+        } __except (EXCEPTION_EXECUTE_HANDLER) {
+        }
+    }
+    return k;
+}
+
+int jet_fire_guns_at(void* obj, uintptr_t ao, const uint8_t* guns, int n) {
+    if (!ao || !obj) return -1;
+    SysRef sys[kGunPlaces];
+    const int places = jet_list_systems(obj, ao, sys, kGunPlaces);
+    int found = 0;
+    __try {
+        float* in = *reinterpret_cast<float* const*>(static_cast<BYTE*>(obj) + jet::kInputs);
+        if (!in) return -1;
+        bool first = false, second = false;
+        for (int i = 0; i < n; ++i) {
+            if (guns[i] >= places) continue;
+            const SysRef& s = sys[guns[i]];
+            const int channel = gun_channel(s);
+            if (!channel) continue;
+            ++found;
+            (channel == jet::kInputGun1 ? first : second) = true;
+            int16_t rounds = 0;
+            std::memcpy(&rounds, s.sys + jet::kGunRounds, 2);
+            if (rounds < kGunRoundsHeld) std::memcpy(s.sys + jet::kGunRounds, &kGunRoundsHeld, 2);
+        }
+        in[jet::kInputGun1] = first ? 1.0f : 0.0f;
+        in[jet::kInputGun2] = second ? 1.0f : 0.0f;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return -1;
+    }
+    return found;
 }
 
 bool jet_read_controls_at(const void* obj, uintptr_t ao, JetControls* out) {

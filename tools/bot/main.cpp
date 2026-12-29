@@ -38,6 +38,7 @@ void usage() {
         "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z] [--launch-end AFTER_S,KIND,X,Y,Z]\n"
         "            [--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S] [--launch-hit SPEED,MISS_M]]\n"
         "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
+        "            [--gun-fire K,A,B,GUN ...]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
@@ -47,6 +48,7 @@ void usage() {
         "            [--launch-end AFTER_S,KIND,X,Y,Z] [--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S]\n"
         "            [--launch-hit SPEED,MISS_M]]\n"
         "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
+        "            [--gun-fire K,A,B,GUN ...]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S\n"
@@ -111,6 +113,8 @@ void usage() {
         "--radar-mode K,A,B,MODE (--serve, --serve-lobby; up to 4 times) sets the radar of object K,A,B (K: A, G or P)\n"
         "to MODE (1 search, 2 track, 3 lock, 4 launch) every 10 s, at the client's jet (mode 1: no target), and 5 s\n"
         "later to off.\n"
+        "--gun-fire K,A,B,GUN (--serve, --serve-lobby; up to 4 times) fires that gun of object K,A,B (GUN 0 to 255: its\n"
+        "place in the object's systems) for 5 s every 10 s, at the client's jet.\n"
         "--jet-lock HOLD|SECONDS (--serve, --serve-lobby) locks the radar of the bot's jet on the client's seat from the\n"
         "Welcome on. SECONDS (under the --launch period less 3 s) drops the lock that long after each --launch and has it\n"
         "back 3 s before the next one. The\n"
@@ -452,7 +456,7 @@ int main(int argc, char** argv) {
                                                  "--duration", "--loss",   "--jitter", "--config", "--gear",   "--log",      "--lag",
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
-                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--radar-mode", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
+                                                 "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--radar-mode", "--gun-fire", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
                                                  "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use", "--jet-lock", "--radar-lock", "--launch-end", "--launch-path", "--launch-hit"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
@@ -645,6 +649,10 @@ int main(int argc, char** argv) {
             bot::RadarScript r;
             ok = bot::parse_radar_mode(v, &r);
             if (ok) scfg.radar.push_back(r);
+        } else if (a == "--gun-fire" && (v = val())) {
+            bot::GunScript g;
+            ok = bot::parse_gun_fire(v, &g);
+            if (ok) scfg.gun_fire.push_back(g);
         } else if (a == "--launch-from" && (v = val())) {
             launch.from = v;
         } else if (a == "--seat-state") {
@@ -762,6 +770,11 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (const char* why = bot::radar_mode_error(scfg.radar.size(), serve)) {
+        std::printf("%s\n", why);
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::gun_fire_error(scfg.gun_fire.size(), serve)) {
         std::printf("%s\n", why);
         usage();
         return 1;

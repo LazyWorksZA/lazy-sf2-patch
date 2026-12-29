@@ -219,9 +219,11 @@ void end_session(const char* why) {
     g_stream->close(false);  // the writer thread drains, flushes and closes the file
     if (g_session) {
         missile_end_session_over();
+        gun_states_hand_back();  // before the AI gets the world back: no gun must hang when the connection is lost
         world_client_session_end();
         world_avatar_session_reset();
         radar_states_reset();  // not at the first Welcome: the host's full list can arrive before it is handled
+        gun_states_reset();
     }
     g_session = false;
     g_join_deferred = false;
@@ -847,8 +849,10 @@ void pump_world() {
     for (int round = 0; round < 4; ++round) {
         const size_t n = g_core->poll_world(buf, 16);
         for (size_t i = 0; i < n; ++i) {
-            // After our Bye: the old session's radar states must not reach the next flight's radars.
-            if (g_leaving && net::peek_world_type(buf[i].data, buf[i].len) == static_cast<uint8_t>(net::WorldType::RadarStates))
+            // After our Bye: the old session's radar and gun states must not reach the next flight's aircraft.
+            const uint8_t wt = net::peek_world_type(buf[i].data, buf[i].len);
+            if (g_leaving && (wt == static_cast<uint8_t>(net::WorldType::RadarStates) ||
+                              wt == static_cast<uint8_t>(net::WorldType::GunStates)))
                 continue;
             world_client_apply(buf[i].data, buf[i].len, g_now);
         }
@@ -862,6 +866,7 @@ void on_clock(float /*dt*/) {
     const double wall = ClientCore::wall_now();
     world_client_hand_back_tick();
     radar_states_client_tick(sim_game_time());
+    gun_states_client_tick(sim_game_time());
     // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
     // first, so only aircraft that still exist get their flags written.
     if (sim_player_change_epoch() != g_epoch) {

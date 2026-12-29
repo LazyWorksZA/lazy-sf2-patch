@@ -57,11 +57,25 @@ struct SysRef {
 /// <summary>The aircraft's systems in component order (at most max); SEH-guarded, stale pointers are skipped.</summary>
 int jet_list_systems(void* obj, uintptr_t ao, SysRef* out, int max);
 
+struct GunRef {
+    uint8_t gun;  // its place in jet_list_systems
+    bool firing;
+};
+/// <summary>The fixed guns that input 12 or 13 fires (places above 255 left out); returns how many.</summary>
+int jet_read_guns(void* obj, GunRef* out, int max);
+inline constexpr int16_t kGunRoundsHeld = 100;
+/// <summary>Input 12 and 13 to 1 or 0, so that exactly the channels of these guns are on; each of these guns gets at least
+/// kGunRoundsHeld rounds. Returns how many of the guns are fixed guns here, or -1 when the inputs are not readable.
+/// </summary>
+int jet_fire_guns(void* obj, const uint8_t* guns, int n);
+
 // The same with AircraftObject's base given (jet_mirror_core.cpp, no logging), so the tests can use a fake aircraft.
 bool jet_read_controls_at(const void* obj, uintptr_t ao, JetControls* out);
 JetWriteResult jet_write_controls_at(void* obj, uintptr_t ao, const JetControls& c, bool inputs);
 bool jet_takeover_at(void* obj, uintptr_t ao, JetControls* taken);
 bool jet_read_axes_at(const void* obj, uintptr_t ao, JetAxes* out);
 bool jet_write_axes_at(void* obj, uintptr_t ao, const JetAxes& a);
+int jet_read_guns_at(void* obj, uintptr_t ao, GunRef* out, int max);
+int jet_fire_guns_at(void* obj, uintptr_t ao, const uint8_t* guns, int n);
 
 }  // namespace LazyWorks::SF2Patch::hooks

@@ -374,6 +374,8 @@ void ClientCore::run() {
         LogEntryMsg lem;
         RadarStatesHead rsh;
         const RadarStateRec* rsr = nullptr;
+        GunStatesHead gsh;
+        const GunStateRec* gsr = nullptr;
         MissilePathHead mph;
         const MissilePathRec* mpr = nullptr;
         const bool ok =
@@ -413,7 +415,9 @@ void ClientCore::run() {
                         (wt == static_cast<uint8_t>(WorldType::LogEntry) && channel == kChannelReliable &&
                          decode(data, len, lem) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::RadarStates) && channel == kChannelReliable &&
-                         decode_radar_states(data, len, rsh, &rsr) == Status::Ok);
+                         decode_radar_states(data, len, rsh, &rsr) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::GunStates) && channel == kChannelReliable &&
+                         decode_gun_states(data, len, gsh, &gsr) == Status::Ok);
         if (!ok) return drop(n_format_);
         if (!welcomed || len > sizeof(WorldPacket::data)) return drop(n_state_);
         // Reliable world messages (events, jet states) are never dropped: they share the events ring.

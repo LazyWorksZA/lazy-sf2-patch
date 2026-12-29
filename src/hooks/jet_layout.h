@@ -36,6 +36,8 @@ inline constexpr uint32_t kRvaEngSetRunning = 0x388e0;  // thiscall(short), writ
 // AircraftFuelTankClass, AircraftFixedGunClass, AircraftDecoyDispenserClass.
 inline constexpr size_t kTankFuel = 0x44, kTankFire = 0x3c, kTankExternal = 0x56;
 inline constexpr size_t kGunBits = 0x38, kGunBurst = 0x3c, kGunRounds = 0x3e, kGunReloads = 0x60;
+// A gun's data: at +kGunData of the system (add), and in it the input channel that fires the gun.
+inline constexpr size_t kGunData = 0x2c, kGunDataInput = 0x11c;
 inline constexpr size_t kDispChaff = 0x30, kDispFlares = 0x32, kDispChaffDue = 0x38, kDispFlaresDue = 0x3a;
 // AircraftWeaponStationClass: data (+0x78 station id), its loadout entry, target id, full count.
 inline constexpr size_t kStaData = 0x2c, kStaEntry = 0x38, kStaTarget = 0x7c, kStaFull = 0x80;

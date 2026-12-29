@@ -47,6 +47,14 @@ class FlightLog(unittest.TestCase):
     def test_radar_refused(self):
         self.assertEqual(len(self.problems("1 [1] radar state: G 014.00 mode 3 at A 000.01: REFUSED (its class is not one we know)")), 1)
 
+    def test_gun_refused(self):
+        for line in ("1 [1] gun states: A 003.01 fires 1 guns: REFUSED (no fixed gun there; this jet's are 17, 18)",
+                     "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (it is a player's jet)"):
+            self.assertEqual(self.problems(line), [line])
+
+    def test_gun_set(self):
+        self.assertEqual(self.problems("1 [1] gun states: A 003.01 fires 2 guns: set"), [])
+
     def test_error_line(self):
         self.assertEqual(len(self.problems("1 [1] ERR something")), 1)
 

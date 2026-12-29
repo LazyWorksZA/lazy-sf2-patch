@@ -1646,6 +1646,7 @@ int start_mission(void* msn) {
     briefing_seat_restore("the flight starts");  // the host publishes the mission's own player flight
     base_wake_reset();
     radar_states_reset();
+    gun_states_reset();
     weapons_ai_launches_reset();
     kill_log_reset();
     Armed a;
@@ -3275,6 +3276,7 @@ void hand_world_back(const char* reason, const wchar_t* text, net::client_logic:
     const double now = static_cast<double>(GetTickCount64()) / 1000.0;
     if (now < g_hand_next_try) return;
     g_hand_next_try = now + 2.0;
+    gun_states_hand_back();  // all guns off before the AI gets the world back
     const int n = world_set_remote_all(false);
     if (n >= 0) radar_states_hand_back();  // the local AI starts from radars that are off
     if (n < 0) {
@@ -3343,6 +3345,7 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     }
     if (g_world_ended && (wt_in == static_cast<uint8_t>(net::WorldType::WorldStates) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::RadarStates) ||
+                          wt_in == static_cast<uint8_t>(net::WorldType::GunStates) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::WorldEvents) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::MissionClock) ||
                           wt_in == static_cast<uint8_t>(net::WorldType::SeatState) ||
@@ -3412,6 +3415,10 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
     }
     if (wt == static_cast<uint8_t>(net::WorldType::RadarStates)) {
         radar_states_apply(data, len);
+        return;
+    }
+    if (wt == static_cast<uint8_t>(net::WorldType::GunStates)) {
+        gun_states_apply(data, len);
         return;
     }
     if (wt == static_cast<uint8_t>(net::WorldType::WeaponLaunch)) {

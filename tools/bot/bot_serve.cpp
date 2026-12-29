@@ -731,6 +731,33 @@ struct Serve {
                 r[i].target_kind ? " at the client's jet" : radar_on && r[i].mode > 1 ? " (the client has no seat)" : "");
     }
 
+    // --gun-fire: each gun fires at every gun_every s from the client's Welcome, and stops gun_for s later.
+    double gun_next = -1;
+    bool gun_on = false;
+    void gun_tick() {
+        if (!c.on) {
+            gun_next = -1;
+            return;
+        }
+        if (gun_next < 0) {
+            gun_next = host_t + cfg.gun_every;
+            gun_on = false;
+        }
+        if (host_t < gun_next) return;
+        gun_on = !gun_on;
+        gun_next += gun_on ? cfg.gun_for : cfg.gun_every - cfg.gun_for;
+        const int seat = core.seat_for(c.world_tag);
+        GunStateRec r[kGunScripts];
+        const size_t count = (std::min)(cfg.gun_fire.size(), kGunScripts);
+        for (size_t i = 0; i < count; ++i) r[i] = gun_record(cfg.gun_fire[i], gun_on, seat);
+        uint8_t buf[sizeof(GunStatesHead) + kGunScripts * sizeof(GunStateRec)];
+        const size_t n = encode_gun_states(r, count, 0, buf, sizeof(buf));
+        if (n) core.send_world(c.slot, c.gen, buf, n, true);
+        for (size_t i = 0; i < count; ++i)
+            say("bot serve: gun %c%u.%u gun %u %s", key_letter(r[i].shooter_kind), static_cast<unsigned>(r[i].shooter_a),
+                static_cast<unsigned>(r[i].shooter_b), static_cast<unsigned>(r[i].gun), gun_on ? "fires" : "stops");
+    }
+
     // --serve-lobby: the roster is logged on every change; 3 s after every pilot is Ready the host launches.
     std::string lobby_shown;
     double lobby_all_ready_since = -1;
@@ -1363,6 +1390,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         if (cfg.hit) sv.hit_tick();
         if (cfg.launch.on) sv.launch_tick();
         if (!cfg.radar.empty()) sv.radar_tick();
+        if (!cfg.gun_fire.empty()) sv.gun_tick();
         if (cfg.stores) sv.stores_tick();
         if (cfg.damage) sv.damage_tick();
         if (cfg.clock) sv.clock_tick();

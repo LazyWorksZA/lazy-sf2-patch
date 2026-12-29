@@ -38,6 +38,10 @@ bool jet_read_axes(const void* obj, JetAxes* out) { return jet_read_axes_at(obj,
 
 bool jet_write_axes(void* obj, const JetAxes& a) { return jet_write_axes_at(obj, ao_base(), a); }
 
+int jet_read_guns(void* obj, GunRef* out, int max) { return jet_read_guns_at(obj, ao_base(), out, max); }
+
+int jet_fire_guns(void* obj, const uint8_t* guns, int n) { return jet_fire_guns_at(obj, ao_base(), guns, n); }
+
 void jet_clear_triggers(void* obj) {
     JetControls ignored;
     jet_takeover_at(obj, ao_base(), &ignored);  // the same clearing as at takeover
