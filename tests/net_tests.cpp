@@ -11416,6 +11416,8 @@ void remote_avatar_tests() {
         expect(choose(&o[4], &o[0], {}) == 1, "choose: the seat's jet is gone -> my #2");
         expect(choose(&o[0], &o[0], {}) == 1, "choose: never the player's jet, also as the seat");
         expect(choose(&o[2], &o[2], {}) == 1, "choose: never our own jet, also when the game does not flag it as the player");
+        expect(choose_avatar(jets + 1, 1, &o[1], nullptr, "F-105D", nullptr, 0, at, pos, &r) == 1 && r.tier == AvatarTier::None,
+               "choose: our own unflagged jet is the only one -> none");
     }
 
     // A second flight with the same callsign (DENVER 21-24) is not the player's flight.

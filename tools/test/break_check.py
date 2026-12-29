@@ -5,7 +5,8 @@
 breaks.json is a list of {"name", "file", "old", "new"}; file is relative to the repo, old must be in it exactly once.
 Keep it outside the repo. For each break it builds lazysf2-net-tests (warnings are not errors then), runs the group and
 restores the file; at the end it builds the restored code again. --checks limits the report to the checks whose text
-contains it. Exit code 0 only if every break built and turned a check red, and every check went red at least once.
+contains it. A check that depends on timing can go red by chance, so leave those groups out. Exit code 0 only if every
+break built and turned a check red, and every check went red at least once.
 """
 import argparse
 import json
@@ -14,6 +15,8 @@ import re
 import subprocess
 import sys
 
+BACKUP = '.unbroken'  # next to the broken file: its original, for when this program is killed
+TEST_LIMIT_S = 300
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
@@ -45,10 +48,13 @@ def write(path, data):
 
 
 def run(breaks, text, build, test, say):
-    """build() gives the build's error text, '' if it built; test() gives the test program's output."""
+    """build(relaxed) gives the build's error text, '' if it built (relaxed: warnings are not errors); test() gives the
+    test program's output."""
     for item in breaks:
+        if os.path.exists(item['file'] + BACKUP):
+            raise SystemExit(f"an earlier run was killed: put {item['file']}{BACKUP} back over the file, or delete it")
         broken(item)
-    if error := build():
+    if error := build(False):
         raise SystemExit('the code does not build as it is:\n' + error)
     before = checks_of(test(), '')
     if before is None or before[1]:
@@ -61,11 +67,13 @@ def run(breaks, text, build, test, say):
         for item in breaks:
             original, changed = broken(item)
             try:
+                write(item['file'] + BACKUP, original)
                 write(item['file'], changed)
-                error = build()
+                error = build(True)
                 result = None if error else checks_of(test(), text)
             finally:
                 write(item['file'], original)
+                os.remove(item['file'] + BACKUP)
             if error:
                 say(f"{item['name']}: DOES NOT BUILD")
                 for line in error.splitlines()[:5]:
@@ -82,7 +90,10 @@ def run(breaks, text, build, test, say):
                 continue
             good = False
     finally:
-        build()
+        error = build(False)
+    if error:
+        say('the restored code DOES NOT BUILD: build it again before you use the test program')
+        good = False
     if never:
         say(f'never red ({len(never)}):')
         for check in sorted(never):
@@ -102,20 +113,24 @@ def main():
         item['file'] = os.path.join(REPO, item['file'])
 
     # cl adds _CL_ after its own options, so an unused parameter in broken code does not stop the build.
-    env = dict(os.environ, _CL_='/WX-')
+    # Only for the broken builds: the last build compiles the same files again, with warnings as errors.
+    relaxed_env = dict(os.environ, _CL_='/WX-')
     release = os.path.join(REPO, 'build', 'Release')
 
-    def build():
+    def build(relaxed):
         r = subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(REPO, 'build.ps1'), '-Target', 'lazysf2-net-tests'],
-                           env=env, capture_output=True, text=True, encoding='utf-8', errors='replace')
+                           env=relaxed_env if relaxed else None, capture_output=True, text=True, encoding='utf-8', errors='replace')
         if r.returncode == 0:
             return ''
         lines = (r.stdout + r.stderr).splitlines()
         return '\n'.join([x.strip() for x in lines if re.search(r'\berror\b', x)] or lines[-5:])
 
     def test():
-        r = subprocess.run([os.path.join(release, 'tools', 'lazysf2-net-tests.exe'), '--group', a.group],
-                           cwd=release, capture_output=True, text=True, encoding='utf-8', errors='replace')
+        try:
+            r = subprocess.run([os.path.join(release, 'tools', 'lazysf2-net-tests.exe'), '--group', a.group], cwd=release,
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=TEST_LIMIT_S)
+        except subprocess.TimeoutExpired:
+            return ''  # counts as stopped early
         return r.stdout
 
     return run(breaks, a.checks, build, test, lambda line: print(line, flush=True))

@@ -25,13 +25,15 @@ class BreakCheck(unittest.TestCase):
             f.write(self.original)
         self.lines = []
         self.builds = []
+        self.relaxed = []
 
     def read(self):
         with open(self.file, 'rb') as f:
             return f.read()
 
-    def fake_build(self):
+    def fake_build(self, relaxed):
         text = self.read()
+        self.relaxed.append(relaxed)
         self.builds.append(text)
         return 'error C2065: nope' if b'nope' in text else ''
 
@@ -86,6 +88,35 @@ class BreakCheck(unittest.TestCase):
         with self.assertRaises(KeyboardInterrupt):
             bc.run([{'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'}], '', self.fake_build, stop, self.lines.append)
         self.assertEqual(self.read(), self.original)
+
+    def test_the_original_is_on_disk_while_the_file_is_broken(self):
+        def look():
+            if b'a - b' in self.read():
+                with open(self.file + bc.BACKUP, 'rb') as f:
+                    self.lines.append(f.read())
+            return GREEN
+        self.fake_test = look
+        self.run_breaks(('minus', 'a + b', 'a - b'))
+        self.assertIn(self.original, self.lines)
+        self.assertFalse(os.path.exists(self.file + bc.BACKUP))
+
+    def test_nothing_runs_while_a_killed_run_left_its_backup(self):
+        with open(self.file + bc.BACKUP, 'wb') as f:
+            f.write(self.original)
+        with self.assertRaises(SystemExit):
+            self.run_breaks(('minus', 'a + b', 'a - b'))
+        self.assertEqual(self.builds, [])
+        self.assertTrue(os.path.exists(self.file + bc.BACKUP))
+
+    def test_warnings_are_errors_again_in_the_first_and_last_build(self):
+        self.run_breaks(('minus', 'a + b', 'a - b'), ('swap', 'a + b', 'b + a'))
+        self.assertEqual(self.relaxed, [False, True, True, False])
+
+    def test_a_last_build_that_fails_is_a_failure(self):
+        real = self.fake_build
+        self.fake_build = lambda relaxed: real(relaxed) or ('LNK1104' if len(self.builds) == 3 else '')
+        self.assertEqual(self.run_breaks(('minus', 'a + b', 'a - b'), checks='two and'), 1)
+        self.assertIn('the restored code DOES NOT BUILD: build it again before you use the test program', self.lines)
 
     def test_a_break_over_two_lines_matches_a_crlf_file(self):
         self.run_breaks(('body', '{\n    return a + b;\n', '{\n    return a - b;\n'))
