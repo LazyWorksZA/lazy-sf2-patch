@@ -711,6 +711,10 @@ void host_core_tests() {
         c.send(buf, n, kChannelReliable);  // a State on the reliable channel
     }
     c.send(buf, enc(w, buf), kChannelUnreliable);  // a Welcome from a client
+    {
+        const GunStateRec gun{1, 3, 1, 0, 1, 0, 0, 0};  // GunStates only travels host to client
+        c.send(buf, encode_gun_states(&gun, 1, 0, buf, sizeof(buf)), kChannelReliable);
+    }
     c.send(buf, enc(h, buf), kChannelUnreliable);  // a Hello on the unreliable channel
     {
         PeerInfoMsg pi{};
@@ -734,8 +738,8 @@ void host_core_tests() {
     const uint32_t format = after.dropped_format - before.dropped_format;
     const uint32_t state = after.dropped_state - before.dropped_state;
     tprintf("  dropped: %u out of range, %u malformed, %u wrong phase\n", range, format, state);
-    expect(range == 6 && format == 10 && state == 1 && queue_empty(core),
-           "6 out of range, 10 malformed, 1 repeated Hello, and nothing else queued");
+    expect(range == 6 && format == 11 && state == 1 && queue_empty(core),
+           "6 out of range, 11 malformed (GunStates from a client among them), 1 repeated Hello, and nothing else queued");
 
     // Bye: the game thread frees the slot and asks for the disconnect.
     ByeMsg bye{};
@@ -11189,6 +11193,56 @@ void gun_state_tests() {
     }
 }
 
+/// Apart from bot_serve_tests: its ServeRun and ClientCore do not fit in one stack frame with those there.
+__declspec(noinline) static void bot_gun_fire_serve_test() {
+    {  // --gun-fire: each gun fires at the client's seat for a while, then stops, again and again
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        std::vector<uint8_t> msn(4000, 7);
+        expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+        expect(bot::ServeConfig{}.gun_every == 10.0 && bot::ServeConfig{}.gun_for == 5.0,
+               "bot --gun-fire: every 10 s, for 5 s");
+        s.cfg.gun_every = 1.0;
+        s.cfg.gun_for = 0.5;
+        s.cfg.gun_fire = {{1, 3, 1, 17}, {2, 12, 3, 0}};
+        if (!s.start()) return expect(false, "bot serve listening (--gun-fire)");
+        ServeClient c;
+        HelloMsg hello = cc_hello(0);
+        hello.world_tag = 0x55;
+        expect(c.core.start("127.0.0.1", s.port, hello, cc_client_log, test_auth()), "client start");
+        std::vector<std::vector<GunStateRec>> got;
+        std::vector<double> at;
+        WorldPacket wp[8];
+        serve_run_for(c, 8.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                GunStatesHead h{};
+                const GunStateRec* r = nullptr;
+                if (decode_gun_states(wp[i].data, wp[i].len, h, &r) != Status::Ok || h.flags) continue;
+                got.push_back({r, r + h.count});
+                at.push_back(ClientCore::wall_now());
+            }
+            return got.size() >= 3;
+        });
+        s.finish();
+        c.core.stop();
+        Seat seat{};
+        const bool seated = !c.welcomes.empty() && seat_from_byte(c.welcomes[0].seat, &seat);
+        const bool three = got.size() >= 3 && got[0].size() == 2 && got[1].size() == 2 && got[2].size() == 2;
+        expect(seated && three, "loopback: --gun-fire sends its guns together, again and again");
+        if (!seated || !three) return;
+        const GunStateRec& jet = got[0][0];
+        expect(jet.shooter_kind == 1 && jet.shooter_a == 3 && jet.shooter_b == 1 && jet.gun == 17 && jet.firing == 1 &&
+                   jet.target_kind == 1 && jet.target_a == seat.flight && jet.target_b == seat.member &&
+                   got[0][1].shooter_kind == 2 && got[0][1].gun == 0 && got[0][1].firing == 1,
+               "loopback: ... firing at the client's seat");
+        expect(got[1][0].firing == 0 && got[1][0].target_kind == 0 && got[1][0].gun == 17 && got[1][1].firing == 0,
+               "loopback: ... then stopped");
+        expect(got[2][0].firing == 1 && got[2][1].firing == 1 && at[1] - at[0] > 0.3 && at[2] - at[1] > 0.3,
+               "loopback: ... then firing again, at the given times");
+    }
+}
+
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
     {  // --radar-mode: on with the client's seat as target, then off, again and again
@@ -11240,6 +11294,7 @@ void bot_serve_tests() {
         expect(got[2][0].mode == 4 && got[2][1].mode == 1 && at[1] - at[0] > 0.3 && at[2] - at[1] > 0.3,
                "loopback: ... then on again, at the given times");
     }
+    bot_gun_fire_serve_test();
     {  // --launch-shooter: the launch is by that object, from its place, towards the client's jet
         ServeRun s;
         s.cfg.script = bot::Script::Straight;
@@ -11466,6 +11521,9 @@ void bot_serve_tests() {
         bot::parse_launch("AA-2,1,A,1,0,0.5", &s.cfg.launch);
         bot::parse_launch_end("0.2,1,0,0,0", &s.cfg.launch_end);
         bot::parse_launch_path("0.4,300,0,1", &s.cfg.launch_path);
+        s.cfg.gun_fire = {{1, 3, 1, 17}};
+        s.cfg.gun_every = 0.5;
+        s.cfg.gun_for = 0.2;
         if (!s.start()) return expect(false, "bot serve listening (--launch-end, a bot client)");
         bot::BotConfig bc;
         bc.password = kTestPassword;
@@ -11477,6 +11535,7 @@ void bot_serve_tests() {
         s.finish();
         expect(r.code == 0 && r.ends_rx >= 1, "loopback: the bot client counts the MissileEnds it gets");
         expect(r.paths_rx >= 2, "loopback: ... and the missile states");
+        expect(r.guns_rx >= 2, "loopback: ... and the gun states, on and off");
     }
     for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
         ServeRun s;
@@ -14921,6 +14980,99 @@ void jet_mirror_tests() {
     JetControls oc;
     expect(LazyWorks::SF2Patch::hooks::jet_read_controls_at(odd.obj.data(), ao, &oc) && oc.engines == 0x01,
            "read: such an engine is reported running, so no avatar switches it off");
+    {  // fixed guns: which ones fire, read by their place in the list of systems
+        using LazyWorks::SF2Patch::hooks::GunRef;
+        using LazyWorks::SF2Patch::hooks::jet_read_guns_at;
+        struct Guns {
+            std::vector<uint8_t> obj = std::vector<uint8_t>(0x9a8), comp = std::vector<uint8_t>(0xe0);
+            std::vector<uint8_t> sys[8], data[8];
+            uint32_t systems[260] = {}, comps[1] = {};
+            float in[16] = {};
+            int n = 0;
+            static void put32(std::vector<uint8_t>& v, size_t off, uint32_t x) { std::memcpy(v.data() + off, &x, 4); }
+            static uint32_t addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
+            void make() {
+                put32(obj, jet::kInputs, addr(in));
+                comps[0] = addr(comp.data());
+                put32(obj, jet::kComponents + jet::kListCount, 1);
+                put32(obj, jet::kComponents + jet::kListArray, addr(comps));
+                put32(comp, jet::kCompSystems + jet::kListArray, addr(systems));
+            }
+            /// A system of the class with this vtable; a gun's input channel, fire bit, working flag and rounds.
+            void add(uintptr_t vt, int channel = 12, bool firing = false, int working = 1, int16_t rounds = 500) {
+                sys[n].assign(0x90, 0);
+                data[n].assign(0x140, 0);
+                put32(sys[n], 0, static_cast<uint32_t>(vt));
+                put32(sys[n], jet::kSysWorking, static_cast<uint32_t>(working));
+                put32(sys[n], jet::kGunData, addr(data[n].data()));
+                put32(data[n], jet::kGunDataInput, static_cast<uint32_t>(channel));
+                sys[n][jet::kGunBits] = firing ? 1 : 0;
+                std::memcpy(sys[n].data() + jet::kGunRounds, &rounds, 2);
+                systems[n] = addr(sys[n].data());
+                put32(comp, jet::kCompSystems + jet::kListCount, static_cast<uint32_t>(++n));
+            }
+            int16_t rounds(int i) const {
+                int16_t r = 0;
+                std::memcpy(&r, sys[i].data() + jet::kGunRounds, 2);
+                return r;
+            }
+        };
+        const uintptr_t gun_vt = ao + 0x94bec, tank_vt = ao + 0x93abc;
+        Guns gj;
+        gj.make();
+        gj.add(gun_vt, 12, true);
+        gj.add(tank_vt, 12, true);
+        gj.add(gun_vt, 13, false);
+        gj.add(gun_vt, 13, true, 0);
+        gj.add(gun_vt, 7, true);
+        gj.add(gun_vt, 13, true);
+        GunRef refs[8];
+        const int k = jet_read_guns_at(gj.obj.data(), ao, refs, 8);
+        expect(k == 4 && refs[0].gun == 0 && refs[0].firing && refs[1].gun == 2 && !refs[1].firing && refs[2].gun == 3 &&
+                   refs[3].gun == 5 && refs[3].firing,
+               "guns read: the fixed guns on channels 12 and 13, by their place; other systems and channels left out");
+        expect(k == 4 && !refs[2].firing, "guns read: a gun that does not work does not fire, whatever its bit says");
+        expect(jet_read_guns_at(gj.obj.data(), ao, refs, 2) == 2 && refs[1].gun == 2, "guns read: at most max");
+
+        using LazyWorks::SF2Patch::hooks::jet_fire_guns_at;
+        Guns f;
+        f.make();
+        f.add(gun_vt, 12, false, 1, 0);
+        f.add(tank_vt, 12, false, 1, 7);
+        f.add(gun_vt, 13, false, 1, 50);
+        f.add(gun_vt, 13, false, 1, 99);
+        f.add(gun_vt, 7, false, 1, 3);
+        f.add(gun_vt, 12, false, 1, 500);
+        f.add(gun_vt, 12, false, 1, 100);
+        for (float& v : f.in) v = 0.25f;
+        const auto others_kept = [&] {
+            for (size_t i = 0; i < 16; ++i)
+                if (i != 12 && i != 13 && f.in[i] != 0.25f) return false;
+            return true;
+        };
+        const uint8_t first[] = {0};
+        expect(jet_fire_guns_at(f.obj.data(), ao, first, 1) == 1 && f.in[12] == 1.0f && f.in[13] == 0.0f && others_kept(),
+               "guns fire: the channel of the gun on, the other off, the other inputs kept");
+        expect(f.rounds(0) == 100 && f.rounds(2) == 50 && f.rounds(5) == 500,
+               "guns fire: a gun that fires has at least 100 rounds, the others keep theirs");
+        const uint8_t pair[] = {2, 3};
+        expect(jet_fire_guns_at(f.obj.data(), ao, pair, 2) == 2 && f.in[12] == 0.0f && f.in[13] == 1.0f &&
+                   f.rounds(2) == 100 && f.rounds(3) == 100,
+               "guns fire: two guns on one channel");
+        const uint8_t all[] = {5, 6, 2};
+        expect(jet_fire_guns_at(f.obj.data(), ao, all, 3) == 3 && f.in[12] == 1.0f && f.in[13] == 1.0f &&
+                   f.rounds(5) == 500 && f.rounds(6) == 100,
+               "guns fire: both channels; more than 100 rounds are not taken away");
+        const uint8_t none[] = {1, 4, 200};
+        expect(jet_fire_guns_at(f.obj.data(), ao, none, 3) == 0 && f.in[12] == 0.0f && f.in[13] == 0.0f && f.rounds(1) == 7 &&
+                   f.rounds(4) == 3,
+               "guns fire: a place with no such gun (another system, another channel, past the end) switches nothing on");
+        jet_fire_guns_at(f.obj.data(), ao, all, 3);
+        expect(jet_fire_guns_at(f.obj.data(), ao, nullptr, 0) == 0 && f.in[12] == 0.0f && f.in[13] == 0.0f && others_kept(),
+               "guns fire: none named switches both off");
+        Guns bare;
+        expect(jet_fire_guns_at(bare.obj.data(), ao, first, 1) == -1, "guns fire: without an input array it is refused");
+    }
     VirtualFree(image, 0, MEM_RELEASE);
 }
 
@@ -16784,6 +16936,23 @@ void bot_base_tests() {
                "bot --radar-mode: up to four with --serve, and nothing to say without it");
         expect(bot::radar_mode_error(1, false) != nullptr, "bot --radar-mode is for a host, not a client");
         expect(bot::radar_mode_error(5, true) != nullptr, "bot --radar-mode: a fifth is refused");
+        {
+            bot::GunScript g;
+            expect(bot::parse_gun_fire("A,3,1,17", &g) && g.kind == 1 && g.a == 3 && g.b == 1 && g.gun == 17 &&
+                       bot::parse_gun_fire("G,12,3,0", &g) && g.kind == 2 && g.gun == 0 &&
+                       bot::parse_gun_fire("P,4,77,255", &g) && g.kind == 3 && g.gun == 255,
+                   "bot --gun-fire K,A,B,GUN");
+            for (const char* bad : {"", "A,1,2", "A,1,2,3,4", "N,1,2,3", "Q,1,2,3", "A,65536,2,3", "A,1,x,3", "A,1,2,256",
+                                    "A,1,2,-1", "A,1,2,x", "A,1,2,"}) {
+                bot::GunScript u;
+                u.a = 7;
+                expect(!bot::parse_gun_fire(bad, &u) && u.a == 7, bad);
+            }
+            expect(!bot::gun_fire_error(0, false) && !bot::gun_fire_error(1, true) && !bot::gun_fire_error(4, true),
+                   "bot --gun-fire: up to four with --serve, and nothing to say without it");
+            expect(bot::gun_fire_error(1, false) != nullptr, "bot --gun-fire is for a host, not a client");
+            expect(bot::gun_fire_error(5, true) != nullptr, "bot --gun-fire: a fifth is refused");
+        }
         {
             double hold = 7, secs = 7;
             expect(bot::parse_lock_hold("HOLD", &hold) && hold == 0 && bot::parse_lock_hold("4.5", &secs) && secs == 4.5,

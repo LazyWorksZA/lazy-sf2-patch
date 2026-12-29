@@ -1,5 +1,5 @@
 """Finds the lines in lazysf2.log that say a multiplayer test flight did not test what it should: the game refused the host's
-aircraft or radars, the mod logged an error, or the bot's jet slept. Exit code 1 if there are any.
+aircraft, radars or guns, the mod logged an error, or the bot's jet slept. Exit code 1 if there are any.
 
 Run: python -I tools/test/flight_log.py [--bot-options="<the bot's options>"] <lazysf2.log> [more logs]
 With --bot-options that use the bot's own jet (--jet, --jet-lock, --launch-hit, or --launch without --launch-shooter), the jet must
@@ -11,7 +11,7 @@ import sys
 KEYS = re.compile(r'world: key table \d+ from the host: (\d+) of (\d+) keys match')
 OTHER_MISSION = re.compile(r'world: key table \d+ from the host is for mission .* not ours')
 STREAM = re.compile(r'world: stream: 0 states applied, (.*)')
-REFUSED = re.compile(r'radar state: .*: REFUSED')
+REFUSED = re.compile(r'(?:radar state|gun states): .*: REFUSED')
 ERROR = re.compile(r'\bERR\b')
 SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
 ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "

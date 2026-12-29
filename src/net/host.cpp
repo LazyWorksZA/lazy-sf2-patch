@@ -462,6 +462,7 @@ void handle_hello(int slot, uint32_t gen, const net::HelloMsg& h, void* player, 
     if (world_host_streaming()) {
         world_host_snapshot(slot, w.mission_id, world_send_to);
         radar_states_send_to(slot);
+        gun_states_send_to(slot);
         // Then everyone's current jet state (the host's and the other clients'), as if it had just changed.
         net::AvatarStateMsg st[net::AvatarStateCache::kPeers];
         const size_t ns = g_avatar_states.for_joiner(slot + 1, st);
@@ -958,6 +959,7 @@ void on_clock(float dt) {
     pump(player, now);
     base_wake_tick();  // with the host's pilot dead too: the joined pilots still fly
     radar_states_host_tick(now);
+    gun_states_host_tick(now);
     if (player && g_nclients > 0) record_host_state(player, now);
     if (player && g_nclients > 0 && g_tick.due(now)) send_host_state(player, now);
     // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
@@ -1015,6 +1017,7 @@ bool start_running() {
     g_avatar_states.clear();
     base_wake_reset();
     radar_states_reset();
+    gun_states_reset();
     weapons_ai_launches_reset();
     missile_end_reset();
     building_session_reset();

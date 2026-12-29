@@ -952,6 +952,19 @@ void radar_states_client_tick(double now);
 void radar_states_hand_back();
 /// <summary>radar_lock.cpp: forgets everything, writing to no radar (each mission start and session end).</summary>
 void radar_states_reset();
+/// <summary>gun_fire.cpp, game thread, host, once per simulation step: the AI guns that started or stopped, to every
+/// client.</summary>
+void gun_states_host_tick(double now);
+/// <summary>gun_fire.cpp, host: the full list, for a joiner.</summary>
+void gun_states_send_to(int slot);
+/// <summary>gun_fire.cpp, a joined PC: a GunStates message from the host.</summary>
+void gun_states_apply(const uint8_t* data, size_t len);
+/// <summary>gun_fire.cpp, a joined PC, every simulation step: the triggers of the copies are set.</summary>
+void gun_states_client_tick(double now);
+/// <summary>gun_fire.cpp, a joined PC whose world is about to be its own again: every trigger we set, off.</summary>
+void gun_states_hand_back();
+/// <summary>gun_fire.cpp: logs the host's counts and forgets everything, writing to no aircraft.</summary>
+void gun_states_reset();
 /// <summary>The end of a guided missile (missile_end.cpp), game thread. install and remove go with the weapon hooks,
 /// after their build check.</summary>
 void missile_end_install(HMODULE missile_object);

@@ -628,6 +628,40 @@ inline const char* radar_mode_error(size_t count, bool serve) {
     if (count > kRadarScripts) return "--radar-mode can be given up to 4 times";
     return !count || serve ? nullptr : "--radar-mode needs --serve or --serve-lobby";
 }
+/// <summary>--gun-fire K,A,B,GUN: one gun of one object, by its place in the object's systems.</summary>
+struct GunScript {
+    uint8_t kind = 0;  // net::KeyKind
+    uint16_t a = 0, b = 0;
+    uint8_t gun = 0;
+};
+inline constexpr size_t kGunScripts = 4;
+inline bool parse_gun_fire(const char* s, GunScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    GunScript g;
+    uint32_t gun = 0;
+    if (f.size() != 4 || !detail::object_key(f, 0, "AGP", &g.kind, &g.a, &g.b) || !detail::whole_number(f[3], 255, &gun))
+        return false;
+    g.gun = static_cast<uint8_t>(gun);
+    *out = g;
+    return true;
+}
+/// <summary>One gun's record: firing, at the client's seat (-1: none); or stopped.</summary>
+inline net::GunStateRec gun_record(const GunScript& g, bool on, int seat) {
+    net::GunStateRec m{};
+    m.shooter_kind = g.kind;
+    m.shooter_a = g.a;
+    m.shooter_b = g.b;
+    m.gun = g.gun;
+    if (!on) return m;
+    m.firing = 1;
+    if (seat_key(seat, &m.target_a, &m.target_b)) m.target_kind = static_cast<uint8_t>(net::KeyKind::Aircraft);
+    return m;
+}
+/// <summary>Why `count` uses of --gun-fire cannot be taken, or null.</summary>
+inline const char* gun_fire_error(size_t count, bool serve) {
+    if (count > kGunScripts) return "--gun-fire can be given up to 4 times";
+    return !count || serve ? nullptr : "--gun-fire needs --serve or --serve-lobby";
+}
 /// <summary>--jet-lock SECONDS: the dropped lock is back this long before the next launch.</summary>
 inline constexpr double kJetLockBefore = 3.0;
 /// <summary>--jet-lock, --radar-lock HOLD|SECONDS: hold 0 is HOLD.</summary>
