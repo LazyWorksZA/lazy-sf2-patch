@@ -9306,6 +9306,229 @@ void serve_run_for(ServeClient& c, double seconds, F done) {
     }
 }
 
+// --launch-hit's missile against a jet at 220 m/s that turns level at `g` (0: straight), from `from`, stepped at 60 Hz.
+struct HomingRun {
+    bot::HomingMissile::Step end = bot::HomingMissile::Step::Flying;
+    double distance = 0, closest = 1e9, turn_g = 0, t = 0, at_end = 0;
+};
+HomingRun homing_run(double g, double miss, const double from[3], const double first_dir[3], double speed = 600.0) {
+    constexpr double dt = 1.0 / 60.0, v = 220.0;
+    const double rate = std::sqrt(std::max(g * g - 1.0, 0.0)) * 9.80665 / v;
+    const auto jet = [&](double t, double p[3], double vel[3]) {
+        const double h = 0.3 + rate * t;
+        vel[0] = v * std::sin(h);
+        vel[1] = v * std::cos(h);
+        vel[2] = 0;
+        p[0] = rate > 0 ? (std::cos(0.3) - std::cos(h)) * v / rate : vel[0] * t;
+        p[1] = rate > 0 ? (std::sin(h) - std::sin(0.3)) * v / rate : vel[1] * t;
+        p[2] = 3000.0;
+    };
+    bot::HomingMissile m;
+    m.start(from, first_dir, speed, miss);
+    HomingRun r;
+    for (int i = 0; i < 60 * 60 && r.end == bot::HomingMissile::Step::Flying; ++i) {
+        const double before[3] = {m.vel[0], m.vel[1], m.vel[2]};
+        double p[3], jv[3];
+        r.t = (i + 1) * dt;
+        jet(r.t, p, jv);
+        r.end = m.step(dt, p, jv);
+        const double cross = std::hypot(before[1] * m.vel[2] - before[2] * m.vel[1], before[2] * m.vel[0] - before[0] * m.vel[2],
+                                        before[0] * m.vel[1] - before[1] * m.vel[0]);
+        const double dot = before[0] * m.vel[0] + before[1] * m.vel[1] + before[2] * m.vel[2];
+        r.turn_g = std::max(r.turn_g, std::atan2(cross, dot) / dt * speed / 9.80665);
+        r.closest = std::min(r.closest, std::hypot(m.pos[0] - p[0], m.pos[1] - p[1], m.pos[2] - p[2]));
+    }
+    r.distance = m.distance;
+    if (r.end != bot::HomingMissile::Step::Flying) {
+        double p[3], jv[3];
+        jet(r.t - m.back, p, jv);
+        r.at_end = std::hypot(m.jet_at[0] - p[0], m.jet_at[1] - p[1], m.jet_at[2] - p[2]);
+    }
+    return r;
+}
+
+void bot_launch_hit_loopback_tests();
+void bot_launch_hit_tests() {
+    tprintf("bot --launch-hit: the bot's missile homes on the bot's jet\n");
+    {
+        bot::LaunchHitScript h;
+        expect(bot::parse_launch_hit("600,0", &h) && h.on && h.speed == 600 && h.miss == 0 &&
+                   bot::parse_launch_hit("300.5,25", &h) && h.speed == 300.5 && h.miss == 25,
+               "--launch-hit SPEED,MISS_M");
+        for (const char* bad : {"", "600", "600,0,1", "0,0", "-600,0", "3001,0", "600,-1", "600,301", "x,0", "600,x"}) {
+            bot::LaunchHitScript u;
+            u.speed = 7;
+            expect(!bot::parse_launch_hit(bad, &u) && !u.on && u.speed == 7, bad);
+        }
+        const auto why = [](bool on, bool serve, bool guided, bool end, bool path, bool lock) {
+            const char* w = bot::launch_hit_error(on, serve, guided, end, path, lock);
+            return std::string(w ? w : "");
+        };
+        expect(why(false, false, false, false, false, false).empty() && why(true, true, true, false, false, false).empty(),
+               "--launch-hit: fine with a host and a guided --launch, and nothing to say without it");
+        expect(why(true, false, true, false, false, false) == "--launch-hit needs --serve or --serve-lobby",
+               "--launch-hit is for a host");
+        expect(why(true, true, false, false, false, false) == "--launch-hit needs a guided --launch",
+               "--launch-hit needs a guided --launch");
+        const std::string both = "--launch-hit does not go with --launch-end, --launch-path or --jet-lock";
+        expect(why(true, true, true, true, false, false) == both && why(true, true, true, false, true, false) == both &&
+                   why(true, true, true, false, false, true) == both,
+               "--launch-hit not with --launch-end, --launch-path or --jet-lock");
+    }
+    using Step = bot::HomingMissile::Step;
+    const double from[3] = {2000.0, -3000.0, 100.0}, up_north[3] = {0.0, 1.0, 0.3};
+    for (const double g : {0.0, 5.0}) {
+        const HomingRun r = homing_run(g, 0.0, from, up_north);
+        tprintf("  %.0f g jet, miss 0: %.2f m at %.1f s, at most %.1f g\n", g, r.distance, r.t, r.turn_g);
+        expect(r.end == Step::Hit && r.distance < 3.0, g ? "it hits a jet that turns at 5 g" : "it hits a jet that flies straight");
+        expect(r.at_end < 0.5, "... and says where the jet was then");
+        expect(r.turn_g < 30.05, "... turning at 30 g at most");
+        for (const double miss : {20.0, 80.0}) {
+            const HomingRun p = homing_run(g, miss, from, up_north);
+            tprintf("  %.0f g jet, miss %.0f: %.2f m at %.1f s, at most %.1f g\n", g, miss, p.distance, p.t, p.turn_g);
+            expect(p.end == Step::Passed && std::fabs(p.distance - miss) < 5.0 && p.closest > miss - 5.0,
+                   "it passes a jet at MISS_M, within 5 m");
+            expect(p.turn_g < 30.05, "... turning at 30 g at most");
+        }
+    }
+    {  // launched away from the jet: it comes round at the limit
+        const double away[3] = {1.0, -1.0, 0.0};
+        const HomingRun r = homing_run(0.0, 0.0, from, away);
+        tprintf("  launched away: %.2f m at %.1f s, at most %.1f g\n", r.distance, r.t, r.turn_g);
+        expect(r.end == Step::Hit && r.turn_g > 29.0 && r.turn_g < 30.05, "launched away from the jet, it turns at 30 g and hits");
+    }
+    bot_launch_hit_loopback_tests();
+}
+
+// --launch-hit on the real Serve: the bot's jet flies north at 3,000 m as member 2 of the host's flight, the shooter is
+// about 2.5 km off it.
+struct HitLoopback {
+    std::vector<WeaponLaunchMsg> launches;
+    std::vector<MissileEndMsg> ends;
+    std::vector<std::pair<MissilePath::State, double>> states;  // of launch 1, and how old each was on arrival
+    std::vector<StateMsg> jet;
+};
+HitLoopback hit_loopback(const char* hit, double every, double lag_ms, double seconds, bool seated = true) {
+    HitLoopback out;
+    ServeRun s;
+    s.cfg.script = bot::Script::Straight;
+    s.cfg.has_start = true;
+    s.cfg.start[2] = 3000.0;
+    s.cfg.lag_ms = lag_ms;
+    s.cfg.host_member = 2;
+    std::vector<uint8_t> msn(4000, 7);
+    if (seated) expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+    char launch[32];
+    std::snprintf(launch, sizeof(launch), "AA-2,1,A,1,0,%.1f", every);
+    bot::parse_launch(launch, &s.cfg.launch);
+    bot::parse_launch_shooter("G,12,3,1500,-1000,3000", &s.cfg.launch);
+    bot::parse_launch_hit(hit, &s.cfg.launch_hit);
+    s.log = bot_keep;
+    {
+        std::lock_guard<std::mutex> lk(g_kept_mu);
+        g_kept.clear();
+    }
+    if (!s.start()) {
+        expect(false, "bot serve listening (--launch-hit)");
+        return out;
+    }
+    ServeClient c;
+    HelloMsg hello = cc_hello(0);
+    hello.world_tag = 0x55;
+    expect(c.core.start("127.0.0.1", s.port, hello, cc_client_log, test_auth()), "client start");
+    WorldPacket wp[8];
+    serve_run_for(c, seconds, [&] {
+        const size_t k = c.core.poll_world(wp, 8);
+        for (size_t i = 0; i < k; ++i) {
+            WeaponLaunchMsg m{};
+            MissileEndMsg e{};
+            MissilePathHead h{};
+            const MissilePathRec* r = nullptr;
+            double now = 0;
+            if (decode(wp[i].data, wp[i].len, m) == Status::Ok) out.launches.push_back(m);
+            if (decode(wp[i].data, wp[i].len, e) == Status::Ok) out.ends.push_back(e);
+            if (decode_missile_path(wp[i].data, wp[i].len, h, &r) == Status::Ok && r->seq == 1 &&
+                c.core.clock_now(wp[i].wall_rx, &now)) {
+                const MissilePath::State p = path_state(*r, h.host_ms, now);
+                out.states.push_back({p, now - p.t});
+            }
+        }
+        return false;
+    });
+    s.finish();
+    c.core.stop();
+    out.jet = c.host;
+    return out;
+}
+// How far a place at host time t is from the bot's jet, which flies straight.
+double from_jet(const HitLoopback& l, const double p[3], double t) {
+    if (l.jet.empty()) return 1e9;
+    const StateMsg& j = l.jet.back();
+    const double dt = t - j.game_time;
+    return std::hypot(p[0] - j.pos[0] - j.vel[0] * dt, p[1] - j.pos[1] - j.vel[1] * dt, p[2] - j.pos[2] - j.vel[2] * dt);
+}
+
+void bot_launch_hit_loopback_tests() {
+    {  // a hit, with 100 ms of delay
+        const HitLoopback l = hit_loopback("1500,0", 5.0, 100.0, 9.0);
+        const bool got = !l.launches.empty() && l.ends.size() == 1 && l.states.size() > 5;
+        expect(got, "loopback: --launch-hit: a launch, its states and one end");
+        if (got) {
+            const WeaponLaunchMsg& m = l.launches[0];
+            const MissileEndMsg& e = l.ends[0];
+            expect(m.target_kind == 1 && m.target_a == 0 && m.target_b == 2 && m.shooter_kind == 2 && m.shooter_a == 12,
+                   "loopback: --launch-hit: the shooter's launch is aimed at the bot's own jet");
+            const double end[3] = {e.pos[0] / 100.0, e.pos[1] / 100.0, e.pos[2] / 100.0};
+            const double off = from_jet(l, end, e.host_ms / 1000.0);
+            expect(e.seq == m.seq && e.kind == 3 && off < 5.0, "loopback: --launch-hit: it ends on the jet, kind 3");
+            expect(e.near_kind == 1 && e.near_a == 0 && e.near_b == 2 &&
+                       std::hypot(e.near_off[0], e.near_off[1], e.near_off[2]) < 500,
+                   "loopback: --launch-hit: ... near the jet's key");
+            expect(std::hypot(e.vel[0], e.vel[1], e.vel[2]) > 14000, "loopback: --launch-hit: ... with its velocity");
+            double young = 1e9, old = -1e9;
+            for (const auto& st : l.states) {
+                young = std::min(young, st.second);
+                old = std::max(old, st.second);
+            }
+            tprintf("  states %.0f to %.0f ms old\n", young * 1000.0, old * 1000.0);
+            expect(young > 0.09 && old < 0.2, "loopback: --launch-hit: with --lag 100 its states are about 100 ms old");
+            expect(e.host_ms / 1000.0 - l.states.back().first.t < 0.15 && e.host_ms / 1000.0 >= l.states.back().first.t,
+                   "loopback: --launch-hit: states up to the end");
+        }
+        expect(kept("approach from") && kept(": hit at host time") && kept("end sent at host time"),
+               "loopback: --launch-hit: the approach, the hit and the end are logged");
+    }
+    {  // a miss: on for 3 s, then kind 4
+        const HitLoopback l = hit_loopback("1500,50", 8.0, 0.0, 15.0);
+        const bool got = !l.launches.empty() && l.ends.size() == 1 && !l.states.empty();
+        expect(got, "loopback: --launch-hit MISS_M: one end");
+        if (got) {
+            const MissileEndMsg& e = l.ends[0];
+            expect(e.kind == 4 && e.near_kind == 0, "loopback: --launch-hit MISS_M: kind 4, near nothing");
+            const double after = e.host_ms / 1000.0 - l.launches[0].host_ms / 1000.0;
+            expect(after > 4.0 && after < 6.5 && e.host_ms / 1000.0 - l.states.back().first.t < 0.15,
+                   "loopback: --launch-hit MISS_M: states go on for 3 s after the pass, then the end");
+            expect(l.states.back().second < 0.05, "loopback: --launch-hit: without --lag the states are fresh");
+        }
+        expect(kept(": passed at host time") && kept("50.0 m from the jet"), "loopback: --launch-hit MISS_M: the pass is logged");
+    }
+    {  // too slow for the jet: ends with kind 0 at the next launch
+        const HitLoopback l = hit_loopback("100,0", 1.0, 0.0, 3.2);
+        expect(l.launches.size() >= 2 && !l.ends.empty() && l.ends[0].seq == l.launches[0].seq && l.ends[0].kind == 0 &&
+                   l.ends[0].host_ms - l.launches[0].host_ms >= 950 && l.ends[0].host_ms - l.launches[0].host_ms < 1100,
+               "loopback: --launch-hit: a missile that has not arrived ends with kind 0 at the next launch");
+    }
+    {  // a jet without a seat
+        const HitLoopback l = hit_loopback("1500,0", 0.5, 0.0, 2.5, false);
+        size_t said = 0;
+        {
+            std::lock_guard<std::mutex> lk(g_kept_mu);
+            for (const std::string& line : g_kept) said += line.find("has no seat, so no launch") != std::string::npos;
+        }
+        expect(l.launches.empty() && !l.jet.empty() && said == 1, "loopback: --launch-hit: no seat, no launch, said once");
+    }
+}
+
 void ai_launch_tests() {
     tprintf("ai launches: which ones the host sends\n");
     {
@@ -27344,6 +27567,7 @@ const Group kGroups[] = {
     LZ_GROUP(launch_relay_tests, 2, 0),
     {"missile end", missile_end_tests, 5, 0},
     {"missile path", missile_path_tests, 40, 0},
+    {"bot launch hit", bot_launch_hit_tests, 30, 0},
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(radar_state_tests, 2, 0),
