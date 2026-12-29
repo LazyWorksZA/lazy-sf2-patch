@@ -475,11 +475,115 @@ struct Serve {
     double end_due = -1;  // --launch-end: when the newest launch's end goes, below 0 none pending
     WeaponLaunchMsg end_of{};
 
+    // --lag holds the missile's states and ends too; they are encoded, and so stamped, when made.
+    struct Held {
+        double at;
+        size_t len;
+        bool reliable;
+        uint8_t data[kPathToHostBytes > sizeof(MissileEndMsg) ? kPathToHostBytes : sizeof(MissileEndMsg)];
+    };
+    std::deque<Held> missile_q;
+    bool deliver_missile(const uint8_t* data, size_t len, bool reliable) {
+        if (!core.send_world(c.slot, c.gen, data, len, reliable)) return false;
+        MissileEndMsg e{};
+        if (cfg.launch_hit.on && decode(data, len, e) == Status::Ok)
+            say("bot serve: hit missile %u.%u: end sent at host time %.3f, kind %u", static_cast<unsigned>(e.peer),
+                static_cast<unsigned>(e.seq), host_t, static_cast<unsigned>(e.kind));
+        return true;
+    }
+    bool send_missile(const uint8_t* data, size_t len, bool reliable) {
+        if (!(lag > 0.0)) return deliver_missile(data, len, reliable);
+        if (missile_q.size() >= kMaxQueued) return false;
+        Held h{wall_now() + lag, len, reliable, {}};
+        std::memcpy(h.data, data, len);
+        missile_q.push_back(h);
+        return true;
+    }
+    void flush_missiles(double wall) {
+        for (; !missile_q.empty() && missile_q.front().at <= wall; missile_q.pop_front())
+            if (c.on) deliver_missile(missile_q.front().data, missile_q.front().len, missile_q.front().reliable);
+    }
+    void send_missile_state(const WeaponLaunchMsg& of, const MissilePath::State& s) {
+        const MissilePathRec r = path_rec({of.peer, of.seq}, s, host_t);
+        uint8_t buf[kPathToHostBytes];
+        const size_t n = encode_missile_path(path_ms(host_t), &r, 1, buf, sizeof(buf));
+        if (n) send_missile(buf, n, false);
+    }
+
+    // --launch-hit: the newest launch's missile, homing on the jet until it ends.
+    HomingMissile homing;
+    WeaponLaunchMsg homing_of{};
+    bool homing_on = false, homing_no_seat = false;
+    double homing_t = 0, homing_end = -1;  // the missile's host time; when it ends after a pass, below 0 not passed
+    SendTicker homing_tick{kPathHz};
+
+    void start_homing(const WeaponLaunchMsg& m) {
+        double from[3], dir[3];
+        for (int i = 0; i < 3; ++i) {
+            from[i] = m.pos[i] / 100.0;
+            dir[i] = m.wvel[i] / 20.0;
+        }
+        homing.start(from, dir, cfg.launch_hit.speed, cfg.launch_hit.miss);
+        homing_of = m;
+        homing_on = true;
+        homing_t = host_t;
+        homing_end = -1;
+        homing_tick.reset();
+        say("bot serve: hit missile %u.%u: approach from (%.0f, %.0f, %.0f) at host time %.3f, %.0f m from the jet",
+            static_cast<unsigned>(m.peer), static_cast<unsigned>(m.seq), from[0], from[1], from[2], host_t,
+            dist3(from, flight.sample().pos));
+    }
+    void end_homing(uint8_t kind, double at, const EndNear* jet) {
+        MissileEndMsg m{};
+        m.peer = homing_of.peer;
+        m.seq = homing_of.seq;
+        m.host_ms = static_cast<uint32_t>(at * 1000.0);
+        m.kind = kind;
+        set_end_near(m, homing.pos, jet, jet ? 1 : 0);
+        const float v[3] = {static_cast<float>(homing.vel[0]), static_cast<float>(homing.vel[1]),
+                            static_cast<float>(homing.vel[2])};
+        set_end_vel(m, v);
+        uint8_t buf[sizeof(MissileEndMsg)];
+        if (const size_t n = encode(m, buf, sizeof(buf))) send_missile(buf, n, true);
+        homing_on = false;
+    }
+    /// <summary>The missile up to where the jet has flown, s.</summary>
+    void homing_step(const Flight::Sample& s) {
+        const double dt = flight.time() - homing_t;
+        if (!homing_on || !(dt > 0)) return;
+        const double jet_vel[3] = {s.vel[0], s.vel[1], s.vel[2]};
+        const HomingMissile::Step r = homing.step(dt, s.pos, jet_vel);
+        homing_t = flight.time();
+        if (homing_end < 0 && r != HomingMissile::Step::Flying) {
+            const bool hit = r == HomingMissile::Step::Hit;
+            const double at = homing_t - homing.back;
+            double place[3];  // of the missile at the closest point
+            for (int i = 0; i < 3; ++i) place[i] = homing.pos[i] - (hit ? 0 : homing.vel[i] * homing.back);
+            say("bot serve: hit missile %u.%u: %s at host time %.3f at (%.0f, %.0f, %.0f), %.1f m from the jet",
+                static_cast<unsigned>(homing_of.peer), static_cast<unsigned>(homing_of.seq), hit ? "hit" : "passed", at,
+                place[0], place[1], place[2], homing.distance);
+            if (hit) {
+                EndNear jet{{static_cast<uint8_t>(KeyKind::Aircraft), homing_of.target_a, homing_of.target_b}, {}};
+                for (int i = 0; i < 3; ++i) jet.pos[i] = homing.jet_at[i];
+                return end_homing(kEndHit, at, &jet);
+            }
+            homing_end = at + 3.0;
+        }
+        if (homing_end >= 0 && homing_t >= homing_end) return end_homing(kEndSelfDestruct, homing_t, nullptr);
+        if (!homing_tick.due(host_t)) return;
+        MissilePath::State st{homing_t, {}, {}};
+        for (int i = 0; i < 3; ++i) {
+            st.pos[i] = homing.pos[i];
+            st.vel[i] = homing.vel[i];
+        }
+        send_missile_state(homing_of, st);
+    }
+
     void send_launch_end() {
         const MissileEndMsg m = scripted_end(cfg.launch_end, end_of, host_t);
         uint8_t buf[sizeof(MissileEndMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
-        if (!n || !core.send_world(c.slot, c.gen, buf, n, true)) return;
+        if (!n || !send_missile(buf, n, true)) return;
         say("bot serve: scripted end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)", static_cast<unsigned>(m.peer),
             static_cast<unsigned>(m.seq), static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0,
             m.pos[2] / 100.0);
@@ -497,11 +601,7 @@ struct Serve {
                 static_cast<unsigned>(path_of.seq));
             return;
         }
-        const MissilePathRec r =
-            path_rec({path_of.peer, path_of.seq}, scripted_path(cfg.launch_path, path_of, path_t0, host_t - path_t0), host_t);
-        uint8_t buf[kPathToHostBytes];
-        const size_t n = encode_missile_path(path_ms(host_t), &r, 1, buf, sizeof(buf));
-        if (n) core.send_world(c.slot, c.gen, buf, n, false);
+        send_missile_state(path_of, scripted_path(cfg.launch_path, path_of, path_t0, host_t - path_t0));
     }
 
     /// <summary>--radar-lock: the shooter's radar to mode 4 on the launch's target, or (no launch) off again.</summary>
@@ -532,6 +632,9 @@ struct Serve {
             radar_lock_off = -1;
             end_due = -1;
             path_until = -1;
+            homing_on = false;
+            homing_no_seat = false;
+            missile_q.clear();
             return;
         }
         send_launch_path();
@@ -554,10 +657,21 @@ struct Serve {
         const Flight::Sample f = flight.sample();
         LaunchScript l = cfg.launch;
         jet_key(cfg.launch.shooter_a, &l.shooter_a, &l.shooter_b);
+        if (homing_on) end_homing(homing_end < 0 ? kEndNothing : kEndSelfDestruct, host_t, nullptr);  // not arrived, or still flying on
+        if (cfg.launch_hit.on) {
+            l.kind = static_cast<uint8_t>(KeyKind::Aircraft);
+            const int seat = cfg.lobby ? core.host_seat() : cfg.mission.empty() ? -1 : cfg.host_member;
+            if (!seat_key(seat, &l.a, &l.b)) {
+                if (!homing_no_seat) say("bot serve: hit missile: the bot's jet has no seat, so no launch");
+                homing_no_seat = true;
+                return;
+            }
+        }
         ++launch_seq;
         // --jet-lock, --radar-lock: off the client, so that a missile that does not guide visibly misses.
         constexpr double kOffRight = 20.0 * kPi / 180.0;
-        const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t, c.last_pos,
+        const WeaponLaunchMsg m = l.shooter.on ? object_launch(l, launch_seq, host_t,
+                                                               cfg.launch_hit.on ? f.pos : c.last_pos,
                                                                cfg.radar_lock ? kOffRight : 0.0)
                                   : aimed      ? aimed_launch(l, launch_seq, host_t, f.pos, c.last_pos, kSpeed, kOffRight)
                                                : scripted_launch(l, launch_seq, host_t, f.pos, f.vel, f.ang[1]);
@@ -567,7 +681,8 @@ struct Serve {
         }
         uint8_t buf[sizeof(WeaponLaunchMsg)];
         const size_t n = encode(m, buf, sizeof(buf));
-        if (n && core.send_world(c.slot, c.gen, buf, n, true)) {
+        const bool sent = n && core.send_world(c.slot, c.gen, buf, n, true);
+        if (sent) {
             ++res.launches_sent;
             if (!l.shooter.on) jet_launch_t = host_t;
             if (cfg.launch_end.on) {
@@ -585,6 +700,7 @@ struct Serve {
         say("bot serve: scripted launch %u: %s%s at %s%u.%u", static_cast<unsigned>(res.launches_sent), m.weapon,
             cfg.launch.guided ? " (guided)" : "", m.target_kind ? at : "none ",
             static_cast<unsigned>(m.target_a), static_cast<unsigned>(m.target_b));
+        if (sent && cfg.launch_hit.on) start_homing(m);
     }
 
     // --radar-mode: each radar on at every radar_every s from the client's Welcome, off radar_for s later.
@@ -1011,6 +1127,7 @@ struct Serve {
         if (res.jet_started) {
             flight.advance_to(host_t);
             const Flight::Sample s = flight.sample();
+            homing_step(s);
             StateMsg m{};
             m.client_id = 0;
             m.game_time = flight.time();
@@ -1237,6 +1354,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
             if (o.len && sv.c.on) sv.send_host_frame(o.data, o.len);
             sv.out_q.pop_front();
         }
+        sv.flush_missiles(wall);
 
         if (cfg.lobby) sv.lobby_tick(wall);
         if (!cfg.world.empty() || !cfg.world_events.empty() || !cfg.placed.empty() || !cfg.kill_log.empty())

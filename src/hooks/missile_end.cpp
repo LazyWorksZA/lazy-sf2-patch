@@ -1,8 +1,9 @@
 // The path and the end of a guided missile across PCs. The PC that flies the real one (weapon_net.cpp says which) sends
 // where it is, 10 times a second, and where it ended. Every other PC moves its copy along that path (as a REMOTEOBJECT,
-// which the game does not steer or end), and without a state for 1 s lets it fly by itself again. It keeps its copy from
-// ending by itself, and ends it at the real one's place through the game's own remote interface, which shows the
-// explosion and does no damage.
+// which the game does not steer or end), and without a state for 1 s lets it fly by itself again. A copy does not pass
+// the point closest to the launch's target: it waits there for the end, up to 0.5 s without a state. The host sends each pilot the paths
+// of the 32 missiles nearest to their jet. A PC keeps its copy from ending by itself, and ends it at the real one's place
+// through the game's own remote interface, which shows the explosion and does no damage.
 // Game thread only. Fixed RVAs, July 2013 build only. See lazy-sf2-recon: kb/missile-flight.md.
 #include <windows.h>
 
@@ -54,7 +55,7 @@ uint64_t g_held = 0, g_gone = 0, g_refused = 0, g_early = 0;
 net::SendTicker g_path_tick{net::kPathHz};
 net::PathRelay g_relay;    // the host's
 double g_step_now = 0;     // host time at the latest step's end: the copies' next update shows one step later
-uint64_t g_path_refused = 0, g_followed = 0, g_silent = 0;
+uint64_t g_path_refused = 0, g_followed = 0, g_silent = 0, g_waits = 0, g_waited_out = 0, g_crowded = 0;
 
 void check_epoch() {
     if (g_epoch == sim_player_change_epoch()) return;
@@ -286,6 +287,7 @@ void log_flown(const net::FlownMissile& f, const net::MissileEndMsg& m, const ch
 
 // A missile we fly ends: the original shows it (and says if there is no explosion at all), then the others hear it.
 void end_flown(void* self, void* edx, uint32_t* event, const net::FlownMissile& f) {
+    g_relay.drop(f.id);
     Event e;
     const bool have = read_event(event, &e);
     net::EndNear near_objects[3];
@@ -349,6 +351,17 @@ struct OnPath {
     const net::PathAttitude* att() const { return points ? &attitude : nullptr; }
 };
 
+// The launch's target as this PC has it now.
+bool read_target(const net::ObjKey& key, net::PathTarget* t) {
+    if (!key.kind) return false;
+    const void* const obj = world_object_of_key(key.kind, key.a, key.b, nullptr);
+    float vel[3] = {};
+    if (!obj || !world_object_motion(obj, t->pos, vel)) return false;
+    const bool placed = key.kind == static_cast<uint8_t>(net::KeyKind::Placed);
+    for (int i = 0; i < 3; ++i) t->vel[i] = placed ? 0.0 : vel[i];
+    return true;
+}
+
 // Before a missile's update. True: it is a copy that follows, now one step before its place, so that the update moves it
 // there and its smoke starts there.
 bool step_copy(void* missile, float dt, OnPath* at) {
@@ -358,8 +371,23 @@ bool step_copy(void* missile, float dt, OnPath* at) {
     if (!c) return false;
     double own[3];
     for (int i = 0; i < 3; ++i) own[i] = n.pos[i] + static_cast<double>(n.vel[i]) * dt;
-    const bool before = c->path.following();
-    const net::MissilePath::Step s = c->step(g_step_now + dt, dt, own, at->pos, at->vel);
+    const bool before = c->path.following(), had_waited = c->path.waited() > 0;
+    net::PathTarget target;
+    const bool have_target = c->path.states() && read_target(c->target, &target);
+    const net::MissilePath::Step s =
+        c->step(g_step_now + dt, dt, own, at->pos, at->vel, have_target ? &target : nullptr);
+    if (!had_waited && c->path.waited() > 0 && log_milestone(++g_waits))
+        LOG("missile path: launch %u/%u (%s): the copy waits at its target for the end (%llu so far)",
+            static_cast<unsigned>(c->id.peer), static_cast<unsigned>(c->id.seq), weapon_text(n.weapon).s,
+            static_cast<unsigned long long>(g_waits));
+    if (s == net::MissilePath::Step::LetGo) {
+        const bool freed = let_go(missile, n.id);
+        if (log_milestone(++g_waited_out))
+            LOG("missile path: launch %u/%u (%s): waited %.1f s at its target, no end came; the copy %s%s (%llu so far)",
+                static_cast<unsigned>(c->id.peer), static_cast<unsigned>(c->id.seq), weapon_text(n.weapon).s,
+                net::kPathWait, freed ? "flies by itself" : "could not be let go", path_text(c->path).s,
+                static_cast<unsigned long long>(g_waited_out));
+    }
     if (s == net::MissilePath::Step::Lost) {
         const bool freed = let_go(missile, n.id);
         if (log_milestone(++g_silent))
@@ -407,11 +435,14 @@ void show_copy(const net::MissileCopy& c, const net::MissileEndMsg& m) {
         return;
     }
     const double off = std::hypot(was.pos[0] - place[0], was.pos[1] - place[1], was.pos[2] - place[2]);
-    char waited[64] = "";
+    char waited[64] = "", at_target[64] = "";
     if (c.held_at >= 0)
         std::snprintf(waited, sizeof(waited), ", it had ended here by itself %.1f s before", sim_game_time() - c.held_at);
-    LOG("missile end: launch %u/%u (%s) shown: %s %s, the copy was %.0f m away%s%s", static_cast<unsigned>(c.id.peer),
-        static_cast<unsigned>(c.id.seq), weapon_text(was.weapon).s, kind_name(m.kind), near_text(m).s, off, waited, path_text(c.path).s);
+    if (c.path.waited() > 0)
+        std::snprintf(at_target, sizeof(at_target), ", it waited %.2f s at its target", c.path.waited());
+    LOG("missile end: launch %u/%u (%s) shown: %s %s, the copy was %.0f m away%s%s%s", static_cast<unsigned>(c.id.peer),
+        static_cast<unsigned>(c.id.seq), weapon_text(was.weapon).s, kind_name(m.kind), near_text(m).s, off, waited,
+        at_target, path_text(c.path).s);
 }
 
 // A held copy whose end will not come goes without an explosion.
@@ -455,6 +486,7 @@ void poll_flown() {
             return true;
         },
         [](const net::FlownMissile& f) {
+            g_relay.drop(f.id);
             net::MissileEndMsg m = end_message(f.id, net::kEndNothing, f.vel);
             net::set_end_near(m, f.pos, nullptr, 0);
             log_flown(f, m, "was gone without an end", send_end(m));
@@ -480,11 +512,20 @@ void relay_paths(double now) {
     net::MissilePathRec recs[net::kMissilePathMax];
     uint8_t buf[sizeof(net::MissilePathHead) + sizeof(recs)];
     for (int s = 0; s < net::kMaxClients; ++s) {
-        const size_t n = g_relay.take(static_cast<uint16_t>(s + 1), now, recs);
+        const void* const avatar = world_object_of_id(host_client_jet_id(s));  // also while it is parked
+        double jet[3];
+        uint32_t id = kNoObject;
+        bool alive = false;
+        const bool have_jet = avatar && world_object_state(avatar, jet, &id, &alive);
+        size_t flying = 0;
+        const size_t n = g_relay.take(static_cast<uint16_t>(s + 1), now, have_jet ? jet : nullptr, recs, &flying);
+        if (have_jet && flying > net::kMissilePathMax && log_milestone(++g_crowded))
+            LOG("missile path: %zu missiles in flight for client %d; it gets the %zu nearest to its jet (%llu so far)",
+                flying, s + 1, net::kMissilePathMax, static_cast<unsigned long long>(g_crowded));
         if (const size_t len = n ? net::encode_missile_path(net::path_ms(now), recs, n, buf, sizeof(buf)) : 0)
             host_world_send_to(s, buf, len, false);
     }
-    g_relay.clear();
+    g_relay.sent(now);
 }
 
 }  // namespace
@@ -494,7 +535,7 @@ void missile_end_reset() {
     g_flyers.reset();
     g_flown.clear();
     g_copies.clear();  // only forgotten: a new flight's objects may be at their addresses
-    g_relay.clear();
+    g_relay.reset();
     g_path_tick.reset();
 }
 
@@ -540,7 +581,8 @@ void missile_end_note(net::MissileSide side, void* missile, net::LaunchId id, co
         return;
     }
     if (!g_base) return;  // without the hooks a copy ends by itself, as before
-    const net::MissileCopy copy{id, missile, n.id};
+    net::MissileCopy copy{id, missile, n.id};
+    copy.target = launch_target;
     net::MissileEndMsg early{};
     if (g_copies.add(copy, &early)) show_copy(copy, early);
 }
@@ -562,6 +604,7 @@ bool missile_end_host_take(const uint8_t* data, size_t len, int slot) {
                 static_cast<unsigned long long>(g_refused));
         return false;
     }
+    g_relay.drop({m.peer, m.seq});
     apply_end(m);
     return true;
 }

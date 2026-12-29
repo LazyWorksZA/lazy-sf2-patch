@@ -730,6 +730,152 @@ inline net::MissilePath::State scripted_path(const LaunchPathScript& s, const ne
              launch.pos[2] / 100.0 + s.radius * (1.0 - std::cos(w * dt))},
             {east * s.speed + north * v_right, north * s.speed - east * v_right, s.radius * w * std::sin(w * dt)}};
 }
+/// <summary>--launch-hit SPEED,MISS_M: each scripted launch's missile homes on the bot's own jet.</summary>
+struct LaunchHitScript {
+    bool on = false;
+    double speed = 0, miss = 0;  // m/s; m beside the jet (0: it hits)
+};
+inline bool parse_launch_hit(const char* s, LaunchHitScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    LaunchHitScript v;
+    v.on = true;
+    if (f.size() != 2 || !detail::finite_number(f[0], &v.speed) || !(v.speed > 0 && v.speed <= 3000.0) ||
+        !detail::finite_number(f[1], &v.miss) || !(v.miss >= 0 && v.miss <= 300.0))
+        return false;
+    *out = v;
+    return true;
+}
+/// <summary>Why --launch-hit cannot be used as given, or null. guided_launch: a --launch with GUIDED 1.</summary>
+inline const char* launch_hit_error(bool on, bool serve, bool guided_launch, bool has_end, bool has_path, bool jet_lock) {
+    if (!on) return nullptr;
+    if (!serve) return "--launch-hit needs --serve or --serve-lobby";
+    if (!guided_launch) return "--launch-hit needs a guided --launch";
+    return has_end || has_path || jet_lock ? "--launch-hit does not go with --launch-end, --launch-path or --jet-lock"
+                                           : nullptr;
+}
+/// <summary>--launch-hit: a missile that homes on a jet: at `speed` m/s towards the jet's lead point, moved `miss` m to
+/// the side, turning at most 30 g.</summary>
+class HomingMissile {
+public:
+    enum class Step { Flying, Hit, Passed };
+    double pos[3] = {}, vel[3] = {};
+    double jet_at[3] = {};  // the jet at the closest point
+    double distance = 0;    // m from it there
+    double back = 0;        // s before the end of the step that reached it
+
+    void start(const double from[3], const double first_dir[3], double speed, double miss) {
+        *this = HomingMissile{};
+        speed_ = speed;
+        miss_ = miss;
+        const double n = norm(first_dir);
+        for (int i = 0; i < 3; ++i) {
+            pos[i] = from[i];
+            vel[i] = n > 0 ? first_dir[i] * speed / n : 0;
+        }
+        if (!(n > 0)) vel[1] = speed;
+    }
+    /// <summary>dt s on; jet_pos and jet_vel are the jet's at the end of them. Hit: it stays at the closest point.
+    /// Passed: it flies straight on.</summary>
+    Step step(double dt, const double jet_pos[3], const double jet_vel[3]) {
+        if (end_ == Step::Hit || !(dt > 0)) return end_;
+        double jet[3];  // at the start of the step
+        for (int i = 0; i < 3; ++i) jet[i] = jet_pos[i] - jet_vel[i] * dt;
+        if (end_ == Step::Passed) {
+            for (int i = 0; i < 3; ++i) pos[i] += vel[i] * dt;
+            return end_;
+        }
+        steer(dt, jet, jet_vel);
+        double d[3], w[3];
+        for (int i = 0; i < 3; ++i) {
+            d[i] = pos[i] - jet[i];
+            w[i] = vel[i] - jet_vel[i];
+        }
+        const double closing = -dot(d, w), ww = dot(w, w);
+        double at = -1;  // into the step, of the closest point; below 0 not in it
+        if (closing > 0) {
+            if (ww > 0 && closing / ww <= dt) at = closing / ww;
+            closing_ = true;
+        } else if (closing_) {
+            at = 0;
+        }
+        if (at >= 0) {
+            for (int i = 0; i < 3; ++i) {
+                jet_at[i] = jet[i] + jet_vel[i] * at;
+                d[i] += w[i] * at;
+            }
+            distance = norm(d);
+            back = dt - at;
+            end_ = miss_ == 0 && distance <= kHitWithin ? Step::Hit : Step::Passed;
+        }
+        const double flown = end_ == Step::Hit ? at : dt;
+        for (int i = 0; i < 3; ++i) pos[i] += vel[i] * flown;
+        return end_;
+    }
+
+private:
+    static constexpr double kTurn = 30.0 * kG;
+    static constexpr double kHitWithin = 10.0;  // m
+    static double dot(const double a[3], const double b[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+    static double norm(const double a[3]) { return std::sqrt(dot(a, a)); }
+
+    void steer(double dt, const double jet[3], const double jet_vel[3]) {
+        double aim[3];
+        for (int i = 0; i < 3; ++i) aim[i] = jet[i] - pos[i];
+        if (miss_ > 0) {
+            if (dot(side_, side_) == 0) {  // level, right of the line of sight
+                side_[0] = aim[1];
+                side_[1] = -aim[0];
+                if (!(norm(side_) > 0)) side_[0] = 1;
+            }
+            // Kept at right angles to the closing velocity, so that the closest point is `miss` from the jet.
+            double w[3];
+            for (int i = 0; i < 3; ++i) w[i] = vel[i] - jet_vel[i];
+            const double ww = dot(w, w), along = ww > 0 ? dot(side_, w) / ww : 0;
+            for (int i = 0; i < 3; ++i) side_[i] -= w[i] * along;
+            const double n = norm(side_);
+            for (int i = 0; i < 3; ++i) {
+                side_[i] = n > 0 ? side_[i] / n : 0;
+                aim[i] += side_[i] * miss_;
+            }
+        }
+        // The lead point: where speed * t reaches the point that flies on with the jet.
+        const double a = dot(jet_vel, jet_vel) - speed_ * speed_, b = 2 * dot(aim, jet_vel), c = dot(aim, aim);
+        const double disc = b * b - 4 * a * c;
+        const double lead = a < 0 && disc >= 0 ? (-b - std::sqrt(disc)) / (2 * a) : std::sqrt(c) / speed_;
+        for (int i = 0; i < 3; ++i) aim[i] += jet_vel[i] * lead;
+        turn_towards(aim, kTurn / speed_ * dt);
+    }
+    void turn_towards(const double to[3], double most) {
+        const double n = norm(to);
+        if (!(n > 0)) return;
+        double u[3], v[3];
+        for (int i = 0; i < 3; ++i) {
+            u[i] = vel[i] / speed_;
+            v[i] = to[i] / n;
+        }
+        const double c = dot(u, v);
+        if (std::acos(c > 1 ? 1 : c < -1 ? -1 : c) <= most) {
+            for (int i = 0; i < 3; ++i) vel[i] = v[i] * speed_;
+            return;
+        }
+        double side[3];
+        for (int i = 0; i < 3; ++i) side[i] = v[i] - u[i] * c;
+        double s = norm(side);
+        if (!(s > 1e-9)) {  // straight behind: any way round
+            side[0] = u[1];
+            side[1] = -u[0];
+            side[2] = 0;
+            s = norm(side);
+            if (!(s > 1e-9)) side[0] = s = 1;
+        }
+        for (int i = 0; i < 3; ++i) vel[i] = (u[i] * std::cos(most) + side[i] / s * std::sin(most)) * speed_;
+    }
+
+    double speed_ = 1, miss_ = 0;
+    double side_[3] = {};
+    bool closing_ = false;
+    Step end_ = Step::Flying;
+};
 /// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
 inline bool jet_locked(double since_launch, double hold, double every) {
     return since_launch < 0 || hold <= 0 || since_launch < hold || since_launch >= every - kJetLockBefore;

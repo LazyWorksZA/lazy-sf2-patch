@@ -123,6 +123,7 @@ $flights = foreach ($r in $Runs) {
     $name, $mission, $extra = $r -split ';', 3
     $files = Join-Path $Missions $mission
     foreach ($e in 'msn', 'manifest.txt', 'sidecar.txt') { if (-not (Test-Path "$files.$e")) { throw "missing: $files.$e" } }
+    python -I (Join-Path $PSScriptRoot 'flight_log.py') "--bot-options=$extra" | ForEach-Object { Write-Warning "${name}: $_" }
     [pscustomobject]@{ Name = $name; Files = $files; Extra = $extra }
 }
 $end = (Get-Date).AddMinutes(8)

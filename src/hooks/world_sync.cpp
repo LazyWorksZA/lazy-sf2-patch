@@ -4727,6 +4727,17 @@ bool world_object_state(const void* obj, double pos[3], uint32_t* id, bool* aliv
     }
 }
 
+bool world_object_motion(const void* obj, double pos[3], float vel[3]) {
+    __try {
+        const BYTE* o = static_cast<const BYTE*>(obj);
+        std::memcpy(pos, o + kObjPos, 3 * sizeof(double));
+        std::memcpy(vel, o + kObjVel, 3 * sizeof(float));
+        return true;
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+}
+
 int world_damage_call(void* obj, int slot, const uint32_t* args) {
     if (!obj || slot < 4 || slot > 6) return 1;
     __try {

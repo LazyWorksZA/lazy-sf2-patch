@@ -65,13 +65,22 @@ class FlightLog(unittest.TestCase):
 
     def test_options_that_use_the_bot_jet(self):
         for options in ("--jet ab", "--jet-lock HOLD", "--launch AIM-7E,1,A,0,1,20",
-                        "--world-event awake,A,6,1,1 --launch AIM-7E,1,A,0,1,20 --jet-lock 4"):
+                        "--world-event awake,A,6,1,1 --launch AIM-7E,1,A,0,1,20 --jet-lock 4",
+                        "--launch AA-2,1,A,0,0,14 --launch-shooter A,1,0,1,2,3 --launch-hit 600,0"):
             self.assertTrue(flight_log.uses_bot_jet(options), options)
 
     def test_options_that_do_not_use_the_bot_jet(self):
         for options in ("", "--radar-mode P,71,39,3", "--placed 1,2,3,4",
                         "--launch SA-2,1,A,0,1,20 --launch-shooter G,14,0,1,2,3"):
             self.assertFalse(flight_log.uses_bot_jet(options), options)
+
+    def test_warns_before_the_flight(self):
+        hit = "--launch AA-2,1,A,0,0,14 --launch-shooter A,1,0,1,2,3 --launch-hit 600,0"
+        for options, warns in ((hit, True), (hit + " --world-event awake,A,6,1,1", False), ("--radar-mode P,71,39,3", False)):
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(flight_log.main(["--bot-options=" + options]), 0, options)
+            self.assertEqual("awake" in out.getvalue(), warns, options)
 
     def test_main_takes_the_bot_options(self):
         with tempfile.TemporaryDirectory() as d:

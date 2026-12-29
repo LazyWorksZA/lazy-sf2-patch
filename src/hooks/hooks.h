@@ -787,6 +787,8 @@ void* world_obj_of(uint16_t key);
 uint32_t world_player_id();
 /// <summary>An object's position, id and whether its damage level is below destroyed. SEH-guarded.</summary>
 bool world_object_state(const void* obj, double pos[3], uint32_t* id, bool* alive);
+/// <summary>An object's position and world velocity (none for a placed one). SEH-guarded.</summary>
+bool world_object_motion(const void* obj, double pos[3], float vel[3]);
 /// <summary>Calls the object's damage interface slot 4, 5 or 6 with the call's own arguments, after checking the slot
 /// is a function we read. 0 done, 1 refused, 2 faulted.</summary>
 int world_damage_call(void* obj, int slot, const uint32_t* args);
