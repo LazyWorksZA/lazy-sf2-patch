@@ -43,9 +43,11 @@ if ($SelfTest) {
         '  [FAIL] snapshot p95 0.588 m under 0.5  {group: puppet; net_tests.cpp:5301; t=40.0 s; after the root cause above}',
         '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s; repeat: --group "lobby_loopback_tests"}',
         '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)',
-        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line')
+        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line',
+        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line, while running stream_tests')
     $parsed = @($lines | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
-    $ok = ($parsed.Count -eq 4) -and ($parsed[3].Key -eq '[runner] child (bot_loopback_tests, stream_tests)') -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
+    $ok = ($parsed.Count -eq 5) -and ($parsed[3].Key -eq '[runner] child (bot_loopback_tests, stream_tests)') -and
+          ($parsed[4].Key -eq $parsed[3].Key) -and ($parsed[4].Text -eq 'crashed: exit code 0xC0000005, no closing line, while running stream_tests') -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
           ($parsed[0].Text -eq $parsed[1].Text) -and ($parsed[1].Values[0] -eq 0.588) -and ($parsed[2].Values.Count -eq 0)
     $parsed | Format-List Key, Text, Values
     if ($ok) { Write-Host 'self-test passed'; exit 0 } else { Write-Host 'self-test FAILED'; exit 1 }

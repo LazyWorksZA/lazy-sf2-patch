@@ -29125,7 +29125,7 @@ void run_group(size_t id, bool markers) {
     const int fails0 = g_fail, checks0 = g_checks;
     const double t0 = run_seconds();
     g_table_name = kGroups[id].name;
-    if (markers) std::printf("\n@@begin %zu\n", id);
+    if (markers) std::printf("\n@@begin %zu %s\n", id, kGroups[id].name);
     kGroups[id].fn();
     const double secs = run_seconds() - t0;
     std::printf("  [time] %s %.1f s\n", kGroups[id].name, secs);
@@ -29161,8 +29161,9 @@ std::wstring exe_path() {
 constexpr DWORD kChildLimitMs = 300000;  // a child that has not ended after this is hung
 
 /// <summary>The runner: the groups that may overlap go to `jobs` children at once, then each group that must run alone gets a child
-/// of its own. Prints the groups in table order, then the failures of all children, the checks, the time and the last line.</summary>
-int run_parallel(size_t jobs) {
+/// of its own. Prints the groups in table order, then the failures of all children, the checks, the time and the last line.
+/// With fake_mode (for runner_logic_tests) it runs one fake child, as group 0, instead of the groups.</summary>
+int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
     const double t0 = run_seconds();
     std::vector<int> est(kGroupCount);
     std::vector<size_t> parallel, alone;
@@ -29171,6 +29172,10 @@ int run_parallel(size_t jobs) {
         if (kGroups[i].flags & kOptIn) continue;
         (kGroups[i].flags & kAlone ? alone : parallel).push_back(i);
     }
+    if (fake_mode) {
+        parallel = {0};
+        alone.clear();
+    }
     HANDLE job = testrun::make_kill_on_close_job();
     if (!job) {
         std::printf("runner: cannot create the job object (error %lu)\n", GetLastError());
@@ -29178,9 +29183,8 @@ int run_parallel(size_t jobs) {
     }
     wchar_t tmp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmp);
-    const std::wstring root = std::wstring(tmp) + L"lzs" + std::to_wstring(GetCurrentProcessId());
+    const std::wstring root = testrun::make_run_folder(std::wstring(tmp) + L"lzs" + std::to_wstring(GetCurrentProcessId()));
     std::error_code ec;
-    std::filesystem::create_directories(root, ec);
 
     struct Run {
         std::vector<size_t> ids;
@@ -29193,7 +29197,7 @@ int run_parallel(size_t jobs) {
         std::wstring list;
         for (const size_t id : ids) list += (list.empty() ? L"" : L",") + std::to_wstring(id);
         testrun::ChildSpec s;
-        s.cmdline = L"\"" + exe_path() + L"\" --child " + list;
+        s.cmdline = L"\"" + exe_path() + (fake_mode ? L"\" --fake-child " + std::wstring(fake_mode) : L"\" --child " + list);
         s.dir = root + L"\\c" + std::to_wstring(n);
         return s;
     };
@@ -29223,15 +29227,17 @@ int run_parallel(size_t jobs) {
     int fails = 0, checks = 0;
     std::vector<const testrun::GroupOut*> out(kGroupCount, nullptr);
     for (const Run& r : runs) {
+        int in_groups = 0;
         for (const testrun::GroupOut& g : r.tr.groups)
             if (g.id < kGroupCount) {
                 out[g.id] = &g;
-                fails += g.fails;
+                in_groups += g.fails;
                 checks += g.checks;
             }
+        fails += std::max(in_groups, r.tr.fails);  // a leftover thread can fail a check between two groups
     }
     for (size_t i = 0; i < kGroupCount; ++i) {
-        if (kGroups[i].flags & kOptIn) continue;
+        if ((kGroups[i].flags & kOptIn) || (fake_mode && i != 0)) continue;
         if (out[i]) {
             std::fputs(out[i]->text.c_str(), stdout);
             if (!out[i]->ended) std::printf("  [NOT FINISHED] %s: its child stopped in it\n", kGroups[i].name);
@@ -29262,16 +29268,22 @@ int run_parallel(size_t jobs) {
             for (const std::string& s : r.tr.failed) std::printf("  - %s\n", s.c_str());
         for (const std::string& s : problems) std::printf("  - %s\n", s.c_str());
     }
+    if (fails) {
+        std::string files;
+        for (size_t i = 0; i < runs.size(); ++i)
+            if (!runs[i].problem.empty() || runs[i].tr.fails) files += (files.empty() ? "c" : ", c") + std::to_string(i) + "\\out.txt";
+        std::printf("kept: %s (output of the failed children: %s)\n", LazyWorks::SF2Patch::text::wide_to_utf8(root).c_str(), files.c_str());
+    } else {
+        std::filesystem::remove_all(root, ec);
+    }
     std::printf("%d checks, %zu children, %.1f s\n", checks, runs.size(), run_seconds() - t0);
     std::printf(fails ? "FAILED (%d)\n" : "ALL PASSED\n", fails);
-    std::error_code ec2;
-    std::filesystem::remove_all(root, ec2);
     CloseHandle(job);
     return fails ? 1 : 0;
 }
 
 /// <summary>A stand-in for a child of the runner, for runner_logic_tests: it ends well, crashes, hangs, stops without its closing
-/// line, ends with a failed check, or reports its folders.</summary>
+/// line, ends with a failed check (in its group or after it), or reports its folders.</summary>
 int fake_child(const char* mode) {
     SetErrorMode(SEM_NOGPFAULTERRORBOX | SEM_FAILCRITICALERRORS);
     const auto env = [](const wchar_t* name) {
@@ -29279,7 +29291,7 @@ int fake_child(const char* mode) {
         const DWORD n = GetEnvironmentVariableW(name, v, static_cast<DWORD>(std::size(v)));
         return n > 0 && n < std::size(v) ? LazyWorks::SF2Patch::text::wide_to_utf8(v) : std::string();
     };
-    std::printf("\n@@begin 0\n  [ok] fake group says %s\n", mode);
+    std::printf("\n@@begin 0 fake_group\n  [ok] fake group says %s\n", mode);
     if (!std::strcmp(mode, "env"))
         std::printf("  TEMP=%s\n  TMP=%s\n  LOCALAPPDATA=%s\n  APPDATA=%s\n", env(L"TEMP").c_str(), env(L"TMP").c_str(), env(L"LOCALAPPDATA").c_str(),
                     env(L"APPDATA").c_str());
@@ -29293,6 +29305,10 @@ int fake_child(const char* mode) {
     const bool failed = !std::strcmp(mode, "failexit") || g_fail;
     std::printf("\n@@end 0 %d 1 0.1\n", failed ? 1 : 0);
     if (!std::strcmp(mode, "nodone")) return 0;
+    if (!std::strcmp(mode, "latefail")) {
+        std::printf("\n@@failed a check after the group\n\n@@done 1 1\n");
+        return 1;
+    }
     std::printf("\n@@done %d 1\n", failed ? 1 : 0);
     return failed ? 1 : 0;
 }
@@ -29370,6 +29386,18 @@ void runner_logic_tests() {
         tr::ChildResult unstarted;
         unstarted.error = "no such file";
         expect(tr::child_problem(unstarted, none).find("did not start: no such file") == 0, "verdict: a child that did not start says why");
+        const tr::Transcript in_group = tr::parse_transcript("\n@@begin 3 first_tests\n\n@@end 3 0 1 0.5\n\n@@begin 4 second_tests\nhalf\n");
+        expect(tr::child_problem(crashed, in_group) == "crashed: exit code 0xC0000005, no closing line, while running second_tests" &&
+                   tr::child_problem(hung, in_group) == "hung: no end after 300 s, killed, while running second_tests" &&
+                   tr::child_problem(ok, in_group) == "ended without its closing line, while running second_tests",
+               "verdict: a child that crashed, hung or stopped early names the group that was running");
+        const tr::Transcript between = tr::parse_transcript("\n@@begin 3 first_tests\n\n@@end 3 0 1 0.5\n");
+        expect(tr::child_problem(crashed, none) == "crashed: exit code 0xC0000005, no closing line, while running no group" &&
+                   tr::child_problem(crashed, between) == "crashed: exit code 0xC0000005, no closing line, while running no group",
+               "verdict: a child that crashed outside its groups says that none was running");
+        expect(tr::child_problem(crashed, done_ok) == "exit code 3221225477 does not match its closing line (0 failed), while running no group" &&
+                   tr::child_problem(crashed, done_fail) == "exit code 3221225477 does not match its closing line (2 failed), while running no group",
+               "verdict: a crash after the closing line is a failure, also when checks failed");
     }
     {  // real children: the same exe, in fake modes
         wchar_t tmp[MAX_PATH] = {};
@@ -29382,6 +29410,9 @@ void runner_logic_tests() {
             s.dir = root + L"\\f" + std::to_wstring(n);
             return s;
         };
+        const std::wstring kept = tr::make_run_folder(root + L"\\run"), next = tr::make_run_folder(root + L"\\run");
+        expect(kept != next && std::filesystem::is_directory(kept) && std::filesystem::is_directory(next),
+               "runs: a run never takes the kept folder of an earlier one, also with the same process id");
         HANDLE job = tr::make_kill_on_close_job();
         expect(job != nullptr, "children: the kill-on-close job is made");
         if (job) {
@@ -29397,6 +29428,7 @@ void runner_logic_tests() {
                    "children: a child that ends well is read back whole");
             expect(!why[1].empty() && why[1].find("crashed") == 0 && !t[1].done && t[1].groups.size() == 1 && !t[1].groups[0].ended,
                    "children: a child that crashes in a group is named as crashed and the group is not ended");
+            expect(why[1].find(", while running fake_group") != std::string::npos, "children: the verdict of a crashed child names its group");
             expect(why[2].find("without its closing line") != std::string::npos, "children: a child that stops without its closing line is a failure");
             expect(why[3].empty() && res[3].exit_code == 1 && t[3].fails == 1, "children: the exit code and the failed checks are passed on");
             const std::string repeat = "repeat: --group \"fake group\"";
@@ -29408,6 +29440,37 @@ void runner_logic_tests() {
             const auto has = [&](const char* key) { return env.find(std::string(key) + "=" + dir + "\\f4\\") != std::string::npos; };
             expect(has("TEMP") && has("TMP") && has("LOCALAPPDATA") && has("APPDATA"),
                    "children: each has its own TEMP, TMP, LOCALAPPDATA and APPDATA folders, not the player's");
+
+            // Whole runs of the runner, each over one fake child. Their own TEMP is f<n>\T, so the folder of a run lands there.
+            const auto run_spec = [&](const wchar_t* mode, int n) {
+                tr::ChildSpec s = spec(mode, n);
+                s.cmdline = L"\"" + exe + L"\" --fake-run " + mode;
+                return s;
+            };
+            const auto runs = tr::run_children(job, {run_spec(L"ok", 10), run_spec(L"crash", 11), run_spec(L"failcheck", 12), run_spec(L"latefail", 13)}, 60000);
+            const auto left = [&](int n) {
+                std::vector<std::filesystem::path> v;
+                std::error_code e;
+                for (const auto& d : std::filesystem::directory_iterator(root + L"\\f" + std::to_wstring(n) + L"\\T", e)) v.push_back(d.path());
+                return v;
+            };
+            const auto keeps = [&](const tr::ChildResult& r, int n, const char* in_output) {
+                const auto dirs = left(n);
+                if (r.exit_code != 1 || dirs.size() != 1) return false;
+                const size_t line = r.output.find("kept: " + LazyWorks::SF2Patch::text::wide_to_utf8(dirs[0].wstring()));
+                std::ifstream f(dirs[0] / "c0" / "out.txt", std::ios::binary);
+                const std::string text((std::istreambuf_iterator<char>(f)), {});
+                return line != std::string::npos && line > r.output.find("failed checks:") && text.find(in_output) != std::string::npos;
+            };
+            expect(keeps(runs[1], 11, "fake group says crash"), "runs: a run with a crashed child keeps its folder with the full output and prints the path near the end");
+            expect(keeps(runs[2], 12, "a check that fails"), "runs: a run with a failed check keeps its folder too");
+            expect(keeps(runs[3], 13, "says latefail") && runs[3].output.find("FAILED (1)") != std::string::npos,
+                   "runs: a check that fails outside the groups fails the run");
+            expect(runs[1].output.find("(output of the failed children: c0\\out.txt)") != std::string::npos,
+                   "runs: the line of the kept folder names the output files of the failed children");
+            expect(runs[0].exit_code == 0 && runs[0].output.find("ALL PASSED") != std::string::npos && left(10).empty() &&
+                       runs[0].output.find("kept:") == std::string::npos,
+                   "runs: a run that passes deletes its folder");
 
             const DWORD t0 = GetTickCount();
             const auto hang = tr::run_children(job, {spec(L"hang", 5)}, 1500);
@@ -29455,6 +29518,7 @@ int main(int argc, char** argv) {
         const std::string a = argv[i];
         const bool has_next = i + 1 < argc;
         if (a == "--fake-child" && has_next) return fake_child(argv[i + 1]);
+        if (a == "--fake-run" && has_next) return run_parallel(1, LazyWorks::SF2Patch::text::utf8_to_wide(argv[i + 1]).c_str());
         if (a == "--child" && has_next) return run_child(argv[i + 1]);
         if (a == "--jobs" && has_next) {
             jobs = static_cast<size_t>(std::atoi(argv[++i]));

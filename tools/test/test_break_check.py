@@ -4,6 +4,7 @@ Run: python -I tools/test/test_break_check.py
 """
 import importlib.util
 import os
+import re
 import tempfile
 import unittest
 
@@ -136,6 +137,143 @@ class BreakCheck(unittest.TestCase):
             self.run_breaks(('minus', 'a + b', 'a - b'))
         self.assertEqual(self.read(), self.original)
         self.assertEqual(set(self.builds), {self.original})
+
+    # --one-build: the stand-in for the test program does what the switches in the code do.
+    def switched(self, on):
+        text = self.read().decode()
+        while m := re.search(r'\(lz_break\((\d+)\)(?!.*lz_break\() \? \((.*?)\) : \((.*?)\)\)|if \(lz_break\((\d+)\)\)(?!.*lz_break\() \{ (.*?) \} else \{ (.*?) \}', text, re.S):
+            k, new, old = m.groups()[:3] if m[1] else m.groups()[3:]
+            text = text[:m.start()] + (new if on == int(k) else old) + text[m.end():]
+        return text
+
+    def run_one_build(self, *breaks, checks='sum:', test=None):
+        def fake_test(on=0):
+            self.ran.append(on)
+            text = self.switched(on)
+            if 'a - b' in text:
+                return GREEN.replace('[ok] sum: two and two', '[FAIL] sum: two and two  {group: g; t.cpp:1; t=0.0 s}')
+            return GREEN.replace('[ok] sum: none', '[FAIL] sum: none  {g}') if 'return 7' in text else GREEN
+        self.ran = []
+        items = [{'name': n, 'file': self.file, 'old': o, 'new': w} for n, o, w in breaks]
+        return bc.run(items, checks, self.fake_build, test or fake_test, self.lines.append, one_build=True)
+
+    def test_one_build_has_every_break(self):
+        self.original = b'int sum(int a, int b) {\n    if (!a) return b;\n    return a + b;\n}\n'
+        bc.write(self.file, self.original)
+        self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), ('seven', 'return b;', 'return 7;')), 0)
+        self.assertEqual(self.relaxed, [False, True, False])
+        self.assertEqual(self.ran, [0, 0, 1, 2])
+        self.assertEqual(self.lines, ['minus: 1 red', '  sum: two and two', 'seven: 1 red', '  sum: none'])
+        self.assertEqual(self.read(), self.original)
+        self.assertFalse(os.path.exists(self.file + bc.BACKUP))
+
+    def test_one_build_breaks_the_same_text_in_two_ways(self):
+        self.run_one_build(('minus', 'a + b', 'a - b'), ('swap', 'a + b', 'b + a'))
+        self.assertIn(b'(lz_break(1) ? (a - b) : ((lz_break(2) ? (b + a) : (a + b))))', self.builds[1])
+
+    def test_one_build_has_a_break_inside_the_text_of_another(self):
+        for breaks in ((('minus', 'a + b', 'a - b'), ('seven', 'return a + b;', 'return 7;')),
+                       (('seven', 'return a + b;', 'return 7;'), ('minus', 'a + b', 'a - b'))):
+            self.lines = []
+            self.assertEqual(self.run_one_build(*breaks), 0)
+            self.assertEqual(set(self.lines), {'minus: 1 red', '  sum: two and two', 'seven: 1 red', '  sum: none'})
+
+    def test_one_build_refuses_texts_that_cross(self):
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('one', 'return a', 'return b'), ('two', 'a + b', 'a - b'))
+        self.assertEqual(self.builds, [])
+
+    def second_file(self):
+        """A second file, and one break in each file; the second file's name in another spelling."""
+        other = os.path.join(os.path.dirname(self.file), 'two.h')
+        bc.write(other, b'return x;\n')
+        spelled = os.path.join(os.path.dirname(self.file), '.', 'two.h')
+        return other, [{'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'},
+                       {'name': 'y', 'file': other, 'old': 'return x;', 'new': 'return y;'},
+                       {'name': 'z', 'file': spelled, 'old': 'x', 'new': 'z'}]
+
+    def test_one_build_in_two_files_stopped_during_a_break(self):
+        other, items = self.second_file()
+        seen = []
+
+        def stop(on=0):
+            if on == 2:
+                for file in (self.file, other):
+                    with open(file, 'rb') as f, open(file + bc.BACKUP, 'rb') as b:
+                        seen.append((f.read(), b.read()))
+                raise KeyboardInterrupt
+            return GREEN
+        with self.assertRaises(KeyboardInterrupt):
+            bc.run(items, 'sum:', self.fake_build, stop, self.lines.append, one_build=True)
+        self.assertIn(b'(lz_break(1) ? (a - b)', seen[0][0])
+        self.assertIn(b'if (lz_break(2)) { return y; }', seen[1][0])
+        self.assertIn(b'(lz_break(3) ? (z) : (x))', seen[1][0])  # one file, in two spellings
+        self.assertEqual([b for _, b in seen], [self.original, b'return x;\n'])
+        self.assertEqual(self.read(), self.original)
+        with open(other, 'rb') as f:
+            self.assertEqual(f.read(), b'return x;\n')
+        self.assertEqual([f for f in os.listdir(os.path.dirname(self.file)) if f.endswith(bc.BACKUP)], [])
+        self.assertEqual(self.relaxed, [False, True, False])
+
+    def test_a_file_that_cannot_be_restored_does_not_keep_the_others_broken(self):
+        other, items = self.second_file()
+        real = bc.write
+
+        def write(path, data):
+            if os.path.basename(path) == 'sum.h' and data == self.original:
+                raise PermissionError(path)
+            real(path, data)
+        self.addCleanup(setattr, bc, 'write', real)
+        bc.write = write
+        with self.assertRaises(PermissionError):
+            bc.run(items, 'sum:', self.fake_build, lambda on=0: GREEN, self.lines.append, one_build=True)
+        with open(other, 'rb') as f:
+            self.assertEqual(f.read(), b'return x;\n')
+        self.assertFalse(os.path.exists(other + bc.BACKUP))
+        self.assertTrue(os.path.exists(self.file + bc.BACKUP))
+
+    def test_one_build_over_two_lines_of_a_crlf_file(self):
+        self.run_one_build(('body', 'return a + b;\n}', 'return a - b;\n}'), ('minus', 'a + b', 'a - b'))
+        self.assertIn(b'(return a - b;\r\n})', self.builds[1])
+
+    def test_one_build_refuses_a_label(self):
+        for label in ('case 1:', 'default:', 'again:', '// why\n case 1:', '/* why */ case 1:'):
+            bc.write(self.file, b'x; ' + label.encode() + b' return 5;\n')
+            for old in (label + ' return 5;', 'x; ' + label + ' return 5;'):
+                with self.assertRaises(SystemExit):
+                    self.run_one_build(('label', old, ''))
+        self.assertEqual(self.builds, [])
+        for line in ('y = std::max(a ? b : c, 1);', 'LOG("lost; peer: %d", id);', 'f();  // then; so: g();'):
+            self.builds = []
+            bc.write(self.file, line.encode())
+            self.run_one_build(('no label', line, ''))
+            self.assertEqual(len(self.builds), 3)
+
+    def test_one_build_stops_if_a_check_is_missing_while_the_breaks_are_off(self):
+        def test(on=0):
+            return GREEN.replace('  [ok] sum: none\n', '') if b'lz_break' in self.read() else GREEN
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('minus', 'a + b', 'a - b'), test=test)
+
+    def test_one_build_stops_if_a_break_acts_while_it_is_off(self):
+        def test(on=0):  # as when the text was only a part of an expression
+            return GREEN.replace('[ok] sum: none', '[FAIL] sum: none  {g}') if b'lz_break' in self.read() else GREEN
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('minus', 'a + b', 'a - b'), test=test)
+        self.assertEqual(self.read(), self.original)
+        self.assertEqual(self.builds[-1], self.original)
+
+    def test_one_build_that_does_not_build_stops_and_restores(self):
+        with self.assertRaises(SystemExit) as e:
+            self.run_one_build(('minus', 'a + b', 'a - b'), ('bad', 'int b', 'nope'))
+        self.assertIn('error C2065: nope', str(e.exception))
+        self.assertEqual(self.read(), self.original)
+        self.assertEqual(self.builds[-1], self.original)
+
+    def test_one_build_keeps_a_byte_order_mark_first(self):
+        bc.write(self.file, b'\xef\xbb\xbf' + self.original)
+        self.run_one_build(('minus', 'a + b', 'a - b'))
+        self.assertTrue(self.builds[1].startswith(b'\xef\xbb\xbf#ifndef'))
 
 
 if __name__ == '__main__':
