@@ -19,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 
 # Parses a "  [FAIL] text  {group: G; file.cpp:N; t=1.2 s[; after the root cause above][; repeat: --group "name"]}" line from
-# tests/net_tests.cpp. The key is group + file:line, so measured values in the text do not split one check.
+# tests/test_checks.cpp. The key is group + file:line, so measured values in the text do not split one check.
 # Returns $null for other lines. Numbers in the text are replaced by '#' and returned in Values.
 function Read-FailLine([string]$Line) {
     # The runner's own line for a child that crashed, hung or stopped without its closing line.

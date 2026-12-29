@@ -60,7 +60,8 @@ The test project is only for development: it is not published or shipped.
 
 Before you change or test one of these areas, read its file. When you change what it describes, update it in the same change.
 
-- `docs/agents/build.md`: the build targets, which DLL a source file or hook belongs to, a new test group or a test run mode, or where the logs go.
+- `docs/agents/build.md`: the build targets, which DLL a source file or hook belongs to, or where the logs go.
+- `docs/agents/net-tests.md`: a failed, crashed or flaky run of the net tests, a new test group, or a test run mode.
 - `docs/agents/text.md`: a string that comes from or goes to the game, a file, the wire or a Windows API.
 - `docs/agents/tools.md`: Ghidra, a `.cat` archive, a capture, or a script that drives the game, takes screenshots or saves the player's state.
 - `docs/agents/settings.md`: an Options row, a key in `Options.ini`, or the controller slots (`devices.ini`).
