@@ -34,7 +34,7 @@ A full run shares the groups out over about six child processes at once, each wi
 
 - The summary near the end lists the failed checks and the failed children. A child fails when it crashes, hangs (5 minutes) or stops without its closing line.
 - `while running <group>` is not always the guilty group: a thread left by an earlier group can crash later.
-- A failed run keeps its folder in `%TEMP%` and prints the path (`kept: ...`) with the names of the failed children's output files. A run in one process (`--group`, `--serial`, the old modes) has no folder.
+- A failed run keeps its folder in `%TEMP%` and prints the path (`kept: ...`) with the names of the failed children's output files. A run in one process (`--group`, `--serial`, the old modes) has no folder. A run that passes deletes its folder.
 - The folder and its dumps have user paths in them: keep them out of commits and tickets, and delete the folder when you are done.
 
 ## A crashed child
