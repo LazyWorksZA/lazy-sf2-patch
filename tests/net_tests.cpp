@@ -203,6 +203,7 @@ const bool g_verbose = [] {
     return on;
 }();
 std::string g_group;                 // the last unindented line printed: the test group
+std::string g_table_name;            // the running group's name in kGroups, which --group takes
 std::string g_root;                  // the root cause logged in this group, if any
 std::vector<std::string> g_failed;   // one line per failed check, for the summary
 std::vector<std::string> g_roots;
@@ -280,11 +281,12 @@ void expect(bool ok, const char* what, std::source_location loc = std::source_lo
     ++g_fail;
     char where[160];
     std::snprintf(where, sizeof(where), "%s:%u", base_name(loc.file_name()), loc.line());
-    std::printf("  [FAIL] %s  {group: %s; %s; t=%.1f s%s}\n", what, g_group.c_str(), where, run_seconds(),
-                g_root.empty() ? "" : "; after the root cause above");
+    const std::string repeat = "repeat: --group \"" + g_table_name + "\"";
+    std::printf("  [FAIL] %s  {group: %s; %s; t=%.1f s%s; %s}\n", what, g_group.c_str(), where, run_seconds(),
+                g_root.empty() ? "" : "; after the root cause above", repeat.c_str());
     char tail[64];
     std::snprintf(tail, sizeof(tail), " (%s, t=%.1f s)%s", where, run_seconds(), g_root.empty() ? "" : " [after root cause]");
-    g_failed.push_back("[" + g_group + "] " + what + tail);
+    g_failed.push_back("[" + g_group + "] " + what + tail + "; " + repeat);
     if (g_notes_shown < g_notes.size()) {
         for (size_t i = g_notes_shown; i < g_notes.size(); ++i) std::printf("    [ctx] %s\n", g_notes[i].c_str());
         g_notes_shown = g_notes.size();
@@ -28259,6 +28261,7 @@ bool find_group(const char* name, size_t* id) {
 void run_group(size_t id, bool markers) {
     const int fails0 = g_fail, checks0 = g_checks;
     const double t0 = run_seconds();
+    g_table_name = kGroups[id].name;
     if (markers) std::printf("\n@@begin %zu\n", id);
     kGroups[id].fn();
     const double secs = run_seconds() - t0;
@@ -28419,7 +28422,12 @@ int fake_child(const char* mode) {
                     env(L"APPDATA").c_str());
     if (!std::strcmp(mode, "crash")) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
     if (!std::strcmp(mode, "hang")) Sleep(INFINITE);
-    const bool failed = !std::strcmp(mode, "failexit");
+    if (!std::strcmp(mode, "failcheck")) {
+        g_table_name = "fake group";
+        expect(false, "a check that fails");
+        std::printf("\n@@failed %s\n", g_failed.back().c_str());
+    }
+    const bool failed = !std::strcmp(mode, "failexit") || g_fail;
     std::printf("\n@@end 0 %d 1 0.1\n", failed ? 1 : 0);
     if (!std::strcmp(mode, "nodone")) return 0;
     std::printf("\n@@done %d 1\n", failed ? 1 : 0);
@@ -28514,19 +28522,24 @@ void runner_logic_tests() {
         HANDLE job = tr::make_kill_on_close_job();
         expect(job != nullptr, "children: the kill-on-close job is made");
         if (job) {
-            const auto res = tr::run_children(job, {spec(L"ok", 0), spec(L"crash", 1), spec(L"nodone", 2), spec(L"failexit", 3), spec(L"env", 4)}, 60000);
+            const auto res = tr::run_children(job, {spec(L"ok", 0), spec(L"crash", 1), spec(L"nodone", 2), spec(L"failexit", 3), spec(L"env", 4),
+                                                    spec(L"failcheck", 7)}, 60000);
             std::vector<tr::Transcript> t;
             std::vector<std::string> why;
             for (const auto& r : res) {
                 t.push_back(tr::parse_transcript(r.output));
                 why.push_back(tr::child_problem(r, t.back()));
             }
-            expect(res.size() == 5 && res[0].started && t[0].done && why[0].empty() && t[0].groups.size() == 1 && t[0].groups[0].ended,
+            expect(res.size() == 6 && res[0].started && t[0].done && why[0].empty() && t[0].groups.size() == 1 && t[0].groups[0].ended,
                    "children: a child that ends well is read back whole");
             expect(!why[1].empty() && why[1].find("crashed") == 0 && !t[1].done && t[1].groups.size() == 1 && !t[1].groups[0].ended,
                    "children: a child that crashes in a group is named as crashed and the group is not ended");
             expect(why[2].find("without its closing line") != std::string::npos, "children: a child that stops without its closing line is a failure");
             expect(why[3].empty() && res[3].exit_code == 1 && t[3].fails == 1, "children: the exit code and the failed checks are passed on");
+            const std::string repeat = "repeat: --group \"fake group\"";
+            expect(t[5].failed.size() == 1 && t[5].failed[0].find(repeat) != std::string::npos && t[5].groups.size() == 1 &&
+                       t[5].groups[0].text.find(repeat) != std::string::npos,
+                   "children: a failed check says how to repeat its group, where it failed and in the summary");
             const std::string env = t[4].groups.empty() ? std::string() : t[4].groups[0].text;
             const std::string dir = LazyWorks::SF2Patch::text::wide_to_utf8(root);
             const auto has = [&](const char* key) { return env.find(std::string(key) + "=" + dir + "\\f4\\") != std::string::npos; };

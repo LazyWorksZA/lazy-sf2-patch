@@ -90,7 +90,7 @@ Rules from there that a change elsewhere can break:
 Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format (a folder with a `SKILL.md`: YAML `name` and `description`, then plain markdown). Any agent or person can read them. They follow the rules in this file.
 
 - `live-test`: build, install, drive and check a build against the real game, including Tacview and network runs.
-- `review-task`: review a branch or task with a fresh-context reviewer and run the fix loop.
+- `review-task`: review a branch or task with a fresh-context reviewer and run the fix loop. Use it wherever another skill calls for a code review.
 - `net-triage`: read a multiplayer problem from the players' logs and the host's Tacview recording.
 - `net-repro`: reproduce a network bug on one PC (latency relay test, the bot, the game against the bot) before fixing it.
 - `cut-release`: the release checklist, from release branch to tagged GitHub release.
