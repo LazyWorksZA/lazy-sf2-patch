@@ -3,26 +3,80 @@
 // shells pass on turns off. An unhandled exception writes one marker line to the output:
 //   @@crash 0x<code> on <the main|another> thread at <module>+0x<offset>[, <reading|writing|executing> 0x<address>]
 //       , stack: <module>+0x<offset>, ...
-// The process is broken by then, so the line is made without the heap, the C runtime or the loader: only system calls and
-// static memory. See test_runner.h for the parser. Then a small dump goes to crash.dmp in the child's own folder: that one can fail.
+// The process is broken by then, and another thread may hold any lock, so the child uses only system calls and static memory: no
+// heap, C runtime or loader. For the same reason the runner writes the dump, from outside, when the child asks for it.
+// See test_runner.h for the parser.
 
 #include <windows.h>
 #include <dbghelp.h>
 
 #include <cstdint>
 #include <cstring>
-#include <cwchar>
+#include <initializer_list>
+#include <string>
 
 namespace LazyWorks::SF2Patch::testrun::crash {
 
+/// <summary>What a crashed child tells the runner: named objects that the runner makes before the child runs. All null in a child
+/// that has no runner.</summary>
+struct DumpLink {
+    struct Request {
+        DWORD thread;
+        EXCEPTION_POINTERS* info;  // an address in the child
+    };
+    HANDLE ask = nullptr, done = nullptr, memory = nullptr;
+    Request* request = nullptr;
+
+    DumpLink() = default;
+    DumpLink(const DumpLink&) = delete;
+    DumpLink& operator=(const DumpLink&) = delete;
+    ~DumpLink() {
+        if (request) UnmapViewOfFile(request);
+        for (HANDLE h : {ask, done, memory})
+            if (h) CloseHandle(h);
+    }
+    static std::wstring name(DWORD pid, const wchar_t* part) { return L"Local\\lazysf2-net-tests-" + std::to_wstring(pid) + part; }
+    void create(DWORD pid) {
+        ask = CreateEventW(nullptr, FALSE, FALSE, name(pid, L"-ask").c_str());
+        done = CreateEventW(nullptr, TRUE, FALSE, name(pid, L"-done").c_str());
+        memory = CreateFileMappingW(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, sizeof(Request), name(pid, L"-request").c_str());
+        map();
+    }
+    void open(DWORD pid) {
+        ask = OpenEventW(EVENT_MODIFY_STATE, FALSE, name(pid, L"-ask").c_str());
+        done = OpenEventW(SYNCHRONIZE, FALSE, name(pid, L"-done").c_str());
+        memory = OpenFileMappingW(FILE_MAP_ALL_ACCESS, FALSE, name(pid, L"-request").c_str());
+        map();
+    }
+    bool ready() const { return ask && done && request; }
+
+private:
+    void map() {
+        if (memory) request = static_cast<Request*>(MapViewOfFile(memory, FILE_MAP_ALL_ACCESS, 0, 0, sizeof(Request)));
+    }
+};
+
+/// <summary>The runner's side: writes the dump if the child asks for one. The child waits for it.</summary>
+inline void serve_dump(const DumpLink& link, HANDLE process, const std::wstring& path) {
+    if (!link.ready() || WaitForSingleObject(link.ask, 0) != WAIT_OBJECT_0) return;
+    HANDLE f = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (f != INVALID_HANDLE_VALUE) {
+        MINIDUMP_EXCEPTION_INFORMATION e{link.request->thread, link.request->info, TRUE};
+        const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo);
+        MiniDumpWriteDump(process, GetProcessId(process), f, type, &e, nullptr, nullptr);
+        CloseHandle(f);
+    }
+    SetEvent(link.done);
+}
+
+constexpr DWORD kDumpLimitMs = 10000;  // how long a crashed child waits for its dump
 inline DWORD g_main_thread = 0;
-inline LPTOP_LEVEL_EXCEPTION_FILTER g_previous = nullptr;
+inline HANDLE g_main_handle = nullptr;
 inline volatile LONG g_owner = 0;  // the thread that reports; the first one to crash
+inline DumpLink* g_link = nullptr;
 
 using NtQueryVirtualMemoryFn = LONG(NTAPI*)(HANDLE, const void*, int, void*, SIZE_T, SIZE_T*);
 inline NtQueryVirtualMemoryFn g_query = nullptr;
-inline decltype(&MiniDumpWriteDump) g_write_dump = nullptr;
-inline wchar_t g_dump_path[MAX_PATH + 16] = {};
 
 struct Line {
     char buf[2048];
@@ -97,20 +151,12 @@ inline void put_stack(Line& line, uintptr_t sp) {
     }
 }
 
-inline void write_dump(EXCEPTION_POINTERS* info) {
-    if (!g_write_dump || !g_dump_path[0]) return;
-    HANDLE f = CreateFileW(g_dump_path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (f == INVALID_HANDLE_VALUE) return;
-    MINIDUMP_EXCEPTION_INFORMATION e{GetCurrentThreadId(), info, FALSE};
-    const auto type = static_cast<MINIDUMP_TYPE>(MiniDumpNormal | MiniDumpWithUnloadedModules | MiniDumpWithThreadInfo);
-    g_write_dump(GetCurrentProcess(), GetCurrentProcessId(), f, type, &e, nullptr, nullptr);
-    CloseHandle(f);
-}
-
 inline LONG WINAPI on_crash(EXCEPTION_POINTERS* info) {
     const EXCEPTION_RECORD& e = *info->ExceptionRecord;
     const LONG me = static_cast<LONG>(GetCurrentThreadId());
     if (InterlockedCompareExchange(&g_owner, me, 0) != 0) Sleep(INFINITE);  // the first one ends the process
+    // The main thread must not end the process, with an exit code of its own, before the report is out.
+    if (static_cast<DWORD>(me) != g_main_thread && g_main_handle) SuspendThread(g_main_handle);
     static Line line;
     line.str("\n@@crash ");
     line.hex(e.ExceptionCode, 8);
@@ -125,11 +171,11 @@ inline LONG WINAPI on_crash(EXCEPTION_POINTERS* info) {
     line.put('\n');
     DWORD written = 0;
     WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line.buf, static_cast<DWORD>(line.n), &written, nullptr);
-    __try {
-        write_dump(info);
-    } __except (EXCEPTION_EXECUTE_HANDLER) {  // the report is out, and the process still ends with the code of the first fault
+    if (g_link && g_link->ready()) {
+        *g_link->request = {static_cast<DWORD>(me), info};
+        SetEvent(g_link->ask);
+        WaitForSingleObject(g_link->done, kDumpLimitMs);
     }
-    if (g_previous) g_previous(info);  // the C runtime's: an unhandled C++ exception ends in terminate(), as without this handler
     TerminateProcess(GetCurrentProcess(), e.ExceptionCode);
     return EXCEPTION_EXECUTE_HANDLER;
 }
@@ -137,14 +183,13 @@ inline LONG WINAPI on_crash(EXCEPTION_POINTERS* info) {
 /// <summary>Call at the start of a child, on its main thread.</summary>
 inline void install() {
     g_main_thread = GetCurrentThreadId();
+    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
     if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
         g_query = reinterpret_cast<NtQueryVirtualMemoryFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryVirtualMemory")));
-    if (HMODULE dbghelp = LoadLibraryExW(L"dbghelp.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
-        g_write_dump = reinterpret_cast<decltype(g_write_dump)>(reinterpret_cast<void*>(GetProcAddress(dbghelp, "MiniDumpWriteDump")));
-    const DWORD n = GetTempPathW(MAX_PATH, g_dump_path);  // the child's folder\T\, see spawn_child
-    if (n > 0 && n < MAX_PATH) wcscat_s(g_dump_path, L"..\\crash.dmp");
-    else g_dump_path[0] = 0;
-    g_previous = SetUnhandledExceptionFilter(on_crash);
+    static DumpLink link;
+    link.open(GetCurrentProcessId());
+    g_link = &link;
+    SetUnhandledExceptionFilter(on_crash);
 }
 
 }  // namespace LazyWorks::SF2Patch::testrun::crash

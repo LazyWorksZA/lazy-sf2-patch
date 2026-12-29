@@ -31,7 +31,6 @@
 #include <vector>
 
 #include "test_runner.h"
-#include "crash_report.h"
 #include "hooks/mp_hooks.h"
 #include "hooks/session_pin.h"
 #include "hooks/player_epoch.h"
@@ -28658,7 +28657,8 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
         // The next build overwrites the maps.
         if (std::any_of(runs.begin(), runs.end(), [](const Run& r) { return !r.tr.crash.empty(); }))
             for (const auto& f : std::filesystem::directory_iterator(std::filesystem::path(exe_path()).parent_path(), ec))
-                if (f.path().extension() == L".map") std::filesystem::copy_file(f.path(), std::filesystem::path(root) / f.path().filename(), ec);
+                if (f.path().extension() == L".map" && !std::filesystem::copy_file(f.path(), std::filesystem::path(root) / f.path().filename(), ec))
+                    std::printf("runner: cannot copy %s: %s\n", f.path().filename().string().c_str(), ec.message().c_str());
         std::printf("kept: %s (output of the failed children: %s)\n", LazyWorks::SF2Patch::text::wide_to_utf8(root).c_str(), files.c_str());
     } else {
         std::filesystem::remove_all(root, ec);
@@ -28671,6 +28671,12 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
 
 /// <summary>A real access violation, in a function that is easy to find in the map.</summary>
 __declspec(noinline) void fake_bad_write() { *reinterpret_cast<volatile int*>(0x1230) = 84; }
+
+__declspec(noinline) int fake_overflow(int n) {
+    volatile char fill[4096];
+    fill[0] = static_cast<char>(n);
+    return n == 0 ? 0 : fake_overflow(n + 1) + fill[0];
+}
 
 /// <summary>The same inside a Windows function, called from here.</summary>
 __declspec(noinline) void fake_bad_windows_call() {
@@ -28696,12 +28702,29 @@ int fake_child(const char* mode) {
     if (!std::strcmp(mode, "write")) fake_bad_write();
     if (!std::strcmp(mode, "threadwrite")) std::thread([] { fake_bad_write(); }).join();
     if (!std::strcmp(mode, "windowswrite")) fake_bad_windows_call();
-    if (!std::strcmp(mode, "dumpdies")) {
-        testrun::crash::g_write_dump = [](auto...) -> BOOL {
-            __ud2();
-            return FALSE;
-        };
-        fake_bad_write();
+    if (!std::strcmp(mode, "overflow")) std::printf("%d\n", fake_overflow(1));
+    if (!std::strcmp(mode, "heapbusy")) {
+        for (int i = 0; i < 4; ++i)
+            std::thread([] {
+                for (size_t n = 1;; n = n * 7 % 4001) std::free(std::malloc(n));
+            }).detach();
+        std::thread([] {
+            Sleep(20);
+            fake_bad_write();
+        }).join();
+    }
+    if (!std::strcmp(mode, "crashatend")) {  // the main thread gets to its end while the other one still reports
+        static std::atomic<bool> go{false};
+        std::thread([] {
+            volatile char deep[800 * 1024];  // a stack that takes long to look through
+            for (size_t i = 0; i < sizeof(deep); ++i) deep[i] = 0;
+            go = true;
+            fake_bad_write();
+            deep[0] = 1;
+        }).detach();
+        while (!go) {}
+        const double until = run_seconds() + 0.01;
+        while (run_seconds() < until) {}
     }
     if (!std::strcmp(mode, "hang")) Sleep(INFINITE);
     if (!std::strcmp(mode, "failcheck")) {
@@ -28874,7 +28897,7 @@ void runner_logic_tests() {
                    "children: each has its own TEMP, TMP, LOCALAPPDATA and APPDATA folders, not the player's");
 
             // Children that really crash.
-            const auto crashes = tr::run_children(job, {spec(L"write", 20), spec(L"threadwrite", 21), spec(L"windowswrite", 22), spec(L"dumpdies", 23)}, 15000);
+            const auto crashes = tr::run_children(job, {spec(L"write", 20), spec(L"threadwrite", 21), spec(L"windowswrite", 22)}, 15000);
             std::vector<std::string> crash_why;
             for (const auto& r : crashes) crash_why.push_back(tr::child_problem(r, tr::parse_transcript(r.output)));
             expect(crashes[0].output.find("error mode 0x3") != std::string::npos, "crash: the child starts with the error mode of an agent's shell");
@@ -28899,9 +28922,28 @@ void runner_logic_tests() {
                 return f && std::memcmp(magic, "MDMP", 4) == 0;
             };
             expect(is_dump(dump_of(20)) && is_dump(dump_of(21)) && is_dump(dump_of(22)), "crash: the child's folder has a dump");
-            expect(crash_why[3].find(start + where) == 0 && crashes[3].exit_code == EXCEPTION_ACCESS_VIOLATION,
-                   "crash: a crash while the dump is written loses neither the report nor the exit code");
+            const auto written = [&](const wchar_t* file) {
+                std::error_code e;
+                return std::filesystem::last_write_time(std::filesystem::path(root) / L"f20" / file, e);  // the least time if it is not there
+            };
+            expect(written(L"out.txt") <= written(L"crash.dmp"), "crash: the report goes out before the dump is written");
             expect(why[0].empty() && t[0].crash.empty() && !std::filesystem::exists(dump_of(0)), "crash: a child that ends well gives no report and no dump");
+
+            const auto busy = tr::run_children(job, {spec(L"heapbusy", 30), spec(L"heapbusy", 31), spec(L"heapbusy", 32)}, 15000);
+            bool busy_ok = true;
+            for (int i = 0; i < 3; ++i)
+                busy_ok = busy_ok && busy[i].exit_code == EXCEPTION_ACCESS_VIOLATION && is_dump(dump_of(30 + i)) &&
+                          !tr::parse_transcript(busy[i].output).crash.empty();
+            expect(busy_ok, "crash: the report, the dump and the exit code come also while other threads use the heap");
+            const auto at_end = tr::run_children(job, {spec(L"crashatend", 33), spec(L"crashatend", 34), spec(L"crashatend", 35), spec(L"crashatend", 36)}, 15000);
+            // One is enough: under load the main thread can be gone before the other one is at its crash.
+            expect(std::any_of(at_end.begin(), at_end.end(), [](const auto& r) { return !tr::child_problem(r, tr::parse_transcript(r.output)).empty(); }),
+                   "crash: a crash while the main thread is ending is not lost");
+            const auto over = tr::run_children(job, {spec(L"overflow", 37)}, 15000);
+            const std::string over_why = tr::child_problem(over[0], tr::parse_transcript(over[0].output));
+            note("overflow: %s", over_why.c_str());
+            expect(over[0].exit_code == EXCEPTION_STACK_OVERFLOW && over_why.find("; 0xC00000FD on the main thread at ") != std::string::npos && is_dump(dump_of(37)),
+                   "crash: a stack overflow gives a report, a dump and its own exit code");
 
             // Whole runs of the runner, each over one fake child. Their own TEMP is f<n>\T, so the folder of a run lands there.
             const auto run_spec = [&](const wchar_t* mode, int n) {
@@ -28997,7 +29039,15 @@ int resolve_offsets(const char* map, char** offsets, int count) {
             std::printf("cannot read %s\n", map);
             return 2;
         }
-        const std::string at = testrun::resolve_in_map(f, std::strtoul(offsets[i], nullptr, 16));
+        const char* plus = std::strrchr(offsets[i], '+');  // "module+0xoffset", as in the report
+        const char* number = plus ? plus + 1 : offsets[i];
+        char* end = nullptr;
+        const unsigned long offset = std::strtoul(number, &end, 16);
+        if (end == number || (*end && *end != ',')) {
+            std::printf("not an offset: %s\n", offsets[i]);
+            return 2;
+        }
+        const std::string at = testrun::resolve_in_map(f, offset);
         std::printf("%s  %s\n", offsets[i], at.empty() ? "nothing in the map" : at.c_str());
     }
     return 0;

@@ -11,6 +11,8 @@
 
 #include <windows.h>
 
+#include "crash_report.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +20,7 @@
 #include <cwchar>
 #include <filesystem>
 #include <istream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -258,6 +261,7 @@ inline std::wstring make_run_folder(const std::wstring& path) {
 
 struct Spawned {
     HANDLE process = nullptr;
+    std::shared_ptr<crash::DumpLink> link;
     bool ok = false;
     std::string error;
 };
@@ -302,6 +306,8 @@ inline Spawned spawn_child(HANDLE job, const ChildSpec& spec) {
         CloseHandle(pi.hProcess);
         return s;
     }
+    s.link = std::make_shared<crash::DumpLink>();
+    s.link->create(pi.dwProcessId);
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     s.process = pi.hProcess;
@@ -310,10 +316,11 @@ inline Spawned spawn_child(HANDLE job, const ChildSpec& spec) {
 }
 
 /// <summary>Runs all children at once and waits for each; one that has not ended after limit_ms is killed (timed_out). Output is
-/// read back from each child's out.txt.</summary>
+/// read back from each child's out.txt; the dump of a crashed child goes to crash.dmp next to it.</summary>
 inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<ChildSpec>& specs, DWORD limit_ms) {
     std::vector<ChildResult> res(specs.size());
     std::vector<HANDLE> procs(specs.size(), nullptr);
+    std::vector<std::shared_ptr<crash::DumpLink>> links(specs.size());
     std::vector<DWORD> started_at(specs.size(), 0);
     for (size_t i = 0; i < specs.size(); ++i) {
         res[i].limit_ms = limit_ms;
@@ -321,6 +328,7 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
         res[i].started = s.ok;
         res[i].error = s.error;
         procs[i] = s.process;
+        links[i] = s.link;
         started_at[i] = GetTickCount();
     }
     for (;;) {
@@ -334,7 +342,7 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
         if (wait.empty()) break;
         for (size_t base = 0; base < wait.size(); base += MAXIMUM_WAIT_OBJECTS) {
             const DWORD n = static_cast<DWORD>(std::min<size_t>(MAXIMUM_WAIT_OBJECTS, wait.size() - base));
-            const DWORD r = WaitForMultipleObjects(n, wait.data() + base, FALSE, wait.size() > MAXIMUM_WAIT_OBJECTS ? 20 : 200);
+            const DWORD r = WaitForMultipleObjects(n, wait.data() + base, FALSE, wait.size() > MAXIMUM_WAIT_OBJECTS ? 20 : 100);
             if (r < WAIT_OBJECT_0 + n) {
                 const size_t i = who[base + (r - WAIT_OBJECT_0)];
                 GetExitCodeProcess(procs[i], &res[i].exit_code);
@@ -342,6 +350,8 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
                 procs[i] = nullptr;
             }
         }
+        for (size_t i = 0; i < procs.size(); ++i)
+            if (procs[i]) crash::serve_dump(*links[i], procs[i], specs[i].dir + L"\\crash.dmp");
         for (size_t i = 0; i < procs.size(); ++i)
             if (procs[i] && GetTickCount() - started_at[i] > limit_ms) {
                 TerminateProcess(procs[i], 1);
