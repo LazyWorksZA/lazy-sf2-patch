@@ -1,6 +1,7 @@
 #pragma once
 // The path and the end of a guided missile. One PC flies the real one and says where it is and where it ended; every
 // other PC's copy follows that path and ends there.
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -188,27 +189,35 @@ inline constexpr double kPathAccelFor = 0.25;            // s of prediction with
 inline constexpr double kPathFade = 0.2;                 // s over which a correction fades out
 inline constexpr double kPathJump = 300.0;               // m, a larger correction is a jump
 inline constexpr double kPathSilent = 1.0;               // s, a copy with no newer state flies by itself
+inline constexpr double kEndNear = 300.0;                // m, well within near_off's range
+inline constexpr double kPathPassed = 20.0;              // m past the target: more than PCs differ in where they draw it
+inline constexpr double kPathWait = 0.5;                 // s a copy waits at its target for the end
 
 /// <summary>A state's time this far past the clock is wrong; two PCs' clocks differ by less.</summary>
 inline bool path_ahead(double t, double now) { return t > now + 0.25; }
 
+/// <summary>The target of a copy's missile, as this PC draws it now.</summary>
+struct PathTarget {
+    double pos[3] = {}, vel[3] = {};
+};
+
 /// <summary>Where a copy is: the newest state of the real missile, carried forward to now by its age. Times are the
-/// host's, in seconds.</summary>
+/// host's, in seconds. A copy with a target does not pass the point closest to it: it waits there for the end.</summary>
 class MissilePath {
 public:
     struct State {
         double t = 0;
         double pos[3] = {}, vel[3] = {};
     };
-    enum class Step { None, Follow, Lost };
+    enum class Step { None, Follow, Lost, LetGo };
 
     /// <summary>False: not newer than the newest, or far ahead of the clock; dropped.</summary>
     bool push(const State& s, double now) {
         if (path_ahead(s.t, now)) return false;
         if (have_ && path_ahead(newest_.t, now)) have_ = false;  // the host's clock went back: that one counts no more
         if (have_ && !(s.t > newest_.t)) return false;
-        double before[3], vel[3];
-        if (following_) predict(now, before, vel);
+        double before[3], pred[3], vel[3];
+        if (following_) base(now, before, vel), predict(now, pred, vel);
         for (int i = 0; i < 3; ++i) accel_[i] = 0;
         if (have_) {
             double a2 = 0;
@@ -222,9 +231,11 @@ public:
         newest_ = s;
         have_ = true;
         silent_ = 0;
+        gone_ = false;
         ++states_;
         if (following_) {
-            const double off = correct_from(now, before);
+            evaluate(now);
+            const double off = correct_from(now, before, pred);
             ++corrections_;
             off_sum_ += off;
             if (off > off_max_) off_max_ = off;
@@ -232,6 +243,9 @@ public:
         return true;
     }
     bool following() const { return following_; }
+    bool waiting() const { return waiting_; }
+    /// <summary>s it has waited at its target in all.</summary>
+    double waited() const { return waited_total_; }
     /// <summary>The size (m) of the newest correction.</summary>
     double correction() const { return correction_; }
     /// <summary>The states taken, and how far from the real missile (m) each found the copy while it followed.</summary>
@@ -240,20 +254,41 @@ public:
     double off_mean() const { return corrections_ ? off_sum_ / corrections_ : 0.0; }
     /// <summary>Once per update of the copy, which simulates dt s: a silence also counts while the host's clock stands
     /// still. own: where it would be at now by itself; only used when it starts to
-    /// follow. Follow: pos and vel are its new state. Lost, once: from now on it flies by itself again, as with
-    /// None.</summary>
-    Step step(double now, double dt, const double own[3], double pos[3], double vel[3]) {
+    /// follow. Follow: pos and vel are its new state. Lost or LetGo (it waited kPathWait at its target), once: from
+    /// now on it flies by itself again, as with None. target: null without one or when it is not found.</summary>
+    Step step(double now, double dt, const double own[3], double pos[3], double vel[3], const PathTarget* target = nullptr) {
         silent_ += dt;
+        if (target) {
+            target_ = *target;
+            target_at_ = now;
+        }
+        has_target_ = target || (waiting_ && has_target_);
         if (!have_ || now - newest_.t > kPathSilent || silent_ > kPathSilent) {
             const bool lost = following_;
             following_ = false;
+            stop_waiting();
             return lost ? Step::Lost : Step::None;
         }
+        if (gone_) return Step::None;
         if (!following_) {
             for (Correction& c : fading_) c = Correction{};
-            correct_from(now, own);
+            stop_waiting();
+            evaluate(now);
+            correct_from(now, own, own);
+        } else if (!waiting_) {
+            evaluate(now);
         }
         following_ = true;
+        if (waiting_) {
+            waited_ += dt;
+            waited_total_ += dt;
+            if (waited_ > kPathWait) {
+                following_ = false;
+                gone_ = long_enough_ = true;
+                stop_waiting();
+                return Step::LetGo;
+            }
+        }
         shown(now, pos, vel);
         return Step::Follow;
     }
@@ -267,28 +302,102 @@ private:
             pos[i] = newest_.pos[i] + newest_.vel[i] * h + 0.5 * accel_[i] * h * h + vel[i] * (age - h);
         }
     }
+    void target_at(double t, double pos[3]) const {
+        for (int i = 0; i < 3; ++i) pos[i] = target_.pos[i] + target_.vel[i] * (t - target_at_);
+    }
+    // Where the copy is without the fading corrections.
+    void base(double now, double pos[3], double vel[3]) const {
+        if (!waiting_) return predict(now, pos, vel);
+        target_at(now, pos);
+        for (int i = 0; i < 3; ++i) {
+            pos[i] += off_[i];
+            vel[i] = wait_vel_[i];
+        }
+    }
+    // The prediction at t as the target sees it: rel m from it; returns the m it is past the closest point.
+    double past(double t, double rel[3], double vel[3]) const {
+        double p[3], tp[3];
+        predict(t, p, vel);
+        target_at(t, tp);
+        double dot = 0, v2 = 0;
+        for (int i = 0; i < 3; ++i) {
+            rel[i] = p[i] - tp[i];
+            const double rv = vel[i] - target_.vel[i];
+            dot += rel[i] * rv;
+            v2 += rv * rv;
+        }
+        return v2 < 1.0 ? 0.0 : dot / std::sqrt(v2);
+    }
+    // Whether the copy is to wait at now; if so, sets where (off_ from the target) and how it points.
+    bool at_target(double now) {
+        double rel[3], vel[3];
+        const double at_state = past(newest_.t, rel, vel);
+        if (at_state > kPathPassed) return false;
+        if (past(now, rel, vel) <= 0) {
+            long_enough_ = false;
+            return false;
+        }
+        if (long_enough_) return false;
+        double lo = newest_.t, hi = at_state < 0 ? now : newest_.t;
+        for (int i = 0; i < 40 && at_state < 0; ++i) {
+            const double mid = 0.5 * (lo + hi);
+            (past(mid, rel, vel) < 0 ? lo : hi) = mid;
+        }
+        past(hi, off_, wait_vel_);
+        return off_[0] * off_[0] + off_[1] * off_[1] + off_[2] * off_[2] <= kEndNear * kEndNear;
+    }
+    void evaluate(double now) {
+        if (has_target_ && at_target(now)) waiting_ = true;
+        else stop_waiting();
+    }
+    void stop_waiting() {
+        waiting_ = false;
+        waited_ = 0;
+    }
+    // The fading corrections must not carry the copy past a target the real missile has not passed.
+    void hold_back(double now, double pos[3]) const {
+        if (!has_target_ || long_enough_) return;
+        double rel[3], vel[3], tp[3];
+        if (past(newest_.t, rel, vel) > kPathPassed) return;
+        double at[3];
+        base(now, at, vel);
+        target_at(now, tp);
+        double d2 = 0, dot = 0, v2 = 0, rv[3];
+        for (int i = 0; i < 3; ++i) {
+            rel[i] = pos[i] - tp[i];
+            rv[i] = vel[i] - target_.vel[i];
+            d2 += rel[i] * rel[i];
+            dot += rel[i] * rv[i];
+            v2 += rv[i] * rv[i];
+        }
+        if (d2 > kEndNear * kEndNear || v2 < 1.0 || dot <= 0) return;
+        for (int i = 0; i < 3; ++i) pos[i] -= dot / v2 * rv[i];
+    }
     struct Correction {
         double off[3] = {}, at = -1e9;
         double weight(double now) const { return hooks::replay_math::blend_weight(now - at, kPathFade); }
     };
     void shown(double now, double pos[3], double vel[3]) const {
-        predict(now, pos, vel);
+        base(now, pos, vel);
         for (const Correction& c : fading_)
             for (int i = 0; i < 3; ++i) pos[i] += c.off[i] * c.weight(now);
+        hold_back(now, pos);
     }
-    // The prediction moved from `from` to where it is now: that difference fades out, beside the ones before it. A jump
-    // drops them all. Returns how far it moved.
-    double correct_from(double now, const double from[3]) {
-        double at[3], vel[3], d2 = 0;
-        predict(now, at, vel);
+    // The copy's base moved from `from` to where it is now: that difference fades out, beside the ones before it. A jump
+    // drops them all. Returns how far the prediction moved, from from_pred: a wait is no error of the path.
+    double correct_from(double now, const double from[3], const double from_pred[3]) {
+        double at[3], pred[3], vel[3], d2 = 0, p2 = 0;
+        base(now, at, vel);
+        predict(now, pred, vel);
         Correction n;
         n.at = now;
         for (int i = 0; i < 3; ++i) {
             n.off[i] = from[i] - at[i];
             d2 += n.off[i] * n.off[i];
+            p2 += (from_pred[i] - pred[i]) * (from_pred[i] - pred[i]);
         }
-        correction_ = std::sqrt(d2);
-        if (correction_ > kPathJump) {
+        correction_ = std::sqrt(p2);
+        if (d2 > kPathJump * kPathJump) {
             for (Correction& c : fading_) c = Correction{};
             return correction_;
         }
@@ -306,6 +415,12 @@ private:
     double correction_ = 0;
     double silent_ = 0;  // s of this PC's simulation since the newest state
     bool have_ = false, following_ = false;
+    PathTarget target_;
+    double target_at_ = 0, off_[3] = {}, wait_vel_[3] = {};
+    double waited_ = 0, waited_total_ = 0;  // s: this wait, all of them
+    bool has_target_ = false, waiting_ = false;
+    bool long_enough_ = false;  // at this target: no other wait until it is ahead again
+    bool gone_ = false;         // let go: it flies by itself until a newer state
     int states_ = 0, corrections_ = 0;
     double off_max_ = 0, off_sum_ = 0;
 };
@@ -361,33 +476,86 @@ inline uint32_t path_ms(double host_time) {
     return static_cast<uint32_t>(static_cast<uint64_t>(std::floor(host_time * 1000.0 + 0.5)));
 }
 
-/// <summary>The host's states to send: its own missiles' and those the pilots sent, the newest of each launch.</summary>
+/// <summary>The host's states to send: its own missiles' and those the pilots sent, the newest of each launch, kept
+/// until its end or for kPathSilent: a pilot gets the kMissilePathMax nearest of all, whenever each state came.</summary>
 class PathRelay {
 public:
     static constexpr size_t kCap = 256;
     void put(LaunchId id, const MissilePath::State& s, uint16_t flyer) {
         size_t i = 0;
         while (i < n_ && !(items_[i].id == id)) ++i;
-        if (i == kCap || (i < n_ && !(s.t > items_[i].state.t))) return;
-        items_[i] = {id, s, flyer};
+        if (i < n_ && !(s.t > items_[i].state.t)) return;
+        if (i == kCap) {  // full: the oldest makes room, if nothing would come of it any more
+            i = 0;
+            for (size_t k = 1; k < n_; ++k)
+                if (items_[k].state.t < items_[i].state.t) i = k;
+            if (!(s.t - items_[i].state.t > kPathSilent)) return;
+        }
+        items_[i] = {id, s, flyer, true};
         if (i == n_) ++n_;
     }
-    /// <summary>What goes to a pilot now; clear once every pilot had theirs.</summary>
-    size_t take(uint16_t to, double now, MissilePathRec out[kMissilePathMax]) const {
+    /// <summary>What goes to a pilot now: of the missiles they do not fly, the new states of those nearest to jet (the
+    /// first ones when it is null). flying: how many missiles that was chosen from. sent once every pilot had theirs.
+    /// </summary>
+    size_t take(uint16_t to, double now, const double* jet, MissilePathRec out[kMissilePathMax],
+                size_t* flying = nullptr) const {
+        struct Choice {
+            double d2;
+            size_t i;
+        } choice[kCap];
         size_t n = 0;
-        for (size_t i = 0; i < n_ && n < kMissilePathMax; ++i)
-            if (items_[i].flyer != to && now - items_[i].state.t <= kPathSilent && !path_ahead(items_[i].state.t, now))
-                out[n++] = path_rec(items_[i].id, items_[i].state, now);
-        return n;
+        for (size_t i = 0; i < n_; ++i) {
+            const Item& it = items_[i];
+            if (it.flyer == to || !current(it, now)) continue;
+            double d2 = 0;
+            for (int k = 0; jet && k < 3; ++k) {
+                const double d = it.state.pos[k] + it.state.vel[k] * (now - it.state.t) - jet[k];
+                d2 += d * d;
+            }
+            choice[n++] = {d2, i};
+        }
+        if (flying) *flying = n;
+        if (n > kMissilePathMax) {
+            if (jet)
+                std::nth_element(choice, choice + kMissilePathMax, choice + n,
+                                 [](const Choice& a, const Choice& b) { return a.d2 < b.d2; });
+            n = kMissilePathMax;
+        }
+        size_t m = 0;
+        for (size_t k = 0; k < n; ++k)
+            if (const Item& it = items_[choice[k].i]; it.fresh) out[m++] = path_rec(it.id, it.state, now);
+        return m;
     }
-    void clear() { n_ = 0; }
+    /// <summary>The new states went out. Drops the missiles that have none to go on with.</summary>
+    void sent(double now) {
+        size_t m = 0;
+        for (size_t i = 0; i < n_; ++i) {
+            if (!current(items_[i], now)) continue;
+            items_[m] = items_[i];
+            items_[m++].fresh = false;
+        }
+        n_ = m;
+    }
+    /// <summary>The missile ended.</summary>
+    void drop(LaunchId id) {
+        for (size_t i = 0; i < n_; ++i)
+            if (items_[i].id == id) {
+                items_[i] = items_[--n_];
+                return;
+            }
+    }
+    void reset() { n_ = 0; }
 
 private:
     struct Item {
         LaunchId id;
         MissilePath::State state;
         uint16_t flyer = 0;
+        bool fresh = false;
     };
+    static bool current(const Item& it, double now) {
+        return now - it.state.t <= kPathSilent && !path_ahead(it.state.t, now);
+    }
     Item items_[kCap];
     size_t n_ = 0;
 };
@@ -399,9 +567,11 @@ struct MissileCopy {
     uint32_t object = 0;
     double held_at = -1.0;  // game time it first waited for the real end, < 0 never
     MissilePath path;
+    ObjKey target{};  // the launch's
     /// <summary>path.step; a copy that follows does not wait for its end.</summary>
-    MissilePath::Step step(double now, double dt, const double own[3], double pos[3], double vel[3]) {
-        const MissilePath::Step s = path.step(now, dt, own, pos, vel);
+    MissilePath::Step step(double now, double dt, const double own[3], double pos[3], double vel[3],
+                           const PathTarget* at = nullptr) {
+        const MissilePath::Step s = path.step(now, dt, own, pos, vel, at);
         if (s == MissilePath::Step::Follow) held_at = -1.0;
         return s;
     }
@@ -527,7 +697,6 @@ struct EndNear {
     ObjKey key;
     double pos[3];  // m
 };
-inline constexpr double kEndNear = 300.0;  // m, well within near_off's range
 
 /// <summary>Writes the end's place, and the first candidate with a key within kEndNear of it.</summary>
 inline void set_end_near(MissileEndMsg& m, const double end[3], const EndNear* c, size_t n) {

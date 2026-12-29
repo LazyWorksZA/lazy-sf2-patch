@@ -18124,7 +18124,7 @@ void missile_path_ahead_tests() {
     const auto relay = std::make_unique<PathRelay>();
     relay->put({5, 1}, {3000.0, {}, {}}, 1);
     MissilePathRec out[kMissilePathMax];
-    expect(relay->take(2, 10.2, out) == 0, "missile path relay: a state far ahead of the clock does not go on");
+    expect(relay->take(2, 10.2, nullptr, out) == 0, "missile path relay: a state far ahead of the clock does not go on");
 }
 
 // What a joined PC sends for five missiles, taken by the host: it flies four of them.
@@ -18157,7 +18157,7 @@ void missile_path_host_tests() {
     int follow = 0;
     for (uint8_t i = 0; i < 5; ++i) follow += copies->shown(&mem[i], i)->step(10.1, 0.0, own, p, v) == MissilePath::Step::Follow;
     MissilePathRec out[kMissilePathMax];
-    expect(messages == 2 && follow == 4 && refused == 1 && relay->take(2, 10.1, out) == 4 && relay->take(1, 10.1, out) == 0,
+    expect(messages == 2 && follow == 4 && refused == 1 && relay->take(2, 10.1, nullptr, out) == 4 && relay->take(1, 10.1, nullptr, out) == 0,
            "missile path: five missiles go in two messages; the host uses and relays the four that PC flies");
 }
 
@@ -18256,29 +18256,134 @@ void missile_path_relay_tests() {
     r.put({5, 1}, at(10.1, 3), 1);
     r.put({5, 1}, at(10.05, 4), 1);
     r.put({5, 2}, at(9.0, 5), 1);
-    const size_t to2 = r.take(2, 10.2, out);
+    const size_t to2 = r.take(2, 10.2, nullptr, out);
     expect(to2 == 2 && out[0].seq == 1 && out[0].peer == 0 && out[0].age_ms == 200 && out[1].peer == 5 && out[1].pos[0] == 300 &&
                out[1].age_ms == 100,
            "missile path relay: a pilot gets the newest state of each missile, with its age; none over 1 s old");
-    const size_t to1 = r.take(1, 10.2, out);
+    const size_t to1 = r.take(1, 10.2, nullptr, out);
     expect(to1 == 1 && out[0].peer == 0, "missile path relay: a pilot does not get the missiles they fly");
-    r.clear();
-    expect(r.take(2, 10.2, out) == 0, "missile path relay: each state goes out once");
+    r.sent(10.2);
+    expect(r.take(2, 10.2, nullptr, out) == 0, "missile path relay: each state goes out once");
+    r.reset();
     for (uint16_t i = 0; i < 40; ++i) r.put({0, i}, at(10.0, i), 0);
-    expect(r.take(1, 10.0, out) == kMissilePathMax, "missile path relay: at most 32 to a pilot");
+    expect(r.take(1, 10.0, nullptr, out) == kMissilePathMax, "missile path relay: at most 32 to a pilot");
+}
+
+void missile_path_nearest_tests() {
+    const auto at = [](double t, double x) { return MissilePath::State{t, {x, 0, 0}, {0, 0, 0}}; };
+    MissilePathRec out[kMissilePathMax];
+    const auto seqs = [&](size_t n) {
+        std::vector<int> v;
+        for (size_t i = 0; i < n; ++i) v.push_back(out[i].seq);
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    const auto range = [](int from, int to) {
+        std::vector<int> v;
+        for (int i = from; i < to; ++i) v.push_back(i);
+        return v;
+    };
+    {  // over several steps: the states of one 0.1 s do not arrive together
+        const auto owned = std::make_unique<PathRelay>();
+        PathRelay& r = *owned;
+        const double jet[3] = {39000.0, 0, 0};  // missile i is at x = i km
+        for (uint16_t i = 0; i < 40; ++i) r.put({0, i}, at(10.0, 1000.0 * i), 0);
+        const bool first = seqs(r.take(1, 10.0, jet, out)) == range(8, 40);
+        r.sent(10.0);
+        for (uint16_t i = 0; i < 8; ++i) r.put({0, i}, at(10.05, 1000.0 * i), 0);
+        const size_t distant = r.take(1, 10.05, jet, out);
+        r.sent(10.05);
+        for (uint16_t i = 4; i < 12; ++i) r.put({0, i}, at(10.1, 1000.0 * i), 0);
+        const bool part = seqs(r.take(1, 10.1, jet, out)) == range(8, 12);
+        expect(first && distant == 0 && part, "missile path relay: with more than 32 in flight a pilot gets those nearest to their jet");
+        for (uint16_t i = 0; i < 40; ++i) r.put({0, i}, at(10.2, 1000.0 * i), 0);
+        expect(seqs(r.take(1, 10.2, nullptr, out)) == range(0, 32), "missile path relay: without a jet, the first 32");
+    }
+    {  // an ended missile takes no place
+        const auto owned = std::make_unique<PathRelay>();
+        PathRelay& r = *owned;
+        const double jet[3] = {0, 0, 0};
+        for (uint16_t i = 0; i < 33; ++i) r.put({0, i}, at(10.0, 1000.0 * i), 0);
+        r.sent(10.0);
+        r.drop({0, 0});
+        r.put({0, 32}, at(10.1, 32000.0), 0);
+        expect(seqs(r.take(1, 10.1, jet, out)) == range(32, 33), "missile path relay: an ended missile frees its place");
+    }
+    {  // a full table of old states
+        const auto owned = std::make_unique<PathRelay>();
+        PathRelay& r = *owned;
+        for (uint16_t i = 0; i < PathRelay::kCap; ++i) r.put({0, i}, at(10.0, 0), 0);
+        r.put({1, 999}, at(11.5, 0), 0);
+        expect(seqs(r.take(1, 11.5, nullptr, out)) == range(999, 1000),
+               "missile path relay: a full table of old states does not refuse a new missile");
+    }
+}
+
+// The host's traffic with 16 pilots and 32 missiles in flight: 0.1 s cycles of 6 steps, the bytes of the MissilePath
+// messages to all pilots.
+void missile_path_traffic_tests() {
+    for (const bool spread : {false, true}) {
+        const auto owned = std::make_unique<PathRelay>();
+        PathRelay& r = *owned;
+        uint32_t seed = 7;
+        int phase[kMaxClients + 1] = {};
+        for (int& p : phase) {
+            seed = seed * 1664525u + 1013904223u;
+            p = static_cast<int>((seed >> 16) % 6);
+        }
+        size_t bytes = 0;
+        constexpr int kSteps = 600;
+        for (int step = 0; step < kSteps; ++step) {
+            const double now = 10.0 + step / 60.0;
+            for (uint16_t m = 0; m < 32; ++m) {
+                const uint16_t flyer = spread ? static_cast<uint16_t>(1 + m % kMaxClients) : 0;
+                if (step % 6 == phase[flyer]) r.put({flyer, m}, {now, {100.0 * m, 0, 5000.0}, {0, 900.0, 0}}, flyer);
+            }
+            for (int s = 1; s <= kMaxClients; ++s) {
+                MissilePathRec out[kMissilePathMax];
+                uint8_t b[sizeof(MissilePathHead) + sizeof(out)];
+                const double jet[3] = {0, 100.0 * s, 5000.0};
+                const size_t n = r.take(static_cast<uint16_t>(s), now, jet, out);
+                if (n) bytes += encode_missile_path(path_ms(now), out, n, b, sizeof(b));
+            }
+            r.sent(now);
+        }
+        const double mbit = bytes * 8.0 / (kSteps / 60.0) / 1e6;
+        tprintf("    %d pilots, 32 missiles %s: %.3f Mbit/s of paths\n", kMaxClients + 1,
+                spread ? "flown by the pilots" : "flown by the host", mbit);
+        expect(mbit <= 0.95 && mbit > 0.8, "missile path: 16 pilots and 32 missiles take about 0.9 Mbit/s");
+    }
 }
 
 // Where a missile is at a host time: 900 m/s, straight, but a 20 g turn between two times.
 struct NetTruth {
-    double t0 = 0, turn_from = 1e9, turn_to = 1e9;
+    double t0 = 0, turn_from = 1e9, turn_to = 1e9, x0 = 0;
     MissilePath::State at(double t) const {
         constexpr double v = MissileTruth::kSpeed, w = MissileTruth::kAccel / v;
         const double before = (std::min)(t, turn_from) - t0, in = (std::max)(0.0, (std::min)(t, turn_to) - turn_from),
                      after = (std::max)(0.0, t - turn_to), h = w * in;
         // North, then an arc to the east, then on along its end.
         return {t,
-                {v / w * (1.0 - std::cos(h)) + v * std::sin(h) * after, v * before + v / w * std::sin(h) + v * std::cos(h) * after, 5000.0},
+                {x0 + v / w * (1.0 - std::cos(h)) + v * std::sin(h) * after, v * before + v / w * std::sin(h) + v * std::cos(h) * after, 5000.0},
                 {v * std::sin(h), v * std::cos(h), 0}};
+    }
+};
+
+// The target of a missile that flies straight: it is `wide` m above the missile when the missile is closest to it, at
+// hit. Each PC draws it 8 m off along the path, one way or the other.
+struct NetTarget {
+    double hit = 0, wide = 0;
+    bool set = false;
+    static constexpr double kVel[3] = {100.0, 300.0, 0};
+    PathTarget at(const NetTruth& missile, double t, int pc) const {
+        const MissilePath::State m = missile.at(hit);
+        const double off[3] = {0, pc == 1 ? 8.0 : pc == 2 ? -8.0 : 0.0, wide};
+        PathTarget r;
+        for (int i = 0; i < 3; ++i) {
+            r.pos[i] = m.pos[i] + off[i] + kVel[i] * (t - hit);
+            r.vel[i] = kVel[i];
+        }
+        return r;
     }
 };
 
@@ -18292,6 +18397,12 @@ struct PathNet {
         int follow = 0, lost = 0;
         bool was = false;  // it followed at the step before
         std::vector<std::pair<double, double>> ages;
+        NetTarget target;
+        bool ended = false;  // its end arrived
+        int waits = 0;       // steps it waited at its target
+        int let_go = 0;      // times it was let go from its target
+        // m: the most past the point closest to the target before the end, and from the target while waiting
+        double past = -1e9, wait_far = 0;
     };
     HostCore host;
     ServeClient client[2];
@@ -18303,7 +18414,9 @@ struct PathNet {
     std::vector<Copy> shown[3];
     std::vector<std::pair<LaunchId, NetTruth>> flown[3];
     SendTicker tick[3] = {SendTicker{kPathHz}, SendTicker{kPathHz}, SendTicker{kPathHz}};
-    char mem[8] = {};
+    char mem[64] = {};
+    bool jets = false;  // the host knows where the pilots' jets are
+    double jet[3][3] = {};
     std::vector<std::pair<uint8_t, uint32_t>> conns;
     double wall0 = ClientCore::wall_now(), prev[3] = {}, silent_from = 1e18;
     int refused = 0;
@@ -18312,7 +18425,7 @@ struct PathNet {
         if (pc == 0) return 1000.0 + ClientCore::wall_now() - wall0;
         return client[pc - 1].core.clock_now(ClientCore::wall_now(), &t) ? t : -1.0;
     }
-    void launch(LaunchId id, int flyer, uint8_t mark, const NetTruth& truth) {
+    void launch(LaunchId id, int flyer, uint8_t mark, const NetTruth& truth, const NetTarget& target = {}) {
         flyers.note(id, static_cast<uint16_t>(flyer));
         flown[flyer].push_back({id, truth});
         for (int k = 0; k < 3; ++k) {
@@ -18320,9 +18433,55 @@ struct PathNet {
             MissileEndMsg early{};
             copies[k]->add({id, &mem[mark], mark}, &early);
             Copy c{id, truth};
+            c.target = target;
             for (int i = 0; i < 3; ++i) c.shown[i] = truth.at(truth.t0).pos[i];
             shown[k].push_back(c);
         }
+    }
+    /// The end of a launch arrives at a PC.
+    void ended(int pc, const MissileEndMsg& m) {
+        MissileCopy out{};
+        if (copies[pc]->end(m, &out) != CopyEnd::Show) return;
+        for (Copy& c : shown[pc])
+            if (c.id == out.id) c.ended = true;
+    }
+    /// The host takes the end of a launch from its flyer (0: its own) and sends it on.
+    void host_end(const MissileEndMsg& m, int from) {
+        if (flyers.take({m.peer, m.seq}, static_cast<uint16_t>(from)) != EndVerdict::Ok) return;
+        relay->drop({m.peer, m.seq});
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        for (const auto& [slot, gen] : conns)
+            if (slot + 1 != from) host.send_world(slot, gen, b, len, true);
+        if (from) ended(0, m);
+    }
+    /// The flyer's missiles that hit by now: it says so, and no more states of them.
+    void hits(int pc, double now) {
+        for (size_t i = 0; i < flown[pc].size();) {
+            const auto [id, truth] = flown[pc][i];
+            const NetTarget t = target_of(id);
+            if (!t.set || t.wide > 20.0 || now < t.hit) {
+                ++i;
+                continue;
+            }
+            MissileEndMsg m{};
+            m.peer = id.peer;
+            m.seq = id.seq;
+            m.kind = kEndHit;
+            flown[pc].erase(flown[pc].begin() + static_cast<std::ptrdiff_t>(i));
+            if (!pc) {
+                host_end(m, 0);
+                continue;
+            }
+            uint8_t b[sizeof(m)];
+            client[pc - 1].core.send_world(b, encode(m, b, sizeof(b)), true);
+        }
+    }
+    NetTarget target_of(const LaunchId& id) const {
+        for (const auto& pc : shown)
+            for (const Copy& c : pc)
+                if (c.id == id) return c.target;
+        return {};
     }
     void received(int pc, const LaunchId& id, const MissilePath::State& s, double now) {
         if (copies[pc]->path(id, s, now)) heard(pc, id, s);
@@ -18338,6 +18497,11 @@ struct PathNet {
         for (size_t i = 0; i < n; ++i) {
             const HostEvent& e = ev[i];
             if (e.kind != HostEvent::Message) continue;
+            MissileEndMsg end{};
+            if (decode(e.data, e.len, end) == Status::Ok) {
+                host_end(end, e.slot + 1);
+                continue;
+            }
             MissilePathHead h{};
             const MissilePathRec* r = nullptr;
             if (decode_missile_path(e.data, e.len, h, &r) == Status::Ok) {
@@ -18362,6 +18526,11 @@ struct PathNet {
             WorldPacket wp[16];
             const size_t got = client[k].core.poll_world(wp, 16);
             for (size_t i = 0; i < got; ++i) {
+                MissileEndMsg end{};
+                if (decode(wp[i].data, wp[i].len, end) == Status::Ok) {
+                    ended(k + 1, end);
+                    continue;
+                }
                 MissilePathHead h{};
                 const MissilePathRec* r = nullptr;
                 if (decode_missile_path(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
@@ -18372,6 +18541,7 @@ struct PathNet {
         for (int k = 0; k < 3; ++k) {
             const double now = now_of(k);
             if (now < 0) continue;
+            hits(k, now);
             if (tick[k].due(now) && now < silent_from) {
                 for (const auto& [id, truth] : flown[k]) {
                     const MissilePath::State s = truth.at(now);
@@ -18390,10 +18560,10 @@ struct PathNet {
             MissilePathRec r[kMissilePathMax];
             uint8_t b[1000];
             const double now = now_of(0);
-            const size_t m = relay->take(static_cast<uint16_t>(slot + 1), now, r);
+            const size_t m = relay->take(static_cast<uint16_t>(slot + 1), now, jets ? jet[slot + 1] : nullptr, r);
             if (m) host.send_world(slot, gen, b, encode_missile_path(path_ms(now), r, m, b, sizeof(b)), false);
         }
-        relay->clear();
+        relay->sent(now_of(0));
     }
     void show(int pc, Copy& c, double now) {
         MissileCopy* mc = nullptr;
@@ -18401,14 +18571,26 @@ struct PathNet {
             if ((mc = copies[pc]->shown(&mem[i], i)) != nullptr && !(mc->id == c.id)) mc = nullptr;
         if (!mc) return;
         double own[3] = {c.shown[0], c.shown[1] + 900.0 * (now - prev[pc]), c.shown[2]}, v[3];
-        const MissilePath::Step s = mc->step(now, now - prev[pc], own, c.shown, v);
+        const PathTarget target = c.target.at(c.truth, now, pc);
+        const MissilePath::Step s = mc->step(now, now - prev[pc], own, c.shown, v, c.target.set ? &target : nullptr);
         c.lost += s == MissilePath::Step::Lost;
+        c.let_go += s == MissilePath::Step::LetGo;
         if (s != MissilePath::Step::Follow) {
             std::memcpy(c.shown, own, sizeof(own));
             c.was = false;
             return;
         }
         ++c.follow;
+        if (c.target.set && !c.ended) {
+            const MissilePath::State m = c.truth.at(now);
+            double dot = 0, v2 = 0, d2 = 0;
+            for (int i = 0; i < 3; ++i) {
+                const double rel = c.shown[i] - target.pos[i], rv = m.vel[i] - target.vel[i];
+                dot += rel * rv, v2 += rv * rv, d2 += rel * rel;
+            }
+            c.past = (std::max)(c.past, dot / std::sqrt(v2));
+            if (mc->path.waiting()) ++c.waits, c.wait_far = (std::max)(c.wait_far, std::sqrt(d2));
+        }
         if (!c.was) c.start = now;
         c.was = true;
         c.ages.push_back({now, now - c.last_state});
@@ -18514,13 +18696,223 @@ void missile_path_loopback_tests() {
     }
 }
 
+// A missile flying north at 900 m/s, at y = 0 at t = 10, and a copy of it that steps at 60 Hz with a target.
+struct WaitRig {
+    MissilePath path;
+    double now = 10.0, pos[3] = {0, 0, 5000.0}, vel[3] = {0, 900.0, 0};
+    PathTarget target{{5.0, 90.0, 5000.0}, {0, 0, 0}};
+    bool have_target = true;
+    static MissilePath::State real(double t, double y) { return {t, {0, y, 5000.0}, {0, 900.0, 0}}; }
+    static MissilePath::State real(double t) { return real(t, 900.0 * (t - 10.0)); }
+    void push(const MissilePath::State& s) { path.push(s, now); }
+    MissilePath::Step step(double dt = 1.0 / 60.0) {
+        now += dt;
+        double own[3] = {pos[0], pos[1] + vel[1] * dt, pos[2]};
+        const MissilePath::Step r = path.step(now, dt, own, pos, vel, have_target ? &target : nullptr);
+        if (r != MissilePath::Step::Follow) std::memcpy(pos, own, sizeof(own));
+        return r;
+    }
+    bool at(double x, double y, double within = 0.01) const {
+        return std::fabs(pos[0] - x) < within && std::fabs(pos[1] - y) < within;
+    }
+};
+
+void missile_path_wait_tests() {
+    {  // the closest point is kept
+        WaitRig r;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        double most = 0;
+        for (int i = 0; i < 24; ++i) r.step(), most = (std::max)(most, r.pos[1]);
+        expect(r.path.waiting() && r.at(0, 90.0) && most < 90.01 && std::fabs(r.vel[1] - 900.0) < 0.01,
+               "missile path wait: a copy stays at the point closest to its target, pointing along its flight");
+    }
+    {  // it moves with a target that turns, also when the target is not found for a while
+        WaitRig r;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        double off_max = 0, from[2] = {0, 0}, off[2] = {0, 0};
+        for (int i = 0; i < 30; ++i) {
+            const double h = 0.05 * i;
+            r.target.vel[0] = 200.0 * std::sin(h), r.target.vel[1] = 200.0 * std::cos(h);
+            r.target.pos[0] += r.target.vel[0] / 60.0, r.target.pos[1] += r.target.vel[1] / 60.0;
+            r.step();
+            if (i < 12) continue;
+            const double d[2] = {r.pos[0] - r.target.pos[0], r.pos[1] - r.target.pos[1]};
+            if (i == 12) off[0] = d[0], off[1] = d[1], from[0] = r.pos[0], from[1] = r.pos[1];
+            off_max = (std::max)(off_max, std::hypot(d[0] - off[0], d[1] - off[1]));
+        }
+        expect(r.path.waiting() && off_max < 1.0 && std::hypot(r.pos[0] - from[0], r.pos[1] - from[1]) > 40.0,
+               "missile path wait: while it waits it moves with its target, also one that turns");
+        const double y = r.pos[1], vy = r.target.vel[1];
+        r.have_target = false;
+        r.step();
+        expect(r.path.waiting() && std::fabs(r.pos[1] - y - vy / 60.0) < 0.1,
+               "missile path wait: without the target it carries the last one on");
+    }
+    {  // corrections do not carry it past the target
+        WaitRig r;
+        r.push(r.real(10.0));
+        r.pos[1] = 150.0;  // its own place, past the target
+        r.step(0.0);
+        double most = r.pos[1];
+        for (int i = 0; i < 20; ++i) r.step(), most = (std::max)(most, r.pos[1]);
+        expect(most < 90.01, "missile path wait: a correction does not carry the copy past its target");
+    }
+    {  // the first state is late: the prediction is past the target already
+        WaitRig r;
+        r.now = 10.3;
+        r.push(r.real(10.0));
+        r.pos[1] = 80.0;
+        r.step();
+        expect(r.path.waiting() && r.pos[1] < 90.01, "missile path wait: a copy that starts to follow late waits as well");
+    }
+    {  // the target is drawn 10 m off along the path: the real missile is not yet seen as passed
+        WaitRig r;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        for (int i = 0; i < 9; ++i) r.step();
+        r.push(r.real(10.11, 100.0));
+        double most = 0;
+        for (int i = 0; i < 18; ++i) r.step(), most = (std::max)(most, r.pos[1]);
+        expect(r.path.waiting() && most < 90.01,
+               "missile path wait: a target drawn 10 m off along the path does not count as passed");
+    }
+    for (const double wide : {40.0, 150.0}) {  // a miss
+        WaitRig r;
+        r.target.pos[0] = wide;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        for (int i = 0; i < 12; ++i) r.step();
+        const bool waited = r.path.waiting() && r.at(0, 90.0);
+        r.push(r.real(r.now - 0.05, 130.0));
+        for (int i = 0; i < 15; ++i) r.step();
+        expect(waited && !r.path.waiting() && r.at(0, 130.0 + 900.0 * (0.05 + 0.25), 1.0),
+               "missile path wait: a state that has passed the target lets the copy go on along the path");
+    }
+    {  // no message at all: let go after 0.5 s, from where it is
+        WaitRig r;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        int let_go = 0, steps_waited = 0;
+        double at_let_go = -1;
+        for (int i = 0; i < 48; ++i) {
+            if (i == 18) r.push(r.real(10.05));  // still before the target: the wait goes on
+            const MissilePath::Step s = r.step();
+            steps_waited += r.path.waiting();
+            if (s == MissilePath::Step::LetGo) ++let_go, at_let_go = r.now;
+            if (let_go && s == MissilePath::Step::Follow) let_go = 100;
+        }
+        expect(let_go == 1 && std::fabs(at_let_go - 10.6) < 0.035 && !r.path.following(),
+               "missile path wait: without any message it is let go after 0.5 s, and only once");
+        expect(!r.path.push(r.real(10.04), r.now), "missile path wait: after that an older state is still dropped");
+        r.pos[1] = 90.0;
+        const double before = r.pos[1] + 900.0 / 60.0;
+        r.push(r.real(r.now - 0.05, 80.0));
+        const MissilePath::Step s = r.step();
+        const bool from_there = s == MissilePath::Step::Follow && std::fabs(r.pos[1] - before) < 0.01;
+        for (int i = 0; i < 15; ++i) r.step();
+        expect(from_there && !r.path.waiting() && r.pos[1] > 200.0,
+               "missile path wait: a new state makes it follow again from where it is, without a second wait");
+    }
+    {  // a path that passes 400 m from the target
+        WaitRig r;
+        r.target.pos[0] = 400.0;
+        r.push(r.real(10.0));
+        r.step(0.0);
+        bool waited = false;
+        for (int i = 0; i < 18; ++i) r.step(), waited |= r.path.waiting();
+        expect(!waited && r.at(0, 270.0), "missile path wait: a path that passes 400 m from the target does not wait");
+    }
+    {  // no target
+        WaitRig r;
+        r.have_target = false;
+        const auto real = [](double t) { return MissilePath::State{t, {0, 900.0 * (t - 10.0), 0}, {0, 900.0, 0}}; };
+        r.pos[2] = 0;
+        r.push(real(10.0));
+        r.step(0.0);
+        for (int i = 0; i < 18; ++i) r.step();
+        expect(!r.path.waiting() && r.at(0, 270.0), "missile path wait: without a target the copy follows as before");
+    }
+}
+
+// Over 150 ms with jitter and loss: two missiles that hit, one the host flies and one a pilot, and one that misses a
+// pilot's by 150 m. A copy is one link away at the flyer's host, or two when the host passes the states on.
+void missile_path_target_loopback_tests() {
+    const auto owned = std::make_unique<PathNet>();
+    PathNet& g = *owned;
+    if (!g.start(150)) return expect(false, "missile path target loopback: host and clients set up");
+    const double t = g.now_of(0);
+    g.launch({0, 1}, 0, 1, {t}, {t + 1.2, 3.0, true});
+    g.launch({1, 1}, 1, 2, {t, 1e9, 1e9, 2000.0}, {t + 1.5, 3.0, true});
+    g.launch({2, 1}, 2, 3, {t, 1e9, 1e9, 4000.0}, {t + 1.2, 150.0, true});
+    double past = -1e9, away = 0, miss_over = 0;
+    // The miss: 0.8 s after it, a state that has passed has arrived over two links and the correction has faded.
+    g.until(2.8, [&] {
+        for (int pc = 0; pc < 3; ++pc)
+            for (const PathNet::Copy& c : g.shown[pc]) {
+                if (c.target.wide <= 20.0 || g.prev[pc] < c.target.hit + 0.8) continue;
+                const MissilePath::State real = c.truth.at(g.prev[pc]);
+                miss_over = (std::max)(miss_over, std::hypot(c.shown[0] - real.pos[0], c.shown[1] - real.pos[1],
+                                                             c.shown[2] - real.pos[2]));
+            }
+        return false;
+    });
+    bool all_ended = true, all_waited = true, missed_go_on = true;
+    for (int pc = 0; pc < 3; ++pc)
+        for (const PathNet::Copy& c : g.shown[pc]) {
+            if (c.target.wide > 20.0) {
+                // Over one link (the host's copy) the state that has passed is there before the copy is let go.
+                missed_go_on = missed_go_on && c.was && c.lost == 0 && !c.ended && (pc != 0 || c.let_go == 0);
+                continue;
+            }
+            past = (std::max)(past, c.past);
+            away = (std::max)(away, c.wait_far);
+            all_ended = all_ended && c.ended;
+            all_waited = all_waited && c.waits > 3;
+        }
+    tprintf("    150 ms to a target: at most %.2f m past the closest point before the end, %.1f m from the target while waiting; "
+            "after a miss %.2f m off the real path\n", past, away, miss_over);
+    expect(all_ended && all_waited, "missile path target loopback: every copy waits at its target until its end arrives");
+    expect(past <= 1.0, "missile path target loopback: no copy passes the point closest to its target before its end arrives");
+    expect(away < 15.0, "missile path target loopback: while it waits it stays with its moving target");
+    expect(missed_go_on && miss_over < 3.0, "missile path target loopback: after a miss the copy follows the real path past the target");
+}
+
+// 40 missiles in flight, 1 km apart: each pilot's copies of the 32 nearest to their jet follow.
+void missile_path_nearest_loopback_tests() {
+    const auto owned = std::make_unique<PathNet>();
+    PathNet& g = *owned;
+    if (!g.start(150)) return expect(false, "missile path nearest loopback: host and clients set up");
+    const double t = g.now_of(0);
+    g.jets = true;
+    g.jet[2][0] = 39000.0;
+    for (uint8_t i = 0; i < 40; ++i) g.launch({0, i}, 0, i, {t, 1e9, 1e9, 1000.0 * i});
+    g.until(1.5, [] { return false; });
+    bool closest = true, others = true;
+    for (int pc = 1; pc < 3; ++pc)
+        for (int i = 0; i < 40; ++i) {
+            const bool mine = pc == 1 ? i < 32 : i >= 8;
+            const int follow = g.shown[pc][static_cast<size_t>(i)].follow;
+            if (mine) closest = closest && follow > 30;
+            else others = others && follow == 0;
+        }
+    expect(closest, "missile path nearest loopback: each pilot's copies of the 32 nearest to their jet follow");
+    expect(others, "missile path nearest loopback: the others fly by themselves");
+}
+
 void missile_path_tests() {
     tprintf("the path of a guided missile\n");
     missile_path_loopback_tests();
+    missile_path_target_loopback_tests();
+    missile_path_nearest_loopback_tests();
+    missile_path_wait_tests();
     missile_path_wire_tests();
     missile_path_attitude_tests();
     missile_path_rec_tests();
     missile_path_relay_tests();
+    missile_path_nearest_tests();
+    missile_path_traffic_tests();
     missile_path_off_tests();
     missile_path_ahead_tests();
     missile_path_host_tests();
