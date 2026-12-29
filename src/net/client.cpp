@@ -218,6 +218,7 @@ void end_session(const char* why) {
     }
     g_stream->close(false);  // the writer thread drains, flushes and closes the file
     if (g_session) {
+        missile_end_session_over();
         world_client_session_end();
         world_avatar_session_reset();
         radar_states_reset();  // not at the first Welcome: the host's full list can arrive before it is handled
@@ -503,7 +504,9 @@ void handle_peer_info(const ClientEvent& e) {
 
 void handle_peer_left(const ClientEvent& e) {
     net::PeerLeftMsg m;
-    if (net::decode(e.data, e.len, m) != net::Status::Ok || m.id >= kSources || !g_rm[m.id].known) return;
+    if (net::decode(e.data, e.len, m) != net::Status::Ok || m.id >= kSources) return;
+    missile_end_peer_left(m.id);
+    if (!g_rm[m.id].known) return;
     LOG("net: peer %u \"%s\" left (reason %u)", static_cast<unsigned>(m.id), g_rm[m.id].callsign,
         static_cast<unsigned>(m.reason));
     const net::ClientLeftPayload lp{m.id, m.reason};  // PeerLeft reasons are LeaveReason codes
@@ -1017,6 +1020,8 @@ bool client_world_active() { return g_core && g_session && world_client_tag() !=
 double client_host_now() { return g_now; }
 
 double client_rtt_s() { return g_core && g_session ? g_core->rtt_ms() / 1000.0 : 0.0; }
+
+uint16_t client_peer_id() { return g_id; }
 
 void* client_avatar_object(int peer) {
     if (!g_rm || peer < 0 || peer >= kSources) return nullptr;

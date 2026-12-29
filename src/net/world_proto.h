@@ -49,8 +49,12 @@ enum class WorldType : uint8_t {
     BuildingHit = 49,     // client to host, reliable: one hit of the client's own weapon on a building
     LogEntry = 50,        // host to clients, reliable: one entry of the host's mission log
     RadarStates = 51,     // host to clients, reliable: the mode and target of the AI radars
+    MissileEnd = 52,      // both ways, reliable: where the real missile of a guided launch ended; client to host, host
+                          // to clients
+    MissilePath = 53,     // both ways, unreliable, 10 Hz: where the real missiles of guided launches are; client to host,
+                          // host to clients
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 51;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 53;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -912,6 +916,48 @@ inline bool launch_by_ai(const WeaponLaunchMsg& m) { return m.peer == 0 && (m.fl
 size_t encode(const WeaponLaunchMsg& m, uint8_t* out, size_t cap);
 Status decode(const uint8_t* data, size_t len, WeaponLaunchMsg& out);
 
+#pragma pack(push, 1)
+/// <summary>Where the real missile of a guided launch ended: cm in the world, velocity in 0.1 m/s. near_*: an object the
+/// end was close to (kind 0: none) and the offset from it to the end, in cm.</summary>
+struct MissileEndMsg {
+    Header h;
+    uint16_t peer, seq;  // the launch: WeaponLaunchMsg's peer and seq, not the sender's
+    uint32_t host_ms;
+    uint8_t kind;  // kEnd*
+    int32_t pos[3];
+    int16_t vel[3];
+    uint8_t near_kind;  // KeyKind, 0 = none
+    uint16_t near_a, near_b;
+    int16_t near_off[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(MissileEndMsg) == 42);  // 4:2 peer, 6:2 seq, 8:4 ms, 12:1 kind, 13:12 pos, 25:6 vel, 31:5 near key,
+                                             // 36:6 near offset
+inline constexpr uint8_t kEndNothing = 0, kEndLand = 1, kEndWater = 2, kEndHit = 3, kEndSelfDestruct = 4;
+size_t encode(const MissileEndMsg& m, uint8_t* out, size_t cap);
+/// <summary>Refuses an unknown kind or near kind.</summary>
+Status decode(const uint8_t* data, size_t len, MissileEndMsg& out);
+
+#pragma pack(push, 1)
+struct MissilePathHead {
+    Header h;
+    uint32_t host_ms;
+    uint8_t count;  // 1..kMissilePathMax
+};
+/// <summary>A real missile in flight, age_ms before the head's time: cm in the world, velocity in 0.1 m/s.</summary>
+struct MissilePathRec {
+    uint16_t peer, seq;  // the launch: WeaponLaunchMsg's peer and seq, not the sender's
+    uint16_t age_ms;
+    int32_t pos[3];
+    int16_t vel[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(MissilePathHead) == 9 && sizeof(MissilePathRec) == 24);
+inline constexpr size_t kMissilePathMax = 32;  // 9 + 32 * 24 = 777 bytes
+size_t encode_missile_path(uint32_t host_ms, const MissilePathRec* r, size_t n, uint8_t* out, size_t cap);
+/// <summary>Checks the header, the count and the length; *recs points into data.</summary>
+Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& head, const MissilePathRec** recs);
+
 /// <summary>Who flies a replicated launch where (the brief's authority model, network-recon §9.4 and §11.7).</summary>
 enum class LaunchRole : uint8_t {
     Visual,      // a copy that does no damage (the shooter's avatar fires it, REMOTEOBJECT)
@@ -1007,11 +1053,13 @@ inline AiCopy ai_copy(bool guided, bool target_is_us) {
     if (guided && target_is_us) return {LaunchRole::LiveNative, {true, true}, 0};
     return {LaunchRole::Visual, {true, false}, guided ? kGuideUsual : 0};
 }
-/// <summary>The shooter's own missile does damage only on the PC that owns its target: false on the host for a
-/// guided missile at a client's jet (that client flies the live one). A client's own weapons are already blocked
-/// from damaging remote copies.</summary>
-inline bool own_launch_stays_live(bool guided, bool we_are_host, bool target_is_client_jet) {
-    return !(guided && we_are_host && target_is_client_jet);
+/// <summary>The shooter's own guided weapon does damage only where the real one flies: false once its launch was sent
+/// and another PC flies it (on the host one at a client's jet, on a client all but those launch_pilot_decides).
+/// </summary>
+inline bool own_launch_stays_live(bool guided, bool sent, bool we_are_host, bool target_is_client_jet,
+                                  bool pilot_decides) {
+    const bool another_pc_flies = we_are_host ? target_is_client_jet : !pilot_decides;
+    return !(guided && sent && another_pc_flies);
 }
 
 // ---- the radars of the AI ----

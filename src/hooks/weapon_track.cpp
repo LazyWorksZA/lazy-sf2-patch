@@ -142,6 +142,7 @@ void* __fastcall h_Dtor(void* self, void* edx, uint32_t flags) {
     DetourGuard guard;
     if (guard.closing()) return o_Dtor(self, edx, flags);
     missile_blast_forget(self);
+    missile_end_destroyed(self);
     size_t live = 0;
     bool removed = false;
     AcquireSRWLockExclusive(&g_lock);
@@ -168,6 +169,7 @@ void remove_weapon_hooks(HMODULE base) {
         mp_hook_remove(L"MissileObject.dll", base, at_rva(base, rva));  // not created is expected
     }
     missile_blast_remove(base);
+    missile_end_remove(base);
     laser_target_remove(base);
 }
 
@@ -202,6 +204,7 @@ bool install_for(HMODULE m) {
     if (!ok) remove_weapon_hooks(m);
     if (ok) {  // the build is checked by our caller; the tracker stands without these
         missile_blast_install(m);
+        missile_end_install(m);
         laser_target_install(m);
     }
     return ok;

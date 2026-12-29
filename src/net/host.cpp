@@ -251,6 +251,7 @@ void release(int slot, const char* why, bool aircraft_live, uint8_t bye_reason, 
     g_join_cache[slot] = JoinCache{};
     world_avatar_forget(slot + 1);
     hits_forget(slot);
+    missile_end_peer_left(slot + 1);
     building_forget(slot);
     handover_host_forget(slot);
     void* const obj = a.h.obj;
@@ -715,6 +716,20 @@ void handle_message(const HostEvent& e, void* player, double now) {
         }
         return;
     }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::MissileEnd)) {
+        // A client's missile ended: shown here, and on to the other clients, if it is the one that flew it.
+        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen &&
+            missile_end_host_take(e.data, e.len, slot))
+            for (int s = 0; s < net::kMaxClients; ++s)
+                if (s != slot && g_av[s].active && !g_core->send_world(static_cast<uint8_t>(s), g_av[s].gen, e.data, e.len, true))
+                    g_world_behind[s] = true;
+        return;
+    }
+    if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::MissilePath)) {
+        if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen)
+            missile_path_host_take(e.data, e.len, slot);
+        return;
+    }
     if (net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HandoverBegin) ||
         net::peek_world_type(e.data, e.len) == static_cast<uint8_t>(net::WorldType::HandoverChunk)) {
         if (slot < net::kMaxClients && g_av[slot].active && g_av[slot].gen == e.gen)
@@ -899,6 +914,8 @@ void world_tick(void* player, double now) {
         if (player) stores_tick(player);
         damage_tick(damage_subject(player, sim_player_jet_gone(), sim_player_object()));
         mission_clock_tick();
+    } else {
+        missile_end_session_over();
     }
     for (int s = 0; s < net::kMaxClients; ++s) {
         if (!g_world_behind[s]) continue;
@@ -996,6 +1013,7 @@ bool start_running() {
     base_wake_reset();
     radar_states_reset();
     weapons_ai_launches_reset();
+    missile_end_reset();
     building_session_reset();
     kill_log_reset();
     for (auto& c : g_join_cache) c = JoinCache{};

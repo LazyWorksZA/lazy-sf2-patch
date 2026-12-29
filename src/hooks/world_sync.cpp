@@ -3418,6 +3418,14 @@ void world_client_apply(const uint8_t* data, size_t len, double host_now) {
         weapons_apply_launch(data, len, host_now);
         return;
     }
+    if (wt == static_cast<uint8_t>(net::WorldType::MissileEnd)) {
+        missile_end_client_apply(data, len);
+        return;
+    }
+    if (wt == static_cast<uint8_t>(net::WorldType::MissilePath)) {
+        missile_path_client_apply(data, len);
+        return;
+    }
     if (wt == static_cast<uint8_t>(net::WorldType::MissionClock)) {
         mission_clock_apply(data, len, host_now);
         return;
@@ -3829,6 +3837,7 @@ void world_avatar_session_reset() {
     for (auto& r : g_aradar) r = {};
     for (int p = 0; p <= net::kMaxClients; ++p) anim_forget(p);
     hits_session_reset();
+    missile_end_reset();
     building_session_reset();
     kill_log_reset();
     base_wake_reset();

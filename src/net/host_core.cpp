@@ -965,6 +965,38 @@ void HostCore::run() {
             if (!push_msg(e, true)) drop(n_queue_);
             return;
         }
+        if (wt == static_cast<uint8_t>(WorldType::MissileEnd)) {  // a client's missile ended: to the game thread
+            MissileEndMsg me;
+            if (channel != kChannelReliable || decode(data, len, me) != Status::Ok) return drop(n_format_);
+            if (!welcomed_now(slot)) return drop(n_state_);
+            HostEvent e;
+            e.kind = HostEvent::Message;
+            e.slot = static_cast<uint8_t>(slot);
+            e.gen = gens[slot];
+            e.channel = channel;
+            std::memcpy(e.data, data, len);  // unchanged: its peer names the launch, not the sender
+            e.len = static_cast<uint16_t>(len);
+            if (!push_msg(e, true)) drop(n_queue_);
+            return;
+        }
+        if (wt == static_cast<uint8_t>(WorldType::MissilePath)) {  // where a client's missiles are: to the game thread
+            MissilePathHead ph;
+            const MissilePathRec* pr = nullptr;
+            HostEvent e;
+            if (channel != kChannelUnreliable || decode_missile_path(data, len, ph, &pr) != Status::Ok || len > sizeof(e.data))
+                return drop(n_format_);
+            if (!welcomed_now(slot)) return drop(n_state_);
+            if (!frame_time_ok(ph.host_ms, host_time_.load(std::memory_order_relaxed))) return drop(n_range_);
+            e.kind = HostEvent::Message;
+            e.slot = static_cast<uint8_t>(slot);
+            e.gen = gens[slot];
+            e.channel = channel;
+            std::memcpy(e.data, data, len);
+            e.len = static_cast<uint16_t>(len);
+            e.is_state = 1;  // counts against the slot's quota, as States do
+            if (!push_msg(e, false)) drop(n_queue_);
+            return;
+        }
         if (wt == static_cast<uint8_t>(WorldType::HitClaim)) {  // a client's gun hit: to the game thread
             HitMsg hm;
             if (channel != kChannelReliable || decode_hit(data, len, WorldType::HitClaim, hm) != Status::Ok)

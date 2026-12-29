@@ -271,6 +271,21 @@ struct Runner {
                     say("bot: our seat %u is at (%.0f, %.0f, %.0f) on the host; flying it from there",
                         static_cast<unsigned>(ss.seat), seat_pos[0], seat_pos[1], seat_pos[2]);
             }
+        } else if (wt == static_cast<uint8_t>(WorldType::MissilePath)) {
+            MissilePathHead h{};
+            const MissilePathRec* r = nullptr;
+            if (decode_missile_path(data, len, h, &r) != Status::Ok) return refuse();
+            if (!res.paths_rx)
+                say("bot: the host sends missile paths, first of launch %u.%u at (%.0f, %.0f, %.0f)", static_cast<unsigned>(r->peer),
+                    static_cast<unsigned>(r->seq), r->pos[0] / 100.0, r->pos[1] / 100.0, r->pos[2] / 100.0);
+            res.paths_rx += h.count;
+        } else if (wt == static_cast<uint8_t>(WorldType::MissileEnd)) {
+            MissileEndMsg m{};
+            if (decode(data, len, m) != Status::Ok) return refuse();
+            ++res.ends_rx;
+            say("bot: missile end of launch %u.%u: kind %u at (%.0f, %.0f, %.0f)", static_cast<unsigned>(m.peer),
+                static_cast<unsigned>(m.seq), static_cast<unsigned>(m.kind), m.pos[0] / 100.0, m.pos[1] / 100.0,
+                m.pos[2] / 100.0);
         } else if (wt == static_cast<uint8_t>(WorldType::WorldEnd)) {
             WorldEndMsg we{};
             if (decode(data, len, we) == Status::Ok)
@@ -1065,9 +1080,9 @@ BotResult run_bot(const BotConfig& cfg) {
           res.best_rtt * 1000.0);
     if (cfg.world_join)
         r.say("bot: world join: mission %s (%u chunks), %u world states (%u objects keyed by %u key table(s)), %u world "
-              "events, %u other world messages",
+              "events, %u missile ends, %u missile states, %u other world messages",
               res.mission_offered ? "offered" : "NOT offered", res.mission_chunks, res.world_states, res.world_states_keyed,
-              res.world_key_tables, res.world_events, res.world_other);
+              res.world_key_tables, res.world_events, res.ends_rx, res.paths_rx, res.world_other);
     r.say("bot: received: %u host States (age p90 %.0f ms), %u relayed, %u PeerInfo, %u PeerLeft, %u refused%s",
           res.host_states, res.host_age_p90 * 1000.0, res.relayed_states, res.peer_infos, res.peer_lefts, res.dropped_rx,
           res.host_bye >= 0 ? ", host Bye" : "");

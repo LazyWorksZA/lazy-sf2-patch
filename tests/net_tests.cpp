@@ -58,6 +58,7 @@
 #include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
 #include "net/radar_follow.h"
+#include "net/missile_path.h"
 #include "net/traffic_line.h"
 #include "net/enet_winmm_shim.h"
 #include "hooks/lobby_logic.h"
@@ -2144,7 +2145,7 @@ void acmi_tests() {
         LazyWorks::SF2Patch::acmi::ReportOptions ro3;
         LazyWorks::SF2Patch::acmi::Report r3;
         expect(!LazyWorks::SF2Patch::acmi::make_report(g.data(), m, g.data(), m, ro3, r3) &&
-                   r3.error.find("protocol v3; this build reads v27") != std::string::npos,
+                   r3.error.find("protocol v3; this build reads v28") != std::string::npos,
                "a v3 recording: the report refuses it and names both versions");
     }
     {  // A client joins again while its object is still shown: the old one is removed first. Headings that print as 360 or -0 are 0.
@@ -9393,6 +9394,590 @@ void ai_launch_tests() {
     }
 }
 
+// The end of a guided missile: the flyer's PC reports it once, the host checks and relays it, each copy ends there.
+void missile_end_wire_tests() {
+    MissileEndMsg m{};
+    m.peer = 0x0102;
+    m.seq = 0x0304;
+    m.host_ms = 0x05060708;
+    m.kind = 3;
+    m.pos[0] = -100;
+    m.pos[1] = 200;
+    m.pos[2] = 300;
+    m.vel[0] = -1;
+    m.vel[1] = 2;
+    m.vel[2] = 3;
+    m.near_kind = 1;
+    m.near_a = 0x0A0B;
+    m.near_b = 0x0C0D;
+    m.near_off[0] = -5;
+    m.near_off[1] = 6;
+    m.near_off[2] = 7;
+    uint8_t b[64] = {};
+    const size_t n = encode(m, b, sizeof(b));
+    const auto u16 = [&](size_t at) { return static_cast<uint16_t>(b[at] | b[at + 1] << 8); };
+    const auto s16 = [&](size_t at) { return static_cast<int16_t>(u16(at)); };
+    const auto s32 = [&](size_t at) { return static_cast<int32_t>(u16(at) | static_cast<uint32_t>(u16(at + 2)) << 16); };
+    expect(n == 42 && peek_world_type(b, n) == 52, "missile end wire: type 52, 42 bytes");
+    expect(u16(4) == 0x0102 && u16(6) == 0x0304 && s32(8) == 0x05060708 && b[12] == 3 && s32(13) == -100 &&
+               s32(17) == 200 && s32(21) == 300 && s16(25) == -1 && s16(27) == 2 && s16(29) == 3 && b[31] == 1 &&
+               u16(32) == 0x0A0B && u16(34) == 0x0C0D && s16(36) == -5 && s16(38) == 6 && s16(40) == 7,
+           "missile end wire: every field at its offset");
+    MissileEndMsg r{};
+    expect(decode(b, n, r) == Status::Ok && r.peer == 0x0102 && r.seq == 0x0304 && r.host_ms == 0x05060708 &&
+               r.kind == 3 && r.pos[2] == 300 && r.vel[0] == -1 && r.near_kind == 1 && r.near_b == 0x0C0D &&
+               r.near_off[0] == -5,
+           "missile end wire: round trip");
+    r = {};
+    expect(decode(b, n - 1, r) == Status::Truncated && decode(b, n + 1, r) == Status::Oversized && r.peer == 0,
+           "missile end wire: one byte short or long is refused");
+    b[12] = 5;
+    expect(decode(b, n, r) == Status::BadType && r.peer == 0, "missile end wire: kind 5 is refused");
+    b[12] = 4;
+    b[31] = 4;
+    expect(decode(b, n, r) == Status::BadType && r.peer == 0, "missile end wire: near kind 4 is refused");
+    b[31] = 3;
+    expect(decode(b, n, r) == Status::Ok && r.kind == 4 && r.near_kind == 3, "missile end wire: kind 4 and near kind 3");
+}
+
+void missile_end_flyer_tests() {
+    expect(launch_end_sent(true, 1) && launch_end_sent(true, 0) && !launch_end_sent(false, 1) && !launch_end_sent(true, 7),
+           "missile end: sent for a guided missile, not for a bomb or a cruise missile");
+    WeaponLaunchMsg m{};
+    m.peer = 3;
+    m.flags = kLaunchGuided;
+    m.target_kind = 1;
+    expect(launch_flyer(m, 1, 0) == 1 && launch_flyer(m, 1, 2) == 3, "missile end: at a client's jet, that client flies it");
+    expect(launch_flyer(m, 1, -1) == 0, "missile end: at one of the host's objects, the host");
+    m.target_kind = 0;
+    expect(launch_flyer(m, 1, -1) == 3, "missile end: no target, the pilot");
+    expect(launch_flyer(m, 9, -1) == 0, "missile end: an anti-radiation missile that searches, the host");
+}
+
+void missile_end_host_record_tests() {
+    LaunchFlyers f;
+    expect(f.take({1, 1}, 1) == EndVerdict::NoLaunch, "missile end: an unknown launch");
+    f.note({1, 1}, 0);
+    expect(f.take({1, 1}, 1) == EndVerdict::NotFlown, "missile end: from a PC that does not fly it");
+    expect(f.take({1, 1}, 0) == EndVerdict::Ok, "missile end: from its flyer");
+    expect(f.take({1, 1}, 0) == EndVerdict::Repeated, "missile end: a second end of the launch");
+    f.note({1, 1}, 2);
+    expect(f.take({1, 1}, 2) == EndVerdict::Ok, "missile end: a new pilot's launch with the same numbers replaces the old one");
+    f.note({2, 7}, 2);  // fired and flown by client 2
+    f.note({2, 8}, 0);  // fired by client 2, flown by the host
+    f.forget_flyer(2);
+    expect(f.take({2, 7}, 2) == EndVerdict::NotFlown, "missile end: a released slot's missiles take no end any more");
+    expect(f.take({2, 8}, 0) == EndVerdict::Ok, "missile end: what it only fired still does");
+    f.note({3, 1}, 3);
+    for (uint16_t i = 0; i < 255; ++i) f.note({4, i}, 4);
+    expect(f.take({3, 1}, 3) == EndVerdict::Ok, "missile end: 256 launches are held");
+    f.note({5, 1}, 5);
+    for (uint16_t i = 0; i < 256; ++i) f.note({6, i}, 6);
+    expect(f.take({5, 1}, 5) == EndVerdict::NoLaunch, "missile end: the 257th back is gone");
+    f.note({7, 1}, 7);
+    f.reset();
+    expect(f.take({7, 1}, 7) == EndVerdict::NoLaunch, "missile end: reset forgets all");
+    expect(std::string(end_verdict_name(EndVerdict::NotFlown)) == "not the flyer" &&
+               std::string(end_verdict_name(EndVerdict::Repeated)) == "already ended",
+           "missile end: the verdicts have names");
+}
+
+void missile_end_flown_tests() {
+    const char mem[3] = {};  // three addresses
+    FlownMissiles f;
+    FlownMissile out{};
+    f.add({{1, 1}, &mem[0], 100, {1, 1, 0}, {2, 5, 6}, {1, 2, 3}, {4, 5, 6}});
+    expect(!f.take(&mem[0], 101, &out) && !f.take(&mem[1], 100, &out),
+           "missile end: a reused address with another object id is not the missile");
+    expect(f.take(&mem[0], 100, &out) && out.id == LaunchId{1, 1} && out.target == ObjKey{2, 5, 6} && out.pos[1] == 2,
+           "missile end: its end is seen");
+    expect(!f.take(&mem[0], 100, &out), "missile end: ... once");
+    f.add({{1, 2}, &mem[0], 100});
+    f.add({{1, 3}, &mem[0], 200});
+    f.add({{1, 4}, &mem[1], 300});
+    expect(!f.take(&mem[0], 100, &out), "missile end: a second add with the address replaces the first");
+    std::vector<int> gone;
+    std::vector<double> at;
+    bool cleared = false;
+    const auto step = [&] {
+        f.step(
+            [&](FlownMissile& m) {
+                if (cleared && m.object == 200) return false;
+                m.pos[0] += 10;
+                return true;
+            },
+            [&](const FlownMissile& m) {
+                gone.push_back(m.id.seq);
+                at.push_back(m.pos[0]);
+            });
+    };
+    step();
+    cleared = true;
+    step();
+    step();
+    expect(gone == std::vector<int>{3} && at == std::vector<double>{10},
+           "missile end: one the game cleared is reported once, where it was last read");
+    expect(f.take(&mem[1], 300, &out) && out.pos[0] == 30, "missile end: the others are refreshed");
+    f.add({{1, 5}, &mem[2], 500});
+    f.clear();
+    expect(!f.take(&mem[2], 500, &out), "missile end: clear forgets the flown ones");
+}
+
+void missile_end_copy_tests() {
+    const auto ends = [](uint16_t peer, uint16_t seq, uint8_t kind) {
+        MissileEndMsg m{};
+        m.peer = peer;
+        m.seq = seq;
+        m.kind = kind;
+        return m;
+    };
+    char mem[4] = {};
+    MissileCopies c;
+    MissileCopy out{};
+    MissileEndMsg early{};
+    expect(!c.add({{1, 1}, &mem[0], 100}, &early), "missile end: a copy before its end is kept");
+    expect(c.end(ends(1, 1, kEndHit), &out) == CopyEnd::Show && out.missile == &mem[0] && out.object == 100,
+           "missile end: the end shows it");
+    expect(c.end(ends(1, 1, kEndHit), &out) == CopyEnd::Gone, "missile end: ... once");
+    expect(c.end(ends(1, 2, kEndWater), &out) == CopyEnd::Early && c.end(ends(1, 2, kEndLand), &out) == CopyEnd::Gone,
+           "missile end: an end before its copy is kept, the first one");
+    expect(c.add({{1, 2}, &mem[1], 200}, &early) && early.kind == kEndWater && early.seq == 2,
+           "missile end: ... and given when the copy comes");
+    expect(!c.hold(&mem[1], 200, 0.0) && c.end(ends(1, 2, kEndWater), &out) == CopyEnd::Gone,
+           "missile end: ... which is then not kept");
+
+    c.add({{1, 3}, &mem[2], 300}, &early);
+    expect(!c.hold(&mem[2], 301, 10.0) && !c.hold(&mem[3], 300, 10.0), "missile end: another object is not held");
+    expect(c.hold(&mem[2], 300, 10.0) && c.hold(&mem[2], 300, 25.0), "missile end: a copy that ends by itself waits");
+    {
+        MissileCopies h;
+        h.add({{1, 1}, &mem[0], 100}, &early);
+        h.add({{1, 2}, &mem[1], 200}, &early);
+        h.hold(&mem[0], 100, 10.0);
+        h.hold(&mem[0], 100, 12.0);
+        MissileCopy held{}, free{};
+        h.end(ends(1, 1, kEndHit), &held);
+        h.end(ends(1, 2, kEndHit), &free);
+        expect(held.held_at == 10.0 && free.held_at < 0, "missile end: a shown copy says since when it had waited");
+    }
+    std::vector<int> gone;
+    const auto expire = [&](double now) {
+        c.expire(now, [&](const MissileCopy& m) { gone.push_back(m.id.seq); });
+    };
+    c.add({{1, 4}, &mem[3], 400}, &early);
+    expire(100.0);
+    expect(gone.empty(), "missile end: held 90 s: not yet given up");
+    expire(100.1);
+    expire(200.0);
+    expect(gone == std::vector<int>{3}, "missile end: held over 90 s from the first call: given up, once");
+    expect(!c.hold(&mem[2], 300, 41.0) && c.end(ends(1, 3, kEndHit), &out) == CopyEnd::Gone,
+           "missile end: ... and its late end shows nothing");
+    c.drop(&mem[3], 401);
+    expect(c.hold(&mem[3], 400, 100.0), "missile end: a drop of another object id changes nothing");
+    c.drop(&mem[3], 400);
+    expect(!c.hold(&mem[3], 400, 100.0) && c.end(ends(1, 4, kEndHit), &out) == CopyEnd::Gone,
+           "missile end: an end for a destroyed copy shows nothing");
+    {
+        static MissileCopies s;  // the session ends: no more ends will come
+        std::vector<int> given_up;
+        s.add({{1, 1}, &mem[0], 100}, &early);
+        s.add({{1, 2}, &mem[1], 200}, &early);
+        s.hold(&mem[0], 100, 10.0);
+        s.give_up([&](const MissileCopy& m) { given_up.push_back(m.id.seq); }, [](const MissileCopy&) {});
+        expect(given_up == std::vector<int>{1}, "missile end: at the session's end the copies that wait are given up");
+        expect(!s.hold(&mem[1], 200, 11.0), "missile end: ... and the others end by themselves again");
+    }
+
+    expect(!c.add({{1, 1}, &mem[0], 500}, &early) && c.end(ends(1, 1, kEndLand), &out) == CopyEnd::Show &&
+               out.object == 500,
+           "missile end: a new pilot's launch with the same numbers is a new one");
+    c.add({{2, 1}, &mem[1], 600}, &early);
+    c.end(ends(2, 2, kEndLand), &out);
+    c.end(ends(3, 1, kEndLand), &out);
+    c.forget_peer(1);
+    c.forget_peer(2);
+    expect(c.end(ends(1, 2, kEndHit), &out) == CopyEnd::Early, "missile end: a left pilot's ended launches are forgotten");
+    expect(c.end(ends(2, 2, kEndHit), &out) == CopyEnd::Early, "missile end: ... and the ends kept for them");
+    expect(c.end(ends(2, 1, kEndHit), &out) == CopyEnd::Show, "missile end: ... its copies in the air stay");
+    expect(c.end(ends(3, 1, kEndHit), &out) == CopyEnd::Gone, "missile end: ... and the other pilots'");
+
+    c.add({{4, 1}, &mem[0], 700}, &early);
+    for (uint16_t i = 0; i < 600; ++i) c.end(ends(5, i, kEndLand), &out);
+    expect(c.hold(&mem[0], 700, 0.0), "missile end: many ends without copies do not push out a copy");
+    c.clear();
+    expect(!c.hold(&mem[0], 700, 0.0) && c.end(ends(5, 599, kEndLand), &out) == CopyEnd::Early,
+           "missile end: clear forgets all");
+}
+
+void missile_end_near_tests() {
+    const double end[3] = {1000.0, -2000.0, 500.0};
+    const EndNear c[] = {{{}, {1000.0, -2000.0, 500.0}},              // no key
+                         {{1, 3, 1}, {699.0, -2000.0, 500.0}},        // 301 m
+                         {{2, 12, 3}, {1000.0, -1701.0, 500.0}},      // 299 m
+                         {{1, 1, 0}, {1000.0, -2000.0, 500.0}}};      // nearer, but later
+    MissileEndMsg m{};
+    set_end_near(m, end, c, 4);
+    expect(m.pos[0] == 100000 && m.pos[1] == -200000 && m.pos[2] == 50000, "missile end: the place, in cm");
+    expect(m.near_kind == 2 && m.near_a == 12 && m.near_b == 3 && m.near_off[0] == 0 && m.near_off[1] == -29900 &&
+               m.near_off[2] == 0,
+           "missile end: the first object with a key within 300 m, and the offset from it");
+    double at[3] = {};
+    const double drawn[3] = {1040.0, -1701.0, 510.0};
+    end_place(m, drawn, at);
+    expect(at[0] == 1040.0 && at[1] == -2000.0 && at[2] == 510.0, "missile end: at the offset from the object as drawn here");
+    end_place(m, nullptr, at);
+    expect(at[0] == 1000.0 && at[1] == -2000.0 && at[2] == 500.0, "missile end: without the object here, at the sent place");
+    set_end_near(m, end, c, 2);
+    expect(m.near_kind == 0 && m.near_a == 0 && m.near_b == 0 && m.near_off[1] == 0,
+           "missile end: nothing within 300 m: none");
+    end_place(m, drawn, at);
+    expect(at[0] == 1000.0 && at[1] == -2000.0 && at[2] == 500.0, "missile end: ... at the sent place");
+}
+
+// Three PCs for the missile end: this thread is every game thread, each running the module as the game will.
+struct EndPc {
+    struct Shown {
+        uint16_t peer, seq;
+        uint8_t kind;
+        double pos[3];
+    };
+    uint16_t peer = 0;
+    MissileCopies copies;
+    FlownMissiles flown;
+    char mem[32] = {};  // the missiles' addresses, by object id
+    std::vector<std::pair<ObjKey, std::vector<double>>> drawn;  // where it draws the objects
+    std::vector<Shown> shown;
+    int explosions = 0;
+    const std::vector<double>* at(const ObjKey& k) const {
+        for (const auto& [key, pos] : drawn)
+            if (key == k) return &pos;
+        return nullptr;
+    }
+    void show(const MissileEndMsg& m) {
+        const std::vector<double>* near_pos = at({m.near_kind, m.near_a, m.near_b});
+        Shown s{m.peer, m.seq, m.kind, {}};
+        end_place(m, near_pos ? near_pos->data() : nullptr, s.pos);
+        shown.push_back(s);
+        explosions += m.kind != kEndNothing;
+    }
+    void receive(const MissileEndMsg& m) {
+        MissileCopy out{};
+        if (copies.end(m, &out) == CopyEnd::Show) show(m);
+    }
+    void copy(LaunchId id, uint32_t object) {
+        MissileEndMsg early{};
+        if (copies.add({id, &mem[object], object}, &early)) show(early);
+    }
+    int count(uint16_t of, uint16_t seq) const {
+        return static_cast<int>(std::count_if(shown.begin(), shown.end(),
+                                              [&](const Shown& s) { return s.peer == of && s.seq == seq; }));
+    }
+};
+
+struct EndGame {
+    HostCore host;
+    ServeClient client[3];  // the third gets a Welcome but the host never counts it as welcomed
+    std::unique_ptr<EndPc> pc[3] = {std::make_unique<EndPc>(), std::make_unique<EndPc>(), std::make_unique<EndPc>()};
+    LaunchFlyers flyers;
+    struct Conn {
+        uint8_t slot;
+        uint32_t gen;
+    };
+    std::vector<Conn> conns;
+    std::vector<std::pair<int, EndVerdict>> taken;  // the host's answer to each end a client sent: slot, verdict
+    void step() {
+        HostEvent ev[16];
+        const size_t n = host.poll(ev, 16);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            MissileEndMsg m{};
+            if (decode(e.data, e.len, m) == Status::Ok) {
+                const EndVerdict v = flyers.take({m.peer, m.seq}, static_cast<uint16_t>(e.slot + 1));
+                taken.push_back({e.slot, v});
+                if (v != EndVerdict::Ok) continue;
+                for (const Conn& c : conns)
+                    if (c.slot != e.slot) host.send_world(c.slot, c.gen, e.data, e.len, true);
+                pc[0]->receive(m);
+                continue;
+            }
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            if (conns.size() < 2) {
+                host.set_welcomed(e.slot, e.gen, true);
+                conns.push_back({e.slot, e.gen});
+            }
+            WelcomeMsg w{};
+            w.client_id = static_cast<uint16_t>(e.slot + 1);
+            w.host_game_time = 1000.0;
+            uint8_t b[sizeof(w)];
+            host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+        }
+        for (int k = 0; k < 3; ++k) {
+            client[k].step();
+            WorldPacket wp[8];
+            const size_t got = client[k].core.poll_world(wp, 8);
+            for (size_t i = 0; k < 2 && i < got; ++i) {
+                MissileEndMsg m{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) pc[k + 1]->receive(m);
+            }
+        }
+    }
+    template <class Done>
+    bool until(Done done, double seconds = 5.0) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end && !done();) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return done();
+    }
+    void settle() {
+        until([] { return false; }, 0.3);
+    }
+    /// Three clients in: peers 1 and 2 welcomed, the third not.
+    bool start() {
+        host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return false;
+        host.set_host_time(1000.0);
+        for (int k = 0; k < 3; ++k) {
+            client[k].hold = true;
+            if (!client[k].core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()) ||
+                !until([&] { return !client[k].welcomes.empty(); }))
+                return false;
+            pc[k]->peer = static_cast<uint16_t>(k);
+        }
+        pc[1]->peer = 1;
+        pc[2]->peer = 2;
+        return true;
+    }
+    ~EndGame() {
+        for (ServeClient& c : client) c.core.stop();
+        host.stop();
+    }
+    /// A guided launch: the host notes who flies it, the flyer flies the real one, the other two show a copy (but those
+    /// of `late`, which get theirs later).
+    void launch(LaunchId id, int flyer, uint32_t object, ObjKey target = {}, int late = -1) {
+        flyers.note(id, static_cast<uint16_t>(flyer));
+        for (int k = 0; k < 3; ++k) {
+            if (k == flyer)
+                pc[k]->flown.add({id, &pc[k]->mem[object], object, target, target});
+            else if (k != late)
+                pc[k]->copy(id, object);
+        }
+    }
+    bool send(int from, const MissileEndMsg& m, bool reliable = true) {
+        uint8_t b[sizeof(m)];
+        return client[from - 1].core.send_world(b, encode(m, b, sizeof(b)), reliable);
+    }
+    /// The flyer's side of an end: the host's own goes to both clients, a client's to the host.
+    void report(int flyer, const FlownMissile& f, uint8_t kind, const double pos[3]) {
+        MissileEndMsg m{};
+        m.peer = f.id.peer;
+        m.seq = f.id.seq;
+        m.kind = kind;
+        EndNear c[2];
+        size_t n = 0;
+        for (const ObjKey& k : {f.target, f.launch_target})
+            if (const std::vector<double>* p = pc[flyer]->at(k)) c[n++] = {k, {(*p)[0], (*p)[1], (*p)[2]}};
+        set_end_near(m, pos, c, n);
+        if (flyer) {
+            send(flyer, m);
+            return;
+        }
+        if (flyers.take(f.id, 0) != EndVerdict::Ok) return;
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        for (const Conn& c2 : conns) host.send_world(c2.slot, c2.gen, b, len, true);
+    }
+    /// The flyer sees its missile end.
+    void ends(int flyer, uint32_t object, uint8_t kind, double x = 0, double y = 0, double z = 0) {
+        FlownMissile f{};
+        const double pos[3] = {x, y, z};
+        if (pc[flyer]->flown.take(&pc[flyer]->mem[object], object, &f)) report(flyer, f, kind, pos);
+    }
+};
+
+void missile_end_loopback_tests() {
+    {  // one end per launch reaches each other PC, and is shown once, never on the flyer
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        g.launch({0, 1}, 0, 1);  // the host's own
+        g.launch({0, 2}, 1, 2);  // the host's AI's, flown by pilot 1
+        g.launch({2, 1}, 2, 3);  // flown by its shooter, pilot 2
+        g.ends(0, 1, kEndHit, 10, 0, 0);
+        g.ends(1, 2, kEndLand, 20, 0, 0);
+        g.ends(2, 3, kEndWater, 30, 0, 0);
+        g.ends(2, 3, kEndWater, 30, 0, 0);  // seen twice by the game
+        const EndPc &h = *g.pc[0], &a = *g.pc[1], &b = *g.pc[2];
+        g.until([&] { return h.shown.size() >= 2 && a.shown.size() >= 2 && b.shown.size() >= 2; });
+        g.settle();
+        expect(h.shown.size() == 2 && h.count(0, 2) == 1 && h.count(2, 1) == 1,
+               "missile end loopback: the host shows the pilots' two, once each");
+        expect(a.shown.size() == 2 && a.count(0, 1) == 1 && a.count(2, 1) == 1,
+               "missile end loopback: pilot 1 shows the host's and pilot 2's");
+        expect(b.shown.size() == 2 && b.count(0, 1) == 1 && b.count(0, 2) == 1,
+               "missile end loopback: pilot 2 shows the host's and pilot 1's, relayed");
+        expect(b.count(0, 2) == 1 && b.explosions == 2 && !b.shown.empty() && g.taken.size() == 2,
+               "missile end loopback: one end sent per launch");
+    }
+    {  // the host takes an end only from the flyer, once
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        g.launch({0, 3}, 0, 1);
+        g.launch({2, 2}, 2, 2);
+        g.launch({1, 1}, 1, 3);
+        MissileEndMsg m{};
+        m.kind = kEndHit;
+        const auto from = [&](int pilot, uint16_t peer, uint16_t seq, bool reliable = true) {
+            m.peer = peer;
+            m.seq = seq;
+            return g.send(pilot, m, reliable);
+        };
+        const bool unwelcomed = from(3, 1, 1);
+        from(1, 1, 1, false);
+        from(1, 0, 3);
+        from(1, 2, 2);
+        from(1, 9, 9);
+        g.until([&] { return g.taken.size() >= 3; });
+        g.settle();
+        using V = std::vector<std::pair<int, EndVerdict>>;
+        expect(unwelcomed && g.taken == V{{0, EndVerdict::NotFlown}, {0, EndVerdict::NotFlown}, {0, EndVerdict::NoLaunch}},
+               "missile end loopback: another's missile and an unknown launch are refused; nothing from the unreliable "
+               "channel or before the Welcome");
+        expect(g.pc[0]->shown.empty() && g.pc[1]->shown.empty() && g.pc[2]->shown.empty(),
+               "missile end loopback: ... and nothing is relayed");
+        from(2, 2, 2);
+        from(2, 2, 2);
+        g.until([&] { return g.taken.size() >= 5; });
+        g.settle();
+        expect(g.taken.size() == 5 && g.taken[3].second == EndVerdict::Ok && g.taken[4].second == EndVerdict::Repeated &&
+                   g.pc[0]->shown.size() == 1 && g.pc[1]->shown.size() == 1 && g.pc[2]->shown.empty(),
+               "missile end loopback: a second end of a launch is refused too");
+        g.flyers.forget_flyer(1);  // pilot 1 left
+        from(1, 1, 1);
+        g.until([&] { return g.taken.size() >= 6; });
+        expect(g.taken.size() == 6 && g.taken[5].second == EndVerdict::NotFlown && g.pc[2]->shown.empty(),
+               "missile end loopback: a released slot's missile takes no end");
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        const size_t before = g.pc[1]->shown.size();
+        g.pc[1]->copy({2, 9}, 9);
+        m.peer = 2;
+        m.seq = 9;
+        g.host.send_world(g.conns[0].slot, g.conns[0].gen, b, encode(m, b, len), false);
+        g.settle();
+        expect(g.pc[1]->shown.size() == before, "missile end loopback: a host's end on the unreliable channel is dropped");
+    }
+    for (const double off : {299.0, 301.0}) {  // at the target as each PC draws it
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        const ObjKey jet{1, 1, 0};
+        g.pc[1]->drawn = {{jet, {1000.0, 0.0, 0.0}}};
+        g.pc[2]->drawn = {{jet, {1000.0, 40.0, 0.0}}};  // 40 m off; the host has no such object
+        g.launch({0, 1}, 1, 1, jet);
+        g.ends(1, 1, kEndHit, 1000.0 + off, 0.0, 0.0);
+        g.until([&] { return !g.pc[0]->shown.empty() && !g.pc[2]->shown.empty(); });
+        const bool got = g.pc[0]->shown.size() == 1 && g.pc[2]->shown.size() == 1;
+        expect(got, "missile end loopback: the end at a jet arrives");
+        if (!got) continue;
+        expect(g.pc[2]->shown[0].pos[0] == 1000.0 + off && g.pc[2]->shown[0].pos[1] == (off < 300.0 ? 40.0 : 0.0),
+               "missile end loopback: within 300 m at the same offset from the target as drawn here, beyond at the sent place");
+        expect(g.pc[0]->shown[0].pos[0] == 1000.0 + off && g.pc[0]->shown[0].pos[1] == 0.0,
+               "missile end loopback: without the object, at the sent place");
+    }
+    {  // cleared silently; gone, early and held copies
+        const auto owned = std::make_unique<EndGame>();
+        EndGame& g = *owned;
+        if (!g.start()) return expect(false, "missile end loopback: host and clients set up");
+        EndPc &a = *g.pc[1], &b = *g.pc[2];
+        g.launch({0, 1}, 0, 1);
+        g.pc[0]->flown.step([](FlownMissile&) { return false; },
+                            [&](const FlownMissile& f) { g.report(0, f, kEndNothing, f.pos); });
+        g.until([&] { return !a.shown.empty() && !b.shown.empty(); });
+        expect(a.shown.size() == 1 && a.shown[0].kind == 0 && a.explosions == 0 && !a.copies.hold(&a.mem[1], 1, 0.0),
+               "missile end loopback: a cleared missile's copy goes, without an explosion");
+
+        g.launch({0, 2}, 0, 2, {}, 2);  // pilot 2's copy still waits in its queue
+        g.launch({0, 3}, 0, 3);
+        g.launch({0, 4}, 0, 4);
+        b.copies.drop(&b.mem[3], 3);
+        const bool held = b.copies.hold(&b.mem[4], 4, 1.0);
+        g.ends(0, 2, kEndHit);
+        g.ends(0, 3, kEndHit);
+        g.ends(0, 4, kEndHit);
+        g.until([&] { return a.shown.size() >= 4 && b.count(0, 4) >= 1; });
+        g.settle();
+        expect(a.shown.size() == 4 && b.count(0, 3) == 0, "missile end loopback: an end for a copy already gone shows nothing");
+        expect(b.count(0, 2) == 0, "missile end loopback: an end before its copy waits");
+        b.copy({0, 2}, 2);
+        expect(b.count(0, 2) == 1, "missile end loopback: ... and is shown once the copy is there");
+        expect(held && b.count(0, 4) == 1 && !b.copies.hold(&b.mem[4], 4, 2.0),
+               "missile end loopback: a copy that ended by itself still shows the real end, once");
+    }
+}
+
+void missile_end_side_tests() {
+    using S = LaunchSource;
+    using M = MissileSide;
+    const auto side = [](S s, LaunchFacts f) {
+        f.guided = true;
+        f.data_type = 1;
+        return launch_side(s, f);
+    };
+    expect(side(S::OwnHost, {}) == M::Fly && side(S::OwnHost, {.target_is_client_jet = true}) == M::Copy,
+           "missile end: the host's own release is flown unless it is at a client's jet");
+    expect(side(S::OwnClient, {.pilot_decides = true}) == M::Fly && side(S::OwnClient, {}) == M::Copy,
+           "missile end: a client flies its own release only when its copy decides");
+    expect(side(S::OwnHost, {.sent = false}) == M::None && side(S::OwnClient, {.sent = false}) == M::None &&
+               side(S::OwnHost, {.sent = false, .target_is_client_jet = true}) == M::None &&
+               side(S::OwnClient, {.sent = false, .pilot_decides = true}) == M::None,
+           "missile end: an own launch that was not sent is neither flown nor a copy");
+    expect(side(S::Ai, {}) == M::Fly && side(S::Ai, {.harmless = true}) == M::Copy,
+           "missile end: the host flies its AI's missile unless it made it harmless");
+    expect(side(S::ReleasedForUs, {}) == M::Fly, "missile end: the avatar's release for us is flown");
+    expect(side(S::Replayed, {.live = true}) == M::Fly && side(S::Replayed, {.flyer = 2}) == M::Copy,
+           "missile end: a replayed live copy is flown, a visual one is a copy");
+    expect(side(S::Replayed, {.host = true, .flyer = 0}) == M::Fly && side(S::Replayed, {.host = true, .flyer = 2}) == M::Copy &&
+               side(S::Replayed, {.flyer = 0}) == M::Copy,
+           "missile end: the host also flies what it decides it flies");
+    expect(side(S::AiShown, {.live = true}) == M::Fly && side(S::AiShown, {}) == M::Copy,
+           "missile end: an AI copy on a client is flown only when live");
+    expect(launch_side(S::ReleasedForUs, {.guided = false, .data_type = 1}) == M::None &&
+               launch_side(S::Ai, {.guided = true, .data_type = kCruiseDataType}) == M::None,
+           "missile end: bombs, rockets and cruise missiles are left alone");
+}
+
+void missile_end_velocity_tests() {
+    MissileEndMsg m{};
+    const float v[3] = {100.04f, -250.06f, 9000.0f};
+    set_end_vel(m, v);
+    expect(m.vel[0] == 1000 && m.vel[1] == -2501 && m.vel[2] == 32767, "missile end: the velocity in 0.1 m/s, clamped");
+    float out[3] = {};
+    end_vel(m, out);
+    expect(out[0] == 100.0f && std::fabs(out[1] + 250.1f) < 0.001f, "missile end: ... and back");
+    const float bad[3] = {std::numeric_limits<float>::quiet_NaN(), 0, 0};
+    set_end_vel(m, bad);
+    expect(m.vel[0] == 0, "missile end: ... a value that is not a number is 0");
+}
+
+void missile_end_tests() {
+    tprintf("the end of a guided missile\n");
+    missile_end_wire_tests();
+    missile_end_flyer_tests();
+    missile_end_host_record_tests();
+    missile_end_flown_tests();
+    missile_end_copy_tests();
+    missile_end_near_tests();
+    missile_end_side_tests();
+    missile_end_velocity_tests();
+    missile_end_loopback_tests();
+}
+
 // A client's launch through the real host core: this thread is the host's game thread, which stamps it before its own
 // use and the relay to the other client (as host.cpp does).
 void launch_relay_tests() {
@@ -9993,6 +10578,144 @@ void bot_serve_tests() {
         else
             expect(std::all_of(radars.begin(), radars.end(), [](const RadarStateRec& r) { return r.mode == 4; }),
                    "loopback: --radar-lock HOLD: the radar never goes off");
+    }
+    {  // --launch-end: each launch's missile ends so long after it, at so far from its place
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AA-2,1,A,1,0,1.0", &s.cfg.launch);
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        bot::parse_launch_end("0.5,2,100,-200,50", &s.cfg.launch_end);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-end)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        std::vector<WeaponLaunchMsg> launches;
+        std::vector<MissileEndMsg> ends;
+        WorldPacket wp[8];
+        serve_run_for(c, 6.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WeaponLaunchMsg m{};
+                MissileEndMsg e{};
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok) launches.push_back(m);
+                if (decode(wp[i].data, wp[i].len, e) == Status::Ok) ends.push_back(e);
+            }
+            return ends.size() >= 2;
+        });
+        MissileEndMsg own{};
+        own.peer = 1;
+        own.seq = 1;
+        uint8_t b[sizeof(own)];
+        expect(c.core.send_world(b, encode(own, b, sizeof(b))), "a client's end sent");
+        serve_run_for(c, 0.3, [] { return false; });
+        s.finish();
+        c.core.stop();
+        const bool got = launches.size() >= 2 && ends.size() == 2;
+        expect(got, "loopback: --launch-end: an end for each launch");
+        if (got) {
+            const MissileEndMsg& e = ends[0];
+            expect(e.peer == 0 && e.seq == launches[0].seq && ends[1].seq == launches[1].seq && e.kind == 2,
+                   "loopback: --launch-end: the launch's numbers and the given kind");
+            expect(e.pos[0] == -99490000 && e.pos[1] == 580000 && e.pos[2] == -99745000 && e.near_kind == 0 &&
+                       e.vel[0] == 0 && e.vel[1] == 0 && e.vel[2] == 0,
+                   "loopback: --launch-end: at the given offset from the launch's place, at rest, near nothing");
+            expect(e.host_ms - launches[0].host_ms >= 500 && e.host_ms - launches[0].host_ms < 800,
+                   "loopback: --launch-end: AFTER_S after the launch");
+        }
+        expect(s.res.ends_rx == 1, "loopback: the bot host counts a client's MissileEnd");
+    }
+    {  // --launch-path: a corkscrew from the launch's place, 10 times a second for so long
+        bot::LaunchPathScript u;
+        expect(bot::parse_launch_path("6,300,150,4", &u) && u.on && u.for_s == 6 && u.speed == 300 && u.radius == 150 && u.period == 4 &&
+                   !bot::parse_launch_path("6,300,150", &u) && !bot::parse_launch_path("0,300,150,4", &u) &&
+                   !bot::parse_launch_path("6,300,150,0", &u) && !bot::parse_launch_path("6,3001,0,4", &u) && u.period == 4,
+               "--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S");
+        expect(!bot::launch_path_error(false, false, false) && bot::launch_path_error(true, false, true) &&
+                   bot::launch_path_error(true, true, false) && !bot::launch_path_error(true, true, true, 6, 20) &&
+                   bot::launch_path_error(true, true, true, 20, 20),
+               "--launch-path needs --serve and a guided --launch with a longer period");
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        bot::parse_launch("AA-2,1,A,1,0,2.0", &s.cfg.launch);
+        bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
+        bot::parse_launch_path("1.0,300,30,2", &s.cfg.launch_path);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-path)");
+        ServeClient c;
+        expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
+        WeaponLaunchMsg launch{};
+        std::vector<MissilePath::State> states;
+        WorldPacket wp[8];
+        serve_run_for(c, 6.0, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                WeaponLaunchMsg m{};
+                MissilePathHead h{};
+                const MissilePathRec* r = nullptr;
+                if (decode(wp[i].data, wp[i].len, m) == Status::Ok && m.seq == 1) launch = m;
+                if (decode_missile_path(wp[i].data, wp[i].len, h, &r) == Status::Ok && r->peer == 0 && r->seq == 1)
+                    states.push_back(path_state(*r, h.host_ms, h.host_ms / 1000.0));
+            }
+            return launch.seq && states.size() >= 9 &&
+                   states.back().t > launch.host_ms / 1000.0 + 0.95;
+        });
+        MissilePathRec own{1, 1, 0, {}, {}};
+        uint8_t b[kPathToHostBytes];
+        c.core.send_world(b, encode_missile_path(static_cast<uint32_t>(launch.host_ms), &own, 1, b, sizeof(b)), false);
+        const size_t before = states.size();
+        serve_run_for(c, 0.4, [&] {
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                MissilePathHead h{};
+                const MissilePathRec* r = nullptr;
+                if (decode_missile_path(wp[i].data, wp[i].len, h, &r) == Status::Ok && r->seq == 1)
+                    states.push_back(path_state(*r, h.host_ms, h.host_ms / 1000.0));
+            }
+            return false;
+        });
+        s.finish();
+        c.core.stop();
+        expect(before >= 9 && states.size() <= 12 && states.size() <= before + 1, "loopback: --launch-path: 10 states a second, for FOR_S");
+        bool on_path = !states.empty(), moves = states.size() > 1;
+        for (size_t i = 0; i < states.size(); ++i) {
+            const MissilePath::State& p = states[i];
+            // 300 m/s along the launch's heading, round a circle of 30 m once in 2 s: 94 m/s across, always.
+            const double dt = p.t - launch.host_ms / 1000.0, along = std::hypot(300.0, 30.0 * 3.14159265);
+            const double d = std::hypot(p.pos[0] - launch.pos[0] / 100.0, p.pos[1] - launch.pos[1] / 100.0);
+            on_path = on_path && std::fabs(std::hypot(p.vel[0], p.vel[1], p.vel[2]) - along) < 0.3 &&
+                      std::fabs(p.pos[2] - launch.pos[2] / 100.0 - 30.0 * (1.0 - std::cos(3.14159265 * dt))) < 0.5 &&
+                      d > 300.0 * dt - 1.0 && d < 300.0 * dt + 31.0;
+            if (!i) continue;
+            const MissilePath::State& q = states[i - 1];
+            for (int k = 0; k < 3; ++k)  // each velocity is that of the path; 5 m/s: times are whole milliseconds
+                moves = moves && std::fabs((p.pos[k] - q.pos[k]) / (p.t - q.t) - 0.5 * (p.vel[k] + q.vel[k])) < 5.0;
+        }
+        expect(on_path && moves, "loopback: --launch-path: a corkscrew from the launch's place, with its velocity");
+        expect(s.res.paths_rx == 1, "loopback: the bot host counts a client's missile states");
+    }
+    {  // a bot that joins the world counts the ends it is sent
+        ServeRun s;
+        s.cfg.script = bot::Script::Straight;
+        s.cfg.has_start = true;
+        s.cfg.start[2] = 3000.0;
+        std::vector<uint8_t> msn(4000, 7);
+        expect(pack_mission("seed=1\n", msn, &s.cfg.mission, &s.cfg.mission_id, &s.cfg.mission_raw), "pack a mission");
+        bot::parse_launch("AA-2,1,A,1,0,0.5", &s.cfg.launch);
+        bot::parse_launch_end("0.2,1,0,0,0", &s.cfg.launch_end);
+        bot::parse_launch_path("0.4,300,0,1", &s.cfg.launch_path);
+        if (!s.start()) return expect(false, "bot serve listening (--launch-end, a bot client)");
+        bot::BotConfig bc;
+        bc.password = kTestPassword;
+        bc.host = "127.0.0.1:" + std::to_string(s.port.load());
+        bc.duration = 2.5;
+        bc.world_join = true;
+        bc.log = bot_log;
+        const bot::BotResult r = bot::run_bot(bc);
+        s.finish();
+        expect(r.code == 0 && r.ends_rx >= 1, "loopback: the bot client counts the MissileEnds it gets");
+        expect(r.paths_rx >= 2, "loopback: ... and the missile states");
     }
     for (const double hold : {0.0, 0.3}) {  // --jet-lock: the lock is there for the launch, which leaves off the client
         ServeRun s;
@@ -12945,7 +13668,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 51,
+               kWorldTypeLast == 53,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -12999,8 +13722,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 51,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50 and RadarStates 51 follow)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 53,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50, RadarStates 51 and MissilePath 53 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -14058,9 +14781,9 @@ void guided_hit_tests() {
     {
         using S = HitShooter;
         using R = HitRoute;
-        // hit_route(a copy on a client, a client's avatar on the host, guided, shooter, the target is the shooter).
-        const auto client = [](bool guided, S who) { return hit_route(true, false, guided, who, false); };
-        const auto host = [](bool guided, S who, bool self = false) { return hit_route(false, true, guided, who, self); };
+        // hit_route(a copy on a client, a client's avatar on the host, guided, shooter).
+        const auto client = [](bool guided, S who) { return hit_route(true, false, guided, who); };
+        const auto host = [](bool guided, S who) { return hit_route(false, true, guided, who); };
         // A client flies the live copy of another player's missile; it switched to AI, the host's or a client's jet.
         expect(client(true, S::OtherPlayer) == R::Claim, "route: a client claims its live copy's hit on a remote object");
         expect(client(true, S::OwnPlayer) == R::NotOurs,
@@ -14074,16 +14797,15 @@ void guided_hit_tests() {
         expect(host(false, S::OwnPlayer) == R::Forward && host(false, S::OtherPlayer) == R::Forward &&
                    host(false, S::Ai) == R::Forward,
                "route: the host forwards gun, bomb and rocket hits on a client's jet as before");
-        expect(host(true, S::OtherPlayer, true) == R::Drop,
-               "route: a client's missile back on its own jet is not sent to it (its own copy takes it)");
-        expect(hit_route(false, false, true, S::OtherPlayer, false) == R::NotOurs &&
-                   hit_route(false, false, true, S::OwnPlayer, false) == R::NotOurs &&
-                   hit_route(false, false, false, S::Ai, false) == R::NotOurs,
+        // Also a client's missile back on its own jet: its copy there does no damage.
+        expect(hit_route(false, false, true, S::OtherPlayer) == R::NotOurs &&
+                   hit_route(false, false, true, S::OwnPlayer) == R::NotOurs &&
+                   hit_route(false, false, false, S::Ai) == R::NotOurs,
                "route: a hit on an object this PC owns (our jet, the host's objects) is applied here");
         // The pilot's own guided missile that no other PC flies: its copy claims the units it hits.
-        expect(hit_route(true, false, true, S::OwnPlayer, false, true) == R::Claim &&
-                   hit_route(true, false, true, S::OwnPlayer, false, false) == R::NotOurs &&
-                   hit_route(true, false, true, S::Ai, false, true) == R::NotOurs,
+        expect(hit_route(true, false, true, S::OwnPlayer, true) == R::Claim &&
+                   hit_route(true, false, true, S::OwnPlayer, false) == R::NotOurs &&
+                   hit_route(true, false, true, S::Ai, true) == R::NotOurs,
                "route: the shooter's own guided missile claims only when its own copy decides");
     }
     const ObjKey host_jet{1, 1, 0}, jet_b{1, 2, 0}, jet_c{1, 3, 0}, ai{1, 7, 1}, sam{2, 4, 2};
@@ -14168,8 +14890,8 @@ void guided_hit_tests() {
         expect(claim(jet_b, sam, ShooterSeat::Client) == HitVerdict::SelfShooter &&
                    claim(jet_c, jet_b, ShooterSeat::Client) == HitVerdict::OwnTarget,
                "guided claim: the claimer can neither name itself as the shooter nor be the target");
-        expect(claim(jet_c, jet_c, ShooterSeat::Client) == HitVerdict::ShooterTarget,
-               "guided claim: a client's missile back on its own jet is left to that PC's copy");
+        expect(claim(jet_c, jet_c, ShooterSeat::Client) == HitVerdict::Ok,
+               "guided claim: a client's missile back on its own jet is accepted");
         expect(claim(jet_c, ai, ShooterSeat::Client) == HitVerdict::Repeated &&
                    claim(host_jet, sam, ShooterSeat::Host) == HitVerdict::NoLaunch,
                "guided claim: a repeated hit, and a shooter who did not fire it, are refused");
@@ -14178,7 +14900,7 @@ void guided_hit_tests() {
                    claim(jet_c, host_jet, ShooterSeat::Client) == HitVerdict::Ok,
                "guided claim: the host's own launch counts, and the host's jet can be the new target");
         for (const HitVerdict v : {HitVerdict::NoLaunch, HitVerdict::NotFlown, HitVerdict::Repeated,
-                                   HitVerdict::SelfShooter, HitVerdict::OwnTarget, HitVerdict::ShooterTarget})
+                                   HitVerdict::SelfShooter, HitVerdict::OwnTarget})
             expect(std::string(hit_verdict_name(v)) != "?", "guided claim: every refusal has its own reason for the log");
     }
     {
@@ -14657,9 +15379,19 @@ void weapon_launch_tests() {
                    launch_role(false, false, true, false, true) == LaunchRole::Visual,
                "launch: a searching missile is live on the host only, a display copy on a client");
     }
-    expect(!own_launch_stays_live(true, true, true) && own_launch_stays_live(true, true, false) &&
-               own_launch_stays_live(false, true, true) && own_launch_stays_live(true, false, true),
-           "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
+    {
+        // guided, sent, we are the host, target is a client's jet, the pilot's own copy decides
+        const auto live = own_launch_stays_live;
+        expect(!live(true, true, true, true, false) && live(true, true, true, false, false) &&
+                   live(false, true, true, true, false),
+               "launch: the host's own missile at a client's jet is visual-only (that client flies the live one)");
+        expect(!live(true, true, false, false, false),
+               "launch: a client's own guided weapon that another PC flies does no damage here, a cruise missile too");
+        expect(live(true, true, false, false, true) && live(false, true, false, false, false),
+               "launch: ... but one only this PC flies, and an unguided store, keep theirs");
+        expect(live(true, false, false, false, false) && live(true, false, true, true, false),
+               "launch: ... and so does one whose launch could not be sent");
+    }
     {
         const LaunchPlan nat_us = launch_plan(LaunchRole::LiveNative, true, true);
         const LaunchPlan fail_us = launch_plan(LaunchRole::LiveNative, true, false);
@@ -15074,6 +15806,24 @@ void bot_base_tests() {
             expect(bot::radar_lock_error(true, true, true, 20, 20) != nullptr &&
                        bot::radar_lock_error(true, true, true, 30, 20) != nullptr,
                    "bot --radar-lock SECONDS: refused when not under the launch period");
+            bot::LaunchEndScript end;
+            expect(bot::parse_launch_end("0.5,4,100,-200,50.5", &end) && end.on && end.after == 0.5 && end.kind == 4 &&
+                       end.at[0] == 100.0 && end.at[1] == -200.0 && end.at[2] == 50.5,
+                   "bot --launch-end AFTER_S,KIND,X,Y,Z");
+            for (const char* bad : {"", "1,0,0,0", "1,0,0,0,0,0", "0,1,0,0,0", "-1,1,0,0,0", "x,1,0,0,0", "1,5,0,0,0",
+                                    "1,x,0,0,0", "1,1,x,0,0", "1,1,0,inf,0", "1,1,0,0,"}) {
+                bot::LaunchEndScript u;
+                u.after = 7;
+                expect(!bot::parse_launch_end(bad, &u) && !u.on && u.after == 7, bad);
+            }
+            // on, serve, a guided --launch, AFTER_S, the launches' period
+            expect(!bot::launch_end_error(false, false, false) && !bot::launch_end_error(true, true, true, 19.9, 20),
+                   "bot --launch-end: fine with a host and a guided --launch, and nothing to say without it");
+            expect(bot::launch_end_error(true, false, true, 1, 20) != nullptr, "bot --launch-end is for a host, not a client");
+            expect(bot::launch_end_error(true, true, false, 1, 20) != nullptr, "bot --launch-end needs a guided --launch");
+            expect(bot::launch_end_error(true, true, true, 20, 20) != nullptr &&
+                       bot::launch_end_error(true, true, true, 30, 20) != nullptr,
+                   "bot --launch-end AFTER_S: refused when not under the launch period");
             uint16_t a = 9, b = 9;
             bot::bot_jet_key(true, seat_of(1, 2), 5, 3, &a, &b);
             expect(a == 1 && b == 2, "bot: in a lobby its launches and hits name its own seat");
@@ -15707,7 +16457,7 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 51 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; RadarStates, 51, is the last");
+    expect(kWorldTypeLast == 53 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; MissilePath, 53, is the last");
 }
 
 // Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
@@ -15946,7 +16696,7 @@ void building_wire_tests() {
     static_assert(sizeof(LogEntryMsg) == 42);
     const size_t ne = encode(e, b, sizeof(b));
     LogEntryMsg q{};
-    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 51 && decode(b, ne, q) == Status::Ok &&
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 53 && decode(b, ne, q) == Status::Ok &&
                q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
                q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
                !std::strcmp(q.weapon, "M61A1"),
@@ -17087,6 +17837,675 @@ namespace lat {
 std::mutex mu;
 std::vector<std::string> fetch_lines, host_lines;
 }  // namespace lat
+
+// The path of a guided missile: the flyer's PC sends its states, the host checks and relays them, each copy follows.
+void missile_path_wire_tests() {
+    MissilePathRec r[kMissilePathMax + 1] = {};
+    r[1].peer = 0x0102;
+    r[1].seq = 0x0304;
+    r[1].age_ms = 0x0506;
+    r[1].pos[0] = -100;
+    r[1].pos[1] = 200;
+    r[1].pos[2] = 300;
+    r[1].vel[0] = -1;
+    r[1].vel[1] = 2;
+    r[1].vel[2] = 3;
+    uint8_t b[1024] = {};
+    const size_t n = encode_missile_path(0x05060708, r, 2, b, sizeof(b));
+    const uint8_t second[24] = {0x02, 0x01, 0x04, 0x03, 0x06, 0x05, 0x9c, 0xff, 0xff, 0xff, 0xc8, 0,
+                                0,    0,    0x2c, 0x01, 0,    0,    0xff, 0xff, 2,    0,    3,    0};
+    expect(n == 57 && peek_world_type(b, n) == 53 && b[4] == 8 && b[7] == 5 && b[8] == 2 &&
+               std::memcmp(b + 33, second, sizeof(second)) == 0,
+           "missile path wire: type 53, a 9 byte head and 24 bytes a missile");
+    MissilePathHead h{};
+    const MissilePathRec* got = nullptr;
+    expect(decode_missile_path(b, n, h, &got) == Status::Ok && h.count == 2 && h.host_ms == 0x05060708 &&
+               std::memcmp(&got[1], &r[1], sizeof(r[1])) == 0,
+           "missile path wire: it comes back as sent");
+    expect(encode_missile_path(1, r, kMissilePathMax, b, sizeof(b)) == 777 && kMissilePathMax == 32 &&
+               encode_missile_path(1, r, 33, b, sizeof(b)) == 0 && encode_missile_path(1, r, 0, b, sizeof(b)) == 0,
+           "missile path wire: 1 to 32 missiles, at most 777 bytes");
+    encode_missile_path(1, r, 2, b, sizeof(b));
+    const bool cut = decode_missile_path(b, 56, h, &got) != Status::Ok, more = decode_missile_path(b, 58, h, &got) != Status::Ok;
+    b[8] = 0;
+    expect(cut && more && decode_missile_path(b, 9, h, &got) != Status::Ok, "missile path wire: a wrong length or no missile is refused");
+}
+
+// A missile at 900 m/s that flies level and turns at 20 g from turn_from to turn_to, every `period` s.
+struct MissileTruth {
+    double turn_from = 0, turn_to = 0, period = 1e9;
+    double t = 0, pos[3] = {1000.0, 2000.0, 3000.0}, heading = 0.3;
+    static constexpr double kSpeed = 900.0, kAccel = 20.0 * 9.80665;
+    void advance_to(double to) {
+        while (to - t > 1e-9) {
+            const double dt = (std::min)(to - t, 0.001), in = std::fmod(t, period);
+            const double turn = in >= turn_from && in < turn_to ? kAccel / kSpeed * dt : 0.0;
+            pos[0] += kSpeed * std::sin(heading + 0.5 * turn) * dt;
+            pos[1] += kSpeed * std::cos(heading + 0.5 * turn) * dt;
+            heading += turn;
+            t += dt;
+        }
+    }
+    MissilePath::State state() const {
+        return {t, {pos[0], pos[1], pos[2]}, {kSpeed * std::sin(heading), kSpeed * std::cos(heading), 0.0}};
+    }
+};
+
+struct PathResult {
+    double worst = 0;    // m, between the copy and the real missile
+    double over = -1e9;    // m, the most it was over the spec's table for the age of the state: a change of turn
+    double steady = -1e9;  // ... in a steady turn: 0 while the acceleration counts (0.25 s), then what its loss gives
+    int lost = 0;
+};
+/// The copy of a missile over a channel with this one-way delay, +-jitter and loss: states at 10 Hz, steps at 60 Hz.
+PathResult fly_path(MissileTruth sender, double delay, double jitter, double loss, uint32_t seed) {
+    PathResult r;
+    MissileTruth now = sender;
+    MissilePath path;
+    auto rnd = [&]() {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<double>(seed >> 8) / 16777216.0;
+    };
+    std::vector<std::pair<double, MissilePath::State>> sent;  // arrival
+    std::vector<std::pair<double, double>> ages;              // step, age of the newest state
+    double newest = -1, next = 0.013;
+    double shown[3] = {1000.0, 2000.0, 3000.0};
+    for (double t = 0; t < 20.0; t += 1.0 / 60.0) {
+        for (; next <= t; next += 0.1) {
+            sender.advance_to(next);
+            if (rnd() >= loss) sent.push_back({next + delay + jitter * (2.0 * rnd() - 1.0), sender.state()});
+        }
+        now.advance_to(t);
+        for (auto it = sent.begin(); it != sent.end();) {
+            if (it->first > t) {
+                ++it;
+                continue;
+            }
+            path.push(it->second, t);
+            newest = (std::max)(newest, it->second.t);
+            it = sent.erase(it);
+        }
+        double v[3];
+        const auto s = path.step(t, 1.0 / 60.0, shown, shown, v);
+        r.lost += s == MissilePath::Step::Lost;
+        if (s != MissilePath::Step::Follow || t < 1.5) continue;
+        ages.push_back({t, t - newest});
+        double age = 0;  // the oldest a state was while its error still shows
+        for (const auto& [at, a] : ages)
+            if (at > t - 0.3) age = (std::max)(age, a);
+        const double off = std::hypot(shown[0] - now.pos[0], shown[1] - now.pos[1], shown[2] - now.pos[2]);
+        r.worst = (std::max)(r.worst, off);
+        r.over = (std::max)(r.over, off - 0.5 * MissileTruth::kAccel * age * age);
+        const double after = (std::max)(0.0, age - 0.25);
+        r.steady = (std::max)(r.steady, off - 0.5 * MissileTruth::kAccel * after * after);
+    }
+    return r;
+}
+
+void missile_path_error_tests() {
+    const MissileTruth straight{}, steady{0.0, 1e9}, starts_stops{1.0, 2.0, 2.0};
+    for (const int ms : {0, 50, 100, 150}) {
+        PathResult w[3];
+        for (uint32_t seed = 1; seed <= 20; ++seed) {
+            int k = 0;
+            for (const MissileTruth& m : {straight, steady, starts_stops}) {
+                const PathResult r = fly_path(m, ms / 1000.0, ms ? 0.02 : 0.0, ms ? 0.05 : 0.0, seed);
+                w[k].worst = (std::max)(w[k].worst, r.worst);
+                w[k].over = (std::max)(w[k].over, r.over);
+                w[k].steady = (std::max)(w[k].steady, r.steady);
+                w[k++].lost += r.lost;
+            }
+        }
+        tprintf("    %3d ms: straight %.2f m, steady 20 g turn %.2f m (%+.2f m), a turn that starts and stops %.2f m at most (%+.2f m "
+                "against the table)\n", ms, w[0].worst, w[1].worst, w[1].steady, w[2].worst, w[2].over);
+        expect(w[0].worst < 0.1, "missile path: in straight flight the copy is on the real path");
+        expect(w[1].steady < 1.0, "missile path: in a steady 20 g turn it stays near the real path");
+        // 2 m on top: what is left of the corrections before.
+        expect(w[2].over < 2.0, "missile path: when a turn starts or stops, it is off by what the state's age gives");
+        expect(w[0].lost + w[1].lost + w[2].lost == 0, "missile path: jitter and loss do not end the following");
+    }
+}
+
+// A copy that is `off` m east of the real path when its first state is there: how far east it is drawn after `t` s.
+std::vector<double> path_correction(double off, bool later, std::initializer_list<double> times) {
+    MissilePath path;
+    double at[3] = {off, 0, 0}, v[3];
+    const auto real = [](double t) { return MissilePath::State{t, {0, 900.0 * t, 0}, {0, 900.0, 0}}; };
+    if (later) {  // it follows already, and the state shows that the missile is elsewhere
+        double p[3];
+        path.push(real(9.0), 9.0);
+        path.step(9.0, 0.0, real(9.0).pos, p, v);
+        path.step(9.5, 0.0, p, p, v);
+        MissilePath::State s = real(9.9);
+        s.pos[0] = -off;
+        path.push(s, 10.0);
+    } else {
+        path.push(real(9.9), 10.0);
+    }
+    std::vector<double> r;
+    for (const double t : times) {
+        double p[3];
+        at[1] = 900.0 * (10.0 + t);  // its own place, carried to this step
+        path.step(10.0 + t, 0.0, at, p, v);
+        r.push_back(std::fabs(p[1] - at[1]) < 0.01 ? p[0] + (later ? off : 0.0) : 1e9);
+    }
+    return r;
+}
+
+void missile_path_correction_tests() {
+    for (const bool later : {false, true}) {
+        const std::vector<double> r = path_correction(299.0, later, {0.0, 0.01, 0.1, 0.19, 0.2, 0.5});
+        expect(std::fabs(r[0] - 299.0) < 0.01 && r[1] < 299.0 && r[1] > 290.0 && std::fabs(r[2] - 149.5) < 0.01 && r[3] < 5.0 &&
+                   r[3] > 0.1 && std::fabs(r[4]) < 0.01 && std::fabs(r[5]) < 0.01,
+               later ? "missile path: a correction fades out over 0.2 s, without a jump"
+                     : "missile path: from its own path the copy moves to the real one over 0.2 s, without a jump");
+        expect(std::fabs(path_correction(301.0, later, {0.0})[0]) < 0.01, "missile path: over 300 m it jumps");
+    }
+}
+
+// The states go on while a correction fades: the next one, 0.1 s later, must not start the fade again.
+void missile_path_fade_tests() {
+    for (const double every : {0.1, 0.03}) {
+        MissilePath path;
+        const double own[3] = {200.0, 9000.0, 0};
+        double p[3], v[3], next = 10.0 + every, last = 200.0, at_02 = 1e9, step_max = 0;
+        path.push({10.0, {0, 9000.0, 0}, {0, 900.0, 0}}, 10.0);
+        path.step(10.0, 0.0, own, p, v);
+        for (double t = 10.01; t < 10.5; t += 0.01) {
+            if (t >= next) {
+                path.push({next, {0, 900.0 * next, 0}, {0, 900.0, 0}}, t);
+                next += every;
+            }
+            path.step(t, 0.0, own, p, v);
+            step_max = (std::max)(step_max, std::fabs(p[0] - last));
+            last = p[0];
+            if (t > 10.205 && at_02 > 1e8) at_02 = p[0];
+        }
+        expect(std::fabs(at_02) < 0.01 && step_max < 20.0,
+               "missile path: a correction is gone after 0.2 s also when more states come, and none of them makes a jump");
+    }
+}
+
+void missile_path_old_state_tests() {
+    MissilePath path;
+    const double own[3] = {};
+    double p[3], v[3];
+    const bool first = path.push({10.0, {0, 0, 0}, {0, 900.0, 0}}, 10.1);
+    const bool newer = path.push({10.1, {0, 90.0, 0}, {0, 900.0, 0}}, 10.2);
+    const bool older = path.push({10.05, {500.0, 0, 0}, {900.0, 0, 0}}, 10.2);
+    const bool same = path.push({10.1, {500.0, 0, 0}, {900.0, 0, 0}}, 10.2);
+    path.step(10.2, 0.0, own, p, v);
+    path.step(10.5, 0.0, own, p, v);
+    expect(first && newer && !older && !same && std::fabs(p[0]) < 0.01 && std::fabs(p[1] - 450.0) < 0.01 && v[0] == 0,
+           "missile path: a state that is not newer than the newest is dropped");
+}
+
+void missile_path_silence_tests() {
+    using S = MissilePath::Step;
+    MissilePath path;
+    double own[3] = {}, p[3], v[3];
+    expect(path.step(9.9, 0.0, own, p, v) == S::None, "missile path: without a state the copy flies by itself");
+    path.push({10.0, {0, 0, 0}, {0, 900.0, 0}}, 10.1);
+    path.push({10.1, {0, 90.0, 0}, {0, 900.0, 0}}, 10.2);
+    const S on = path.step(11.0, 0.0, own, p, v), over = path.step(11.11, 0.0, own, p, v), after = path.step(11.2, 0.0, own, p, v);
+    expect(on == S::Follow && std::fabs(p[1] - 900.0) < 0.01 && over == S::Lost && after == S::None,
+           "missile path: 1 s after the newest state it flies by itself again");
+    const bool old = path.push({10.05, {}, {}}, 11.25);
+    expect(!old && path.step(11.25, 0.0, own, p, v) == S::None, "missile path: ... and an older state does not change that");
+    // Itself it turned away east; the real one flies on north.
+    own[0] = 80.0;
+    own[1] = 1350.0;
+    path.push({11.4, {0, 1260.0, 0}, {0, 900.0, 0}}, 11.5);
+    const S again = path.step(11.5, 0.0, own, p, v);
+    const double from = p[0];
+    path.step(11.6, 0.0, own, p, v);
+    const double half = p[0];
+    path.step(11.7, 0.0, own, p, v);
+    expect(again == S::Follow && std::fabs(from - 80.0) < 0.01 && std::fabs(half - 40.0) < 0.01 && std::fabs(p[0]) < 0.01 &&
+               std::fabs(p[1] - 1530.0) < 0.01,
+           "missile path: a new state makes it follow again, from where it is");
+    MissilePath late;
+    late.push({10.0, {}, {}}, 11.5);
+    expect(late.step(11.5, 0.0, own, p, v) == S::None, "missile path: a state over 1 s old does not start it");
+
+    // The host pauses: its clock stands still here, while this PC flies on.
+    MissilePath held;
+    held.push({10.0, {}, {0, 900.0, 0}}, 10.1);
+    int follow = 0, lost = 0;
+    for (int i = 0; i < 100; ++i) {
+        const S s = held.step(10.1, 0.02, own, p, v);
+        follow += s == S::Follow;
+        lost += s == S::Lost;
+    }
+    expect(follow >= 49 && follow <= 51 && lost == 1, "missile path: 1 s of this PC's flight without a state counts, also when the host's clock stands still");
+    held.push({10.2, {}, {0, 900.0, 0}}, 10.3);
+    expect(held.step(10.3, 0.02, own, p, v) == S::Follow, "missile path: ... and the next state makes it follow");
+}
+
+void missile_path_ahead_tests() {
+    MissilePath path;
+    const double own[3] = {};
+    double p[3], v[3];
+    path.push({10.0, {}, {0, 900.0, 0}}, 10.1);
+    const bool ahead = path.push({3000.0, {}, {}}, 10.1), next = path.push({10.1, {0, 90.0, 0}, {0, 900.0, 0}}, 10.2);
+    const bool bit = path.push({10.4, {0, 360.0, 0}, {0, 900.0, 0}}, 10.2);  // the clocks differ a little
+    expect(!ahead && next && bit, "missile path: a state far ahead of the clock is dropped, and does not hide the ones after it");
+    // The host's clock went back (it started again): the states before that do not count any more.
+    const bool back = path.push({2.0, {0, 50.0, 0}, {0, 900.0, 0}}, 2.1);
+    path.step(2.1, 0.02, own, p, v);
+    expect(back && std::fabs(v[1] - 900.0) < 0.01, "missile path: after the host's clock went back it follows the new states");
+
+    const auto relay = std::make_unique<PathRelay>();
+    relay->put({5, 1}, {3000.0, {}, {}}, 1);
+    MissilePathRec out[kMissilePathMax];
+    expect(relay->take(2, 10.2, out) == 0, "missile path relay: a state far ahead of the clock does not go on");
+}
+
+// What a joined PC sends for five missiles, taken by the host: it flies four of them.
+void missile_path_host_tests() {
+    LaunchFlyers f;
+    const auto copies = std::make_unique<MissileCopies>();
+    const auto relay = std::make_unique<PathRelay>();
+    char mem[8] = {};
+    MissilePathRec recs[5];
+    for (uint16_t i = 0; i < 5; ++i) {
+        const LaunchId id{0, i};
+        f.note(id, i == 3 ? 2 : 1);
+        MissileEndMsg early{};
+        copies->add({id, &mem[i], i}, &early);
+        recs[i] = path_rec(id, {10.0, {1.0 * i, 0, 0}, {}}, 10.0);
+    }
+    int messages = 0, refused = 0;
+    send_paths(recs, 5, 10.0, [&](const uint8_t* data, size_t len) {
+        ++messages;
+        expect(len <= kMaxMessage, "missile path: a message to the host fits its queue");
+        MissilePathHead h{};
+        const MissilePathRec* r = nullptr;
+        if (decode_missile_path(data, len, h, &r) != Status::Ok) return;
+        host_take_paths(h, r, 1, 10.1, f, *copies, *relay, [&](LaunchId id, EndVerdict v) {
+            refused += id == LaunchId{0, 3} && v == EndVerdict::NotFlown ? 1 : 100;
+        });
+    });
+    const double own[3] = {};
+    double p[3], v[3];
+    int follow = 0;
+    for (uint8_t i = 0; i < 5; ++i) follow += copies->shown(&mem[i], i)->step(10.1, 0.0, own, p, v) == MissilePath::Step::Follow;
+    MissilePathRec out[kMissilePathMax];
+    expect(messages == 2 && follow == 4 && refused == 1 && relay->take(2, 10.1, out) == 4 && relay->take(1, 10.1, out) == 0,
+           "missile path: five missiles go in two messages; the host uses and relays the four that PC flies");
+}
+
+void missile_path_off_tests() {
+    MissilePath path;
+    const double own[3] = {500.0, 0, 0};
+    double p[3], v[3];
+    const auto at = [&](double t, double east) {
+        path.push({t, {east, 900.0 * t, 0}, {0, 900.0, 0}}, t);
+        path.step(t, 0.0, own, p, v);
+    };
+    at(10.0, 0);  // the copy starts to follow here: its own path was elsewhere, that is no error of the prediction
+    at(10.5, 30.0);
+    at(11.0, 40.0);
+    expect(path.states() == 3 && std::fabs(path.off_max() - 30.0) < 0.01 && std::fabs(path.off_mean() - 20.0) < 0.01,
+           "missile path: it knows how far off each new state found it, at most and on average");
+}
+
+// What a PC does with states and its copies: only one it shows follows, and none is left without guidance or end.
+void missile_path_copy_tests() {
+    const auto owned = std::make_unique<MissileCopies>();
+    MissileCopies& c = *owned;
+    MissileEndMsg early{};
+    char mem[4] = {};
+    const auto real = [](double t) { return MissilePath::State{t, {0, 900.0 * t, 0}, {0, 900.0, 0}}; };
+    c.add({{1, 1}, &mem[1], 1}, &early);
+    c.add({{1, 2}, &mem[2], 2}, &early);
+    expect(c.path({1, 1}, real(10.0), 10.1) && !c.path({1, 1}, real(9.9), 10.1) && !c.path({1, 3}, real(10.0), 10.1),
+           "missile path: a state is for the copy of its launch; an old one or an unknown launch is not used");
+    const double own[3] = {};
+    double p[3], v[3];
+    MissileCopy* one = c.shown(&mem[1], 1);
+    expect(one && one->step(10.1, 0.0, own, p, v) == MissilePath::Step::Follow && !c.shown(&mem[1], 9) && !c.shown(&mem[3], 3),
+           "missile path: the copy is found by its missile");
+    c.hold(&mem[2], 2, 10.0);
+    c.path({1, 2}, real(10.2), 10.3);
+    c.shown(&mem[2], 2)->step(10.3, 0.0, own, p, v);
+    int removed = 0, freed = 0;
+    c.expire(10.0 + kHoldFor + 1.0, [&](const MissileCopy&) { ++removed; });
+    expect(removed == 0, "missile path: a copy that waited for its end follows again, and does not wait any more");
+    c.hold(&mem[2], 2, 11.0);
+    c.path({1, 2}, real(10.5), 12.0);  // too old to follow: it still waits
+    c.shown(&mem[2], 2)->step(12.0, 0.0, own, p, v);
+    c.add({{1, 3}, &mem[3], 3}, &early);  // no state yet
+    c.give_up([&](const MissileCopy& m) { removed += m.id.seq == 2; }, [&](const MissileCopy& m) { freed += m.id.seq == 1; });
+    expect(removed == 1 && freed == 1, "missile path: when the session ends, a following copy flies by itself; a waiting one goes");
+    c.add({{1, 4}, &mem[1], 4}, &early);
+    MissileEndMsg end{};
+    end.peer = 1;
+    end.seq = 4;
+    MissileCopy out{};
+    c.end(end, &out);
+    expect(!c.path({1, 4}, real(12.0), 12.0) && !c.shown(&mem[1], 4), "missile path: after the end no state counts");
+}
+
+void missile_path_attitude_tests() {
+    PathAttitude a{};
+    const double up_east[3] = {300.0, 0, 400.0};
+    expect(path_attitude(up_east, &a) && std::fabs(a.ang[0] - 0.927295f) < 1e-5f && std::fabs(a.ang[1] - 1.570796f) < 1e-5f &&
+               a.ang[2] == 0 && std::fabs(a.mat[3] - 0.6f) < 1e-5f && std::fabs(a.mat[4]) < 1e-5f &&
+               std::fabs(a.mat[5] - 0.8f) < 1e-5f && a.body[0] == 0 && a.body[1] == 500.0f && a.body[2] == 0,
+           "missile path: the copy points along its velocity (pitch, heading; forward is the matrix's second row)");
+    const double still[3] = {0, 0.5, 0};
+    expect(!path_attitude(still, &a), "missile path: at under 1 m/s there is no direction to point in");
+}
+
+void missile_path_rec_tests() {
+    const MissilePath::State s{100.25, {1234.567, -2.004, 9000.0}, {900.04, -4000.0, 0.06}};
+    const MissilePathRec r = path_rec({3, 4}, s, 100.375);
+    expect(r.peer == 3 && r.seq == 4 && r.age_ms == 125 && r.pos[0] == 123457 && r.pos[1] == -200 && r.vel[0] == 9000 &&
+               r.vel[1] == -32768 && r.vel[2] == 1,
+           "missile path: a state in cm, 0.1 m/s (clamped) and its age at the head's time");
+    // The head's 32-bit clock wrapped since the state was taken.
+    const MissilePath::State back = path_state(r, 25u, 4294967.321);
+    expect(std::fabs(back.t - 4294967.196) < 1e-6 && std::fabs(back.pos[0] - 1234.57) < 1e-9 && std::fabs(back.vel[2] - 0.1) < 1e-9,
+           "missile path: ... and back, in the receiver's host time");
+}
+
+void missile_path_relay_tests() {
+    LaunchFlyers f;
+    f.note({0, 1}, 2);
+    f.note({2, 1}, 2);
+    expect(f.flies({0, 1}, 2) == EndVerdict::Ok && f.flies({0, 1}, 1) == EndVerdict::NotFlown &&
+               f.flies({0, 9}, 2) == EndVerdict::NoLaunch,
+           "missile path: only the PC that flies a missile may say where it is");
+    f.take({0, 1}, 2);
+    expect(f.flies({0, 1}, 2) == EndVerdict::Repeated && f.flies({2, 1}, 2) == EndVerdict::Ok,
+           "missile path: ... and only until its end");
+
+    const auto owned = std::make_unique<PathRelay>();
+    PathRelay& r = *owned;
+    MissilePathRec out[kMissilePathMax];
+    const auto at = [](double t, double x) { return MissilePath::State{t, {x, 0, 0}, {0, 0, 0}}; };
+    r.put({0, 1}, at(10.0, 1), 0);  // the host's own
+    r.put({5, 1}, at(10.0, 2), 1);  // pilot 1 flies pilot 5's
+    r.put({5, 1}, at(10.1, 3), 1);
+    r.put({5, 1}, at(10.05, 4), 1);
+    r.put({5, 2}, at(9.0, 5), 1);
+    const size_t to2 = r.take(2, 10.2, out);
+    expect(to2 == 2 && out[0].seq == 1 && out[0].peer == 0 && out[0].age_ms == 200 && out[1].peer == 5 && out[1].pos[0] == 300 &&
+               out[1].age_ms == 100,
+           "missile path relay: a pilot gets the newest state of each missile, with its age; none over 1 s old");
+    const size_t to1 = r.take(1, 10.2, out);
+    expect(to1 == 1 && out[0].peer == 0, "missile path relay: a pilot does not get the missiles they fly");
+    r.clear();
+    expect(r.take(2, 10.2, out) == 0, "missile path relay: each state goes out once");
+    for (uint16_t i = 0; i < 40; ++i) r.put({0, i}, at(10.0, i), 0);
+    expect(r.take(1, 10.0, out) == kMissilePathMax, "missile path relay: at most 32 to a pilot");
+}
+
+// Where a missile is at a host time: 900 m/s, straight, but a 20 g turn between two times.
+struct NetTruth {
+    double t0 = 0, turn_from = 1e9, turn_to = 1e9;
+    MissilePath::State at(double t) const {
+        constexpr double v = MissileTruth::kSpeed, w = MissileTruth::kAccel / v;
+        const double before = (std::min)(t, turn_from) - t0, in = (std::max)(0.0, (std::min)(t, turn_to) - turn_from),
+                     after = (std::max)(0.0, t - turn_to), h = w * in;
+        // North, then an arc to the east, then on along its end.
+        return {t,
+                {v / w * (1.0 - std::cos(h)) + v * std::sin(h) * after, v * before + v / w * std::sin(h) + v * std::cos(h) * after, 5000.0},
+                {v * std::sin(h), v * std::cos(h), 0}};
+    }
+};
+
+// A host and two joined PCs over links with a delay, each with its own idea of the host time. Every PC flies what it
+// flies by NetTruth and its copies follow what arrives, as missile_end.cpp does it.
+struct PathNet {
+    struct Copy {
+        LaunchId id;
+        NetTruth truth;
+        double shown[3] = {}, last_state = -1, worst = 0, over = -1e9, start = -1;
+        int follow = 0, lost = 0;
+        bool was = false;  // it followed at the step before
+        std::vector<std::pair<double, double>> ages;
+    };
+    HostCore host;
+    ServeClient client[2];
+    std::unique_ptr<DelayRelay> link[2];
+    std::unique_ptr<MissileCopies> copies[3] = {std::make_unique<MissileCopies>(), std::make_unique<MissileCopies>(),
+                                                std::make_unique<MissileCopies>()};
+    std::unique_ptr<PathRelay> relay = std::make_unique<PathRelay>();
+    LaunchFlyers flyers;
+    std::vector<Copy> shown[3];
+    std::vector<std::pair<LaunchId, NetTruth>> flown[3];
+    SendTicker tick[3] = {SendTicker{kPathHz}, SendTicker{kPathHz}, SendTicker{kPathHz}};
+    char mem[8] = {};
+    std::vector<std::pair<uint8_t, uint32_t>> conns;
+    double wall0 = ClientCore::wall_now(), prev[3] = {}, silent_from = 1e18;
+    int refused = 0;
+    double now_of(int pc) const {
+        double t = 0;
+        if (pc == 0) return 1000.0 + ClientCore::wall_now() - wall0;
+        return client[pc - 1].core.clock_now(ClientCore::wall_now(), &t) ? t : -1.0;
+    }
+    void launch(LaunchId id, int flyer, uint8_t mark, const NetTruth& truth) {
+        flyers.note(id, static_cast<uint16_t>(flyer));
+        flown[flyer].push_back({id, truth});
+        for (int k = 0; k < 3; ++k) {
+            if (k == flyer) continue;
+            MissileEndMsg early{};
+            copies[k]->add({id, &mem[mark], mark}, &early);
+            Copy c{id, truth};
+            for (int i = 0; i < 3; ++i) c.shown[i] = truth.at(truth.t0).pos[i];
+            shown[k].push_back(c);
+        }
+    }
+    void received(int pc, const LaunchId& id, const MissilePath::State& s, double now) {
+        if (copies[pc]->path(id, s, now)) heard(pc, id, s);
+    }
+    void heard(int pc, const LaunchId& id, const MissilePath::State& s) {
+        for (Copy& c : shown[pc])
+            if (c.id == id && c.last_state < s.t) c.last_state = s.t;
+    }
+    void step() {
+        host.set_host_time(now_of(0));
+        HostEvent ev[32];
+        const size_t n = host.poll(ev, 32);
+        for (size_t i = 0; i < n; ++i) {
+            const HostEvent& e = ev[i];
+            if (e.kind != HostEvent::Message) continue;
+            MissilePathHead h{};
+            const MissilePathRec* r = nullptr;
+            if (decode_missile_path(e.data, e.len, h, &r) == Status::Ok) {
+                const double now = now_of(0);
+                host_take_paths(h, r, static_cast<uint16_t>(e.slot + 1), now, flyers, *copies[0], *relay,
+                                [&](LaunchId, EndVerdict) { ++refused; });
+                for (size_t k = 0; k < h.count; ++k) heard(0, {r[k].peer, r[k].seq}, path_state(r[k], h.host_ms, now));
+                continue;
+            }
+            MsgType t{};
+            if (peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+            host.set_welcomed(e.slot, e.gen, true);
+            conns.push_back({e.slot, e.gen});
+            WelcomeMsg w{};
+            w.client_id = static_cast<uint16_t>(e.slot + 1);
+            w.host_game_time = now_of(0);
+            uint8_t b[sizeof(w)];
+            host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+        }
+        for (int k = 0; k < 2; ++k) {
+            client[k].step();
+            WorldPacket wp[16];
+            const size_t got = client[k].core.poll_world(wp, 16);
+            for (size_t i = 0; i < got; ++i) {
+                MissilePathHead h{};
+                const MissilePathRec* r = nullptr;
+                if (decode_missile_path(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
+                const double now = now_of(k + 1);
+                for (size_t j = 0; j < h.count; ++j) received(k + 1, {r[j].peer, r[j].seq}, path_state(r[j], h.host_ms, now), now);
+            }
+        }
+        for (int k = 0; k < 3; ++k) {
+            const double now = now_of(k);
+            if (now < 0) continue;
+            if (tick[k].due(now) && now < silent_from) {
+                for (const auto& [id, truth] : flown[k]) {
+                    const MissilePath::State s = truth.at(now);
+                    if (k == 0) {
+                        relay->put(id, s, 0);
+                        continue;
+                    }
+                    const MissilePathRec r = path_rec(id, s, now);
+                    send_paths(&r, 1, now, [&](const uint8_t* b, size_t len) { client[k - 1].core.send_world(b, len, false); });
+                }
+            }
+            for (Copy& c : shown[k]) show(k, c, now);
+            prev[k] = now;
+        }
+        for (const auto& [slot, gen] : conns) {
+            MissilePathRec r[kMissilePathMax];
+            uint8_t b[1000];
+            const double now = now_of(0);
+            const size_t m = relay->take(static_cast<uint16_t>(slot + 1), now, r);
+            if (m) host.send_world(slot, gen, b, encode_missile_path(path_ms(now), r, m, b, sizeof(b)), false);
+        }
+        relay->clear();
+    }
+    void show(int pc, Copy& c, double now) {
+        MissileCopy* mc = nullptr;
+        for (uint8_t i = 0; i < sizeof(mem) && !mc; ++i)
+            if ((mc = copies[pc]->shown(&mem[i], i)) != nullptr && !(mc->id == c.id)) mc = nullptr;
+        if (!mc) return;
+        double own[3] = {c.shown[0], c.shown[1] + 900.0 * (now - prev[pc]), c.shown[2]}, v[3];
+        const MissilePath::Step s = mc->step(now, now - prev[pc], own, c.shown, v);
+        c.lost += s == MissilePath::Step::Lost;
+        if (s != MissilePath::Step::Follow) {
+            std::memcpy(c.shown, own, sizeof(own));
+            c.was = false;
+            return;
+        }
+        ++c.follow;
+        if (!c.was) c.start = now;
+        c.was = true;
+        c.ages.push_back({now, now - c.last_state});
+        if (now < c.start + 0.5) return;  // it started from its own path
+        double age = 0;
+        for (const auto& [at, a] : c.ages)
+            if (at > now - 0.3) age = (std::max)(age, a);
+        const MissilePath::State real = c.truth.at(now);
+        const double off = std::hypot(c.shown[0] - real.pos[0], c.shown[1] - real.pos[1], c.shown[2] - real.pos[2]);
+        c.worst = (std::max)(c.worst, off);
+        c.over = (std::max)(c.over, off - 0.5 * MissileTruth::kAccel * age * age);
+    }
+    template <class Done>
+    bool until(double seconds, Done done) {
+        for (const double end = ClientCore::wall_now() + seconds; ClientCore::wall_now() < end && !done();) {
+            step();
+            std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        }
+        return done();
+    }
+    bool start(int delay_ms) {
+        host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return false;
+        for (int k = 0; k < 2; ++k) {
+            uint16_t port = host.port();
+            if (delay_ms) {
+                link[k] = std::make_unique<DelayRelay>(host.port(), delay_ms, 5, 10);
+                if (!link[k]->start()) return false;
+                port = link[k]->port();
+            }
+            client[k].hold = true;
+            if (!client[k].core.start("127.0.0.1", port, cc_hello(0), cc_client_log, test_auth()) ||
+                !until(15.0, [&] { return !client[k].welcomes.empty() && now_of(k + 1) >= 0; }))
+                return false;
+        }
+        until(2.0, [] { return false; });  // the clocks settle on a few Pongs
+        return client[0].welcomes[0].client_id == 1 && client[1].welcomes[0].client_id == 2;
+    }
+    ~PathNet() {
+        for (ServeClient& c : client) c.core.stop();
+        for (auto& l : link)
+            if (l) l->stop();
+        host.stop();
+    }
+};
+
+void missile_path_loopback_tests() {
+    for (const int ms : {0, 50, 100, 150}) {
+        const auto owned = std::make_unique<PathNet>();
+        PathNet& g = *owned;
+        if (!g.start(ms)) {
+            expect(false, "missile path loopback: host and clients set up");
+            continue;
+        }
+        const double t = g.now_of(0);
+        g.launch({1, 1}, 0, 1, {t});                       // pilot 1's own missile, which the host flies: straight
+        g.launch({0, 1}, 1, 2, {t, t - 10.0, 1e9});        // the host's AI's, flown by pilot 1: turns all the time
+        g.launch({2, 1}, 2, 3, {t, t + 1.2, t + 2.0});     // pilot 2 flies its own: a turn that starts and stops
+        g.until(3.2, [] { return false; });
+        const PathNet::Copy &own = g.shown[1][0], &straight = g.shown[2][0], &steady = g.shown[2][1], &steady_host = g.shown[0][0],
+                            &turn = g.shown[1][1], &turn_host = g.shown[0][1];
+        tprintf("    %3d ms: straight %.2f and %.2f m, steady turn %.2f m at the host, %.2f m relayed, start and stop %.2f and "
+                "%.2f m\n", ms, own.worst, straight.worst, steady_host.worst, steady.worst, turn_host.worst, turn.worst);
+        bool all = true, none_lost = true;
+        for (const auto& pc : g.shown)
+            for (const PathNet::Copy& c : pc) {
+                all = all && c.follow > 100;
+                none_lost = none_lost && c.lost == 0;
+            }
+        expect(all, "missile path loopback: every copy follows: the shooter's own, the host's, and a pilot's of another pilot's");
+        // 3 m: 2 mm/ms of clock slew and rounding on top of the prediction itself.
+        expect(own.worst < 3.0 && straight.worst < 3.0, "missile path loopback: in straight flight the copy stays on the path");
+        expect(steady_host.over < 3.0 && steady.over < 3.0 && turn_host.over < 3.0 && turn.over < 3.0,
+               "missile path loopback: in turns it is off by no more than the state's age gives");
+        if (!ms) expect(steady_host.worst < 2.0 && steady.worst < 2.0, "missile path loopback: a steady turn is followed closely");
+        expect(none_lost && g.refused == 0, "missile path loopback: no state refused, no copy lost");
+        if (ms != 50) continue;
+
+        // Pilot 2 says where the host's missile and an unknown one are.
+        const int before = g.shown[1][0].follow;
+        for (const LaunchId id : {LaunchId{1, 1}, LaunchId{9, 9}}) {
+            const MissilePathRec r = path_rec(id, {g.now_of(2), {9e5, 9e5, 0}, {}}, g.now_of(2));
+            uint8_t b[kPathToHostBytes];
+            const size_t n = encode_missile_path(path_ms(g.now_of(2)), &r, 1, b, sizeof(b));
+            g.client[1].core.send_world(b, n, true);  // the wrong channel: dropped before the check
+            for (int i = 0; i < 3; ++i) g.client[1].core.send_world(b, n, false);  // one may be lost
+        }
+        g.until(0.6, [] { return false; });
+        expect(g.refused >= 2 && g.refused <= 6 && g.shown[1][0].follow > before && g.shown[1][0].worst < 3.0,
+               "missile path loopback: a path from a PC that does not fly the missile is refused and not passed on");
+        g.silent_from = 0;
+        g.until(1.6, [] { return false; });
+        const int followed = g.shown[1][1].follow;
+        g.until(0.3, [] { return false; });
+        expect(g.shown[1][1].lost == 1 && g.shown[0][1].lost == 1 && g.shown[1][1].follow == followed,
+               "missile path loopback: 1 s after the last state the copies fly by themselves");
+        g.silent_from = 1e18;
+        g.until(1.0, [] { return false; });
+        expect(g.shown[1][1].follow > followed && g.shown[0][1].follow > 0 && g.shown[1][1].lost == 1,
+               "missile path loopback: they follow again when the states are back");
+    }
+}
+
+void missile_path_tests() {
+    tprintf("the path of a guided missile\n");
+    missile_path_loopback_tests();
+    missile_path_wire_tests();
+    missile_path_attitude_tests();
+    missile_path_rec_tests();
+    missile_path_relay_tests();
+    missile_path_off_tests();
+    missile_path_ahead_tests();
+    missile_path_host_tests();
+    missile_path_copy_tests();
+    missile_path_silence_tests();
+    missile_path_fade_tests();
+    missile_path_old_state_tests();
+    missile_path_correction_tests();
+    missile_path_error_tests();
+}
+
 
 // Field report 2026-12-09: a lobby client at about 200 ms rtt loses the host after some seconds. Opt-in: set
 // LAZYSF2_LATENCY_TEST=1 (it is expected to fail until the fetch is fixed). Returns the number of problems found.
@@ -19071,7 +20490,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 51 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 53 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -25832,10 +27251,10 @@ void protocol_v2_helpers_group() {
                decode(b, n, v1) == Status::BadVersion,
            "a v1 Hello is rejected with BadVersion");
     encode(v1, b, sizeof(b));
-    b[2] = 26;
+    b[2] = 27;
     expect(peek_type(b, n, t) == Status::BadVersion && decode(b, n, v1) == Status::BadVersion,
-           "a v26 peer is refused with BadVersion: it would ignore a launch's Weapon Effectiveness");
-    expect(kVersion == 27 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
+           "a v27 peer is refused with BadVersion: it would drop MissileEnd, so its copies would never end");
+    expect(kVersion == 28 && sizeof(WelcomeMsg) == 64 && sizeof(PeerInfoMsg) == 55 && sizeof(PeerLeftMsg) == 7 &&
                sizeof(AuthChallengeMsg) == 40 && sizeof(AuthAnswerMsg) == 52 && sizeof(AuthProofMsg) == 36,
            "v7 sizes (v4's, plus the password challenge, answer and host proof; v6 and v7 change none of these)");
 }
@@ -25897,6 +27316,8 @@ const Group kGroups[] = {
     LZ_GROUP(host_batches_one_datagram_per_client_per_tick, 6, 0),
     LZ_GROUP(bot_formation_tests, 18, kAlone),
     LZ_GROUP(launch_relay_tests, 2, 0),
+    {"missile end", missile_end_tests, 5, 0},
+    {"missile path", missile_path_tests, 40, 0},
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(radar_state_tests, 2, 0),

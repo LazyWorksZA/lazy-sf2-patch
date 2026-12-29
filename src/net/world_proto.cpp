@@ -436,6 +436,15 @@ Status decode(const uint8_t* d, size_t n, WeaponLaunchMsg& out) {
     if (s == Status::Ok) out.weapon[sizeof(out.weapon) - 1] = '\0';
     return s;
 }
+size_t encode(const MissileEndMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::MissileEnd, o, c); }
+Status decode(const uint8_t* d, size_t n, MissileEndMsg& out) {
+    MissileEndMsg m;
+    const Status s = decode_fixed(d, n, WorldType::MissileEnd, m);
+    if (s != Status::Ok) return s;
+    if (m.kind > kEndSelfDestruct || m.near_kind > static_cast<uint8_t>(KeyKind::Placed)) return Status::BadType;
+    out = m;
+    return Status::Ok;
+}
 size_t encode(const SeatStateMsg& m, uint8_t* o, size_t c) { return encode_fixed(m, WorldType::SeatState, o, c); }
 Status decode(const uint8_t* d, size_t n, SeatStateMsg& out) {
     SeatStateMsg m;
@@ -742,6 +751,18 @@ Status decode_key_table_part(const uint8_t* data, size_t len, WorldKeyTableHead&
     head = h;
     *slots = reinterpret_cast<const WorldKeySlot*>(data + sizeof(WorldKeyTableHead));
     return Status::Ok;
+}
+size_t encode_missile_path(uint32_t host_ms, const MissilePathRec* r, size_t n, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(MissilePathHead) + n * sizeof(MissilePathRec);
+    if (!out || !r || n == 0 || n > kMissilePathMax || cap < len) return 0;
+    const MissilePathHead h{Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::MissilePath)}, host_ms,
+                            static_cast<uint8_t>(n)};
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), r, n * sizeof(MissilePathRec));
+    return len;
+}
+Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& head, const MissilePathRec** recs) {
+    return decode_batch(WorldType::MissilePath, data, len, kMissilePathMax, head, recs);
 }
 size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
     const size_t len = sizeof(RadarStatesHead) + n * sizeof(RadarStateRec);

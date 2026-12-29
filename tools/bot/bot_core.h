@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "net/clock_sync.h"
+#include "net/missile_path.h"
 #include "net/protocol.h"
 #include "net/world_proto.h"
 
@@ -654,6 +655,80 @@ inline const char* radar_lock_error(bool on, bool serve, bool has_shooter, doubl
     if (!serve) return "--radar-lock needs --serve or --serve-lobby";
     if (!has_shooter) return "--radar-lock needs --launch-shooter";
     return hold > 0 && every > 0 && hold >= every ? "--radar-lock SECONDS must be under the --launch period" : nullptr;
+}
+/// <summary>--launch-end AFTER_S,KIND,X,Y,Z: the end of each scripted launch's missile, `after` s after it, at (m) from
+/// the launch's place.</summary>
+struct LaunchEndScript {
+    bool on = false;
+    double after = 0;
+    uint8_t kind = 0;
+    double at[3] = {};
+};
+inline bool parse_launch_end(const char* s, LaunchEndScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    LaunchEndScript v;
+    v.on = true;
+    uint32_t kind = 0;
+    if (f.size() != 5 || !detail::finite_number(f[0], &v.after) || !(v.after > 0) ||
+        !detail::whole_number(f[1], net::kEndSelfDestruct, &kind))
+        return false;
+    v.kind = static_cast<uint8_t>(kind);
+    for (int i = 0; i < 3; ++i)
+        if (!detail::finite_number(f[2 + i], &v.at[i]) || std::fabs(v.at[i]) > kAtLimit) return false;
+    *out = v;
+    return true;
+}
+/// <summary>Why --launch-end cannot be used as given, or null. guided_launch: a --launch with GUIDED 1.</summary>
+inline const char* launch_end_error(bool on, bool serve, bool guided_launch, double after = 0, double every = 0) {
+    if (!on) return nullptr;
+    if (!serve) return "--launch-end needs --serve or --serve-lobby";
+    if (!guided_launch) return "--launch-end needs a guided --launch";
+    return after < every ? nullptr : "--launch-end AFTER_S must be under the --launch period";
+}
+/// <summary>--launch-end: the end of `launch`'s missile, `after` s on.</summary>
+inline net::MissileEndMsg scripted_end(const LaunchEndScript& s, const net::WeaponLaunchMsg& launch, double host_t) {
+    net::MissileEndMsg m{};
+    m.peer = launch.peer;
+    m.seq = launch.seq;
+    m.host_ms = static_cast<uint32_t>(host_t * 1000.0);
+    m.kind = s.kind;
+    for (int i = 0; i < 3; ++i) m.pos[i] = launch.pos[i] + static_cast<int32_t>(std::lround(s.at[i] * 100.0));
+    return m;
+}
+/// <summary>--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S: the path of each scripted launch's missile, sent for `for_s` s:
+/// a corkscrew along the launch's heading at `speed` m/s, once round the circle per period.</summary>
+struct LaunchPathScript {
+    bool on = false;
+    double for_s = 0, speed = 0, radius = 0, period = 1;
+};
+inline bool parse_launch_path(const char* s, LaunchPathScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    LaunchPathScript v;
+    v.on = true;
+    if (f.size() != 4 || !detail::finite_number(f[0], &v.for_s) || !(v.for_s > 0) || !detail::finite_number(f[1], &v.speed) ||
+        !(v.speed >= 0 && v.speed <= 3000.0) || !detail::finite_number(f[2], &v.radius) ||
+        !(v.radius >= 0 && v.radius <= 10000.0) || !detail::finite_number(f[3], &v.period) || !(v.period >= 0.1))
+        return false;
+    *out = v;
+    return true;
+}
+/// <summary>Why --launch-path cannot be used as given, or null. guided_launch: a --launch with GUIDED 1.</summary>
+inline const char* launch_path_error(bool on, bool serve, bool guided_launch, double for_s = 0, double every = 0) {
+    if (!on) return nullptr;
+    if (!serve) return "--launch-path needs --serve or --serve-lobby";
+    if (!guided_launch) return "--launch-path needs a guided --launch";
+    return for_s < every ? nullptr : "--launch-path FOR_S must be under the --launch period";
+}
+/// <summary>--launch-path: where `launch`'s missile is `dt` s after it.</summary>
+inline net::MissilePath::State scripted_path(const LaunchPathScript& s, const net::WeaponLaunchMsg& launch, double launch_t,
+                                             double dt) {
+    const double w = 2.0 * kPi / s.period, heading = launch.ang[1] / 65536.0 * 2.0 * kPi;
+    const double ahead = s.speed * dt, right = s.radius * std::sin(w * dt), v_right = s.radius * w * std::cos(w * dt);
+    const double east = std::sin(heading), north = std::cos(heading);
+    return {launch_t + dt,
+            {launch.pos[0] / 100.0 + east * ahead + north * right, launch.pos[1] / 100.0 + north * ahead - east * right,
+             launch.pos[2] / 100.0 + s.radius * (1.0 - std::cos(w * dt))},
+            {east * s.speed + north * v_right, north * s.speed - east * v_right, s.radius * w * std::sin(w * dt)}};
 }
 /// <summary>--jet-lock: whether the jet holds its lock, this long after its newest launch (below 0: none yet).</summary>
 inline bool jet_locked(double since_launch, double hold, double every) {

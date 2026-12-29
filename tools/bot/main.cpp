@@ -35,14 +35,16 @@ void usage() {
         "            [--hit A|G,SLOT,MEMBER,EVERY_S | --hit P,AREA,INDEX,EVERY_S] [--placed AREA,INDEX,VALUE,AT_S ...]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
         "            [--launch WEAPON,GUIDED,A|G|N,SLOT,MEMBER,EVERY_S | WEAPON,GUIDED,P,AREA,INDEX,EVERY_S [--launch-station N]\n"
-        "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
+        "            [--launch-effectiveness 0|1|2] [--launch-shooter G|P|A,A,B,X,Y,Z] [--launch-end AFTER_S,KIND,X,Y,Z]\n"
+        "            [--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S]]\n"
         "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
         "            [--stores [WEAPON]] [--damage [A,SLOT,MEMBER]] [--clock S] [--seat-state] [--log FILE]\n"
         "lazysf2-bot --serve-lobby PORT --content HEX --mission world_NNN.msn [--world world_NNN.manifest.txt]\n"
         "            [--difficulty S,FM,WE,AV,TG,HUD,LD,COL,BO,AMMO,FUEL] [--pilots-use 0|1] [--bind ADDR] [--callsign BOTHOST]\n"
         "            [--placed AREA,INDEX,VALUE,AT_S ...] [--duration SECONDS] [--log FILE]\n"
         "            [--kill-log A|G|P,A,B,AT_S ...]\n"
-        "            [--launch WEAPON,GUIDED,KIND,A,B,EVERY_S [--launch-shooter G|P|A,A,B,X,Y,Z]]\n"
+        "            [--launch WEAPON,GUIDED,KIND,A,B,EVERY_S [--launch-shooter G|P|A,A,B,X,Y,Z]\n"
+        "            [--launch-end AFTER_S,KIND,X,Y,Z] [--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S]]\n"
         "            [--radar-mode K,A,B,MODE ...] [--jet-lock HOLD|SECONDS] [--radar-lock HOLD|SECONDS]\n"
         "lazysf2-bot --fetch ADDR:PORT --out DIR [--duration SECONDS]\n"
         "lazysf2-bot --lobby ADDR:PORT --content HEX [--callsign BOT1] [--seat N] [--duration SECONDS] [--log FILE]\n"
@@ -93,6 +95,12 @@ void usage() {
         "\"Pilots use my difficulty\" on replaces it with its own.\n"
         "--launch-shooter G|P|A,A,B,X,Y,Z (--serve, --serve-lobby; needs --launch) makes the launch that object's instead of\n"
         "the jet's: without a station, from X,Y,Z (m) towards the client's jet at 50 m/s. Such is a launch by the AI.\n"
+        "--launch-end AFTER_S,KIND,X,Y,Z (--serve, --serve-lobby; needs a guided --launch) sends a MissileEnd AFTER_S\n"
+        "(under the launch period) after each launch: KIND 0 nothing to show, 1 land, 2 water, 3 hit or air burst, 4\n"
+        "self-destruct; X,Y,Z (m: east, north, up) from the launch's place.\n"
+        "--launch-path FOR_S,SPEED,RADIUS_M,PERIOD_S (--serve, --serve-lobby; needs a guided --launch) sends each launch's\n"
+        "missile path for FOR_S (under the launch period), 10 times a second: a corkscrew from the launch's place along its\n"
+        "heading at SPEED m/s, round a circle of RADIUS_M once in PERIOD_S. Then the client's copy flies by itself.\n"
         "--radar-mode K,A,B,MODE (--serve, --serve-lobby; up to 4 times) sets the radar of object K,A,B (K: A, G or P)\n"
         "to MODE (1 search, 2 track, 3 lock, 4 launch) every 10 s, at the client's jet (mode 1: no target), and 5 s\n"
         "later to off.\n"
@@ -438,7 +446,7 @@ int main(int argc, char** argv) {
                                                  "--offset", "--serve",    "--bind",     "--start",    "--record",
                                                  "--pause-at", "--pause-for", "--mission", "--fetch",
                                                  "--out", "--world", "--world-event", "--seats", "--jet", "--hit", "--launch", "--launch-station", "--launch-effectiveness", "--launch-shooter", "--radar-mode", "--clock", "--claim", "--building", "--at", "--placed", "--kill-log",
-                                                 "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use", "--jet-lock", "--radar-lock"};
+                                                 "--password", "--lobby", "--content", "--seat", "--serve-lobby", "--difficulty", "--pilots-use", "--jet-lock", "--radar-lock", "--launch-end", "--launch-path"};
         bool needs_value = false;
         for (const char* o : kNeedValue) needs_value = needs_value || a == o;
         if (needs_value && i + 1 >= argc) {
@@ -620,6 +628,10 @@ int main(int argc, char** argv) {
             launch.effectiveness = ok ? static_cast<int>(n) : 2;
         } else if (a == "--launch-shooter" && (v = val())) {
             ok = bot::parse_launch_shooter(v, &launch);
+        } else if (a == "--launch-end" && (v = val())) {
+            ok = bot::parse_launch_end(v, &scfg.launch_end);
+        } else if (a == "--launch-path" && (v = val())) {
+            ok = bot::parse_launch_path(v, &scfg.launch_path);
         } else if (a == "--radar-mode" && (v = val())) {
             bot::RadarScript r;
             ok = bot::parse_radar_mode(v, &r);
@@ -706,6 +718,18 @@ int main(int argc, char** argv) {
         return 1;
     }
     if (const char* why = bot::launch_shooter_error(launch.shooter.on, launch.on, serve)) {
+        std::printf("%s\n", why);
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::launch_end_error(scfg.launch_end.on, serve, launch.on && launch.guided,
+                                                scfg.launch_end.after, launch.on ? launch.every : 0)) {
+        std::printf("%s\n", why);
+        usage();
+        return 1;
+    }
+    if (const char* why = bot::launch_path_error(scfg.launch_path.on, serve, launch.on && launch.guided,
+                                                 scfg.launch_path.for_s, launch.on ? launch.every : 0)) {
         std::printf("%s\n", why);
         usage();
         return 1;

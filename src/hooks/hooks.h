@@ -21,6 +21,7 @@
 #include "hooks/route_plan.h"
 #include "net/auth.h"
 #include "net/host_core.h"
+#include "net/missile_path.h"
 #include "net/route_table.h"
 #include "net/world_proto.h"
 #include "probe_dir.h"
@@ -948,6 +949,36 @@ void radar_states_client_tick(double now);
 void radar_states_hand_back();
 /// <summary>radar_lock.cpp: forgets everything, writing to no radar (each mission start and session end).</summary>
 void radar_states_reset();
+/// <summary>The end of a guided missile (missile_end.cpp), game thread. install and remove go with the weapon hooks,
+/// after their build check.</summary>
+void missile_end_install(HMODULE missile_object);
+void missile_end_remove(HMODULE missile_object);
+/// <summary>A new session or flight: nothing held belongs to it.</summary>
+void missile_end_reset();
+/// <summary>A launch's missile here is the real one or a copy (net::launch_side); id is its WeaponLaunch's as
+/// every PC has it.</summary>
+void missile_end_note(net::MissileSide side, void* missile, net::LaunchId id, const net::ObjKey& launch_target);
+/// <summary>The host: the peer that flies a launch's real missile.</summary>
+void missile_end_note_flyer(net::LaunchId id, uint16_t flyer);
+/// <summary>The host: a client's MissileEnd. True: taken and shown here, so it goes on to the other clients.</summary>
+bool missile_end_host_take(const uint8_t* data, size_t len, int slot);
+void missile_end_client_apply(const uint8_t* data, size_t len);
+/// <summary>The host: a client's MissilePath. The states of missiles that client flies move the copies here and go on to
+/// the other clients with the next tick.</summary>
+void missile_path_host_take(const uint8_t* data, size_t len, int slot);
+void missile_path_client_apply(const uint8_t* data, size_t len);
+/// <summary>A pilot left: the next one in the slot restarts its launch numbers.</summary>
+void missile_end_peer_left(int peer);
+/// <summary>A missile object is being destroyed.</summary>
+void missile_end_destroyed(const void* missile);
+/// <summary>Once per simulation step: reads the flown missiles again, sends their path, and gives up copies held too
+/// long.</summary>
+void missile_end_tick(double now);
+/// <summary>The other PCs are gone: the copies that wait for their end go, the others fly and end by themselves
+/// again.</summary>
+void missile_end_session_over();
+/// <summary>client.cpp: our own peer number in this session.</summary>
+uint16_t client_peer_id();
 /// <summary>radar_missiles.cpp, game thread: a live missile here (a player's, or the AI's at our jet) that needs its
 /// shooter's radar (guidance types 11 and 12); weapon names it in the log.</summary>
 void radar_missile_note(void* missile, const char* weapon);

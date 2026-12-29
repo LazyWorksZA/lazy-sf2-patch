@@ -10,7 +10,7 @@ namespace LazyWorks::SF2Patch::net {
 
 enum class HitVerdict : uint8_t { Ok, RateLimited, TooMuchEnergy, TooFar, OffTarget, TargetGone, BadSlot, NoShot,
                                   NoShooter, Replayed, NoLaunch, NotFlown, Repeated, SelfShooter,
-                                  OwnTarget, ShooterTarget, HostFlies, UsedUp, TooWide, BadPlace, Count };
+                                  OwnTarget, HostFlies, UsedUp, TooWide, BadPlace, Count };
 
 inline const char* hit_verdict_name(HitVerdict v) {
     switch (v) {
@@ -29,7 +29,6 @@ inline const char* hit_verdict_name(HitVerdict v) {
         case HitVerdict::Repeated: return "the missile already hit that target";
         case HitVerdict::SelfShooter: return "the claimer names itself as the shooter";
         case HitVerdict::OwnTarget: return "the claimer is the target";
-        case HitVerdict::ShooterTarget: return "the target is the shooter, whose own copy takes it";
         case HitVerdict::HostFlies: return "another PC flew that missile itself";
         case HitVerdict::UsedUp: return "that launch has no hits left";
         case HitVerdict::TooWide: return "the blast radius too large";
@@ -238,8 +237,6 @@ inline HitVerdict check_guided_shot(const HitMsg& m, ShotLedger& claimer_ledger,
     const ObjKey shooter{m.shooter_kind, m.shooter_a, m.shooter_b}, target{m.target_kind, m.target_a, m.target_b};
     if (target == claimer) return HitVerdict::OwnTarget;
     if (shooter == claimer) return HitVerdict::SelfShooter;
-    // The shooter's own copy is live against its own jet, except the host's when it was aimed at a client's jet.
-    if (who == ShooterSeat::Client && target == shooter) return HitVerdict::ShooterTarget;
     if (m.slot == 4) return HitVerdict::BadSlot;  // kinetic: guns only
     const uint16_t id = static_cast<uint16_t>(m.weapon & ~(kHitStoreBit | kHitGuidedBit));
     GuidedLaunches& shots = who == ShooterSeat::NotAPlayer ? ai_launches : launches;
@@ -271,23 +268,20 @@ inline HitMsg relayed_hit(HitMsg m, ObjKey shooter, uint16_t local_id) {
 /// another player or of the AI, whose live copy it flies.</summary>
 enum class HitShooter : uint8_t { Ai, OwnPlayer, OtherPlayer };
 /// <summary>NotOurs: the damage call is left alone (applied here, or blocked on a copy). Claim: sent to the host.
-/// Forward: sent to the PC that owns the jet. Drop: neither sent nor applied.</summary>
-enum class HitRoute : uint8_t { NotOurs, Claim, Forward, Drop };
+/// Forward: sent to the PC that owns the jet.</summary>
+enum class HitRoute : uint8_t { NotOurs, Claim, Forward };
 /// <summary>
 /// What a damage call means on this PC. A client claims its player's guns and unguided stores, and the hits of the
 /// live copy it flies of another player's missile. Its own missile's copy claims only with own_decides: no other PC
-/// flies a copy that does damage. The host forwards every hit on a client's jet, except a missile's on the jet that
-/// fired it, which that PC's own copy takes.
+/// flies a copy that does damage. The host forwards every hit on a client's jet.
 /// </summary>
-inline HitRoute hit_route(bool remote_copy, bool client_avatar, bool guided, HitShooter who, bool target_is_shooter,
-                          bool own_decides = false) {
+inline HitRoute hit_route(bool remote_copy, bool client_avatar, bool guided, HitShooter who, bool own_decides = false) {
     if (remote_copy) {
         if (guided && own_decides && who == HitShooter::OwnPlayer) return HitRoute::Claim;
         const HitShooter claims = guided ? HitShooter::OtherPlayer : HitShooter::OwnPlayer;
         return who == claims ? HitRoute::Claim : HitRoute::NotOurs;
     }
-    if (!client_avatar) return HitRoute::NotOurs;
-    return guided && target_is_shooter ? HitRoute::Drop : HitRoute::Forward;
+    return client_avatar ? HitRoute::Forward : HitRoute::NotOurs;
 }
 
 inline double hit_offset_m(const int16_t p[3]) {
