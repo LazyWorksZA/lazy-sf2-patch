@@ -7,8 +7,11 @@
 //   @@begin <id> <name>  /  @@end <id> <fails> <checks> <secs>   around the output of one group
 //   @@failed <text>  /  @@root <text>                       the failed checks and root causes of the child
 //   @@done <fails> <checks>                                 the closing line: without it the child counts as failed
+//   @@crash <report>                                        written by the crash handler (crash_report.h); the last line that counts
 
 #include <windows.h>
+
+#include "crash_report.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -16,6 +19,9 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <istream>
+#include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -54,6 +60,7 @@ struct GroupOut {
 struct Transcript {
     std::vector<GroupOut> groups;
     std::vector<std::string> failed, roots;
+    std::string crash;  // the crash report, if there is one
     bool done = false;
     int fails = 0, checks = 0;
 };
@@ -93,7 +100,11 @@ inline Transcript parse_transcript(std::string text) {
         unsigned long long id = 0;
         int f = 0, c = 0;
         double secs = 0;
-        if (starts(line, "@@begin ")) {
+        if (starts(line, "@@crash ")) {
+            t.crash = line.substr(8);
+            if (pos > text.size()) t.crash += t.crash.empty() ? "(cut off)" : " (cut off)";  // the report is written with its newline
+            break;  // the other threads ran on for a moment: what they printed does not count
+        } else if (starts(line, "@@begin ")) {
             num += 8;
             if (next_ull(&id)) {
                 t.groups.push_back({});
@@ -130,6 +141,31 @@ inline Transcript parse_transcript(std::string text) {
     return t;
 }
 
+/// <summary>The function (or data) at `offset` from the start of a module, from the linker's map of it: "<name>+0x<n> (<object
+/// file>)". The name is as the linker has it. Empty if the map has nothing there.</summary>
+inline std::string resolve_in_map(std::istream& map, unsigned long offset) {
+    unsigned long base = 0, best = 0;
+    std::string best_text, line;
+    while (std::getline(map, line)) {
+        if (const char* preferred = " Preferred load address is "; line.find(preferred) == 0) base = std::strtoul(line.c_str() + std::strlen(preferred), nullptr, 16);
+        std::istringstream s(line);
+        std::string where, name, address, rest, object;  // " 0001:001bf480  ?f@@YAXXZ  005c0480 f  x.obj"
+        if (!(s >> where >> name >> address) || where.size() != 13 || where[4] != ':' || address.size() != 8 ||
+            address.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            continue;
+        while (s >> rest) object = rest;
+        const unsigned long at = std::strtoul(address.c_str(), nullptr, 16);
+        if (at < base || at - base > offset || (at <= best && !best_text.empty())) continue;
+        best = at;
+        best_text = name + "|" + object;
+    }
+    if (best_text.empty()) return {};
+    char plus[24];
+    std::snprintf(plus, sizeof(plus), "+0x%lX", offset - (best - base));
+    const size_t bar = best_text.rfind('|');
+    return best_text.substr(0, bar) + plus + " (" + best_text.substr(bar + 1) + ")";
+}
+
 struct ChildSpec {
     std::wstring cmdline;
     std::wstring dir;  // the child's own folder: TEMP, TMP, LOCALAPPDATA and APPDATA point into it; its output goes to out.txt
@@ -148,6 +184,9 @@ inline std::string while_running(const Transcript& t) {
     return ", while running " + (in_group ? t.groups.back().name : "no group");
 }
 
+/// <summary>"; <crash report>" if the child wrote one.</summary>
+inline std::string crash_details(const Transcript& t) { return t.crash.empty() ? "" : "; " + t.crash; }
+
 /// <summary>Why a child counts as failed, or empty if it ran to its closing line and its exit code agrees with it. Its start is
 /// parsed by tools/test/net-tests-loop.ps1.</summary>
 inline std::string child_problem(const ChildResult& r, const Transcript& t) {
@@ -155,7 +194,11 @@ inline std::string child_problem(const ChildResult& r, const Transcript& t) {
     if (!r.started) return "did not start: " + r.error;
     if (r.timed_out) {
         std::snprintf(buf, sizeof(buf), "hung: no end after %lu s, killed", static_cast<unsigned long>(r.limit_ms / 1000));
-        return buf + while_running(t);
+        return buf + while_running(t) + crash_details(t);
+    }
+    if (!t.crash.empty()) {  // also with exit code 0: the main thread can get to its end while another one reports
+        std::snprintf(buf, sizeof(buf), "crashed: exit code 0x%08lX, %s closing line", static_cast<unsigned long>(r.exit_code), t.done ? "after its" : "no");
+        return buf + while_running(t) + crash_details(t);
     }
     if (!t.done) {
         if (r.exit_code != 0) std::snprintf(buf, sizeof(buf), "crashed: exit code 0x%08lX, no closing line", static_cast<unsigned long>(r.exit_code));
@@ -218,6 +261,7 @@ inline std::wstring make_run_folder(const std::wstring& path) {
 
 struct Spawned {
     HANDLE process = nullptr;
+    std::shared_ptr<crash::DumpLink> link;
     bool ok = false;
     std::string error;
 };
@@ -262,6 +306,8 @@ inline Spawned spawn_child(HANDLE job, const ChildSpec& spec) {
         CloseHandle(pi.hProcess);
         return s;
     }
+    s.link = std::make_shared<crash::DumpLink>();
+    s.link->create(pi.dwProcessId);
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     s.process = pi.hProcess;
@@ -270,10 +316,11 @@ inline Spawned spawn_child(HANDLE job, const ChildSpec& spec) {
 }
 
 /// <summary>Runs all children at once and waits for each; one that has not ended after limit_ms is killed (timed_out). Output is
-/// read back from each child's out.txt.</summary>
+/// read back from each child's out.txt; the dump of a crashed child goes to crash.dmp next to it.</summary>
 inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<ChildSpec>& specs, DWORD limit_ms) {
     std::vector<ChildResult> res(specs.size());
     std::vector<HANDLE> procs(specs.size(), nullptr);
+    std::vector<std::shared_ptr<crash::DumpLink>> links(specs.size());
     std::vector<DWORD> started_at(specs.size(), 0);
     for (size_t i = 0; i < specs.size(); ++i) {
         res[i].limit_ms = limit_ms;
@@ -281,6 +328,7 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
         res[i].started = s.ok;
         res[i].error = s.error;
         procs[i] = s.process;
+        links[i] = s.link;
         started_at[i] = GetTickCount();
     }
     for (;;) {
@@ -294,7 +342,7 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
         if (wait.empty()) break;
         for (size_t base = 0; base < wait.size(); base += MAXIMUM_WAIT_OBJECTS) {
             const DWORD n = static_cast<DWORD>(std::min<size_t>(MAXIMUM_WAIT_OBJECTS, wait.size() - base));
-            const DWORD r = WaitForMultipleObjects(n, wait.data() + base, FALSE, wait.size() > MAXIMUM_WAIT_OBJECTS ? 20 : 200);
+            const DWORD r = WaitForMultipleObjects(n, wait.data() + base, FALSE, wait.size() > MAXIMUM_WAIT_OBJECTS ? 20 : 100);
             if (r < WAIT_OBJECT_0 + n) {
                 const size_t i = who[base + (r - WAIT_OBJECT_0)];
                 GetExitCodeProcess(procs[i], &res[i].exit_code);
@@ -302,6 +350,8 @@ inline std::vector<ChildResult> run_children(HANDLE job, const std::vector<Child
                 procs[i] = nullptr;
             }
         }
+        for (size_t i = 0; i < procs.size(); ++i)
+            if (procs[i]) crash::serve_dump(*links[i], procs[i], specs[i].dir + L"\\crash.dmp");
         for (size_t i = 0; i < procs.size(); ++i)
             if (procs[i] && GetTickCount() - started_at[i] > limit_ms) {
                 TerminateProcess(procs[i], 1);
