@@ -53,8 +53,9 @@ enum class WorldType : uint8_t {
                           // to clients
     MissilePath = 53,     // both ways, unreliable, 10 Hz: where the real missiles of guided launches are; client to host,
                           // host to clients
+    GunStates = 54,       // host to clients, reliable: the guns of the AI that fire
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 53;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 54;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -1085,6 +1086,31 @@ inline constexpr uint8_t kRadarFullList = 0x01;
 inline constexpr size_t kRadarStatesMax = 80;  // 6 + 80 * 11 = 886 bytes
 size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap);
 Status decode_radar_states(const uint8_t* data, size_t len, RadarStatesHead& head, const RadarStateRec** recs);
+
+// ---- the guns of the AI ----
+
+#pragma pack(push, 1)
+struct GunStatesHead {
+    Header h;
+    uint8_t flags;
+    uint8_t count;
+};
+struct GunStateRec {
+    uint8_t shooter_kind;  // KeyKind
+    uint16_t shooter_a, shooter_b;
+    uint8_t gun;          // the gun's place in the shooter's list of systems
+    uint8_t firing;       // 0 or 1
+    uint8_t target_kind;  // KeyKind, 0 = none
+    uint16_t target_a, target_b;
+};
+#pragma pack(pop)
+static_assert(sizeof(GunStatesHead) == 6);
+static_assert(sizeof(GunStateRec) == 12);
+/// <summary>The first part of a full list: every gun not in it stops.</summary>
+inline constexpr uint8_t kGunFullList = 0x01;
+inline constexpr size_t kGunStatesMax = 72;  // 6 + 72 * 12 = 870 bytes
+size_t encode_gun_states(const GunStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap);
+Status decode_gun_states(const uint8_t* data, size_t len, GunStatesHead& head, const GunStateRec** recs);
 
 // ---- stores and consumables (Phase 5 T5) ----
 

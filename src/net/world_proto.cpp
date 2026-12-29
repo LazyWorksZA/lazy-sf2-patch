@@ -45,6 +45,38 @@ Status decode_fixed(const uint8_t* data, size_t len, WorldType t, T& out) {
     return Status::Ok;
 }
 
+constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
+
+/// A state list: its head (Header, flags, count), then count records.
+template <class Head, class Rec>
+size_t encode_states(WorldType t, const Rec* r, size_t n, uint8_t flags, size_t max, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(Head) + n * sizeof(Rec);
+    if (!out || (!r && n) || n > max || cap < len) return 0;
+    Head h{};
+    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(t)};
+    h.flags = flags;
+    h.count = static_cast<uint8_t>(n);
+    std::memcpy(out, &h, sizeof(h));
+    if (n) std::memcpy(out + sizeof(h), r, n * sizeof(Rec));
+    return len;
+}
+
+template <class Head, class Rec, class Valid>
+Status decode_states(WorldType t, const uint8_t* data, size_t len, size_t max, Head& head, const Rec** recs, Valid valid) {
+    const Status st = check(data, len, t);
+    if (st != Status::Ok) return st;
+    if (len < sizeof(Head)) return Status::Truncated;
+    Head h;
+    std::memcpy(&h, data, sizeof(h));
+    if (h.count > max || len != sizeof(Head) + h.count * sizeof(Rec)) return Status::BadLength;
+    const auto* r = reinterpret_cast<const Rec*>(data + sizeof(Head));
+    for (size_t i = 0; i < h.count; ++i)
+        if (!valid(r[i])) return Status::BadType;
+    head = h;
+    *recs = r;
+    return Status::Ok;
+}
+
 constexpr char kPackMagic[4] = {'L', 'Z', 'W', 'M'};
 constexpr uint32_t kPackVersion = 1;
 constexpr size_t kPackHead = 16;
@@ -518,7 +550,6 @@ Status decode(const uint8_t* d, size_t n, LogEntryMsg& out) {
     LogEntryMsg m;
     const Status s = decode_fixed(d, n, WorldType::LogEntry, m);
     if (s != Status::Ok) return s;
-    constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
     if ((m.event != 1 && m.event != 2 && m.event != 10) || m.shooter_kind > kKeyKindLast || m.victim_kind == 0 ||
         m.victim_kind > kKeyKindLast || m.weapon_kind > 2 || !std::memchr(m.weapon, 0, sizeof(m.weapon)) ||
         !printable_name(m.weapon, 0))
@@ -765,32 +796,20 @@ Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& hea
     return decode_batch(WorldType::MissilePath, data, len, kMissilePathMax, head, recs);
 }
 size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
-    const size_t len = sizeof(RadarStatesHead) + n * sizeof(RadarStateRec);
-    if (!out || (!r && n) || n > kRadarStatesMax || cap < len) return 0;
-    RadarStatesHead h{};
-    h.h = Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::RadarStates)};
-    h.flags = flags;
-    h.count = static_cast<uint8_t>(n);
-    std::memcpy(out, &h, sizeof(h));
-    if (n) std::memcpy(out + sizeof(h), r, n * sizeof(RadarStateRec));
-    return len;
+    return encode_states<RadarStatesHead>(WorldType::RadarStates, r, n, flags, kRadarStatesMax, out, cap);
 }
 Status decode_radar_states(const uint8_t* data, size_t len, RadarStatesHead& head, const RadarStateRec** recs) {
-    const Status st = check(data, len, WorldType::RadarStates);
-    if (st != Status::Ok) return st;
-    if (len < sizeof(RadarStatesHead)) return Status::Truncated;
-    RadarStatesHead h;
-    std::memcpy(&h, data, sizeof(h));
-    if (h.count > kRadarStatesMax || len != sizeof(RadarStatesHead) + h.count * sizeof(RadarStateRec))
-        return Status::BadLength;
-    const auto* r = reinterpret_cast<const RadarStateRec*>(data + sizeof(RadarStatesHead));
-    constexpr uint8_t kKeyKindLast = static_cast<uint8_t>(KeyKind::Placed);
-    for (size_t i = 0; i < h.count; ++i)
-        if (r[i].radar_kind == 0 || r[i].radar_kind > kKeyKindLast || r[i].mode > 4 || r[i].target_kind > kKeyKindLast)
-            return Status::BadType;
-    head = h;
-    *recs = r;
-    return Status::Ok;
+    return decode_states(WorldType::RadarStates, data, len, kRadarStatesMax, head, recs, [](const RadarStateRec& r) {
+        return r.radar_kind != 0 && r.radar_kind <= kKeyKindLast && r.mode <= 4 && r.target_kind <= kKeyKindLast;
+    });
+}
+size_t encode_gun_states(const GunStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
+    return encode_states<GunStatesHead>(WorldType::GunStates, r, n, flags, kGunStatesMax, out, cap);
+}
+Status decode_gun_states(const uint8_t* data, size_t len, GunStatesHead& head, const GunStateRec** recs) {
+    return decode_states(WorldType::GunStates, data, len, kGunStatesMax, head, recs, [](const GunStateRec& r) {
+        return r.shooter_kind != 0 && r.shooter_kind <= kKeyKindLast && r.firing <= 1 && r.target_kind <= kKeyKindLast;
+    });
 }
 size_t encode_world_events(uint32_t seq, uint32_t host_ms, const WorldEventRec* e, size_t n, uint8_t* out, size_t cap) {
     return encode_batch<WorldEventsHead>(WorldType::WorldEvents, seq, host_ms, e, n, kWorldEventsMax, out, cap);

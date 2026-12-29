@@ -60,6 +60,7 @@
 #include "acmi/terrain_texture.h"
 #include "hooks/menu_code_logic.h"
 #include "hooks/mod_screen_logic.h"
+#include "net/gun_watch.h"
 #include "net/radar_follow.h"
 #include "net/launch_decision.h"
 #include "net/missile_path.h"
@@ -10749,6 +10750,445 @@ void radar_state_tests() {
     }
 }
 
+// The host's AI guns as a test sees them, and what GunWatch sent. Shooters are at most a few, pilots at the origin.
+struct WatchedGuns {
+    std::vector<GunSample> live;
+    std::vector<std::array<double, 3>> pilots{{0, 0, 0}};
+    std::vector<std::pair<std::vector<GunStateRec>, uint8_t>> parts;
+    int reads = 0;
+    bool queue = true;
+    auto send() {
+        return [this](const GunStateRec* r, size_t n, uint8_t flags) {
+            if (queue) parts.push_back({{r, r + n}, flags});
+            return queue;
+        };
+    }
+    /// The records of the parts sent since the last call.
+    std::vector<GunStateRec> step(GunWatch& w, double now) {
+        parts.clear();
+        double at[4][3]{};
+        for (size_t i = 0; i < pilots.size(); ++i) std::copy(pilots[i].begin(), pilots[i].end(), at[i]);
+        w.step(
+            now, at, pilots.size(),
+            [this](auto visit) {
+                ++reads;
+                for (const GunSample& s : live) visit(s);
+            },
+            send());
+        return records();
+    }
+    std::vector<GunStateRec> records() const {
+        std::vector<GunStateRec> all;
+        for (const auto& [r, flags] : parts) all.insert(all.end(), r.begin(), r.end());
+        return all;
+    }
+};
+
+void gun_state_tests() {
+    tprintf("the guns of the AI that fire\n");
+    {
+        GunStateRec r[kGunStatesMax]{};
+        r[0] = {1, 0x0102, 0x0304, 5, 1, 2, 0x0506, 0x0708};
+        for (size_t i = 1; i < kGunStatesMax; ++i) r[i] = {2, static_cast<uint16_t>(i), 1, 0, 1, 0, 0, 0};
+        uint8_t buf[1024] = {};
+        GunStatesHead h{};
+        const GunStateRec* got = nullptr;
+        const size_t one = encode_gun_states(r, 1, kGunFullList, buf, sizeof(buf));
+        const bool ok = one == 18 && peek_world_type(buf, one) == 54 &&
+                        decode_gun_states(buf, one, h, &got) == Status::Ok && h.count == 1 && h.flags == kGunFullList;
+        expect(ok && got[0].shooter_kind == 1 && got[0].shooter_a == 0x0102 && got[0].shooter_b == 0x0304 &&
+                   got[0].gun == 5 && got[0].firing == 1 && got[0].target_kind == 2 && got[0].target_a == 0x0506 &&
+                   got[0].target_b == 0x0708,
+               "gun states wire: one gun, every field");
+        const size_t all = encode_gun_states(r, kGunStatesMax, 0, buf, sizeof(buf));
+        expect(all == 870 && decode_gun_states(buf, all, h, &got) == Status::Ok && h.count == 72 && h.flags == 0 &&
+                   std::memcmp(got, r, sizeof(r)) == 0,
+               "gun states wire: 72 guns");
+        const size_t none = encode_gun_states(nullptr, 0, kGunFullList, buf, sizeof(buf));
+        expect(none == 6 && decode_gun_states(buf, none, h, &got) == Status::Ok && h.count == 0 && h.flags == kGunFullList,
+               "gun states wire: an empty full list");
+    }
+    {
+        const GunStateRec good{1, 1, 0, 2, 1, 3, 4, 7};
+        uint8_t buf[1024] = {};
+        GunStatesHead h{};
+        const GunStateRec* got = nullptr;
+        const size_t n = encode_gun_states(&good, 1, 0, buf, sizeof(buf));
+        expect(decode_gun_states(buf, n - 1, h, &got) == Status::BadLength &&
+                   decode_gun_states(buf, n + 1, h, &got) == Status::BadLength,
+               "gun states wire: one byte short or long is refused");
+        std::vector<uint8_t> big(6 + 73 * 12);
+        std::memcpy(big.data(), buf, 6);
+        for (size_t i = 0; i < 73; ++i) std::memcpy(big.data() + 6 + i * 12, &good, 12);
+        big[offsetof(GunStatesHead, count)] = 73;
+        expect(decode_gun_states(big.data(), big.size(), h, &got) != Status::Ok, "gun states wire: 73 guns are refused");
+        const auto refused = [&](GunStateRec r) {
+            const size_t len = encode_gun_states(&r, 1, 0, buf, sizeof(buf));
+            return decode_gun_states(buf, len, h, &got) != Status::Ok;
+        };
+        GunStateRec a = good, b = good, c = good, d = good, e = good;
+        a.shooter_kind = 0;
+        b.shooter_kind = 4;
+        c.firing = 2;
+        d.target_kind = 4;
+        e.target_kind = 0;
+        e.firing = 0;
+        expect(refused(a) && refused(b), "gun states wire: a shooter of kind 0 or 4 is refused");
+        expect(refused(c), "gun states wire: a firing value of 2 is refused");
+        expect(refused(d) && !refused(e), "gun states wire: a target of kind 4 is refused, kind 0 is none");
+    }
+    const ObjKey jet{1, 3, 1};
+    {
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {100, 0, 0}}, {jet, 3, false, {100, 0, 0}}};
+        auto r = s.step(w, 1.0);
+        expect(r.size() == 1 && r[0].shooter_kind == 1 && r[0].shooter_a == 3 && r[0].shooter_b == 1 && r[0].gun == 2 &&
+                   r[0].firing == 1 && r[0].target_kind == 0,
+               "gun watch: a gun that fires is sent; one that does not is not");
+        expect(s.step(w, 2.0).empty() && s.parts.empty(), "gun watch: a gun that goes on firing sends nothing more");
+    }
+    {  // 0.2 s: two missed samples at exact 0.1 s steps
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {100, 0, 0}}};
+        s.step(w, 1.0);
+        s.step(w, 1.1);
+        s.live[0].firing = false;
+        expect(s.step(w, 1.2).empty(), "gun watch: one missed sample does not stop a gun");
+        const auto r = s.step(w, 1.3);
+        expect(r.size() == 1 && r[0].gun == 2 && r[0].firing == 0 && s.step(w, 1.4).empty(),
+               "gun watch: a gun not sampled firing for 0.2 s stops, once");
+    }
+    {  // on, off, on, off for 2 s at 0.1 s steps, then off
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, false, {100, 0, 0}}};
+        int starts = 0, stops = 0;
+        for (int i = 0; i < 30; ++i) {
+            s.live[0].firing = i < 20 && i % 2 == 0;
+            for (const GunStateRec& r : s.step(w, 100.0 + i * 0.1)) ++(r.firing ? starts : stops);
+        }
+        expect(starts == 1 && stops == 1, "gun watch: a flickering gun is heard to start once and stop once");
+    }
+    {  // a destroyed shooter is not visited any more
+        GunWatch w{GunLimits{20000.0, 64, 0.1, 1.0}};  // a long grace
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {100, 0, 0}}};
+        s.step(w, 1.0);
+        s.live.clear();
+        const auto r = s.step(w, 1.1);
+        expect(r.size() == 1 && r[0].gun == 2 && r[0].firing == 0,
+               "gun watch: the gun of a destroyed shooter stops at the next step, without the grace");
+        s.live = {{jet, 2, false, {100, 0, 0}}};
+        expect(s.step(w, 1.2).empty(), "gun watch: ... and does not start again when the key is read once more");
+    }
+    {
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, false, {100, 0, 0}}};
+        s.step(w, 10.0);
+        s.live[0].firing = true;
+        expect(s.step(w, 10.05).empty() && s.reads == 1, "gun watch: two steps 0.05 s apart read once");
+        expect(s.step(w, 10.1).size() == 1 && s.reads == 2, "gun watch: after 0.1 s it reads again");
+        s.step(w, 10.2);
+        expect(s.reads == 3, "gun watch: ... and after another 0.1 s, however the seconds round");
+        s.live[0].firing = false;
+        const auto r = s.step(w, 2.0);
+        expect(s.reads == 4 && r.size() == 1 && r[0].firing == 0,
+               "gun watch: a clock that goes back starts again, and a gun that does not fire then stops");
+    }
+    {  // the range, from a pilot at the origin and one 100 km east of him
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{{1, 1, 0}, 0, true, {20000, 0, 0}}, {{1, 2, 0}, 0, true, {0, 20001, 0}}};
+        auto r = s.step(w, 1.0);
+        expect(r.size() == 1 && r[0].shooter_a == 1,
+               "gun watch: a gun exactly 20,000 m from a pilot is heard, one 20,001 m away is not");
+        s.live = {{{1, 3, 0}, 0, true, {50000, 0, 0}, {2, 9, 0}, {0, 0, 15000}},
+                  {{1, 4, 0}, 0, true, {50000, 0, 0}, {0, 0, 0}, {0, 0, 0}}};
+        r = s.step(w, 2.0);
+        const auto started = [&](uint16_t a) {
+            return std::any_of(r.begin(), r.end(), [&](const GunStateRec& x) { return x.shooter_a == a && x.firing; });
+        };
+        expect(started(3) && !started(4),
+               "gun watch: a far gun that fires at something near a pilot is heard; without a target it is not");
+        s.pilots = {{0, 0, 0}, {100000, 0, 0}};
+        s.live = {{{1, 5, 0}, 0, true, {90000, 0, 0}}};
+        r = s.step(w, 3.0);
+        expect(std::any_of(r.begin(), r.end(), [](const GunStateRec& x) { return x.shooter_a == 5 && x.firing; }),
+               "gun watch: with two pilots the nearer one counts");
+    }
+    {
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {15000, 0, 0}}};
+        s.step(w, 1.0);
+        s.live[0].pos[0] = 25000;
+        auto r = s.step(w, 2.0);
+        expect(r.size() == 1 && r[0].firing == 0, "gun watch: a gun that leaves the range is stopped");
+        s.pilots = {{10000, 0, 0}};
+        r = s.step(w, 3.0);
+        expect(r.size() == 1 && r[0].firing == 1, "gun watch: one that comes in range while it fires is heard");
+        s.pilots.clear();
+        r = s.step(w, 4.0);
+        expect(r.size() == 1 && r[0].firing == 0 && s.step(w, 5.0).empty(), "gun watch: without a pilot no gun is heard");
+    }
+    {  // 70 guns in a row, 100 m apart; 64 are heard
+        GunWatch w;
+        WatchedGuns s;
+        for (uint16_t i = 0; i < 70; ++i) s.live.push_back({{1, i, 0}, 0, true, {100.0 * i, 0, 0}});
+        const auto heard = [](const std::vector<GunStateRec>& r, uint8_t firing) {
+            std::set<uint16_t> out;
+            for (const GunStateRec& x : r)
+                if (x.firing == firing) out.insert(x.shooter_a);
+            return out;
+        };
+        auto r = s.step(w, 1.0);
+        std::set<uint16_t> want;
+        for (uint16_t i = 0; i < 64; ++i) want.insert(i);
+        expect(r.size() == 64 && heard(r, 1) == want, "gun watch: of 70 guns the 64 nearest are heard");
+        s.pilots = {{6900, 0, 0}};
+        r = s.step(w, 2.0);
+        expect(r.size() == 12 && heard(r, 1) == std::set<uint16_t>{64, 65, 66, 67, 68, 69} &&
+                   heard(r, 0) == std::set<uint16_t>{0, 1, 2, 3, 4, 5},
+               "gun watch: a pilot who moves hears the guns nearest to him now, and the others stop");
+    }
+    {  // two guns at one distance, room for one
+        GunWatch w{GunLimits{20000.0, 1, 0.1, 0.2}};
+        WatchedGuns s;
+        s.live = {{{1, 7, 0}, 0, true, {0, 500, 0}}, {{1, 2, 0}, 0, true, {500, 0, 0}}};
+        const auto r = s.step(w, 1.0);
+        expect(r.size() == 1 && r[0].shooter_a == 2, "gun watch: of two guns at one distance the lower key is heard");
+    }
+    {
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {100, 0, 0}, {1, 1, 0}, {200, 0, 0}}};
+        auto r = s.step(w, 1.0);
+        expect(r.size() == 1 && r[0].target_kind == 1 && r[0].target_a == 1 && r[0].target_b == 0,
+               "gun watch: a firing gun is sent with its target");
+        s.live[0].target = {2, 12, 3};
+        r = s.step(w, 1.1);
+        expect(r.size() == 1 && r[0].firing == 1 && r[0].target_kind == 2 && r[0].target_a == 12 && r[0].target_b == 3 &&
+                   s.step(w, 1.2).empty(),
+               "gun watch: a new target of a firing gun is sent once");
+        s.live[0].firing = false;
+        s.live[0].target = {};
+        expect(s.step(w, 1.3).empty(), "gun watch: between two bursts of a flicker the target stays");
+    }
+    {  // only the target is near the pilot, and the gun flickers
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {50000, 0, 0}, {1, 1, 0}, {200, 0, 0}}};
+        s.step(w, 1.0);
+        s.live[0] = {jet, 2, false, {50000, 0, 0}};
+        expect(s.step(w, 1.1).empty(), "gun watch: ... and a far gun heard by its target goes on being heard");
+    }
+    {  // a send that fails
+        GunWatch w;
+        WatchedGuns s;
+        s.live = {{jet, 2, true, {100, 0, 0}}};
+        s.queue = false;
+        s.step(w, 1.0);
+        s.queue = true;
+        auto r = s.step(w, 1.1);
+        expect(r.size() == 1 && r[0].firing == 1, "gun watch: a start that was not sent goes out at the next step");
+        s.live.clear();
+        s.queue = false;
+        s.step(w, 1.2);
+        s.queue = true;
+        r = s.step(w, 1.3);
+        expect(r.size() == 1 && r[0].firing == 0 && s.step(w, 1.4).empty(), "gun watch: a stop that was not sent is not lost");
+    }
+    {
+        GunWatch w;
+        WatchedGuns s;
+        w.full_list(s.send());
+        expect(s.parts.size() == 1 && s.parts[0].first.empty() && s.parts[0].second == kGunFullList,
+               "gun watch: the full list without a firing gun is one empty part");
+        // 80 guns of two jets; room for 80
+        GunWatch many{GunLimits{20000.0, 80, 0.1, 0.2}};
+        for (int i = 0; i < 80; ++i)
+            s.live.push_back({{1, static_cast<uint16_t>(i / 40), 0}, static_cast<uint8_t>(i % 40), true, {100, 0, 0}});
+        s.live.push_back({jet, 0, false, {100, 0, 0}});
+        s.step(many, 1.0);
+        s.parts.clear();
+        many.full_list(s.send());
+        std::set<int> guns;
+        for (const GunStateRec& x : s.records())
+            if (x.firing) guns.insert(x.shooter_a * 40 + x.gun);
+        expect(s.parts.size() == 2 && s.records().size() == 80 && guns.size() == 80 && s.parts[0].second == kGunFullList &&
+                   s.parts[1].second == 0,
+               "gun watch: the full list has each firing gun once, the flag on the first part only");
+        s.parts.clear();
+        many.forget();
+        const bool silent = s.parts.empty();
+        many.full_list(s.send());
+        expect(silent && s.records().empty(), "gun watch: with nobody joined the guns are forgotten without a message");
+        expect(s.step(many, 1.05).size() == 80, "gun watch: ... and the next joiner's step sends them again at once");
+    }
+    {  // counts: 3 guns, room for 1, one far away
+        GunWatch w{GunLimits{20000.0, 1, 0.1, 0.2}};
+        WatchedGuns s;
+        s.live = {{{1, 1, 0}, 0, true, {100, 0, 0}}, {{1, 2, 0}, 0, true, {200, 0, 0}}, {{1, 3, 0}, 0, true, {30000, 0, 0}}};
+        s.step(w, 1.0);
+        s.step(w, 1.1);
+        GunCounts c = w.counts();
+        expect(c.peak == 2 && c.over_limit == 1 && c.out_of_range == 1,
+               "gun watch: counts: 2 in range at once; one gun over the limit and one out of range, once a burst");
+        s.live[1].firing = s.live[2].firing = false;
+        s.step(w, 1.2);
+        s.step(w, 1.3);
+        s.live[1].firing = s.live[2].firing = true;
+        s.step(w, 1.4);
+        c = w.counts();
+        expect(c.peak == 2 && c.over_limit == 2 && c.out_of_range == 2, "gun watch: counts: a new burst counts again");
+        w.forget();
+        c = w.counts();
+        expect(c.peak == 2 && c.over_limit == 2 && c.out_of_range == 2, "gun watch: counts stay when the last pilot leaves");
+        w.reset();
+        c = w.counts();
+        s.parts.clear();
+        w.full_list(s.send());
+        expect(c.peak == 0 && c.over_limit == 0 && c.out_of_range == 0 && s.records().empty(),
+               "gun watch: a second mission starts with no gun held and its counts at 0");
+        expect(s.step(w, 0.05).size() == 1, "gun watch: ... and reads at once");
+    }
+    {  // the joined PC's table; flight 9 is a player's jet
+        HeldGuns h;
+        const auto player = [](const ObjKey& k) { return k.kind == 1 && k.a == 9; };
+        const auto all = [&] {
+            std::map<uint16_t, std::vector<int>> v;
+            int visits = 0;
+            h.each([&](const ObjKey& k, const uint8_t* guns, size_t n) {
+                ++visits;
+                v[k.a].assign(guns, guns + n);
+            });
+            if (visits != static_cast<int>(v.size())) v[0xffff] = {};
+            return v;
+        };
+        using Held = std::map<uint16_t, std::vector<int>>;
+        expect(h.empty() && all().empty(), "held guns: none at first");
+        const GunStateRec starts[] = {{1, 3, 1, 7, 1, 1, 4, 2}, {1, 3, 1, 2, 1, 0, 0, 0}, {2, 12, 3, 0, 1, 0, 0, 0}};
+        h.apply(0, starts, 3, player);
+        expect(!h.empty() && all() == Held{{3, {2, 7}}, {12, {0}}},
+               "held guns: each shooter is given once with its firing guns, ascending");
+        expect(h.target({1, 3, 1}, 7) == ObjKey{1, 4, 2} && h.target({1, 3, 1}, 2) == ObjKey{} &&
+                   h.target({1, 8, 0}, 0) == ObjKey{},
+               "held guns: a gun's target is held");
+        const GunStateRec change[] = {{1, 3, 1, 2, 0, 0, 0, 0}, {2, 12, 3, 0, 0, 0, 0, 0}, {1, 3, 1, 7, 1, 2, 5, 6}};
+        h.apply(0, change, 3, player);
+        expect(all() == Held{{3, {7}}} && h.target({1, 3, 1}, 7) == ObjKey{2, 5, 6},
+               "held guns: a gun that stops is gone, a new target replaces the old");
+        const GunStateRec mine[] = {{1, 9, 0, 1, 1, 0, 0, 0}, {2, 9, 0, 1, 1, 0, 0, 0}};
+        h.apply(0, mine, 2, player);
+        expect(all() == Held{{3, {7}}, {9, {1}}} && h.refused() == 1 && h.target({1, 9, 0}, 1) == ObjKey{},
+               "held guns: a player's jet as shooter is refused and counted");
+        const GunStateRec full[] = {{2, 20, 0, 4, 1, 0, 0, 0}, {1, 9, 1, 0, 1, 0, 0, 0}};
+        h.apply(kGunFullList, full, 2, player);
+        expect(all() == Held{{20, {4}}} && h.refused() == 2, "held guns: a full list replaces everything");
+        h.apply(kGunFullList, nullptr, 0, player);
+        expect(h.empty() && all().empty(), "held guns: also when it is empty");
+        h.apply(0, starts, 3, player);
+        h.stop({1, 3, 1});
+        expect(all() == Held{{12, {0}}} && h.target({1, 3, 1}, 7) == ObjKey{},
+               "held guns: the guns of a destroyed copy are forgotten");
+        h.clear();
+        expect(h.empty() && all().empty(), "held guns: clear forgets all");
+    }
+    {  // through the real cores
+        HostCore host;
+        host.start("127.0.0.1", 0, [](const char* l) { tprintf("    [core] %s\n", l); }, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return expect(false, "host core running");
+        host.set_host_time(1000.0);
+        ServeClient c;
+        bool joined = false, sent = false;
+        uint8_t slot = 0;
+        uint32_t gen = 0;
+        const ObjKey ai{1, 3, 1}, late{1, 4, 0}, old{1, 5, 0}, own{1, 1, 0};
+        const auto player = [&](const ObjKey& k) { return k == own; };
+        HeldGuns held;
+        const GunStateRec before{old.kind, old.a, old.b, 1, 1, 0, 0, 0};
+        held.apply(0, &before, 1, player);
+        int starts = 0, stops = 0, messages = 0;
+        std::vector<std::vector<std::pair<ObjKey, std::vector<int>>>> after;
+        expect(c.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && messages < 4;) {
+            HostEvent ev[16];
+            const size_t n = host.poll(ev, 16);
+            for (size_t i = 0; i < n; ++i) {
+                const HostEvent& e = ev[i];
+                MsgType t{};
+                if (e.kind != HostEvent::Message || peek_type(e.data, e.len, t) != Status::Ok || t != MsgType::Hello) continue;
+                host.set_welcomed(e.slot, e.gen, true);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(e.slot + 1);
+                w.host_game_time = 1000.0;
+                uint8_t b[sizeof(w)];
+                host.send(e.slot, e.gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+                joined = true;
+                slot = e.slot;
+                gen = e.gen;
+            }
+            c.step();
+            if (joined && !sent && !c.welcomes.empty()) {
+                GunWatch w;
+                WatchedGuns s;
+                uint8_t b[1024];
+                const auto wire = [&](const std::vector<std::pair<std::vector<GunStateRec>, uint8_t>>& parts) {
+                    for (const auto& [r, flags] : parts)
+                        host.send_world(slot, gen, b, encode_gun_states(r.data(), r.size(), flags, b, sizeof(b)), true);
+                };
+                s.live = {{ai, 2, false, {100, 0, 0}}};
+                for (int i = 0; i < 30; ++i) {  // on, off, on, off for 2 s, then off
+                    s.live[0].firing = i < 20 && i % 2 == 0;
+                    s.step(w, 1.0 + i * 0.1);
+                    wire(s.parts);
+                }
+                // This gun's start is not put on the wire: only the full list tells the joiner.
+                s.live = {{late, 0, true, {100, 0, 0}}};
+                s.step(w, 10.0);
+                s.parts.clear();
+                w.full_list(s.send());
+                wire(s.parts);
+                const GunStateRec mine{own.kind, own.a, own.b, 0, 1, 0, 0, 0};
+                wire({{{mine}, 0}});
+                sent = true;
+            }
+            WorldPacket wp[8];
+            const size_t k = c.core.poll_world(wp, 8);
+            for (size_t i = 0; i < k; ++i) {
+                GunStatesHead h{};
+                const GunStateRec* r = nullptr;
+                if (decode_gun_states(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
+                for (size_t j = 0; messages < 2 && j < h.count; ++j) ++(r[j].firing ? starts : stops);
+                ++messages;
+                held.apply(h.flags, r, h.count, player);
+                after.emplace_back();
+                held.each([&](const ObjKey& key, const uint8_t* guns, size_t count) {
+                    after.back().push_back({key, {guns, guns + count}});
+                });
+                std::sort(after.back().begin(), after.back().end(),
+                          [](const auto& a, const auto& b) { return key_id(a.first) < key_id(b.first); });
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        using Table = std::vector<std::pair<ObjKey, std::vector<int>>>;
+        expect(joined && messages == 4 && starts == 1 && stops == 1 && after[0] == Table{{ai, {2}}, {old, {1}}} &&
+                   after[1] == Table{{old, {1}}},
+               "loopback: an AI gun that flickers on the host starts once and stops once on the joined PC");
+        expect(messages == 4 && after[2] == Table{{late, {0}}},
+               "loopback: the full list leaves the firing gun held and the old one gone");
+        expect(messages == 4 && after[3] == Table{{late, {0}}} && held.refused() == 1,
+               "loopback: a player's jet as shooter is refused on the joined PC");
+        c.core.stop();
+        host.stop();
+    }
+}
+
 void bot_serve_tests() {
     tprintf("bot --serve: the synthetic host, with ClientCore as the client\n");
     {  // --radar-mode: on with the client's seat as target, then off, again and again
@@ -14024,7 +14464,7 @@ void jet_controls_tests() {
 void jet_anim_tests() {
     tprintf("jet animation inputs (JetAnim, v7)\n");
     expect(kVersion >= 7 && sizeof(JetAnimMsg) == 22 && static_cast<uint8_t>(WorldType::JetAnim) == 42 &&
-               kWorldTypeLast == 53,
+               kWorldTypeLast == 54,
            "JetAnim is world type 42, 22 bytes");
     const float nan = std::numeric_limits<float>::quiet_NaN();
     expect(axis_to_wire(0.0f) == 0 && axis_to_wire(1.0f) == 127 && axis_to_wire(-1.0f) == -127 &&
@@ -14078,8 +14518,8 @@ void jet_frame_tests() {
     tprintf("JetFrame (v9)\n");
     constexpr double kPi = 3.14159265358979323846;
     expect(sizeof(JetFrame) == 50 && kJetFrameWire == 54 && static_cast<uint8_t>(WorldType::JetFrame) == 43 &&
-               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 53,
-           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50, RadarStates 51 and MissilePath 53 follow)");
+               static_cast<uint8_t>(WorldType::PeerFrames) == 44 && kWorldTypeLast == 54,
+           "jetframe_size: 50 bytes after the header, world type 43; PeerFrames 44 (WorldKeyTable 45; RouteEdit 47, WorldEnd 48, BuildingHit 49, LogEntry 50, RadarStates 51, MissilePath 53 and GunStates 54 follow)");
     StateMsg s{};
     s.client_id = 3;
     s.seq = 0x12345;
@@ -17020,7 +17460,7 @@ void world_end_tests() {
            "world_end_roundtrip: 13 bytes, type 48, the fields survive");
     WorldEndMsg s{};
     expect(n > 0 && decode(b, n - 1, s) != Status::Ok, "world_end_short: one byte short is not Ok");
-    expect(kWorldTypeLast == 53 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; MissilePath, 53, is the last");
+    expect(kWorldTypeLast == 54 && static_cast<uint8_t>(WorldType::WorldEnd) == 48, "world_end_type_last: WorldEnd is 48; GunStates, 54, is the last");
 }
 
 // Through the real cores: a client's building hit reaches the host's game thread stamped with its peer, and the host's
@@ -17259,7 +17699,7 @@ void building_wire_tests() {
     static_assert(sizeof(LogEntryMsg) == 42);
     const size_t ne = encode(e, b, sizeof(b));
     LogEntryMsg q{};
-    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 53 && decode(b, ne, q) == Status::Ok &&
+    expect(ne == 42 && peek_world_type(b, ne) == 50 && kWorldTypeLast == 54 && decode(b, ne, q) == Status::Ok &&
                q.event == 2 && q.shooter_kind == 1 && q.shooter_a == 0x0102 && q.shooter_b == 3 && q.victim_kind == 3 &&
                q.victim_a == 0x0405 && q.victim_b == 6 && q.weapon_kind == 2 && q.gun_id == 0x0708 &&
                !std::strcmp(q.weapon, "M61A1"),
@@ -21492,7 +21932,7 @@ void route_edit_codec_tests() {
     e.before = {rflight(11, 0, {rwp(1, 1)})};
     const size_t n = encode(e, b, sizeof(b));
     RouteEdit back;
-    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 53 && n > 0 && peek_world_type(b, n) == 47 &&
+    expect(static_cast<uint8_t>(WorldType::RouteEdit) == 47 && kWorldTypeLast == 54 && n > 0 && peek_world_type(b, n) == 47 &&
                decode(b, n, back) == Status::Ok && back.mission_id == e.mission_id && back.seq == 7 && back.base_seq == 4 &&
                back.origin == 0x55u && back.epoch == 3 && back.kind == RouteKind::Undo && back.undoes == 5 &&
                back.author == "BRAVO" && back.summary == e.summary && back.before.size() == 1 && back.after.size() == 2 &&
@@ -28324,6 +28764,7 @@ const Group kGroups[] = {
     LZ_GROUP(ai_launch_tests, 1, 0),
     LZ_GROUP(bot_base_tests, 6, 0),
     LZ_GROUP(radar_state_tests, 2, 0),
+    LZ_GROUP(gun_state_tests, 2, 0),
     LZ_GROUP(bot_serve_tests, 16, 0),
     LZ_GROUP(stream_tests, 1, 0),
     LZ_GROUP(acmi_tests, 1, 0),
