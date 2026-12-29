@@ -16,6 +16,7 @@ The reverse-engineering and test tools, and what each is for.
 | `tools/test/flight_log.py` | Fails on lines in `lazysf2.log` that mean a multiplayer flight tested nothing: refused keys, dropped states, refused radars, errors, and with `--bot-options` a bot jet that slept. |
 | `tools/test/flight_compare.py` | Contact sheets of a `botflight.ps1` run, and what looks or sounds different while the bot's switch is on. |
 | `tools/test/acmi_jitter.py` | Lists the aircraft in a Tacview recording, or measures how smoothly given aircraft move (jumps over 15 g per minute). For remote-jet jitter (see `net-triage`). No input, no game. |
+| `tools/close_ticket.py` | Closes a ticket and lists the lines of open milestones that name it (see `issue-tracker.md`). |
 | `tools/gen_winmm_proxy.py` | Regenerates `src/proxy/winmm.def` and `winmm_exports.inc` from the system `winmm.dll`. |
 
 **Gotcha:** Ghidra's `.bat` breaks on `(x86)` in a path, so import the game through a junction whose path has no parentheses.

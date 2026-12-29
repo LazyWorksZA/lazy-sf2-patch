@@ -90,7 +90,7 @@ Rules from there that a change elsewhere can break:
 Procedures live in `.claude/skills/*/SKILL.md`, in the open Agent Skills format (a folder with a `SKILL.md`: YAML `name` and `description`, then plain markdown). Any agent or person can read them. They follow the rules in this file.
 
 - `live-test`: build, install, drive and check a build against the real game, including Tacview and network runs.
-- `review-task`: review a branch or task with a fresh-context reviewer and run the fix loop. Use it wherever another skill calls for a code review.
+- `review-task`: review a branch or task with a fresh-context reviewer and run the fix loop.
 - `net-triage`: read a multiplayer problem from the players' logs and the host's Tacview recording.
 - `net-repro`: reproduce a network bug on one PC (latency relay test, the bot, the game against the bot) before fixing it.
 - `cut-release`: the release checklist, from release branch to tagged GitHub release.
@@ -113,6 +113,7 @@ Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `d
   - **New features** for the next version: branch off `release-X.Y`, and merge back into it.
   - **Fixes for the production version:** branch off `master`. Merge the fix into `master` (for a patch release) and also into `release-X.Y`, so the next version keeps it.
   - Do each piece of work on its own branch and commit there. **Never commit to `master` or a release branch directly.** Merge and push **only when the user explicitly says so**. Don't open pull requests.
+- **Code review: run the `review-task` skill**, also when another skill (such as `implement`) names its own `code-review`.
 - Delete branches after they are merged.
 - **Images go through Git LFS.** `docs/images/*.jpg` and `*.png` are tracked by LFS (`.gitattributes`). Run `git lfs install` once per clone. Add a new image type or folder to `.gitattributes` with `git lfs track` before you commit it.
 - **Scripts that contain Windows paths go in a file.** Write the script to a file, then run it. Don't inline it in a shell heredoc or a quoted `-Command` string: backslashes get mangled (`\\` collapses, `\L` turns into something else). The same applies to Python that edits paths.
