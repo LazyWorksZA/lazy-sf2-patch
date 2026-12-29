@@ -48,9 +48,15 @@ class FlightLog(unittest.TestCase):
         self.assertEqual(len(self.problems("1 [1] radar state: G 014.00 mode 3 at A 000.01: REFUSED (its class is not one we know)")), 1)
 
     def test_gun_refused(self):
-        for line in ("1 [1] gun states: A 003.01 fires 1 guns: REFUSED (no fixed gun there; this jet's are 17, 18)",
-                     "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (it is a player's jet)"):
-            self.assertEqual(self.problems(line), [line])
+        line = "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (no fixed gun there; this jet's are 17, 18)"
+        self.assertEqual(self.problems(line), [line])
+
+    def test_gun_of_a_players_jet_refused(self):
+        # A pilot can come back to their jet just as the host orders its guns: only a bot's order for that jet is a wrong setup.
+        line = "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (it is a player's jet)"
+        self.assertEqual(self.problems(line), [])
+        self.assertEqual(flight_log.problems(line, options="--gun-fire A,3,1,18"), [line])
+        self.assertEqual(flight_log.problems(line, options="--gun-fire A,3,11,18 --gun-fire A,2,0,4"), [])
 
     def test_gun_set(self):
         self.assertEqual(self.problems("1 [1] gun states: A 003.01 fires 2 guns: set"), [])
@@ -59,17 +65,17 @@ class FlightLog(unittest.TestCase):
         self.assertEqual(len(self.problems("1 [1] ERR something")), 1)
 
     def test_bot_jet_asleep(self):
-        found = flight_log.problems(GOOD, bot_jet=True)
+        found = flight_log.problems(GOOD, options="--jet ab")
         self.assertEqual(len(found), 1)
         self.assertIn("asleep", found[0])
 
     def test_bot_jet_awake(self):
         line = '1 [1] net: remote 0 "BOTHOST": first State shown (snap, 218 m from where the avatar was placed)\n'
-        self.assertEqual(flight_log.problems(GOOD + line, bot_jet=True), [])
+        self.assertEqual(flight_log.problems(GOOD + line, options="--jet ab"), [])
 
     def test_first_state_received_is_not_shown(self):
         line = '1 [1] net: remote 0 "BOTHOST": first State, seq 1, age 24 ms\n'
-        self.assertEqual(len(flight_log.problems(GOOD + line, bot_jet=True)), 1)
+        self.assertEqual(len(flight_log.problems(GOOD + line, options="--jet ab")), 1)
 
     def test_options_that_use_the_bot_jet(self):
         for options in ("--jet ab", "--jet-lock HOLD", "--launch AIM-7E,1,A,0,1,20",
@@ -84,7 +90,7 @@ class FlightLog(unittest.TestCase):
 
     def test_warns_before_the_flight(self):
         hit = "--launch AA-2,1,A,0,0,14 --launch-shooter A,1,0,1,2,3 --launch-hit 600,0"
-        for options, warns in ((hit, True), (hit + " --world-event awake,A,6,1,1", False), ("--radar-mode P,71,39,3", False)):
+        for options, warns in ((hit, True), ("", False), (hit + " --world-event awake,A,6,1,1", False), ("--radar-mode P,71,39,3", False)):
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
                 self.assertEqual(flight_log.main(["--bot-options=" + options]), 0, options)

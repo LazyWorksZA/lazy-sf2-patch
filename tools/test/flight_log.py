@@ -12,6 +12,8 @@ KEYS = re.compile(r'world: key table \d+ from the host: (\d+) of (\d+) keys matc
 OTHER_MISSION = re.compile(r'world: key table \d+ from the host is for mission .* not ours')
 STREAM = re.compile(r'world: stream: 0 states applied, (.*)')
 REFUSED = re.compile(r'(?:radar state|gun states): .*: REFUSED')
+# A pilot who comes back to their jet just as the host orders its guns is normal; a bot's order for that jet is a wrong setup.
+PLAYERS_GUN = re.compile(r"gun states: (\w) (\d+)\.(\d+) .*: REFUSED \(it is a player's jet\)")
 ERROR = re.compile(r'\bERR\b')
 SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
 ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "
@@ -21,7 +23,10 @@ NOT_WOKEN = ("warning: these options use the bot's jet and none wakes it (--worl
 BOT_OPTIONS = '--bot-options='
 
 
-def is_problem(line):
+def is_problem(line, options=''):
+    jet = PLAYERS_GUN.search(line)
+    if jet:
+        return f'--gun-fire {jet[1]},{int(jet[2])},{int(jet[3])},' in options
     keys = KEYS.search(line)
     if keys:
         return keys[1] != keys[2]
@@ -36,19 +41,19 @@ def uses_bot_jet(options):
     return bool({'--jet', '--jet-lock', '--launch-hit'} & set(words)) or ('--launch' in words and '--launch-shooter' not in words)
 
 
-def problems(text, bot_jet=False):
-    found = [line for line in text.splitlines() if is_problem(line)]
-    if bot_jet and not SHOWN.search(text):
+def problems(text, options=''):
+    found = [line for line in text.splitlines() if is_problem(line, options)]
+    if uses_bot_jet(options) and not SHOWN.search(text):
         found.insert(0, ASLEEP)
     return found
 
 
 def main(args):
     paths = [a for a in args if not a.startswith(BOT_OPTIONS)]
-    options = [a[len(BOT_OPTIONS):] for a in args if a.startswith(BOT_OPTIONS)]
-    bot_jet = any(uses_bot_jet(o) for o in options)
-    if options and not paths:
-        if bot_jet and not any(' awake,A,' in o for o in options):
+    given = [a[len(BOT_OPTIONS):] for a in args if a.startswith(BOT_OPTIONS)]
+    options = ' '.join(given)
+    if given and not paths:
+        if uses_bot_jet(options) and ' awake,A,' not in options:
             print(NOT_WOKEN)
         return 0
     if not paths:
@@ -57,7 +62,7 @@ def main(args):
     bad = False
     for path in paths:
         with open(path, encoding='utf-8', errors='replace') as fh:
-            found = problems(fh.read(), bot_jet)
+            found = problems(fh.read(), options)
         print(f'{path}: {len(found)} problem(s)' if found else f'{path}: ok')
         for line in found[:10]:
             print('  ' + line[:200])

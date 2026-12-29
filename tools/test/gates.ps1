@@ -5,7 +5,7 @@
 .DESCRIPTION
   Expects build\Release (run .\build.ps1 first), except with -SkipSlow. Every check runs, also after a failure. Each prints one
   line (name, ok or FAILED, seconds); the output of a failed check follows its line. The checks: no real user path in a tracked
-  text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, project-objects, the self-test of net-tests-loop) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
+  text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, botflight-lib, project-objects, the self-test of net-tests-loop) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
   multiplayer objects, lazysf2-net-tests and the installer helper tests.
 
 .PARAMETER Retry
@@ -58,15 +58,18 @@ try {
     Invoke-Check 'test_mp_hooks.py' { python -I tools/test/test_mp_hooks.py }
     Invoke-Check 'test_catx_pack.py' { python -I tools/test/test_catx_pack.py }
     Invoke-Check 'test_flight_log.py' { python -I tools/test/test_flight_log.py }
+    Invoke-Check 'test_flight_compare.py' { python -I tools/test/test_flight_compare.py }
     Invoke-Check 'test_break_check.py' { python -I tools/test/test_break_check.py }
     Invoke-Check 'test_close_ticket.py' { python -I tools/test/test_close_ticket.py }
     Invoke-Check 'test_pre_push.py' { python -I tools/test/test_pre_push.py }
     Invoke-Check 'test_game_state.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_game_state.ps1') }
+    Invoke-Check 'test_botflight_lib.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_botflight_lib.ps1') }
     Invoke-Check 'test_project_objects.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_project_objects.ps1') }
     Invoke-Check 'net-tests-loop self-test' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'net-tests-loop.ps1') -SelfTest }
     if (-not $SkipSlow) {
         $imports = Join-Path $PSScriptRoot 'check-imports.ps1'
         $tests = Join-Path $release 'tools\lazysf2-net-tests.exe'
+        Invoke-Check 'test_land.py' { python -I tools/test/test_land.py }
         Invoke-Check 'test_lobby_cat.py' { python -I tools/test/test_lobby_cat.py }
         Invoke-Check 'imports of the netcode DLL' { & $pwsh -NoProfile -File $imports (Join-Path $release 'net\LazySF2PatchNet.dll') }
         Invoke-Check 'imports of winmm.dll' { & $pwsh -NoProfile -File $imports (Join-Path $release 'winmm.dll') -Forbid ws2_32.dll }

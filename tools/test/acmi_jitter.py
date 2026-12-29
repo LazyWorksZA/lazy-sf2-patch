@@ -19,7 +19,8 @@ def read_acmi(path):
     if zipfile.is_zipfile(path):
         z = zipfile.ZipFile(path)
         return z.read(z.namelist()[0]).decode('utf-8-sig', errors='replace')
-    return open(path, encoding='utf-8-sig', errors='replace').read()
+    with open(path, encoding='utf-8-sig', errors='replace') as fh:
+        return fh.read()
 
 
 def parse(text):
