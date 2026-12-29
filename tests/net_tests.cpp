@@ -18897,15 +18897,20 @@ void missile_path_loopback_tests() {
 
         // Pilot 2 says where the host's missile and an unknown one are.
         const int before = g.shown[1][0].follow;
-        for (const LaunchId id : {LaunchId{1, 1}, LaunchId{9, 9}}) {
-            const MissilePathRec r = path_rec(id, {g.now_of(2), {9e5, 9e5, 0}, {}}, g.now_of(2));
-            uint8_t b[kPathToHostBytes];
-            const size_t n = encode_missile_path(path_ms(g.now_of(2)), &r, 1, b, sizeof(b));
-            g.client[1].core.send_world(b, n, true);  // the wrong channel: dropped before the check
-            for (int i = 0; i < 3; ++i) g.client[1].core.send_world(b, n, false);  // one may be lost
+        int sent = 0;
+        for (; sent < 50 && (sent < 6 || g.refused < 2); sent += 2) {  // some are lost or come out of order
+            for (const LaunchId id : {LaunchId{1, 1}, LaunchId{9, 9}}) {
+                const MissilePathRec r = path_rec(id, {g.now_of(2), {9e5, 9e5, 0}, {}}, g.now_of(2));
+                uint8_t b[kPathToHostBytes];
+                const size_t n = encode_missile_path(path_ms(g.now_of(2)), &r, 1, b, sizeof(b));
+                if (!sent) g.client[1].core.send_world(b, n, true);  // the wrong channel: dropped before the check
+                g.client[1].core.send_world(b, n, false);
+            }
+            g.until(0.2, [] { return false; });
         }
-        g.until(0.6, [] { return false; });
-        expect(g.refused >= 2 && g.refused <= 6 && g.shown[1][0].follow > before && g.shown[1][0].worst < 3.0,
+        tprintf("    refused %d of %d states, the copy followed %d steps more, %.2f m off at most\n", g.refused, sent,
+                g.shown[1][0].follow - before, g.shown[1][0].worst);
+        expect(g.refused >= 2 && g.refused <= sent && g.shown[1][0].follow > before && g.shown[1][0].worst < 3.0,
                "missile path loopback: a path from a PC that does not fly the missile is refused and not passed on");
         g.silent_from = 0;
         g.until(1.6, [] { return false; });
@@ -19113,6 +19118,15 @@ void missile_path_target_loopback_tests() {
             }
         return false;
     });
+    const auto hits_ended = [&] {
+        for (const auto& copies : g.shown)
+            for (const PathNet::Copy& c : copies)
+                if (c.target.wide <= 20.0 && !c.ended) return false;
+        return true;
+    };
+    const bool late = !hits_ended();  // an end that is lost twice takes over a second more
+    g.until(8.0, hits_ended);
+    if (late) tprintf("    an end came after the 2.8 s\n");
     bool all_ended = true, all_waited = true, missed_go_on = true;
     for (int pc = 0; pc < 3; ++pc)
         for (const PathNet::Copy& c : g.shown[pc]) {
@@ -19125,6 +19139,8 @@ void missile_path_target_loopback_tests() {
             away = (std::max)(away, c.wait_far);
             all_ended = all_ended && c.ended;
             all_waited = all_waited && c.waits > 3;
+            tprintf("    PC %d, launch %u/%u: waited %d steps, let go %d, lost %d, followed %d steps, %s\n", pc, c.id.peer, c.id.seq,
+                    c.waits, c.let_go, c.lost, c.follow, c.ended ? "ended" : "NOT ended");
         }
     tprintf("    150 ms to a target: at most %.2f m past the closest point before the end, %.1f m from the target while waiting; "
             "after a miss %.2f m off the real path\n", past, away, miss_over);
@@ -28479,7 +28495,7 @@ void runner_logic_tests() {
 
 int usage() {
     std::printf("usage: lazysf2-net-tests [--serial | --group <text> | --list | --jobs <n>]\n"
-                "  no argument: the groups run in several child processes at once; --serial: all in this process;\n"
+                "  no argument: the groups run in several child processes at once; --serial: all in this process (as with --group);\n"
                 "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6).\n"
                 "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n");
     return 2;
@@ -28488,6 +28504,7 @@ int usage() {
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);  // a crash still shows the last test reached
     size_t jobs = 6;
+    bool serial = false;
     std::vector<size_t> all;
     for (size_t i = 0; i < kGroupCount; ++i)
         if (!(kGroups[i].flags & kOptIn)) all.push_back(i);
@@ -28504,7 +28521,7 @@ int main(int argc, char** argv) {
                 std::printf("%-48s ~%2d s%s%s\n", g.name, g.est_s, g.flags & kAlone ? "  alone" : "", g.flags & kOptIn ? "  only by name" : "");
             return 0;
         } else if (a == "--serial") {
-            return run_serial(all);
+            serial = true;
         } else if (a == "--group" && has_next) {
             const std::string text = argv[i + 1];
             std::vector<size_t> ids;
@@ -28528,5 +28545,5 @@ int main(int argc, char** argv) {
             return usage();
         }
     }
-    return run_parallel(jobs);
+    return serial ? run_serial(all) : run_parallel(jobs);
 }
