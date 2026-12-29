@@ -37,6 +37,7 @@ inline bool lz_break(int k) {
 #pragma warning(pop)
 #endif
 '''
+COMMENT_OR_STRING = re.compile(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
 LABEL = re.compile(rb'(?:^|[;{}])\s*(?:case\b|[A-Za-z_]\w*\s*:(?!:))')
 BOM = b'\xef\xbb\xbf'
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
@@ -76,7 +77,7 @@ def switched(breaks):
     files = {}
     for k, item in enumerate(breaks, 1):
         original, old, new = located(item)
-        if old.rstrip().endswith(b';') and LABEL.search(old):
+        if old.rstrip().endswith(b';') and LABEL.search(COMMENT_OR_STRING.sub(b' ', old)):
             raise SystemExit(f"{item['name']}: a label in its old text would jump past the switch; leave the label out")
         start = original.index(old)
         files.setdefault(item['file'], (original, {}))[1].setdefault((start, start + len(old)), []).append((k, new))

@@ -237,15 +237,17 @@ class BreakCheck(unittest.TestCase):
         self.assertIn(b'(return a - b;\r\n})', self.builds[1])
 
     def test_one_build_refuses_a_label(self):
-        for label in ('case 1:', 'default:', 'again:'):
+        for label in ('case 1:', 'default:', 'again:', '// why\n case 1:', '/* why */ case 1:'):
             bc.write(self.file, b'x; ' + label.encode() + b' return 5;\n')
             for old in (label + ' return 5;', 'x; ' + label + ' return 5;'):
                 with self.assertRaises(SystemExit):
                     self.run_one_build(('label', old, ''))
         self.assertEqual(self.builds, [])
-        bc.write(self.file, b'y = std::max(a ? b : c, 1);\n')
-        self.run_one_build(('no label', 'y = std::max(a ? b : c, 1);', ''))
-        self.assertEqual(len(self.builds), 3)
+        for line in ('y = std::max(a ? b : c, 1);', 'LOG("lost; peer: %d", id);', 'f();  // then; so: g();'):
+            self.builds = []
+            bc.write(self.file, line.encode())
+            self.run_one_build(('no label', line, ''))
+            self.assertEqual(len(self.builds), 3)
 
     def test_one_build_stops_if_a_check_is_missing_while_the_breaks_are_off(self):
         def test(on=0):
