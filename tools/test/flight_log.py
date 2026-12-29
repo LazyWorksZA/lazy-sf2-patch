@@ -2,7 +2,8 @@
 aircraft or radars, the mod logged an error, or the bot's jet slept. Exit code 1 if there are any.
 
 Run: python -I tools/test/flight_log.py [--bot-options="<the bot's options>"] <lazysf2.log> [more logs]
-With --bot-options that use the bot's own jet (--jet, --jet-lock, or --launch without --launch-shooter), the jet must have been awake.
+With --bot-options that use the bot's own jet (--jet, --jet-lock, --launch-hit, or --launch without --launch-shooter), the jet must
+have been awake. Without a log it checks only the options, before a flight: a warning if nothing in them wakes that jet.
 """
 import re
 import sys
@@ -15,6 +16,8 @@ ERROR = re.compile(r'\bERR\b')
 SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
 ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "
           'Wake it with --world-event, see docs/agents/bot.md')
+NOT_WOKEN = ("warning: these options use the bot's jet and none wakes it (--world-event awake,A,SLOT,MEMBER,1). In a flight that "
+             'starts later it sleeps, see docs/agents/bot.md')
 BOT_OPTIONS = '--bot-options='
 
 
@@ -30,7 +33,7 @@ def is_problem(line):
 
 def uses_bot_jet(options):
     words = options.split()
-    return '--jet' in words or '--jet-lock' in words or ('--launch' in words and '--launch-shooter' not in words)
+    return bool({'--jet', '--jet-lock', '--launch-hit'} & set(words)) or ('--launch' in words and '--launch-shooter' not in words)
 
 
 def problems(text, bot_jet=False):
@@ -42,7 +45,12 @@ def problems(text, bot_jet=False):
 
 def main(args):
     paths = [a for a in args if not a.startswith(BOT_OPTIONS)]
-    bot_jet = any(uses_bot_jet(a[len(BOT_OPTIONS):]) for a in args if a.startswith(BOT_OPTIONS))
+    options = [a[len(BOT_OPTIONS):] for a in args if a.startswith(BOT_OPTIONS)]
+    bot_jet = any(uses_bot_jet(o) for o in options)
+    if options and not paths:
+        if bot_jet and not any(' awake,A,' in o for o in options):
+            print(NOT_WOKEN)
+        return 0
     if not paths:
         print(__doc__)
         return 2
