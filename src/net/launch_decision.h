@@ -1,13 +1,18 @@
 #pragma once
-// The host's one decision about a player's launch: who flies the real missile, and which client does not get the launch.
+// Who flies the real missile of a launch, and which client does not get the launch: the host's one decision for a
+// player's launch, and the rule it shares with the AI's.
 #include <cstdint>
 #include <optional>
 
-#include "net/ai_launch_logic.h"
 #include "net/missile_path.h"
 #include "net/world_proto.h"
 
 namespace LazyWorks::SF2Patch::net {
+
+/// <summary>Whether a client gets a guided launch, the AI's or a player's: not a pilot who is away (paused) and whose own
+/// jet it is aimed at. The host's missile stays live then, and that PC would fly a second one when the pilot is
+/// back.</summary>
+inline bool launch_goes_to(bool guided, bool at_its_jet, bool away) { return !(guided && at_its_jet && away); }
 
 /// <summary>Client slots, -1 none: the one whose avatar the target is, and the one whose own jet it is. A parked client
 /// has no avatar, but the jet is still theirs.</summary>
