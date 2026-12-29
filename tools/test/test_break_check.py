@@ -183,6 +183,76 @@ class BreakCheck(unittest.TestCase):
             self.run_one_build(('one', 'return a', 'return b'), ('two', 'a + b', 'a - b'))
         self.assertEqual(self.builds, [])
 
+    def second_file(self):
+        """A second file, and one break in each file; the second file's name in another spelling."""
+        other = os.path.join(os.path.dirname(self.file), 'two.h')
+        bc.write(other, b'return x;\n')
+        spelled = os.path.join(os.path.dirname(self.file), '.', 'two.h')
+        return other, [{'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'},
+                       {'name': 'y', 'file': other, 'old': 'return x;', 'new': 'return y;'},
+                       {'name': 'z', 'file': spelled, 'old': 'x', 'new': 'z'}]
+
+    def test_one_build_in_two_files_stopped_during_a_break(self):
+        other, items = self.second_file()
+        seen = []
+
+        def stop(on=0):
+            if on == 2:
+                for file in (self.file, other):
+                    with open(file, 'rb') as f, open(file + bc.BACKUP, 'rb') as b:
+                        seen.append((f.read(), b.read()))
+                raise KeyboardInterrupt
+            return GREEN
+        with self.assertRaises(KeyboardInterrupt):
+            bc.run(items, 'sum:', self.fake_build, stop, self.lines.append, one_build=True)
+        self.assertIn(b'(lz_break(1) ? (a - b)', seen[0][0])
+        self.assertIn(b'if (lz_break(2)) { return y; }', seen[1][0])
+        self.assertIn(b'(lz_break(3) ? (z) : (x))', seen[1][0])  # one file, in two spellings
+        self.assertEqual([b for _, b in seen], [self.original, b'return x;\n'])
+        self.assertEqual(self.read(), self.original)
+        with open(other, 'rb') as f:
+            self.assertEqual(f.read(), b'return x;\n')
+        self.assertEqual([f for f in os.listdir(os.path.dirname(self.file)) if f.endswith(bc.BACKUP)], [])
+        self.assertEqual(self.relaxed, [False, True, False])
+
+    def test_a_file_that_cannot_be_restored_does_not_keep_the_others_broken(self):
+        other, items = self.second_file()
+        real = bc.write
+
+        def write(path, data):
+            if os.path.basename(path) == 'sum.h' and data == self.original:
+                raise PermissionError(path)
+            real(path, data)
+        self.addCleanup(setattr, bc, 'write', real)
+        bc.write = write
+        with self.assertRaises(PermissionError):
+            bc.run(items, 'sum:', self.fake_build, lambda on=0: GREEN, self.lines.append, one_build=True)
+        with open(other, 'rb') as f:
+            self.assertEqual(f.read(), b'return x;\n')
+        self.assertFalse(os.path.exists(other + bc.BACKUP))
+        self.assertTrue(os.path.exists(self.file + bc.BACKUP))
+
+    def test_one_build_over_two_lines_of_a_crlf_file(self):
+        self.run_one_build(('body', 'return a + b;\n}', 'return a - b;\n}'), ('minus', 'a + b', 'a - b'))
+        self.assertIn(b'(return a - b;\r\n})', self.builds[1])
+
+    def test_one_build_refuses_a_label(self):
+        for label in ('case 1:', 'default:', 'again:'):
+            bc.write(self.file, b'x; ' + label.encode() + b' return 5;\n')
+            for old in (label + ' return 5;', 'x; ' + label + ' return 5;'):
+                with self.assertRaises(SystemExit):
+                    self.run_one_build(('label', old, ''))
+        self.assertEqual(self.builds, [])
+        bc.write(self.file, b'y = std::max(a ? b : c, 1);\n')
+        self.run_one_build(('no label', 'y = std::max(a ? b : c, 1);', ''))
+        self.assertEqual(len(self.builds), 3)
+
+    def test_one_build_stops_if_a_check_is_missing_while_the_breaks_are_off(self):
+        def test(on=0):
+            return GREEN.replace('  [ok] sum: none\n', '') if b'lz_break' in self.read() else GREEN
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('minus', 'a + b', 'a - b'), test=test)
+
     def test_one_build_stops_if_a_break_acts_while_it_is_off(self):
         def test(on=0):  # as when the text was only a part of an expression
             return GREEN.replace('[ok] sum: none', '[FAIL] sum: none  {g}') if b'lz_break' in self.read() else GREEN

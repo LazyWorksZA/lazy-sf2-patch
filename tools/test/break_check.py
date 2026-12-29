@@ -11,8 +11,9 @@ break built and turned a check red, and every check went red at least once.
 --one-build is for many breaks: it puts them all into one build, each behind a switch, and runs the group once per
 break. Each old and new must then be a whole expression, or whole statements that end in ";" (new may be empty) and
 declare nothing that later code uses. The old text of a break may be that of another one, or inside it; two may not
-cross. It stops if the breaks do not build together, or if they turn a check red while they are off. It does not suit
-code that is evaluated at compile time.
+cross. It stops if the breaks do not build together, or if the checks differ while they are off. It does not suit code
+that is evaluated at compile time. Two things to look out for: an old and a new of different types become one type (give
+new a cast to the type of old), and after an "if" without braces, old may be only one statement.
 """
 import argparse
 import contextlib
@@ -36,6 +37,7 @@ inline bool lz_break(int k) {
 #pragma warning(pop)
 #endif
 '''
+LABEL = re.compile(rb'(?:^|[;{}])\s*(?:case\b|[A-Za-z_]\w*\s*:(?!:))')
 BOM = b'\xef\xbb\xbf'
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
@@ -74,6 +76,8 @@ def switched(breaks):
     files = {}
     for k, item in enumerate(breaks, 1):
         original, old, new = located(item)
+        if old.rstrip().endswith(b';') and LABEL.search(old):
+            raise SystemExit(f"{item['name']}: a label in its old text would jump past the switch; leave the label out")
         start = original.index(old)
         files.setdefault(item['file'], (original, {}))[1].setdefault((start, start + len(old)), []).append((k, new))
     result = {}
@@ -115,10 +119,16 @@ def changed_files(files):
             write(file, changed)
         yield
     finally:
+        failed = None
         for file, (original, _) in files.items():
-            write(file, original)
-            if os.path.exists(file + BACKUP):
-                os.remove(file + BACKUP)
+            try:
+                write(file, original)
+                if os.path.exists(file + BACKUP):
+                    os.remove(file + BACKUP)
+            except OSError as e:  # its backup stays
+                failed = e
+        if failed:
+            raise failed
 
 
 def one_at_a_time(breaks, build, test):
@@ -130,13 +140,12 @@ def one_at_a_time(breaks, build, test):
         yield item, error, output
 
 
-def in_one_build(files, breaks, build, test):
-    """As one_at_a_time, from one build of files, which switched() made."""
+def in_one_build(files, breaks, before, build, test):
+    """As one_at_a_time, from one build of files, which switched() made. before: the checks of the unbroken code."""
     with changed_files(files):
         if error := build(True):
             raise SystemExit('the breaks do not build together:\n' + error)
-        off = checks_of(test(), '')
-        if off is None or off[1]:
+        if checks_of(test(), '') != before:
             raise SystemExit('the breaks change the code also while they are off: give whole expressions or statements')
         for k, item in enumerate(breaks, 1):
             yield item, '', test(k)
@@ -145,6 +154,7 @@ def in_one_build(files, breaks, build, test):
 def run(breaks, text, build, test, say, one_build=False):
     """build(relaxed) gives the build's error text, '' if it built (relaxed: warnings are not errors); test() gives the
     test program's output, and test(k) its output with break k of a one-build run on."""
+    breaks = [dict(item, file=os.path.normcase(os.path.realpath(item['file']))) for item in breaks]
     for item in breaks:
         if os.path.exists(item['file'] + BACKUP):
             raise SystemExit(f"an earlier run was killed: put {item['file']}{BACKUP} back over the file, or delete it")
@@ -159,7 +169,7 @@ def run(breaks, text, build, test, say, one_build=False):
     if not never:
         raise SystemExit(f"no check contains '{text}'")
     good = True
-    results = in_one_build(files, breaks, build, test) if one_build else one_at_a_time(breaks, build, test)
+    results = in_one_build(files, breaks, before, build, test) if one_build else one_at_a_time(breaks, build, test)
     try:
         for item, error, output in results:
             result = checks_of(output, text)
@@ -204,8 +214,9 @@ def main():
         item['file'] = os.path.join(REPO, item['file'])
 
     # cl adds _CL_ after its own options, so an unused parameter in broken code does not stop the build.
+    # A function that no longer returns (C4715) is an error there: what it gives is undefined.
     # Only for the broken builds: the last build compiles the same files again, with warnings as errors.
-    relaxed_env = dict(os.environ, _CL_='/WX-')
+    relaxed_env = dict(os.environ, _CL_='/WX- /we4715')
     release = os.path.join(REPO, 'build', 'Release')
 
     def build(relaxed):
