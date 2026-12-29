@@ -24,11 +24,12 @@ def lines_naming(milestones, ticket):
 
 def close(ticket, comment, gh, say):
     """gh(*args) runs the GitHub CLI and gives its output; it raises if that fails."""
+    milestones = json.loads(gh('api', f'repos/{REPO}/milestones?state=open&per_page=100'))  # first: a failure changes nothing
     if comment:
         gh('issue', 'comment', str(ticket), '-R', REPO, '--body-file', comment)
     gh('issue', 'close', str(ticket), '-R', REPO)
     say(f'closed #{ticket}')
-    found = lines_naming(json.loads(gh('api', f'repos/{REPO}/milestones?state=open&per_page=100')), ticket)
+    found = lines_naming(milestones, ticket)
     say('these milestone lines name it:' if found else 'no open milestone names it')
     last = None
     for number, title, i, line in found:

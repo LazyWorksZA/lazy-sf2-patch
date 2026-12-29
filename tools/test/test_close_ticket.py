@@ -43,7 +43,7 @@ class Close(unittest.TestCase):
 
         def gh(*args):
             calls.append(args)
-            if fail and args[:2] == fail:
+            if fail and args[:len(fail)] == fail:
                 raise SystemExit('gh failed')
             return '[{"number": 2, "title": "Second", "description": "- #57 tests"}]' if args[0] == 'api' else ''
 
@@ -63,6 +63,9 @@ class Close(unittest.TestCase):
 
     def test_stays_open_if_the_comment_fails(self):
         self.assertEqual(self.run_close('status.md', ('issue', 'comment')), ([('issue', 'comment')], ['stopped']))
+
+    def test_nothing_changes_if_the_milestones_cannot_be_read(self):
+        self.assertEqual(self.run_close('status.md', ('api',)), ([], ['stopped']))
 
 
 if __name__ == '__main__':
