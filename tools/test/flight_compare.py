@@ -4,7 +4,8 @@
   onoff   <out folder> <runs> <png> [--box ...] [--every 10 --on 5]  mean picture with the bot's switch on, off, and the difference
   sound   <out folder> <runs> [--every 10 --on 5]                    the frequencies that are louder with the switch on
   rounds  <out folder> <runs> [--every 10 --on 5]                    gun rounds of each shooter with the switch on and off, from the
-                                                                     Tacview recordings in <out folder>/tacview
+                                                                     Tacview recordings in <out folder>/tacview (they hold
+                                                                     tracers only: a gun without them shows no rounds)
   record  <wav> <seconds>                                            records what the PC plays (botflight.ps1 calls it)
 
 <runs> is a comma-separated list of run names. The switch is on from 10, 20, ... s, for --on seconds, as with lazysf2-bot
@@ -117,11 +118,21 @@ def sound(a):
 
 def recording(folder, run):
     """The text of the run's recording, and how many seconds after the Welcome it starts."""
+    # A recording belongs to the run with the nearest Welcome: a run without one must not take its neighbour's.
+    logs = glob.glob(glob.escape(folder) + '/lazysf2-*.log')
+    welcomes = {}
+    for name in (os.path.basename(p)[len('lazysf2-'):-len('.log')] for p in logs):
+        try:
+            welcomes[name] = welcome_time(folder, name)
+        except TypeError:   # a failed flight, without a Welcome
+            pass
     welcome, found = welcome_time(folder, run), []
     for path in glob.glob(glob.escape(folder) + '/tacview/*.acmi'):
         text = read_acmi(path)
         start = datetime.datetime.strptime(re.search(r'ReferenceTime=([^,\n]*)Z', text)[1] + '+0000', '%Y-%m-%dT%H:%M:%S%z')
-        found.append(((clock(start.astimezone().strftime('%H:%M:%S.%f')) - welcome).total_seconds(), text))
+        local = clock(start.astimezone().strftime('%H:%M:%S.%f'))
+        if min(welcomes, key=lambda r: abs((local - welcomes[r]).total_seconds())) == run:
+            found.append(((local - welcome).total_seconds(), text))
     lag, text = min(found, key=lambda f: abs(f[0]), default=(None, None))
     if lag is None or abs(lag) > 120:
         raise SystemExit(f'{run}: no Tacview recording that starts near its Welcome')

@@ -66,7 +66,7 @@ $options = Join-Path $saved 'Options.ini'
 $tacview = Join-Path $saved 'Tacview'
 $password = 'test'
 $script:bot = $null
-$gameStarted = $false
+$gameId = 0   # the process id of the game that this script started
 $stateSaved = $false
 
 Add-Type @'
@@ -123,11 +123,16 @@ function Stop-BotHost {
     if ($script:bot -and -not $script:bot.HasExited) { $script:bot.Kill(); [void]$script:bot.WaitForExit(5000) }
     $script:bot = $null
 }
+function Get-GameId { [int](Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1).Id }
 function Stop-Game([string]$Name) {
-    Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
-    & $drive stop | Out-Null
-    Start-Sleep 5
-    $script:gameStarted = $false
+    $running = Get-GameId
+    if ($running -and $running -ne $gameId) { $script:gameId = 0; throw 'the game that runs now is not the one this script started: left alone' }
+    if ($running) {
+        Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
+        & $drive stop | Out-Null
+        Start-Sleep 5
+    }
+    $script:gameId = 0
     Copy-Item $log "$Out\lazysf2-$Name.log"
 }
 
@@ -179,8 +184,7 @@ try {
     Set-Option OtherOptions LobbyAddress '127.0.0.1'
     foreach ($f in $flights) {
         Start-BotHost $f.Name $f.Files $f.Extra
-        $gameStarted = $true
-        & $drive start | Out-Null
+        Start-OwnGame -Start { & $drive start } -CurrentId { Get-GameId } -Id ([ref]$gameId)
         & $drive goto -Screen multiplayer | Out-Null
         Wait-Log 'lobby: connect screen opened' 60
         $mark = (Get-Item $log).Length
@@ -216,17 +220,21 @@ try {
 } catch {
     $failed = $true
     "FAILED: $_ $($_.ScriptStackTrace)"
-    if ($gameStarted) { try { Save-Shot 'failed' } catch { "no screenshot: $_" } }
+    if ($gameId) { try { Save-Shot 'failed' } catch { "no screenshot: $_" } }
 } finally {
-    Stop-BotHost
-    if ($gameStarted) { try { Stop-Game 'failed' } catch { "the game did not stop: $_" } }
+    # Every step runs, whatever happens to the others: the player's state must come back and the lease must go.
+    $steps = [ordered]@{ 'stop the bot' = { Stop-BotHost } }
+    if ($gameId) { $steps['stop the game'] = { Stop-Game 'failed' } }
     if ($stateSaved) {
-        New-Item -ItemType Directory -Force "$Out\tacview" | Out-Null
-        Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
-            ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
-        & $state restore -From "$Out\state" | Select-Object -Last 4
+        $steps['keep the recordings'] = {
+            New-Item -ItemType Directory -Force "$Out\tacview" | Out-Null
+            Get-ChildItem $tacview -File -ErrorAction SilentlyContinue | Where-Object Name -NotIn $before |
+                ForEach-Object { Move-Item -LiteralPath $_.FullName "$Out\tacview\" }
+        }
+        $steps['restore the state (game-state.ps1 restore)'] = { & $state restore -From "$Out\state" | Select-Object -Last 4 }
     }
-    if ($ours -and $Lease) { & $queue.Release }
+    if ($ours -and $Lease) { $steps['release the lease'] = { & $queue.Release } }
+    Invoke-EachStep $steps -Failed ([ref]$failed)
 }
 $flown = @($flights | Where-Object { Test-Path "$Out\lazysf2-$($_.Name).log" })
 if ($flown) { 'compare the shots, rounds and sound with:'; Get-CompareCommands -Out $Out -Flights $flown -Sound:([bool]$SoundPython) }

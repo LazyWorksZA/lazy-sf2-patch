@@ -56,6 +56,7 @@ class FlightLog(unittest.TestCase):
         line = "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (it is a player's jet)"
         self.assertEqual(self.problems(line), [])
         self.assertEqual(flight_log.problems(line, options="--gun-fire A,3,1,18"), [line])
+        self.assertEqual(flight_log.problems(line, options="--gun-fire A,003,01,18"), [line])
         self.assertEqual(flight_log.problems(line, options="--gun-fire A,3,11,18 --gun-fire A,2,0,4"), [])
 
     def test_gun_set(self):

@@ -95,6 +95,22 @@ class Land(unittest.TestCase):
         self.assertEqual(self.git('rev-parse', 'rel^{tree}'), self.git('rev-parse', 'topic^{tree}'))
         self.assertTrue(os.path.exists(os.path.join(self.main, 'other.txt')) and os.path.exists(os.path.join(self.main, 'topic.txt')))
 
+    def test_stops_when_there_is_nothing_to_land(self):
+        self.git('reset', '-q', '--hard', 'rel', cwd=self.work)
+        self.assert_stopped('topic has no commits that rel lacks', [])
+
+    def test_stops_on_an_empty_message(self):
+        with open(self.message, 'w', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assert_stopped('the message file is empty', [])
+
+    def test_a_failed_merge_leaves_the_release_checkout_clean(self):
+        self.write('.git/hooks/commit-msg', '#!/bin/sh\n! grep -q "what it does" "$1"\n')
+        os.chmod(os.path.join(self.main, '.git', 'hooks', 'commit-msg'), 0o755)
+        self.assert_stopped('the merge into rel failed', ['build', 'gates'])
+        self.assertEqual(self.git('status', '--porcelain'), '')
+        self.assertFalse(os.path.exists(os.path.join(self.main, '.git', 'MERGE_HEAD')))
+
     def test_stops_when_a_gate_fails(self):
         self.write('tools/test/gates.ps1', f"Add-Content '{self.ran}' 'gates'; 'net tests FAILED'; exit 1", self.work)
         self.commit('break a gate', self.work)

@@ -26,7 +26,8 @@ BOT_OPTIONS = '--bot-options='
 def is_problem(line, options=''):
     jet = PLAYERS_GUN.search(line)
     if jet:
-        return f'--gun-fire {jet[1]},{int(jet[2])},{int(jet[3])},' in options
+        aimed = re.findall(r'--gun-fire[ =](\w),(\d+),(\d+),', options)
+        return (jet[1], int(jet[2]), int(jet[3])) in [(k, int(a), int(b)) for k, a, b in aimed]
     keys = KEYS.search(line)
     if keys:
         return keys[1] != keys[2]

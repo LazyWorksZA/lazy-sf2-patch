@@ -35,3 +35,23 @@ function Get-CompareCommands {
     if ($guns) { "$tool rounds `"$Out`" $guns" }
     if ($Sound) { "$tool sound `"$Out`" $switched" }
 }
+
+# Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was
+# running already: that one is the user's, and the clean-up must leave it alone.
+function Start-OwnGame {
+    param([Parameter(Mandatory)] [scriptblock]$Start, [Parameter(Mandatory)] [scriptblock]$CurrentId, [Parameter(Mandatory)] [ref]$Id)
+    $Id.Value = 0
+    try { & $Start | Out-Null } catch {
+        if ("$_" -notmatch 'already running') { $Id.Value = [int](& $CurrentId) }
+        throw
+    }
+    $Id.Value = [int](& $CurrentId)
+}
+
+# Runs every step of an ordered name-to-scriptblock table, also after one that fails; names each failure and sets $Failed.
+function Invoke-EachStep {
+    param([Parameter(Mandatory)] $Steps, [Parameter(Mandatory)] [ref]$Failed)
+    foreach ($name in $Steps.Keys) {
+        try { & $Steps[$name] } catch { $Failed.Value = $true; "FAILED: ${name}: $_" }
+    }
+}

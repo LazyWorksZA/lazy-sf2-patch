@@ -60,6 +60,18 @@ class Rounds(unittest.TestCase):
     def test_takes_the_recording_of_the_run(self):
         self.assertIn('1 on, 0 off, 0 near a change; by second: 12:1', self.rounds(bullet(1, 13), others=(-4, 4)))
 
+    def test_does_not_take_the_recording_of_another_run(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(d + '/tacview')
+            for run, seconds in (('m1', -90), ('m2', 1)):
+                welcome = (START + datetime.timedelta(seconds=seconds)).astimezone().strftime('%H:%M:%S.000')
+                with open(f'{d}/lazysf2-{run}.log', 'w', encoding='utf-8') as fh:
+                    fh.write(welcome + ' [1] world: join: welcomed into mission 0x00000001; we fly seat 1\n')
+            with open(d + '/tacview/SF2.txt.acmi', 'w', encoding='utf-8') as fh:
+                fh.write(f'0,ReferenceTime={START:%Y-%m-%dT%H:%M:%SZ}\n#0\n{MIG}\n' + bullet(1, 13))
+            with self.assertRaisesRegex(SystemExit, 'm1: no Tacview recording'):
+                flight_compare.main(['rounds', d, 'm1'])
+
     def test_no_recording_of_the_run(self):
         with tempfile.TemporaryDirectory() as d:
             with open(d + '/lazysf2-m1.log', 'w', encoding='utf-8') as fh:

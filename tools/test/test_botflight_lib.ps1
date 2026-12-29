@@ -46,5 +46,29 @@ Assert-That ($got[-1] -eq 'python tools/test/flight_compare.py sound "C:\s" a') 
 $got = @(Get-CompareCommands -Out 'C:\s' -Flights (New-Flight c '--launch X') -Sound)
 Assert-That (($got -join '|') -eq 'python tools/test/flight_compare.py sheet "C:\s" c "C:\s\sheet.png"') "a run without a switch: $($got -join ' | ')"
 
+# The game is ours only when our start did it: a user's game must never be stopped.
+$refusal = "a game is already running (pid 7, started now); close it, or pass -Force"
+Assert-That ((Get-Content -Raw (Join-Path $PSScriptRoot 'sf2drive.ps1')) -match 'throw "a game is already running') 'sf2drive.ps1 still refuses with this text'
+$id = 5; $err = ''
+try { Start-OwnGame -Start { throw $refusal } -CurrentId { 7 } -Id ([ref]$id) } catch { $err = "$_" }
+Assert-That ($id -eq 0 -and $err -match 'already running') "a refused start: the game is not ours: $id, $err"
+$id = 0; $err = ''
+try { Start-OwnGame -Start { throw 'no window' } -CurrentId { 8 } -Id ([ref]$id) } catch { $err = "$_" }
+Assert-That ($id -eq 8 -and $err -match 'no window') "a start that fails later: the game is ours: $id, $err"
+$id = 0
+Start-OwnGame -Start { } -CurrentId { 9 } -Id ([ref]$id)
+Assert-That ($id -eq 9) "a good start: $id"
+
+# The clean-up runs every step, also after one that fails.
+$script:did = [System.Collections.Generic.List[string]]::new()
+$bad = $false
+$said = @(Invoke-EachStep ([ordered]@{ one = { $script:did.Add('1') }; two = { throw 'locked' }; three = { $script:did.Add('3') } }) -Failed ([ref]$bad))
+Assert-That (($script:did -join ',') -eq '1,3') "every step runs: $($script:did -join ',')"
+Assert-That (($said -join '|') -eq 'FAILED: two: locked') "the failed step is named: $($said -join '|')"
+$flag = $false; [void](Invoke-EachStep ([ordered]@{ a = { throw 'x' } }) -Failed ([ref]$flag))
+Assert-That $flag 'a failed step sets the flag'
+$flag = $false; [void](Invoke-EachStep ([ordered]@{ a = { 'fine' } }) -Failed ([ref]$flag))
+Assert-That (-not $flag) 'no failed step, no flag'
+
 if ($script:failures) { Write-Host "$($script:failures) FAILED"; exit 1 }
 Write-Host 'ALL PASSED'

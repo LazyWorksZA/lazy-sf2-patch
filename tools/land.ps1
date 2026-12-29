@@ -25,6 +25,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $MessageFile = (Resolve-Path -LiteralPath $MessageFile).Path
+if (-not "$(Get-Content -Raw -LiteralPath $MessageFile)".Trim()) { Write-Host 'STOPPED: the message file is empty'; exit 1 }
 $pwsh = (Get-Process -Id $PID).Path
 
 function Stop-Here([string]$Why) { Write-Host "STOPPED: $Why"; exit 1 }
@@ -56,6 +57,8 @@ if (-not $target) { Stop-Here "$Into is not checked out in any worktree" }
 Assert-Clean $repo
 Assert-Clean $target
 Assert-Pushed
+git -C $repo merge-base --is-ancestor HEAD $Into
+if (-not $LASTEXITCODE) { Stop-Here "$branch has no commits that $Into lacks" }
 
 git -C $repo merge --no-edit $Into | Out-Host
 if ($LASTEXITCODE) {
@@ -83,7 +86,10 @@ if ($LASTEXITCODE) { Stop-Here "$Into moved during the gates; run this again" }
 if ((git -C $repo rev-parse HEAD) -ne $tested) { Stop-Here "$branch moved during the gates; run this again" }
 if ((git -C $target branch --show-current) -ne $Into) { Stop-Here "$Into is no longer checked out in $target" }
 git -C $target merge --no-ff $tested -F $MessageFile | Select-Object -Last 1 | Out-Host
-if ($LASTEXITCODE) { Stop-Here "the merge into $Into failed, see $target" }
+if ($LASTEXITCODE) {
+    git -C $target merge --abort
+    Stop-Here "the merge into $Into failed"
+}
 git -C $target push origin $Into
 if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
 git -C $target log --oneline -1
