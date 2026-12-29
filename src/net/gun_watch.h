@@ -158,16 +158,18 @@ private:
 /// <summary>A joined PC's guns that fire, as the host last reported them.</summary>
 class HeldGuns {
 public:
-    /// <summary>One GunStates message; bool is_player(const ObjKey&): a player's jet fires on its own, so it is refused.
-    /// </summary>
+    /// <summary>One GunStates message; bool is_player(const ObjKey&): a player's jet fires on its own, so a start
+    /// for it is refused. A stop always counts: a pilot can have taken the jet since the start.</summary>
     template <class IsPlayer>
     void apply(uint8_t flags, const GunStateRec* r, size_t n, IsPlayer is_player) {
         if (flags & kGunFullList) clear();
         for (size_t i = 0; i < n; ++i) {
             const ObjKey key{r[i].shooter_kind, r[i].shooter_a, r[i].shooter_b};
-            if (is_player(key)) {
-                ++refused_;
-            } else if (r[i].firing) {
+            if (r[i].firing) {
+                if (is_player(key)) {
+                    ++refused_;
+                    continue;
+                }
                 Shooter& s = held_[key_id(key)];
                 s.key = key;
                 s.guns[r[i].gun] = {r[i].target_kind, r[i].target_a, r[i].target_b};

@@ -11089,6 +11089,14 @@ void gun_state_tests() {
         h.apply(0, mine, 2, player);
         expect(all() == Held{{3, {7}}, {9, {1}}} && h.refused() == 1 && h.target({1, 9, 0}, 1) == ObjKey{},
                "held guns: a player's jet as shooter is refused and counted");
+        {
+            HeldGuns kept;
+            const GunStateRec on{1, 7, 1, 17, 1, 0, 0, 0}, off{1, 7, 1, 17, 0, 0, 0, 0};
+            kept.apply(0, &on, 1, [](const ObjKey&) { return false; });
+            kept.apply(0, &off, 1, [](const ObjKey&) { return true; });
+            expect(kept.empty() && kept.refused() == 0,
+                   "held guns: a stop counts also when a pilot has taken that jet since the start");
+        }
         const GunStateRec full[] = {{2, 20, 0, 4, 1, 0, 0, 0}, {1, 9, 1, 0, 1, 0, 0, 0}};
         h.apply(kGunFullList, full, 2, player);
         expect(all() == Held{{20, {4}}} && h.refused() == 2, "held guns: a full list replaces everything");

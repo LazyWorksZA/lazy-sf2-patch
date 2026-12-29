@@ -62,6 +62,7 @@ void host_object(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
 
 net::HeldGuns g_held;
 std::unordered_map<uint64_t, net::ObjKey> g_applied;  // the shooters whose triggers we set
+bool g_all_off = false;  // a full list: the guns of every AI aircraft go off before the held ones are set
 std::unordered_set<uint64_t> g_logged;                // shooter and result
 uint64_t g_shooters_set = 0;
 
@@ -92,7 +93,16 @@ void log_no_gun(const net::ObjKey& shooter, void* obj, size_t n) {
     log_guns(shooter, n, result.c_str());
 }
 
+// The walk leaves out the players' jets.
+void switch_off(uint8_t kind, uint16_t, uint16_t, void* obj, void*) {
+    if (kind == 1) jet_fire_guns(obj, nullptr, 0);
+}
+
 void set_copies() {
+    if (g_all_off) {  // also triggers that our own AI left on before the world was remote
+        g_all_off = false;
+        world_for_each_object(switch_off, nullptr);
+    }
     if (g_held.empty() && g_applied.empty()) return;
     std::unordered_set<uint64_t> held;
     std::vector<net::ObjKey> destroyed;
@@ -176,6 +186,7 @@ void gun_states_apply(const uint8_t* data, size_t len) {
         if (firing && first(shooter, SetGuns::Players)) log_guns(shooter, firing, "REFUSED (it is a player's jet)");
         return true;
     });
+    if (head.flags & net::kGunFullList) g_all_off = true;
     if (world_remote_on()) set_copies();  // else the local AI still runs them: held until it does not
 }
 
@@ -191,6 +202,7 @@ void gun_states_hand_back() {
         }
     g_held.clear();
     g_applied.clear();
+    g_all_off = false;
 }
 
 void gun_states_reset() {
@@ -203,6 +215,7 @@ void gun_states_reset() {
     g_watch.reset();
     g_held.clear();
     g_applied.clear();
+    g_all_off = false;
     g_logged.clear();
     g_starts_sent = g_shooters_set = 0;
 }
