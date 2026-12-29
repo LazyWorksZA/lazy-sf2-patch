@@ -10,6 +10,7 @@
 #include <set>
 #include <atomic>
 #include <map>
+#include <mutex>
 #include <numeric>
 #include <memory>
 #include <chrono>
@@ -9181,8 +9182,21 @@ void bot_formation_tests() {
 
 // --- bot --serve, with ClientCore as the game client ---
 
+std::mutex g_kept_mu;
+std::vector<std::string> g_kept;  // the lines of a run that logs with bot_keep
+void bot_keep(const char* l) {
+    bot_log(l);
+    std::lock_guard<std::mutex> lk(g_kept_mu);
+    g_kept.push_back(l);
+}
+bool kept(const char* text) {
+    std::lock_guard<std::mutex> lk(g_kept_mu);
+    return std::any_of(g_kept.begin(), g_kept.end(), [&](const std::string& l) { return l.find(text) != std::string::npos; });
+}
+
 struct ServeRun {
     bot::ServeConfig cfg;
+    decltype(cfg.log) log = bot_log;
     bot::ServeResult res;
     std::atomic<uint16_t> port{0};
     std::atomic<bool> stop{false}, done{false};
@@ -9192,7 +9206,7 @@ struct ServeRun {
         cfg.password = kTestPassword;
         cfg.port_out = &port;
         cfg.cancel = &stop;
-        cfg.log = bot_log;
+        cfg.log = log;
         th = std::thread([this] {
             res = bot::run_serve(cfg);
             done = true;
@@ -10642,6 +10656,7 @@ void bot_serve_tests() {
         bot::parse_launch("AA-2,1,A,1,0,2.0", &s.cfg.launch);
         bot::parse_launch_shooter("G,12,3,-995000,6000,-997500", &s.cfg.launch);
         bot::parse_launch_path("1.0,300,30,2", &s.cfg.launch_path);
+        s.log = bot_keep;
         if (!s.start()) return expect(false, "bot serve listening (--launch-path)");
         ServeClient c;
         expect(c.core.start("127.0.0.1", s.port, cc_hello(0), cc_client_log, test_auth()), "client start");
@@ -10675,8 +10690,16 @@ void bot_serve_tests() {
             }
             return false;
         });
-        s.finish();
+        c.core.send_world(b, encode_missile_path(static_cast<uint32_t>(launch.host_ms) + 400, &own, 1, b, sizeof(b)), false);
+        serve_run_for(c, 0.2, [] { return false; });
+        MissileEndMsg own_end{};
+        own_end.peer = own_end.seq = 1;
+        uint8_t eb[sizeof(own_end)];
+        c.core.send_world(eb, encode(own_end, eb, sizeof(eb)));
+        serve_run_for(c, 0.2, [] { return false; });
         c.core.stop();
+        for (int i = 0; i < 300 && !kept(" left ("); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        s.finish();
         expect(before >= 9 && states.size() <= 12 && states.size() <= before + 1, "loopback: --launch-path: 10 states a second, for FOR_S");
         bool on_path = !states.empty(), moves = states.size() > 1;
         for (size_t i = 0; i < states.size(); ++i) {
@@ -10693,7 +10716,10 @@ void bot_serve_tests() {
                 moves = moves && std::fabs((p.pos[k] - q.pos[k]) / (p.t - q.t) - 0.5 * (p.vel[k] + q.vel[k])) < 5.0;
         }
         expect(on_path && moves, "loopback: --launch-path: a corkscrew from the launch's place, with its velocity");
-        expect(s.res.paths_rx == 1, "loopback: the bot host counts a client's missile states");
+        expect(s.res.paths_rx == 2, "loopback: the bot host counts a client's missile states");
+        expect(kept("missile end of launch 1.1") && kept("after 2 path states in 0.4 s"),
+               "loopback: ... and says at the missile's end how many came, and over how long");
+        expect(kept(" States, 2 missile states"), "loopback: ... and the total when the client leaves");
     }
     {  // a bot that joins the world counts the ends it is sent
         ServeRun s;
