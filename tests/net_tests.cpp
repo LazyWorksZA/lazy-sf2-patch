@@ -14581,7 +14581,6 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
-/// Records the calls placed_apply makes, in order.
 /// <summary>The memory a damage call's pointers point to; the read of address bad fails.</summary>
 struct FakeMemory {
     uint32_t bad = 0;
@@ -14626,7 +14625,8 @@ struct DamageCall {
     }
 };
 
-/// <summary>Equal within half a step of the wire: 50 J (and the float's own step), 0.5 cm, 0.5 cm^2, 0.025 m/s.</summary>
+/// <summary>Equal within half a step of the wire: 50 J, 0.5 cm, 0.5 cm^2, 0.025 m/s; energy and radius
+/// squared also get a float's own step.</summary>
 bool same_call(const DamageCall& a, const DamageCall& b) {
     const auto near3 = [](const auto (&x)[3], const auto (&y)[3], double tol) {
         for (int i = 0; i < 3; ++i)
@@ -14788,6 +14788,7 @@ void hit_call_tests() {
     }
 }
 
+/// Records the calls placed_apply makes, in order.
 struct FakeStructure {
     bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true, write_ok = true;
     std::string calls;

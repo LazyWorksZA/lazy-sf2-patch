@@ -5,8 +5,8 @@
 
 #include "net/world_proto.h"
 
-// The game's damage call as a HitMsg and back. No game access: see hit_claims.cpp. The arguments of a call, by slot
-// (energy and radius squared are floats, passed as their 32 bits):
+// The game's damage call as a HitMsg and back. No game access: see hit_claims.cpp. See lazy-sf2-recon:
+// network-recon §9.5. The arguments of a call, by slot (energy and radius squared are floats, as their 32 bits):
 //   4 kinetic:  from, to (double[3]), energy, shooter, weapon
 //   5 directed: position (double[3]), energy, radius squared, shooter, weapon, warhead, velocity (float[3]), flag
 //   6 blast:    position (double[3]), energy, radius squared, shooter, weapon, warhead
