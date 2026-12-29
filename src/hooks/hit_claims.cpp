@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "hooks/hit_call_logic.h"
 #include "hooks/hooks.h"
 #include "hooks/world_logic.h"
 #include "log.h"
@@ -38,21 +39,6 @@ net::HitLimits g_limits;
 const net::HitLimits g_store_limits = net::store_limits();
 const net::HitLimits g_guided_limits = net::guided_limits();
 
-float as_float(uint32_t bits) {
-    float f;
-    std::memcpy(&f, &bits, 4);
-    return f;
-}
-uint32_t bits_of(float f) {
-    uint32_t b;
-    std::memcpy(&b, &f, 4);
-    return b;
-}
-uint32_t to_u32(double v, double scale) {
-    if (!(v > 0)) return 0;
-    const double x = v * scale + 0.5;
-    return x >= 4294967295.0 ? 0xffffffffu : static_cast<uint32_t>(x);
-}
 double wall_s() { return static_cast<double>(GetTickCount64()) / 1000.0; }
 
 // A new flight's launches only. Not sim_player_epoch: that also moves when the player's jet is lost.
@@ -103,58 +89,15 @@ bool read_f3(uint32_t p, float out[3]) {
     }
 }
 
-// The damage call's arguments as a message, positions relative to the target at tpos. False if unreadable.
-bool hit_of_call(int slot, const uint32_t* args, const double tpos[3], net::HitMsg* m) {
-    *m = net::HitMsg{};
-    m->slot = static_cast<uint8_t>(slot);
-    if (!net::hit_weapon_to_wire(args[4], &m->weapon)) return false;
-    double p0[3] = {}, p1[3] = {};
-    if (!read_d3(args[0], p0)) return false;
-    if (slot == 4) {
-        if (!read_d3(args[1], p1)) return false;
-        m->energy_100j = net::hit_energy_to_wire(as_float(args[2]));
-        for (int i = 0; i < 3; ++i) m->p1[i] = net::hit_rel_to_wire(p1[i] - tpos[i]);
-    } else {
-        m->energy_100j = net::hit_energy_to_wire(as_float(args[1]));
-        m->radius2 = to_u32(as_float(args[2]), 1.0e4);
-        m->warhead = static_cast<uint8_t>(args[5]);
-        if (slot == 5) {
-            float v[3] = {};
-            if (!read_f3(args[6], v)) return false;
-            for (int i = 0; i < 3; ++i) {
-                const double q = std::round(static_cast<double>(v[i]) * 20.0);
-                m->p1[i] = static_cast<int16_t>(q > 32767 ? 32767 : q < -32768 ? -32768 : q);
-            }
-            m->flag = static_cast<uint8_t>(args[7]);
-        }
-    }
-    for (int i = 0; i < 3; ++i) m->p0[i] = net::hit_rel_to_wire(p0[i] - tpos[i]);
-    return true;
-}
+struct GameMemory {
+    bool read_d3(uint32_t p, double out[3]) const { return hooks::read_d3(p, out); }
+    bool read_f3(uint32_t p, float out[3]) const { return hooks::read_f3(p, out); }
+};
 
-// The message as a damage call on target (at tpos), with shooter as the attacker. 0 done, 1 refused, 2 faulted.
+// The message as a damage call on target. 0 done, 1 refused, 2 faulted.
 int apply_hit(void* target, const double tpos[3], const net::HitMsg& m, uint32_t shooter) {
-    double p0[3], p1[3];
-    float v[3];
-    for (int i = 0; i < 3; ++i) {
-        p0[i] = tpos[i] + net::hit_rel_from_wire(m.p0[i]);
-        p1[i] = tpos[i] + net::hit_rel_from_wire(m.p1[i]);
-        v[i] = static_cast<float>(m.p1[i] / 20.0);
-    }
-    const uint32_t ap0 = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p0));
-    const uint32_t weapon = net::hit_weapon_from_wire(m.weapon);
-    const uint32_t energy = bits_of(static_cast<float>(net::hit_energy_from_wire(m.energy_100j)));
-    const uint32_t r2 = bits_of(static_cast<float>(m.radius2 / 1.0e4));
-    uint32_t args[8] = {};
-    if (m.slot == 4) {
-        const uint32_t a[5] = {ap0, static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p1)), energy, shooter, weapon};
-        std::memcpy(args, a, sizeof(a));
-    } else {
-        const uint32_t a[8] = {ap0, energy, r2, shooter, weapon, m.warhead,
-                               static_cast<uint32_t>(reinterpret_cast<uintptr_t>(v)), m.flag};
-        std::memcpy(args, a, sizeof(a));
-    }
-    return world_damage_call(target, m.slot, args);
+    return hit_to_call(m, tpos, shooter,
+                       [target](int slot, const uint32_t* args) { return world_damage_call(target, slot, args); });
 }
 
 double dist3(const double a[3], const double b[3]) {
@@ -186,7 +129,7 @@ bool hits_on_damage(void* obj, int slot, const uint32_t* args, bool remote) {
     net::HitMsg m;
     if (!world_key_of_object(tid, &m.target_kind, &m.target_a, &m.target_b)) return false;
     const net::HitMsg key = m;
-    if (!hit_of_call(slot, args, tpos, &m)) return false;
+    if (!hit_from_call(slot, args, tpos, GameMemory{}, &m)) return false;
     m.target_kind = key.target_kind;
     m.target_a = key.target_a;
     m.target_b = key.target_b;

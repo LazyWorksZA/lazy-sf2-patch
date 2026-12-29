@@ -10,6 +10,7 @@
 #include <set>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <map>
 #include <mutex>
 #include <numeric>
@@ -167,6 +168,7 @@
 #include "net/cm_logic.h"
 #include "hooks/placed_keys.h"
 #include "hooks/building_logic.h"
+#include "hooks/hit_call_logic.h"
 #include "hooks/kill_log_logic.h"
 #include "hooks/own_blasts.h"
 #include "hooks/remote_wheels_logic.h"
@@ -14579,6 +14581,213 @@ void hit_claim_tests() {
     expect(claims == 3 && s.res.hit_claims_rx == 3, "loopback: the client's hit claims reach the host");
 }
 
+/// <summary>The memory a damage call's pointers point to; the read of address bad fails.</summary>
+struct FakeMemory {
+    uint32_t bad = 0;
+    template <class T>
+    bool read(uint32_t p, T out[3]) const {
+        if (p == bad) return false;
+        std::memcpy(out, reinterpret_cast<const void*>(static_cast<uintptr_t>(p)), 3 * sizeof(T));
+        return true;
+    }
+    bool read_d3(uint32_t p, double out[3]) const { return read(p, out); }
+    bool read_f3(uint32_t p, float out[3]) const { return read(p, out); }
+};
+
+/// <summary>A damage call as the game would see it, copied while the call runs.</summary>
+struct DamageCall {
+    int slot = 0;
+    double from[3] = {}, to[3] = {};  // from: the position of a directed hit or a blast
+    float energy = 0, radius2 = 0, velocity[3] = {};
+    uint32_t shooter = 0, weapon = 0, warhead = 0, flag = 0;
+    int result = 0;
+
+    int operator()(int s, const uint32_t* a) {
+        slot = s;
+        const FakeMemory mem;
+        const auto f = [](uint32_t bits) { return std::bit_cast<float>(bits); };
+        mem.read_d3(a[0], from);
+        shooter = a[3];
+        weapon = a[4];
+        if (s == 4) {
+            mem.read_d3(a[1], to);
+            energy = f(a[2]);
+            return result;
+        }
+        energy = f(a[1]);
+        radius2 = f(a[2]);
+        warhead = a[5];
+        if (s == 5) {
+            mem.read_f3(a[6], velocity);
+            flag = a[7];
+        }
+        return result;
+    }
+};
+
+/// <summary>Equal within half a step of the wire: 50 J, 0.5 cm, 0.5 cm^2, 0.025 m/s; energy and radius
+/// squared also get a float's own step.</summary>
+bool same_call(const DamageCall& a, const DamageCall& b) {
+    const auto near3 = [](const auto (&x)[3], const auto (&y)[3], double tol) {
+        for (int i = 0; i < 3; ++i)
+            if (!(std::fabs(static_cast<double>(x[i]) - static_cast<double>(y[i])) <= tol)) return false;
+        return true;
+    };
+    const double energy_tol = 50.0 + std::fabs(static_cast<double>(a.energy)) * 1.2e-7;
+    return a.slot == b.slot && near3(a.from, b.from, 0.00501) && near3(a.to, b.to, 0.00501) &&
+           std::fabs(static_cast<double>(a.energy) - static_cast<double>(b.energy)) <= energy_tol &&
+           std::fabs(static_cast<double>(a.radius2) - static_cast<double>(b.radius2)) <= 0.0002 &&
+           near3(a.velocity, b.velocity, 0.02501) && a.shooter == b.shooter && a.weapon == b.weapon &&
+           a.warhead == b.warhead && a.flag == b.flag;
+}
+
+void hit_call_tests() {
+    tprintf("a damage call as a hit message, and back\n");
+    using LazyWorks::SF2Patch::hooks::hit_from_call;
+    using LazyWorks::SF2Patch::hooks::hit_to_call;
+    const double target[3] = {1000.0, -2000.0, 300.0};
+    const auto addr = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); };
+    const auto bits = [](float f) { return std::bit_cast<uint32_t>(f); };
+    const auto is3 = [](const int16_t p[3], int x, int y, int z) { return p[0] == x && p[1] == y && p[2] == z; };
+    constexpr uint32_t kShooter = 0x00020007u, kUnused = 0xdeadbeefu;
+
+    // Slot 4: a 250 kJ gun round, gun 12.
+    const double from[3] = {997.0, -1998.75, 300.5}, to[3] = {1000.75, -2002.25, 304.0};
+    const uint32_t kinetic[8] = {addr(from), addr(to), bits(250.0e3f), kShooter, 0xffffu + 12, kUnused, kUnused, kUnused};
+    // Slot 5: 30 MJ within 7.5 m, store 34, warhead 3.
+    const double at[3] = {1002.5, -2001.25, 299.5};
+    const float velocity[3] = {250.0f, -120.5f, 15.25f};
+    const uint32_t directed[8] = {addr(at), bits(30.0e6f), bits(56.25f), kShooter, 34, 3, addr(velocity), 1};
+    // Slot 6: a 152.4 GJ bomb within 42.5 m, store 210, warhead 2. The float nearest to 152.4 GJ is 152,400,003,072 J.
+    const double burst[3] = {988.0, -1993.5, 301.75};
+    const uint32_t blast[8] = {addr(burst), bits(152.4e9f), bits(1806.25f), kShooter, 210, 2, kUnused, kUnused};
+
+    HitMsg gun{}, missile{}, bomb{};
+    expect(hit_from_call(4, kinetic, target, FakeMemory{}, &gun) && gun.slot == 4 && gun.weapon == 12 &&
+               gun.energy_100j == 2500 && gun.radius2 == 0 && is3(gun.p0, -300, 125, 50) && is3(gun.p1, 75, -225, 400) &&
+               gun.warhead == 0 && gun.flag == 0,
+           "hit call: a kinetic hit's from, to, energy and weapon in the message");
+    expect(hit_from_call(5, directed, target, FakeMemory{}, &missile) && missile.slot == 5 && missile.weapon == 0x8022 &&
+               missile.energy_100j == 300000 && missile.radius2 == 562500 && is3(missile.p0, 250, -125, -50) &&
+               is3(missile.p1, 5000, -2410, 305) && missile.warhead == 3 && missile.flag == 1,
+           "hit call: a directed hit's position, energy, radius, weapon, warhead, velocity and flag in the message");
+    expect(hit_from_call(6, blast, target, FakeMemory{}, &bomb) && bomb.slot == 6 && bomb.weapon == 0x80d2 &&
+               bomb.energy_100j == 1524000031u && bomb.radius2 == 18062500 && is3(bomb.p0, -1200, 650, 175) &&
+               is3(bomb.p1, 0, 0, 0) && bomb.warhead == 2 && bomb.flag == 0,
+           "hit call: a 152.4 GJ blast's position, energy, radius, weapon and warhead in the message");
+
+    // Messages with literal fields, so that a mistake made in both directions shows.
+    {
+        HitMsg m{};
+        m.slot = 4;
+        m.weapon = 12;
+        m.energy_100j = 2500;
+        const int16_t p0[3] = {-300, 125, 50}, p1[3] = {75, -225, 400};
+        std::memcpy(m.p0, p0, sizeof(p0));
+        std::memcpy(m.p1, p1, sizeof(p1));
+        const DamageCall want{4, {997.0, -1998.75, 300.5}, {1000.75, -2002.25, 304.0}, 250.0e3f, 0, {}, kShooter, 0x1000b, 0, 0};
+        DamageCall got;
+        hit_to_call(m, target, kShooter, got);
+        expect(same_call(got, want), "hit call: a kinetic message calls slot 4 with its from, to, energy, shooter and weapon");
+    }
+    {
+        HitMsg m{};
+        m.slot = 5;
+        m.weapon = 0x8022;
+        m.energy_100j = 300000;
+        m.radius2 = 562500;
+        const int16_t p0[3] = {250, -125, -50}, p1[3] = {5000, -2410, 305};
+        std::memcpy(m.p0, p0, sizeof(p0));
+        std::memcpy(m.p1, p1, sizeof(p1));
+        m.warhead = 3;
+        m.flag = 1;
+        const DamageCall want{5, {1002.5, -2001.25, 299.5}, {}, 30.0e6f, 56.25f, {250.0f, -120.5f, 15.25f}, kShooter, 34, 3, 1};
+        DamageCall got;
+        hit_to_call(m, target, kShooter, got);
+        expect(same_call(got, want), "hit call: a directed message calls slot 5 with all its eight arguments");
+    }
+    {
+        HitMsg m{};
+        m.slot = 6;
+        m.weapon = 0x80d2;
+        m.energy_100j = 1524000031u;
+        m.radius2 = 18062500;
+        const int16_t p0[3] = {-1200, 650, 175};
+        std::memcpy(m.p0, p0, sizeof(p0));
+        m.warhead = 2;
+        const DamageCall want{6, {988.0, -1993.5, 301.75}, {}, 152.4e9f, 1806.25f, {}, kShooter, 210, 2, 0};
+        DamageCall got;
+        hit_to_call(m, target, kShooter, got);
+        expect(same_call(got, want), "hit call: a blast message calls slot 6 with its position, energy, radius, shooter, weapon and warhead");
+    }
+
+    // There and back, with values between the wire's steps.
+    {
+        const double a[3] = {996.996, -1998.748, 300.503}, b[3] = {1000.747, -2002.254, 304.001};
+        const float v[3] = {251.01f, -119.98f, 14.26f};
+        const uint32_t calls[3][8] = {
+            {addr(a), addr(b), bits(250.03e3f), kShooter, 0xffffu + 12, kUnused, kUnused, kUnused},
+            {addr(a), bits(30.00004e6f), bits(56.2503f), kShooter, 34, 3, addr(v), 1},
+            {addr(b), bits(152.4e9f), bits(1806.3f), kShooter, 210, 2, kUnused, kUnused}};
+        const char* const what[3] = {"hit call: a kinetic hit there and back keeps every argument",
+                                     "hit call: a directed hit there and back keeps every argument",
+                                     "hit call: a 152.4 GJ blast there and back keeps every argument"};
+        for (int i = 0; i < 3; ++i) {
+            DamageCall sent, got;
+            sent(4 + i, calls[i]);
+            HitMsg m{};
+            const bool ok = hit_from_call(4 + i, calls[i], target, FakeMemory{}, &m);
+            hit_to_call(m, target, kShooter, got);
+            expect(ok && same_call(got, sent), what[i]);
+        }
+    }
+
+    {
+        bool passed = true;
+        for (const int result : {0, 1, 2}) {
+            DamageCall c;
+            c.result = result;
+            passed = passed && hit_to_call(bomb, target, kShooter, c) == result;
+        }
+        expect(passed, "hit call: the damage call's result comes back unchanged");
+    }
+
+    {
+        HitMsg m{};
+        bool refused = true;
+        for (const uint32_t weapon : {0x4000u, 0xfffeu, 0x17fffu})
+            for (const auto& call : {kinetic, directed, blast}) {
+                uint32_t a[8];
+                std::memcpy(a, call, sizeof(a));
+                a[4] = weapon;
+                refused = refused && !hit_from_call(call == kinetic ? 4 : call == directed ? 5 : 6, a, target, FakeMemory{}, &m);
+            }
+        expect(refused, "hit call: a weapon id that does not fit the wire gives no message");
+        expect(!hit_from_call(4, kinetic, target, FakeMemory{addr(from)}, &m) &&
+                   !hit_from_call(5, directed, target, FakeMemory{addr(at)}, &m) &&
+                   !hit_from_call(6, blast, target, FakeMemory{addr(burst)}, &m),
+               "hit call: a position that cannot be read gives no message");
+        expect(!hit_from_call(4, kinetic, target, FakeMemory{addr(to)}, &m), "hit call: a kinetic hit's end that cannot be read gives no message");
+        expect(!hit_from_call(5, directed, target, FakeMemory{addr(velocity)}, &m), "hit call: a velocity that cannot be read gives no message");
+    }
+
+    {
+        const float fast[3] = {2000.0f, -2000.0f, 0.0f};
+        uint32_t a[8];
+        std::memcpy(a, directed, sizeof(a));
+        a[2] = bits(1.0e6f);  // 1 km: 10^10 cm^2
+        a[6] = addr(fast);
+        HitMsg m{};
+        expect(hit_from_call(5, a, target, FakeMemory{}, &m) && is3(m.p1, 32767, -32768, 0) && m.radius2 == 0xffffffffu,
+               "hit call: a velocity or radius too large for the wire is clamped");
+        a[2] = bits(-1.0f);
+        const bool negative = hit_from_call(5, a, target, FakeMemory{}, &m) && m.radius2 == 0;
+        a[2] = bits(std::numeric_limits<float>::quiet_NaN());
+        expect(negative && hit_from_call(5, a, target, FakeMemory{}, &m) && m.radius2 == 0,
+               "hit call: a negative radius squared, or none, goes as 0");
+    }
+}
+
 /// Records the calls placed_apply makes, in order.
 struct FakeStructure {
     bool destroy_ok = true, clear_ok = true, refresh_ok = true, building_ok = true, write_ok = true;
@@ -28182,6 +28391,7 @@ const Group kGroups[] = {
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
+    LZ_GROUP(hit_call_tests, 1, 0),
     LZ_GROUP(placed_key_tests, 1, 0),
     LZ_GROUP(building_logic_tests, 1, 0),
     LZ_GROUP(kill_log_tests, 1, 0),
