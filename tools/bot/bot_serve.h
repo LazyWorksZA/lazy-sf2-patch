@@ -87,6 +87,7 @@ struct ServeConfig {
     double radar_lock_hold = 0;
     LaunchEndScript launch_end;    // --launch-end
     LaunchPathScript launch_path;  // --launch-path
+    LaunchHitScript launch_hit;    // --launch-hit
     /// <summary>--hit: a scripted gun hit (HitApply, 20 kJ kinetic) on the key every `every` seconds of host time
     /// from the client's Welcome on, as if the bot's jet (shooter key: its seat in the same slot) had hit it.</summary>
     bool hit = false;
