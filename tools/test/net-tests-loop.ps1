@@ -5,7 +5,7 @@
 .DESCRIPTION
   Runs build\Release\tools\lazysf2-net-tests.exe -Runs times from build\Release, with LAZYSF2_TEST_VERBOSE unset
   (a failed check prints its own context). Saves the full output of each failing run to -Out as run-NN.txt, and
-  prints a table of the checks that failed and how often. Does not touch the game or the desktop.
+  prints a table of the checks that failed and how often; crashes at the same place are one row. Does not touch the game or the desktop.
 
 .EXAMPLE
   .\tools\test\net-tests-loop.ps1 -Runs 10
@@ -24,7 +24,11 @@ $ErrorActionPreference = 'Stop'
 function Read-FailLine([string]$Line) {
     # The runner's own line for a child that crashed, hung or stopped without its closing line.
     if ($Line -match '^\s+- child \((?<names>.*?)\) (?<why>(?:did not start|hung|crashed|ended without|exit code).*)$') {
-        return [pscustomobject]@{ Key = '[runner] child ({0})' -f $Matches.names; Text = $Matches.why; Raw = $Matches.why; Values = @() }
+        $why = $Matches.why
+        $key = '[runner] child ({0})' -f $Matches.names
+        # With a crash report the key is the place: the same crash can come in another child.
+        if ($why -match '; 0x[0-9A-F]+ on (?:the main|another) thread at (?<place>no module, 0x[0-9A-F]+|[^\s,]+)') { $key = '[runner] crash at {0}' -f $Matches.place }
+        return [pscustomobject]@{ Key = $key; Text = $why; Raw = $why; Values = @() }
     }
     if ($Line -notmatch '^\s*\[FAIL\] (?<what>.*?)\s+\{group: (?<group>.*?); (?<where>[^;]+\.\w+:\d+); t=[0-9.]+ s(?:; [^}]*)?\}\s*$') { return $null }
     $what = $Matches.what
@@ -44,9 +48,14 @@ if ($SelfTest) {
         '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s; repeat: --group "lobby_loopback_tests"}',
         '  [ok] fine', '  [ROOT] x (group: a, t=1.0 s)',
         '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line',
-        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line, while running stream_tests')
+        '  - child (bot_loopback_tests, stream_tests) crashed: exit code 0xC0000005, no closing line, while running stream_tests',
+        '  - child (a_tests, b_tests) crashed: exit code 0xC0000005, no closing line, while running a_tests; 0xC0000005 on another thread at lazysf2-net-tests.exe+0x1BE512, writing 0x00000010, stack: ntdll.dll+0x7EF75',
+        '  - child (c_tests) crashed: exit code 0xC0000005, no closing line, while running c_tests; 0xC0000005 on the main thread at lazysf2-net-tests.exe+0x1BE512, writing 0x00000020, stack: ntdll.dll+0x1234',
+        '  - child (c_tests) crashed: exit code 0xC0000005, no closing line, while running c_tests; 0xC0000005 on the main thread at lazysf2-net-tests.exe+0x1BE5, reading 0x00000020',
+        '  - child (c_tests) crashed: exit code 0xC0000005, no closing line, while running c_tests; 0xC0000005 on the main thread at no module, 0x00000000, executing 0x00000000 (cut off)')
     $parsed = @($lines | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ })
-    $ok = ($parsed.Count -eq 5) -and ($parsed[3].Key -eq '[runner] child (bot_loopback_tests, stream_tests)') -and
+    $ok = ($parsed.Count -eq 9) -and ($parsed[5].Key -eq '[runner] crash at lazysf2-net-tests.exe+0x1BE512') -and ($parsed[6].Key -eq $parsed[5].Key) -and
+          ($parsed[7].Key -ne $parsed[5].Key) -and ($parsed[8].Key -eq '[runner] crash at no module, 0x00000000') -and ($parsed[5].Text -like '*while running a_tests; *stack: ntdll.dll+0x7EF75') -and ($parsed[3].Key -eq '[runner] child (bot_loopback_tests, stream_tests)') -and
           ($parsed[4].Key -eq $parsed[3].Key) -and ($parsed[4].Text -eq 'crashed: exit code 0xC0000005, no closing line, while running stream_tests') -and ($parsed[0].Key -eq $parsed[1].Key) -and ($parsed[0].Key -ne $parsed[2].Key) -and
           ($parsed[0].Text -eq $parsed[1].Text) -and ($parsed[1].Values[0] -eq 0.588) -and ($parsed[2].Values.Count -eq 0)
     $parsed | Format-List Key, Text, Values

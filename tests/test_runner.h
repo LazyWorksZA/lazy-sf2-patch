@@ -7,6 +7,7 @@
 //   @@begin <id> <name>  /  @@end <id> <fails> <checks> <secs>   around the output of one group
 //   @@failed <text>  /  @@root <text>                       the failed checks and root causes of the child
 //   @@done <fails> <checks>                                 the closing line: without it the child counts as failed
+//   @@crash <report>                                        written by the crash handler (crash_report.h); the last line that counts
 
 #include <windows.h>
 
@@ -16,6 +17,8 @@
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <istream>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -54,6 +57,7 @@ struct GroupOut {
 struct Transcript {
     std::vector<GroupOut> groups;
     std::vector<std::string> failed, roots;
+    std::string crash;  // the crash report, if there is one
     bool done = false;
     int fails = 0, checks = 0;
 };
@@ -93,7 +97,11 @@ inline Transcript parse_transcript(std::string text) {
         unsigned long long id = 0;
         int f = 0, c = 0;
         double secs = 0;
-        if (starts(line, "@@begin ")) {
+        if (starts(line, "@@crash ")) {
+            t.crash = line.substr(8);
+            if (pos > text.size()) t.crash += t.crash.empty() ? "(cut off)" : " (cut off)";  // the report is written with its newline
+            break;  // the other threads ran on for a moment: what they printed does not count
+        } else if (starts(line, "@@begin ")) {
             num += 8;
             if (next_ull(&id)) {
                 t.groups.push_back({});
@@ -130,6 +138,31 @@ inline Transcript parse_transcript(std::string text) {
     return t;
 }
 
+/// <summary>The function (or data) at `offset` from the start of a module, from the linker's map of it: "<name>+0x<n> (<object
+/// file>)". The name is as the linker has it. Empty if the map has nothing there.</summary>
+inline std::string resolve_in_map(std::istream& map, unsigned long offset) {
+    unsigned long base = 0, best = 0;
+    std::string best_text, line;
+    while (std::getline(map, line)) {
+        if (const char* preferred = " Preferred load address is "; line.find(preferred) == 0) base = std::strtoul(line.c_str() + std::strlen(preferred), nullptr, 16);
+        std::istringstream s(line);
+        std::string where, name, address, rest, object;  // " 0001:001bf480  ?f@@YAXXZ  005c0480 f  x.obj"
+        if (!(s >> where >> name >> address) || where.size() != 13 || where[4] != ':' || address.size() != 8 ||
+            address.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+            continue;
+        while (s >> rest) object = rest;
+        const unsigned long at = std::strtoul(address.c_str(), nullptr, 16);
+        if (at < base || at - base > offset || (at <= best && !best_text.empty())) continue;
+        best = at;
+        best_text = name + "|" + object;
+    }
+    if (best_text.empty()) return {};
+    char plus[24];
+    std::snprintf(plus, sizeof(plus), "+0x%lX", offset - (best - base));
+    const size_t bar = best_text.rfind('|');
+    return best_text.substr(0, bar) + plus + " (" + best_text.substr(bar + 1) + ")";
+}
+
 struct ChildSpec {
     std::wstring cmdline;
     std::wstring dir;  // the child's own folder: TEMP, TMP, LOCALAPPDATA and APPDATA point into it; its output goes to out.txt
@@ -148,6 +181,9 @@ inline std::string while_running(const Transcript& t) {
     return ", while running " + (in_group ? t.groups.back().name : "no group");
 }
 
+/// <summary>"; <crash report>" if the child wrote one.</summary>
+inline std::string crash_details(const Transcript& t) { return t.crash.empty() ? "" : "; " + t.crash; }
+
 /// <summary>Why a child counts as failed, or empty if it ran to its closing line and its exit code agrees with it. Its start is
 /// parsed by tools/test/net-tests-loop.ps1.</summary>
 inline std::string child_problem(const ChildResult& r, const Transcript& t) {
@@ -155,7 +191,11 @@ inline std::string child_problem(const ChildResult& r, const Transcript& t) {
     if (!r.started) return "did not start: " + r.error;
     if (r.timed_out) {
         std::snprintf(buf, sizeof(buf), "hung: no end after %lu s, killed", static_cast<unsigned long>(r.limit_ms / 1000));
-        return buf + while_running(t);
+        return buf + while_running(t) + crash_details(t);
+    }
+    if (!t.crash.empty()) {  // also with exit code 0: the main thread can get to its end while another one reports
+        std::snprintf(buf, sizeof(buf), "crashed: exit code 0x%08lX, %s closing line", static_cast<unsigned long>(r.exit_code), t.done ? "after its" : "no");
+        return buf + while_running(t) + crash_details(t);
     }
     if (!t.done) {
         if (r.exit_code != 0) std::snprintf(buf, sizeof(buf), "crashed: exit code 0x%08lX, no closing line", static_cast<unsigned long>(r.exit_code));
