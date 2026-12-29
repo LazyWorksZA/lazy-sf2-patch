@@ -112,7 +112,7 @@ Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `d
   - **The next version collects on `release-X.Y`** (now `release-1.3`). Its pre-releases (alpha, beta, rc) are built from that branch, and the final release merges it into `master` (see `cut-release`).
   - **New features** for the next version: branch off `release-X.Y`, and merge back into it.
   - **Fixes for the production version:** branch off `master`. Merge the fix into `master` (for a patch release) and also into `release-X.Y`, so the next version keeps it.
-  - Do each piece of work on its own branch and commit there. **Never commit to `master` or a release branch directly.** Merge and push **only when the user explicitly says so**. Don't open pull requests.
+  - Do each piece of work on its own branch and commit there. **Never commit to `master` or a release branch directly.** Merge and push **only when the user explicitly says so**. An OK to merge also covers the push, removing the branch and its worktree, and closing the ticket when `issue-tracker.md` says it can close. Don't open pull requests.
 - **Code review: run the `review-task` skill**, also when another skill (such as `implement`) names its own `code-review`.
 - Delete branches after they are merged.
 - **Images go through Git LFS.** `docs/images/*.jpg` and `*.png` are tracked by LFS (`.gitattributes`). Run `git lfs install` once per clone. Add a new image type or folder to `.gitattributes` with `git lfs track` before you commit it.

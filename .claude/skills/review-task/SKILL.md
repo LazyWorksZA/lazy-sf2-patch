@@ -33,7 +33,9 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
 3. If a wire struct or the meaning of a field changed, check that kVersion's history comment in src/net/protocol.h says so.
 4. If the change lists game classes, vtables or modules, the package must hold the search output that shows the list is complete (`sf2x.py vtables`, in lazy-sf2-recon). Missing output is an Important finding.
 5. For each changelog claim, name the test or live check that shows it. A claim with neither is an Important finding: cut it or test it.
-6. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
+6. For a check, a test or a report, look for an input where it says success after a failure.
+7. Prove a suspected race, hang or crash with a small experiment in <scratch>. The machine is shared: no full builds or test suites.
+8. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
 Do not edit code, commit or merge.
 ```
 
