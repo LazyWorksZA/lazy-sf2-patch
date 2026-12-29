@@ -186,9 +186,8 @@ inline void install() {
     DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &g_main_handle, 0, FALSE, DUPLICATE_SAME_ACCESS);
     if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll"))
         g_query = reinterpret_cast<NtQueryVirtualMemoryFn>(reinterpret_cast<void*>(GetProcAddress(ntdll, "NtQueryVirtualMemory")));
-    static DumpLink link;
-    link.open(GetCurrentProcessId());
-    g_link = &link;
+    g_link = new DumpLink;  // never deleted: the process can also crash while it ends
+    g_link->open(GetCurrentProcessId());
     SetUnhandledExceptionFilter(on_crash);
 }
 

@@ -28672,6 +28672,14 @@ int run_parallel(size_t jobs, const wchar_t* fake_mode = nullptr) {
 /// <summary>A real access violation, in a function that is easy to find in the map.</summary>
 __declspec(noinline) void fake_bad_write() { *reinterpret_cast<volatile int*>(0x1230) = 84; }
 
+/// <summary>Made before main, so it goes last at the end of the process: a crash there comes after everything else is gone.</summary>
+struct CrashAtExit {
+    bool on = false;
+    ~CrashAtExit() {
+        if (on) fake_bad_write();
+    }
+} g_crash_at_exit;
+
 __declspec(noinline) int fake_overflow(int n) {
     volatile char fill[4096];
     fill[0] = static_cast<char>(n);
@@ -28702,6 +28710,7 @@ int fake_child(const char* mode) {
     if (!std::strcmp(mode, "write")) fake_bad_write();
     if (!std::strcmp(mode, "threadwrite")) std::thread([] { fake_bad_write(); }).join();
     if (!std::strcmp(mode, "windowswrite")) fake_bad_windows_call();
+    if (!std::strcmp(mode, "exitcrash")) g_crash_at_exit.on = true;
     if (!std::strcmp(mode, "overflow")) std::printf("%d\n", fake_overflow(1));
     if (!std::strcmp(mode, "heapbusy")) {
         for (int i = 0; i < 4; ++i)
@@ -28939,6 +28948,11 @@ void runner_logic_tests() {
             // One is enough: under load the main thread can be gone before the other one is at its crash.
             expect(std::any_of(at_end.begin(), at_end.end(), [](const auto& r) { return !tr::child_problem(r, tr::parse_transcript(r.output)).empty(); }),
                    "crash: a crash while the main thread is ending is not lost");
+            const auto exiting = tr::run_children(job, {spec(L"exitcrash", 38)}, 15000);
+            const std::string exit_why = tr::child_problem(exiting[0], tr::parse_transcript(exiting[0].output));
+            note("exitcrash: %s", exit_why.c_str());
+            expect(exit_why.find("crashed: exit code 0xC0000005, after its closing line, while running no group; " + where) == 0 && is_dump(dump_of(38)),
+                   "crash: a crash while the process ends gives a report, a dump and its exit code");
             const auto over = tr::run_children(job, {spec(L"overflow", 37)}, 15000);
             const std::string over_why = tr::child_problem(over[0], tr::parse_transcript(over[0].output));
             note("overflow: %s", over_why.c_str());
