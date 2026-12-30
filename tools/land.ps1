@@ -5,7 +5,7 @@
 .DESCRIPTION
   Only after the owner's OK to merge (AGENTS.md, Workflow). Run it from the branch's own worktree. -Into must be checked out, clean,
   in another worktree of this repo. It stops at the first problem with "STOPPED: <reason>" and exit code 1, and pushes nothing then;
-  "LANDED" is its last line when all is pushed. What it built and tested is exactly what it pushes: when the release branch moves
+  "LANDED" is its last line when all is pushed, and the line before gives the command that waits for CI. What it built and tested is exactly what it pushes: when the release branch moves
   during the gates, it stops, so run it again. On a PC that several agents share, run the whole script under the machine lease.
   It builds and tests with tools\test\check.ps1.
 
@@ -83,4 +83,6 @@ if ($LASTEXITCODE) {
 git -C $target push origin $Into
 if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
 git -C $target log --oneline -1
+$sha = git -C $target rev-parse $Into
+Write-Host "next: wait for CI, in the background and without the lease: pwsh -NoProfile -File `"$("$target/tools/wait_ci.ps1" -replace '\\', '/')`" $sha"
 Write-Host 'LANDED'
