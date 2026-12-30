@@ -100,6 +100,38 @@ class ReviewPackage(unittest.TestCase):
         self.assertIn('one red', self.read())
         self.assertIn('all ok', self.read())
 
+    def never_failed(self, *evidence):
+        self.commit('new_tests.cpp', 'expect(x, "sum: new");\nexpect(y, "sum: also new");', 'topic work')
+        files = [self.write_out(f'{i}.txt', text) for i, text in enumerate(evidence)]
+        code, said = self.package('-Evidence', ','.join(files))
+        self.assertEqual(code, 0, said)
+        part = self.read().split('===== checks that never failed =====\n')[1].split('\n=====')[0]
+        return part.strip().splitlines(), said
+
+    def test_lists_the_new_checks_that_are_in_no_failing_run(self):
+        lines, said = self.never_failed('  [ok] sum: new\n  [ok] sum: also new\n  [ok] sum: old\nALL PASSED\n',
+                                        '  [FAIL] sum: also new  {group: sums; t.cpp:2}\nFAILED (1)\n')
+        self.assertEqual(lines, ['named in the diff (1):', '  sum: new', 'other, so old or named at run time (1):', '  sum: old'])
+        self.assertIn('never failed: 1 named in the diff, 1 other', said)
+
+    def test_takes_the_red_checks_of_break_check_but_not_its_never_red_list(self):
+        lines, _ = self.never_failed('  [ok] sum: new\n  [ok] sum: also new\nALL PASSED\n',
+                                     'plus is minus: 1 red\n  sum: new\nnothing: NOTHING red\nnever red (1):\n  sum: also new\n')
+        self.assertEqual(lines, ['named in the diff (1):', '  sum: also new'])
+
+    def test_says_none_when_every_check_failed_once(self):
+        lines, _ = self.never_failed('  [ok] sum: new\nALL PASSED\n', '  [FAIL] sum: new  {group: sums}\nFAILED (1)\n')
+        self.assertEqual(lines, ['none of the 1 checks'])
+
+    def test_says_so_when_there_is_no_passing_run_to_compare(self):
+        lines, said = self.never_failed('build and gates ok\n')
+        self.assertEqual(lines, ['NOT LOOKED FOR: the evidence has no [ok] line of a net test run'])
+        self.assertIn('NOT LOOKED FOR', said)
+
+    def test_names_a_check_without_a_name(self):
+        lines, _ = self.never_failed('  [ok] \nALL PASSED\n')
+        self.assertEqual(lines, ['other, so old or named at run time (1):', '  (a check without a name)'])
+
     def test_refuses_an_unknown_option(self):
         self.commit('new.txt', 'new', 'topic work')
         self.refused('no evidence file', '-Evidnce', self.write_out('a.txt', 'one red'))
