@@ -323,6 +323,14 @@ class BreakCheck(unittest.TestCase):
             self.run_one_build(('minus', 'a + b', 'a - b'), checks='',
                                test=lambda on=0: two.replace('  [ok] client 2 gets in\n', '') if b'lz_break' in self.read() else two)
 
+    def test_one_build_accepts_a_check_that_a_loop_prints_more_often(self):
+        runs = []
+
+        def test(on=0):
+            runs.append(on)
+            return ('  [FAIL] stays up  {g}\n' if on else '  [ok] stays up\n' * len(runs)) + 'ALL PASSED\n'
+        self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), test=test, checks=''), 0)
+
     def test_one_build_keeps_a_byte_order_mark_first(self):
         bc.write(self.file, b'\xef\xbb\xbf' + self.original)
         self.run_one_build(('minus', 'a + b', 'a - b'))

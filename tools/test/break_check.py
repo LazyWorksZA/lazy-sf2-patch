@@ -181,7 +181,7 @@ def in_one_build(files, breaks, before, build, test):
         if error := build(True):
             raise SystemExit('the breaks do not build together:\n' + error)
         off = checks_of(test())
-        if off is None or Counter((words(t), r) for t, r in off) != Counter((words(t), r) for t, r in before):
+        if off is None or any(r for _, r in off) or set(identities(off)) != set(identities(before)):
             raise SystemExit('the breaks change the code also while they are off: give whole expressions or statements')
         for k, item in enumerate(breaks, 1):
             yield item, '', test(k)
