@@ -9,6 +9,7 @@
 - `--list`: the groups. `--jobs <n>`: the children at once (default 6). `--serial`: everything in one process.
 - The old modes still work: `latency`, `simclock`, `botloop`, `fetch16`, `loadout`, `route`, `briefv2`, `perf`, `lobby`.
 - `tools\test\net-tests-loop.ps1` repeats the run to catch checks that fail now and then. It saves the output of each failing run and counts the failures. Crashes at the same place are one row; for a place outside our code, that is the same place and first caller of ours.
+- To hunt a rare failure, give the loop `-StopOnCrash`, `-Load <n>` (a busy PC) and `-MaxMinutes 28` (one machine lease). It prints the `-First <n>` that goes on in the next lease, with one table over all batches.
 
 Send the output of the gates to a file and read that: `.\tools\test\gates.ps1 *> <file>` (a plain `>` in PowerShell leaves the file empty). Read the file whole: what failed is lost if `tail` cuts it.
 
@@ -34,7 +35,7 @@ A full run shares the groups out over about six child processes at once, each wi
 
 - The summary near the end lists the failed checks and the failed children. A child fails when it crashes, hangs (5 minutes) or stops without its closing line.
 - `while running <group>` is not always the guilty group: a thread left by an earlier group can crash later.
-- A failed run keeps its folder in `%TEMP%` and prints the path (`kept: ...`) with the names of the failed children's output files. A run in one process (`--group`, `--serial`, the old modes) has no folder. A run that passes deletes its folder.
+- A failed run keeps its folder `%TEMP%\lzs<number>` and prints the path (`kept: ...`) with the names of the failed children's output files. A run in one process (`--group`, `--serial`, the old modes) has no folder. A run that passes deletes its folder; a run that was killed leaves it without printing the path.
 - The folder and its dumps have user paths in them: keep them out of commits and tickets, and delete the folder when you are done.
 
 ## A crashed child
