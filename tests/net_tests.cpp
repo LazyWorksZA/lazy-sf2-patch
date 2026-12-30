@@ -11002,7 +11002,8 @@ void gun_state_tests() {
         bool joined = false, sent = false;
         uint8_t slot = 0;
         uint32_t gen = 0;
-        const ObjKey ai{1, 3, 1}, late{1, 4, 0}, old{1, 5, 0}, own{1, 1, 0};
+        const ObjKey ai{1, 3, 1}, late{1, 4, 0}, old{1, 5, 0}, own{1, 1, 0}, site{3, 12, 40};
+        std::vector<std::pair<ObjKey, ObjKey>> site_targets;  // of its guns 0 and 6, after each message
         const auto player = [&](const ObjKey& k) { return k == own; };
         HeldGuns held;
         const GunStateRec before{old.kind, old.a, old.b, 1, 1, 0, 0, 0};
@@ -11010,7 +11011,7 @@ void gun_state_tests() {
         int starts = 0, stops = 0, messages = 0;
         std::vector<std::vector<std::pair<ObjKey, std::vector<int>>>> after;
         expect(c.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
-        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && messages < 4;) {
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && messages < 6;) {
             HostEvent ev[16];
             const size_t n = host.poll(ev, 16);
             for (size_t i = 0; i < n; ++i) {
@@ -11050,6 +11051,14 @@ void gun_state_tests() {
                 wire(s.parts);
                 const GunStateRec mine{own.kind, own.a, own.b, 0, 1, 0, 0, 0};
                 wire({{{mine}, 0}});
+                // Two guns of one base object, each at its own jet; then one of them turns to the other jet.
+                s.live.push_back({site, 0, true, {200, 0, 0}, own, {0, 0, 0}});
+                s.live.push_back({site, 6, true, {200, 0, 0}, ai, {0, 0, 0}});
+                s.step(w, 11.0);
+                wire(s.parts);
+                s.live[2].target = own;
+                s.step(w, 12.0);
+                wire(s.parts);
                 sent = true;
             }
             WorldPacket wp[8];
@@ -11061,6 +11070,7 @@ void gun_state_tests() {
                 for (size_t j = 0; messages < 2 && j < h.count; ++j) ++(r[j].firing ? starts : stops);
                 ++messages;
                 held.apply(h.flags, r, h.count, player);
+                site_targets.push_back({held.target(site, 0), held.target(site, 6)});
                 after.emplace_back();
                 held.each([&](const ObjKey& key, const uint8_t* guns, size_t count) {
                     after.back().push_back({key, {guns, guns + count}});
@@ -11071,13 +11081,17 @@ void gun_state_tests() {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         using Table = std::vector<std::pair<ObjKey, std::vector<int>>>;
-        expect(joined && messages == 4 && starts == 1 && stops == 1 && after[0] == Table{{ai, {2}}, {old, {1}}} &&
+        expect(joined && messages == 6 && starts == 1 && stops == 1 && after[0] == Table{{ai, {2}}, {old, {1}}} &&
                    after[1] == Table{{old, {1}}},
                "loopback: an AI gun that flickers on the host starts once and stops once on the joined PC");
-        expect(messages == 4 && after[2] == Table{{late, {0}}},
+        expect(messages == 6 && after[2] == Table{{late, {0}}},
                "loopback: the full list leaves the firing gun held and the old one gone");
-        expect(messages == 4 && after[3] == Table{{late, {0}}} && held.refused() == 1,
+        expect(messages == 6 && after[3] == Table{{late, {0}}} && held.refused() == 1,
                "loopback: a player's jet as shooter is refused on the joined PC");
+        expect(messages == 6 && after[4] == Table{{late, {0}}, {site, {0, 6}}} && site_targets[4] == std::pair{own, ai},
+               "loopback: two guns of one ground object arrive apart, each with its own target");
+        expect(messages == 6 && after[5] == after[4] && site_targets[5] == std::pair{own, own},
+               "loopback: a gun's new target arrives while it fires");
         c.core.stop();
         host.stop();
     }
@@ -28763,6 +28777,7 @@ void protocol_v2_helpers_group() {
 namespace testrun = LazyWorks::SF2Patch::testrun;
 
 void runner_logic_tests();         // runner_tests.cpp
+void ground_gun_tests();           // ground_gun_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
 
 constexpr unsigned kAlone = 1;  // runs by itself after the parallel part: its checks are about timing
@@ -28926,6 +28941,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_frame_tests, 1, 0),
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
+    LZ_GROUP(ground_gun_tests, 2, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(hit_call_tests, 1, 0),
     LZ_GROUP(placed_key_tests, 1, 0),

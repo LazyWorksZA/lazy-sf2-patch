@@ -1,13 +1,18 @@
-// The guns of the AI: the host reads which fixed guns fire, a joined PC sets the trigger inputs of its copies, so that
-// the game's own gun code draws and sounds them. See lazy-sf2-recon: kb/ai-guns.md.
+// The guns of the AI: the host reads which guns fire and at what; a joined PC sets the triggers of its copies (a jet's
+// inputs; the gunner and its target for sites, vehicles and ships), so that the game's own gun code draws and sounds
+// them, and drops the explosions they queue. See lazy-sf2-recon: kb/ai-guns.md.
+#include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
+#include "hooks/ground_guns.h"
 #include "hooks/hooks.h"
 #include "hooks/jet_mirror.h"
+#include "hooks/mp_hooks.h"
 #include "hooks/world_logic.h"
 #include "log.h"
 #include "net/gun_watch.h"
@@ -17,7 +22,8 @@ namespace LazyWorks::SF2Patch::hooks {
 
 namespace {
 
-constexpr int kGunsRead = 32;  // fixed guns of one aircraft
+constexpr int kGunsRead = 32;        // fixed guns of one aircraft
+constexpr int kGroundGunsRead = 64;  // guns of one site, vehicle or ship
 
 // ---- host ----
 
@@ -42,13 +48,30 @@ struct HostWalk {
     void* ctx;
 };
 
+void host_ground_guns(const HostWalk& w, void* obj, net::GunSample& g) {
+    GroundGunRef guns[kGroundGunsRead];
+    const int n = ground_read_guns(obj, guns, kGroundGunsRead);
+    for (int i = 0; i < n; ++i) {
+        g.gun = guns[i].gun;
+        g.firing = guns[i].firing;
+        g.target = {};
+        uint32_t id = 0;
+        bool alive = false;
+        if (g.firing && guns[i].target && world_object_state(guns[i].target, g.target_pos, &id, &alive) &&
+            !world_key_of_object(id, &g.target.kind, &g.target.a, &g.target.b))
+            g.target = {};
+        w.visit(w.ctx, g);
+    }
+}
+
 void host_object(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
     const HostWalk& w = *static_cast<const HostWalk*>(ctx);
     net::GunSample g{};
     uint32_t id = 0;
     bool alive = false;
-    if (kind != 1 || !world_object_state(obj, g.pos, &id, &alive) || !alive || !world_object_awake(w.awake, obj, true)) return;
+    if (!world_object_state(obj, g.pos, &id, &alive) || !alive || !world_object_awake(w.awake, obj, kind == 1)) return;
     g.shooter = {kind, a, b};
+    if (kind != 1) return host_ground_guns(w, obj, g);
     GunRef guns[kGunsRead];
     const int n = jet_read_guns(obj, guns, kGunsRead);
     for (int i = 0; i < n; ++i) {
@@ -62,9 +85,10 @@ void host_object(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
 
 net::HeldGuns g_held;
 std::unordered_map<uint64_t, net::ObjKey> g_applied;  // the shooters whose triggers we set
-bool g_all_off = false;  // a full list: the guns of every AI aircraft go off before the held ones are set
+bool g_all_off = false;  // a full list: every gun of the AI goes off before the held ones are set
 std::unordered_set<uint64_t> g_logged;                // shooter and result
 uint64_t g_shooters_set = 0;
+std::atomic<uint64_t> g_blasts_dropped = 0;  // the game updates bullets on worker threads
 
 enum class SetGuns { Set, Players, NoGun };
 
@@ -84,24 +108,55 @@ bool players_jet(const void* obj) {
 }
 
 void log_no_gun(const net::ObjKey& shooter, void* obj, size_t n) {
-    GunRef guns[kGunsRead];
-    const int have = jet_read_guns(obj, guns, kGunsRead);
-    std::string result = "REFUSED (no fixed gun there; this jet";
-    result += have ? "'s are " : " has none";
-    for (int i = 0; i < have; ++i) result += (i ? ", " : "") + std::to_string(guns[i].gun);
+    std::vector<int> places;
+    if (shooter.kind == 1) {
+        GunRef guns[kGunsRead];
+        const int have = jet_read_guns(obj, guns, kGunsRead);
+        for (int i = 0; i < have; ++i) places.push_back(guns[i].gun);
+    } else {
+        GroundGunRef guns[kGroundGunsRead];
+        const int have = ground_read_guns(obj, guns, kGroundGunsRead);
+        for (int i = 0; i < have; ++i) places.push_back(guns[i].gun);
+    }
+    std::string result = shooter.kind == 1 ? "REFUSED (no fixed gun there; this jet" : "REFUSED (no working gun there; this object";
+    result += places.empty() ? " has none" : "'s are ";
+    for (size_t i = 0; i < places.size(); ++i) result += (i ? ", " : "") + std::to_string(places[i]);
     result += ")";
     log_guns(shooter, n, result.c_str());
 }
 
 // The walk leaves out the players' jets.
 void switch_off(uint8_t kind, uint16_t, uint16_t, void* obj, void*) {
-    if (kind == 1) jet_fire_guns(obj, nullptr, 0);
+    if (kind == 1)
+        jet_fire_guns(obj, nullptr, 0);
+    else
+        ground_fire_guns(obj, nullptr, 0);
+}
+
+/// Each gun at its target; without one a gunner would not fire. Returns how many are working guns here, or -1 when no gun
+/// has its target.
+int fire_ground_guns(const net::ObjKey& shooter, void* obj, const uint8_t* guns, size_t n) {
+    GroundGunOrder orders[256];
+    int count = 0;
+    for (size_t i = 0; i < n; ++i) {
+        const net::ObjKey t = g_held.target(shooter, guns[i]);
+        if (void* const target = t.kind ? world_object_of_key(t.kind, t.a, t.b, nullptr) : nullptr)
+            orders[count++] = {guns[i], target};
+        else if (g_held.note_no_target(shooter, guns[i]) && log_milestone(g_held.no_target()))
+            LOG("gun states: %c %03u.%02u gun %u not fired, its target (%c %03u.%02u) is unknown here (%llu so far)",
+                net::key_letter(shooter.kind), static_cast<unsigned>(shooter.a), static_cast<unsigned>(shooter.b),
+                static_cast<unsigned>(guns[i]), net::key_letter(t.kind), static_cast<unsigned>(t.a),
+                static_cast<unsigned>(t.b), static_cast<unsigned long long>(g_held.no_target()));
+    }
+    const int found = ground_fire_guns(obj, orders, count);
+    return count ? (found < 0 ? 0 : found) : -1;
 }
 
 void set_copies() {
     if (g_all_off) {  // also triggers that our own AI left on before the world was remote
         g_all_off = false;
         world_for_each_object(switch_off, nullptr);
+        world_for_each_base_object(switch_off, nullptr);
     }
     if (g_held.empty() && g_applied.empty()) return;
     std::unordered_set<uint64_t> held;
@@ -109,7 +164,6 @@ void set_copies() {
     g_held.each([&](const net::ObjKey& shooter, const uint8_t* guns, size_t n) {
         const uint64_t id = net::key_id(shooter);
         held.insert(id);
-        if (shooter.kind != 1) return;
         void* const obj = world_object_of_key(shooter.kind, shooter.a, shooter.b, nullptr);
         if (!obj) return;  // not here yet
         if (players_jet(obj)) {
@@ -121,14 +175,15 @@ void set_copies() {
         uint32_t oid = 0;
         bool alive = true;
         if (world_object_state(obj, pos, &oid, &alive) && !alive) {
-            jet_fire_guns(obj, nullptr, 0);
+            switch_off(shooter.kind, 0, 0, obj, nullptr);
             g_applied.erase(id);
             destroyed.push_back(shooter);
             return;
         }
-        const int found = jet_fire_guns(obj, guns, static_cast<int>(n));
-        if (found < 0) return;
         g_applied[id] = shooter;
+        const int found = shooter.kind == 1 ? jet_fire_guns(obj, guns, static_cast<int>(n))
+                                            : fire_ground_guns(shooter, obj, guns, n);
+        if (found < 0) return;
         if (found == 0) {
             if (first(shooter, SetGuns::NoGun)) log_no_gun(shooter, obj, n);
         } else if (first(shooter, SetGuns::Set) && log_milestone(++g_shooters_set)) {
@@ -139,7 +194,7 @@ void set_copies() {
     std::erase_if(g_applied, [&](const auto& a) {
         if (held.contains(a.first)) return false;
         void* const obj = world_object_of_key(a.second.kind, a.second.a, a.second.b, nullptr);
-        if (obj && !players_jet(obj)) jet_fire_guns(obj, nullptr, 0);
+        if (obj && !players_jet(obj)) switch_off(a.second.kind, 0, 0, obj, nullptr);
         return true;
     });
 }
@@ -166,6 +221,7 @@ void gun_states_host_tick(double now) {
             if (!world_read_awake(&w.awake)) return;
             w.visit = [](void* ctx, const net::GunSample& g) { (*static_cast<decltype(visit)*>(ctx))(g); };
             world_for_each_object(host_object, &w);
+            world_for_each_base_object(host_object, &w);
         },
         [](const net::GunStateRec* r, size_t n, uint8_t flags) { return send_gun_states(-1, r, n, flags); });
 }
@@ -198,7 +254,7 @@ void gun_states_hand_back() {
     if (world_remote_on())
         for (const auto& [id, shooter] : g_applied) {
             void* const obj = world_object_of_key(shooter.kind, shooter.a, shooter.b, nullptr);
-            if (obj && !players_jet(obj)) jet_fire_guns(obj, nullptr, 0);
+            if (obj && !players_jet(obj)) switch_off(shooter.kind, 0, 0, obj, nullptr);
         }
     g_held.clear();
     g_applied.clear();
@@ -212,12 +268,37 @@ void gun_states_reset() {
             "%llu too far from every pilot",
             c.peak, static_cast<unsigned long long>(c.over_limit), net::GunLimits{}.guns,
             static_cast<unsigned long long>(c.out_of_range));
+    if (g_held.no_target() || g_blasts_dropped.load())
+        LOG("gun states: %llu starts not fired for want of their target, %llu explosions of copies' guns dropped",
+            static_cast<unsigned long long>(g_held.no_target()), static_cast<unsigned long long>(g_blasts_dropped.load()));
     g_watch.reset();
-    g_held.clear();
+    g_held = {};
     g_applied.clear();
     g_all_off = false;
     g_logged.clear();
     g_starts_sent = g_shooters_set = 0;
+    g_blasts_dropped = 0;
+}
+
+QueueBlast_t o_QueueBlast = nullptr;
+
+// Every explosion of the game is queued here, also from worker threads.
+void __fastcall h_QueueBlast(void* wld, void* edx, void* rec) {
+    DetourGuard guard;
+    if (!guard.closing() && rec && world_remote_on()) {
+        uint32_t weapon = 0, shooter = 0;
+        std::memcpy(&weapon, static_cast<const uint8_t*>(rec) + 0x34, 4);
+        std::memcpy(&shooter, static_cast<const uint8_t*>(rec) + 0x38, 4);
+        if (net::drop_copy_blast(weapon, shooter, world_player_id())) {
+            const uint64_t dropped = ++g_blasts_dropped;
+            if (log_milestone(dropped))
+                LOG("gun states: dropped an explosion of gun type %u of the copy 0x%08lx (%llu so far)",
+                    static_cast<unsigned>(weapon - net::kGunWeaponBase), static_cast<unsigned long>(shooter),
+                    static_cast<unsigned long long>(dropped));
+            return;
+        }
+    }
+    o_QueueBlast(wld, edx, rec);
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks

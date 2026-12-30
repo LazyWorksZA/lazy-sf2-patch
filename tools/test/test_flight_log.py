@@ -51,6 +51,10 @@ class FlightLog(unittest.TestCase):
         line = "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (no fixed gun there; this jet's are 17, 18)"
         self.assertEqual(self.problems(line), [line])
 
+    def test_gun_without_its_target(self):
+        line = "1 [1] gun states: P 071.39 gun 4 not fired, its target (A 003.01) is unknown here (1 so far)"
+        self.assertEqual(self.problems(line), [line])
+
     def test_gun_of_a_players_jet_refused(self):
         # A pilot can come back to their jet just as the host orders its guns: only a bot's order for that jet is a wrong setup.
         line = "1 [1] gun states: A 003.01 fires 1 guns: REFUSED (it is a player's jet)"

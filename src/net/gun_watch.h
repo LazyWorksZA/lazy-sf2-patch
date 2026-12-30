@@ -66,8 +66,10 @@ public:
                 if (it == bursts_.end()) it = bursts_.emplace(id, Burst{}).first;
                 Burst& burst = it->second;
                 burst.fired_at = now;
-                burst.target = g.target;
-                std::copy_n(g.target_pos, 3, burst.target_pos);
+                if (g.target.kind != 0) {  // a gunner can drop its target while the gun fires the rest of its burst
+                    burst.target = g.target;
+                    std::copy_n(g.target_pos, 3, burst.target_pos);
+                }
             } else if (it != bursts_.end() && now - it->second.fired_at >= limits_.stop_after - kSlack) {
                 bursts_.erase(it);
                 it = bursts_.end();
@@ -135,7 +137,7 @@ private:
     /// A gun from the sample that first had it firing until it stops.
     struct Burst {
         double fired_at = 0;
-        ObjKey target{};  // of the last sample that had it firing
+        ObjKey target{};  // the last one it had while it fired
         double target_pos[3]{};
         uint32_t seen = 0;  // the last pass that visited it
         bool counted_far = false, counted_over = false;
@@ -172,7 +174,7 @@ public:
                 }
                 Shooter& s = held_[key_id(key)];
                 s.key = key;
-                s.guns[r[i].gun] = {r[i].target_kind, r[i].target_a, r[i].target_b};
+                s.guns[r[i].gun] = {{r[i].target_kind, r[i].target_a, r[i].target_b}};
             } else if (const auto it = held_.find(key_id(key)); it != held_.end()) {
                 it->second.guns.erase(r[i].gun);
                 if (it->second.guns.empty()) held_.erase(it);
@@ -186,7 +188,7 @@ public:
         uint8_t guns[256];
         for (const auto& [id, s] : held_) {
             size_t n = 0;
-            for (const auto& [gun, target] : s.guns) guns[n++] = gun;
+            for (const auto& [gun, held] : s.guns) guns[n++] = gun;
             visit(s.key, static_cast<const uint8_t*>(guns), n);
         }
     }
@@ -195,20 +197,42 @@ public:
         const auto it = held_.find(key_id(shooter));
         if (it == held_.end()) return {};
         const auto g = it->second.guns.find(gun);
-        return g == it->second.guns.end() ? ObjKey{} : g->second;
+        return g == it->second.guns.end() ? ObjKey{} : g->second.target;
     }
+    /// <summary>This held gun's target is not here, so it does not fire: true the first time for this target. Allowed
+    /// inside each.</summary>
+    bool note_no_target(const ObjKey& shooter, uint8_t gun) {
+        const auto it = held_.find(key_id(shooter));
+        if (it == held_.end()) return false;
+        const auto g = it->second.guns.find(gun);
+        if (g == it->second.guns.end() || g->second.no_target) return false;
+        g->second.no_target = true;
+        ++no_target_;
+        return true;
+    }
+    uint64_t no_target() const { return no_target_; }
     void stop(const ObjKey& shooter) { held_.erase(key_id(shooter)); }
     void clear() { held_.clear(); }
     bool empty() const { return held_.empty(); }
     uint64_t refused() const { return refused_; }
 
 private:
+    struct Gun {
+        ObjKey target{};
+        bool no_target = false;  // counted
+    };
     struct Shooter {
         ObjKey key;
-        std::map<uint8_t, ObjKey> guns;  // the firing ones, each with its target
+        std::map<uint8_t, Gun> guns;  // the firing ones
     };
     std::map<uint64_t, Shooter> held_;
-    uint64_t refused_ = 0;
+    uint64_t refused_ = 0, no_target_ = 0;
 };
+
+/// <summary>On a joined PC: an explosion that a copy's gun queued (flak, high explosive rounds). It would do real damage
+/// here, on top of the hits that the host decides.</summary>
+inline bool drop_copy_blast(uint32_t weapon, uint32_t shooter, uint32_t own_jet) {
+    return weapon_is_gun(weapon) && shooter != own_jet;
+}
 
 }  // namespace LazyWorks::SF2Patch::net

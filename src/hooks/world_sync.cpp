@@ -188,6 +188,7 @@ SRWLOCK g_hook_lock = SRWLOCK_INIT;
 HMODULE g_sms = nullptr, g_sms_bad = nullptr, g_sm = nullptr, g_sm_bad = nullptr;  // guarded by g_hook_lock
 HMODULE g_sm_areas = nullptr, g_sm_areas_bad = nullptr;           // guarded by g_hook_lock (the host's area hook)
 HMODULE g_sm_log = nullptr, g_sm_log_bad = nullptr;               // guarded by g_hook_lock (the host's log hook)
+HMODULE g_wm = nullptr, g_wm_bad = nullptr;                       // the same lock (a client's explosion queue hook)
 HMODULE g_sm_buildings = nullptr, g_sm_buildings_bad = nullptr;   // the same lock (a client's building hooks)
 HMODULE g_me = nullptr, g_me_bad = nullptr;  // MissionEditor.dll, same lock
 using Slot32_t = int(__fastcall*)(void* msn);  // returns the start's eax, which FlightEngine checks
@@ -5278,6 +5279,13 @@ void world_on_modules_loaded() {
     if (g_remote)
         hook_image(L"SingleMission.dll", "SingleMission.dll", kSmStamp, kSmSize, kSmBuildings, 2, g_sm_buildings,
                    g_sm_buildings_bad, "this PC damages its own buildings, and the host does not see the hits");
+    static const HookDef kWm[] = {
+        {0x25a0, reinterpret_cast<void*>(&h_QueueBlast), reinterpret_cast<void**>(&o_QueueBlast),
+         "world: WorldManager explosion queue (copies' guns)", {0x55, 0x8b, 0xec, 0x51, 0x53, 0x56, 0x8b, 0xd9}, 8},
+    };
+    if (g_remote)
+        hook_image(L"WorldManager.dll", "WorldManager.dll", 0x51d21f8f, 0x1e000, kWm, 1, g_wm, g_wm_bad,
+                   "the flak of copied guns does damage here");
     // On a host: the bases wake for the joined pilots' jets too.
     static const HookDef kSmHost[] = {
         {0x36010, reinterpret_cast<void*>(&h_AreaUpdate), reinterpret_cast<void**>(&o_AreaUpdate),
