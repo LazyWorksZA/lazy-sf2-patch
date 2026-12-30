@@ -74,7 +74,7 @@ struct Client {
     // The two-step join (protocol.h, welcome_has_join): only when the first Welcome had no join position.
     bool join_pending = false;  // a join Welcome is still to be sent, or to be confirmed by the client's States
     double first_state_wall = -1, join_first_wall = -1, join_last_wall = -1;
-    double last_pos[3] = {}, last_state_wall = 0;  // the newest accepted State's position, and when
+    double last_pos[3] = {}, last_vel[3] = {}, last_state_wall = 0;  // the newest accepted State's, and when
     double last_game_time = 0, next_shown = 0;
     uint32_t rx = 0;
     uint32_t paths_rx = 0;
@@ -758,6 +758,46 @@ struct Serve {
                 static_cast<unsigned>(r[i].shooter_b), static_cast<unsigned>(r[i].gun), gun_on ? "fires" : "stops");
     }
 
+    // --flak: on for flak_for s of every flak_every s from the client's first State, per_s bursts a second.
+    double flak_switch = -1, flak_next = 0;
+    bool flak_on = false;
+    uint32_t flak_count = 0;
+    void flak_tick() {
+        if (!c.on || !c.rx) {
+            flak_switch = -1;
+            return;
+        }
+        if (flak_switch < 0) {
+            flak_switch = host_t + cfg.flak_every;
+            flak_on = false;
+        }
+        if (host_t >= flak_switch) {
+            flak_on = !flak_on;
+            flak_switch += flak_on ? cfg.flak_for : cfg.flak_every - cfg.flak_for;
+            if (flak_on) {
+                flak_next = host_t;
+                flak_count = 0;
+                say("bot serve: flak on: gun type %u, %u bursts a second, %.0f m to the side",
+                    static_cast<unsigned>(cfg.flak.gun), static_cast<unsigned>(cfg.flak.per_s), cfg.flak.off);
+            } else {
+                say("bot serve: flak off after %u bursts", static_cast<unsigned>(flak_count));
+            }
+        }
+        for (; flak_on && host_t >= flak_next; flak_next += 1.0 / cfg.flak.per_s) {
+            // To the right of the jet's path (+x when it flies north or stands), then to the left.
+            const double speed = std::hypot(c.last_vel[0], c.last_vel[1]);
+            const double right[2] = {speed > 0 ? c.last_vel[1] / speed : 1.0, speed > 0 ? -c.last_vel[0] / speed : 0.0};
+            const double off = flak_count++ % 2 ? -cfg.flak.off : cfg.flak.off;
+            double pos[3];
+            for (int i = 0; i < 3; ++i) pos[i] = c.last_pos[i] + c.last_vel[i] + (i < 2 ? off * right[i] : 0.0);
+            FlakBurstRec r{};
+            if (!quantise_flak(cfg.flak.gun, pos, 1.0, &r)) continue;
+            uint8_t buf[sizeof(FlakBurstsHead) + sizeof(FlakBurstRec)];
+            const size_t n = encode_flak_bursts(path_ms(host_t), &r, 1, buf, sizeof(buf));
+            if (n) core.send_world(c.slot, c.gen, buf, n, false);
+        }
+    }
+
     // --serve-lobby: the roster is logged on every change; 3 s after every pilot is Ready the host launches.
     std::string lobby_shown;
     double lobby_all_ready_since = -1;
@@ -1106,6 +1146,7 @@ struct Serve {
             if (const size_t rn = encode(s, rb, sizeof(rb))) rec.record(StreamKind::StateReceived, host_t, rb, rn);
         }
         for (int i = 0; i < 3; ++i) c.last_pos[i] = s.pos[i];
+        for (int i = 0; i < 3; ++i) c.last_vel[i] = s.vel[i];
         c.last_state_wall = wall;
         ++c.rx;
         ++res.client_states;
@@ -1391,6 +1432,7 @@ ServeResult run_serve(const ServeConfig& cfg) {
         if (cfg.launch.on) sv.launch_tick();
         if (!cfg.radar.empty()) sv.radar_tick();
         if (!cfg.gun_fire.empty()) sv.gun_tick();
+        if (cfg.flak.on) sv.flak_tick();
         if (cfg.stores) sv.stores_tick();
         if (cfg.damage) sv.damage_tick();
         if (cfg.clock) sv.clock_tick();

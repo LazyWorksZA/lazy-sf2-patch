@@ -1,15 +1,19 @@
 // The flak bursts that the host sends to the joined PCs.
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "bot_client.h"
+#include "bot_serve.h"
 #include "hooks/flak.h"
 #include "net/client_core.h"
 #include "net/flak_watch.h"
@@ -467,6 +471,135 @@ void loopback_tests() {
     expect(l.host.counters().dropped_format == before + 1 && !queued, "flak loopback: the host refuses bursts from a client");
 }
 
+namespace bot = LazyWorks::SF2Patch::bot;
+
+constexpr char kPassword[] = "test-password";  // net_tests.cpp's kTestPassword
+
+void bot_log(const char* l) { tprintf("    [bot] %s\n", l); }
+
+/// The bot as a host on a thread of its own.
+struct BotHost {
+    bot::ServeConfig cfg;
+    std::atomic<uint16_t> port{0};
+    std::atomic<bool> stop{false}, done{false};
+    std::thread th;
+    bool start() {
+        cfg.port = 0;
+        cfg.password = kPassword;
+        cfg.port_out = &port;
+        cfg.cancel = &stop;
+        cfg.log = bot_log;
+        cfg.script = bot::Script::Straight;
+        th = std::thread([this] {
+            bot::run_serve(cfg);
+            done = true;
+        });
+        for (int i = 0; i < 3000 && port == 0 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        return port != 0;
+    }
+    void finish() {
+        stop = true;
+        if (th.joinable()) th.join();
+    }
+    ~BotHost() { finish(); }
+};
+
+void bot_parse_tests() {
+    bot::FlakScript f;
+    expect(bot::parse_flak("12,150,5", &f) && f.on && f.gun == 12 && f.off == 150.0 && f.per_s == 5 &&
+               bot::parse_flak("0,0,1", &f) && f.gun == 0 && f.off == 0 && f.per_s == 1 &&
+               bot::parse_flak("32767,2000,40", &f) && f.gun == 32767 && f.off == 2000 && f.per_s == 40,
+           "bot --flak GUN,OFF_M,PER_S");
+    for (const char* bad : {"", "1,2", "1,2,3,4", "32768,0,1", "-1,0,1", "x,0,1", "1,-1,1", "1,2001,1", "1,nan,1", "1,0,0",
+                            "1,0,41", "1,0,1.5", "1,0,"}) {
+        bot::FlakScript u;
+        u.gun = 7;
+        expect(!bot::parse_flak(bad, &u) && u.gun == 7 && !u.on, bad);
+    }
+    expect(!bot::flak_error(0, false) && !bot::flak_error(1, true), "bot --flak: once with --serve, nothing to say without it");
+    expect(bot::flak_error(1, false) != nullptr, "bot --flak is for a host, not a client");
+    expect(bot::flak_error(2, true) != nullptr, "bot --flak: a second is refused");
+    expect(bot::ServeConfig{}.flak_every == 10.0 && bot::ServeConfig{}.flak_for == 5.0, "bot --flak: for 5 s every 10 s");
+}
+
+void bot_serve_tests_of_flak() {
+    BotHost s;
+    s.cfg.flak = {true, 12, 100.0, 20};
+    s.cfg.flak_every = 1.0;
+    s.cfg.flak_for = 0.5;
+    if (!s.start()) return expect(false, "bot serve listening (--flak)");
+    ClientCore c;
+    HelloMsg hello{};
+    std::memcpy(hello.callsign, "CLIENT1", 8);
+    std::memcpy(hello.aircraft, "F-4E", 5);
+    expect(c.start("127.0.0.1", s.port, hello, core_log, test_auth()), "client start");
+    struct Burst {
+        double wall;
+        FlakBurstRec r;
+    };
+    std::vector<Burst> got;
+    double next_send = 0;
+    uint32_t seq = 0;
+    for (const double end = ClientCore::wall_now() + 8.0; ClientCore::wall_now() < end && got.size() < 25;) {
+        ClientEvent ev[16];
+        while (c.poll(ev, 16) > 0) {}
+        double t = 0;
+        if (c.clock_now(ClientCore::wall_now(), &t) && t >= next_send) {
+            next_send = t + 0.05;
+            StateMsg m{};  // the jet stays put and says it flies north at 200 m/s
+            m.seq = ++seq;
+            m.game_time = t;
+            m.pos[0] = 5000.0;
+            m.pos[1] = 6000.0;
+            m.pos[2] = 2500.0;
+            m.vel[1] = 200.0f;
+            uint8_t b[kJetFrameWire];
+            c.send_world(b, encode(frame_pack(m, JetAnimMsg{}), b, sizeof(b)), false);
+        }
+        WorldPacket wp[8];
+        const size_t n = c.poll_world(wp, 8);
+        for (size_t i = 0; i < n; ++i) {
+            FlakBurstsHead h{};
+            const FlakBurstRec* r = nullptr;
+            if (decode_flak_bursts(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
+            for (size_t j = 0; j < h.count; ++j) got.push_back({ClientCore::wall_now(), r[j]});
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    c.stop();
+    s.finish();
+    if (got.size() < 25) return expect(false, "loopback: --flak sends bursts");
+    bool place = true, alternate = true;
+    size_t pauses = 0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        const FlakBurstRec& r = got[i].r;
+        place = place && r.gun == 12 && r.delay_ms == 1000 && std::abs(std::abs(r.pos[0] - 500000) - 10000) <= 2 &&
+                std::abs(r.pos[1] - 620000) <= 2 && std::abs(r.pos[2] - 250000) <= 2;
+        if (i) alternate = alternate && (r.pos[0] > 500000) != (got[i - 1].r.pos[0] > 500000);
+        if (i && got[i].wall - got[i - 1].wall > 0.3) ++pauses;
+    }
+    expect(place, "loopback: --flak: bursts 1 s ahead of the client's jet, to the side, with a delay of 1 s");
+    expect(alternate, "loopback: ... alternately left and right of its path");
+    expect(pauses >= 1 && pauses <= 3 && got.size() < 40, "loopback: ... at the given rate, on for a while and then off");
+}
+
+void bot_client_tests_of_flak() {
+    BotHost s;
+    s.cfg.flak = {true, 12, 100.0, 20};
+    s.cfg.flak_every = 0.6;
+    s.cfg.flak_for = 0.3;
+    if (!s.start()) return expect(false, "bot serve listening (--flak, a bot client)");
+    bot::BotConfig bc;
+    bc.password = kPassword;
+    bc.host = "127.0.0.1:" + std::to_string(s.port.load());
+    bc.duration = 2.5;
+    bc.world_join = true;
+    bc.log = bot_log;
+    const bot::BotResult r = bot::run_bot(bc);
+    s.finish();
+    expect(r.code == 0 && r.flak_rx >= 2, "loopback: the bot client counts the flak bursts it gets");
+}
+
 }  // namespace
 
 void flak_tests() {
@@ -485,4 +618,7 @@ void flak_tests() {
     queue_tests();
     look_tests();
     loopback_tests();
+    bot_parse_tests();
+    bot_serve_tests_of_flak();
+    bot_client_tests_of_flak();
 }

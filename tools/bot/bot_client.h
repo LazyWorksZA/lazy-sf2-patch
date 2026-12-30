@@ -58,6 +58,7 @@ struct BotResult {
     uint32_t ends_rx = 0;        // --world-join: MissileEnds received
     uint32_t paths_rx = 0;       // --world-join: missile states received
     uint32_t guns_rx = 0;        // --world-join: gun records of the GunStates received
+    uint32_t flak_rx = 0;        // --world-join: flak bursts received
     uint32_t held_ticks = 0;  // send slots skipped because the host's clock was frozen or its game time had not advanced
     int clock_resets = 0;
     double offset = 0, best_rtt = 0;  // at the end
