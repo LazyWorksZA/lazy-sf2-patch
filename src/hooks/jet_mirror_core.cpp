@@ -4,6 +4,7 @@
 
 #include <cstring>
 
+#include "hooks/aimed_guns.h"
 #include "hooks/jet_layout.h"
 #include "hooks/jet_mirror.h"
 
@@ -217,6 +218,7 @@ bool jet_takeover_at(void* obj, uintptr_t ao, JetControls* taken) {
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;
     }
+    aimed_fire_guns_at(obj, ao, kTurretGuns, nullptr, 0);  // a gunner fires by itself, not by the inputs
     return true;
 }
 

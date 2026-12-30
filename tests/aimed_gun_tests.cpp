@@ -24,7 +24,7 @@ uint32_t addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uin
 /// An object with one component, its own fire control, and systems added in order.
 struct Site {
     const AimedGunClass cls;
-    std::vector<uint8_t> obj = std::vector<uint8_t>(0x500), comp = std::vector<uint8_t>(0xe0);
+    std::vector<uint8_t> obj = std::vector<uint8_t>(0x9a8), comp = std::vector<uint8_t>(0xe0);
     std::vector<uint8_t> sys[8];
     uint32_t systems[8] = {}, comps[1] = {};
     int n = 0;
@@ -208,6 +208,19 @@ void turret_fire_tests() {
            "turret guns fire: not a fixed gun's place, not with a dead gunner, and an aircraft has no fire control");
 }
 
+void turret_takeover_tests() {
+    Site s(kTurretGuns);
+    float in[jet::kInputCount] = {};
+    Site::put(s.obj, jet::kInputs, addr(in));
+    const int g = s.gunner(), a = s.gun(g);
+    const AimedGunOrder one[] = {{static_cast<uint8_t>(a), &jet_a}};
+    const bool on = s.fire(one, 1) == 1 && s.trigger(g) != 0;
+    Site::put16(s.sys[a], aimed::kGunBurst, 7);
+    JetControls taken;
+    expect(on && jet_takeover_at(s.obj.data(), kBase, &taken) && s.trigger(g) == 0 && s.target(g) == 0 && s.burst(a) == 0,
+           "takeover: a turret the AI left firing stops");
+}
+
 using namespace LazyWorks::SF2Patch::net;
 
 void target_tests() {
@@ -259,6 +272,7 @@ void aimed_gun_tests() {
     ground_trigger_tests();
     turret_read_tests();
     turret_fire_tests();
+    turret_takeover_tests();
     target_tests();
     blast_tests();
 }
