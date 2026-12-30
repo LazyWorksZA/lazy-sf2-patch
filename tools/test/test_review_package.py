@@ -37,7 +37,8 @@ class ReviewPackage(unittest.TestCase):
 
     def package(self, *more):
         r = subprocess.run(['pwsh', '-NoProfile', '-File', SCRIPT, '-Into', 'rel', '-Out', self.out, *more], cwd=self.repo,
-                           env=self.env, capture_output=True, text=True, encoding='utf-8', errors='replace')
+                           env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8',
+                           errors='replace', timeout=60)
         return r.returncode, r.stdout + r.stderr
 
     def read(self):
@@ -82,9 +83,8 @@ class ReviewPackage(unittest.TestCase):
     def test_refuses_a_branch_without_commits(self):
         self.refused('no commits')
 
-    def test_refuses_missing_evidence_and_an_older_package_does_not_stay(self):
+    def test_refuses_missing_evidence(self):
         self.commit('new.txt', 'new', 'topic work')
-        self.assertEqual(self.package()[0], 0)
         self.refused('no evidence file', '-Evidence', os.path.join(self.dir, 'none.txt'))
 
     def write_out(self, name, text):
@@ -100,30 +100,13 @@ class ReviewPackage(unittest.TestCase):
         self.assertIn('one red', self.read())
         self.assertIn('all ok', self.read())
 
-    def test_refuses_an_unknown_option_and_an_older_package_does_not_stay(self):
+    def test_refuses_an_unknown_option(self):
         self.commit('new.txt', 'new', 'topic work')
-        self.assertEqual(self.package()[0], 0)
         self.refused('no evidence file', '-Evidnce', self.write_out('a.txt', 'one red'))
 
     def test_refuses_empty_evidence(self):
         self.commit('new.txt', 'new', 'topic work')
         self.refused('empty evidence file', '-Evidence', self.write_out('a.txt', '\n'))
-
-    def test_does_not_overwrite_its_evidence(self):
-        self.commit('new.txt', 'new', 'topic work')
-        self.write_out('package.diff', 'one red')
-        code, said = self.package('-Evidence', self.out)
-        self.assertEqual(code, 1, said)
-        self.assertIn('NO PACKAGE: ', said)
-        self.assertEqual(self.read(), 'one red')
-
-    def test_refuses_to_write_into_the_repo(self):
-        self.commit('new.txt', 'new', 'topic work')
-        self.out = os.path.join(self.repo, 'new.txt')
-        code, said = self.package()
-        self.assertEqual(code, 1, said)
-        self.assertIn('NO PACKAGE: ', said)
-        self.assertEqual(self.read(), 'new\n')
 
     def link(self, folder):
         """Another path of the same folder, as a short 8.3 name also is."""
@@ -132,24 +115,38 @@ class ReviewPackage(unittest.TestCase):
         self.addCleanup(os.rmdir, path)
         return path
 
-    def test_knows_the_repo_under_another_path(self):
+    def test_never_touches_a_file_that_exists(self):
+        """Whatever it is: an older package, evidence, a file of the repo or of git, also under another path."""
         self.commit('new.txt', 'new', 'topic work')
-        self.out = os.path.join(self.link(self.repo), 'new.txt')
+        link = self.link(self.repo)
+        red = self.write_out('red.txt', 'one red')
+        for path in (red, os.path.join(self.repo, 'new.txt'), os.path.join(link, 'new.txt'),
+                     os.path.join(self.repo, '.git', 'config'), os.path.join(link, '.git', 'config')):
+            with self.subTest(path):
+                self.out = path
+                before = self.read()
+                code, said = self.package('-Evidence', red)
+                self.assertEqual(code, 1, said)
+                self.assertIn('NO PACKAGE: ', said)
+                self.assertIn('exists already', said)
+                self.assertEqual(self.read(), before)
+
+    def test_never_touches_a_folder_that_exists(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.out = os.path.join(self.dir, 'folder')
+        os.mkdir(self.out)
+        self.write_out(os.path.join('folder', 'inside.txt'), 'x')
         code, said = self.package()
         self.assertEqual(code, 1, said)
         self.assertIn('NO PACKAGE: ', said)
-        self.assertEqual(self.read(), 'new\n')
+        self.assertEqual(os.listdir(self.out), ['inside.txt'])
 
-    def test_knows_its_evidence_under_another_path(self):
+    def test_refuses_to_write_into_the_repo(self):
         self.commit('new.txt', 'new', 'topic work')
-        folder = os.path.join(self.dir, 'evidence')
-        os.mkdir(folder)
-        red = self.write_out(os.path.join('evidence', 'red.txt'), 'one red')
-        self.out = os.path.join(self.link(folder), 'red.txt')
-        code, said = self.package('-Evidence', red)
-        self.assertEqual(code, 1, said)
-        self.assertIn('NO PACKAGE: ', said)
-        self.assertEqual(self.read(), 'one red')
+        for folder in (self.repo, self.link(self.repo)):
+            with self.subTest(folder):
+                self.out = os.path.join(folder, 'package.diff')
+                self.refused('')
 
     def test_sees_a_new_file_that_git_status_is_set_to_hide(self):
         self.commit('new.txt', 'new', 'topic work')
