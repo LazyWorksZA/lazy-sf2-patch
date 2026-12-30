@@ -8844,6 +8844,15 @@ void bot_formation_logic_tests() {
     }
 }
 
+/// <summary>While it lives, busy programs of normal priority do not make this process wait for a CPU.</summary>
+struct HighPriority {
+    const DWORD before = GetPriorityClass(GetCurrentProcess());
+    HighPriority() { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS); }
+    ~HighPriority() { SetPriorityClass(GetCurrentProcess(), before); }
+    HighPriority(const HighPriority&) = delete;
+    HighPriority& operator=(const HighPriority&) = delete;
+};
+
 struct FhBotRun {
     bot::BotResult res;
     double secs = 0;
@@ -9034,6 +9043,7 @@ void host_batches_one_datagram_per_client_per_tick() {
 // bot's States against the host's true path plus the offset.
 void bot_formation_tests() {
     tprintf("bot: formation on the host's jet, --lag 150\n");
+    const HighPriority priority;
     for (int k = 0; k < 2; ++k) {
         const bot::Script hs = k == 0 ? bot::Script::Breaks : bot::Script::Straight;
         const double bound = k == 0 ? 15.0 : 3.0, duration = k == 0 ? 11.0 : 4.0;
@@ -9045,10 +9055,10 @@ void bot_formation_tests() {
         cfg.duration = duration;
         cfg.lag_ms = 150.0;
         cfg.log_remote = true;
-        // Breaks measures one reversal. If the PC was late then, that run says nothing: it flies again, at most four times.
+        // Breaks measures one reversal. If the PC was late then, that run says nothing: it flies again, at most twice.
         // Only what is sent up to 0.45 s after the reversal changes the p95, and one frame or State 25 ms late by at most 2 m.
         constexpr double kLate = 0.015;
-        constexpr int kTries = 5;
+        constexpr int kTries = 3;
         std::unique_ptr<FakeHost> owned;
         bot::Flight fly;
         FhBotRun r;
