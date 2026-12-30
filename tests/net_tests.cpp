@@ -4969,6 +4969,9 @@ void session_lifecycle_tests() {
     expect(handles1 <= handles0 + 8, "no handles leaked (within the CRT's own slack)");
 }
 
+constexpr int kEventMs = 20000;  // how long session_password_tests waits for an event that never comes
+constexpr int kNeverMs = 600000;
+
 void session_password_tests() {
     tprintf("session password (v5: PBKDF2 key, mutual challenge and answer, limits)\n");
     const uint8_t salt[kAuthSalt] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5, 6};
@@ -5064,44 +5067,70 @@ void session_password_tests() {
         expect(L.until(ip) == 0, "a correct answer clears the address");
     }
 
-    AuthLimits fast;
-    fast.deadline_ms = 400;
-    fast.grace_ms = 100;
-    fast.cooldown_ms = 0;     // most checks below reconnect at once from 127.0.0.1
-    fast.block_after = 1000;  // and fail many times on purpose
-    fast.evict_after_ms = 200;
-    fast.loopback_any = false;  // the per-address cap is checked from 127.0.0.1 below
-    HostCore core;
-    core.set_auth_limits(fast);
+    // A busy PC makes the checks below slower, not wrong: each wait ends as soon as its event is there, and no limit of
+    // a host can run out during a check that is not about that limit.
+    AuthLimits patient;
+    patient.deadline_ms = kNeverMs;
+    patient.evict_after_ms = kNeverMs;
+    patient.grace_ms = 1000;      // the Bye must be read before the cut
+    patient.cooldown_ms = 0;      // most checks below reconnect at once from 127.0.0.1
+    patient.block_after = 1000;   // and fail many times on purpose
+    patient.loopback_any = false;  // the per-address cap is checked from 127.0.0.1 below
     static std::atomic<int> refusals{0};
     refusals = 0;
-    core.start("127.0.0.1", 0, [](const char* l) {
-        if (std::strstr(l, "refused")) refusals.fetch_add(1);
-    }, right);
-    for (int i = 0; i < 2000 && core.state() == HostCore::State::Starting; ++i)
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    if (core.state() != HostCore::State::Running) {
-        expect(false, "password host runs");
-        return;
-    }
-    core.set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 1});
-    ENetAddress addr{};
-    enet_address_set_host_ip(&addr, "127.0.0.1");
-    addr.port = core.port();
-    auto connect = [&](TestClient& c) {
-        c.auto_auth = false;
-        c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
-        c.peer = enet_host_connect(c.host, &addr, kChannelCount, 0);
-        for (int i = 0; i < 1000 && c.challenges == 0 && !c.disconnected; ++i) c.idle(1);
-    };
-    auto events = [&](int ms) {
-        std::vector<HostEvent> all;
-        for (int i = 0; i < ms; ++i) {
-            HostEvent e[16];
-            const size_t n = core.poll(e, 16);
-            all.insert(all.end(), e, e + n);
+    auto start_host = [&](const AuthLimits& limits) {
+        auto h = std::make_unique<HostCore>();
+        h->set_auth_limits(limits);
+        h->start("127.0.0.1", 0, [](const char* l) {
+            if (std::strstr(l, "refused")) refusals.fetch_add(1);
+        }, right);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kEventMs);
+        while (h->state() == HostCore::State::Starting && std::chrono::steady_clock::now() < until)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        expect(h->state() == HostCore::State::Running, "password host runs");
+        return h;
+    };
+    auto open_from = [](TestClient& c, const HostCore& h, const char* ip) {
+        c.auto_auth = false;
+        ENetAddress local{}, to{};
+        enet_address_set_host_ip(&local, ip);
+        enet_address_set_host_ip(&to, "127.0.0.1");
+        to.port = h.port();
+        c.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
+        c.peer = c.host ? enet_host_connect(c.host, &to, kChannelCount, 0) : nullptr;
+    };
+    // Services every client of the list until pred. The host ends a peer it hears nothing from for 5 s, so the proven
+    // ones send a Ping each second.
+    using Clients = std::vector<TestClient*>;
+    auto pinged = std::chrono::steady_clock::now();
+    auto wait_for = [&](const Clients& clients, auto pred, int ms = kEventMs) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (!pred()) {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= until) return false;
+            const bool ping = now - pinged >= std::chrono::seconds(1);
+            if (ping) pinged = now;
+            for (TestClient* c : clients) {
+                if (!c->host) continue;
+                c->service(0);
+                uint8_t b[sizeof(PingMsg)];
+                if (ping && c->link.active()) c->send(b, encode(PingMsg{}, b, sizeof(b)), kChannelUnreliable);
+            }
+            std::this_thread::yield();
         }
+        return true;
+    };
+    auto idle_all = [&](const Clients& clients, int ms) { wait_for(clients, [] { return false; }, ms); };
+    auto challenged_or_cut = [](const TestClient& c) { return c.challenges > 0 || c.disconnected; };
+    auto proven_or_cut = [](const TestClient& c) { return c.proofs > 0 || c.disconnected; };
+    auto leave = [&](TestClient& c) {
+        enet_peer_disconnect(c.peer, 0);
+        wait_for({&c}, [&] { return c.disconnected; });
+    };
+    auto events_now = [](HostCore& h) {
+        std::vector<HostEvent> all;
+        HostEvent e[16];
+        while (const size_t n = h.poll(e, 16)) all.insert(all.end(), e, e + n);
         return all;
     };
     auto bye_reason = [](const TestClient& c) {
@@ -5111,195 +5140,215 @@ void session_password_tests() {
         }
         return -1;
     };
+    char what[320];
     uint8_t buf[128];
+    const std::unique_ptr<HostCore> core = start_host(patient);
+    if (core->state() != HostCore::State::Running) return;
+    core->set_mission(std::vector<uint8_t>(10, 1), 77, 10, SeatPlan{4, 1});
 
     // Before the answer nothing counts: a Hello and a mission request are dropped unread.
     TestClient early;
-    connect(early);
+    open_from(early, *core, "127.0.0.1");
+    wait_for({&early}, [&] { return challenged_or_cut(early); });
     HelloMsg h{};
     set_str(h.callsign, "EARLY");
     early.send(buf, encode(h, buf, sizeof(buf)), kChannelReliable);
     MissionRequestMsg rq{};
     rq.tag = 0x55u;
     early.send(buf, encode(rq, buf, sizeof(buf)), kChannelReliable);
-    early.idle(100);
-    std::vector<HostEvent> ev = events(30);
+    idle_all({&early}, 100);
+    std::vector<HostEvent> ev = events_now(*core);
     expect(early.challenges == 1 && ev.empty() && early.got.empty(),
            "before the answer: no Connect, no Hello for the game, and no mission offer");
+    // The answer travels behind the two dropped messages, so once the proof is here the host has read them too.
     early.answer(early.challenge);
-    early.idle(150);
-    ev = events(30);
-    expect(ev.empty() && early.proofs == 1 &&
+    wait_for({&early}, [&] { return proven_or_cut(early); });
+    idle_all({&early}, 50);
+    ev = events_now(*core);
+    std::snprintf(what, sizeof(what), "the right answer: the host proves the password too, and the game hears nothing until the Hello "
+                  "(proofs %d, cut %d, Bye %d, %zu events, %zu messages)",
+                  early.proofs, early.disconnected, bye_reason(early), ev.size(), early.got.size());
+    expect(ev.empty() && early.got.empty() && early.proofs == 1 && !early.disconnected &&
                auth_check_host(early.last_key, early.challenge, early.last_answer, early.proof),
-           "the right answer: the host proves the password too, and the game hears nothing until the Hello");
+           what);
     early.send(buf, encode(h, buf, sizeof(buf)), kChannelReliable);
-    early.idle(150);
-    ev = events(30);
+    ev = collect(*core, early, 2, kEventMs);
     expect(ev.size() == 2 && ev[0].kind == HostEvent::Connect && ev[1].kind == HostEvent::Message,
            "the Hello after the answer: the game hears of the connection, then of the Hello");
     early.send(buf, encode(rq, buf, sizeof(buf)), kChannelReliable);
-    early.idle(200);
     MissionOfferMsg offer{};
-    bool offered = false;
-    for (const auto& g : early.got) offered = offered || decode(g.bytes.data(), g.bytes.size(), offer) == Status::Ok;
+    const bool offered = wait_for({&early}, [&] {
+        for (const auto& g : early.got)
+            if (decode(g.bytes.data(), g.bytes.size(), offer) == Status::Ok) return true;
+        return early.disconnected;
+    }) && !early.disconnected;
     expect(offered && offer.mission_id == 77, "after the answer the mission request is answered");
     const AuthChallengeMsg old_challenge = early.challenge;
     const AuthAnswerMsg recorded = early.last_answer;
+    leave(early);
+    ev = collect(*core, early, 1, kEventMs);
+    expect(ev.size() == 1 && ev[0].kind == HostEvent::Disconnect, "a proven client leaves: the game hears of it once");
 
-    // A wrong password: Bye 9, cut after the grace, and the game never hears of it.
-    TestClient w;
-    connect(w);
+    // A wrong password: Bye 9, cut after the grace, and the game never hears of it. A replayed answer (valid for
+    // another connection's nonce) is refused the same way.
+    TestClient w, r;
+    open_from(w, *core, "127.0.0.1");
+    open_from(r, *core, "127.0.0.1");
+    wait_for({&w, &r}, [&] { return challenged_or_cut(w) && challenged_or_cut(r); });
     w.answer(w.challenge, "not-the-password");
-    for (int i = 0; i < 1000 && !w.disconnected; ++i) w.idle(1);
-    ev = events(30);
+    r.send(buf, encode(recorded, buf, sizeof(buf)), kChannelReliable);
+    wait_for({&w, &r}, [&] { return w.disconnected && r.disconnected; });
+    ev = events_now(*core);
     expect(bye_reason(w) == kByeWrongPassword && w.disconnected && w.proofs == 0 && ev.empty(),
            "a wrong password: Bye 9, no host proof, disconnected, no Connect or Disconnect for the game");
-
-    // A replayed answer (valid for another connection's nonce) is refused the same way.
-    TestClient r;
-    connect(r);
-    r.send(buf, encode(recorded, buf, sizeof(buf)), kChannelReliable);
-    for (int i = 0; i < 1000 && !r.disconnected; ++i) r.idle(1);
-    ev = events(30);
     expect(std::memcmp(r.challenge.nonce, old_challenge.nonce, kAuthNonce) != 0 && bye_reason(r) == kByeWrongPassword &&
-               r.disconnected && ev.empty(),
+               r.disconnected && r.proofs == 0 && ev.empty(),
            "a replayed answer from another connection is refused (a fresh nonce per connection)");
 
-    // No answer: refused at the (short) deadline and cut, so the slot is free again.
-    TestClient silent;
-    connect(silent);
-    for (int i = 0; i < 2000 && !silent.disconnected; ++i) silent.idle(1);
-    expect(silent.challenges == 1 && silent.disconnected && bye_reason(silent) == kByeWrongPassword,
-           "no answer in time: Bye 9 and disconnected (the 3 s deadline, shortened here)");
-
-    // Slots are recycled: more refused strangers than slots, one after another, are each challenged.
-    int challenged = 0;
-    for (int k = 0; k < 6; ++k) {
-        TestClient s;
-        connect(s);
-        challenged += s.challenges;
-        s.answer(s.challenge, "guess");
-        for (int i = 0; i < 1000 && !s.disconnected; ++i) s.idle(1);
-    }
-    expect(challenged == 6, "refused connections free their slot at once: six strangers in a row are each challenged");
-
     // One address has at most kMaxPendingPerAddress (2) unanswered connections.
-    TestClient p1c, p2c, p3c;
-    connect(p1c);
-    connect(p2c);
-    p3c.auto_auth = false;
-    p3c.host = enet_host_create(nullptr, 1, kChannelCount, 0, 0);
-    p3c.peer = enet_host_connect(p3c.host, &addr, kChannelCount, 0);
-    for (int i = 0; i < 500 && !p3c.disconnected; ++i) {
-        p1c.idle(1);
-        p2c.idle(1);
-        p3c.idle(1);
-    }
-    expect(p1c.challenges == 1 && p2c.challenges == 1 && p3c.challenges == 0 && p3c.disconnected,
-           "a third unanswered connection from the same address is cut before any challenge");
-    p1c.answer(p1c.challenge);
-    p2c.answer(p2c.challenge);
-    p1c.idle(100);
-    p2c.idle(50);
-    events(30);
-
-    // Every slot taken (proven fillers from 127.0.0.3 make it so, whatever earlier checks left open). A newcomer may cut an unanswered connection of another
-    // address only once that one had time to answer (evict_after_ms, 200 here); never one of its own address; and
-    // proven ones never.
     {
-        TestClient w1, w4, w5, w6, w7, w8;
-        TestClient burst[3];
-        TestClient fill[HostCore::kConnSlots + 1];
-        // Wall-clock waits that service every client often: a sleep lasts a whole timer tick here, and the
-        // timings below are a few hundred ms.
-        auto service_all = [&] {
-            for (TestClient* c : {&p1c, &p2c, &w1, &w4, &w5, &w6, &w7, &w8, &burst[0], &burst[1], &burst[2]})
-                if (c->host) c->service(0);
-            for (TestClient& c : fill)
-                if (c.host) c.service(0);
-            std::this_thread::yield();
-        };
-        auto idle_all = [&](int ms) {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-            while (std::chrono::steady_clock::now() < until) service_all();
-        };
-        auto open_from = [&](TestClient& c, const char* ip) {
-            c.auto_auth = false;
-            ENetAddress local{};
-            enet_address_set_host_ip(&local, ip);
-            local.port = 0;
-            c.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
-            c.peer = c.host ? enet_host_connect(c.host, &addr, kChannelCount, 0) : nullptr;
-        };
-        auto wait_for = [&](auto pred, int ms) {
-            const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
-            while (!pred() && std::chrono::steady_clock::now() < until) service_all();
-        };
-        idle_all(700);  // unanswered connections left by earlier checks reach their deadline and are cut
-        int filled = 0;
+        TestClient p1c, p2c, p3c;
+        open_from(p1c, *core, "127.0.0.1");
+        open_from(p2c, *core, "127.0.0.1");
+        wait_for({&p1c, &p2c}, [&] { return challenged_or_cut(p1c) && challenged_or_cut(p2c); });
+        open_from(p3c, *core, "127.0.0.1");
+        wait_for({&p1c, &p2c, &p3c}, [&] { return p3c.disconnected || p3c.challenges > 0; });
+        std::snprintf(what, sizeof(what), "a third unanswered connection from the same address is cut before any challenge "
+                      "(challenged %d %d %d, cut %d %d %d)", p1c.challenges, p2c.challenges, p3c.challenges, p1c.disconnected,
+                      p2c.disconnected, p3c.disconnected);
+        expect(p1c.challenges == 1 && p2c.challenges == 1 && !p1c.disconnected && !p2c.disconnected && p3c.challenges == 0 &&
+                   p3c.disconnected,
+               what);
+        leave(p1c);
+        leave(p2c);
+    }
+
+    // No answer: refused at the deadline (short here) and cut, so the slot is free again.
+    {
+        AuthLimits hasty = patient;
+        hasty.deadline_ms = 400;
+        const std::unique_ptr<HostCore> host = start_host(hasty);
+        TestClient silent;
+        const auto opened = std::chrono::steady_clock::now();
+        open_from(silent, *host, "127.0.0.1");
+        wait_for({&silent}, [&] { return bye_reason(silent) >= 0 || silent.disconnected; });
+        const double bye_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - opened).count();
+        wait_for({&silent}, [&] { return silent.disconnected; });
+        std::snprintf(what, sizeof(what), "no answer in time: Bye 9 and disconnected (the 3 s deadline, 400 ms here; challenged %d, Bye %d "
+                      "after %.0f ms, cut %d)", silent.challenges, bye_reason(silent), bye_ms, silent.disconnected);
+        expect(silent.challenges == 1 && silent.disconnected && bye_reason(silent) == kByeWrongPassword &&
+                   bye_ms >= 390.0,  // the host counts whole ms, so a little under 400 is in time
+               what);
+        host->stop();
+    }
+
+    // Proves a client from 127.0.0.3 in every slot but one.
+    using Fill = std::array<TestClient, HostCore::kConnSlots - 1>;
+    auto fill_but_one = [&](const HostCore& host, Fill& fill) {
+        Clients all;
         for (TestClient& c : fill) {
-            open_from(c, "127.0.0.3");
-            wait_for([&] { return c.challenges > 0 || c.disconnected; }, 500);
-            if (!c.challenges) break;  // full
-            c.answer(c.challenge);
-            wait_for([&] { return c.proofs > 0 || c.disconnected; }, 500);
-            ++filled;
+            all.push_back(&c);
+            open_from(c, host, "127.0.0.3");
+            wait_for(all, [&] { return challenged_or_cut(c); });
+            if (c.challenges) c.answer(c.challenge);
+            wait_for(all, [&] { return proven_or_cut(c); });
         }
-        // Free exactly one slot.
-        if (filled > 0) {
-            enet_peer_disconnect(fill[filled - 1].peer, 0);
-            wait_for([&] { return fill[filled - 1].disconnected; }, 500);
-        }
+        return all;
+    };
+    auto all_stay = [](const Fill& fill) {
+        return std::all_of(fill.begin(), fill.end(), [](const TestClient& c) { return c.proofs == 1 && !c.disconnected; });
+    };
+
+    // Every slot taken. A newcomer may cut an unanswered connection of another address only once that one had time to
+    // answer (evict_after_ms); never one of its own address; and proven ones never.
+    {  // no connection has had its time here
+        const std::unique_ptr<HostCore> host = start_host(patient);
+        const auto fill = std::make_unique<Fill>();
+        Clients all = fill_but_one(*host, *fill);
         // A player (127.0.0.2) is challenged in the last slot; a burst from 127.0.0.1 arrives while its answer is
         // being made: the burst is refused and the player gets in.
-        open_from(w1, "127.0.0.2");
-        wait_for([&] { return w1.challenges > 0 || w1.disconnected; }, 500);
-        for (TestClient& b : burst) open_from(b, "127.0.0.1");
-        wait_for([&] {
-            bool all = true;
-            for (TestClient& b : burst) all = all && (b.disconnected || b.challenges > 0);
-            return all;
-        }, 300);
-        // (A refused newcomer may not see its disconnect yet: it is cut before ENet acknowledged it.)
-        const bool burst_cut = burst[0].challenges + burst[1].challenges + burst[2].challenges == 0;
-        w1.answer(w1.challenge);
-        wait_for([&] { return w1.proofs > 0 || w1.disconnected; }, 500);
-        expect(w1.host && burst_cut && w1.proofs == 1 && !w1.disconnected,
-               "a burst of newcomers does not cut a player whose answer is on its way");
+        TestClient player, late;
+        TestClient burst[3];
+        all.push_back(&player);
+        open_from(player, *host, "127.0.0.2");
+        wait_for(all, [&] { return challenged_or_cut(player); });
+        for (TestClient& b : burst) {
+            open_from(b, *host, "127.0.0.1");
+            all.push_back(&b);
+        }
+        wait_for(all, [&] { return std::all_of(std::begin(burst), std::end(burst), challenged_or_cut); });
+        const int let_in = burst[0].challenges + burst[1].challenges + burst[2].challenges;
+        player.answer(player.challenge);
+        wait_for(all, [&] { return proven_or_cut(player); });
+        std::snprintf(what, sizeof(what), "a burst of newcomers does not cut a player whose answer is on its way (burst challenged %d, cut "
+                      "%d %d %d; player proven %d, cut %d; the others stay %d)", let_in, burst[0].disconnected, burst[1].disconnected,
+                      burst[2].disconnected, player.proofs, player.disconnected, all_stay(*fill));
+        expect(let_in == 0 && player.proofs == 1 && !player.disconnected && all_stay(*fill), what);
         // Every slot proven: a newcomer is cut before any challenge.
-        open_from(w8, "127.0.0.1");
-        wait_for([&] { return w8.disconnected; }, 300);
-        expect(w8.challenges == 0 && w8.disconnected && !w1.disconnected, "every slot proven: a newcomer is cut before any challenge");
-        enet_peer_disconnect(w1.peer, 0);
-        wait_for([&] { return w1.disconnected; }, 300);
+        all.push_back(&late);
+        open_from(late, *host, "127.0.0.1");
+        wait_for(all, [&] { return challenged_or_cut(late); });
+        std::snprintf(what, sizeof(what), "every slot proven: a newcomer is cut before any challenge (challenged %d, cut %d; player cut %d; "
+                      "the others stay %d)", late.challenges, late.disconnected, player.disconnected, all_stay(*fill));
+        expect(late.challenges == 0 && late.disconnected && !player.disconnected && all_stay(*fill), what);
+        host->stop();
+    }
+    {  // a connection has had its time after 200 ms here
+        AuthLimits crowded = patient;
+        crowded.evict_after_ms = 200;
+        crowded.evict_gap_ms = 0;  // else the refusal of `again` below could come from this limit
+        crowded.grace_ms = 100;
+        const std::unique_ptr<HostCore> host = start_host(crowded);
+        // Slots are recycled: refused strangers, one after another, are each challenged.
+        int challenged = 0;
+        for (int k = 0; k < 6; ++k) {
+            TestClient s;
+            open_from(s, *host, "127.0.0.1");
+            wait_for({&s}, [&] { return challenged_or_cut(s); });
+            challenged += s.challenges;
+            s.answer(s.challenge, "guess");
+            wait_for({&s}, [&] { return s.disconnected; });
+        }
+        expect(challenged == 6, "refused connections free their slot at once: six strangers in a row are each challenged");
+
+        const auto fill = std::make_unique<Fill>();
+        Clients all = fill_but_one(*host, *fill);
+        TestClient slow, next, own, again;
+        for (TestClient* c : {&slow, &next, &own, &again}) all.push_back(c);
         // An unanswered connection past evict_after_ms makes room for another address's newcomer.
-        open_from(w4, "127.0.0.2");
-        wait_for([&] { return w4.challenges > 0; }, 500);
-        idle_all(250);
-        open_from(w5, "127.0.0.1");
-        wait_for([&] { return w5.challenges > 0 || w5.disconnected; }, 500);
-        expect(w4.disconnected && w5.challenges == 1 && !w5.disconnected && !p1c.disconnected && !p2c.disconnected,
-               "all slots taken: an unanswered connection that had its time is cut for the newcomer; proven ones stay");
-        enet_peer_disconnect(w5.peer, 0);
-        wait_for([&] { return w5.disconnected; }, 300);
+        open_from(slow, *host, "127.0.0.2");
+        wait_for(all, [&] { return challenged_or_cut(slow); });
+        idle_all(all, 250);
+        open_from(next, *host, "127.0.0.1");
+        wait_for(all, [&] { return next.disconnected || (next.challenges > 0 && slow.disconnected); });
+        std::snprintf(what, sizeof(what), "all slots taken: an unanswered connection that had its time is cut for the newcomer; proven ones "
+                      "stay (challenged %d, cut %d; newcomer challenged %d, cut %d; the others stay %d)", slow.challenges,
+                      slow.disconnected, next.challenges, next.disconnected, all_stay(*fill));
+        expect(slow.challenges == 1 && slow.disconnected && bye_reason(slow) == -1 && next.challenges == 1 && !next.disconnected &&
+                   all_stay(*fill),
+               what);
+        enet_peer_disconnect(next.peer, 0);
+        wait_for(all, [&] { return next.disconnected; });
         // Never one of the newcomer's own address.
-        open_from(w6, "127.0.0.1");
-        wait_for([&] { return w6.challenges > 0; }, 500);
-        idle_all(250);
-        open_from(w7, "127.0.0.1");
-        wait_for([&] { return w7.disconnected; }, 300);
-        expect(w6.challenges == 1 && !w6.disconnected && w7.challenges == 0 && w7.disconnected,
-               "an address never cuts its own unanswered connection to make room");
-        wait_for([&] { return w6.disconnected; }, 1000);  // refused at the deadline
-        for (int i = 0; i + 1 < filled; ++i) enet_peer_disconnect(fill[i].peer, 0);
-        idle_all(200);
-        events(30);
+        open_from(own, *host, "127.0.0.1");
+        wait_for(all, [&] { return challenged_or_cut(own); });
+        idle_all(all, 250);
+        open_from(again, *host, "127.0.0.1");
+        wait_for(all, [&] { return challenged_or_cut(again); });
+        std::snprintf(what, sizeof(what), "an address never cuts its own unanswered connection to make room (challenged %d, cut %d; newcomer "
+                      "challenged %d, cut %d)", own.challenges, own.disconnected, again.challenges, again.disconnected);
+        expect(own.challenges == 1 && !own.disconnected && again.challenges == 0 && again.disconnected, what);
+        host->stop();
     }
 
     // The mission fetch with the wrong password stops asking and gets no mission bytes; with the right one it does.
+    auto fetch_until = [&](auto pred) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(kEventMs);
+        while (!pred() && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    };
     MissionFetch bad_fetch;
-    bad_fetch.start("127.0.0.1", core.port(), 0x99u, AuthClient("not-the-password"), nullptr, 200);
-    for (int i = 0; i < 300 && !bad_fetch.wrong_password(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    bad_fetch.start("127.0.0.1", core->port(), 0x99u, AuthClient("not-the-password"), nullptr, 200);
+    fetch_until([&] { return bad_fetch.wrong_password(); });
     std::vector<uint8_t> packed;
     MissionOfferMsg o{};
     expect(bad_fetch.wrong_password() && !bad_fetch.take(&packed, &o), "a fetch with the wrong password is refused, no mission");
@@ -5310,45 +5359,34 @@ void session_password_tests() {
     }
     bad_fetch.stop();
     MissionFetch good_fetch;
-    good_fetch.start("127.0.0.1", core.port(), 0x9au, test_auth(), nullptr, 200);
+    good_fetch.start("127.0.0.1", core->port(), 0x9au, test_auth(), nullptr, 200);
     bool got = false;
-    for (int i = 0; i < 300 && !got; ++i) {
-        got = good_fetch.take(&packed, &o);
-        if (!got) std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    }
+    fetch_until([&] { return got = good_fetch.take(&packed, &o); });
     expect(got && o.mission_id == 77 && !good_fetch.wrong_password(), "a fetch with the right password gets the mission");
     good_fetch.stop();
-    enet_peer_disconnect_now(early.peer, 0);
-    enet_peer_disconnect_now(p1c.peer, 0);
-    enet_peer_disconnect_now(p2c.peer, 0);
-    early.idle(20);
-    core.stop();
+    core->stop();
     expect(refusals.load() >= 9, "the host logs each refusal");
 
     // Backoff end to end: after a wrong answer the address is cut before any challenge until its cooldown is over.
-    {
-        AuthLimits slow = fast;
-        slow.cooldown_ms = 600;
-        HostCore bk;
-        bk.set_auth_limits(slow);
-        bk.start("127.0.0.1", 0, [](const char*) {}, right);
-        for (int i = 0; i < 2000 && bk.state() == HostCore::State::Starting; ++i)
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        addr.port = bk.port();
-        TestClient a;
-        connect(a);
-        a.answer(a.challenge, "guess");
-        for (int i = 0; i < 1000 && !a.disconnected; ++i) a.idle(1);
-        TestClient b;
-        connect(b);
-        TestClient c;
-        std::this_thread::sleep_for(std::chrono::milliseconds(700));
-        connect(c);
-        expect(b.challenges == 0 && b.disconnected && c.challenges == 1,
-               "after a wrong answer the address waits its cooldown (cut before a challenge), then may try again");
-        enet_peer_disconnect_now(c.peer, 0);
-        c.idle(10);
-        bk.stop();
+    for (const int cooldown : {kNeverMs, 600}) {
+        AuthLimits waits = patient;
+        waits.cooldown_ms = cooldown;
+        waits.grace_ms = 100;
+        const std::unique_ptr<HostCore> host = start_host(waits);
+        TestClient guess, retry;
+        open_from(guess, *host, "127.0.0.1");
+        wait_for({&guess}, [&] { return challenged_or_cut(guess); });
+        guess.answer(guess.challenge, "guess");
+        wait_for({&guess}, [&] { return guess.disconnected; });
+        if (cooldown != kNeverMs) std::this_thread::sleep_for(std::chrono::milliseconds(cooldown + 100));
+        open_from(retry, *host, "127.0.0.1");
+        wait_for({&retry}, [&] { return challenged_or_cut(retry); });
+        if (cooldown == kNeverMs)
+            expect(guess.challenges == 1 && retry.challenges == 0 && retry.disconnected,
+                   "after a wrong answer the address waits its cooldown: it is cut before a challenge");
+        else
+            expect(guess.challenges == 1 && retry.challenges == 1, "after its cooldown the address may try again");
+        host->stop();
     }
 
     // A fake host without the password: the client and the fetch take nothing from it.
@@ -8286,12 +8324,9 @@ void client_core_refusal_tests() {
 
 void client_core_connect_tests() {
     tprintf("client core: connecting\n");
-    uint16_t dead_port = 0;
-    {  // a port nothing listens on
-        RawHost tmp;
-        if (tmp.open()) dead_port = tmp.port();
-    }
-    expect(dead_port != 0, "a free port");
+    // Held open and never serviced: it does not answer, and no other test process can get the port.
+    RawHost mute;
+    expect(mute.open() && mute.port() != 0, "a port that does not answer");
     {
         ClientCore c;
         HelloMsg h = cc_hello(0);
@@ -8304,7 +8339,7 @@ void client_core_connect_tests() {
         ClientLimits lim;
         lim.connect_ms = 600;
         const double t0 = ClientCore::wall_now();
-        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth(), lim);
+        c->start("127.0.0.1", mute.port(), cc_hello(0), cc_client_log, test_auth(), lim);
         CcRx rx;
         const bool ok = cc_run(nullptr, nullptr, *c, rx, 5.0, [&] { return rx.has(ClientEvent::Disconnected); });
         const double dt = ClientCore::wall_now() - t0;
@@ -8344,14 +8379,15 @@ void client_core_connect_tests() {
     }
     {  // stop while the connect is still pending
         auto c = std::make_unique<ClientCore>();
-        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
+        c->start("127.0.0.1", mute.port(), cc_hello(0), cc_client_log, test_auth());
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         const ClientCore::Phase before = c->phase();
         const double t0 = ClientCore::wall_now();
         c->stop();
         const double dt = ClientCore::wall_now() - t0;
         char what[160];
-        std::snprintf(what, sizeof(what), "stop() during the connect returns in %.0f ms", dt * 1000.0);
+        std::snprintf(what, sizeof(what), "stop() during the connect returns in %.0f ms (phase %d before, %d after)", dt * 1000.0,
+                      static_cast<int>(before), static_cast<int>(c->phase()));
         expect(before == ClientCore::Phase::Connecting && dt < 1.5 && c->phase() == ClientCore::Phase::Idle, what);
     }
 }
@@ -8563,13 +8599,10 @@ void client_core_id_tests() {
 void client_core_bye_stop_tests() {
     tprintf("client core: bye() and stop() at awkward moments, restart\n");
     {  // bye() before the connection exists: the client ends at once.
-        uint16_t dead_port = 0;
-        {
-            RawHost tmp;
-            if (tmp.open()) dead_port = tmp.port();
-        }
+        RawHost mute;  // never serviced, so it does not answer
+        expect(mute.open() && mute.port() != 0, "a port that does not answer");
         auto c = std::make_unique<ClientCore>();
-        c->start("127.0.0.1", dead_port, cc_hello(0), cc_client_log, test_auth());
+        c->start("127.0.0.1", mute.port(), cc_hello(0), cc_client_log, test_auth());
         c->bye(0);
         CcRx rx;
         const double t0 = ClientCore::wall_now();
