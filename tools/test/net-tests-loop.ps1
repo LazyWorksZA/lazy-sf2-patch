@@ -120,6 +120,7 @@ switch (($env:LAZYSF2_LOOP_FAKE -split ' ')[$n - 1]) {
     'failfast' { '  - child (a_tests) exit code 3221226505 does not match its closing line (0 failed), while running no group'; exit 1 }
     'crashword' { '  [FAIL] crashed jets are removed  {group: lobby; net_tests.cpp:98; t=1.0 s}'; exit 1 }
     'hold' { Start-Sleep 60 }
+    'comma' { 'try: 1,5 ms late' }
     'late' { "try: $($n * 1.5) ms late" }
     'check' { '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s; repeat: --group "lobby_loopback_tests"}'; exit 1 }
 }
@@ -154,6 +155,9 @@ exit 0
         Test-Loop '-Measure gives the spread of a number over all runs' 'late late late' @('-Runs', 3, '-Measure', 'try: ([\d.]+) ms') @('3 values in 3 of 3 runs: min 1.5, median 3, p90 4.5, max 4.5', '0 of 3 runs failed')
         Test-Loop '-Measure goes on with -First, and saved passing runs are not failures' 'late' @('-Runs', 4, '-First', 4, '-Measure', 'try: ([\d.]+) ms') @('4 values in 4 of 4 runs: min 1.5', '0 of 4 runs failed')
         Test-Loop '-Measure says when no run has the number' 'pass' @('-Runs', 1, '-Measure', 'try: ([\d.]+) ms') @('no run has a value')
+        Test-Loop '-Measure stops at a value that is not a number' 'comma' @('-Runs', 1, '-Measure', 'try: (\S+) ms') @('1,5') @('1 values')
+        Test-Loop 'a loop without -Measure' 'late' @('-Runs', 1) @('run 1/1: passed')
+        Test-Loop '-Measure refuses to go on when the runs before were not saved' 'late' @('-Runs', 2, '-First', 2, '-Measure', 'try: ([\d.]+) ms') @('did not save') @('runs failed')
         Test-Loop '-Measure needs a group in its pattern' 'pass' @('-Runs', 1, '-Measure', 'try') @('needs one group') @('runs failed')
         $left = @(Get-Content (Join-Path $tmp 'busy.txt') | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
         Write-Host ('  [{0}] -Load leaves no process behind' -f $(if ($left) { 'FAIL' } else { 'ok' }))
@@ -193,6 +197,10 @@ if ($First -gt 1) {
     if ($First -ne $last + 1) { throw "-First ${First}: the loop in $Out stopped after run $last" }
     $before = "$(Get-Content $groupFile -ErrorAction SilentlyContinue)"
     if ($before -ne $Group) { throw "-First ${First}: the loop ran with -Group '$before', not '$Group', in $Out" }
+    if ($Measure) {
+        $saved = @(Get-ChildItem $Out -Filter '*.txt' | Where-Object { $_.Name -match '^(run|pass)-(\d+)\.txt$' -and [int]$Matches[2] -lt $First }).Count
+        if ($saved -ne $last) { throw "-First ${First}: the loop in $Out ran without -Measure, so it did not save the runs that passed" }
+    }
     if ($First -gt $Runs) { throw "-First $First is after the last run ($Runs)" }
 }
 Set-Content $progress ($First - 1)
@@ -293,7 +301,7 @@ if ($groups.Count) {
 }
 if ($Measure) {
     $found = @(Get-ChildItem $Out -Filter '*.txt' | Where-Object Name -match '^(run|pass)-\d+\.txt$' | Select-String -Pattern $Measure -AllMatches)
-    $values = @($found | ForEach-Object { $_.Matches } | ForEach-Object { [double]::Parse($_.Groups[1].Value, [Globalization.CultureInfo]::InvariantCulture) } | Sort-Object)
+    $values = @($found | ForEach-Object { $_.Matches } | ForEach-Object { [double]::Parse($_.Groups[1].Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture) } | Sort-Object)
     if ($values.Count) {
         $at = { param($Part) $values[[Math]::Ceiling($Part * $values.Count) - 1].ToString([Globalization.CultureInfo]::InvariantCulture) }
         Write-Host ('{0} values in {1} of {2} runs: min {3}, median {4}, p90 {5}, max {6}  ({7})' -f $values.Count, @($found.Path | Select-Object -Unique).Count, $done, (& $at 1e-9), (& $at 0.5), (& $at 0.9), (& $at 1), $Measure)

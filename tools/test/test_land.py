@@ -4,6 +4,7 @@ build.ps1 and gates.ps1.
 Run: python -I tools/test/test_land.py   (needs git and pwsh)
 """
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -17,20 +18,27 @@ GATES_OK = "Add-Content '{ran}' 'gates'; exit 0"
 
 
 class Build(unittest.TestCase):
-    def build(self, cmake_exit):
+    def build(self, cmake_exit, after=''):
+        """The exit code and the last line, of both streams. after: a command that the caller runs next, in the same process."""
         with tempfile.TemporaryDirectory() as folder:
             shutil.copy(BUILD, folder)
             for name, text in (('cmake.cmd', f'@exit /b {cmake_exit}'), ('cl.exe', '')):
                 with open(os.path.join(folder, name), 'w', encoding='utf-8') as fh:
                     fh.write(text)
             env = dict(os.environ, PATH=folder + os.pathsep + os.environ['PATH'], VCPKG_ROOT=folder)
-            r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(folder, 'build.ps1')], env=env,
-                               capture_output=True, text=True, encoding='utf-8')
-        return r.returncode, r.stdout.strip().splitlines()[-1]
+            with open(os.path.join(folder, 'caller.ps1'), 'w', encoding='utf-8') as fh:
+                fh.write(f"& (Join-Path $PSScriptRoot 'build.ps1')\n{after}")
+            r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(folder, 'caller.ps1' if after else 'build.ps1')],
+                               env=dict(env, NO_COLOR='1'), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8')
+        return r.returncode, re.sub(r'\x1b\[[0-9;]*m', '', r.stdout).strip().splitlines()[-1].lstrip(' |')
 
     def test_the_last_line_says_how_it_ended(self):
         self.assertEqual(self.build(0), (0, 'BUILD OK'))
         self.assertEqual(self.build(3), (1, 'BUILD FAILED: configure failed (3)'))
+
+    def test_a_failed_build_stops_the_script_that_called_it(self):
+        self.assertEqual(self.build(0, "'packed'"), (0, 'packed'))
+        self.assertEqual(self.build(3, "'packed'"), (1, 'BUILD FAILED: configure failed (3)'))
 
 
 class Land(unittest.TestCase):
@@ -99,12 +107,17 @@ class Land(unittest.TestCase):
         self.write('tools/test/gates.ps1', "'net tests                    ok      150,3 s'; exit 0", self.work)
         self.commit('gates with a time', self.work)
         script = os.path.join(self.work, 'tools', 'test', 'check.ps1')
-        run = lambda: subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', script], cwd=self.dir, env=self.env,
+        run = lambda: subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', script], cwd=self.work, env=self.env,
                                      capture_output=True, text=True, encoding='utf-8').stdout.strip().splitlines()
         head = self.git('rev-parse', '--short', 'HEAD', cwd=self.work)
         self.assertEqual(run(), [f'commit {head}', 'net tests                    ok      150,3 s', 'build and gates ok'])
         self.write('topic.txt', 'changed', self.work)
         self.assertEqual(run()[0], f'commit {head} with uncommitted changes')
+        self.commit('all in', self.work)
+        self.write('tools/test/gates.ps1', "git commit -q --allow-empty -m 'during the gates'; exit 0", self.work)
+        self.commit('gates in which someone commits', self.work)
+        head = self.git('rev-parse', '--short', 'HEAD', cwd=self.work)
+        self.assertEqual(run()[0], f'commit {head}, but the checkout changed during the run')
 
     def test_check_fails_with_its_first_problem(self):
         self.write('tools/test/gates.ps1', "'net tests FAILED'; exit 1", self.work)

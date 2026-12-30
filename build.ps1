@@ -3,7 +3,7 @@
   One-command x86 build. Produces build\<Config>\winmm.dll.
 
 .DESCRIPTION
-  The last line is "BUILD OK" or, with exit code 1, "BUILD FAILED: <reason>".
+  The last line is "BUILD OK", or an error that ends in "BUILD FAILED: <reason>". The error also stops a script that calls this one.
 
 .EXAMPLE
   .\build.ps1             # Release
@@ -30,8 +30,7 @@ try {
     if ($LASTEXITCODE) { throw "build failed ($LASTEXITCODE)" }
     Write-Host 'BUILD OK'
 } catch {
-    Write-Host "BUILD FAILED: $_"
-    exit 1
+    throw "BUILD FAILED: $_"
 } finally {
     Pop-Location
 }
