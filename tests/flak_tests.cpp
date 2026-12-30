@@ -307,6 +307,18 @@ void queue_tests() {
     q.take(100.0, play);
     q.take(166.0, play);
     expect(played.size() == 1 && played[0].gun == 4, "flak queue: ... but the longest delay of a message still plays");
+    played.clear();
+    h.count = 3;
+    q.add(h, r, 12.4, 200.0);  // gun 1 is 1.9 s late, gun 2 0.4 s, gun 3 2.3 s
+    q.take(200.0, play);
+    expect(played.size() == 2 && played[0].gun == 1 && played[1].gun == 2 && q.too_late() == 1,
+           "flak queue: a burst over 2 s late is not played, and counted");
+    played.clear();
+    q.take(200.0, play);
+    q.clear();
+    expect(played.empty() && q.too_late() == 1, "flak queue: clear() keeps the count of late bursts");
+    q.reset();
+    expect(q.too_late() == 0, "flak queue: reset() drops the count too");
 }
 
 namespace hk = LazyWorks::SF2Patch::hooks;

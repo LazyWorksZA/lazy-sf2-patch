@@ -182,12 +182,12 @@ void flak_reset() {
             "far from every pilot",
             c.peak, static_cast<unsigned long long>(c.over_limit + full), net::FlakLimits{}.per_second,
             static_cast<unsigned long long>(c.out_of_range));
-    if (g_played || g_refused)
-        LOG("flak: %llu bursts played, %llu refused", static_cast<unsigned long long>(g_played),
-            static_cast<unsigned long long>(g_refused));
+    if (g_played || g_refused || g_queue.too_late())
+        LOG("flak: %llu bursts played, %llu refused, %llu came too late to play", static_cast<unsigned long long>(g_played),
+            static_cast<unsigned long long>(g_refused), static_cast<unsigned long long>(g_queue.too_late()));
     g_hosting.store(false, std::memory_order_relaxed);
     g_watch.reset();
-    g_queue.clear();
+    g_queue.reset();
     g_no_burst.clear();
     g_sent = g_played = g_refused = 0;
 }

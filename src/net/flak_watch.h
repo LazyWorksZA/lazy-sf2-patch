@@ -139,7 +139,12 @@ public:
         const double age = std::max(0.0, host_now - frame_time(head.host_ms, host_now));
         for (size_t i = 0; i < head.count; ++i) {
             const FlakBurstRec& r = recs[i];
-            waiting_.push_back({local_now + std::max(0.0, r.delay_ms / 1000.0 - age), r.gun,
+            const double left = r.delay_ms / 1000.0 - age;
+            if (left < -kLatest) {
+                ++too_late_;
+                continue;
+            }
+            waiting_.push_back({local_now + std::max(0.0, left), r.gun,
                                 {r.pos[0] / 100.0, r.pos[1] / 100.0, r.pos[2] / 100.0}});
         }
     }
@@ -156,9 +161,16 @@ public:
         }
         waiting_.resize(kept);
     }
+    /// <summary>Bursts that came over kLatest late, for example after this PC's game stood still.</summary>
+    uint64_t too_late() const { return too_late_; }
     void clear() { waiting_.clear(); }
+    void reset() {
+        clear();
+        too_late_ = 0;
+    }
 
 private:
+    static constexpr double kLatest = 2.0;     // s
     static constexpr double kFarthest = 66.0;  // s: more than the longest delay of a message
     struct Due {
         double at;
@@ -166,6 +178,7 @@ private:
         double pos[3];
     };
     std::vector<Due> waiting_;
+    uint64_t too_late_ = 0;
 };
 
 }  // namespace LazyWorks::SF2Patch::net
