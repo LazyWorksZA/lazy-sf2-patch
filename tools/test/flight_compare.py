@@ -228,7 +228,9 @@ def passing(shot, target):
         if gap[i] <= 0:
             t = shot[i - 1][0] + (shot[i][0] - shot[i - 1][0]) * gap[i - 1] / (gap[i - 1] - gap[i])
             return t, place(shot, t), True
-    return shot[-1][0], shot[-1][1], False
+    # A round that hits is gone before that: its next step would have taken it there.
+    arrived = len(shot) > 2 and gap[-1] <= math.dist(shot[-2][1], shot[-1][1])
+    return shot[-1][0], shot[-1][1], arrived
 
 
 def aim(a):

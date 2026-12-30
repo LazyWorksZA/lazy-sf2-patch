@@ -130,6 +130,11 @@ class Aim(unittest.TestCase):
     def test_a_round_that_does_not_get_there_is_marked(self):
         self.assertIn('11:+90/+0*', self.aim(self.fly(30, 12, (0.5, 500, 0, 0))))
 
+    def test_a_round_that_hits_is_gone_before_it_is_as_far_out_as_the_target(self):
+        hit = self.fly(30, 12, (0.4, 0, 480, 0), (0.8, 0, 960, 0))
+        self.assertIn('11:+0/+0\n', self.aim(hit))
+        self.assertIn('11:+0/+0\n', self.aim(hit + self.fly(31, 12, (0.4, 0, 480, 0), (0.8, 0, 960, 0)) + self.fly(32, 12, (2, 2000, 0, 0))))
+
     def test_the_median_of_each_second_from_the_rounds_that_get_there(self):
         far = (2, 0, 2000, 0)
         body = self.fly(30, 12, far) + self.fly(31, 12, far) + self.fly(32, 12, (2, 2000, 0, 0)) + ''.join(self.fly(n, 12, (0.1, -100, 0, 0)) for n in (33, 34, 35)) \
