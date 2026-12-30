@@ -61,11 +61,12 @@ if ($LASTEXITCODE) {
 $tested = git -C $repo rev-parse HEAD
 
 $said = @(& $pwsh -NoProfile -File (Join-Path $repo 'tools\test\check.ps1'))
-if ($LASTEXITCODE) {
+$last = "$($said | Select-Object -Last 1)"
+if ($LASTEXITCODE -ne 0 -or $last -ne 'build and gates ok') {
     $said | Select-Object -SkipLast 1 | Out-Host
-    Stop-Here ("$($said[-1])" -replace '^FAILED: ')
+    Stop-Here $(if ($last -like 'FAILED: *') { $last.Substring(8) } else { "check.ps1 did not say that all is ok, its last line: '$last'" })
 }
-Write-Host $said[-1]
+Write-Host $last
 
 Assert-Clean $repo
 Assert-Clean $target

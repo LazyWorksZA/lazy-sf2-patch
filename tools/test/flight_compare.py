@@ -6,9 +6,10 @@
   rounds  <out folder> <runs> [--every 10 --on 5]                    gun rounds of each shooter with the switch on and off, from the
                                                                      Tacview recordings in <out folder>/tacview (they hold
                                                                      tracers only: a gun without them shows no rounds)
-  aim     <out folder> <runs> --target "RAMROD 12"                   where each shooter's rounds go, against where the target is when
-                                                                     they get there: degrees right/up of it, the median per second.
-                                                                     Up is the drop that the gun allows for.
+  aim     <out folder> <runs> --target "RAMROD 12"                   how far each shooter's rounds miss: degrees right/up of the target
+                                                                     when they are as far out as it is, the median per second of firing.
+                                                                     *: the recording has no round of that second that got so far, so
+                                                                     this is at the rounds' last place and holds the lead and the drop.
                                                                      Right means little when the target is overhead
   record  <wav> <seconds>                                            records what the PC plays (botflight.ps1 calls it)
 
@@ -219,6 +220,17 @@ def place(track, t):
     return tuple(p + (q - p) * (t - t0) / (t1 - t0) for p, q in zip(a, b))
 
 
+def passing(shot, target):
+    """When and where a round is as far from its gun as the target is then, and True; or its last sample, and False."""
+    start = shot[0][1]
+    gap = [math.dist(start, place(target, t)) - math.dist(start, p) for t, p in shot]
+    for i in range(1, len(shot)):
+        if gap[i] <= 0:
+            t = shot[i - 1][0] + (shot[i][0] - shot[i - 1][0]) * gap[i - 1] / (gap[i - 1] - gap[i])
+            return t, place(shot, t), True
+    return shot[-1][0], shot[-1][1], False
+
+
 def aim(a):
     for run in a.runs.split(','):
         names, track, shooter = tracks(*recording(a.folder, run))
@@ -231,16 +243,18 @@ def aim(a):
             (t0, start), (t1, then) = (track[oid] + [(0, None)])[:2]
             if then is None or t1 <= t0 or then == start:
                 continue
-            speed, hit = math.dist(start, then) / (t1 - t0), t0
-            for _ in range(5):   # when the round has flown as far as the target then is
-                hit = t0 + math.dist(start, place(target, hit)) / speed
-            flown, wanted = direction(start, then), direction(start, place(target, hit))
-            off[by][int(t0 // 1)].append(((flown[0] - wanted[0] + 180) % 360 - 180, flown[1] - wanted[1]))
+            t, there, arrived = passing(track[oid], target)
+            flown, wanted = direction(start, there), direction(start, place(target, t))
+            off[by][int(t0 // 1)].append((arrived, (flown[0] - wanted[0] + 180) % 360 - 180, flown[1] - wanted[1]))
         if not off:
             print(f'{run}: no rounds')
         for by, seconds in off.items():
-            row = ' '.join(f'{s}:' + '/'.join(f'{round(statistics.median(v)):+d}' for v in zip(*seconds[s])) for s in sorted(seconds))
-            print(f"{run}: {names.get(by, 'unknown shooter')} at {names[found[0]]}: {row}")
+            row = []
+            for s in sorted(seconds):
+                arrived = [r for r in seconds[s] if r[0]]
+                right, up = (round(statistics.median(v)) for v in list(zip(*(arrived or seconds[s])))[1:])
+                row.append(f"{s}:{right:+d}/{up:+d}{'' if arrived else '*'}")
+            print(f"{run}: {names.get(by, 'unknown shooter')} at {names[found[0]]}: {' '.join(row)}")
 
 
 def record(a):

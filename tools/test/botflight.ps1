@@ -222,6 +222,7 @@ try {
             }
             Save-Shot ('{0}-{1:d2}' -f $f.Name, $i)
         }
+        foreach ($k in $plan) { Write-Warning "$($f.Name): the flight ended before $($k.At):$($k.Key) was pressed" }
         if ($sound -and -not $sound.WaitForExit(8000)) { $sound.Kill() }
         Stop-Game $f.Name
         Stop-BotHost

@@ -87,6 +87,28 @@ class Land(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertTrue(last[0].startswith('FAILED: the build has warnings, see '), last)
 
+    def test_a_step_that_could_not_run_is_a_failure(self):
+        self.write('tools/test/gates.ps1', "'net tests FAILED'; exit 1", self.work)
+        self.commit('break a gate', self.work)
+        log = os.path.join(self.work, 'build', 'check-gates.log')
+        self.write(log, 'of another run', '')
+        os.chmod(log, 0o444)
+        self.addCleanup(os.chmod, log, 0o666)
+        code, last = self.check()
+        self.assertEqual(code, 1)
+        self.assertTrue(last[0].startswith('FAILED: the gates failed, see '), last)
+        before = self.remote_head()
+        code, text = self.land()
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: the gates failed', text)
+        self.assertEqual(self.remote_head(), before)
+
+    def test_does_not_land_without_the_word_of_check(self):
+        for script in ('exit 0', "'something else'; exit 0"):
+            self.write('tools/test/check.ps1', script, self.work)
+            self.commit('a check that says nothing: ' + script, self.work)
+            self.assert_stopped('check.ps1 did not say that all is ok', [])
+
     def steps(self):
         if not os.path.exists(self.ran):
             return []

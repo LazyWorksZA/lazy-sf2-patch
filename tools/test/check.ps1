@@ -9,6 +9,7 @@
 .EXAMPLE
   .\tools\test\check.ps1
 #>
+$ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $pwsh = (Get-Process -Id $PID).Path
 [void](New-Item -ItemType Directory -Force (Join-Path $repo 'build'))
@@ -16,9 +17,11 @@ $pwsh = (Get-Process -Id $PID).Path
 function Stop-Failed([string]$Why, [string]$Log) { Write-Host "FAILED: $Why, see $Log"; exit 1 }
 # The build enters a VS dev shell, which changes the environment: it gets its own process, and so do the gates.
 function Invoke-Step([string]$Script, [string]$Log) {
-    & $pwsh -NoProfile -File (Join-Path $repo $Script) *> $Log
-    if ($LASTEXITCODE) { Get-Content -LiteralPath $Log -Tail 30 | Out-Host; return $false }
-    $true
+    $global:LASTEXITCODE = $null   # a step that never ran, for example because its log is locked, must not count as passed
+    try { & $pwsh -NoProfile -File (Join-Path $repo $Script) *> $Log } catch { Write-Host "$_"; return $false }
+    if ($LASTEXITCODE -eq 0) { return $true }
+    Get-Content -LiteralPath $Log -Tail 30 | Out-Host
+    $false
 }
 
 $log = Join-Path $repo 'build\check-build.log'

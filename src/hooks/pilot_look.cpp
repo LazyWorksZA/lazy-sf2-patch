@@ -83,6 +83,7 @@ uint32_t read_viewed(HMODULE vm) {
     }
 }
 uint32_t g_viewed = pl::kNoObject;  // as last logged
+bool g_viewed_named = true;         // false: logged without its key, which can come later
 
 uint32_t g_epoch = 0xffffffffu;  // the flight (player epoch) the cache and the log line belong to
 bool g_logged = false;
@@ -121,12 +122,16 @@ void viewed_object_log_tick() {
     if (!probe_output_dir()) return;
     HMODULE vm = view_module();
     const uint32_t id = vm ? read_viewed(vm) : pl::kNoObject;
-    if (id == g_viewed) return;
-    g_viewed = id;
-    if (id == pl::kNoObject) return;
+    if (id == g_viewed && g_viewed_named) return;
     uint8_t kind = 0;
     uint16_t a = 0, b = 0;
-    if (world_key_of_object(id, &kind, &a, &b))
+    const bool named = id == pl::kNoObject || world_key_of_object(id, &kind, &a, &b);
+    if (id == g_viewed && !named) return;
+    g_viewed = id;
+    g_viewed_named = named;
+    if (id == pl::kNoObject)
+        LOG("view: shows nothing");
+    else if (named)
         LOG("view: shows %c %03u.%02u", net::key_letter(kind), static_cast<unsigned>(a), static_cast<unsigned>(b));
     else
         LOG("view: shows object 0x%08lx", static_cast<unsigned long>(id));

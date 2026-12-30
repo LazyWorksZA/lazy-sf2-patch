@@ -105,32 +105,39 @@ class Aim(unittest.TestCase):
                 flight_compare.main(['aim', d, 'm1', '--target', 'RAMROD 12', *options])
             return out.getvalue()
 
-    def test_a_round_at_the_target(self):
-        self.assertEqual('m1: ZU-23 at F-4E RAMROD 12: 11:+0/+0\n',
-                         self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 0, 100, 0)))
+    def fly(self, oid, start, *places):
+        """A round from 0,0,0 at that second of the recording: (seconds after it, east, north, up) for each later sample."""
+        return f'#{start}\n' + at(oid, 0, 0, 0, self.BULLET) + ''.join(f'#{start + s}\n' + at(oid, *where) for s, *where in places)
+
+    def test_a_round_that_hits(self):
+        self.assertEqual('m1: ZU-23 at F-4E RAMROD 12: 11:+0/+0\n', self.aim(self.fly(30, 12, (0.5, 0, 500, 0), (1.5, 0, 1500, 0))))
 
     def test_right_and_up_are_positive(self):
-        self.assertIn('11:+90/+0', self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 100, 0, 0)))
-        self.assertIn('11:+0/+45', self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 0, 100, 100)))
+        self.assertIn('11:+90/+0', self.aim(self.fly(30, 12, (2, 2000, 0, 0))))
+        self.assertIn('11:+0/+45', self.aim(self.fly(30, 12, (2, 0, 2000, 2000))))
 
-    def test_the_lead_counts_as_on_target(self):
-        # 1,000 m/s: after 1 s the jet is 1,000 m further east.
-        body = '#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 70.7107, 70.7107, 0) + '#13\n' + at(1, 1000, 1000, 0)
+    def test_the_lead_counts_as_on_target_also_for_a_round_that_slows_down(self):
+        # 500 m in the first half second, then 500 m in a whole one: the jet is then 150 m further east.
+        body = '#12\n' + at(1, 0, 1000, 0) + self.fly(30, 12, (0.5, 74, 494.5, 0), (1.5, 150, 1000, 0)) + at(1, 150, 1000, 0)
         self.assertIn('11:+0/+0', self.aim(body))
+
+    def test_the_drop_counts(self):
+        self.assertIn('11:+0/+0', self.aim(self.fly(30, 12, (0.5, 0, 500, 40), (1, 0, 1000, 0))))
 
     def test_across_south_the_short_way(self):
-        body = at(1, 17.455, -1000, 0) + '#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, -1.7455, -100, 0)
-        self.assertIn('11:+2/+0', self.aim(body))
+        self.assertIn('11:+2/+0', self.aim(at(1, 17.455, -1000, 0) + self.fly(30, 12, (2, -34.91, -2000, 0))))
 
-    def test_the_median_of_each_second(self):
-        body = '#12\n' + ''.join(at(30 + i, 0, 0, 0, self.BULLET) for i in range(3)) + '#12.1\n' + \
-            at(30, 0, 100, 0) + at(31, 0, 100, 0) + at(32, 100, 0, 0) + \
-            '#15\n' + at(40, 0, 0, 0, self.BULLET) + '#15.1\n' + at(40, 100, 0, 0)
-        self.assertIn('11:+0/+0 14:+90/+0', self.aim(body))
+    def test_a_round_that_does_not_get_there_is_marked(self):
+        self.assertIn('11:+90/+0*', self.aim(self.fly(30, 12, (0.5, 500, 0, 0))))
+
+    def test_the_median_of_each_second_from_the_rounds_that_get_there(self):
+        far = (2, 0, 2000, 0)
+        body = self.fly(30, 12, far) + self.fly(31, 12, far) + self.fly(32, 12, (2, 2000, 0, 0)) + ''.join(self.fly(n, 12, (0.1, -100, 0, 0)) for n in (33, 34, 35)) \
+            + self.fly(40, 15, (2, 2000, 0, 0))
+        self.assertIn('11:+0/+0 14:+90/+0\n', self.aim(body))
 
     def test_fields_left_empty_keep_their_value(self):
-        body = '#12\n' + at(30, 0, 0, 5, self.BULLET) + '#12.1\n30,T=1|1|||||0|100|\n'
-        self.assertIn('11:+0/+0', self.aim(body))
+        self.assertIn('11:+0/+0\n', self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#14\n30,T=1|1|||||0|2000|\n'))
 
     def test_no_such_target_and_two_of_them(self):
         with self.assertRaisesRegex(SystemExit, "no object named 'MIG 1'"):
@@ -157,6 +164,10 @@ class Labels(unittest.TestCase):
         log = [(2, 'view: shows A 001.01'), (20, 'view: shows G 016.00'), (30, 'view: shows P 107.85')]
         self.assertEqual('G 016.00', self.label(25, log))
         self.assertEqual('', self.label(1, log))
+
+    def test_a_view_of_nothing(self):
+        log = [(2, 'view: shows A 001.01'), (20, 'view: shows nothing')]
+        self.assertEqual('nothing', self.label(25, log))
 
     def test_the_last_key_before_it(self):
         self.assertEqual('G 016.00, f7 5.0 s before', self.label(25, [(20, 'view: shows G 016.00')], [(20, 'key m1 {at} f7'), (28, 'key m1 {at} f8')]))
