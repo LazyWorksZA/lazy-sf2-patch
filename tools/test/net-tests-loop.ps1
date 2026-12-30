@@ -7,6 +7,9 @@
   (a failed check prints its own context). Saves the full output of each failing run to -Out as run-NN.txt, and
   prints a table of the checks that failed and how often; crashes at the same place are one row. Does not touch the game or the desktop.
 
+.PARAMETER Group
+  Runs only the groups whose name contains this, as --group does: quick runs of one group, in one process.
+
 .PARAMETER StopOnCrash
   Stops after the first run in which a child or the runner crashed. A failed check does not stop it.
 
@@ -31,6 +34,7 @@ param(
     [int]$Runs = 20,
     [string]$Out = (Join-Path $env:TEMP 'lazysf2-net-tests'),
     [string]$Exe = '',
+    [string]$Group = '',
     [switch]$StopOnCrash,
     [double]$MaxMinutes = 0,
     [int]$First = 1,
@@ -103,6 +107,7 @@ switch (($env:LAZYSF2_LOOP_FAKE -split ' ')[$n - 1]) {
         exit 1
     }
     'slow' { Start-Sleep 2 }
+    'arguments' { "  [FAIL] given <$($args -join '|')>  {group: lobby; net_tests.cpp:97; t=1.0 s}"; exit 1 }
     'failfast' { '  - child (a_tests) exit code 3221226505 does not match its closing line (0 failed), while running no group'; exit 1 }
     'crashword' { '  [FAIL] crashed jets are removed  {group: lobby; net_tests.cpp:98; t=1.0 s}'; exit 1 }
     'hold' { Start-Sleep 60 }
@@ -128,6 +133,8 @@ exit 0
         Test-Loop '-First refuses to go on where no loop has stopped' 'pass' @('-Runs', 9, '-First', 3) @('the loop in', 'stopped after run 4') @('runs failed')
         Test-Loop '-First refuses a run after the last one' 'pass' @('-Runs', 4, '-First', 5) @('after the last run') @('runs failed')
         Test-Loop '-First refuses a folder without a loop' 'pass' @('-Runs', 3, '-First', 3, '-Out', (Join-Path $tmp 'other')) @('no loop to go on with') @('runs failed')
+        Test-Loop '-Group runs only that group' 'arguments' @('-Runs', 1, '-Group', 'a group') @('<--group|a group>')
+        Test-Loop 'without -Group the program gets no arguments' 'arguments' @('-Runs', 1) @('<>')
         Test-Loop '-Load runs that many busy processes during the runs' 'busy' @('-Runs', 1, '-Load', 2) @('[busy 2]')
         $left = @(Get-Content (Join-Path $tmp 'busy.txt') | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
         Write-Host ('  [{0}] -Load leaves no process behind' -f $(if ($left) { 'FAIL' } else { 'ok' }))
@@ -199,6 +206,7 @@ foreach ($file in Get-ChildItem $Out -Filter 'run-*.txt' | Sort-Object Name) {
     if ($run -ge $First) { Remove-Item -LiteralPath $file.FullName; continue }
     Add-FailedRun $run @(Get-Content -LiteralPath $file.FullName | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ }) 'no check named' | Out-Null
 }
+$only = @(if ($Group) { '--group', $Group })
 $burners = @()
 Push-Location $work
 try {
@@ -212,7 +220,7 @@ try {
         }
         $log = Join-Path $Out ('run-{0:D2}.txt' -f $i)
         $sw = [Diagnostics.Stopwatch]::StartNew()
-        & $Exe *> $log
+        & $Exe @only *> $log
         $rc = $LASTEXITCODE
         $done++
         $longest = [Math]::Max($longest, $sw.Elapsed.TotalMinutes)

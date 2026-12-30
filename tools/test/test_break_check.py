@@ -270,6 +270,35 @@ class BreakCheck(unittest.TestCase):
         self.assertEqual(self.read(), self.original)
         self.assertEqual(self.builds[-1], self.original)
 
+    def run_with_values(self, green, red):
+        """Runs one break; the unbroken code gives green, the broken code red."""
+        test = lambda: (red if b'a - b' in self.read() else green) + 'ALL PASSED\n'
+        items = [{'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'}]
+        return bc.run(items, '', self.fake_build, test, self.lines.append)
+
+    def test_a_measured_value_in_the_text_does_not_split_a_check(self):
+        self.assertEqual(self.run_with_values('  [ok] Bye after 400 ms\n', '  [FAIL] Bye after 120.5 ms  {g}\n'), 0)
+        self.assertNotIn('never red', '\n'.join(self.lines))
+
+    def test_checks_that_differ_only_in_a_number_stay_apart(self):
+        code = self.run_with_values('  [ok] client 1 gets in\n  [ok] client 2 gets in\n',
+                                    '  [FAIL] client 1 gets in  {g}\n  [ok] client 2 gets in\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  client 2 gets in'])
+
+    def test_a_red_check_that_could_be_two_clears_neither(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 9 ms  {g}\n  [ok] took 6 ms\n')
+        self.assertEqual(code, 1)
+        self.assertIn('never red (2):', self.lines)
+
+    def test_one_build_accepts_a_measured_value_that_changes(self):
+        runs = []
+
+        def test(on=0):
+            runs.append(on)
+            return f"  [{'FAIL' if on else 'ok'}] took {len(runs)} ms{'  {g}' if on else ''}\nALL PASSED\n"
+        self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), test=test, checks=''), 0)
+
     def test_one_build_keeps_a_byte_order_mark_first(self):
         bc.write(self.file, b'\xef\xbb\xbf' + self.original)
         self.run_one_build(('minus', 'a + b', 'a - b'))

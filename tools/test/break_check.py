@@ -5,7 +5,7 @@
 breaks.json is a list of {"name", "file", "old", "new"}; file is relative to the repo, old must be in it exactly once.
 Keep it outside the repo. For each break it builds lazysf2-net-tests (warnings are not errors then), runs the group and
 restores the file; at the end it builds the restored code again. --checks limits the report to the checks whose text
-contains it. A check that depends on timing can go red by chance, so leave those groups out. Exit code 0 only if every
+contains it. A measured value may differ in a check's text from run to run. A check that depends on timing can go red by chance, so leave those groups out. Exit code 0 only if every
 break built and turned a check red, and every check went red at least once.
 
 --one-build is for many breaks: it puts them all into one build, each behind a switch, and runs the group once per
@@ -39,6 +39,7 @@ inline bool lz_break(int k) {
 '''
 COMMENT_OR_STRING = re.compile(rb'//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"', re.S)
 LABEL = re.compile(rb'(?:^|[;{}])\s*(?:case\b|[A-Za-z_]\w*\s*:(?!:))')
+NUMBER = re.compile(r'(?<![\w.])-?\d+(?:\.\d+)?')  # as in net-tests-loop.ps1
 BOM = b'\xef\xbb\xbf'
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
@@ -50,6 +51,22 @@ def checks_of(output, text):
     ok = re.findall(r'^\s*\[ok\] (.*?)\s*$', output, re.M)
     red = re.findall(r'^\s*\[FAIL\] (.*?)\s+\{.*$', output, re.M)
     return {c for c in ok if text in c}, {c for c in red if text in c}
+
+
+def without_values(checks):
+    """The texts with # for each number: a measured value is another one in each run."""
+    return {NUMBER.sub('#', c) for c in checks}
+
+
+def went_red(red, known):
+    """Those of known, the green checks of the unbroken code, that are red. Without the same text, it is the one check that
+    differs only in its numbers; if several do, none, so that a check is never cleared by mistake."""
+    found = red & known
+    for check in red - known:
+        alike = [c for c in known if NUMBER.sub('#', c) == NUMBER.sub('#', check)]
+        if len(alike) == 1:
+            found.add(alike[0])
+    return found
 
 
 def located(item):
@@ -146,7 +163,8 @@ def in_one_build(files, breaks, before, build, test):
     with changed_files(files):
         if error := build(True):
             raise SystemExit('the breaks do not build together:\n' + error)
-        if checks_of(test(), '') != before:
+        off = checks_of(test(), '')
+        if off is None or [without_values(x) for x in off] != [without_values(x) for x in before]:
             raise SystemExit('the breaks change the code also while they are off: give whole expressions or statements')
         for k, item in enumerate(breaks, 1):
             yield item, '', test(k)
@@ -186,7 +204,7 @@ def run(breaks, text, build, test, say, one_build=False):
                 say(f"{item['name']}: {len(result[1])} red")
                 for check in sorted(result[1]):
                     say('  ' + check)
-                never -= result[1]
+                never -= went_red(result[1], before[0])
                 continue
             good = False
     finally:
