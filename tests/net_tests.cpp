@@ -5072,7 +5072,7 @@ void session_password_tests() {
     AuthLimits patient;
     patient.deadline_ms = kNeverMs;
     patient.evict_after_ms = kNeverMs;
-    patient.grace_ms = 1000;      // the Bye must be read before the cut
+    patient.grace_ms = 10000;     // the Bye must be read before the cut; a client that reads it is cut at once
     patient.cooldown_ms = 0;      // most checks below reconnect at once from 127.0.0.1
     patient.block_after = 1000;   // and fail many times on purpose
     patient.loopback_any = false;  // the per-address cap is checked from 127.0.0.1 below
@@ -5099,8 +5099,8 @@ void session_password_tests() {
         c.host = enet_host_create(&local, 1, kChannelCount, 0, 0);
         c.peer = c.host ? enet_host_connect(c.host, &to, kChannelCount, 0) : nullptr;
     };
-    // Services every client of the list until pred. The host ends a peer it hears nothing from for 5 s, so the proven
-    // ones send a Ping each second.
+    // Services every client of the list until pred. The host ends a peer it hears nothing from for 5 s, so each sends a
+    // Ping every second (dropped unread before the answer).
     using Clients = std::vector<TestClient*>;
     auto pinged = std::chrono::steady_clock::now();
     auto wait_for = [&](const Clients& clients, auto pred, int ms = kEventMs) {
@@ -5114,7 +5114,7 @@ void session_password_tests() {
                 if (!c->host) continue;
                 c->service(0);
                 uint8_t b[sizeof(PingMsg)];
-                if (ping && c->link.active()) c->send(b, encode(PingMsg{}, b, sizeof(b)), kChannelUnreliable);
+                if (ping && c->connected && !c->disconnected) c->send(b, encode(PingMsg{}, b, sizeof(b)), kChannelUnreliable);
             }
             std::this_thread::yield();
         }
@@ -5197,7 +5197,7 @@ void session_password_tests() {
     wait_for({&w, &r}, [&] { return challenged_or_cut(w) && challenged_or_cut(r); });
     w.answer(w.challenge, "not-the-password");
     r.send(buf, encode(recorded, buf, sizeof(buf)), kChannelReliable);
-    wait_for({&w, &r}, [&] { return w.disconnected && r.disconnected; });
+    wait_for({&w, &r}, [&] { return w.disconnected && r.disconnected && core->open_peers() == 0; });  // the host has handled both leaving
     ev = events_now(*core);
     expect(bye_reason(w) == kByeWrongPassword && w.disconnected && w.proofs == 0 && ev.empty(),
            "a wrong password: Bye 9, no host proof, disconnected, no Connect or Disconnect for the game");
@@ -5228,17 +5228,22 @@ void session_password_tests() {
         AuthLimits hasty = patient;
         hasty.deadline_ms = 400;
         const std::unique_ptr<HostCore> host = start_host(hasty);
-        TestClient silent;
-        const auto opened = std::chrono::steady_clock::now();
-        open_from(silent, *host, "127.0.0.1");
-        wait_for({&silent}, [&] { return bye_reason(silent) >= 0 || silent.disconnected; });
-        const double bye_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - opened).count();
-        wait_for({&silent}, [&] { return silent.disconnected; });
-        std::snprintf(what, sizeof(what), "no answer in time: Bye 9 and disconnected (the 3 s deadline, 400 ms here; challenged %d, Bye %d "
-                      "after %.0f ms, cut %d)", silent.challenges, bye_reason(silent), bye_ms, silent.disconnected);
-        expect(silent.challenges == 1 && silent.disconnected && bye_reason(silent) == kByeWrongPassword &&
-                   bye_ms >= 390.0,  // the host counts whole ms, so a little under 400 is in time
-               what);
+        bool cut = false;
+        double bye_ms = 0;
+        // A late Bye can be a stall of the PC: measured again, at most twice.
+        for (int attempt = 0; attempt < 3 && (attempt == 0 || (cut && bye_ms >= 2000.0)); ++attempt) {
+            TestClient silent;
+            const auto opened = std::chrono::steady_clock::now();
+            open_from(silent, *host, "127.0.0.1");
+            wait_for({&silent}, [&] { return bye_reason(silent) >= 0 || silent.disconnected; });
+            bye_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - opened).count();
+            wait_for({&silent}, [&] { return silent.disconnected; });
+            cut = silent.challenges == 1 && silent.disconnected && bye_reason(silent) == kByeWrongPassword;
+        }
+        std::snprintf(what, sizeof(what), "no answer in time: Bye 9 and disconnected (the 3 s deadline, 400 ms here; Bye after %.0f ms, cut %d)",
+                      bye_ms, cut);
+        // The host counts whole ms, so a little under 400 is in time.
+        expect(cut && bye_ms >= 390.0 && bye_ms < 2000.0, what);
         host->stop();
     }
 
