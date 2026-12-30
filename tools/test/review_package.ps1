@@ -16,7 +16,7 @@
   The file to write: a new one, outside the repo.
 
 .PARAMETER Evidence
-  Text files to add at the end, each under its name, separated by commas: the passing run of the changed net test groups, the runs
+  Text files to add at the end, each under its name, separated by commas, with each test run in a file of its own: the passing run of the changed net test groups, the runs
   in which their checks failed, the output of break_check.py or check.ps1, search output.
 
 .EXAMPLE
