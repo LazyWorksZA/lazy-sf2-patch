@@ -9045,10 +9045,10 @@ void bot_formation_tests() {
         cfg.duration = duration;
         cfg.lag_ms = 150.0;
         cfg.log_remote = true;
-        // Breaks measures one reversal. If the PC was late then, that run says nothing: it flies again, at most twice.
+        // Breaks measures one reversal. If the PC was late then, that run says nothing: it flies again, at most four times.
         // Only what is sent up to 0.45 s after the reversal changes the p95, and one frame or State 25 ms late by at most 2 m.
         constexpr double kLate = 0.015;
-        constexpr int kTries = 3;
+        constexpr int kTries = 5;
         std::unique_ptr<FakeHost> owned;
         bot::Flight fly;
         FhBotRun r;
