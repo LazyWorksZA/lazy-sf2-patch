@@ -39,14 +39,16 @@ function Get-CompareCommands {
     if ($Sound) { "$tool sound `"$Out`" $switched" }
 }
 
-# The keys of -Keys ("seconds:key,seconds:key") in order of time.
+# The keys of -Keys ("seconds:key,seconds:key/milliseconds") in order of time. Ms is how long to hold it, 0 for a press.
 function Get-KeyPlan {
     param([string]$Keys, [double]$Seconds = 1e9)
     $plan = foreach ($k in $Keys -split ',' | Where-Object { $_ }) {
-        if ($k -notmatch '^\s*(\d+(?:\.\d+)?):(\S+)\s*$') { throw "-Keys: '$k' is not seconds:key" }
+        if ($k -notmatch '^\s*(\d+(?:\.\d+)?):([^\s/]+)(?:/([1-9]\d{0,3}|10000))?\s*$') {
+            throw "-Keys: '$k' is not seconds:key or seconds:key/milliseconds (at most 10000)"
+        }
         $at = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
         if ($at -ge $Seconds) { throw "-Keys: '$k' is after the end of the flight" }
-        [pscustomobject]@{ At = $at; Key = $Matches[2] }
+        [pscustomobject]@{ At = $at; Key = $Matches[2]; Ms = [int]$Matches[3] }
     }
     $plan | Sort-Object At -Stable
 }
@@ -54,7 +56,7 @@ function Get-KeyPlan {
 # Takes the keys that are due at $Now out of the plan and returns them.
 function Get-DueKeys {
     param([Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]]$Plan, [Parameter(Mandatory)] [double]$Now)
-    while ($Plan.Count -and $Plan[0].At -le $Now) { $Plan[0].Key; $Plan.RemoveAt(0) }
+    while ($Plan.Count -and $Plan[0].At -le $Now) { $Plan[0]; $Plan.RemoveAt(0) }
 }
 
 # Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was

@@ -1,9 +1,10 @@
 """Finds the lines in lazysf2.log that say a multiplayer test flight did not test what it should: the game refused the host's
-aircraft, radars, guns or flak, the mod logged an error, or the bot's jet slept. Exit code 1 if there are any.
+aircraft, radars, guns or flak, the mod logged an error, the bot's jet slept, or none of its flak
+played. Exit code 1 if there are any.
 
 Run: python -I tools/test/flight_log.py [--bot-options="<the bot's options>"] <lazysf2.log> [more logs]
 With --bot-options that use the bot's own jet (--jet, --jet-lock, --launch-hit, or --launch without --launch-shooter), the jet must
-have been awake. Without a log it checks only the options, before a flight: a warning if nothing in them wakes that jet.
+have been awake; with --flak, a burst must have played. Without a log it checks only the options, before a flight: a warning if nothing in them wakes that jet.
 """
 import re
 import sys
@@ -18,6 +19,8 @@ ERROR = re.compile(r'\bERR\b')
 SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
 ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "
           'Wake it with --world-event, see docs/agents/bot.md')
+FLAK_PLAYED = re.compile(r'flak: plays a burst')
+NO_FLAK = "no flak burst of --flak was played (no 'flak: plays a burst'): none came, or the game left out every effect"
 NOT_WOKEN = ("warning: these options use the bot's jet and none wakes it (--world-event awake,A,SLOT,MEMBER,1). In a flight that "
              'starts later it sleeps, see docs/agents/bot.md')
 BOT_OPTIONS = '--bot-options='
@@ -46,6 +49,8 @@ def problems(text, options=''):
     found = [line for line in text.splitlines() if is_problem(line, options)]
     if uses_bot_jet(options) and not SHOWN.search(text):
         found.insert(0, ASLEEP)
+    if '--flak' in options.split() and not FLAK_PLAYED.search(text):
+        found.insert(0, NO_FLAK)
     return found
 
 

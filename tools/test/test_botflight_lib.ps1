@@ -56,8 +56,15 @@ Assert-That ($err -match "'f8'") "a key without a time is refused: $err"
 $err = ''; try { Get-KeyPlan '70:f7' -Seconds 62 } catch { $err = "$_" }
 Assert-That ($err -match "'70:f7' is after the end") "a key after the flight is refused: $err"
 $plan = [System.Collections.Generic.List[object]]::new(); $plan.AddRange([object[]]@(Get-KeyPlan '8:a,9:b,20:c'))
-$got = (@(Get-DueKeys $plan 9.2) -join ',') + ' then ' + (@(Get-DueKeys $plan 9.3) -join ',')
+$got = (@(Get-DueKeys $plan 9.2).Key -join ',') + ' then ' + (@(Get-DueKeys $plan 9.3).Key -join ',')
 Assert-That ($got -eq 'a,b then ') "each key is due once: $got"
+
+$plan = @(Get-KeyPlan '7:alt+left/3000,8:f5')
+Assert-That (($plan | ForEach-Object { "$($_.Key) $($_.Ms)" }) -join '|' -eq 'alt+left 3000|f5 0') "a key can be held: $($plan | Out-String)"
+foreach ($bad in '7:alt+left/', '7:alt+left/3s', '7:/300', '7:f5/0', '7:f5/20000') {
+    $err = ''; try { Get-KeyPlan $bad } catch { $err = "$_" }
+    Assert-That ($err -match 'is not seconds:key') "$bad is refused: $err"
+}
 
 # The game is ours only when our start did it: a user's game must never be stopped.
 $refusal = "a game is already running (pid 7, started now); close it, or pass -Force"
