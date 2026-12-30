@@ -9062,7 +9062,7 @@ void bot_formation_tests() {
         std::unique_ptr<FakeHost> owned;
         bot::Flight fly;
         FhBotRun r;
-        double late = 0;
+        double late = 0, worst_late = 0;
         for (int tries = 1; tries <= kTries; ++tries) {
             owned = std::make_unique<FakeHost>();
             owned->send_jet = true;
@@ -9073,17 +9073,23 @@ void bot_formation_tests() {
             owned->flight = &fly;
             if (!owned->start()) return expect(false, "host core running");
             r = fh_run_bot(*owned, cfg, [] {});
+            const std::vector<StateMsg>& sent = owned->states;
+            const bool in_order = std::adjacent_find(sent.begin(), sent.end(), [](const StateMsg& a, const StateMsg& b) {
+                                      return a.game_time >= b.game_time;
+                                  }) == sent.end();
+            expect(r.res.code == 0 && owned->byes.size() == 1 && in_order, "the bot flies its time, exits 0 and says Bye");
             if (k == 1) break;
             const double reversal = 1000.0 + bot::kBreakPeriod;
             late = owned->late_by(reversal - 0.05, reversal + 0.45);
+            worst_late = (std::max)(worst_late, late);
             tprintf("    host breaks, try %d: at the reversal a frame or State was %.1f ms late at most\n", tries, late * 1000.0);
             if (late <= kLate) break;
             owned->core.stop();
         }
         if (late > kLate) {
             char what[200];
-            std::snprintf(what, sizeof(what), "breaks: the PC stalled at the reversal in each of %d tries (%.0f ms late, at most %.0f): not measured",
-                          kTries, late * 1000.0, kLate * 1000.0);
+            std::snprintf(what, sizeof(what), "breaks: not measured: a frame or State was over %.0f ms late at the reversal in each of %d tries (up to %.0f ms): a stall of the PC, or slow code",
+                          kLate * 1000.0, kTries, worst_late * 1000.0);
             expect(false, what);
             continue;
         }
@@ -9092,10 +9098,7 @@ void bot_formation_tests() {
         truth.start(hs, spawn, kFhHeading, 1000.0);
         std::vector<double> err, verr, vex, vey;
         const double skip = h.states.empty() ? 0.0 : h.states.front().game_time + 1.0;  // the join
-        bool mono = true;
-        for (size_t i = 0; i < h.states.size(); ++i) {
-            const StateMsg& s = h.states[i];
-            if (i > 0 && !(s.game_time > h.states[i - 1].game_time)) mono = false;
+        for (const StateMsg& s : h.states) {
             if (s.game_time < skip || s.game_time < truth.time()) continue;
             truth.advance_to(s.game_time);
             const bot::Flight::Sample t = truth.sample();
@@ -9167,7 +9170,6 @@ void bot_formation_tests() {
                     bot::script_name(hs), err.size(), p50, p95, mx, r.res.formation_p50, r.res.formation_p95,
                     r.res.formation_n, r.res.best_rtt * 1000.0, r.res.host_age_p90 * 1000.0, r.res.host_states, h.seq);
         char what[200];
-        expect(r.res.code == 0 && h.byes.size() == 1 && mono, "the bot flies its time, exits 0 and says Bye");
         std::snprintf(what, sizeof(what), "%s: the bot's States sit at the host's position + offset, p95 %.2f m <= %.0f m",
                       bot::script_name(hs), p95, bound);
         expect(err.size() > duration * 20 * 0.6 && p95 <= bound, what);
