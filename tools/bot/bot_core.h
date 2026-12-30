@@ -662,6 +662,31 @@ inline const char* gun_fire_error(size_t count, bool serve) {
     if (count > kGunScripts) return "--gun-fire can be given up to 4 times";
     return !count || serve ? nullptr : "--gun-fire needs --serve or --serve-lobby";
 }
+/// <summary>--flak GUN,OFF_M,PER_S: bursts of a gun type at the client's jet, OFF_M metres to the side of its path.
+/// </summary>
+struct FlakScript {
+    bool on = false;
+    uint16_t gun = 0;
+    double off = 0;  // m
+    uint32_t per_s = 0;
+};
+inline bool parse_flak(const char* s, FlakScript* out) {
+    const std::vector<std::string> f = detail::fields(s);
+    FlakScript v;
+    v.on = true;
+    uint32_t gun = 0;
+    if (f.size() != 3 || !detail::whole_number(f[0], 32767, &gun) || !detail::finite_number(f[1], &v.off) ||
+        !(v.off >= 0 && v.off <= 2000.0) || !detail::whole_number(f[2], 40, &v.per_s) || !v.per_s)
+        return false;
+    v.gun = static_cast<uint16_t>(gun);
+    *out = v;
+    return true;
+}
+/// <summary>Why `count` uses of --flak cannot be taken, or null.</summary>
+inline const char* flak_error(size_t count, bool serve) {
+    if (count > 1) return "--flak can be given once";
+    return !count || serve ? nullptr : "--flak needs --serve or --serve-lobby";
+}
 /// <summary>--jet-lock SECONDS: the dropped lock is back this long before the next launch.</summary>
 inline constexpr double kJetLockBefore = 3.0;
 /// <summary>--jet-lock, --radar-lock HOLD|SECONDS: hold 0 is HOLD.</summary>

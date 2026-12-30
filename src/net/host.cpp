@@ -960,6 +960,7 @@ void on_clock(float dt) {
     base_wake_tick();  // with the host's pilot dead too: the joined pilots still fly
     radar_states_host_tick(now);
     gun_states_host_tick(now);
+    flak_host_tick(now);
     if (player && g_nclients > 0) record_host_state(player, now);
     if (player && g_nclients > 0 && g_tick.due(now)) send_host_state(player, now);
     // From the mission's start, clients or not: the event tracker must see every death for a later snapshot.
@@ -1018,6 +1019,7 @@ bool start_running() {
     base_wake_reset();
     radar_states_reset();
     gun_states_reset();
+    flak_reset();
     weapons_ai_launches_reset();
     missile_end_reset();
     building_session_reset();

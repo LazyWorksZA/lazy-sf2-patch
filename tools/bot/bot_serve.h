@@ -77,6 +77,10 @@ struct ServeConfig {
     /// with the client's seat as target.</summary>
     std::vector<GunScript> gun_fire;
     double gun_every = 10.0, gun_for = 5.0;
+    /// <summary>--flak: for flak_for s of every flak_every s of host time from the client's first State on, bursts that are
+    /// due 1 s later at the place where the client's jet will be then, alternately left and right of its path.</summary>
+    FlakScript flak;
+    double flak_every = 10.0, flak_for = 5.0;
     /// <summary>The jet's controls (throttle, engines) sent as the host's AvatarState (peer 0) to a welcomed client,
     /// on change, from the client's Welcome on.</summary>
     JetScript jet = JetScript::None;

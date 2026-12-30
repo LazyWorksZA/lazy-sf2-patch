@@ -210,6 +210,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/mission_clock.cpp
     src/hooks/radar_lock.cpp
     src/hooks/gun_fire.cpp
+    src/hooks/flak.cpp
     src/hooks/ground_guns.cpp
     src/hooks/radar_missiles.cpp
     src/hooks/missile_end.cpp
@@ -236,6 +237,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/ground_guns_core.cpp
+    src/hooks/flak_core.cpp
     src/hooks/dsp_api.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
@@ -320,6 +322,7 @@ add_executable(lazysf2-net-tests
     tests/net_tests.cpp
     tests/runner_tests.cpp
     tests/ground_gun_tests.cpp
+    tests/flak_tests.cpp
     tests/test_checks.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
@@ -335,6 +338,7 @@ add_executable(lazysf2-net-tests
     src/hooks/session_netdll.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/ground_guns_core.cpp
+    src/hooks/flak_core.cpp
     src/netdll/netdll_modules.cpp
     src/netdll/netdll_unload.cpp
 )

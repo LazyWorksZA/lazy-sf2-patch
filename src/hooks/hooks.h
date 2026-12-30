@@ -968,8 +968,25 @@ void gun_states_client_tick(double now);
 void gun_states_hand_back();
 /// <summary>gun_fire.cpp: logs the counts and forgets everything, writing to no object.</summary>
 void gun_states_reset();
-/// <summary>gun_fire.cpp, a joined PC: WorldManager's explosion queue (+0x25a0, thiscall, one record). The explosions
-/// that the guns of copies queue are dropped. world_sync.cpp makes the hook.</summary>
+/// <summary>gun_fire.cpp, host: the places of the joined pilots' jets (room for net::kMaxClients); returns how many.
+/// </summary>
+size_t host_pilot_places(double (*out)[3]);
+/// <summary>flak.cpp, a host, any thread: an explosion record the game queues; a flak burst is noted for the next tick.
+/// </summary>
+void flak_note(const void* rec);
+/// <summary>flak.cpp, game thread, host, once per simulation step: the noted bursts, to every client.</summary>
+void flak_host_tick(double now);
+/// <summary>flak.cpp, a joined PC: a FlakBursts message from the host, read at host time host_now.</summary>
+void flak_apply(const uint8_t* data, size_t len, double host_now);
+/// <summary>flak.cpp, a joined PC, every simulation step: the effect and sound of the bursts that are due.</summary>
+void flak_client_tick(double now);
+/// <summary>flak.cpp, a joined PC: the waiting bursts are not played.</summary>
+void flak_hand_back();
+/// <summary>flak.cpp: logs the counts and forgets everything.</summary>
+void flak_reset();
+/// <summary>gun_fire.cpp: WorldManager's explosion queue (+0x25a0, thiscall, one record). On a joined PC the explosions
+/// that the guns of copies queue are dropped; on a host the flak bursts are noted. world_sync.cpp makes the hook.
+/// </summary>
 using QueueBlast_t = void(__fastcall*)(void* wld, void* edx, void* rec);
 extern QueueBlast_t o_QueueBlast;
 void __fastcall h_QueueBlast(void* wld, void* edx, void* rec);

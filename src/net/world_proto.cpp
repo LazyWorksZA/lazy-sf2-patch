@@ -795,6 +795,34 @@ size_t encode_missile_path(uint32_t host_ms, const MissilePathRec* r, size_t n, 
 Status decode_missile_path(const uint8_t* data, size_t len, MissilePathHead& head, const MissilePathRec** recs) {
     return decode_batch(WorldType::MissilePath, data, len, kMissilePathMax, head, recs);
 }
+bool quantise_flak(uint32_t gun, const double pos[3], double delay_s, FlakBurstRec* out) {
+    if (gun >= 0x8000 || !std::isfinite(delay_s) || !std::isfinite(pos[0]) || !std::isfinite(pos[1]) || !std::isfinite(pos[2]))
+        return false;
+    out->gun = static_cast<uint16_t>(gun);
+    out->delay_ms = clamp_round<uint16_t>(delay_s, 1000.0);
+    for (int i = 0; i < 3; ++i) out->pos[i] = clamp_round<int32_t>(pos[i], kPosScale);
+    return true;
+}
+size_t encode_flak_bursts(uint32_t host_ms, const FlakBurstRec* r, size_t n, uint8_t* out, size_t cap) {
+    const size_t len = sizeof(FlakBurstsHead) + n * sizeof(FlakBurstRec);
+    if (!out || !r || n == 0 || n > kFlakBurstsMax || cap < len) return 0;
+    const FlakBurstsHead h{Header{kMagic, kVersion, static_cast<uint8_t>(WorldType::FlakBursts)}, host_ms,
+                           static_cast<uint8_t>(n)};
+    std::memcpy(out, &h, sizeof(h));
+    std::memcpy(out + sizeof(h), r, n * sizeof(FlakBurstRec));
+    return len;
+}
+Status decode_flak_bursts(const uint8_t* data, size_t len, FlakBurstsHead& head, const FlakBurstRec** recs) {
+    FlakBurstsHead h{};
+    const FlakBurstRec* r = nullptr;
+    const Status s = decode_batch(WorldType::FlakBursts, data, len, kFlakBurstsMax, h, &r);
+    if (s != Status::Ok) return s;
+    for (size_t i = 0; i < h.count; ++i)
+        if (r[i].gun >= 0x8000) return Status::BadType;
+    head = h;
+    *recs = r;
+    return Status::Ok;
+}
 size_t encode_radar_states(const RadarStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap) {
     return encode_states<RadarStatesHead>(WorldType::RadarStates, r, n, flags, kRadarStatesMax, out, cap);
 }

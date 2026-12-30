@@ -201,19 +201,24 @@ void set_copies() {
 
 }  // namespace
 
+size_t host_pilot_places(double (*out)[3]) {
+    size_t n = 0;
+    for (int s = 0; s < net::kMaxClients; ++s) {
+        void* const jet = world_object_of_id(host_client_jet_id(s));
+        uint32_t id = 0;
+        bool alive = false;
+        if (jet && world_object_state(jet, out[n], &id, &alive)) ++n;
+    }
+    return n;
+}
+
 void gun_states_host_tick(double now) {
     if (!host_world_active()) {  // nobody to tell: the next joiner starts from nothing
         g_watch.forget();
         return;
     }
     double pilots[net::kMaxClients][3];
-    size_t n_pilots = 0;
-    for (int s = 0; s < net::kMaxClients; ++s) {
-        void* const jet = world_object_of_id(host_client_jet_id(s));
-        uint32_t id = 0;
-        bool alive = false;
-        if (jet && world_object_state(jet, pilots[n_pilots], &id, &alive)) ++n_pilots;
-    }
+    const size_t n_pilots = host_pilot_places(pilots);
     g_watch.step(
         now, pilots, n_pilots,
         [](auto visit) {
@@ -285,6 +290,7 @@ QueueBlast_t o_QueueBlast = nullptr;
 // Every explosion of the game is queued here, also from worker threads.
 void __fastcall h_QueueBlast(void* wld, void* edx, void* rec) {
     DetourGuard guard;
+    if (!guard.closing() && rec && !world_remote_on()) flak_note(rec);  // a host's; the record goes on as it is
     if (!guard.closing() && rec && world_remote_on()) {
         uint32_t weapon = 0, shooter = 0;
         std::memcpy(&weapon, static_cast<const uint8_t*>(rec) + 0x34, 4);

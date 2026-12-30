@@ -288,6 +288,14 @@ struct Runner {
                     static_cast<unsigned>(r->shooter_a), static_cast<unsigned>(r->shooter_b), static_cast<unsigned>(r->gun),
                     r->firing ? "fires" : "stops");
             res.guns_rx += h.count;
+        } else if (wt == static_cast<uint8_t>(WorldType::FlakBursts)) {
+            FlakBurstsHead h{};
+            const FlakBurstRec* r = nullptr;
+            if (decode_flak_bursts(data, len, h, &r) != Status::Ok) return refuse();
+            if (!res.flak_rx)
+                say("bot: the host sends flak bursts, first: gun type %u at (%.0f, %.0f, %.0f) in %.1f s",
+                    static_cast<unsigned>(r->gun), r->pos[0] / 100.0, r->pos[1] / 100.0, r->pos[2] / 100.0, r->delay_ms / 1000.0);
+            res.flak_rx += h.count;
         } else if (wt == static_cast<uint8_t>(WorldType::MissileEnd)) {
             MissileEndMsg m{};
             if (decode(data, len, m) != Status::Ok) return refuse();
@@ -1089,10 +1097,10 @@ BotResult run_bot(const BotConfig& cfg) {
           res.best_rtt * 1000.0);
     if (cfg.world_join)
         r.say("bot: world join: mission %s (%u chunks), %u world states (%u objects keyed by %u key table(s)), %u world "
-              "events, %u missile ends, %u missile states, %u gun states, %u other world messages",
+              "events, %u missile ends, %u missile states, %u gun states, %u flak bursts, %u other world messages",
               res.mission_offered ? "offered" : "NOT offered", res.mission_chunks, res.world_states, res.world_states_keyed,
               res.world_key_tables, res.world_events, res.ends_rx, res.paths_rx, res.guns_rx,
-              res.world_other);
+              res.flak_rx, res.world_other);
     r.say("bot: received: %u host States (age p90 %.0f ms), %u relayed, %u PeerInfo, %u PeerLeft, %u refused%s",
           res.host_states, res.host_age_p90 * 1000.0, res.relayed_states, res.peer_infos, res.peer_lefts, res.dropped_rx,
           res.host_bye >= 0 ? ", host Bye" : "");

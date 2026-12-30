@@ -56,7 +56,8 @@ inline constexpr uint16_t kMagic = 0x5A4C;  // bytes 'L','Z' on the wire (little
 //   AI shooter.
 // v28: MissileEnd (world_proto.h): the PC that flies a guided missile says where it ended, and every copy ends there;
 //   a v27 peer would drop it, so its copies would never end. GunStates (world_proto.h): the host
-//   says which guns of the AI fire; a v27 peer would drop it and show no AI gunfire.
+//   says which guns of the AI fire; a v27 peer would drop it and show no AI gunfire. FlakBursts
+//   (world_proto.h): the host says where and when the AI's flak bursts.
 inline constexpr uint8_t kVersion = 28;
 
 /// <summary>The one limit on pilots in a session, the host included. Every per-peer array and check derives from it.</summary>
