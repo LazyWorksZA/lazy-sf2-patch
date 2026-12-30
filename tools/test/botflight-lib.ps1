@@ -32,8 +32,29 @@ function Get-CompareCommands {
     $guns = @($Flights | Where-Object { $_.Extra -match '--gun-fire\b' }).Name -join ','
     if (-not $switched) { return "$tool sheet `"$Out`" $($Flights.Name -join ',') `"$Out\sheet.png`"" }
     "$tool onoff `"$Out`" $switched `"$Out\onoff.png`""
-    if ($guns) { "$tool rounds `"$Out`" $guns" }
+    if ($guns) {
+        "$tool rounds `"$Out`" $guns"
+        "$tool aim `"$Out`" $guns --target `"<your jet's pilot name>`""
+    }
     if ($Sound) { "$tool sound `"$Out`" $switched" }
+}
+
+# The keys of -Keys ("seconds:key,seconds:key") in order of time.
+function Get-KeyPlan {
+    param([string]$Keys, [double]$Seconds = 1e9)
+    $plan = foreach ($k in $Keys -split ',' | Where-Object { $_ }) {
+        if ($k -notmatch '^\s*(\d+(?:\.\d+)?):(\S+)\s*$') { throw "-Keys: '$k' is not seconds:key" }
+        $at = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
+        if ($at -ge $Seconds) { throw "-Keys: '$k' is after the end of the flight" }
+        [pscustomobject]@{ At = $at; Key = $Matches[2] }
+    }
+    $plan | Sort-Object At -Stable
+}
+
+# Takes the keys that are due at $Now out of the plan and returns them.
+function Get-DueKeys {
+    param([Parameter(Mandatory)] [AllowEmptyCollection()] [System.Collections.Generic.List[object]]$Plan, [Parameter(Mandatory)] [double]$Now)
+    while ($Plan.Count -and $Plan[0].At -le $Now) { $Plan[0].Key; $Plan.RemoveAt(0) }
 }
 
 # Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was

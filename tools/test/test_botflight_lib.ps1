@@ -40,11 +40,24 @@ function New-Flight($Name, $Extra) { [pscustomobject]@{ Name = $Name; Extra = $E
 $got = @(Get-CompareCommands -Out 'C:\s\run 1' -Flights (New-Flight a '--radar-mode P,1,2,3'), (New-Flight b '--gun-fire A,2,0,4'), (New-Flight c '--launch X'))
 Assert-That (($got -join "`n") -eq (@(
             'python tools/test/flight_compare.py onoff "C:\s\run 1" a,b "C:\s\run 1\onoff.png"'
-            'python tools/test/flight_compare.py rounds "C:\s\run 1" b') -join "`n")) "commands for switched runs: $($got -join ' | ')"
+            'python tools/test/flight_compare.py rounds "C:\s\run 1" b'
+            'python tools/test/flight_compare.py aim "C:\s\run 1" b --target "<your jet''s pilot name>"') -join "`n")) "commands for switched runs: $($got -join ' | ')"
 $got = @(Get-CompareCommands -Out 'C:\s' -Flights (New-Flight a '--gun-fire A,2,0,4') -Sound)
 Assert-That ($got[-1] -eq 'python tools/test/flight_compare.py sound "C:\s" a') "the sound command: $($got -join ' | ')"
 $got = @(Get-CompareCommands -Out 'C:\s' -Flights (New-Flight c '--launch X') -Sound)
 Assert-That (($got -join '|') -eq 'python tools/test/flight_compare.py sheet "C:\s" c "C:\s\sheet.png"') "a run without a switch: $($got -join ' | ')"
+
+# The keys of -Keys: in order of time, each given once.
+$plan = Get-KeyPlan '24:f7,8.5:shift+f7'
+Assert-That (($plan | ForEach-Object { "$($_.At) $($_.Key)" }) -join '|' -eq '8.5 shift+f7|24 f7') "the key plan: $($plan | Out-String)"
+Assert-That (@(Get-KeyPlan '').Count -eq 0) 'no keys, no plan'
+$err = ''; try { Get-KeyPlan '24:f7,f8' } catch { $err = "$_" }
+Assert-That ($err -match "'f8'") "a key without a time is refused: $err"
+$err = ''; try { Get-KeyPlan '70:f7' -Seconds 62 } catch { $err = "$_" }
+Assert-That ($err -match "'70:f7' is after the end") "a key after the flight is refused: $err"
+$plan = [System.Collections.Generic.List[object]]::new(); $plan.AddRange([object[]]@(Get-KeyPlan '8:a,9:b,20:c'))
+$got = (@(Get-DueKeys $plan 9.2) -join ',') + ' then ' + (@(Get-DueKeys $plan 9.3) -join ',')
+Assert-That ($got -eq 'a,b then ') "each key is due once: $got"
 
 # The game is ours only when our start did it: a user's game must never be stopped.
 $refusal = "a game is already running (pid 7, started now); close it, or pass -Force"

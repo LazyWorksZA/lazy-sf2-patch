@@ -6,17 +6,24 @@
   rounds  <out folder> <runs> [--every 10 --on 5]                    gun rounds of each shooter with the switch on and off, from the
                                                                      Tacview recordings in <out folder>/tacview (they hold
                                                                      tracers only: a gun without them shows no rounds)
+  aim     <out folder> <runs> --target "RAMROD 12"                   where each shooter's rounds go, against where the target is when
+                                                                     they get there: degrees right/up of it, the median per second.
+                                                                     Up is the drop that the gun allows for.
+                                                                     Right means little when the target is overhead
   record  <wav> <seconds>                                            records what the PC plays (botflight.ps1 calls it)
 
 <runs> is a comma-separated list of run names. The switch is on from 10, 20, ... s, for --on seconds, as with lazysf2-bot
---radar-mode. The box is in pixels of the -small.png shots. Needs Pillow and numpy; record needs soundcard.
+--radar-mode. sheet names the object in view and the last key of botflight.ps1 -Keys. The box is in pixels of the -small.png shots. Needs Pillow and numpy; record needs soundcard.
 """
 import argparse
+import bisect
 import collections
 import datetime
 import glob
+import math
 import os
 import re
+import statistics
 import sys
 import wave
 
@@ -42,6 +49,17 @@ def shots(folder, run):
     """(name, seconds after the Welcome) of each numbered shot of a run."""
     start = welcome_time(folder, run)
     return [(s[0], (clock(s[1]) - start).total_seconds()) for s in shot_lines(folder) if re.fullmatch(re.escape(run) + r'-\d+', s[0])]
+
+
+def label_at(folder, run, seconds):
+    """What a run's view showed at that moment (the mod logs it when LAZYSF2_PROBE_DIR is set), and the last key pressed before."""
+    start = welcome_time(folder, run)
+    with open(f'{folder}/lazysf2-{run}.log', encoding='utf-8', errors='replace') as fh:
+        views = [((clock(at) - start).total_seconds(), what) for at, what in re.findall(r'^(\S+) \[.*?\] view: shows (.+?)\s*$', fh.read(), re.M)]
+    keys = [((clock(s[2]) - start).total_seconds(), s[3]) for s in shot_lines(folder) if s[:2] == ['key', run]]
+    view = [what for t, what in views if t <= seconds][-1:]
+    key = [f'{k} {seconds - t:.1f} s before' for t, k in keys if t <= seconds][-1:]
+    return ', '.join(view + key)
 
 
 def phase(t, every, on, margin=0.8):
@@ -70,7 +88,7 @@ def sheet(a):
         for x, want in enumerate(a.at):
             name, t = min(have, key=lambda s: abs(s[1] - want))
             out.paste(crop(a.folder, name, a.box), (x * w, y * h + 16))
-            draw.text((x * w + 4, y * h + 2), f'{name} t={t:.1f}s', fill='white')
+            draw.text((x * w + 4, y * h + 2), f'{name} t={t:.1f}s {label_at(a.folder, run, t)}', fill='white')
     out.save(a.png)
     print(a.png, out.size)
 
@@ -164,6 +182,67 @@ def rounds(a):
                   f'by second: {seconds}')
 
 
+def direction(a, b):
+    """Heading and elevation from a to b, in degrees."""
+    east, north, up = (q - p for p, q in zip(a, b))
+    return math.degrees(math.atan2(east, north)), math.degrees(math.atan2(up, math.hypot(east, north)))
+
+
+def tracks(text, lag):
+    """Each object's name, and its (time, (east, north, up)) samples; and the shooter of each round."""
+    t, names, track, shooter = lag, {}, collections.defaultdict(list), {}
+    for line in text.splitlines():
+        if line.startswith('#'):
+            t = lag + float(line[1:])
+            continue
+        oid = line.split(',', 1)[0]
+        prop = dict(p.split('=', 1) for p in line.split(',') if '=' in p)
+        if 'Name' in prop:
+            names[oid] = f"{prop['Name']} {prop.get('Pilot', '')}".strip()
+        if prop.get('Type') == 'Projectile+Bullet':
+            shooter[oid] = prop.get('Parent')
+        values = prop.get('T', '').split('|')
+        if len(values) < 5:
+            continue
+        # lon|lat|alt|u|v, or lon|lat|alt|roll|pitch|yaw|u|v|heading; an empty one has not changed
+        fresh = [values[3], values[4], values[2]] if len(values) == 5 else [values[6], values[7], values[2]]
+        old = track[oid][-1][1] if track[oid] else (0.0, 0.0, 0.0)
+        track[oid].append((t, tuple(float(v) if v else o for v, o in zip(fresh, old))))
+    return names, track, shooter
+
+
+def place(track, t):
+    i = bisect.bisect_right(track, t, key=lambda s: s[0])
+    if i in (0, len(track)):
+        return track[min(i, len(track) - 1)][1]
+    (t0, a), (t1, b) = track[i - 1], track[i]
+    return tuple(p + (q - p) * (t - t0) / (t1 - t0) for p, q in zip(a, b))
+
+
+def aim(a):
+    for run in a.runs.split(','):
+        names, track, shooter = tracks(*recording(a.folder, run))
+        found = [oid for oid, name in names.items() if track[oid] and (name == a.target or name.endswith(' ' + a.target))]
+        if len(found) != 1:
+            raise SystemExit(f"{run}: {len(found) or 'no'} object{'s' if found else ''} named '{a.target}'")
+        target = track[found[0]]
+        off = collections.defaultdict(lambda: collections.defaultdict(list))
+        for oid, by in shooter.items():
+            (t0, start), (t1, then) = (track[oid] + [(0, None)])[:2]
+            if then is None or t1 <= t0 or then == start:
+                continue
+            speed, hit = math.dist(start, then) / (t1 - t0), t0
+            for _ in range(5):   # when the round has flown as far as the target then is
+                hit = t0 + math.dist(start, place(target, hit)) / speed
+            flown, wanted = direction(start, then), direction(start, place(target, hit))
+            off[by][int(t0 // 1)].append(((flown[0] - wanted[0] + 180) % 360 - 180, flown[1] - wanted[1]))
+        if not off:
+            print(f'{run}: no rounds')
+        for by, seconds in off.items():
+            row = ' '.join(f'{s}:' + '/'.join(f'{round(statistics.median(v)):+d}' for v in zip(*seconds[s])) for s in sorted(seconds))
+            print(f"{run}: {names.get(by, 'unknown shooter')} at {names[found[0]]}: {row}")
+
+
 def record(a):
     import numpy as np
     import soundcard
@@ -184,16 +263,18 @@ def numbers(kind):
 def main(args=None):
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(required=True)
-    for name, fn in (('sheet', sheet), ('onoff', onoff), ('sound', sound), ('rounds', rounds)):
+    for name, fn in (('sheet', sheet), ('onoff', onoff), ('sound', sound), ('rounds', rounds), ('aim', aim)):
         s = sub.add_parser(name)
         s.set_defaults(fn=fn)
         s.add_argument('folder')
         s.add_argument('runs')
-        if fn not in (sound, rounds):
+        if fn not in (sound, rounds, aim):
             s.add_argument('png')
             s.add_argument('--box', type=numbers(int), default=(0, 0, 1280, 720))
         if fn is sheet:
             s.add_argument('--at', type=numbers(float), default=(8, 12, 17, 22, 27, 32, 42, 52))
+        elif fn is aim:
+            s.add_argument('--target', required=True, help='the name, or the pilot, of one object in the recording')
         else:
             s.add_argument('--every', type=float, default=10)
             s.add_argument('--on', type=float, default=5)

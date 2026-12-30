@@ -47,7 +47,7 @@ dotnet test installer\LazyWorks.SF2Patch.Manager.Tests   # xUnit tests for the i
 
 The test project is only for development: it is not published or shipped.
 
-- **Gates:** `.\tools\test\gates.ps1` runs every check of a finished build (also CI and the Release workflow). Run it after `.\build.ps1`, before a merge and before every push; `-SkipSlow` is enough before a push that changes no code. The `pre-push` hook runs `-SkipSlow` on every push; install it once per clone, after `git lfs install`: `cp tools/git-hooks/pre-push .git/hooks/pre-push`.
+- **Gates:** `.\tools\test\gates.ps1` runs every check of a finished build (also CI and the Release workflow). Before a merge and before every push of code, run `.\tools\test\check.ps1`: it builds, then runs the gates, and its exit code and last line give the result; `gates.ps1 -SkipSlow` is enough before a push that changes no code. The `pre-push` hook runs `-SkipSlow` on every push; install it once per clone, after `git lfs install`: `cp tools/git-hooks/pre-push .git/hooks/pre-push`.
 
 - **Toolchain:** VS 2026 (v18), generator `"Visual Studio 18 2026" -A Win32`, triplet `x86-windows-static`, with a static CRT (`CMAKE_MSVC_RUNTIME_LIBRARY`).
 - **vcpkg:** use the copy bundled with VS. It requires `builtin-baseline` in `vcpkg.json`.

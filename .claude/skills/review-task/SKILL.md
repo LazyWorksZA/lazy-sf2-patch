@@ -17,7 +17,14 @@ $pkg = '<scratch>\review-<task>.diff'
 (git log --oneline "$BASE..HEAD"; git diff --stat "$BASE..HEAD"; git diff -U10 "$BASE..HEAD") | Set-Content -Encoding utf8 $pkg
 ```
 
-Check `git status` is clean and the build passes. Keep the package in the scratch folder, never in the repo.
+Add the evidence to the end of the package, as output, not as a claim. It is complete when each new check and each gate is accounted for:
+
+- **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
+- **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line.
+- **Lists:** the search output for each class, vtable or module that the change lists.
+- **Live:** the folder of each flight, and what the flight did not show.
+
+Check `git status` is clean. Keep the package in the scratch folder, never in the repo.
 
 ## 2. Brief the reviewer
 

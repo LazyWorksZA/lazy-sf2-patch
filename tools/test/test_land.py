@@ -1,4 +1,5 @@
-"""Tests for tools/land.ps1: real merges and pushes between throwaway repos, with stand-ins for build.ps1 and gates.ps1.
+"""Tests for tools/land.ps1 and tools/test/check.ps1: real merges and pushes between throwaway repos, with stand-ins for
+build.ps1 and gates.ps1.
 
 Run: python -I tools/test/test_land.py   (needs git and pwsh)
 """
@@ -10,6 +11,7 @@ import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAND = os.path.join(HERE, '..', 'land.ps1')
+CHECK = os.path.join(HERE, 'check.ps1')
 GATES_OK = "Add-Content '{ran}' 'gates'; exit 0"
 
 
@@ -33,6 +35,8 @@ class Land(unittest.TestCase):
         self.write('build.ps1', f"Add-Content '{self.ran}' 'build'")
         self.write('tools/test/gates.ps1', GATES_OK.format(ran=self.ran))
         self.write('tools/land.ps1', self.land_script)
+        if os.path.exists(CHECK):
+            shutil.copy(CHECK, os.path.join(self.main, 'tools', 'test', 'check.ps1'))
         self.commit('first')
         self.git('push', '-q', 'origin', 'rel')
         self.git('worktree', 'add', '-q', '-b', 'topic', self.work)
@@ -61,6 +65,27 @@ class Land(unittest.TestCase):
         r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(self.work, 'tools', 'land.ps1'), '-Into', 'rel',
                             '-MessageFile', self.message], cwd=self.dir, env=self.env, capture_output=True, text=True, encoding='utf-8')
         return r.returncode, r.stdout + r.stderr
+
+    def check(self):
+        r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(self.work, 'tools', 'test', 'check.ps1')],
+                           cwd=self.dir, env=self.env, capture_output=True, text=True, encoding='utf-8')
+        return r.returncode, r.stdout.strip().splitlines()[-1:]
+
+    def test_check_passes_and_leaves_both_logs(self):
+        self.assertEqual(self.check(), (0, ['build and gates ok']))
+        self.assertEqual(self.steps(), ['build', 'gates'])
+        for log in ('check-build.log', 'check-gates.log'):
+            self.assertTrue(os.path.exists(os.path.join(self.work, 'build', log)), log)
+
+    def test_check_fails_with_its_first_problem(self):
+        self.write('tools/test/gates.ps1', "'net tests FAILED'; exit 1", self.work)
+        code, last = self.check()
+        self.assertEqual(code, 1)
+        self.assertTrue(last[0].startswith('FAILED: the gates failed, see '), last)
+        self.write('build.ps1', "'a.cpp(3): warning C4189: not used'", self.work)
+        code, last = self.check()
+        self.assertEqual(code, 1)
+        self.assertTrue(last[0].startswith('FAILED: the build has warnings, see '), last)
 
     def steps(self):
         if not os.path.exists(self.ran):

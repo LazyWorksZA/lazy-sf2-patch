@@ -1,4 +1,4 @@
-"""Tests for the rounds command of flight_compare.py, with a made-up recording and log.
+"""Tests for the rounds and aim commands of flight_compare.py and the labels of its sheet, with a made-up recording and log.
 
 Run: python -I tools/test/test_flight_compare.py
 """
@@ -81,6 +81,88 @@ class Rounds(unittest.TestCase):
 
     def test_no_rounds(self):
         self.assertIn('m1: no rounds', self.rounds())
+
+
+def at(oid, east, north, up, more=''):
+    return f'{oid},T=1|1|{up}|0|0|0|{east}|{north}|0{more}\n'
+
+
+class Aim(unittest.TestCase):
+    """A gun at 0,0,0; the jet 1,000 m north of it. The recording's 11 s is 10 s of the run."""
+    JET = ',Type=Air+FixedWing,Name=F-4E,Pilot=RAMROD 12'
+    BULLET = ',Type=Projectile+Bullet,Parent=20'
+
+    def aim(self, body, *options):
+        with tempfile.TemporaryDirectory() as d:
+            os.mkdir(d + '/tacview')
+            with open(d + '/lazysf2-m1.log', 'w', encoding='utf-8') as fh:
+                fh.write(LOG)
+            with open(d + '/tacview/SF2.txt.acmi', 'w', encoding='utf-8') as fh:
+                fh.write(f'0,ReferenceTime={START:%Y-%m-%dT%H:%M:%SZ}\n#0\n' + at(20, 0, 0, 0, ',Type=Ground,Name=ZU-23')
+                         + at(1, 0, 1000, 0, self.JET) + body)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                flight_compare.main(['aim', d, 'm1', '--target', 'RAMROD 12', *options])
+            return out.getvalue()
+
+    def test_a_round_at_the_target(self):
+        self.assertEqual('m1: ZU-23 at F-4E RAMROD 12: 11:+0/+0\n',
+                         self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 0, 100, 0)))
+
+    def test_right_and_up_are_positive(self):
+        self.assertIn('11:+90/+0', self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 100, 0, 0)))
+        self.assertIn('11:+0/+45', self.aim('#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 0, 100, 100)))
+
+    def test_the_lead_counts_as_on_target(self):
+        # 1,000 m/s: after 1 s the jet is 1,000 m further east.
+        body = '#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, 70.7107, 70.7107, 0) + '#13\n' + at(1, 1000, 1000, 0)
+        self.assertIn('11:+0/+0', self.aim(body))
+
+    def test_across_south_the_short_way(self):
+        body = at(1, 17.455, -1000, 0) + '#12\n' + at(30, 0, 0, 0, self.BULLET) + '#12.1\n' + at(30, -1.7455, -100, 0)
+        self.assertIn('11:+2/+0', self.aim(body))
+
+    def test_the_median_of_each_second(self):
+        body = '#12\n' + ''.join(at(30 + i, 0, 0, 0, self.BULLET) for i in range(3)) + '#12.1\n' + \
+            at(30, 0, 100, 0) + at(31, 0, 100, 0) + at(32, 100, 0, 0) + \
+            '#15\n' + at(40, 0, 0, 0, self.BULLET) + '#15.1\n' + at(40, 100, 0, 0)
+        self.assertIn('11:+0/+0 14:+90/+0', self.aim(body))
+
+    def test_fields_left_empty_keep_their_value(self):
+        body = '#12\n' + at(30, 0, 0, 5, self.BULLET) + '#12.1\n30,T=1|1|||||0|100|\n'
+        self.assertIn('11:+0/+0', self.aim(body))
+
+    def test_no_such_target_and_two_of_them(self):
+        with self.assertRaisesRegex(SystemExit, "no object named 'MIG 1'"):
+            self.aim('', '--target', 'MIG 1')
+        with self.assertRaisesRegex(SystemExit, "2 objects named 'RAMROD 12'"):
+            self.aim(at(2, 5, 5, 5, self.JET))
+
+    def test_no_rounds(self):
+        self.assertEqual('m1: no rounds\n', self.aim(''))
+
+
+class Labels(unittest.TestCase):
+    def label(self, seconds, log='', shots=''):
+        def stamp(s):
+            return (START + datetime.timedelta(seconds=1 + s)).astimezone().strftime('%H:%M:%S.000')
+        with tempfile.TemporaryDirectory() as d:
+            with open(d + '/lazysf2-m1.log', 'w', encoding='utf-8') as fh:
+                fh.write(LOG + ''.join(f'{stamp(s)} [1] {text}\n' for s, text in log or []))
+            with open(d + '/shots.txt', 'w', encoding='utf-8') as fh:
+                fh.write(''.join(f'{text.format(at=stamp(s))}\n' for s, text in shots or []))
+            return flight_compare.label_at(d, 'm1', seconds)
+
+    def test_the_view_of_that_moment(self):
+        log = [(2, 'view: shows A 001.01'), (20, 'view: shows G 016.00'), (30, 'view: shows P 107.85')]
+        self.assertEqual('G 016.00', self.label(25, log))
+        self.assertEqual('', self.label(1, log))
+
+    def test_the_last_key_before_it(self):
+        self.assertEqual('G 016.00, f7 5.0 s before', self.label(25, [(20, 'view: shows G 016.00')], [(20, 'key m1 {at} f7'), (28, 'key m1 {at} f8')]))
+
+    def test_a_key_of_another_run_does_not_count(self):
+        self.assertEqual('', self.label(25, shots=[(20, 'key m2 {at} f7')]))
 
 
 if __name__ == '__main__':
