@@ -20,7 +20,7 @@ SHOWN = re.compile(r'net: remote \d+ ".*": first State shown')
 ASLEEP = ("the bot's jet never moved (no 'first State shown'): it is asleep, and its missiles drop their target at once. "
           'Wake it with --world-event, see docs/agents/bot.md')
 FLAK_PLAYED = re.compile(r'flak: plays a burst')
-NO_FLAK = "no flak burst of --flak was played (no 'flak: plays a burst'): none came, or the game left out every effect"
+NO_FLAK = "no flak burst of --flak was played (no 'flak: plays a burst'): none came in time, or the game left out every effect"
 NOT_WOKEN = ("warning: these options use the bot's jet and none wakes it (--world-event awake,A,SLOT,MEMBER,1). In a flight that "
              'starts later it sleeps, see docs/agents/bot.md')
 BOT_OPTIONS = '--bot-options='

@@ -7,7 +7,7 @@
 .DESCRIPTION
   Run it in the branch's own worktree with everything committed. The last line is "package: <file> ..." or, with exit code 1 and
   nothing written, "NO PACKAGE: <reason>".
-  A check never failed when a run in the evidence has it as [ok], and none as [FAIL] or in the red list of break_check.py.
+  A check never failed when a run in the evidence that ends in ALL PASSED has it, and none has it as [FAIL] or in the red list of break_check.py.
 
 .PARAMETER Into
   The branch it will be merged into, for example release-1.3 or master. The package starts at the branch point.
@@ -52,16 +52,18 @@ if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
 $added = @($text | Where-Object { $_ -match '^\+' }) -join "`n"
 $green = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 $red = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$failed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)   # by a [FAIL] line: the full name
 $evidenceText = @()
 foreach ($file in $files) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Stop-Here "no evidence file $file" }
     $lines = @(Get-Content -LiteralPath $file)
     if (-not "$lines".Trim()) { Stop-Here "empty evidence file $file" }
     $evidenceText += @('', "===== evidence: $(Split-Path -Leaf $file) =====") + $lines
+    $passed = @($lines -match '^ALL PASSED\s*$').Count -gt 0
     $inRed = $false   # inside the list under "<break>: <n> red" of break_check.py
     foreach ($line in $lines) {
-        if ($line -match '^\s*\[ok\](.*)$') { [void]$green.Add($Matches[1].Trim()) }
-        elseif ($line -match '^\s*\[FAIL\](.*?)\s+\{') { [void]$red.Add($Matches[1].Trim()) }
+        if ($line -match '^\s*\[ok\](.*)$') { if ($passed) { [void]$green.Add($Matches[1].Trim()) } }
+        elseif ($line -match '^\s*\[FAIL\](.*?)\s+\{') { [void]$red.Add($Matches[1].Trim()); [void]$failed.Add($Matches[1].Trim()) }
         elseif ($line -match '^\S.*: \d+ red$') { $inRed = $true }
         elseif ($line -notmatch '^  ') { $inRed = $false }
         elseif ($inRed) { [void]$red.Add($line.Trim()) }
@@ -72,14 +74,17 @@ $new = @($never | Where-Object { $_ -and $added.Contains($_) })
 $other = @($never | Where-Object { $_ -cnotin $new })
 $text += @('', '===== checks that never failed =====')
 if (-not $green.Count) {
-    $summary = 'checks that never failed: NOT LOOKED FOR: the evidence has no [ok] line of a net test run'
-    $text += 'NOT LOOKED FOR: the evidence has no [ok] line of a net test run'
+    $why = 'NOT LOOKED FOR: the evidence has no net test run that ends in ALL PASSED'
+    $summary = "checks that never failed: $why"
+    $text += $why
 } else {
-    $summary = "checks that never failed: $($new.Count) named in the diff, $($other.Count) other"
+    $unseen = @($failed | Where-Object { -not $green.Contains($_) })
+    $summary = "checks that never failed: $($new.Count) named in the diff, $($other.Count) other; $($unseen.Count) failed and in no passing run"
     if (-not $never.Count) { $text += "none of the $($green.Count) checks" }
     if ($new.Count) { $text += @("named in the diff ($($new.Count)):") + @($new | ForEach-Object { "  $_" }) }
     if ($other.Count) { $text += @("other, so old or named at run time ($($other.Count)):") + @($other | ForEach-Object { $_ ? "  $_" : '  (a check without a name)' }) }
 }
+if ($unseen.Count) { $text += @("failed, and in no passing run ($($unseen.Count)):") + @($unseen | ForEach-Object { "  $_" }) }
 $text += $evidenceText
 $text | Out-File -LiteralPath $Out -Encoding utf8 -NoClobber
 Write-Host $summary

@@ -47,8 +47,9 @@ function Get-KeyPlan {
             throw "-Keys: '$k' is not seconds:key or seconds:key/milliseconds (at most 10000)"
         }
         $at = [double]::Parse($Matches[1], [cultureinfo]::InvariantCulture)
-        if ($at -ge $Seconds) { throw "-Keys: '$k' is after the end of the flight" }
-        [pscustomobject]@{ At = $at; Key = $Matches[2]; Ms = [int]$Matches[3] }
+        $ms = [int]$Matches[3]
+        if ($at + $ms / 1000 -ge $Seconds) { throw "-Keys: '$k' is after the end of the flight, or held past it" }
+        [pscustomobject]@{ At = $at; Key = $Matches[2]; Ms = $ms }
     }
     $plan | Sort-Object At -Stable
 }

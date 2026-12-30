@@ -20,7 +20,7 @@ Start the reviewer when its last line says `package: <file>`.
 The evidence files go at the end of the package: output, not claims. It is complete when each new check and each gate is accounted for:
 
 - **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
-- **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line, and the run of each net test group with new checks (`--group`).
+- **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line, and the whole run of each net test group with new checks (`--group`), to its `ALL PASSED`.
 - **Checks that never failed:** the package lists them itself, from the red and green runs. Make each new one fail, or say in the brief why it cannot, before the review.
 - **Lists:** the search output for each class, vtable or module that the change lists.
 - **Live:** the folder of each flight, and what the flight did not show.
@@ -41,7 +41,7 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
 3. If a wire struct or the meaning of a field changed, check that kVersion's history comment in src/net/protocol.h says so.
 4. If the change lists game classes, vtables or modules, the package must hold the search output that shows the list is complete (`sf2x.py vtables`, in lazy-sf2-recon). Missing output is an Important finding.
 5. For each changelog claim, name the test or live check that shows it. A claim with neither is an Important finding: cut it or test it.
-6. Read the package's list of checks that never failed. Each new check in it, or `NOT LOOKED FOR` for a change with net tests, is an Important finding unless the brief explains it.
+6. Read the package's list of checks that never failed. Each new check in it, a check that is in no passing run, or `NOT LOOKED FOR` for a change with net tests, is an Important finding unless the brief explains it.
 7. For a check, a test or a report, look for an input where it says success after a failure. For code that deletes, renames or overwrites a file, try that file under another path (a link, a short 8.3 name).
 8. Prove a suspected race, hang or crash with a small experiment in <scratch>. The machine is shared: no full builds or test suites.
 9. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.

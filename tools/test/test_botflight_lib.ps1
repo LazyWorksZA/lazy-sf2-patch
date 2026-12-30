@@ -59,6 +59,8 @@ $plan = [System.Collections.Generic.List[object]]::new(); $plan.AddRange([object
 $got = (@(Get-DueKeys $plan 9.2).Key -join ',') + ' then ' + (@(Get-DueKeys $plan 9.3).Key -join ',')
 Assert-That ($got -eq 'a,b then ') "each key is due once: $got"
 
+$err = ''; try { Get-KeyPlan '60:alt+left/3000' -Seconds 62 } catch { $err = "$_" }
+Assert-That ($err -match 'after the end') "a key held past the end is refused: $err"
 $plan = @(Get-KeyPlan '7:alt+left/3000,8:f5')
 Assert-That (($plan | ForEach-Object { "$($_.Key) $($_.Ms)" }) -join '|' -eq 'alt+left 3000|f5 0') "a key can be held: $($plan | Out-String)"
 foreach ($bad in '7:alt+left/', '7:alt+left/3s', '7:/300', '7:f5/0', '7:f5/20000') {

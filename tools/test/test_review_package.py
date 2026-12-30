@@ -125,8 +125,22 @@ class ReviewPackage(unittest.TestCase):
 
     def test_says_so_when_there_is_no_passing_run_to_compare(self):
         lines, said = self.never_failed('build and gates ok\n')
-        self.assertEqual(lines, ['NOT LOOKED FOR: the evidence has no [ok] line of a net test run'])
+        self.assertEqual(lines, ['NOT LOOKED FOR: the evidence has no net test run that ends in ALL PASSED'])
         self.assertIn('NOT LOOKED FOR', said)
+
+    def test_a_run_that_failed_or_was_cut_off_is_no_passing_run(self):
+        for run in ('  [ok] sum: new\n', '  [ok] sum: new\n  [FAIL] sum: also new  {group: sums}\nFAILED (1)\n'):
+            with self.subTest(run):
+                self.out = os.path.join(self.dir, f'{len(run)}.diff')
+                lines, _ = self.never_failed(run, 'x: 1 red\n  sum: new\n')
+                self.assertEqual(lines[0], 'NOT LOOKED FOR: the evidence has no net test run that ends in ALL PASSED')
+                self.git('checkout', '-q', '-B', 'topic', 'rel')
+
+    def test_lists_a_check_that_failed_and_is_in_no_passing_run(self):
+        lines, said = self.never_failed('  [ok] sum: new\nALL PASSED\n',
+                                        '  [FAIL] sum: new  {g}\n  [FAIL] sum: also new  {g}\nFAILED (2)\n')
+        self.assertEqual(lines, ['none of the 1 checks', 'failed, and in no passing run (1):', '  sum: also new'])
+        self.assertIn('1 failed and in no passing run', said)
 
     def test_names_a_check_without_a_name(self):
         lines, _ = self.never_failed('  [ok] \nALL PASSED\n')
