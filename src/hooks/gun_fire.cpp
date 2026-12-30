@@ -1,6 +1,7 @@
 // The guns of the AI: the host reads which guns fire and at what; a joined PC sets the triggers of its copies (a jet's
 // inputs; the gunner and its target for sites, vehicles and ships), so that the game's own gun code draws and sounds
 // them, and drops the explosions they queue. See lazy-sf2-recon: kb/ai-guns.md.
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <string>
@@ -86,7 +87,8 @@ net::HeldGuns g_held;
 std::unordered_map<uint64_t, net::ObjKey> g_applied;  // the shooters whose triggers we set
 bool g_all_off = false;  // a full list: every gun of the AI goes off before the held ones are set
 std::unordered_set<uint64_t> g_logged;                // shooter and result
-uint64_t g_shooters_set = 0, g_blasts_dropped = 0;
+uint64_t g_shooters_set = 0;
+std::atomic<uint64_t> g_blasts_dropped = 0;  // the game updates bullets on worker threads
 
 enum class SetGuns { Set, Players, NoGun };
 
@@ -266,20 +268,21 @@ void gun_states_reset() {
             "%llu too far from every pilot",
             c.peak, static_cast<unsigned long long>(c.over_limit), net::GunLimits{}.guns,
             static_cast<unsigned long long>(c.out_of_range));
-    if (g_held.no_target() || g_blasts_dropped)
+    if (g_held.no_target() || g_blasts_dropped.load())
         LOG("gun states: %llu starts not fired for want of their target, %llu explosions of copies' guns dropped",
-            static_cast<unsigned long long>(g_held.no_target()), static_cast<unsigned long long>(g_blasts_dropped));
+            static_cast<unsigned long long>(g_held.no_target()), static_cast<unsigned long long>(g_blasts_dropped.load()));
     g_watch.reset();
     g_held = {};
     g_applied.clear();
     g_all_off = false;
     g_logged.clear();
-    g_starts_sent = g_shooters_set = g_blasts_dropped = 0;
+    g_starts_sent = g_shooters_set = 0;
+    g_blasts_dropped = 0;
 }
 
 QueueBlast_t o_QueueBlast = nullptr;
 
-// Every explosion of the game is queued here, from the objects' updates.
+// Every explosion of the game is queued here, also from worker threads.
 void __fastcall h_QueueBlast(void* wld, void* edx, void* rec) {
     DetourGuard guard;
     if (!guard.closing() && rec && world_remote_on()) {
@@ -287,10 +290,11 @@ void __fastcall h_QueueBlast(void* wld, void* edx, void* rec) {
         std::memcpy(&weapon, static_cast<const uint8_t*>(rec) + 0x34, 4);
         std::memcpy(&shooter, static_cast<const uint8_t*>(rec) + 0x38, 4);
         if (net::drop_copy_blast(weapon, shooter, world_player_id())) {
-            if (log_milestone(++g_blasts_dropped))
+            const uint64_t dropped = ++g_blasts_dropped;
+            if (log_milestone(dropped))
                 LOG("gun states: dropped an explosion of gun type %u of the copy 0x%08lx (%llu so far)",
                     static_cast<unsigned>(weapon - net::kGunWeaponBase), static_cast<unsigned long>(shooter),
-                    static_cast<unsigned long long>(g_blasts_dropped));
+                    static_cast<unsigned long long>(dropped));
             return;
         }
     }
