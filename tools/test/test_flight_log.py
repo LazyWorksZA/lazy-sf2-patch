@@ -67,6 +67,17 @@ class FlightLog(unittest.TestCase):
         line = "1 [1] flak: gun type 12 has no burst here: REFUSED"
         self.assertEqual(self.problems(line), [line])
 
+    def test_flak_that_never_played(self):
+        found = flight_log.problems(GOOD, options="--jet-x --flak 69,60,2")
+        self.assertEqual(len(found), 1)
+        self.assertIn("no flak burst", found[0])
+        line = "1 [1] flak: 0 bursts played, 0 refused, 12 came too late to play\n"
+        self.assertEqual(len(flight_log.problems(GOOD + line, options="--flak 69,60,2")), 1)
+
+    def test_flak_that_played(self):
+        line = "1 [1] flak: plays a burst of gun type 69 (1 so far)\n"
+        self.assertEqual(flight_log.problems(GOOD + line, options="--flak 69,60,2"), [])
+
     def test_gun_set(self):
         self.assertEqual(self.problems("1 [1] gun states: A 003.01 fires 2 guns: set"), [])
 

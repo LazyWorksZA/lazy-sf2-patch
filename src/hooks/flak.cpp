@@ -59,7 +59,7 @@ void send_bursts(double now, const net::FlakBurstRec* r, size_t n) {
 // ---- joined PC ----
 
 net::FlakQueue g_queue;
-uint64_t g_played = 0, g_refused = 0;
+uint64_t g_played = 0, g_left_out = 0, g_refused = 0;
 std::unordered_set<uint32_t> g_no_burst;  // gun types that were logged
 
 // The base of an image that is the build we know, else 0. The stamp is checked once per loaded image. Game thread.
@@ -91,26 +91,34 @@ void* slot_of(void* service, size_t slot) {
     return *reinterpret_cast<void**>(*static_cast<uintptr_t*>(service) + slot);
 }
 
-// The game's services lock and cull by distance themselves.
-bool play_services(uintptr_t world, const FlakLook& look, const double* pos) {
+enum class Outcome { Failed, LeftOut, Played };
+
+// The game's services lock and cull by distance themselves. LeftOut: the particle service did not take the effect.
+Outcome play_services(uintptr_t world, const FlakLook& look, const double* pos) {
     __try {
         void* const particles = *reinterpret_cast<void**>(world + kParticles);
         void* const sounds = *reinterpret_cast<void**>(world + kSounds);
-        if (!particles || !sounds) return false;
-        if (look.effect != -1)
-            reinterpret_cast<PlayEffect_t>(slot_of(particles, kPlayEffect))(particles, nullptr, nullptr, look.effect, pos);
+        if (!particles || !sounds) return Outcome::Failed;
+        const bool taken = look.effect == -1 || reinterpret_cast<PlayEffect_t>(slot_of(particles, kPlayEffect))(
+                                                    particles, nullptr, nullptr, look.effect, pos) != 0;
         if (look.sound != -1)
             reinterpret_cast<PlaySound_t>(slot_of(sounds, kPlaySound))(sounds, nullptr, nullptr, look.sound, pos, 0, 0);
-        return true;
+        return taken ? Outcome::Played : Outcome::LeftOut;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
-        return false;
+        return Outcome::Failed;
     }
 }
 
 void play(uint16_t gun, const double* pos) {
     FlakLook look;
     const uintptr_t bullets = g_bullets.base(), world = g_world.base();
-    if (bullets && world && flak_look_at(bullets, gun, &look) && play_services(world, look, pos)) {
+    const Outcome outcome =
+        bullets && world && flak_look_at(bullets, gun, &look) ? play_services(world, look, pos) : Outcome::Failed;
+    if (outcome == Outcome::LeftOut) {
+        ++g_left_out;
+        return;
+    }
+    if (outcome == Outcome::Played) {
         if (log_milestone(++g_played))
             LOG("flak: plays a burst of gun type %u (%llu so far)", static_cast<unsigned>(gun),
                 static_cast<unsigned long long>(g_played));
@@ -182,14 +190,15 @@ void flak_reset() {
             "far from every pilot",
             c.peak, static_cast<unsigned long long>(c.over_limit + full), net::FlakLimits{}.per_second,
             static_cast<unsigned long long>(c.out_of_range));
-    if (g_played || g_refused || g_queue.too_late())
-        LOG("flak: %llu bursts played, %llu refused, %llu came too late to play", static_cast<unsigned long long>(g_played),
+    if (g_played || g_left_out || g_refused || g_queue.too_late())
+        LOG("flak: %llu bursts played, %llu left out by the game, %llu refused, %llu came too late to play",
+            static_cast<unsigned long long>(g_played), static_cast<unsigned long long>(g_left_out),
             static_cast<unsigned long long>(g_refused), static_cast<unsigned long long>(g_queue.too_late()));
     g_hosting.store(false, std::memory_order_relaxed);
     g_watch.reset();
     g_queue.reset();
     g_no_burst.clear();
-    g_sent = g_played = g_refused = 0;
+    g_sent = g_played = g_left_out = g_refused = 0;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
