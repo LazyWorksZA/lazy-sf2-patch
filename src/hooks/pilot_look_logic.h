@@ -3,6 +3,7 @@
 // tests/net_tests.cpp. See lazy-sf2-recon: kb/netcode-dll-seams.md R2.
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 
 namespace LazyWorks::SF2Patch::hooks::pilot_look {
 
@@ -19,6 +20,22 @@ inline bool view_vtable_ok(uintptr_t base, uintptr_t vtable) { return base != 0 
 inline bool look_accept(bool view_applies, uint32_t view_object, uint32_t player_object, float yaw, float pitch) {
     return view_applies && player_object != 0 && view_object == player_object && std::fabs(yaw) < kMaxAngle &&
            std::fabs(pitch) < kMaxAngle;
+}
+
+inline constexpr uintptr_t kViewObjectGetterRva = 0x13f0;  // in slot 6 of every view class
+inline constexpr uint32_t kNoObject = 0xffffffffu;
+
+/// <summary>The id of the object that the view manager's current view shows, of any view class; kNoObject without one. The
+/// caller guards the reads.</summary>
+inline uint32_t viewed_object(const void* manager, uintptr_t base) {
+    const auto word = [](uintptr_t at) {
+        uint32_t x = 0;
+        std::memcpy(&x, reinterpret_cast<const void*>(at), 4);
+        return x;
+    };
+    const uintptr_t view = word(reinterpret_cast<uintptr_t>(manager) + 0x20);
+    if (!view || word(word(view) + 6 * 4) != base + kViewObjectGetterRva) return kNoObject;
+    return word(view + 0x1c);
 }
 
 /// <summary>True if a look accepted at `at_ms` (0 = never) may still be given at `now_ms`.</summary>

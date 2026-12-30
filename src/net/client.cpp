@@ -867,6 +867,7 @@ void on_clock(float /*dt*/) {
     world_client_hand_back_tick();
     radar_states_client_tick(sim_game_time());
     gun_states_client_tick(sim_game_time());
+    viewed_object_log_tick();
     // A new player (mission end, new flight): this session is over; a loss alone is not. Give the avatars back
     // first, so only aircraft that still exist get their flags written.
     if (sim_player_change_epoch() != g_epoch) {

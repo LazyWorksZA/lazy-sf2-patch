@@ -16,10 +16,15 @@
   <mission>.msn, <mission>.manifest.txt and <mission>.sidecar.txt.
 
 .PARAMETER Out
-  A new folder outside the repo: logs, shots.txt (time of each shot), <run>-NN-small.png, <run>.wav, state (the saved state).
+  A new folder outside the repo: logs, shots.txt (time of each shot and key), <run>-NN-small.png, <run>.wav, state (the saved state).
 
 .PARAMETER Content
   The content hash the lobby compares: the value of "lobby: build check 0x..." in lazysf2.log of the same game and mod version.
+
+.PARAMETER Keys
+  Keys to press in each flight, as "seconds:key,seconds:key" after the autopilot is on, for example '22:f7,30:f7' (F7: the next
+  ground object, F6: the next aircraft, F1: the cockpit; keys as in sf2drive.ps1). shots.txt gets the time of each, the game's log
+  names the object that each view shows, and flight_compare.py sheet writes both on the shots.
 
 .PARAMETER Idle
   Seconds without keyboard or mouse input before it starts. 0 starts at once: only when the user said that they will keep their
@@ -44,6 +49,7 @@ param(
     [Parameter(Mandatory)] [string]$Content,
     [Parameter(Mandatory)] [string[]]$Runs,
     [int]$Seconds = 62,
+    [string]$Keys = '',
     [int]$Idle = 45,
     [int]$IdleMinutes = 0,
     [string]$Lease = '',
@@ -150,6 +156,7 @@ $flights = foreach ($r in $Runs) {
     python -I (Join-Path $PSScriptRoot 'flight_log.py') "--bot-options=$extra" | ForEach-Object { Write-Warning "${name}: $_" }
     [pscustomobject]@{ Name = $name; Files = $files; Extra = $extra }
 }
+[void](Get-KeyPlan $Keys -Seconds $Seconds)   # a wrong one stops here, not in the flight
 $queue = @{}
 if ($Lease) {
     if (-not $LeaseWho) { throw '-Lease needs -LeaseWho' }
@@ -207,7 +214,15 @@ try {
                 -ArgumentList "`"$PSScriptRoot\flight_compare.py`" record `"$Out\$($f.Name).wav`" $Seconds"
         }
         $clock = [Diagnostics.Stopwatch]::StartNew()
-        for ($i = 1; $clock.Elapsed.TotalSeconds -lt $Seconds; $i++) { Save-Shot ('{0}-{1:d2}' -f $f.Name, $i) }
+        $plan = [System.Collections.Generic.List[object]]::new([object[]]@(Get-KeyPlan $Keys))
+        for ($i = 1; $clock.Elapsed.TotalSeconds -lt $Seconds; $i++) {
+            foreach ($k in Get-DueKeys $plan $clock.Elapsed.TotalSeconds) {
+                "key $($f.Name) $((Get-Date).ToString('HH:mm:ss.fff')) $k" | Add-Content "$Out\shots.txt"
+                Press $k
+            }
+            Save-Shot ('{0}-{1:d2}' -f $f.Name, $i)
+        }
+        foreach ($k in $plan) { Write-Warning "$($f.Name): the flight ended before $($k.At):$($k.Key) was pressed" }
         if ($sound -and -not $sound.WaitForExit(8000)) { $sound.Kill() }
         Stop-Game $f.Name
         Stop-BotHost
