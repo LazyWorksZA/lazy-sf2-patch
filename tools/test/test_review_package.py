@@ -125,6 +125,32 @@ class ReviewPackage(unittest.TestCase):
         self.assertIn('NO PACKAGE: ', said)
         self.assertEqual(self.read(), 'new\n')
 
+    def link(self, folder):
+        """Another path of the same folder, as a short 8.3 name also is."""
+        path = os.path.join(self.dir, 'link')
+        subprocess.run(['cmd', '/c', 'mklink', '/J', path, folder], check=True, capture_output=True)
+        self.addCleanup(os.rmdir, path)
+        return path
+
+    def test_knows_the_repo_under_another_path(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.out = os.path.join(self.link(self.repo), 'new.txt')
+        code, said = self.package()
+        self.assertEqual(code, 1, said)
+        self.assertIn('NO PACKAGE: ', said)
+        self.assertEqual(self.read(), 'new\n')
+
+    def test_knows_its_evidence_under_another_path(self):
+        self.commit('new.txt', 'new', 'topic work')
+        folder = os.path.join(self.dir, 'evidence')
+        os.mkdir(folder)
+        red = self.write_out(os.path.join('evidence', 'red.txt'), 'one red')
+        self.out = os.path.join(self.link(folder), 'red.txt')
+        code, said = self.package('-Evidence', red)
+        self.assertEqual(code, 1, said)
+        self.assertIn('NO PACKAGE: ', said)
+        self.assertEqual(self.read(), 'one red')
+
     def test_sees_a_new_file_that_git_status_is_set_to_hide(self):
         self.commit('new.txt', 'new', 'topic work')
         self.git('config', 'status.showUntrackedFiles', 'no')

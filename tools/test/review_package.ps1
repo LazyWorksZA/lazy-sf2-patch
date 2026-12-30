@@ -32,11 +32,18 @@ function Get-FullPath([string]$Path) { $ExecutionContext.SessionState.Path.GetUn
 
 $Out = Get-FullPath $Out
 $files = @(@($Evidence) + @($More) | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ } | ForEach-Object { Get-FullPath $_ })
-if ($files -contains $Out) { Stop-Here "-Out is also an evidence file: $Out" }
-$repo = git rev-parse --show-toplevel
-if ($LASTEXITCODE) { Stop-Here 'not a git checkout' }
-if ("$Out\".StartsWith("$(Get-FullPath $repo)\", 'OrdinalIgnoreCase')) { Stop-Here "-Out is inside the repo: $Out" }
-if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out }   # an older package must not pass for this one
+# One file can have several paths (a link, a short 8.3 name), so paths are never compared.
+if ((git -C (Split-Path $Out) rev-parse --is-inside-work-tree 2>$null) -eq 'true') { Stop-Here "-Out is inside a git checkout: $Out" }
+if (Test-Path -LiteralPath $Out) {   # an older package must not pass for this one
+    $there = @($files | Where-Object { Test-Path -LiteralPath $_ })
+    $aside = "$Out.$PID.old"
+    Move-Item -LiteralPath $Out $aside
+    if ($there | Where-Object { -not (Test-Path -LiteralPath $_) }) {
+        Move-Item -LiteralPath $aside $Out
+        Stop-Here "-Out is also an evidence file: $Out"
+    }
+    Remove-Item -LiteralPath $aside
+}
 
 $changes = git status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -or $changes) { Stop-Here 'uncommitted changes' }
