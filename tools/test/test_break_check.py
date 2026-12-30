@@ -286,10 +286,28 @@ class BreakCheck(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual(self.lines[-2:], ['never red (1):', '  client 2 gets in'])
 
-    def test_a_red_check_that_could_be_two_clears_neither(self):
-        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 9 ms  {g}\n  [ok] took 6 ms\n')
+    def test_checks_with_the_same_words_are_told_apart_by_their_order(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 5 ms  {g}\n  [ok] took 6 ms\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  took 5 ms'])
+
+    def test_checks_with_the_same_words_and_value_are_two_checks(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 4 ms\n', '  [FAIL] took 9 ms  {g}\n  [ok] took 4 ms\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  took 4 ms'])
+
+    def test_a_red_check_that_the_unbroken_code_does_not_print_clears_no_other(self):
+        code = self.run_with_values('  [ok] client 1 gets in\n', '  [ok] client 1 gets in\n  [FAIL] client 2 gets in  {g}\n')
+        self.assertEqual(code, 1)
+        self.assertIn('never red (1):', self.lines)
+
+    def test_when_one_of_several_is_missing_none_is_cleared(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 5 ms  {g}\n')
         self.assertEqual(code, 1)
         self.assertIn('never red (2):', self.lines)
+
+    def test_a_check_in_a_loop_without_a_value_is_one_check(self):
+        self.assertEqual(self.run_with_values('  [ok] stays up\n  [ok] stays up\n', '  [ok] stays up\n  [FAIL] stays up  {g}\n'), 0)
 
     def test_one_build_accepts_a_measured_value_that_changes(self):
         runs = []
@@ -298,6 +316,12 @@ class BreakCheck(unittest.TestCase):
             runs.append(on)
             return f"  [{'FAIL' if on else 'ok'}] took {len(runs)} ms{'  {g}' if on else ''}\nALL PASSED\n"
         self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), test=test, checks=''), 0)
+
+    def test_one_build_stops_if_a_check_is_gone_while_the_breaks_are_off(self):
+        two = '  [ok] client 1 gets in\n  [ok] client 2 gets in\nALL PASSED\n'
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('minus', 'a + b', 'a - b'), checks='',
+                               test=lambda on=0: two.replace('  [ok] client 2 gets in\n', '') if b'lz_break' in self.read() else two)
 
     def test_one_build_keeps_a_byte_order_mark_first(self):
         bc.write(self.file, b'\xef\xbb\xbf' + self.original)

@@ -17,7 +17,7 @@
   Starts no run that would probably end later than this, and prints the -First to go on with.
 
 .PARAMETER First
-  Goes on with an earlier loop at this run number: same -Runs (the last run) and -Out. The table and the count include the
+  Goes on with an earlier loop at this run number: same -Runs (the last run), -Out and -Group. The table and the count include the
   runs before. It must be the run after the last one that ended. Without it, the saved runs of an earlier loop in -Out are deleted.
 
 .PARAMETER Load
@@ -134,6 +134,7 @@ exit 0
         Test-Loop '-First refuses a run after the last one' 'pass' @('-Runs', 4, '-First', 5) @('after the last run') @('runs failed')
         Test-Loop '-First refuses a folder without a loop' 'pass' @('-Runs', 3, '-First', 3, '-Out', (Join-Path $tmp 'other')) @('no loop to go on with') @('runs failed')
         Test-Loop '-Group runs only that group' 'arguments' @('-Runs', 1, '-Group', 'a group') @('<--group|a group>')
+        Test-Loop '-First refuses to go on with another -Group' 'pass' @('-Runs', 3, '-First', 2) @('ran with -Group ''a group''') @('runs failed')
         Test-Loop 'without -Group the program gets no arguments' 'arguments' @('-Runs', 1) @('<>')
         Test-Loop '-Load runs that many busy processes during the runs' 'busy' @('-Runs', 1, '-Load', 2) @('[busy 2]')
         $left = @(Get-Content (Join-Path $tmp 'busy.txt') | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
@@ -166,13 +167,17 @@ New-Item -ItemType Directory -Force $Out | Out-Null
 
 # How far the loop in -Out got: -First must not count runs that never were.
 $progress = Join-Path $Out 'last-run.txt'
+$groupFile = Join-Path $Out 'group.txt'
 if ($First -gt 1) {
     if (-not (Test-Path $progress)) { throw "-First ${First}: no loop to go on with in $Out" }
     $last = [int](Get-Content $progress)
     if ($First -ne $last + 1) { throw "-First ${First}: the loop in $Out stopped after run $last" }
+    $before = "$(Get-Content $groupFile -ErrorAction SilentlyContinue)"
+    if ($before -ne $Group) { throw "-First ${First}: the loop in $Out ran with -Group '$before', not '$Group'" }
     if ($First -gt $Runs) { throw "-First $First is after the last run ($Runs)" }
 }
 Set-Content $progress ($First - 1)
+Set-Content $groupFile $Group
 
 $groups = [ordered]@{}
 $failedRuns = 0

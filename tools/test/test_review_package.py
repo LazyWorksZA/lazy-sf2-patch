@@ -87,6 +87,56 @@ class ReviewPackage(unittest.TestCase):
         self.assertEqual(self.package()[0], 0)
         self.refused('no evidence file', '-Evidence', os.path.join(self.dir, 'none.txt'))
 
+    def write_out(self, name, text):
+        path = os.path.join(self.dir, name)
+        with open(path, 'w', encoding='utf-8') as f:
+            f.write(text)
+        return path
+
+    def test_takes_several_evidence_files_with_commas_from_a_command_line(self):
+        self.commit('new.txt', 'new', 'topic work')
+        code, said = self.package('-Evidence', self.write_out('a.txt', 'one red') + ',', self.write_out('b.txt', 'all ok'))
+        self.assertEqual(code, 0, said)
+        self.assertIn('one red', self.read())
+        self.assertIn('all ok', self.read())
+
+    def test_refuses_an_unknown_option_and_an_older_package_does_not_stay(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.assertEqual(self.package()[0], 0)
+        self.refused('no evidence file', '-Evidnce', self.write_out('a.txt', 'one red'))
+
+    def test_refuses_empty_evidence(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.refused('empty evidence file', '-Evidence', self.write_out('a.txt', '\n'))
+
+    def test_does_not_overwrite_its_evidence(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.write_out('package.diff', 'one red')
+        code, said = self.package('-Evidence', self.out)
+        self.assertEqual(code, 1, said)
+        self.assertIn('NO PACKAGE: ', said)
+        self.assertEqual(self.read(), 'one red')
+
+    def test_refuses_to_write_into_the_repo(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.out = os.path.join(self.repo, 'new.txt')
+        code, said = self.package()
+        self.assertEqual(code, 1, said)
+        self.assertIn('NO PACKAGE: ', said)
+        self.assertEqual(self.read(), 'new\n')
+
+    def test_sees_a_new_file_that_git_status_is_set_to_hide(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.git('config', 'status.showUntrackedFiles', 'no')
+        with open(os.path.join(self.repo, 'loose.txt'), 'w') as f:
+            f.write('x')
+        self.refused('uncommitted changes')
+
+    def test_says_so_when_it_cannot_write(self):
+        self.commit('new.txt', 'new', 'topic work')
+        self.out = os.path.join(self.dir, 'none', 'package.diff')
+        self.refused('')
+
     def test_refuses_an_unknown_release_branch(self):
         self.commit('new.txt', 'new', 'topic work')
         self.git('branch', '-m', 'rel', 'renamed')

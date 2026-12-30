@@ -5,8 +5,9 @@
 breaks.json is a list of {"name", "file", "old", "new"}; file is relative to the repo, old must be in it exactly once.
 Keep it outside the repo. For each break it builds lazysf2-net-tests (warnings are not errors then), runs the group and
 restores the file; at the end it builds the restored code again. --checks limits the report to the checks whose text
-contains it. A measured value may differ in a check's text from run to run. A check that depends on timing can go red by chance, so leave those groups out. Exit code 0 only if every
-break built and turned a check red, and every check went red at least once.
+contains it. A measured value in a check's text may differ from run to run. A check that depends on timing can go red by
+chance, so leave those groups out. Exit code 0 only if every break built and turned a check red, and every check went red
+at least once.
 
 --one-build is for many breaks: it puts them all into one build, each behind a switch, and runs the group once per
 break. Each old and new must then be a whole expression, or whole statements that end in ";" (new may be empty) and
@@ -22,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 
 BACKUP = '.unbroken'  # next to the broken file: its original, for when this program is killed
 TEST_LIMIT_S = 300
@@ -44,29 +46,44 @@ BOM = b'\xef\xbb\xbf'
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 
 
-def checks_of(output, text):
-    """The green and red checks whose text contains text, or None if the program did not reach its last line."""
+def checks_of(output):
+    """(text, whether it is red) of each check in the order of the output, or None if the program did not reach its last line."""
     if not re.search(r'^(ALL PASSED|FAILED \(\d+\))\s*$', output, re.M):
         return None
-    ok = re.findall(r'^\s*\[ok\] (.*?)\s*$', output, re.M)
-    red = re.findall(r'^\s*\[FAIL\] (.*?)\s+\{.*$', output, re.M)
-    return {c for c in ok if text in c}, {c for c in red if text in c}
+    return [(m[1] or m[2], m[1] is None) for m in re.finditer(r'^\s*(?:\[ok\] (.*?)|\[FAIL\] (.*?)\s+\{.*)\s*$', output, re.M)]
 
 
-def without_values(checks):
-    """The texts with # for each number: a measured value is another one in each run."""
-    return {NUMBER.sub('#', c) for c in checks}
+def words(text):
+    """The text with # for each number: a measured value is another one in each run."""
+    return NUMBER.sub('#', text)
 
 
-def went_red(red, known):
-    """Those of known, the green checks of the unbroken code, that are red. Without the same text, it is the one check that
-    differs only in its numbers; if several do, none, so that a check is never cleared by mistake."""
-    found = red & known
-    for check in red - known:
-        alike = [c for c in known if NUMBER.sub('#', c) == NUMBER.sub('#', check)]
-        if len(alike) == 1:
-            found.add(alike[0])
-    return found
+def identities(checks):
+    """The identity of each check: its words, and which of those with the same words it is, as checks print in the same order in
+    each run. A text without a number is one check, however often it is printed."""
+    seen = Counter()
+    result = []
+    for text, _ in checks:
+        key = words(text)
+        result.append((key, seen[key]))
+        if key != text:
+            seen[key] += 1
+    return result
+
+
+def went_red(checks, unbroken):
+    """The identities of the unbroken code's checks that are red in checks. When the number of checks with the same words
+    differs, the order does not tell which is which: then none, unless there was only one and all are red."""
+    before, now = identities(unbroken), identities(checks)
+    red = set()
+    for identity, (_, is_red) in zip(now, checks):
+        key = identity[0]
+        was, there = {i for i in before if i[0] == key}, {i for i in now if i[0] == key}
+        if is_red and was == there:
+            red.add(identity)
+        elif is_red and len(was) == 1 and all(r for i, (_, r) in zip(now, checks) if i[0] == key):
+            red |= was
+    return red
 
 
 def located(item):
@@ -163,8 +180,8 @@ def in_one_build(files, breaks, before, build, test):
     with changed_files(files):
         if error := build(True):
             raise SystemExit('the breaks do not build together:\n' + error)
-        off = checks_of(test(), '')
-        if off is None or [without_values(x) for x in off] != [without_values(x) for x in before]:
+        off = checks_of(test())
+        if off is None or Counter((words(t), r) for t, r in off) != Counter((words(t), r) for t, r in before):
             raise SystemExit('the breaks change the code also while they are off: give whole expressions or statements')
         for k, item in enumerate(breaks, 1):
             yield item, '', test(k)
@@ -181,30 +198,32 @@ def run(breaks, text, build, test, say, one_build=False):
     files = switched(breaks) if one_build else None
     if error := build(False):
         raise SystemExit('the code does not build as it is:\n' + error)
-    before = checks_of(test(), '')
-    if before is None or before[1]:
+    before = checks_of(test())
+    if before is None or any(is_red for _, is_red in before):
         raise SystemExit('the tests are not green as they are')
-    never = {c for c in before[0] if text in c}
+    never = {i: check for i, (check, _) in zip(identities(before), before) if text in check}
     if not never:
         raise SystemExit(f"no check contains '{text}'")
     good = True
     results = in_one_build(files, breaks, before, build, test) if one_build else one_at_a_time(breaks, build, test)
     try:
         for item, error, output in results:
-            result = checks_of(output, text)
+            result = checks_of(output)
+            red = sorted({check for check, is_red in result or [] if is_red and text in check})
             if error:
                 say(f"{item['name']}: DOES NOT BUILD")
                 for line in error.splitlines()[:5]:
                     say('  ' + line)
             elif result is None:
                 say(f"{item['name']}: the test program STOPPED EARLY")
-            elif not result[1]:
+            elif not red:
                 say(f"{item['name']}: NOTHING red")
             else:
-                say(f"{item['name']}: {len(result[1])} red")
-                for check in sorted(result[1]):
+                say(f"{item['name']}: {len(red)} red")
+                for check in red:
                     say('  ' + check)
-                never -= went_red(result[1], before[0])
+                for identity in went_red(result, before):
+                    never.pop(identity, None)
                 continue
             good = False
     finally:
@@ -215,7 +234,7 @@ def run(breaks, text, build, test, say, one_build=False):
         good = False
     if never:
         say(f'never red ({len(never)}):')
-        for check in sorted(never):
+        for check in sorted(never.values()):
             say('  ' + check)
     return 0 if good and not never else 1
 
