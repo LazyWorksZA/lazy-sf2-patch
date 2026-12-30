@@ -211,7 +211,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/radar_lock.cpp
     src/hooks/gun_fire.cpp
     src/hooks/flak.cpp
-    src/hooks/ground_guns.cpp
+    src/hooks/aimed_guns.cpp
     src/hooks/radar_missiles.cpp
     src/hooks/missile_end.cpp
     src/hooks/flight_msg.cpp
@@ -236,7 +236,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/pilot_look.cpp
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp
-    src/hooks/ground_guns_core.cpp
+    src/hooks/aimed_guns_core.cpp
     src/hooks/flak_core.cpp
     src/hooks/dsp_api.cpp
     src/hooks/aircraft_track.cpp
@@ -321,7 +321,7 @@ target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
     tests/runner_tests.cpp
-    tests/ground_gun_tests.cpp
+    tests/aimed_gun_tests.cpp
     tests/flak_tests.cpp
     tests/test_checks.cpp
     tools/bot/bot_client.cpp
@@ -337,7 +337,7 @@ add_executable(lazysf2-net-tests
     src/hooks/session_probe.cpp
     src/hooks/session_netdll.cpp
     src/hooks/jet_mirror_core.cpp
-    src/hooks/ground_guns_core.cpp
+    src/hooks/aimed_guns_core.cpp
     src/hooks/flak_core.cpp
     src/netdll/netdll_modules.cpp
     src/netdll/netdll_unload.cpp

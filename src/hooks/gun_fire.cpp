@@ -9,7 +9,7 @@
 #include <unordered_set>
 #include <vector>
 
-#include "hooks/ground_guns.h"
+#include "hooks/aimed_guns.h"
 #include "hooks/hooks.h"
 #include "hooks/jet_mirror.h"
 #include "hooks/mp_hooks.h"
@@ -23,7 +23,7 @@ namespace LazyWorks::SF2Patch::hooks {
 namespace {
 
 constexpr int kGunsRead = 32;        // fixed guns of one aircraft
-constexpr int kGroundGunsRead = 64;  // guns of one site, vehicle or ship
+constexpr int kAimedGunsRead = 64;  // guns of one site, vehicle or ship
 
 // ---- host ----
 
@@ -48,9 +48,9 @@ struct HostWalk {
     void* ctx;
 };
 
-void host_ground_guns(const HostWalk& w, void* obj, net::GunSample& g) {
-    GroundGunRef guns[kGroundGunsRead];
-    const int n = ground_read_guns(obj, guns, kGroundGunsRead);
+void host_aimed_guns(const HostWalk& w, void* obj, net::GunSample& g) {
+    AimedGunRef guns[kAimedGunsRead];
+    const int n = aimed_read_guns(obj, guns, kAimedGunsRead);
     for (int i = 0; i < n; ++i) {
         g.gun = guns[i].gun;
         g.firing = guns[i].firing;
@@ -71,7 +71,7 @@ void host_object(uint8_t kind, uint16_t a, uint16_t b, void* obj, void* ctx) {
     bool alive = false;
     if (!world_object_state(obj, g.pos, &id, &alive) || !alive || !world_object_awake(w.awake, obj, kind == 1)) return;
     g.shooter = {kind, a, b};
-    if (kind != 1) return host_ground_guns(w, obj, g);
+    if (kind != 1) return host_aimed_guns(w, obj, g);
     GunRef guns[kGunsRead];
     const int n = jet_read_guns(obj, guns, kGunsRead);
     for (int i = 0; i < n; ++i) {
@@ -114,8 +114,8 @@ void log_no_gun(const net::ObjKey& shooter, void* obj, size_t n) {
         const int have = jet_read_guns(obj, guns, kGunsRead);
         for (int i = 0; i < have; ++i) places.push_back(guns[i].gun);
     } else {
-        GroundGunRef guns[kGroundGunsRead];
-        const int have = ground_read_guns(obj, guns, kGroundGunsRead);
+        AimedGunRef guns[kAimedGunsRead];
+        const int have = aimed_read_guns(obj, guns, kAimedGunsRead);
         for (int i = 0; i < have; ++i) places.push_back(guns[i].gun);
     }
     std::string result = shooter.kind == 1 ? "REFUSED (no fixed gun there; this jet" : "REFUSED (no working gun there; this object";
@@ -130,13 +130,13 @@ void switch_off(uint8_t kind, uint16_t, uint16_t, void* obj, void*) {
     if (kind == 1)
         jet_fire_guns(obj, nullptr, 0);
     else
-        ground_fire_guns(obj, nullptr, 0);
+        aimed_fire_guns(obj, nullptr, 0);
 }
 
 /// Each gun at its target; without one a gunner would not fire. Returns how many are working guns here, or -1 when no gun
 /// has its target.
-int fire_ground_guns(const net::ObjKey& shooter, void* obj, const uint8_t* guns, size_t n) {
-    GroundGunOrder orders[256];
+int fire_aimed_guns(const net::ObjKey& shooter, void* obj, const uint8_t* guns, size_t n) {
+    AimedGunOrder orders[256];
     int count = 0;
     for (size_t i = 0; i < n; ++i) {
         const net::ObjKey t = g_held.target(shooter, guns[i]);
@@ -148,7 +148,7 @@ int fire_ground_guns(const net::ObjKey& shooter, void* obj, const uint8_t* guns,
                 static_cast<unsigned>(guns[i]), net::key_letter(t.kind), static_cast<unsigned>(t.a),
                 static_cast<unsigned>(t.b), static_cast<unsigned long long>(g_held.no_target()));
     }
-    const int found = ground_fire_guns(obj, orders, count);
+    const int found = aimed_fire_guns(obj, orders, count);
     return count ? (found < 0 ? 0 : found) : -1;
 }
 
@@ -182,7 +182,7 @@ void set_copies() {
         }
         g_applied[id] = shooter;
         const int found = shooter.kind == 1 ? jet_fire_guns(obj, guns, static_cast<int>(n))
-                                            : fire_ground_guns(shooter, obj, guns, n);
+                                            : fire_aimed_guns(shooter, obj, guns, n);
         if (found < 0) return;
         if (found == 0) {
             if (first(shooter, SetGuns::NoGun)) log_no_gun(shooter, obj, n);

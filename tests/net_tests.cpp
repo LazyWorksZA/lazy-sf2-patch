@@ -28830,7 +28830,7 @@ void protocol_v2_helpers_group() {
 namespace testrun = LazyWorks::SF2Patch::testrun;
 
 void runner_logic_tests();         // runner_tests.cpp
-void ground_gun_tests();           // ground_gun_tests.cpp
+void aimed_gun_tests();           // aimed_gun_tests.cpp
 void flak_tests();                 // flak_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
 
@@ -28995,7 +28995,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_frame_tests, 1, 0),
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
-    LZ_GROUP(ground_gun_tests, 2, 0),
+    LZ_GROUP(aimed_gun_tests, 2, 0),
     LZ_GROUP(flak_tests, 3, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(hit_call_tests, 1, 0),

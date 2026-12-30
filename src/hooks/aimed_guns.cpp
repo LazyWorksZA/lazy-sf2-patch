@@ -1,9 +1,9 @@
-// The class DLLs of sites, vehicles and ships, for ground_guns_core.cpp. Fixed RVAs, July 2013 build only.
+// The class DLLs of sites, vehicles and ships, for aimed_guns_core.cpp. Fixed RVAs, July 2013 build only.
 #include <windows.h>
 
 #include <iterator>
 
-#include "hooks/ground_guns.h"
+#include "hooks/aimed_guns.h"
 #include "hooks/hook_util.h"
 
 namespace LazyWorks::SF2Patch::hooks {
@@ -14,7 +14,7 @@ struct GunClass {
     const wchar_t* module;
     const char* label;
     DWORD stamp, size;
-    GroundGunVtables vt;
+    AimedGunClass vt;
 };
 constexpr GunClass kClasses[] = {
     {L"GroundObject.dll", "GroundObject.dll (guns)", 0x51d220a7, 0x54000, {0x3f994, 0x3f7ac, 0x3f484}},
@@ -55,16 +55,16 @@ const GunClass* class_of(const void* obj, uintptr_t* base) {
 
 }  // namespace
 
-int ground_read_guns(void* obj, GroundGunRef* out, int max) {
+int aimed_read_guns(void* obj, AimedGunRef* out, int max) {
     uintptr_t base = 0;
     const GunClass* c = class_of(obj, &base);
-    return c ? ground_read_guns_at(obj, base, c->vt, out, max) : 0;
+    return c ? aimed_read_guns_at(obj, base, c->vt, out, max) : 0;
 }
 
-int ground_fire_guns(void* obj, const GroundGunOrder* orders, int n) {
+int aimed_fire_guns(void* obj, const AimedGunOrder* orders, int n) {
     uintptr_t base = 0;
     const GunClass* c = class_of(obj, &base);
-    return c ? ground_fire_guns_at(obj, base, c->vt, orders, n) : -1;
+    return c ? aimed_fire_guns_at(obj, base, c->vt, orders, n) : -1;
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
