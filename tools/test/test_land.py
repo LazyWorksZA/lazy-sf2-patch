@@ -136,7 +136,7 @@ class Land(unittest.TestCase):
         self.assertEqual(code, 0, text)
         self.assertIn('LANDED', text)
         wait = next(line for line in text.splitlines() if 'wait_ci.ps1' in line)
-        self.assertTrue(wait.endswith('main/tools/wait_ci.ps1 ' + self.git('rev-parse', 'rel')), wait)
+        self.assertTrue(wait.endswith('main/tools/wait_ci.ps1" ' + self.git('rev-parse', 'rel')), wait)
         self.assertEqual(self.steps(), ['build', 'gates'])
         self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel'))
         self.assertEqual(self.git('log', '-1', '--format=%s', 'rel'), "Merge branch 'topic': what it does")

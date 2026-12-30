@@ -84,5 +84,5 @@ git -C $target push origin $Into
 if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
 git -C $target log --oneline -1
 $sha = git -C $target rev-parse $Into
-Write-Host "next: wait for CI, in the background and without the lease: pwsh -NoProfile -File $("$target/tools/wait_ci.ps1" -replace '\\', '/') $sha"
+Write-Host "next: wait for CI, in the background and without the lease: pwsh -NoProfile -File `"$("$target/tools/wait_ci.ps1" -replace '\\', '/')`" $sha"
 Write-Host 'LANDED'
