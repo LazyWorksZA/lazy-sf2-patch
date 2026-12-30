@@ -83,4 +83,6 @@ if ($LASTEXITCODE) {
 git -C $target push origin $Into
 if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
 git -C $target log --oneline -1
+$sha = git -C $target rev-parse $Into
+Write-Host "next: wait for CI, in the background and without the lease: gh run watch `$(gh run list --commit $sha --workflow CI --limit 1 --json databaseId --jq '.[0].databaseId') --exit-status"
 Write-Host 'LANDED'

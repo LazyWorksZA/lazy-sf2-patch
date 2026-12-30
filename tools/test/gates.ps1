@@ -7,6 +7,7 @@
   line (name, ok or FAILED, seconds); the output of a failed check follows its line. The checks: no real user path in a tracked
   text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, botflight-lib, project-objects, the self-test of net-tests-loop) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
   multiplayer objects, lazysf2-net-tests and the installer helper tests.
+  The tests of the tools get a temp folder with a long path, under another name of it, as on CI.
 
 .PARAMETER Retry
   Runs the net tests a second time if they fail: the loopback tests are timing-sensitive on a busy runner.
@@ -50,8 +51,15 @@ function Invoke-Check([string]$Name, [scriptblock]$Run, [int]$Tries = 1) {
     if (-not $ok) { Write-Host $output; $script:failed++ }
 }
 
+# A link gives the folder its other name on every PC; short 8.3 names, as on CI, can be off.
+$temp = $env:TEMP, $env:TMP
+$odd = Join-Path $env:TEMP "lazysf2-gates-$PID"
+$long = Join-Path $odd 'a-folder-with-a-long-name-for-the-tests-of-the-tools\and-one-more-inside-it'
+
 Push-Location $repo
 try {
+    [void](New-Item -ItemType Directory -Force $long)
+    $env:TEMP = $env:TMP = (New-Item -ItemType Junction -Path (Join-Path $odd 'LINK~1') -Target $long).FullName
     Invoke-Check 'user paths' { python -I tools/test/user_paths.py }
     Invoke-Check 'UTF-8 text' { python -I tools/test/utf8_text.py }
     Invoke-Check 'test_gates.py' { python -I tools/test/test_gates.py }
@@ -72,6 +80,7 @@ try {
         $tests = Join-Path $release 'tools\lazysf2-net-tests.exe'
         Invoke-Check 'test_land.py' { python -I tools/test/test_land.py }
         Invoke-Check 'test_lobby_cat.py' { python -I tools/test/test_lobby_cat.py }
+        $env:TEMP, $env:TMP = $temp   # the build tools and the net tests get the normal one
         Invoke-Check 'imports of the netcode DLL' { & $pwsh -NoProfile -File $imports (Join-Path $release 'net\LazySF2PatchNet.dll') }
         Invoke-Check 'imports of winmm.dll' { & $pwsh -NoProfile -File $imports (Join-Path $release 'winmm.dll') -Forbid ws2_32.dll }
         Invoke-Check 'winmm without multiplayer' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'netdll-undefined.ps1') }
@@ -84,6 +93,9 @@ try {
     }
 } finally {
     Pop-Location
+    $env:TEMP, $env:TMP = $temp
+    Remove-Item -LiteralPath (Join-Path $odd 'LINK~1') -Force -ErrorAction SilentlyContinue   # the link itself, before the folder
+    Remove-Item -LiteralPath $odd -Recurse -Force -ErrorAction SilentlyContinue
 }
 if ($script:failed) { Write-Host "$($script:failed) check(s) FAILED"; exit 1 }
 Write-Host 'all checks ok'

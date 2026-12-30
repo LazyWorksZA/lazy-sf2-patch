@@ -1,9 +1,12 @@
-"""Tests for the text checks of gates.ps1 (user_paths.py, utf8_text.py).
+"""Tests for gates.ps1: its text checks (user_paths.py, utf8_text.py) and the temp folder it gives the tool tests.
 
 Run: python -I tools/test/test_gates.py   (from the repo root; no build needed)
 """
 import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -73,6 +76,27 @@ class Utf8Text(unittest.TestCase):
     def test_utf16_and_binary_are_skipped(self):
         self.assertEqual(utf8_text.bad_lines('recon \u00a742.1'.encode('utf-16')), [])
         self.assertEqual(utf8_text.bad_lines(b'MZ\0\0\xa7'), [])
+
+
+
+class TempFolder(unittest.TestCase):
+    def test_the_tool_tests_get_a_long_temp_folder_under_another_name(self):
+        # The real gates.ps1 in a folder with one check, which writes down its temp folder; the other checks are missing.
+        with tempfile.TemporaryDirectory() as repo:
+            tools = os.path.join(repo, 'tools', 'test')
+            os.makedirs(tools)
+            shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gates.ps1'), tools)
+            with open(os.path.join(tools, 'user_paths.py'), 'w') as f:
+                f.write("import os; t = os.environ['TEMP']; open('seen.txt', 'w', encoding='utf-8').write("
+                        "'\\n'.join([t, os.path.realpath(t), os.environ['TMP']]))")
+            subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(tools, 'gates.ps1'), '-SkipSlow'],
+                           stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
+            with open(os.path.join(repo, 'seen.txt'), encoding='utf-8') as f:
+                temp, real, tmp = f.read().splitlines()
+        self.assertEqual(temp, tmp)
+        self.assertGreater(len(real), len(os.path.realpath(tempfile.gettempdir())) + 60)
+        self.assertNotEqual(temp.lower(), real.lower())
+        self.assertFalse(os.path.exists(real), 'the folder is removed')
 
 
 if __name__ == '__main__':
