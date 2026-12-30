@@ -54,8 +54,9 @@ enum class WorldType : uint8_t {
     MissilePath = 53,     // both ways, unreliable, 10 Hz: where the real missiles of guided launches are; client to host,
                           // host to clients
     GunStates = 54,       // host to clients, reliable: the guns of the AI that fire
+    FlakBursts = 55,      // host to clients, unreliable: where and when the AI's flak bursts
 };
-inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 54;
+inline constexpr uint8_t kWorldTypeFirst = 20, kWorldTypeLast = 55;
 
 /// <summary>The type byte of a v3 packet with a world type, or 0 (not one, or a bad header).</summary>
 uint8_t peek_world_type(const uint8_t* data, size_t len);
@@ -1111,6 +1112,30 @@ inline constexpr uint8_t kGunFullList = 0x01;
 inline constexpr size_t kGunStatesMax = 72;  // 6 + 72 * 12 = 870 bytes
 size_t encode_gun_states(const GunStateRec* r, size_t n, uint8_t flags, uint8_t* out, size_t cap);
 Status decode_gun_states(const uint8_t* data, size_t len, GunStatesHead& head, const GunStateRec** recs);
+
+// ---- flak bursts ----
+
+#pragma pack(push, 1)
+struct FlakBurstsHead {
+    Header h;
+    uint32_t host_ms;
+    uint8_t count;  // 1..kFlakBurstsMax
+};
+/// <summary>One burst, delay_ms after the head's time: the gun type and cm in the world.</summary>
+struct FlakBurstRec {
+    uint16_t gun;  // the explosion's weapon id - kGunWeaponBase
+    uint16_t delay_ms;
+    int32_t pos[3];
+};
+#pragma pack(pop)
+static_assert(sizeof(FlakBurstsHead) == 9 && sizeof(FlakBurstRec) == 16);
+inline constexpr size_t kFlakBurstsMax = 40;  // 9 + 40 * 16 = 649 bytes
+/// <summary>Position (m) and delay (s) as the wire has them, saturated; false for a value that is not finite or a gun
+/// that is no gun type.</summary>
+bool quantise_flak(uint32_t gun, const double pos[3], double delay_s, FlakBurstRec* out);
+size_t encode_flak_bursts(uint32_t host_ms, const FlakBurstRec* r, size_t n, uint8_t* out, size_t cap);
+/// <summary>Checks the header, the count, the length and the gun types; *recs points into data.</summary>
+Status decode_flak_bursts(const uint8_t* data, size_t len, FlakBurstsHead& head, const FlakBurstRec** recs);
 
 // ---- stores and consumables (Phase 5 T5) ----
 

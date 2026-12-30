@@ -320,6 +320,7 @@ add_executable(lazysf2-net-tests
     tests/net_tests.cpp
     tests/runner_tests.cpp
     tests/ground_gun_tests.cpp
+    tests/flak_tests.cpp
     tests/test_checks.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
