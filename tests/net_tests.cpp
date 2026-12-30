@@ -7451,7 +7451,9 @@ struct FakeHost {
     // If set, the frames leave this long (s) before the first client sends its States, which have the same rate. How far the
     // client's prediction is off after a turn depends on it (10 to 17 m on `breaks`), and else the time of the connect sets it.
     double frame_lead = 0;
-    double states_at = -1;  // a time on the 50 ms grid of those States
+    double client_lag = 0;      // s that client holds what it sends
+    std::vector<double> sent_at;  // when it sent each of `states`, by their arrival: its own clock can be 25 ms off on a busy PC
+    double states_at = -1;      // a time on the 50 ms grid of those
     long long frame_no = -1;
     static constexpr double kFramePeriod = 1.0 / kSendHz;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
@@ -7526,7 +7528,7 @@ struct FakeHost {
         };
         for (const double t : frame_host_time) look(t, states_at - frame_lead);
         prev = 0;
-        for (const StateMsg& m : states) look(m.game_time, states_at);
+        for (const double t : sent_at) look(t, states_at);
         return most;
     }
     void pump() {  // one host step: drains at most 8 x 32 events, as host.cpp does
@@ -7572,8 +7574,9 @@ struct FakeHost {
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok || !peers.welcomed(e.slot)) return;
                 states.push_back(state_from_frame(f, f.seq, time()));
-                if (states.size() <= 10) {  // the earliest of a few: a State can be late, not early
-                    const double t = states.back().game_time;
+                sent_at.push_back(time() - client_lag);
+                if (states.size() <= 20) {  // the earliest of a few: a State can be late, not early
+                    const double t = sent_at.back();
                     if (states_at < 0) states_at = t;
                     states_at += (std::min)(0.0, std::remainder(t - states_at, kFramePeriod));
                 }
@@ -9054,6 +9057,7 @@ void bot_formation_tests() {
             owned = std::make_unique<FakeHost>();
             owned->send_jet = true;
             owned->keep_frames = true;
+            owned->client_lag = cfg.lag_ms * 0.001;
             if (k == 0) owned->frame_lead = 0.020;
             fly.start(hs, spawn, kFhHeading, 1000.0);
             owned->flight = &fly;
