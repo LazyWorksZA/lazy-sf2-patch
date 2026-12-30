@@ -1,10 +1,11 @@
-// The class DLLs of sites, vehicles and ships, for aimed_guns_core.cpp. Fixed RVAs, July 2013 build only.
+// The class DLLs of sites, vehicles, ships and aircraft, for aimed_guns_core.cpp. Fixed RVAs, July 2013 build only.
 #include <windows.h>
 
 #include <iterator>
 
 #include "hooks/aimed_guns.h"
 #include "hooks/hook_util.h"
+#include "hooks/jet_layout.h"
 
 namespace LazyWorks::SF2Patch::hooks {
 
@@ -20,6 +21,7 @@ constexpr GunClass kClasses[] = {
     {L"GroundObject.dll", "GroundObject.dll (guns)", 0x51d220a7, 0x54000, {0x3f994, 0x3f7ac, 0x3f484}},
     {L"GroundMobileObject.dll", "GroundMobileObject.dll (guns)", 0x51d220a2, 0x47000, {0x36724, 0x364dc, 0x361bc}},
     {L"NavalObject.dll", "NavalObject.dll (guns)", 0x51d220cd, 0x4a000, {0x3983c, 0x392c4, 0x393a4}},
+    {L"AircraftObject.dll", "AircraftObject.dll (turret guns)", jet::kAoStamp, jet::kAoSize, kTurretGuns},
 };
 
 // The base of a class DLL that is the build we know, else 0. The stamp is checked once per loaded image. Game thread.

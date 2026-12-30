@@ -1,4 +1,4 @@
-// The guns of sites, vehicles and ships, on a fake object. See src/hooks/aimed_guns.h.
+// The guns of sites, vehicles and ships, and the turret guns of aircraft, on a fake object. See src/hooks/aimed_guns.h.
 #include <windows.h>
 
 #include <cstdint>
@@ -23,16 +23,17 @@ uint32_t addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uin
 
 /// An object with one component, its own fire control, and systems added in order.
 struct Site {
+    const AimedGunClass cls;
     std::vector<uint8_t> obj = std::vector<uint8_t>(0x500), comp = std::vector<uint8_t>(0xe0);
     std::vector<uint8_t> sys[8];
     uint32_t systems[8] = {}, comps[1] = {};
     int n = 0;
-    Site() {
+    explicit Site(const AimedGunClass& k = kVt) : cls(k) {
         comps[0] = addr(comp.data());
         put(obj, jet::kComponents + jet::kListCount, 1);
         put(obj, jet::kComponents + jet::kListArray, addr(comps));
         put(comp, jet::kCompSystems + jet::kListArray, addr(systems));
-        put(obj, kFireControl, kBase + kVt.fire_control);
+        if (cls.fire_control) put(obj, kFireControl, kBase + cls.fire_control);
     }
     static void put(std::vector<uint8_t>& v, size_t off, uint32_t x) { std::memcpy(v.data() + off, &x, 4); }
     static void put16(std::vector<uint8_t>& v, size_t off, int16_t x) { std::memcpy(v.data() + off, &x, 2); }
@@ -56,27 +57,30 @@ struct Site {
     }
     int gunner() {
         const int g = add(kGunnerVt);
-        put(sys[g], aimed::kGunnerAimer, kBase + kVt.gunner_aimer);
+        put(sys[g], cls.aimer.gunner, kBase + cls.gunner_aimer);
         return g;
     }
     /// gunner -1: the object's own fire control.
     int gun(int gunner, int16_t rounds = 500) {
-        const int g = add(kVt.gun);
-        put(sys[g], aimed::kGunAimer, addr(gunner < 0 ? obj.data() + kFireControl : sys[gunner].data() + aimed::kGunnerAimer));
+        const int g = add(cls.gun);
+        put(sys[g], aimed::kGunAimer, addr(aimer(gunner)));
         put16(sys[g], aimed::kGunRounds, rounds);
         return g;
     }
-    uint8_t* aimer(int gunner) { return gunner < 0 ? obj.data() + kFireControl : sys[gunner].data() + aimed::kGunnerAimer; }
-    int16_t trigger(int gunner) { return get16(aimer(gunner) + aimed::kAimTrigger); }
-    uint32_t target(int gunner) { return get(aimer(gunner) + aimed::kAimTarget); }
+    uint8_t* aimer(int gunner) { return gunner < 0 ? obj.data() + kFireControl : sys[gunner].data() + cls.aimer.gunner; }
+    /// The word the trigger is in, and the trigger alone.
+    uint32_t word(int gunner) { return get(aimer(gunner) + cls.aimer.trigger); }
+    uint32_t trigger(int gunner) { return word(gunner) & cls.aimer.trigger_mask; }
+    void set_word(int gunner, uint32_t w) { std::memcpy(aimer(gunner) + cls.aimer.trigger, &w, 4); }
+    uint32_t target(int gunner) { return get(aimer(gunner) + cls.aimer.target); }
     void aim(int gunner, const void* target) {
         const uint32_t t = addr(target);
-        std::memcpy(aimer(gunner) + aimed::kAimTarget, &t, 4);
+        std::memcpy(aimer(gunner) + cls.aimer.target, &t, 4);
     }
     int16_t rounds(int g) { return get16(sys[g].data() + aimed::kGunRounds); }
     int16_t burst(int g) { return get16(sys[g].data() + aimed::kGunBurst); }
-    int read(AimedGunRef* out, int max) { return aimed_read_guns_at(obj.data(), kBase, kVt, out, max); }
-    int fire(const AimedGunOrder* o, int k) { return aimed_fire_guns_at(obj.data(), kBase, kVt, o, k); }
+    int read(AimedGunRef* out, int max) { return aimed_read_guns_at(obj.data(), kBase, cls, out, max); }
+    int fire(const AimedGunOrder* o, int k) { return aimed_fire_guns_at(obj.data(), kBase, cls, o, k); }
 };
 
 int jet_a, jet_b;  // targets: only their addresses matter
@@ -142,9 +146,66 @@ void fire_tests() {
     const AimedGunOrder all[] = {{static_cast<uint8_t>(h), &jet_a}, {static_cast<uint8_t>(wreck), &jet_a},
                                   {static_cast<uint8_t>(odd), &jet_a}};
     expect(hurt.fire(all, 3) == 0 && hurt.trigger(dead) == 0 && hurt.trigger(alive) == 0 &&
-               Site::get(hurt.sys[odd].data() + aimed::kAimTarget) == 0,
+               Site::get(hurt.sys[odd].data() + kGroundAimer.target) == 0,
            "ground guns fire: not with a dead gunner, a broken gun or an aimer of a class we did not read");
     expect(aimed_fire_guns_at(nullptr, kBase, kVt, nullptr, 0) == -1, "ground guns fire: no object is refused");
+}
+
+constexpr uint32_t kFixedGunVt = 0x94bec;
+
+void ground_trigger_tests() {
+    Site s;
+    const int g = s.gunner(), a = s.gun(g);
+    s.set_word(g, 0x5a5a0000);
+    const AimedGunOrder one[] = {{static_cast<uint8_t>(a), &jet_a}};
+    const bool on = s.fire(one, 1) == 1 && s.word(g) == 0x5a5a0001;
+    expect(on && s.fire(nullptr, 0) == 0 && s.word(g) == 0x5a5a0000,
+           "ground guns fire: the trigger write leaves the two bytes after it alone");
+}
+
+void turret_read_tests() {
+    Site s(kTurretGuns);
+    const int g1 = s.gunner(), a = s.gun(g1);
+    s.add(kFixedGunVt);
+    const int g2 = s.gunner(), b = s.gun(g2);
+    Site::put16(s.sys[a], aimed::kGunFiring, 1);
+    s.aim(g1, &jet_a);
+    s.aim(g2, &jet_b);
+    AimedGunRef r[8];
+    const int n = s.read(r, 8);
+    expect(n == 2 && r[0].gun == a && r[1].gun == b && r[0].firing && r[0].target == &jet_a && !r[1].firing &&
+               r[1].target == &jet_b,
+           "turret guns read: by their place, with their gunner's target; a fixed gun and the gunners left out");
+}
+
+void turret_fire_tests() {
+    Site s(kTurretGuns);
+    const int g1 = s.gunner(), a = s.gun(g1, 3), g2 = s.gunner(), b = s.gun(g2);
+    s.set_word(g1, 0x41);
+    s.set_word(g2, 0x41);
+    const AimedGunOrder one[] = {{static_cast<uint8_t>(a), &jet_a}};
+    expect(s.fire(one, 1) == 1 && s.word(g1) == 0x61 && s.target(g1) == addr(&jet_a),
+           "turret guns fire: the trigger bit and target of the gun's gunner, the other bits of the word kept");
+    expect(s.word(g2) == 0x41 && s.target(g2) == 0 && s.rounds(a) == kGunRoundsHeld && s.rounds(b) == 500,
+           "turret guns fire: another gunner's turret stays silent, and the firing gun does not run dry");
+    Site::put16(s.sys[a], aimed::kGunBurst, 7);
+    expect(s.fire(nullptr, 0) == 0 && s.word(g1) == 0x41 && s.target(g1) == 0 && s.burst(a) == 0,
+           "turret guns stop: the trigger bit off and the other bits kept, no target, the rest of the burst cancelled");
+
+    Site hurt(kTurretGuns);
+    const int dead = hurt.gunner(), h = hurt.gun(dead), alive = hurt.gunner(), fixed = hurt.add(kFixedGunVt);
+    const int odd = hurt.gun(alive);
+    hurt.set_word(dead, 0x41);
+    hurt.set_word(alive, 0x41);
+    Site::put(hurt.sys[dead], aimed::kGunnerWorking, 0);
+    // An aircraft has no fire control: an aimer whose vtable is at RVA 0 is not one.
+    Site::put(hurt.obj, kFireControl, kBase);
+    Site::put(hurt.sys[odd], aimed::kGunAimer, addr(hurt.aimer(-1)));
+    const AimedGunOrder none[] = {{static_cast<uint8_t>(h), &jet_a}, {static_cast<uint8_t>(fixed), &jet_a},
+                                  {static_cast<uint8_t>(odd), &jet_a}};
+    expect(hurt.fire(none, 3) == 0 && hurt.word(dead) == 0x41 && hurt.word(alive) == 0x41 && hurt.target(dead) == 0 &&
+               hurt.word(-1) == 0 && hurt.target(-1) == 0,
+           "turret guns fire: not a fixed gun's place, not with a dead gunner, and an aircraft has no fire control");
 }
 
 using namespace LazyWorks::SF2Patch::net;
@@ -195,6 +256,9 @@ void aimed_gun_tests() {
     tprintf("aimed guns: read and fired on a fake object\n");
     read_tests();
     fire_tests();
+    ground_trigger_tests();
+    turret_read_tests();
+    turret_fire_tests();
     target_tests();
     blast_tests();
 }
