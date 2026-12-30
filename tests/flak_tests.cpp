@@ -1,12 +1,15 @@
 // The flak bursts that the host sends to the joined PCs.
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <utility>
 #include <vector>
 
+#include "net/flak_watch.h"
 #include "net/world_proto.h"
 #include "test_checks.h"
 
@@ -76,6 +79,225 @@ void quantise_tests() {
            "flak quantise: not finite or no gun type is refused");
 }
 
+void kind_tests() {
+    constexpr uint32_t gun = kGunWeaponBase + 12, bomb = 300;
+    expect(is_flak_burst(gun, 5, 7) && is_flak_burst(gun, 5, -1) && is_flak_burst(gun, -1, 7),
+           "flak: a gun's explosion with an effect or a sound is a flak burst");
+    expect(is_flak_burst(gun, 0, -1) && !is_flak_burst(gun, -1, -1), "flak: a high explosive round's impact has neither");
+    expect(is_flak_burst(gun, 5, 7) && !is_flak_burst(bomb, 5, 7) && !is_flak_burst(0xffffffffu, 5, 7),
+           "flak: a store's explosion, or one without a weapon, is no flak");
+}
+
+/// A host's FlakWatch, its pilots, and what it sends at each step.
+struct Watched {
+    FlakWatch w;
+    std::vector<std::array<double, 3>> pilots{{0, 0, 0}};
+    std::vector<FlakBurstRec> got;                    // of the last step
+    std::vector<std::pair<double, FlakBurstRec>> log;  // every record, with the time it was sent
+    int sends = 0;
+    void add(double now, double x, double delay, uint32_t gun = 1) {
+        const double pos[3] = {x, 0, 0};
+        w.add(now, gun, pos, delay);
+    }
+    const std::vector<FlakBurstRec>& step(double now) {
+        double at[4][3]{};
+        for (size_t i = 0; i < pilots.size(); ++i) std::copy(pilots[i].begin(), pilots[i].end(), at[i]);
+        got.clear();
+        w.step(now, at, pilots.size(), [&](const FlakBurstRec* r, size_t n) {
+            ++sends;
+            for (size_t i = 0; i < n; ++i) {
+                got.push_back(r[i]);
+                log.push_back({now, r[i]});
+            }
+        });
+        return got;
+    }
+    /// The most records sent in any 1 s.
+    size_t worst_second() const {
+        size_t worst = 0;
+        for (size_t i = 0; i < log.size(); ++i) {
+            size_t n = 0;
+            for (size_t j = i; j < log.size() && log[j].first < log[i].first + 1.0 - 1e-6; ++j) ++n;
+            worst = std::max(worst, n);
+        }
+        return worst;
+    }
+};
+
+/// The guns of records, sorted.
+std::vector<int> guns_of(const std::vector<FlakBurstRec>& r) {
+    std::vector<int> out;
+    for (const FlakBurstRec& x : r) out.push_back(x.gun);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+std::vector<int> numbers(int from, int to) {
+    std::vector<int> out;
+    for (int i = from; i < to; ++i) out.push_back(i);
+    return out;
+}
+
+void watch_range_tests() {
+    Watched s;
+    s.add(1.0, 20000, 2.0, 1);
+    s.add(1.0, 20001, 2.0, 2);
+    const auto& r = s.step(1.0);
+    expect(guns_of(r) == std::vector<int>{1} && r[0].pos[0] == 2000000 && r[0].delay_ms == 2000,
+           "flak watch: a burst 20,000 m from a pilot is sent with its place and delay, one 20,001 m away is not");
+    expect(s.w.counts().out_of_range == 1 && s.step(1.1).empty(), "flak watch: ... and each is dealt with once");
+    s.pilots = {{0, 0, 0}, {100000, 0, 0}};
+    s.add(2.0, 90000, 2.0, 3);
+    expect(guns_of(s.step(2.0)) == std::vector<int>{3}, "flak watch: with two pilots the nearer one counts");
+    s.pilots.clear();
+    s.add(3.0, 100, 2.0, 4);
+    const bool nothing = s.step(3.0).empty();
+    s.pilots = {{0, 0, 0}};
+    expect(nothing && s.step(3.1).empty() && s.w.counts().out_of_range == 2,
+           "flak watch: without a pilot a burst is out of range, and dropped");
+}
+
+void watch_period_tests() {
+    Watched s;
+    s.add(1.0, 100, 3.0, 1);
+    s.step(1.0);
+    s.add(1.05, 100, 3.0, 2);
+    const bool waits = s.step(1.05).empty();
+    expect(waits && guns_of(s.step(1.1)) == std::vector<int>{2} && s.sends == 2, "flak watch: at most one send each 0.1 s");
+    s.add(1.11, 100, 0.0, 3);
+    const auto& r = s.step(1.2);
+    expect(r.size() == 1 && r[0].delay_ms == 0, "flak watch: a burst that is due before it is sent goes with delay 0");
+    s.add(1.25, 100, 1.0, 4);
+    const auto& later = s.step(1.35);
+    expect(later.size() == 1 && later[0].delay_ms == 900, "flak watch: the delay is what is left when it is sent");
+}
+
+void watch_limit_tests() {
+    {
+        Watched s;
+        for (int i = 0; i < 30; ++i) s.add(1.0, 100 + i, 2.0, static_cast<uint32_t>(i));
+        expect(guns_of(s.step(1.0)) == numbers(0, 30), "flak watch: 30 bursts at once all go at once");
+    }
+    Watched s;
+    for (int i = 0; i < 100; ++i) {
+        const int far_first = 99 - i;  // added farthest first
+        s.add(1.0, 100.0 * far_first, far_first < 50 ? 2.5 : 0.95, static_cast<uint32_t>(far_first));
+    }
+    expect(guns_of(s.step(1.0)) == numbers(0, 40) && s.sends == 1, "flak watch: of 100 bursts at once the 40 nearest go");
+    bool quiet = true;
+    for (int i = 1; i < 10; ++i) quiet = s.step(1.0 + i * 0.1).empty() && quiet;
+    expect(quiet && s.w.counts().over_limit == 0, "flak watch: ... the rest wait for room");
+    const auto& r = s.step(2.0);
+    expect(guns_of(r) == numbers(40, 50),
+           "flak watch: ... then those go that have not burst yet");
+    expect(!r.empty() && r[0].delay_ms == 1500, "flak watch: ... and a waiting burst keeps its time");
+    expect(s.w.counts().over_limit == 50, "flak watch: ... and the others are counted over the limit");
+    expect(s.w.counts().peak == 100, "flak watch: the peak is of the bursts that came in, before the limit");
+}
+
+void watch_nearest_again_tests() {
+    Watched s{FlakWatch{FlakLimits{20000.0, 1, 0.1}}};
+    s.add(1.0, 0, 5.0, 1);
+    s.step(1.0);
+    s.add(1.1, 500, 5.0, 2);
+    s.add(1.1, 900, 5.0, 3);
+    s.step(1.1);
+    s.pilots = {{1000, 0, 0}};
+    expect(guns_of(s.step(2.0)) == std::vector<int>{3}, "flak watch: waiting bursts compete by distance again at each step");
+}
+
+void watch_window_tests() {
+    Watched s;
+    for (int i = 0; i < 50; ++i) {  // 100 a second for 5 s, each due 1.5 s after it comes
+        const double now = 10.0 + i * 0.1;
+        for (int k = 0; k < 10; ++k) s.add(now, 10.0 * k, 1.5);
+        s.step(now);
+    }
+    for (int i = 50; i < 80; ++i) s.step(10.0 + i * 0.1);
+    expect(s.worst_second() == 40, "flak watch: over a long overload never more than 40 in any 1 s");
+    expect(s.log.size() >= 200 && s.log.size() + s.w.counts().over_limit == 500,
+           "flak watch: ... and every burst is sent or counted");
+    expect(s.w.counts().peak == 100, "flak watch: ... with a peak of 100 a second");
+}
+
+void watch_clock_tests() {
+    Watched s;
+    for (int i = 0; i < 50; ++i) s.add(100.0, 100.0 * i, 10.0, static_cast<uint32_t>(i));
+    s.step(100.0);
+    s.add(5.0, 100, 1.0, 60);
+    expect(guns_of(s.step(5.0)) == std::vector<int>{60},
+           "flak watch: a clock that goes back clears the waiting bursts and the window");
+    for (int i = 0; i < 50; ++i) s.add(6.0, 100.0 * i, 10.0, static_cast<uint32_t>(i));
+    s.step(6.0);
+    const FlakCounts before = s.w.counts();
+    s.w.forget();
+    s.add(6.1, 100, 1.0, 61);
+    expect(guns_of(s.step(6.1)) == std::vector<int>{61} && before.peak && s.w.counts().peak == before.peak,
+           "flak watch: forget() drops the tables and keeps the counts");
+    s.w.reset();
+    expect(before.peak && s.w.counts().peak == 0 && s.w.counts().over_limit == 0 && s.w.counts().out_of_range == 0,
+           "flak watch: reset() drops the counts too");
+}
+
+void watch_bad_value_tests() {
+    Watched s;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    s.add(1.0, nan, 1.0, 1);
+    s.add(1.0, 100, nan, 2);
+    s.add(1.0, 100, 1.0, 3);
+    expect(guns_of(s.step(1.0)) == std::vector<int>{3} && s.w.counts().out_of_range == 0,
+           "flak watch: a burst with a value that is not finite is never sent");
+}
+
+void queue_tests() {
+    struct Played {
+        int gun;
+        double pos[3];
+    };
+    std::vector<Played> played;
+    const auto play = [&](uint16_t gun, const double* p) { played.push_back({gun, {p[0], p[1], p[2]}}); };
+    FlakBurstsHead h{};
+    h.host_ms = 10000;  // host time 10 s
+    h.count = 3;
+    const FlakBurstRec r[] = {{1, 500, {100, -200, 300}}, {2, 2000, {0, 0, 0}}, {3, 100, {0, 0, 0}}};
+    FlakQueue q;
+    q.add(h, r, 10.3, 50.0);  // 0.3 s old
+    q.take(50.0, play);
+    expect(played.size() == 1 && played[0].gun == 3, "flak queue: a burst that is late with its message plays at once");
+    played.clear();
+    q.take(50.199, play);
+    const bool early = played.empty();
+    q.take(50.21, play);
+    expect(early && played.size() == 1 && played[0].gun == 1 && played[0].pos[0] == 1.0 && played[0].pos[1] == -2.0 &&
+               played[0].pos[2] == 3.0,
+           "flak queue: the delay is shortened by the age of the message, at the burst's place");
+    played.clear();
+    q.take(52.0, play);
+    q.take(53.0, play);
+    expect(played.size() == 1 && played[0].gun == 2, "flak queue: each burst plays once");
+    played.clear();
+    q.add(h, r, 9.0, 60.0);  // our host clock is behind: no age
+    q.take(60.4, play);
+    expect(played.size() == 1 && played[0].gun == 3, "flak queue: an age under 0 is 0");
+    played.clear();
+    q.clear();
+    q.take(70.0, play);
+    q.add(h, r, 10.0, 70.0);
+    q.take(70.6, play);
+    expect(played.size() == 2, "flak queue: clear() forgets the waiting bursts");
+    played.clear();
+    q.clear();
+    q.add(h, r, 10.0, 500.0);
+    q.take(3.0, play);  // a new mission
+    q.take(600.0, play);
+    expect(played.empty(), "flak queue: when the local clock goes back, nothing stays stuck");
+    const FlakBurstRec longest[] = {{4, 65535, {0, 0, 0}}};
+    h.count = 1;
+    q.add(h, longest, 10.0, 100.0);
+    q.take(100.0, play);
+    q.take(166.0, play);
+    expect(played.size() == 1 && played[0].gun == 4, "flak queue: ... but the longest delay of a message still plays");
+}
+
 }  // namespace
 
 void flak_tests() {
@@ -83,4 +305,13 @@ void flak_tests() {
     wire_tests();
     malformed_tests();
     quantise_tests();
+    kind_tests();
+    watch_range_tests();
+    watch_period_tests();
+    watch_limit_tests();
+    watch_nearest_again_tests();
+    watch_window_tests();
+    watch_clock_tests();
+    watch_bad_value_tests();
+    queue_tests();
 }
