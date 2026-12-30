@@ -4,7 +4,7 @@
 
 .DESCRIPTION
   The last line is "build and gates ok" or "FAILED: <reason>, see <log>". The logs are build\check-build.log and
-  build\check-gates.log. On a PC that several agents share, run it under the machine lease. tools\land.ps1 uses it too.
+  build\check-gates.log. After a pass, the lines before the last give the commit and the time of the net tests. On a PC that several agents share, run it under the machine lease. tools\land.ps1 uses it too.
 
 .EXAMPLE
   .\tools\test\check.ps1
@@ -30,4 +30,7 @@ $warnings = @(Select-String -LiteralPath $log -Pattern '\bwarning [A-Z]+\d+' | F
 if ($warnings) { $warnings | Select-Object -First 10 | Out-Host; Stop-Failed 'the build has warnings' $log }
 $log = Join-Path $repo 'build\check-gates.log'
 if (-not (Invoke-Step 'tools\test\gates.ps1' $log)) { Stop-Failed 'the gates failed' $log }
+$changes = git -C $repo status --porcelain
+Write-Host "commit $(git -C $repo rev-parse --short HEAD)$(if ($changes) { ' with uncommitted changes' })"
+Select-String -LiteralPath $log -Pattern '^net tests ' | ForEach-Object { Write-Host $_.Line }
 Write-Host 'build and gates ok'

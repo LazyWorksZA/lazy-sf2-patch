@@ -42,7 +42,7 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
 4. If the change lists game classes, vtables or modules, the package must hold the search output that shows the list is complete (`sf2x.py vtables`, in lazy-sf2-recon). Missing output is an Important finding.
 5. For each changelog claim, name the test or live check that shows it. A claim with neither is an Important finding: cut it or test it.
 6. Read the package's list of checks that never failed. Each new check in it, a check that is in no passing run, or `NOT LOOKED FOR` for a change with net tests, is an Important finding unless the brief explains it.
-7. For a check, a test or a report, look for an input where it says success after a failure. For code that deletes, renames or overwrites a file, try that file under another path (a link, a short 8.3 name).
+7. For a check, a test or a report, look for an input where it says success after a failure. If a test repeats a measurement, a failure in a discarded try must still turn it red. For code that deletes, renames or overwrites a file, try that file under another path (a link, a short 8.3 name).
 8. Prove a suspected race, hang or crash with a small experiment in <scratch>. The machine is shared: no full builds or test suites.
 9. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
 Do not edit code, commit or merge.

@@ -1,4 +1,4 @@
-"""Tests for tools/land.ps1 and tools/test/check.ps1: real merges and pushes between throwaway repos, with stand-ins for
+"""Tests for tools/land.ps1, tools/test/check.ps1 and the last line of build.ps1: real merges and pushes between throwaway repos, with stand-ins for
 build.ps1 and gates.ps1.
 
 Run: python -I tools/test/test_land.py   (needs git and pwsh)
@@ -12,7 +12,25 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 LAND = os.path.join(HERE, '..', 'land.ps1')
 CHECK = os.path.join(HERE, 'check.ps1')
+BUILD = os.path.join(HERE, '..', '..', 'build.ps1')
 GATES_OK = "Add-Content '{ran}' 'gates'; exit 0"
+
+
+class Build(unittest.TestCase):
+    def build(self, cmake_exit):
+        with tempfile.TemporaryDirectory() as folder:
+            shutil.copy(BUILD, folder)
+            for name, text in (('cmake.cmd', f'@exit /b {cmake_exit}'), ('cl.exe', '')):
+                with open(os.path.join(folder, name), 'w', encoding='utf-8') as fh:
+                    fh.write(text)
+            env = dict(os.environ, PATH=folder + os.pathsep + os.environ['PATH'], VCPKG_ROOT=folder)
+            r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(folder, 'build.ps1')], env=env,
+                               capture_output=True, text=True, encoding='utf-8')
+        return r.returncode, r.stdout.strip().splitlines()[-1]
+
+    def test_the_last_line_says_how_it_ended(self):
+        self.assertEqual(self.build(0), (0, 'BUILD OK'))
+        self.assertEqual(self.build(3), (1, 'BUILD FAILED: configure failed (3)'))
 
 
 class Land(unittest.TestCase):
@@ -76,6 +94,17 @@ class Land(unittest.TestCase):
         self.assertEqual(self.steps(), ['build', 'gates'])
         for log in ('check-build.log', 'check-gates.log'):
             self.assertTrue(os.path.exists(os.path.join(self.work, 'build', log)), log)
+
+    def test_check_names_the_commit_and_the_time_of_the_net_tests(self):
+        self.write('tools/test/gates.ps1', "'net tests                    ok      150,3 s'; exit 0", self.work)
+        self.commit('gates with a time', self.work)
+        script = os.path.join(self.work, 'tools', 'test', 'check.ps1')
+        run = lambda: subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', script], cwd=self.dir, env=self.env,
+                                     capture_output=True, text=True, encoding='utf-8').stdout.strip().splitlines()
+        head = self.git('rev-parse', '--short', 'HEAD', cwd=self.work)
+        self.assertEqual(run(), [f'commit {head}', 'net tests                    ok      150,3 s', 'build and gates ok'])
+        self.write('topic.txt', 'changed', self.work)
+        self.assertEqual(run()[0], f'commit {head} with uncommitted changes')
 
     def test_check_fails_with_its_first_problem(self):
         self.write('tools/test/gates.ps1', "'net tests FAILED'; exit 1", self.work)
