@@ -6,13 +6,19 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <utility>
 #include <vector>
 
 #include "hooks/flak.h"
+#include "net/client_core.h"
 #include "net/flak_watch.h"
+#include "net/host_core.h"
 #include "net/world_proto.h"
 #include "test_checks.h"
+
+const LazyWorks::SF2Patch::net::AuthKey& test_key();  // net_tests.cpp
+LazyWorks::SF2Patch::net::AuthClient test_auth();
 
 namespace {
 
@@ -346,6 +352,121 @@ void look_tests() {
     expect(again && !g.look(1, &kept) && !hk::flak_look_at(0, 1, &kept), "flak gun record: unreadable memory");
 }
 
+void core_log(const char* l) { tprintf("    [core] %s\n", l); }
+
+/// A HostCore with one welcomed ClientCore.
+struct Loop {
+    HostCore host;
+    ClientCore client;
+    uint8_t slot = 0;
+    uint32_t gen = 0;
+    bool welcomed = false;
+    bool start() {
+        host.start("127.0.0.1", 0, core_log, test_key());
+        for (int i = 0; i < 2000 && host.state() == HostCore::State::Starting; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (host.state() != HostCore::State::Running) return false;
+        host.set_host_time(1000.0);
+        HelloMsg hello{};
+        std::memcpy(hello.callsign, "CLIENT1", 8);
+        std::memcpy(hello.aircraft, "F-4E", 5);
+        if (!client.start("127.0.0.1", host.port(), hello, core_log, test_auth())) return false;
+        return until([&] {
+            HostEvent ev[16];
+            const size_t n = host.poll(ev, 16);
+            for (size_t i = 0; i < n; ++i) {
+                MsgType t{};
+                if (ev[i].kind != HostEvent::Message || peek_type(ev[i].data, ev[i].len, t) != Status::Ok || t != MsgType::Hello)
+                    continue;
+                slot = ev[i].slot;
+                gen = ev[i].gen;
+                host.set_welcomed(slot, gen, true);
+                WelcomeMsg w{};
+                w.client_id = static_cast<uint16_t>(slot + 1);
+                w.host_game_time = 1000.0;
+                uint8_t b[sizeof(w)];
+                host.send(slot, gen, b, encode(w, b, sizeof(b)), kChannelReliable, true);
+            }
+            ClientEvent ce[16];
+            const size_t k = client.poll(ce, 16);
+            for (size_t i = 0; i < k; ++i) welcomed |= ce[i].kind == ClientEvent::Welcome;
+            return welcomed;
+        });
+    }
+    template <class F>
+    static bool until(F done) {
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end;) {
+            if (done()) return true;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    }
+    ~Loop() {
+        client.stop();
+        host.stop();
+    }
+};
+
+void loopback_tests() {
+    Loop l;
+    if (!l.start()) return expect(false, "flak loopback: a welcomed client");
+    FlakWatch w;
+    const double pilots[1][3] = {};
+    double now = 1000.0;
+    std::vector<std::vector<uint8_t>> messages;
+    const auto step = [&](uint32_t gun, double x, double delay) {
+        const double pos[3] = {x, -20.0, 3000.0};
+        w.add(now, gun, pos, delay);
+        w.step(now, pilots, 1, [&](const FlakBurstRec* r, size_t n) {
+            uint8_t b[1024];
+            const size_t len = encode_flak_bursts(static_cast<uint32_t>(now * 1000.0 + 0.5), r, n, b, sizeof(b));
+            messages.push_back({b, b + len});
+        });
+        now += 0.5;
+    };
+    step(11, 100, 2.0);
+    step(12, 200, 2.0);  // this message is lost
+    step(13, 300, 1.0);
+    l.host.send_world(l.slot, l.gen, messages[0].data(), messages[0].size(), false);
+    l.host.send_world(l.slot, l.gen, messages[2].data(), messages[2].size(), false);
+    FlakQueue q;
+    int got = 0;
+    Loop::until([&] {
+        WorldPacket wp[8];
+        const size_t n = l.client.poll_world(wp, 8);
+        for (size_t i = 0; i < n; ++i) {
+            FlakBurstsHead h{};
+            const FlakBurstRec* r = nullptr;
+            if (decode_flak_bursts(wp[i].data, wp[i].len, h, &r) != Status::Ok) continue;
+            q.add(h, r, 1001.0, 50.0);  // host time now, and our own
+            ++got;
+        }
+        return got == 2;
+    });
+    std::vector<std::pair<double, std::pair<int, double>>> played;  // when, gun and x
+    for (double t = 50.0; t < 53.0; t += 0.05)
+        q.take(t, [&](uint16_t gun, const double* p) {
+            if (p[1] == -20.0 && p[2] == 3000.0) played.push_back({t, {gun, p[0]}});
+        });
+    const auto near_time = [](double a, double b) { return a > b - 0.01 && a < b + 0.06; };
+    // The first is 1 s old: due 1 s on. The third is 0 s old: due 1 s on as well.
+    expect(got == 2 && played.size() == 2 && played[0].second == std::pair{11, 100.0} && near_time(played[0].first, 51.0) &&
+               played[1].second == std::pair{13, 300.0} && near_time(played[1].first, 51.0),
+           "flak loopback: the host's bursts play on the joined PC with gun, place and time, and a lost message costs only "
+           "its own");
+
+    const uint32_t before = l.host.counters().dropped_format;
+    FlakBurstRec r{1, 0, {0, 0, 0}};
+    uint8_t b[64];
+    l.client.send_world(b, encode_flak_bursts(1, &r, 1, b, sizeof(b)), false);
+    Loop::until([&] { return l.host.counters().dropped_format != before; });
+    HostEvent ev[16];
+    bool queued = false;
+    for (size_t n = l.host.poll(ev, 16), i = 0; i < n; ++i)
+        queued |= ev[i].kind == HostEvent::Message && peek_world_type(ev[i].data, ev[i].len) == 55;
+    expect(l.host.counters().dropped_format == before + 1 && !queued, "flak loopback: the host refuses bursts from a client");
+}
+
 }  // namespace
 
 void flak_tests() {
@@ -363,4 +484,5 @@ void flak_tests() {
     watch_bad_value_tests();
     queue_tests();
     look_tests();
+    loopback_tests();
 }

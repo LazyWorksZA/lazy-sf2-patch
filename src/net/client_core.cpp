@@ -378,6 +378,8 @@ void ClientCore::run() {
         const GunStateRec* gsr = nullptr;
         MissilePathHead mph;
         const MissilePathRec* mpr = nullptr;
+        FlakBurstsHead fbh;
+        const FlakBurstRec* fbr = nullptr;
         const bool ok =
             (wt == static_cast<uint8_t>(WorldType::WorldSnapshot) && channel == kChannelReliable &&
              decode(data, len, snm) == Status::Ok) || (wt == static_cast<uint8_t>(WorldType::WorldStates) && channel == kChannelUnreliable &&
@@ -417,7 +419,9 @@ void ClientCore::run() {
                         (wt == static_cast<uint8_t>(WorldType::RadarStates) && channel == kChannelReliable &&
                          decode_radar_states(data, len, rsh, &rsr) == Status::Ok) ||
                         (wt == static_cast<uint8_t>(WorldType::GunStates) && channel == kChannelReliable &&
-                         decode_gun_states(data, len, gsh, &gsr) == Status::Ok);
+                         decode_gun_states(data, len, gsh, &gsr) == Status::Ok) ||
+                        (wt == static_cast<uint8_t>(WorldType::FlakBursts) && channel == kChannelUnreliable &&
+                         decode_flak_bursts(data, len, fbh, &fbr) == Status::Ok);
         if (!ok) return drop(n_format_);
         if (!welcomed || len > sizeof(WorldPacket::data)) return drop(n_state_);
         // Reliable world messages (events, jet states) are never dropped: they share the events ring.
