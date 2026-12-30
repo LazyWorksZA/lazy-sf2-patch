@@ -51,7 +51,6 @@ The test project is only for development: it is not published or shipped.
 
 - **Toolchain:** VS 2026 (v18), generator `"Visual Studio 18 2026" -A Win32`, triplet `x86-windows-static`, with a static CRT (`CMAKE_MSVC_RUNTIME_LIBRARY`).
 - **vcpkg:** use the copy bundled with VS. It requires `builtin-baseline` in `vcpkg.json`.
-- **`lazysf2-net-tests`:** run `tools\lazysf2-net-tests.exe` from `build\Release`; it ends with `ALL PASSED` or `FAILED (n)`. `--group <text>` runs only the groups whose name contains the text.
 - **Three DLLs:** `winmm.dll` (the proxy and all single-player features), `LazySF2PatchNet.dll` (all of multiplayer, ENet and ws2_32) and `LazySF2PatchTacview.dll` (the recorder, no hooks). They share no state (one export excepted, see `docs/agents/build.md`). Keep multiplayer code, ENet and ws2_32 out of `winmm.dll`, and hook a target from one DLL only; the gates check it.
 - **Runtime log:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when that is not writable. Use it to check that hooks were installed and what they did.
 - **`LAZYSF2_DISABLE=1`** runs the mod as a pure pass-through proxy; the netcode DLL then hooks and mounts nothing either.
@@ -61,7 +60,7 @@ The test project is only for development: it is not published or shipped.
 Before you change or test one of these areas, read its file. When you change what it describes, update it in the same change.
 
 - `docs/agents/build.md`: the build targets, which DLL a source file or hook belongs to, or where the logs go.
-- `docs/agents/net-tests.md`: a failed, crashed or flaky run of the net tests, a new test group, or a test run mode.
+- `docs/agents/net-tests.md`: running the net tests (`lazysf2-net-tests`), a failed, crashed or flaky run of the net tests, a new test group, or a test run mode.
 - `docs/agents/text.md`: a string that comes from or goes to the game, a file, the wire or a Windows API.
 - `docs/agents/tools.md`: Ghidra, a `.cat` archive, a capture, or a script that drives the game, takes screenshots or saves the player's state.
 - `docs/agents/settings.md`: an Options row, a key in `Options.ini`, or the controller slots (`devices.ini`).
