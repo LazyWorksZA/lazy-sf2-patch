@@ -120,6 +120,8 @@ exit 0
         Remove-Item (Join-Path $tmp 'count.txt') -ErrorAction SilentlyContinue
         $env:LAZYSF2_LOOP_FAKE = $Script
         $text = & (Get-Process -Id $PID).Path -NoProfile -File $PSCommandPath -Exe $fake @(if ($Arguments -notcontains '-Out') { '-Out', (Join-Path $tmp 'out') }) @Arguments *>&1 | Out-String
+        # An error message is wrapped to the window, at a place that depends on the length of the temp path.
+        $text = $text -replace '\e\[[\d;]*m' -replace '\r?\n\s*\|\s*', ' '
         $good = -not @($Has | Where-Object { -not $text.Contains($_) }).Count -and -not @($HasNot | Where-Object { $text.Contains($_) }).Count
         Write-Host ('  [{0}] {1}' -f $(if ($good) { 'ok' } else { 'FAIL' }), $What)
         if (-not $good) { Write-Host $text; $script:ok = $false }
