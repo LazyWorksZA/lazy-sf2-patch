@@ -756,6 +756,9 @@ bool world_head_target(const void* obj, float* yaw, float* pitch);
 /// from the current view with no hook. `player` is our aircraft object. False in an external or snap view, with no flight, or
 /// when the view manager is not the expected build; a missed read keeps the last good look for 250 ms.</summary>
 bool pilot_look_read(void* player, float* yaw, float* pitch);
+/// <summary>pilot_look.cpp, game thread, each step of a client session: with the developer probe on, logs the object that the
+/// view shows when it changes. flight_compare.py reads the line.</summary>
+void viewed_object_log_tick();
 /// <summary>A received JetFrame's animation inputs onto that peer's avatar (kept for its refresh; with no avatar yet only
 /// kept). Never applied to our own jet.</summary>
 void world_frame_apply(const net::JetFrame& f, void* avatar);

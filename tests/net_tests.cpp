@@ -4844,6 +4844,21 @@ void lobby_logic_tests() {
                    !cache_usable(4000, 5000),
                "pilot look: a missed read keeps the last good look for 250 ms, never one from the future or none at all");
     }
+    {  // the object that the current view shows, whatever the view's class
+        using namespace LazyWorks::SF2Patch::hooks::pilot_look;
+        const uintptr_t base = 0x10000000;
+        uintptr_t view_vt[7] = {}, other_vt[7] = {};
+        view_vt[6] = base + kViewObjectGetterRva;
+        uint32_t view[8] = {}, manager[9] = {};
+        view[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(view_vt));
+        view[7] = 0x0800016b;
+        manager[8] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(view));
+        expect(viewed_object(manager, base) == 0x0800016b, "viewed object: the object of the current view");
+        view[0] = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(other_vt));
+        expect(viewed_object(manager, base) == kNoObject, "viewed object: none from something that is not a view");
+        manager[8] = 0;
+        expect(viewed_object(manager, base) == kNoObject, "viewed object: none without a view");
+    }
     {  // the text service reached through ISystem (no text hook)
         using namespace LazyWorks::SF2Patch::hooks;
         const uintptr_t base = 0x10000000;

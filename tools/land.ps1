@@ -7,7 +7,7 @@
   in another worktree of this repo. It stops at the first problem with "STOPPED: <reason>" and exit code 1, and pushes nothing then;
   "LANDED" is its last line when all is pushed. What it built and tested is exactly what it pushes: when the release branch moves
   during the gates, it stops, so run it again. On a PC that several agents share, run the whole script under the machine lease.
-  The logs are build\land-build.log and build\land-gates.log.
+  It builds and tests with tools\test\check.ps1.
 
 .PARAMETER Into
   The branch to merge into, for example release-1.3 or master.
@@ -39,13 +39,6 @@ function Assert-Pushed {
     $local = git -C $repo rev-parse --verify "refs/heads/$Into"
     if ($LASTEXITCODE -or $local -ne (git -C $repo rev-parse --verify "refs/remotes/origin/$Into")) { Stop-Here "$Into and origin/$Into differ" }
 }
-# The build enters a VS dev shell, which changes the environment: it gets its own process, and so do the gates.
-function Invoke-Step([string]$Script, [string]$Log) {
-    & $pwsh -NoProfile -File (Join-Path $repo $Script) *> $Log
-    $script:stepFailed = $LASTEXITCODE -ne 0
-    if ($script:stepFailed) { Get-Content -LiteralPath $Log -Tail 30 | Out-Host }
-}
-
 $branch = git -C $repo branch --show-current
 if (-not $branch -or $branch -eq $Into) { Stop-Here "run it from the worktree of the branch to land, not from '$branch'" }
 $folder = ''
@@ -67,16 +60,13 @@ if ($LASTEXITCODE) {
 }
 $tested = git -C $repo rev-parse HEAD
 
-[void](New-Item -ItemType Directory -Force (Join-Path $repo 'build'))
-$log = Join-Path $repo 'build\land-build.log'
-Invoke-Step 'build.ps1' $log
-if ($stepFailed) { Stop-Here "the build failed, see $log" }
-$warnings = @(Select-String -LiteralPath $log -Pattern '\bwarning [A-Z]+\d+' | ForEach-Object Line)
-if ($warnings) { $warnings | Select-Object -First 10 | Out-Host; Stop-Here "the build has warnings, see $log" }
-$log = Join-Path $repo 'build\land-gates.log'
-Invoke-Step 'tools\test\gates.ps1' $log
-if ($stepFailed) { Stop-Here "the gates failed, see $log" }
-Write-Host 'build and gates ok'
+$said = @(& $pwsh -NoProfile -File (Join-Path $repo 'tools\test\check.ps1'))
+$last = "$($said | Select-Object -Last 1)"
+if ($LASTEXITCODE -ne 0 -or $last -ne 'build and gates ok') {
+    $said | Select-Object -SkipLast 1 | Out-Host
+    Stop-Here $(if ($last -like 'FAILED: *') { $last.Substring(8) } else { "check.ps1 did not say that all is ok, its last line: '$last'" })
+}
+Write-Host $last
 
 Assert-Clean $repo
 Assert-Clean $target
