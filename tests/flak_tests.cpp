@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "hooks/flak.h"
 #include "net/flak_watch.h"
 #include "net/world_proto.h"
 #include "test_checks.h"
@@ -298,6 +299,53 @@ void queue_tests() {
     expect(played.size() == 1 && played[0].gun == 4, "flak queue: ... but the longest delay of a message still plays");
 }
 
+namespace hk = LazyWorks::SF2Patch::hooks;
+
+/// BulletObject's image with its manager, gun table and gun records, at their offsets.
+struct FakeGuns {
+    std::vector<uint8_t> image = std::vector<uint8_t>(0x2d000), mgr = std::vector<uint8_t>(0x20),
+                         rec = std::vector<uint8_t>(0x400), fx = std::vector<uint8_t>(0x60);
+    uint32_t table[3] = {};
+    static uint32_t addr(const void* p) { return static_cast<uint32_t>(reinterpret_cast<uintptr_t>(p)); }
+    static void put(std::vector<uint8_t>& v, size_t off, uint32_t x) { std::memcpy(v.data() + off, &x, 4); }
+    uintptr_t base() const { return reinterpret_cast<uintptr_t>(image.data()); }
+    FakeGuns() {
+        put(image, 0x2c83c, addr(mgr.data()));
+        put(mgr, 0, addr(image.data()) + 0x213e0);
+        put(mgr, 0x08, 3);
+        put(mgr, 0x14, addr(table));
+        table[1] = addr(rec.data());
+        put(rec, 0x3f0, addr(fx.data()));
+        put(fx, 0x54, 41);
+        put(fx, 0x58, 42);
+    }
+    bool look(uint32_t gun, hk::FlakLook* out) { return hk::flak_look_at(base(), gun, out); }
+};
+
+void look_tests() {
+    FakeGuns g;
+    hk::FlakLook look;
+    expect(g.look(1, &look) && look.effect == 41 && look.sound == 42, "flak gun record: its burst's effect and sound");
+    FakeGuns::put(g.fx, 0x54, 0xffffffff);
+    expect(g.look(1, &look) && look.effect == -1 && look.sound == 42, "flak gun record: a burst with only a sound");
+    FakeGuns::put(g.fx, 0x58, 0xffffffff);
+    hk::FlakLook kept{1, 2};
+    expect(!g.look(1, &kept) && kept.effect == 1, "flak gun record: neither effect nor sound is no burst");
+    FakeGuns::put(g.fx, 0x54, 41);
+    FakeGuns::put(g.rec, 0x3f0, 0);
+    expect(!g.look(1, &kept), "flak gun record: a gun without a burst");
+    FakeGuns::put(g.rec, 0x3f0, FakeGuns::addr(g.fx.data()));
+    const bool again = g.look(1, &look);
+    expect(again && !g.look(0, &kept) && !g.look(3, &kept) && !g.look(0x8000, &kept),
+           "flak gun record: an empty place and a gun past the count");
+    FakeGuns::put(g.mgr, 0, FakeGuns::addr(g.image.data()) + 0x213e4);
+    expect(again && !g.look(1, &kept), "flak gun record: a manager with another vtable is not read");
+    FakeGuns::put(g.image, 0x2c83c, 0);
+    expect(again && !g.look(1, &kept), "flak gun record: no manager");
+    FakeGuns::put(g.image, 0x2c83c, 1);
+    expect(again && !g.look(1, &kept) && !hk::flak_look_at(0, 1, &kept), "flak gun record: unreadable memory");
+}
+
 }  // namespace
 
 void flak_tests() {
@@ -314,4 +362,5 @@ void flak_tests() {
     watch_clock_tests();
     watch_bad_value_tests();
     queue_tests();
+    look_tests();
 }

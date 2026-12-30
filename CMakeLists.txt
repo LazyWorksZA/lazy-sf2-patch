@@ -236,6 +236,7 @@ set(LAZYSF2_MP_SOURCES
     src/hooks/jet_mirror.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/ground_guns_core.cpp
+    src/hooks/flak_core.cpp
     src/hooks/dsp_api.cpp
     src/hooks/aircraft_track.cpp
     src/hooks/weapon_track.cpp
@@ -336,6 +337,7 @@ add_executable(lazysf2-net-tests
     src/hooks/session_netdll.cpp
     src/hooks/jet_mirror_core.cpp
     src/hooks/ground_guns_core.cpp
+    src/hooks/flak_core.cpp
     src/netdll/netdll_modules.cpp
     src/netdll/netdll_unload.cpp
 )
