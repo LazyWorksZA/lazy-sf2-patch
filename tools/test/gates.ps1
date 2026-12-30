@@ -53,7 +53,7 @@ function Invoke-Check([string]$Name, [scriptblock]$Run, [int]$Tries = 1) {
 
 # A link gives the folder its other name on every PC; short 8.3 names, as on CI, can be off.
 $temp = $env:TEMP, $env:TMP
-$odd = Join-Path $env:TEMP "lazysf2-gates-$PID"
+$odd = Join-Path $env:TEMP "lazysf2-gates-$([IO.Path]::GetRandomFileName())"
 $long = Join-Path $odd 'a-folder-with-a-long-name-for-the-tests-of-the-tools\and-one-more-inside-it'
 
 Push-Location $repo
@@ -70,6 +70,7 @@ try {
     Invoke-Check 'test_break_check.py' { python -I tools/test/test_break_check.py }
     Invoke-Check 'test_close_ticket.py' { python -I tools/test/test_close_ticket.py }
     Invoke-Check 'test_pre_push.py' { python -I tools/test/test_pre_push.py }
+    Invoke-Check 'test_wait_ci.py' { python -I tools/test/test_wait_ci.py }
     Invoke-Check 'test_review_package.py' { python -I tools/test/test_review_package.py }
     Invoke-Check 'test_game_state.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_game_state.ps1') }
     Invoke-Check 'test_botflight_lib.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_botflight_lib.ps1') }
@@ -96,6 +97,7 @@ try {
     $env:TEMP, $env:TMP = $temp
     Remove-Item -LiteralPath (Join-Path $odd 'LINK~1') -Force -ErrorAction SilentlyContinue   # the link itself, before the folder
     Remove-Item -LiteralPath $odd -Recurse -Force -ErrorAction SilentlyContinue
+    if (Test-Path -LiteralPath $odd) { Write-Host "warning: a test still uses $odd, so it stays" }
 }
 if ($script:failed) { Write-Host "$($script:failed) check(s) FAILED"; exit 1 }
 Write-Host 'all checks ok'

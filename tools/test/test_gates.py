@@ -78,25 +78,32 @@ class Utf8Text(unittest.TestCase):
         self.assertEqual(utf8_text.bad_lines(b'MZ\0\0\xa7'), [])
 
 
-
 class TempFolder(unittest.TestCase):
-    def test_the_tool_tests_get_a_long_temp_folder_under_another_name(self):
-        # The real gates.ps1 in a folder with one check, which writes down its temp folder; the other checks are missing.
+    def seen_by(self, check, code, *options):
+        """The lines that code writes to seen.txt as the check of that name of the real gates.ps1. The other checks are missing."""
         with tempfile.TemporaryDirectory() as repo:
             tools = os.path.join(repo, 'tools', 'test')
             os.makedirs(tools)
+            os.makedirs(os.path.join(repo, 'build', 'Release'))
             shutil.copy(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gates.ps1'), tools)
-            with open(os.path.join(tools, 'user_paths.py'), 'w') as f:
-                f.write("import os; t = os.environ['TEMP']; open('seen.txt', 'w', encoding='utf-8').write("
-                        "'\\n'.join([t, os.path.realpath(t), os.environ['TMP']]))")
-            subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(tools, 'gates.ps1'), '-SkipSlow'],
+            with open(os.path.join(tools, check), 'w') as f:
+                f.write(code)
+            subprocess.run(['pwsh', '-NoProfile', '-File', os.path.join(tools, 'gates.ps1'), *options],
                            stdin=subprocess.DEVNULL, capture_output=True, timeout=100)
             with open(os.path.join(repo, 'seen.txt'), encoding='utf-8') as f:
-                temp, real, tmp = f.read().splitlines()
+                return f.read().splitlines()
+
+    def test_the_tool_tests_get_a_long_temp_folder_under_another_name(self):
+        temp, real, tmp = self.seen_by('user_paths.py', "import os; t = os.environ['TEMP']; open('seen.txt', 'w', encoding='utf-8')"
+                                       ".write('\\n'.join([t, os.path.realpath(t), os.environ['TMP']]))", '-SkipSlow')
         self.assertEqual(temp, tmp)
         self.assertGreater(len(real), len(os.path.realpath(tempfile.gettempdir())) + 60)
         self.assertNotEqual(temp.lower(), real.lower())
         self.assertFalse(os.path.exists(real), 'the folder is removed')
+
+    def test_the_later_checks_get_the_normal_temp_folder(self):
+        seen = self.seen_by('netdll-undefined.ps1', 'Set-Content seen.txt $env:TEMP, $env:TMP')
+        self.assertEqual(seen, [os.environ['TEMP'], os.environ['TMP']])
 
 
 if __name__ == '__main__':
