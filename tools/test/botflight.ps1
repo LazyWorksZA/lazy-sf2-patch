@@ -25,6 +25,8 @@
   Keys to press in each flight, as "seconds:key,seconds:key" after the autopilot is on, for example '22:f7,30:f7' (F7: the next
   ground object, F6: the next aircraft, F1: the cockpit; keys as in sf2drive.ps1). shots.txt gets the time of each, the game's log
   names the object that each view shows, and flight_compare.py sheet writes both on the shots.
+  'seconds:key/milliseconds' holds the key; no shot is taken meanwhile, and each press costs about 0.4 s of shots too. In the chase
+  view (F5), Alt+arrows turn the camera round the jet; about 1 s after the last one it swings back to look forward.
 
 .PARAMETER Idle
   Seconds without keyboard or mouse input before it starts. 0 starts at once: only when the user said that they will keep their
@@ -103,7 +105,7 @@ function Click([double]$X, [double]$Y, [double]$Settle) {
     & $drive click -X $X -Y $Y | Out-Null
     Start-Sleep -Milliseconds ([int]($Settle * 1000))
 }
-function Press([string]$Key) { & $drive key -Key $Key | Out-Null }
+function Press([string]$Key, [int]$Ms = 0) { if ($Ms) { & $drive hold -Key $Key -Ms $Ms | Out-Null } else { & $drive key -Key $Key | Out-Null } }
 function Save-Shot([string]$Name) {
     "$Name $((Get-Date).ToString('HH:mm:ss.fff'))" | Add-Content "$Out\shots.txt"
     & $drive shot -Out "$Out\$Name.png" | Out-Null
@@ -217,8 +219,8 @@ try {
         $plan = [System.Collections.Generic.List[object]]::new([object[]]@(Get-KeyPlan $Keys))
         for ($i = 1; $clock.Elapsed.TotalSeconds -lt $Seconds; $i++) {
             foreach ($k in Get-DueKeys $plan $clock.Elapsed.TotalSeconds) {
-                "key $($f.Name) $((Get-Date).ToString('HH:mm:ss.fff')) $k" | Add-Content "$Out\shots.txt"
-                Press $k
+                "key $($f.Name) $((Get-Date).ToString('HH:mm:ss.fff')) $($k.Key)$($k.Ms ? "/$($k.Ms)" : '')" | Add-Content "$Out\shots.txt"
+                Press $k.Key $k.Ms
             }
             Save-Shot ('{0}-{1:d2}' -f $f.Name, $i)
         }

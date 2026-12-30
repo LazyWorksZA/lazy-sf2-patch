@@ -1,11 +1,13 @@
 #Requires -Version 7
 <#
 .SYNOPSIS
-  Writes the review package of this checkout's branch: its commits, the files changed, the diff, then the evidence.
+  Writes the review package of this checkout's branch: its commits, the files changed, the diff,
+  the net test checks that never failed, then the evidence.
 
 .DESCRIPTION
   Run it in the branch's own worktree with everything committed. The last line is "package: <file> ..." or, with exit code 1 and
   nothing written, "NO PACKAGE: <reason>".
+  A check never failed when a run in the evidence that ends in ALL PASSED has it, and none has it as [FAIL] or in the red list of break_check.py.
 
 .PARAMETER Into
   The branch it will be merged into, for example release-1.3 or master. The package starts at the branch point.
@@ -14,7 +16,8 @@
   The file to write: a new one, outside the repo.
 
 .PARAMETER Evidence
-  Text files to add at the end, each under its name, separated by commas: the output of break_check.py or check.ps1, search output.
+  Text files to add at the end, each under its name, separated by commas, with each test run in a file of its own: the passing run of the changed net test groups, the runs
+  in which their checks failed, the output of break_check.py or check.ps1, search output.
 
 .EXAMPLE
   .\tools\test\review_package.ps1 -Into release-1.3 -Out <scratch>\review-87.diff -Evidence <scratch>\red.txt, <scratch>\check.txt
@@ -46,11 +49,43 @@ $commits = @(git log --oneline $range)
 if (-not $commits) { Stop-Here "no commits since $Into" }
 $text = @($commits; ''; git diff --stat $range; ''; git diff -U10 $range)
 if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
+$added = @($text | Where-Object { $_ -match '^\+' }) -join "`n"
+$green = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
+$red = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+$failed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)   # by a [FAIL] line: the full name
+$evidenceText = @()
 foreach ($file in $files) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { Stop-Here "no evidence file $file" }
     $lines = @(Get-Content -LiteralPath $file)
     if (-not "$lines".Trim()) { Stop-Here "empty evidence file $file" }
-    $text += @('', "===== evidence: $(Split-Path -Leaf $file) =====") + $lines
+    $evidenceText += @('', "===== evidence: $(Split-Path -Leaf $file) =====") + $lines
+    $passed = @($lines -match '^ALL PASSED\s*$').Count -gt 0
+    $inRed = $false   # inside the list under "<break>: <n> red" of break_check.py
+    foreach ($line in $lines) {
+        if ($line -match '^\s*\[ok\](.*)$') { if ($passed) { [void]$green.Add($Matches[1].Trim()) } }
+        elseif ($line -match '^\s*\[FAIL\](.*?)\s+\{') { [void]$red.Add($Matches[1].Trim()); [void]$failed.Add($Matches[1].Trim()) }
+        elseif ($line -match '^\S.*: \d+ red$') { $inRed = $true }
+        elseif ($line -notmatch '^  ') { $inRed = $false }
+        elseif ($inRed) { [void]$red.Add($line.Trim()) }
+    }
 }
+$never = @($green | Where-Object { -not $red.Contains($_) })
+$new = @($never | Where-Object { $_ -and $added.Contains($_) })
+$other = @($never | Where-Object { $_ -cnotin $new })
+$text += @('', '===== checks that never failed =====')
+if (-not $green.Count) {
+    $why = 'NOT LOOKED FOR: the evidence has no net test run that ends in ALL PASSED'
+    $summary = "checks that never failed: $why"
+    $text += $why
+} else {
+    $unseen = @($failed | Where-Object { -not $green.Contains($_) })
+    $summary = "checks that never failed: $($new.Count) named in the diff, $($other.Count) other; $($unseen.Count) failed and in no passing run"
+    if (-not $never.Count) { $text += "none of the $($green.Count) checks" }
+    if ($new.Count) { $text += @("named in the diff ($($new.Count)):") + @($new | ForEach-Object { "  $_" }) }
+    if ($other.Count) { $text += @("other, so old or named at run time ($($other.Count)):") + @($other | ForEach-Object { $_ ? "  $_" : '  (a check without a name)' }) }
+}
+if ($unseen.Count) { $text += @("failed, and in no passing run ($($unseen.Count)):") + @($unseen | ForEach-Object { "  $_" }) }
+$text += $evidenceText
 $text | Out-File -LiteralPath $Out -Encoding utf8 -NoClobber
+Write-Host $summary
 Write-Host "package: $Out ($($commits.Count) commits, $((Get-Item -LiteralPath $Out).Length) bytes)"
