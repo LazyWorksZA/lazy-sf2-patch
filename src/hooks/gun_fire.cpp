@@ -23,7 +23,7 @@ namespace LazyWorks::SF2Patch::hooks {
 
 namespace {
 
-constexpr int kGunsRead = 32;        // fixed guns of one aircraft
+constexpr int kGunsRead = 32;       // fixed guns of one aircraft
 constexpr int kAimedGunsRead = 64;  // guns of one site, vehicle or ship, or turret guns of one aircraft
 
 // ---- host ----

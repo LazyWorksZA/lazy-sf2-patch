@@ -28851,7 +28851,7 @@ void protocol_v2_helpers_group() {
 namespace testrun = LazyWorks::SF2Patch::testrun;
 
 void runner_logic_tests();         // runner_tests.cpp
-void aimed_gun_tests();           // aimed_gun_tests.cpp
+void aimed_gun_tests();            // aimed_gun_tests.cpp
 void flak_tests();                 // flak_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
 
