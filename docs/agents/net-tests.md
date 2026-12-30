@@ -30,6 +30,7 @@ A full run shares the groups out over about six child processes at once, each wi
 
 - A new group goes into `kGroups`: name, function, seconds, and `kAlone` only if its checks depend on timing.
 - A group can have a source file of its own, which builds faster: include `test_checks.h`, add the file to `CMakeLists.txt` and declare the function in `net_tests.cpp`.
+- A busy PC may make a check slower, not wrong. Wait for the event with a generous limit, and service every client meanwhile. A limit of the host or client that the check is not about must not be able to run out. To have a port that does not answer, keep a socket open on it: a port that was closed can go to another child.
 - A new check that passed at once, because its code was there already, has not shown that it can fail. `tools/test/break_check.py` shows it (start with `--help`; `--one-build` for many breaks).
 
 ## A failed run
