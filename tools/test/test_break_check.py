@@ -270,6 +270,67 @@ class BreakCheck(unittest.TestCase):
         self.assertEqual(self.read(), self.original)
         self.assertEqual(self.builds[-1], self.original)
 
+    def run_with_values(self, green, red):
+        """Runs one break; the unbroken code gives green, the broken code red."""
+        test = lambda: (red if b'a - b' in self.read() else green) + 'ALL PASSED\n'
+        items = [{'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'}]
+        return bc.run(items, '', self.fake_build, test, self.lines.append)
+
+    def test_a_measured_value_in_the_text_does_not_split_a_check(self):
+        self.assertEqual(self.run_with_values('  [ok] Bye after 400 ms\n', '  [FAIL] Bye after 120.5 ms  {g}\n'), 0)
+        self.assertNotIn('never red', '\n'.join(self.lines))
+
+    def test_checks_that_differ_only_in_a_number_stay_apart(self):
+        code = self.run_with_values('  [ok] client 1 gets in\n  [ok] client 2 gets in\n',
+                                    '  [FAIL] client 1 gets in  {g}\n  [ok] client 2 gets in\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  client 2 gets in'])
+
+    def test_checks_with_the_same_words_are_told_apart_by_their_order(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 5 ms  {g}\n  [ok] took 6 ms\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  took 5 ms'])
+
+    def test_checks_with_the_same_words_and_value_are_two_checks(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 4 ms\n', '  [FAIL] took 9 ms  {g}\n  [ok] took 4 ms\n')
+        self.assertEqual(code, 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  took 4 ms'])
+
+    def test_a_red_check_that_the_unbroken_code_does_not_print_clears_no_other(self):
+        code = self.run_with_values('  [ok] client 1 gets in\n', '  [ok] client 1 gets in\n  [FAIL] client 2 gets in  {g}\n')
+        self.assertEqual(code, 1)
+        self.assertIn('never red (1):', self.lines)
+
+    def test_when_one_of_several_is_missing_none_is_cleared(self):
+        code = self.run_with_values('  [ok] took 4 ms\n  [ok] took 5 ms\n', '  [FAIL] took 5 ms  {g}\n')
+        self.assertEqual(code, 1)
+        self.assertIn('never red (2):', self.lines)
+
+    def test_a_check_in_a_loop_without_a_value_is_one_check(self):
+        self.assertEqual(self.run_with_values('  [ok] stays up\n  [ok] stays up\n', '  [ok] stays up\n  [FAIL] stays up  {g}\n'), 0)
+
+    def test_one_build_accepts_a_measured_value_that_changes(self):
+        runs = []
+
+        def test(on=0):
+            runs.append(on)
+            return f"  [{'FAIL' if on else 'ok'}] took {len(runs)} ms{'  {g}' if on else ''}\nALL PASSED\n"
+        self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), test=test, checks=''), 0)
+
+    def test_one_build_stops_if_a_check_is_gone_while_the_breaks_are_off(self):
+        two = '  [ok] client 1 gets in\n  [ok] client 2 gets in\nALL PASSED\n'
+        with self.assertRaises(SystemExit):
+            self.run_one_build(('minus', 'a + b', 'a - b'), checks='',
+                               test=lambda on=0: two.replace('  [ok] client 2 gets in\n', '') if b'lz_break' in self.read() else two)
+
+    def test_one_build_accepts_a_check_that_a_loop_prints_more_often(self):
+        runs = []
+
+        def test(on=0):
+            runs.append(on)
+            return ('  [FAIL] stays up  {g}\n' if on else '  [ok] stays up\n' * len(runs)) + 'ALL PASSED\n'
+        self.assertEqual(self.run_one_build(('minus', 'a + b', 'a - b'), test=test, checks=''), 0)
+
     def test_one_build_keeps_a_byte_order_mark_first(self):
         bc.write(self.file, b'\xef\xbb\xbf' + self.original)
         self.run_one_build(('minus', 'a + b', 'a - b'))
