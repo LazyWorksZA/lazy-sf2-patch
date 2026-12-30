@@ -9,6 +9,7 @@
 - `--list`: the groups. `--jobs <n>`: the children at once (default 6). `--serial`: everything in one process.
 - The old modes still work: `latency`, `simclock`, `botloop`, `fetch16`, `loadout`, `route`, `briefv2`, `perf`, `lobby`.
 - `tools\test\net-tests-loop.ps1` repeats the run to catch checks that fail now and then. It saves the output of each failing run and counts the failures. Crashes at the same place are one row; for a place outside our code, that is the same place and first caller of ours.
+- `-Group <text>` repeats only those groups, in one process. With `-Load`, it shows in minutes how often a group fails on a busy PC, and `-Exe` runs a copy of the old test program to compare with.
 - To hunt a rare failure, give the loop `-StopOnCrash`, `-Load <n>` (a busy PC) and `-MaxMinutes 28` (one machine lease). When it stops early it prints the `-First <n>` that goes on in the next lease, with one table over all batches. Give each hunt an `-Out` folder of its own: a new loop deletes the saved runs there.
 
 Send the output of the gates to a file and read that: `.\tools\test\gates.ps1 *> <file>` (a plain `>` in PowerShell leaves the file empty). Read the file whole: what failed is lost if `tail` cuts it.

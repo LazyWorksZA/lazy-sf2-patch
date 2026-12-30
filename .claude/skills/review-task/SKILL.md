@@ -9,22 +9,22 @@ Reviews never merge or push. Merging into `master` or a release branch needs the
 
 ## 1. Build the review package
 
-Run in the task's worktree. `BASE` is the branch point: `master` for a fix to the production version, `release-X.Y` for work on the next version (AGENTS.md, Workflow).
+Run in the task's worktree, with everything committed. `-Into` is `master` for a fix to the production version, `release-X.Y` for work on the next version (AGENTS.md, Workflow).
 
 ```powershell
-$BASE = git merge-base <master or release-X.Y> HEAD
-$pkg = '<scratch>\review-<task>.diff'
-(git log --oneline "$BASE..HEAD"; git diff --stat "$BASE..HEAD"; git diff -U10 "$BASE..HEAD") | Set-Content -Encoding utf8 $pkg
+.\tools\test\review_package.ps1 -Into <master or release-X.Y> -Out <scratch>\review-<task>.diff -Evidence <file>, <file>
 ```
 
-Add the evidence to the end of the package, as output, not as a claim. It is complete when each new check and each gate is accounted for:
+Start the reviewer when its last line says `package: <file>`.
+
+The evidence files go at the end of the package: output, not claims. It is complete when each new check and each gate is accounted for:
 
 - **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
 - **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line.
 - **Lists:** the search output for each class, vtable or module that the change lists.
 - **Live:** the folder of each flight, and what the flight did not show.
 
-Check `git status` is clean. Keep the package in the scratch folder, never in the repo.
+Keep the package in the scratch folder, never in the repo.
 
 ## 2. Brief the reviewer
 
