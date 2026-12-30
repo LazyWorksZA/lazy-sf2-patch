@@ -173,7 +173,7 @@ if ($First -gt 1) {
     $last = [int](Get-Content $progress)
     if ($First -ne $last + 1) { throw "-First ${First}: the loop in $Out stopped after run $last" }
     $before = "$(Get-Content $groupFile -ErrorAction SilentlyContinue)"
-    if ($before -ne $Group) { throw "-First ${First}: the loop in $Out ran with -Group '$before', not '$Group'" }
+    if ($before -ne $Group) { throw "-First ${First}: the loop ran with -Group '$before', not '$Group', in $Out" }
     if ($First -gt $Runs) { throw "-First $First is after the last run ($Runs)" }
 }
 Set-Content $progress ($First - 1)

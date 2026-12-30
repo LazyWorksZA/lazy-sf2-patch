@@ -1,16 +1,17 @@
+#Requires -Version 7
 <#
 .SYNOPSIS
   Writes the review package of this checkout's branch: its commits, the files changed, the diff, then the evidence.
 
 .DESCRIPTION
   Run it in the branch's own worktree with everything committed. The last line is "package: <file> ..." or, with exit code 1 and
-  no file, "NO PACKAGE: <reason>".
+  nothing written, "NO PACKAGE: <reason>".
 
 .PARAMETER Into
   The branch it will be merged into, for example release-1.3 or master. The package starts at the branch point.
 
 .PARAMETER Out
-  The file to write, outside the repo.
+  The file to write: a new one, outside the repo.
 
 .PARAMETER Evidence
   Text files to add at the end, each under its name, separated by commas: the output of break_check.py or check.ps1, search output.
@@ -32,11 +33,9 @@ function Get-FullPath([string]$Path) { $ExecutionContext.SessionState.Path.GetUn
 
 $Out = Get-FullPath $Out
 $files = @(@($Evidence) + @($More) | ForEach-Object { $_ -split ',' } | ForEach-Object Trim | Where-Object { $_ } | ForEach-Object { Get-FullPath $_ })
-if ($files -contains $Out) { Stop-Here "-Out is also an evidence file: $Out" }
-$repo = git rev-parse --show-toplevel
-if ($LASTEXITCODE) { Stop-Here 'not a git checkout' }
-if ("$Out\".StartsWith("$(Get-FullPath $repo)\", 'OrdinalIgnoreCase')) { Stop-Here "-Out is inside the repo: $Out" }
-if (Test-Path -LiteralPath $Out) { Remove-Item -LiteralPath $Out }   # an older package must not pass for this one
+# Never deletes or overwrites: the file could be evidence or belong to a repo, also under another path (a link, a short name).
+if (Test-Path -LiteralPath $Out) { Stop-Here "$Out exists already, and it is not this package: give another name" }
+if ((git -C (Split-Path $Out) rev-parse --is-inside-work-tree 2>$null) -eq 'true') { Stop-Here "-Out is inside a git checkout: $Out" }
 
 $changes = git status --porcelain --untracked-files=normal
 if ($LASTEXITCODE -or $changes) { Stop-Here 'uncommitted changes' }
@@ -53,5 +52,5 @@ foreach ($file in $files) {
     if (-not "$lines".Trim()) { Stop-Here "empty evidence file $file" }
     $text += @('', "===== evidence: $(Split-Path -Leaf $file) =====") + $lines
 }
-Set-Content -LiteralPath $Out -Value $text -Encoding utf8
+$text | Out-File -LiteralPath $Out -Encoding utf8 -NoClobber
 Write-Host "package: $Out ($($commits.Count) commits, $((Get-Item -LiteralPath $Out).Length) bytes)"
