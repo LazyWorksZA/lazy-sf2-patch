@@ -1,0 +1,20 @@
+#pragma once
+// The threads of this process and where each one started, for checks that nothing leaves a thread behind.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+struct ThreadInfo {
+    unsigned long id = 0;
+    std::uint64_t created = 0;  // with the id, the thread's identity: Windows uses an id again
+    std::uintptr_t start = 0;   // the start address, 0 if it could not be read
+};
+
+std::vector<ThreadInfo> list_threads();
+
+/// <summary>The threads of now that are not in before, without the workers of the Windows thread pool: loading a DLL starts those, and they stay for as long as Windows likes.</summary>
+std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, const std::vector<ThreadInfo>& now = list_threads());
+
+/// <summary>Each thread's id and the module+0xoffset where it started, for a note.</summary>
+std::string describe_threads(const std::vector<ThreadInfo>& threads);

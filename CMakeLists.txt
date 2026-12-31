@@ -324,6 +324,7 @@ add_executable(lazysf2-net-tests
     tests/aimed_gun_tests.cpp
     tests/flak_tests.cpp
     tests/test_checks.cpp
+    tests/thread_list.cpp
     tools/bot/bot_client.cpp
     tools/bot/bot_serve.cpp
     tools/acmi/acmi_convert.cpp

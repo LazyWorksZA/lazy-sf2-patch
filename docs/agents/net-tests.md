@@ -26,6 +26,7 @@ A full run shares the groups out over about six child processes at once, each wi
 | `test_runner.h` | sharing out, children, transcripts, verdicts, map lookup |
 | `crash_report.h` | the crash handler of a child, and the dump |
 | `runner_tests.cpp` | the tests of the runner, with its fake children |
+| `thread_list.h`, `.cpp` | the threads of the process and where each started, and which of them are left behind |
 
 ## Add a group or a check
 
@@ -33,6 +34,7 @@ A full run shares the groups out over about six child processes at once, each wi
 - A group can have a source file of its own, which builds faster: include `test_checks.h`, add the file to `CMakeLists.txt` and declare the function in `net_tests.cpp`.
 - A busy PC may make a check slower, not wrong. Wait for the event with a generous limit, and service every client meanwhile. A limit of the host or client that the check is not about must not be able to run out. To have a port that does not answer, keep a socket open on it: a port that was closed can go to another child.
 - A check of how closely something follows must not depend on chance either. Fix the times it depends on (`FakeHost::frame_lead`), run at high priority (`HighPriority`), and measure separately whether the PC kept those times. Repeat only a run in which it did not, a fixed number of times, and fail if none was clean: `bot_formation_tests` does this.
+- A check that no thread is left compares lists with `threads_left`, not the number of threads: loading a DLL starts workers of the Windows thread pool, which were still there after 50 s without work.
 - To show that a new or changed check can fail, use `tools/test/break_check.py` (start with `--help`; `--one-build` for many breaks), also when the check passed at once because its code was there already.
 
 ## A failed run
