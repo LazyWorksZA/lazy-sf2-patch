@@ -9701,8 +9701,6 @@ void missile_end_wire_tests() {
 }
 
 void missile_end_flyer_tests() {
-    expect(launch_end_sent(true, 1) && launch_end_sent(true, 0) && !launch_end_sent(false, 1) && !launch_end_sent(true, 7),
-           "missile end: sent for a guided missile, not for a bomb or a cruise missile");
     WeaponLaunchMsg m{};
     m.peer = 3;
     m.flags = kLaunchGuided;
@@ -9798,6 +9796,20 @@ void missile_end_host_record_tests() {
     f.note({5, 1}, 5);
     for (uint16_t i = 0; i < 256; ++i) f.note({6, i}, 6);
     expect(f.take({5, 1}, 5) == EndVerdict::NoLaunch, "missile end: the 257th back is gone");
+    {
+        LaunchFlyers r;  // launches in flight, and more than 256 others that are over
+        r.note({1, 1}, 1);
+        for (uint16_t i = 0; i < 300; ++i) r.note({2, i}, 2), r.take({2, i}, 2);
+        expect(r.flies({1, 1}, 1) == EndVerdict::Ok, "launch record: ended launches make room before one that flies");
+        for (uint16_t i = 0; i < 255; ++i) r.note({3, i}, 3);
+        r.forget_flyer(3);
+        for (uint16_t i = 0; i < 255; ++i) r.note({4, i}, 4);
+        expect(r.flies({1, 1}, 1) == EndVerdict::Ok, "launch record: ... and so do those of a released slot");
+        r.note({1, 1}, 1);
+        r.note({5, 1}, 5);
+        expect(r.flies({1, 1}, 1) == EndVerdict::Ok && r.flies({4, 0}, 4) == EndVerdict::NoLaunch,
+               "launch record: when all fly, the oldest makes room; one noted again is a new one");
+    }
     f.note({7, 1}, 7);
     f.reset();
     expect(f.take({7, 1}, 7) == EndVerdict::NoLaunch, "missile end: reset forgets all");
@@ -10003,6 +10015,7 @@ struct EndGame {
     ServeClient client[3];  // the third gets a Welcome but the host never counts it as welcomed
     std::unique_ptr<EndPc> pc[3] = {std::make_unique<EndPc>(), std::make_unique<EndPc>(), std::make_unique<EndPc>()};
     LaunchFlyers flyers;
+    std::unique_ptr<PathRelay> relay = std::make_unique<PathRelay>();
     struct Conn {
         uint8_t slot;
         uint32_t gen;
@@ -10110,7 +10123,7 @@ struct EndGame {
             send(flyer, m);
             return;
         }
-        if (flyers.take(f.id, 0) != EndVerdict::Ok) return;
+        host_own_end(f.id, flyers, *relay);
         uint8_t b[sizeof(m)];
         const size_t len = encode(m, b, sizeof(b));
         for (const Conn& c2 : conns) host.send_world(c2.slot, c2.gen, b, len, true);
@@ -10250,7 +10263,6 @@ void missile_end_side_tests() {
     using M = MissileSide;
     const auto side = [](S s, LaunchFacts f) {
         f.guided = true;
-        f.data_type = 1;
         return launch_side(s, f);
     };
     expect(side(S::OwnHost, {}) == M::Fly && side(S::OwnHost, {.target_is_client_jet = true}) == M::Copy,
@@ -10271,9 +10283,7 @@ void missile_end_side_tests() {
            "missile end: the host also flies what it decides it flies");
     expect(side(S::AiShown, {.live = true}) == M::Fly && side(S::AiShown, {}) == M::Copy,
            "missile end: an AI copy on a client is flown only when live");
-    expect(launch_side(S::ReleasedForUs, {.guided = false, .data_type = 1}) == M::None &&
-               launch_side(S::Ai, {.guided = true, .data_type = kCruiseDataType}) == M::None,
-           "missile end: bombs, rockets and cruise missiles are left alone");
+    expect(launch_side(S::ReleasedForUs, {.guided = false}) == M::None, "missile end: bombs and rockets are left alone");
 }
 
 void missile_end_velocity_tests() {
@@ -19635,6 +19645,9 @@ struct PathNet {
         int let_go = 0;      // times it was let go from its target
         // m: the most past the point closest to the target before the end, and from the target while waiting
         double past = -1e9, wait_far = 0;
+        int ends = 0;  // times an end was shown, the newest one's kind and place
+        uint8_t end_kind = 0;
+        double end[3] = {};
     };
     HostCore host;
     ServeClient client[2];
@@ -19659,23 +19672,54 @@ struct PathNet {
     }
     void launch(LaunchId id, int flyer, uint8_t mark, const NetTruth& truth, const NetTarget& target = {}) {
         flyers.note(id, static_cast<uint16_t>(flyer));
-        flown[flyer].push_back({id, truth});
+        for (int k = 0; k < 3; ++k) place(k, k == flyer ? MissileSide::Fly : MissileSide::Copy, id, mark, truth, target);
+    }
+    void place(int pc, MissileSide side, LaunchId id, uint8_t mark, const NetTruth& truth, const NetTarget& target = {}) {
+        if (side == MissileSide::Fly) flown[pc].push_back({id, truth});
+        if (side != MissileSide::Copy) return;
+        MissileEndMsg early{};
+        copies[pc]->add({id, &mem[mark], mark}, &early);
+        Copy c{id, truth};
+        c.target = target;
+        for (int i = 0; i < 3; ++i) c.shown[i] = truth.at(truth.t0).pos[i];
+        shown[pc].push_back(c);
+    }
+    /// A player's launch at nothing or at one of the host's objects, with each PC's part by the rules that weapon_net.cpp
+    /// uses. Returns the PCs whose missile does damage.
+    std::vector<int> fire(const WeaponLaunchMsg& m, int guidance, uint8_t mark, const NetTruth& truth) {
+        const LaunchDecision d = decide_launch(m, guidance, {});
+        const LaunchId id{m.peer, m.seq};
+        const bool decides = launch_pilot_decides(m, guidance), searches = launch_searches(m, guidance);
+        if (d.guided) flyers.note(id, d.flyer);
+        std::vector<int> damage;
         for (int k = 0; k < 3; ++k) {
-            if (k == flyer) continue;
-            MissileEndMsg early{};
-            copies[k]->add({id, &mem[mark], mark}, &early);
-            Copy c{id, truth};
-            c.target = target;
-            for (int i = 0; i < 3; ++i) c.shown[i] = truth.at(truth.t0).pos[i];
-            shown[k].push_back(c);
+            LaunchFacts f{.guided = d.guided, .pilot_decides = decides, .host = k == 0};
+            LaunchSource source = LaunchSource::Replayed;
+            if (k == m.peer) {
+                source = k ? LaunchSource::OwnClient : LaunchSource::OwnHost;
+                f.live = own_launch_stays_live(d.guided, true, k == 0, d.target_client >= 0, decides);
+            } else {
+                const LaunchRole role = k ? launch_role(d.guided, false, false, false, searches)
+                                          : host_launch_role(d, false, m.target_kind != 0, searches);
+                f.live = launch_plan(role, d.guided, true).live;
+                if (!k) f.flyer = d.flyer;
+            }
+            if (f.live) damage.push_back(k);
+            place(k, launch_side(source, f), id, mark, truth);
         }
+        return damage;
     }
     /// The end of a launch arrives at a PC.
     void ended(int pc, const MissileEndMsg& m) {
         MissileCopy out{};
         if (copies[pc]->end(m, &out) != CopyEnd::Show) return;
         for (Copy& c : shown[pc])
-            if (c.id == out.id) c.ended = true;
+            if (c.id == out.id) {
+                c.ended = true;
+                ++c.ends;
+                c.end_kind = m.kind;
+                end_place(m, nullptr, c.end);
+            }
     }
     /// The host takes the end of a launch from its flyer (0: its own) and sends it on.
     void host_end(const MissileEndMsg& m, int from) {
@@ -19696,18 +19740,21 @@ struct PathNet {
                 ++i;
                 continue;
             }
-            MissileEndMsg m{};
-            m.peer = id.peer;
-            m.seq = id.seq;
-            m.kind = kEndHit;
-            flown[pc].erase(flown[pc].begin() + static_cast<std::ptrdiff_t>(i));
-            if (!pc) {
-                host_end(m, 0);
-                continue;
-            }
-            uint8_t b[sizeof(m)];
-            client[pc - 1].core.send_world(b, encode(m, b, sizeof(b)), true);
+            say_end(pc, i, kEndHit, now);
         }
+    }
+    /// The i-th missile a PC flies ends where it is.
+    void say_end(int pc, size_t i, uint8_t kind, double now) {
+        const auto [id, truth] = flown[pc][i];
+        MissileEndMsg m{};
+        m.peer = id.peer;
+        m.seq = id.seq;
+        m.kind = kind;
+        set_end_near(m, truth.at(now).pos, nullptr, 0);
+        flown[pc].erase(flown[pc].begin() + static_cast<std::ptrdiff_t>(i));
+        if (!pc) return host_end(m, 0);
+        uint8_t b[sizeof(m)];
+        client[pc - 1].core.send_world(b, encode(m, b, sizeof(b)), true);
     }
     NetTarget target_of(const LaunchId& id) const {
         for (const auto& pc : shown)
@@ -19931,6 +19978,148 @@ void missile_path_loopback_tests() {
         expect(g.shown[1][1].follow > followed && g.shown[0][1].follow > 0 && g.shown[1][1].lost == 1,
                "missile path loopback: they follow again when the states are back");
     }
+}
+
+// Three players fire a cruise missile each: a joined pilot and the host at a ship, the other joined pilot at nothing.
+void missile_path_cruise_loopback_tests() {
+    const auto owned = std::make_unique<PathNet>();
+    PathNet& g = *owned;
+    if (!g.start(50)) return expect(false, "cruise missile loopback: host and clients set up");
+    constexpr int kGuidance = 7;  // that of every stock cruise missile
+    const auto shot = [](uint16_t peer, bool at_ship) {
+        WeaponLaunchMsg m{};
+        m.peer = peer;
+        m.seq = 1;
+        m.flags = kLaunchGuided;
+        if (at_ship) m.target_kind = static_cast<uint8_t>(KeyKind::Ground);
+        return m;
+    };
+    const double t = g.now_of(0);
+    const std::vector<int> at_ship = g.fire(shot(1, true), kGuidance, 1, {t}),
+                           free = g.fire(shot(2, false), kGuidance, 2, {t, t + 1.2, t + 2.0, 2000.0}),
+                           hosts = g.fire(shot(0, true), kGuidance, 3, {t, 1e9, 1e9, 4000.0});
+    const bool flyers = g.flown[0].size() == 2 && g.flown[1].empty() && g.flown[2].size() == 1;
+    expect(flyers, "cruise missile loopback: the host flies those at its ship, the pilot the one at nothing");
+    expect(at_ship == std::vector<int>{0} && free == std::vector<int>{2} && hosts == std::vector<int>{0},
+           "cruise missile loopback: only the PC that flies the missile does its damage");
+    if (!flyers) return;
+    g.until(3.2, [] { return false; });
+    int copies = 0;
+    bool follow = true;
+    for (const auto& pc : g.shown)
+        for (const PathNet::Copy& c : pc) {
+            ++copies;
+            follow = follow && c.follow > 100 && c.lost == 0 && c.over < 3.0;
+        }
+    expect(copies == 6 && follow, "cruise missile loopback: every copy follows the real path, the shooter's own too");
+
+    // The host's ships shoot the pilot's down; the others hit and fall in the water.
+    struct End {
+        LaunchId id;
+        uint8_t kind;
+        MissilePath::State at;
+    };
+    const double at_host = g.now_of(0), at_pilot = g.now_of(2);
+    const End ends[] = {{{1, 1}, kEndSelfDestruct, g.flown[0][0].second.at(at_host)},
+                        {{0, 1}, kEndHit, g.flown[0][1].second.at(at_host)},
+                        {{2, 1}, kEndWater, g.flown[2][0].second.at(at_pilot)}};
+    g.say_end(0, 1, kEndHit, at_host);
+    g.say_end(0, 0, kEndSelfDestruct, at_host);
+    g.say_end(2, 0, kEndWater, at_pilot);
+    g.until(8.0, [&] {
+        for (const auto& pc : g.shown)
+            for (const PathNet::Copy& c : pc)
+                if (!c.ended) return false;
+        return true;
+    });
+    g.until(0.5, [] { return false; });  // a second end would show by now
+    int good = 0;
+    for (const auto& pc : g.shown)
+        for (const PathNet::Copy& c : pc)
+            for (const End& e : ends)
+                good += c.id == e.id && c.ends == 1 && c.end_kind == e.kind &&
+                        std::hypot(c.end[0] - e.at.pos[0], c.end[1] - e.at.pos[1], c.end[2] - e.at.pos[2]) < 0.02;
+    expect(good == 6, "cruise missile loopback: every copy ends once, at the real one's place and in its way");
+}
+
+// Two cruise missiles of the pilots, one flown by its pilot and one by the host, fly for 990 s. Meanwhile the PCs
+// fly 300 other missiles, most of them the host, and their ends go over the network. The states go by hand, in simulated time.
+void missile_path_long_flight_tests() {
+    const auto owned = std::make_unique<EndGame>();
+    EndGame& g = *owned;
+    if (!g.start()) return expect(false, "cruise missile, long flight: host and clients set up");
+    struct Long {
+        LaunchId id;
+        int flyer;
+        uint32_t object;
+        double x;
+    };
+    const Long flights[] = {{{2, 1}, 2, 1, 0.0}, {{1, 1}, 0, 2, 500.0}};
+    for (const Long& f : flights) g.launch(f.id, f.flyer, f.object);
+    const double t0 = 1000.0;
+    const auto real = [&](const Long& f, double t) { return MissilePath::State{t, {f.x, 250.0 * (t - t0), 50.0}, {0, 250.0, 0}}; };
+    int refused = 0, not_following = 0, given_up = 0, others = 0;
+    double worst = 0;
+    for (int i = 1; i <= 9900; ++i) {
+        const double now = t0 + i * 0.1;
+        g.host.set_host_time(now);
+        MissilePathHead h{};
+        h.host_ms = path_ms(now);
+        h.count = 1;
+        const MissilePathRec of_pilot = path_rec(flights[0].id, real(flights[0], now), now);
+        host_take_paths(h, &of_pilot, 2, now, g.flyers, g.pc[0]->copies, *g.relay, [&](LaunchId, EndVerdict) { ++refused; });
+        g.relay->put(flights[1].id, real(flights[1], now), 0);
+        for (uint16_t p = 1; p < 3; ++p) {
+            MissilePathRec out[kMissilePathMax];
+            const size_t n = g.relay->take(p, now, nullptr, out);
+            for (size_t k = 0; k < n; ++k)
+                g.pc[p]->copies.path({out[k].peer, out[k].seq}, path_state(out[k], path_ms(now), now), now);
+        }
+        g.relay->sent(now);
+        for (int pc = 0; pc < 3; ++pc) {
+            for (const Long& f : flights) {
+                if (pc == f.flyer) continue;
+                const MissilePath::State r = real(f, now);
+                double pos[3], vel[3];
+                MissileCopy* const c = g.pc[pc]->copies.shown(&g.pc[pc]->mem[f.object], f.object);
+                if (!c || c->step(now, 0.1, r.pos, pos, vel) != MissilePath::Step::Follow) ++not_following;
+                else worst = (std::max)(worst, std::hypot(pos[0] - r.pos[0], pos[1] - r.pos[1], pos[2] - r.pos[2]));
+            }
+            g.pc[pc]->copies.expire(now, [&](const MissileCopy&) { ++given_up; });
+        }
+        if (i % 33) continue;
+        const int flyer = others % 10 == 9 ? 1 + others / 10 % 2 : 0;  // the host alone flies more than its record holds
+        const LaunchId id{static_cast<uint16_t>(flyer), static_cast<uint16_t>(1000 + others)};
+        g.launch(id, flyer, 5);
+        g.ends(flyer, 5, kEndHit);
+        const bool ended = g.until([&] {
+            for (int pc = 0; pc < 3; ++pc)
+                if (pc != flyer && g.pc[pc]->count(id.peer, id.seq) != 1) return false;
+            return true;
+        });
+        if (!ended) break;
+        ++others;
+    }
+    tprintf("    990 s: %d other launches, %d states refused, %d steps without a path, %.2f m off at most\n", others, refused,
+            not_following, worst);
+    expect(others == 300, "cruise missile, long flight: 300 other missiles are launched and end meanwhile");
+    expect(refused == 0 && not_following == 0 && worst < 1.0 && given_up == 0,
+           "cruise missile, long flight: every copy follows the path for 990 s");
+    for (const Long& f : flights) g.ends(f.flyer, f.object, kEndHit, f.x, 247500.0, 50.0);
+    const auto shown = [&] {
+        int n = 0;
+        for (const Long& f : flights)
+            for (int pc = 0; pc < 3; ++pc)
+                if (pc != f.flyer && g.pc[pc]->count(f.id.peer, f.id.seq) == 1) {
+                    for (const EndPc::Shown& s : g.pc[pc]->shown)
+                        n += s.peer == f.id.peer && s.seq == f.id.seq && s.kind == kEndHit && s.pos[0] == f.x &&
+                             s.pos[1] == 247500.0;
+                }
+        return n;
+    };
+    g.until([&] { return shown() == 4; });
+    g.settle();
+    expect(shown() == 4, "cruise missile, long flight: its end is still accepted, and shown once on each other PC");
 }
 
 // A missile flying north at 900 m/s, at y = 0 at t = 10, and a copy of it that steps at 60 Hz with a target.
@@ -20183,6 +20372,8 @@ void missile_path_nearest_loopback_tests() {
 void missile_path_tests() {
     tprintf("the path of a guided missile\n");
     missile_path_loopback_tests();
+    missile_path_cruise_loopback_tests();
+    missile_path_long_flight_tests();
     missile_path_target_loopback_tests();
     missile_path_nearest_loopback_tests();
     missile_path_wait_tests();

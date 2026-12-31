@@ -287,7 +287,7 @@ void log_flown(const net::FlownMissile& f, const net::MissileEndMsg& m, const ch
 
 // A missile we fly ends: the original shows it (and says if there is no explosion at all), then the others hear it.
 void end_flown(void* self, void* edx, uint32_t* event, const net::FlownMissile& f) {
-    g_relay.drop(f.id);
+    net::host_own_end(f.id, g_flyers, g_relay);
     Event e;
     const bool have = read_event(event, &e);
     net::EndNear near_objects[3];
@@ -486,7 +486,7 @@ void poll_flown() {
             return true;
         },
         [](const net::FlownMissile& f) {
-            g_relay.drop(f.id);
+            net::host_own_end(f.id, g_flyers, g_relay);
             net::MissileEndMsg m = end_message(f.id, net::kEndNothing, f.vel);
             net::set_end_near(m, f.pos, nullptr, 0);
             log_flown(f, m, "was gone without an end", send_end(m));
