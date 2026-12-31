@@ -100,13 +100,11 @@ jobs:
         shell: pwsh
         run: |
           $out = New-Item -ItemType Directory -Force dist
-          Copy-Item build/Release/winmm.dll $out
-          Copy-Item build/Release/LazySF2PatchTacview.dll $out
-          Copy-Item build/Release/net/LazySF2PatchNet.dll $out
+          ./installer/build-manual-zip.ps1 -Version ${{ steps.ver.outputs.version }} -OutDir $out
           # Velopack names its files after the package id; publish them under the product name and version.
           Copy-Item installer/Releases/LazySF2Patch-win.msi (Join-Path $out 'Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi')
           Copy-Item installer/Releases/LazySF2Patch-win-Setup.exe (Join-Path $out 'Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe')
-          # The Tacview add-on on its own, for players who use the portable winmm.dll: extract into %APPDATA%\Tacview\AddOns.
+          # The Tacview add-on on its own, for players with a manual install: extract into %APPDATA%\Tacview\AddOns.
           $stage = New-Item -ItemType Directory -Force addon-stage/LazySF2Patch
           Copy-Item tacview/addon/LazySF2Patch/main.lua $stage
           Compress-Archive -Path addon-stage/LazySF2Patch -DestinationPath (Join-Path $out 'Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip') -Force
@@ -121,9 +119,7 @@ jobs:
         uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
-            dist/winmm.dll
-            dist/LazySF2PatchTacview.dll
-            dist/LazySF2PatchNet.dll
+            dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Manual.zip
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe
             dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip
@@ -158,4 +154,4 @@ jobs:
           $pre = if ('${{ steps.ver.outputs.prerelease }}' -eq 'true') { '--prerelease' } else { '--latest' }
           gh release create '${{ steps.ver.outputs.tag }}' --title 'Lazy SF2 Patch ${{ steps.ver.outputs.version }}' `
             --notes-file notes.md --verify-tag $pre `
-            dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip dist/winmm.dll dist/LazySF2PatchTacview.dll dist/LazySF2PatchNet.dll dist/SHA256SUMS.txt
+            dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}.msi dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Setup.exe dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Tacview-AddOn.zip dist/Lazy-SF2-Patch-${{ steps.ver.outputs.version }}-Manual.zip dist/SHA256SUMS.txt

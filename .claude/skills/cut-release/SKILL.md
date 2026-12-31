@@ -31,7 +31,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 1. The work is on its own branch off `release-X.Y`, reviewed (`review-task`), and its entries are under `## X.Y.Z-alpha` (Player features, Fixed or Known issues). A protocol bump is named in its entry ("**Protocol version N:** every PC in a session needs this build").
 2. After `.\build.ps1`, `.\tools\test\gates.ps1` ends `all checks ok` on the branch head. A protocol bump also changes the tests that pin `kVersion`.
 3. With the owner's OK: `tools\land.ps1 -Into release-X.Y -MessageFile <file>` from the branch's worktree, then `gh workflow run Release -f base=X.Y.0 -f stage=alpha --ref release-X.Y`.
-4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, `winmm.dll`, `LazySF2PatchTacview.dll`, `LazySF2PatchNet.dll` and `SHA256SUMS.txt`, with the alpha notes.
+4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, the Manual zip, the Tacview add-on zip and `SHA256SUMS.txt`, with the alpha notes.
 5. A fix that also concerns the production version goes to `master` as well (patch release), from a branch off `master`.
 6. Tell the owner the alpha number and whether every pilot needs it (a protocol bump: yes).
 
@@ -56,7 +56,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
    gh run list --workflow Release --limit 1
    gh run watch <run-id> --exit-status
    ```
-7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `winmm.dll`, `LazySF2PatchTacview.dll`, `LazySF2PatchNet.dll` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
+7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `Lazy-SF2-Patch-X.Y.Z-Manual.zip`, `Lazy-SF2-Patch-X.Y.Z-Tacview-AddOn.zip` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
 8. **Clean up.** Delete merged branches (local and remote) and their worktrees (`git worktree remove`, `git branch -d`). Merge the matching `lazy-sf2-recon` branches there (same flow, owner's OK). Stop any agents whose work landed.
 
 ## Report

@@ -1,4 +1,4 @@
-# Shared helpers for install.ps1 / uninstall.ps1.
+# Shared helpers for install.ps1, uninstall.ps1 and installer\build-manual-zip.ps1.
 $ManifestName = 'lazysf2.manifest.txt'
 
 function Resolve-GameDir([string]$GameDir) {
@@ -85,6 +85,13 @@ function Clear-ExporterKey([string]$IniPath) {
 $NetDllRelPath = 'Core\LazySF2PatchNet.dll'
 $LobbyCatRelPath = 'Menu\LazySF2PatchLobby.cat'
 $NetDllName = 'LazySF2PatchNet'
+
+# Everything the mod may have in the game folder, in the manifest's order. Same list as ModInstaller.ManagedFiles.
+# The DLLs write the logs at runtime. lazysf2.ini and lazysf2-net.log are from older versions; they are listed so that
+# uninstall removes a leftover. The three texts come with a manual install.
+$ManagedFiles = @('winmm.dll', $ExporterRelPath, $NetDllRelPath, $LobbyCatRelPath, 'lazysf2.ini', 'lazysf2.log',
+                  'lazysf2-tacview.log', 'lazysf2-net.log', 'LazySF2Patch-README.txt', 'LazySF2Patch-LICENSE.txt',
+                  'LazySF2Patch-THIRD_PARTY_NOTICES.txt', $ManifestName)
 
 # Same rule as ModInstaller.NetKeyIsOurs: the bare name, with .dll, or a path to either.
 function Test-NetKeyIsOurs([string]$Value) {
