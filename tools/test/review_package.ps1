@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Writes the review package of this checkout's branch: its commits, the files changed, the diff,
-  the net test checks that never failed, then the evidence.
+  the added C++ lines over 160 characters, the net test checks that never failed, then the evidence.
 
 .DESCRIPTION
   Run it in the branch's own worktree with everything committed. The last line is "package: <file> ..." or, with exit code 1 and
@@ -50,6 +50,25 @@ if (-not $commits) { Stop-Here "no commits since $Into" }
 $text = @($commits; ''; git diff --stat $range; ''; git diff -U10 $range)
 if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
 $added = @($text | Where-Object { $_ -match '^\+' }) -join "`n"
+$long = @()
+$left = 0   # lines of the hunk still to come: an added line can look like a header
+foreach ($line in git diff -U0 --no-color --no-ext-diff --dst-prefix=b/ $range -- ':/*.cpp' ':/*.h') {
+    if ($left -gt 0) {
+        if ($line -match '^\+') {
+            $length = $line.TrimEnd("`r").Length - 1
+            if ($length -gt 160) { $long += "  ${name}:$number ($length)" }
+            $number++
+        }
+        if ($line -match '^[-+]') { $left-- }
+    }
+    elseif ($line -match '^\+\+\+ b/(.*?)\t?$') { $name = $Matches[1] }
+    elseif ($line -match '^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@') {
+        $number = [int]$Matches[2]
+        $left = ($null -eq $Matches[1] ? 1 : [int]$Matches[1]) + ($null -eq $Matches[3] ? 1 : [int]$Matches[3])
+    }
+}
+if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
+$text += @('', '===== added C++ lines over 160 characters =====') + ($long ? $long : 'none')
 $green = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 $red = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $failed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)   # by a [FAIL] line: the full name
@@ -87,5 +106,6 @@ if (-not $green.Count) {
 if ($unseen.Count) { $text += @("failed, and in no passing run ($($unseen.Count)):") + @($unseen | ForEach-Object { "  $_" }) }
 $text += $evidenceText
 $text | Out-File -LiteralPath $Out -Encoding utf8 -NoClobber
+Write-Host "added C++ lines over 160 characters: $($long.Count)"
 Write-Host $summary
 Write-Host "package: $Out ($($commits.Count) commits, $((Get-Item -LiteralPath $Out).Length) bytes)"

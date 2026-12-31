@@ -5,7 +5,7 @@
 breaks.json is a list of {"name", "file", "old", "new"}; file is relative to the repo, old must be in it exactly once.
 Keep it outside the repo. For each break it builds lazysf2-net-tests (warnings are not errors then), runs the group and
 restores the file; at the end it builds the restored code again. --checks limits the report to the checks whose text
-contains it. A measured value in a check's text may differ from run to run. A check that depends on timing can go red by
+contains it. Give --group and --checks more than once for new checks in several groups: one run then covers them all. A measured value in a check's text may differ from run to run. A check that depends on timing can go red by
 chance: leave those groups out, except one that runs at HighPriority. Exit code 0 only if every break built and turned a check red, and every check went red
 at least once.
 
@@ -51,6 +51,12 @@ def checks_of(output):
     if not re.search(r'^(ALL PASSED|FAILED \(\d+\))\s*$', output, re.M):
         return None
     return [(m[1] or m[2], m[1] is None) for m in re.finditer(r'^\s*(?:\[ok\] (.*?)|\[FAIL\] (.*?)\s+\{.*)\s*$', output, re.M)]
+
+
+def run_groups(groups, run_one):
+    """The output of all groups, or '' if one of them did not reach its last line."""
+    outputs = [run_one(group) for group in groups]
+    return '\n'.join(outputs) if all(checks_of(o) is not None for o in outputs) else ''
 
 
 def words(text):
@@ -187,9 +193,14 @@ def in_one_build(files, breaks, before, build, test):
             yield item, '', test(k)
 
 
-def run(breaks, text, build, test, say, one_build=False):
-    """build(relaxed) gives the build's error text, '' if it built (relaxed: warnings are not errors); test() gives the
+def run(breaks, texts, build, test, say, one_build=False):
+    """texts: a check counts if its text contains one of them (a list, or one string). build(relaxed) gives the build's error text, '' if it built (relaxed: warnings are not errors); test() gives the
     test program's output, and test(k) its output with break k of a one-build run on."""
+    texts = [texts] if isinstance(texts, str) else texts
+
+    def wanted(check):
+        return any(text in check for text in texts)
+
     breaks = [dict(item, file=os.path.normcase(os.path.realpath(item['file']))) for item in breaks]
     for item in breaks:
         if os.path.exists(item['file'] + BACKUP):
@@ -201,15 +212,16 @@ def run(breaks, text, build, test, say, one_build=False):
     before = checks_of(test())
     if before is None or any(is_red for _, is_red in before):
         raise SystemExit('the tests are not green as they are')
-    never = {i: check for i, (check, _) in zip(identities(before), before) if text in check}
-    if not never:
-        raise SystemExit(f"no check contains '{text}'")
+    never = {i: check for i, (check, _) in zip(identities(before), before) if wanted(check)}
+    for text in texts:
+        if not any(text in check for check, _ in before):
+            raise SystemExit(f"no check contains '{text}'")
     good = True
     results = in_one_build(files, breaks, before, build, test) if one_build else one_at_a_time(breaks, build, test)
     try:
         for item, error, output in results:
             result = checks_of(output)
-            red = sorted({check for check, is_red in result or [] if is_red and text in check})
+            red = sorted({check for check, is_red in result or [] if is_red and wanted(check)})
             if error:
                 say(f"{item['name']}: DOES NOT BUILD")
                 for line in error.splitlines()[:5]:
@@ -242,8 +254,8 @@ def run(breaks, text, build, test, say, one_build=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('breaks')
-    p.add_argument('--group', required=True, help='as for lazysf2-net-tests --group')
-    p.add_argument('--checks', default='', help='only the checks whose text contains this')
+    p.add_argument('--group', required=True, action='append', help='as for lazysf2-net-tests --group; can be repeated')
+    p.add_argument('--checks', action='append', help='only the checks whose text contains this; can be repeated')
     p.add_argument('--one-build', action='store_true', help='all breaks in one build (see above)')
     a = p.parse_args()
     with open(a.breaks, encoding='utf-8') as f:
@@ -266,15 +278,17 @@ def main():
         return '\n'.join([x.strip() for x in lines if re.search(r'\berror\b', x)] or lines[-5:])
 
     def test(on=0):
-        try:
-            r = subprocess.run([os.path.join(release, 'tools', 'lazysf2-net-tests.exe'), '--group', a.group], cwd=release,
-                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=TEST_LIMIT_S,
-                               env=dict(os.environ, LZ_BREAK=str(on)))
-        except subprocess.TimeoutExpired:
-            return ''  # counts as stopped early
-        return r.stdout
+        def one(group):
+            try:
+                r = subprocess.run([os.path.join(release, 'tools', 'lazysf2-net-tests.exe'), '--group', group], cwd=release,
+                                   capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=TEST_LIMIT_S,
+                                   env=dict(os.environ, LZ_BREAK=str(on)))
+            except subprocess.TimeoutExpired:
+                return ''  # counts as stopped early
+            return r.stdout
+        return run_groups(a.group, one)
 
-    return run(breaks, a.checks, build, test, lambda line: print(line, flush=True), a.one_build)
+    return run(breaks, a.checks or [''], build, test, lambda line: print(line, flush=True), a.one_build)
 
 
 if __name__ == '__main__':

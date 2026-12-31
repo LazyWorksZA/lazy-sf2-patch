@@ -336,6 +336,32 @@ class BreakCheck(unittest.TestCase):
         self.run_one_build(('minus', 'a + b', 'a - b'))
         self.assertTrue(self.builds[1].startswith(b'\xef\xbb\xbf#ifndef'))
 
+    def test_several_groups_are_one_run(self):
+        ran = []
+
+        def one(group):
+            ran.append(group)
+            return f'  [ok] {group}: x\nALL PASSED\n'
+        self.assertEqual(bc.checks_of(bc.run_groups(['a', 'b'], one)), [('a: x', False), ('b: x', False)])
+        self.assertEqual(ran, ['a', 'b'])
+
+    def test_a_group_that_stops_early_spoils_the_run_also_beside_a_finished_one(self):
+        for bad in ('a', 'b'):
+            output = bc.run_groups(['a', 'b'], lambda g: f'  [ok] {g}: x\n' + ('' if g == bad else 'ALL PASSED\n'))
+            self.assertIsNone(bc.checks_of(output), bad)
+
+    def test_a_red_check_of_the_first_group_counts(self):
+        output = bc.run_groups(['a', 'b'], lambda g: '  [FAIL] x  {g}\nFAILED (1)\n' if g == 'a' else '  [ok] y\nALL PASSED\n')
+        self.assertEqual(bc.checks_of(output), [('x', True), ('y', False)])
+
+    def test_several_texts_choose_the_checks_of_each(self):
+        self.assertEqual(self.run_breaks(('minus', 'a + b', 'a - b'), checks=['two', 'other:']), 1)
+        self.assertEqual(self.lines[-2:], ['never red (1):', '  other: x'])
+
+    def test_each_text_must_match_a_check(self):
+        with self.assertRaisesRegex(SystemExit, 'typo'):
+            self.run_breaks(('minus', 'a + b', 'a - b'), checks=['two', 'typo'])
+
 
 if __name__ == '__main__':
     unittest.main()
