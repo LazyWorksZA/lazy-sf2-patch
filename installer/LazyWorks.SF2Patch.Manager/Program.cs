@@ -79,7 +79,7 @@ static class Program
             if (error != null)
             {
                 Log($"folder picker failed: {error}");
-                Native.Show("The folder chooser could not be opened", error + "\n\nInstall winmm.dll by hand instead (see INSTALL.md).", Native.Icon.Error, null);
+                Native.Show("The folder chooser could not be opened", error + "\n\nUse the manual install instead (see INSTALL.md).", Native.Icon.Error, null);
                 continue;
             }
             if (picked == null) { Log("folder picker cancelled"); continue; }
