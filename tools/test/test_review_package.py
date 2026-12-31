@@ -68,6 +68,40 @@ class ReviewPackage(unittest.TestCase):
         self.assertTrue(self.read().rstrip().endswith('sum: 1 red'))
         self.assertIn('red.txt', self.read())
 
+    def test_lists_added_cpp_lines_over_160(self):
+        self.git('checkout', '-q', 'rel')
+        self.commit('a.cpp', 'o' * 170, 'old long line')
+        self.git('checkout', '-q', 'topic')
+        self.git('merge', '-q', '--ff-only', 'rel')
+        self.commit('a.cpp', 'o' * 170 + '\nshort\n' + 'x' * 160 + '\n' + '+' * 161, 'topic work')
+        self.commit('b.h', 'y' * 200, 'a header')
+        self.commit('c.md', 'z' * 300, 'text')
+        code, said = self.package()
+        self.assertEqual(code, 0, said)
+        self.assertIn('C++ lines over 160 characters: 2', said)
+        section = self.read().split('===== added C++ lines over 160 characters =====\n')[1].split('\n\n')[0]
+        self.assertEqual(section.splitlines(), ['  a.cpp:4 (161)', '  b.h:1 (200)'])
+
+    def test_long_lines_whatever_the_git_settings_and_the_file_name(self):
+        lines = ['x'] * 12
+        self.git('checkout', '-q', 'rel')
+        self.commit('\u00e9.cpp', '\n'.join(lines), 'old')
+        self.git('checkout', '-q', 'topic')
+        self.git('merge', '-q', '--ff-only', 'rel')
+        self.git('config', 'diff.interHunkContext', '5')
+        lines[1] = lines[4] = lines[7] = 'y' * 170
+        self.commit('\u00e9.cpp', '\n'.join(lines), 'topic work')
+        code, said = self.package()
+        self.assertEqual(code, 0, said)
+        for number in (2, 5, 8):
+            self.assertIn(f'  \u00e9.cpp:{number} (170)', self.read())
+
+    def test_says_none_without_long_lines(self):
+        self.commit('a.cpp', 'x' * 160, 'topic work')
+        code, said = self.package()
+        self.assertEqual(code, 0, said)
+        self.assertIn('C++ lines over 160 characters: 0', said)
+
     def refused(self, reason, *more):
         code, said = self.package(*more)
         self.assertEqual(code, 1, said)

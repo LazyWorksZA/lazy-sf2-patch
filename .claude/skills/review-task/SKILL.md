@@ -15,12 +15,12 @@ Run in the task's worktree, with everything committed. `-Into` is `master` for a
 .\tools\test\review_package.ps1 -Into <master or release-X.Y> -Out <scratch>\review-<task>.diff -Evidence <file>, <file>
 ```
 
-Start the reviewer when its last line says `package: <file>`.
+If it lists C++ lines over 160 characters, wrap them, commit, and write the package again under a new name. Then queue `.\tools\test\check.ps1` for the commit, and start the reviewer when the last line says `package: <file>`: the review and the gates run side by side.
 
-The evidence files go at the end of the package: output, not claims. It is complete when each new check and each gate is accounted for:
+The evidence files go at the end of the package: output, not claims. It is complete when each new check is accounted for:
 
 - **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
-- **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line, and the whole run of each net test group with new checks (`--group`), to its `ALL PASSED`.
+- **Green:** the whole run of each net test group with new checks (`--group`), to its `ALL PASSED`, built from the reviewed code. Add the output of `check.ps1` if it is there already.
 - **Checks that never failed:** the package lists them itself, from the red and green runs. Make each new one fail, or say in the brief why it cannot, before the review.
 - **Lists:** the search output for each class, vtable or module that the change lists.
 - **Live:** the folder of each flight, and what the flight did not show.
@@ -56,10 +56,11 @@ Do not edit code, commit or merge.
 
 ## 4. Fix loop
 
-1. The implementer fixes Critical and Important findings in new commits (no history rewriting) and answers each finding: fixed (commit) or disagreed (reason).
-2. Re-review only the fix range (`git diff -U10 <old HEAD>..HEAD`) against those findings. Do not reopen settled ground.
-3. Record every finding with its ruling (fixed, rejected with reason, deferred) in one comment on the ticket, the Minors from the scratch file included: nothing else keeps that file. Done when each finding of each round is in it.
-4. Repeat until no Critical or Important remain.
-5. Run the **long proof** (many repeated runs) if the task needs one. It comes this late because a change to the code it proves starts it again; the reviewer's brief says that it is still to come.
-6. Report to the owner: spec status, rulings, open Minors, live-test status (see `live-test`).
-7. Stop reviewer and implementer agents once the work is merged or abandoned.
+1. Keep the worktree as it is while `check.ps1` runs. If it is still queued when there are findings to fix, stop it, and queue it again for the fixed commit.
+2. The implementer fixes Critical and Important findings in new commits (no history rewriting) and answers each finding: fixed (commit) or disagreed (reason).
+3. Re-review only the fix range (`git diff -U10 <old HEAD>..HEAD`) against those findings. Do not reopen settled ground.
+4. Record every finding with its ruling (fixed, rejected with reason, deferred) in one comment on the ticket, the Minors from the scratch file included: nothing else keeps that file. Done when each finding of each round is in it.
+5. Repeat until no Critical or Important remain and `check.ps1` has passed on a commit of this branch. For fixes made after that pass, run the net test groups they affect: `tools\land.ps1` runs the full check on the merged code.
+6. Run the **long proof** (many repeated runs) if the task needs one. It comes this late because a change to the code it proves starts it again; the reviewer's brief says that it is still to come.
+7. Report to the owner: spec status, rulings, open Minors, the commit that passed the full check and what came after it, live-test status (see `live-test`).
+8. Stop reviewer and implementer agents once the work is merged or abandoned.
