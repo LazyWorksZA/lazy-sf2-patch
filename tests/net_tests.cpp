@@ -20110,8 +20110,9 @@ void missile_path_long_flight_tests() {
         for (const Long& f : flights)
             for (int pc = 0; pc < 3; ++pc)
                 if (pc != f.flyer && g.pc[pc]->count(f.id.peer, f.id.seq) == 1) {
-                    const EndPc::Shown& s = g.pc[pc]->shown[g.pc[pc]->shown.size() - 1];
-                    n += s.kind == kEndHit && s.pos[1] == 247500.0;
+                    for (const EndPc::Shown& s : g.pc[pc]->shown)
+                        n += s.peer == f.id.peer && s.seq == f.id.seq && s.kind == kEndHit && s.pos[0] == f.x &&
+                             s.pos[1] == 247500.0;
                 }
         return n;
     };

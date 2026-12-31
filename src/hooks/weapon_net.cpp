@@ -684,7 +684,8 @@ void weapons_on_release(void* missile) {
         if (!p.unguided && net::needs_radar(guidance_type(static_cast<uint32_t>(p.weapon))))
             radar_missile_note(missile, r.name);
         if (!p.unguided)
-            missile_end_note(net::launch_side(net::LaunchSource::ReleasedForUs, {.guided = r.guided}), missile, {p.msg.peer, p.msg.seq}, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
+            missile_end_note(net::launch_side(net::LaunchSource::ReleasedForUs, {.guided = r.guided}), missile,
+                             {p.msg.peer, p.msg.seq}, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
         return;
     }
     Outgoing o;

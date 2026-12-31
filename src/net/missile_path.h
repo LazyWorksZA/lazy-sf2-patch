@@ -584,7 +584,7 @@ struct MissileCopy {
 };
 
 enum class CopyEnd { Show, Gone, Early };
-inline constexpr double kHoldFor = 90.0;  // s, longer than a missile or a bomb flies
+inline constexpr double kHoldFor = 90.0;  // s, longer than most missiles and bombs fly; a cruise missile can fly longer
 
 inline constexpr size_t kMissileCopies = 256;
 
