@@ -8,7 +8,7 @@ endif()
 # Static CRT, to match the x86-windows-static vcpkg triplet and avoid runtime DLL dependencies.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Compile the files of a target in parallel; MSBuild gives cl.exe one at a time otherwise.
-add_compile_options(/MP)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/MP>)
 
 find_package(minhook CONFIG REQUIRED)
 find_package(unofficial-enet CONFIG REQUIRED)

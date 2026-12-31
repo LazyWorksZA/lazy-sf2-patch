@@ -37,7 +37,9 @@ Multiplayer needs one line in the game's settings. The installer writes it for
 you; with a manual install you do it yourself:
 
 1. Close the game.
-2. Open StrikeFighters2.ini in the game folder with Notepad.
+2. Open StrikeFighters2.ini in the game folder with Notepad. If the game is
+   under Program Files, start Notepad with "Run as administrator" first, and
+   open the file from there: otherwise Windows does not let you save it.
 3. Find the line NetworkLayerDLL= under [System]. If it is empty, change it to:
 
    NetworkLayerDLL=LazySF2PatchNet
@@ -69,7 +71,8 @@ mod from Installed apps in Windows.
 Remove
 ------
 1. Close the game.
-2. Open StrikeFighters2.ini in the game folder with Notepad. If you see
+2. Open StrikeFighters2.ini in the game folder with Notepad (as administrator,
+   as above, if the game is under Program Files). If you see
    NetworkLayerDLL=LazySF2PatchNet, change it to NetworkLayerDLL= and save.
 3. Open Options.ini in Saved Games\ThirdWire\StrikeFighters2 (in your user
    folder) with Notepad. If you see ExporterDLL=LazySF2PatchTacview under
@@ -91,6 +94,9 @@ Remove
    LazySF2Patch-README.txt (this file)
 
 Do not delete the Core folder: it is the game's own.
+
+5. If you recorded flights for Tacview, the mod also put an add-on in
+   %APPDATA%\Tacview\AddOns\LazySF2Patch. Delete that folder.
 
 The game is then as it was without the mod.
 

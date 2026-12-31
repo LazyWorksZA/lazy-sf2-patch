@@ -61,6 +61,9 @@ try {
     $readme = Get-Content -Raw (Join-Path $manual $docs[1])
     Test-Same ($readme -match '9\.8\.7' -and $readme -notmatch '\{version\}') $true 'the README names the version'
 
+    $steps = $readme.Substring($readme.IndexOf('4. Delete these files'))
+    Test-Same @($listed | Where-Object { $steps -notmatch "(?m)^   $([regex]::Escape($_))( |\r?$)" }) @() 'the README names every file to delete'
+
     # The settings as the README says to write them; uninstall.ps1 must know them as ours.
     $key = ($readme -split "`r`n" | Where-Object { $_ -match '^\s*NetworkLayerDLL=' } | Select-Object -First 1) -replace '^\s+'
     Test-Same $key 'NetworkLayerDLL=LazySF2PatchNet' 'the README gives the line that turns multiplayer on'
@@ -71,6 +74,7 @@ try {
     & (Join-Path $repo 'scripts\uninstall.ps1') -GameDir $manual -OptionsIni $optionsIni 6>$null | Out-Null
     Test-Same (Get-ChildItem $manual -Recurse -File).Name @('StrikeFighters2.exe', 'StrikeFighters2.ini') 'uninstall.ps1 removes a manual install completely'
     Test-Same (Get-Content $gameIni) @('[System]', 'NetworkLayerDLL=') 'and empties the multiplayer line'
+    Test-Same (Get-Content $optionsIni) @('[MotionExporter]', 'ExporterDLL=') 'and the recorder line'
 } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
