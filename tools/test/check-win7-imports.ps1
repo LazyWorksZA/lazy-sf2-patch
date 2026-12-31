@@ -7,10 +7,10 @@
   DLL, and exits 1 if one imports a forbidden function, or if no imports could be read.
 
 .EXAMPLE
-  .\tools\test\check-win7-imports.ps1 build\Release\winmm.dll
+  .\tools\test\check-win7-imports.ps1 build\Release\winmm.dll [another.dll ...]
 #>
 param(
-    [Parameter(Mandatory)] [string[]]$Dll,
+    [Parameter(Mandatory, Position = 0, ValueFromRemainingArguments)] [string[]]$Dll,
     [string[]]$Forbid = @('GetSystemTimePreciseAsFileTime', 'CreateFile2')
 )
 $ErrorActionPreference = 'Stop'

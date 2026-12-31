@@ -18,9 +18,10 @@ Install
 1. Close the game.
 2. Open the game folder: the one that contains StrikeFighters2.exe.
 3. Look for a winmm.dll there. If there is one and there is no
-   lazysf2.manifest.txt, it belongs to another mod. Stop: do not overwrite it.
-   The two mods cannot be used together. (Exception: you copied our own
-   winmm.dll there by hand earlier. Then you can replace it.)
+   lazysf2.manifest.txt, it belongs to another mod. Stop: do not extract this
+   zip, not even without replacing files. Our lazysf2.manifest.txt would mark
+   the other mod's file as ours. (Exception: you copied our own winmm.dll
+   there by hand earlier. Then go on, and replace it.)
 4. Extract everything in this zip into the game folder, so that winmm.dll is
    next to StrikeFighters2.exe. Windows may ask for administrator rights.
 5. Start the game as usual. Options > Graphics now shows Display Mode and
@@ -61,5 +62,6 @@ If it does not work
 -------------------
 The mod writes lazysf2.log in the game folder each time the game starts, if that
 folder is writable. Send it with your report, and say which version of Windows
-you have. If there is no log, say that too, and quote any message that Windows
-shows.
+you have. If the game is under Program Files, Windows may have put the log
+under %LOCALAPPDATA%\VirtualStore instead. If there is no log, say that too,
+and quote any message that Windows shows.

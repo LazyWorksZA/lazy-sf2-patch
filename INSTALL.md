@@ -20,9 +20,10 @@ The installer needs Windows 10 or later. On an older version, use the [manual in
 
 Use the manual install if you don't want the installer, or if your Windows is older than Windows 10. The mod's files are in `Lazy-SF2-Patch-<version>-Manual.zip` on the Releases page. `LazySF2Patch-README.txt` in the zip has these steps too.
 
-- **Install:** close the game, and extract the zip into the game folder, so that `winmm.dll` is next to `StrikeFighters2.exe`. If the folder already has a `winmm.dll` and no `lazysf2.manifest.txt`, that `winmm.dll` belongs to another mod: don't overwrite it. (If it is ours, copied there by hand earlier, you can replace it.)
+- **Check first:** if the game folder has a `winmm.dll` and no `lazysf2.manifest.txt`, that `winmm.dll` belongs to another mod. Then don't extract the zip, not even without replacing files: our `lazysf2.manifest.txt` would mark the other mod's file as ours, and our installer would replace it. (If it is our own `winmm.dll`, copied there by hand earlier, you can go on and replace it.)
+- **Install:** close the game, and extract the zip into the game folder, so that `winmm.dll` is next to `StrikeFighters2.exe`.
 - **Update:** extract the new zip over the old files. You can also run the installer over a manual install; it takes over all the files.
-- **Remove:** delete the files in [the list below](#what-the-mod-adds-to-the-game-folder).
+- **Remove:** delete the files in [the list below](#what-the-mod-adds-to-the-game-folder), and `lazysf2.ini` if an old version left it there.
 
 **Windows 7 and 8** are best effort: we don't test the mod there, and we don't know if it works. Please [tell us](https://github.com/LazyWorksZA/lazy-sf2-patch/issues) whether it does.
 
