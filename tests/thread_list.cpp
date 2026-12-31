@@ -191,11 +191,42 @@ std::string describe_threads(const std::vector<ThreadInfo>& threads) {
     return text.empty() ? "none" : text;
 }
 
+ThreadWatch::ThreadWatch() {
+    pool_worker_start();  // starts a worker itself: before the first list, so that it is not reported
+    seen_ = list_threads();
+}
+
+std::vector<std::string> ThreadWatch::look() {
+    std::vector<std::string> lines;
+    for (const ThreadInfo& t : list_threads()) {
+        if (std::any_of(seen_.begin(), seen_.end(), [&](const ThreadInfo& s) { return s.id == t.id && s.created == t.created; })) continue;
+        seen_.push_back(t);
+        lines.push_back((threads_left({}, {t}).empty() ? "pool worker: " : "left behind: ") + describe_threads({t}));
+    }
+    return lines;
+}
+
+int watch_threads(unsigned seconds) {
+    ThreadWatch watch;
+    const ULONGLONG end = GetTickCount64() + seconds * 1000ull;
+    do {
+        Sleep(500);
+        for (const std::string& line : watch.look()) {
+            SYSTEMTIME now;
+            GetLocalTime(&now);
+            std::printf("%02d:%02d:%02d %s\n", now.wHour, now.wMinute, now.wSecond, line.c_str());
+        }
+    } while (GetTickCount64() < end);
+    std::printf("watched for %u s\n", seconds);
+    return 0;
+}
+
 /// <summary>What threads_left counts and what it leaves out, with real threads of this program and of the Windows thread pool.</summary>
 void thread_list_tests() {
     tprintf("thread list\n");
     HANDLE go = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     const auto before = list_threads();
+    ThreadWatch watch;
     expect(!before.empty() && threads_left(before, before).empty(), "thread list: the threads of before are not left behind");
     {
         std::thread own([&] { WaitForSingleObject(go, INFINITE); });
@@ -203,6 +234,15 @@ void thread_list_tests() {
         note("left: %s", describe_threads(left).c_str());
         expect(left.size() == 1 && left[0].id == GetThreadId(own.native_handle()), "thread list: a new thread of the program is left behind");
         expect(describe_threads(left).find("lazysf2-net-tests.exe+0x") != std::string::npos, "thread list: and its description names the module where it started");
+        const auto left_behind = [&] {  // Windows can start a pool worker of its own at any moment: those lines do not count
+            auto lines = watch.look();
+            std::erase_if(lines, [](const std::string& l) { return l.find("left behind") == std::string::npos; });
+            return lines;
+        };
+        const auto lines = left_behind();
+        expect(lines.size() == 1 && lines[0].find("lazysf2-net-tests.exe+0x") != std::string::npos,
+               "thread watch: a new thread of the program is reported as left behind, with its start");
+        expect(left_behind().empty(), "thread watch: and only once");
         SetEvent(go);
         own.join();
     }
@@ -221,6 +261,9 @@ void thread_list_tests() {
         const auto left = threads_left(earlier, now);
         note("left: %s", describe_threads(left).c_str());
         expect(shared.running == 8 && now.size() > earlier.size() && left.empty(), "thread list: new workers of the Windows thread pool are not");
+        const auto lines = watch.look();
+        expect(!lines.empty() && std::all_of(lines.begin(), lines.end(), [](const std::string& l) { return l.find("pool worker") != std::string::npos; }),
+               "thread watch: the workers of the Windows thread pool are reported as such");
         SetEvent(go);
         WaitForThreadpoolWorkCallbacks(work, FALSE);
         CloseThreadpoolWork(work);

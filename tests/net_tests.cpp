@@ -29590,7 +29590,8 @@ int usage() {
                 "  no argument: the groups run in several child processes at once; --serial: all in this process (as with --group);\n"
                 "  --group <text>: the groups whose name contains the text; --list: the groups; --jobs <n>: children at once (default 6);\n"
                 "  --resolve <map> <offset>...: the functions at the offsets of a crash report.\n"
-                "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n");
+                "  Old modes: latency simclock botloop fetch16 loadout route briefv2 perf lobby.\n"
+                "  watch <seconds>: runs no test, prints each thread that appears in this process.\n");
     return 2;
 }
 
@@ -29609,6 +29610,7 @@ int main(int argc, char** argv) {
             return a == "--child" ? run_child(argv[i + 1]) : fake_child(argv[i + 1]);
         }
         if (a == "--resolve" && i + 2 < argc) return resolve_offsets(argv[i + 1], argv + i + 2, argc - i - 2);
+        if (a == "watch" && has_next) return watch_threads(static_cast<unsigned>(std::atoi(argv[i + 1])));
         if (a == "--fake-run" && has_next) return run_parallel(1, LazyWorks::SF2Patch::text::utf8_to_wide(argv[i + 1]).c_str());
         if (a == "--jobs" && has_next) {
             jobs = static_cast<size_t>(std::atoi(argv[++i]));

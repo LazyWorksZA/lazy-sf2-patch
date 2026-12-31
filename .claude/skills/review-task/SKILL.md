@@ -22,6 +22,7 @@ The evidence files go at the end of the package: output, not claims. It is compl
 - **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
 - **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line, and the whole run of each net test group with new checks (`--group`), to its `ALL PASSED`.
 - **Checks that never failed:** the package lists them itself, from the red and green runs. Make each new one fail, or say in the brief why it cannot, before the review.
+- **Long proof** (many repeated runs): run it after the review, when no Critical or Important is left. A later change to the code it proves starts it again. Give its result with the report to the owner.
 - **Lists:** the search output for each class, vtable or module that the change lists.
 - **Live:** the folder of each flight, and what the flight did not show.
 

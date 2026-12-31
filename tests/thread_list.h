@@ -20,3 +20,16 @@ std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, cons
 
 /// <summary>Each thread's id and the module+0xoffset where it started, for a note.</summary>
 std::string describe_threads(const std::vector<ThreadInfo>& threads);
+
+/// <summary>Reports the threads that appear in this process, one line for each: "left behind" when threads_left counts it, else "pool worker".</summary>
+class ThreadWatch {
+public:
+    ThreadWatch();
+    std::vector<std::string> look();  // the threads that are new since the last look
+
+private:
+    std::vector<ThreadInfo> seen_;
+};
+
+/// <summary>The control for a check that sees something foreign: this program runs nothing of ours for the given seconds and prints each new thread with the time.</summary>
+int watch_threads(unsigned seconds);
