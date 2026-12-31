@@ -16,7 +16,7 @@ These are quality-of-life mods for **Strike Fighters 2**, the merged install wit
 - **Installer:** a normal MSI wizard (license and third-party notices included) that copies one DLL into the game folder and turns on the Tacview add-on. It adds one Start-menu entry, **Lazy SF2 Patch**, to choose the game folder if the installer did not find it. Uninstall it from *Installed apps*.
 - **Coming: multiplayer.** Co-op single missions over the network, with a lobby, a shared briefing and seats in any friendly flight. It is in test as the 1.3.0 alphas (pre-releases on the [Releases](../../releases) page). See `docs/SF2 Network Layer — Claude Code Brief.md`.
 
-> **Status:** 1.2.5 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
+> **Status:** 1.2.6 is the current release. Multiplayer is in alpha test (1.3.0 alphas); every pilot in a session needs the same alpha build.
 
 This project is not affiliated with or endorsed by Third Wire Productions. It contains no ThirdWire code or game data, and you need your own copy of the game.
 
@@ -92,6 +92,7 @@ The release notes also list each file's SHA-256.
 - Draw Range (Stock, Far, Max): towns, trees and placed objects stay visible further, with more of the theatre's buildings loaded around the view; the Graphics page scrolls to make room for it (1.2.3).
 - Tacview: ground units, ships and placed targets show Tacview's own 3D models, with a table you can extend (1.2.4).
 - Aircraft Draw Range and Smart Scaling: other aircraft drawn out to 40 km, and distant aircraft drawn larger (Sanpat v2); the Gameplay page scrolls too (1.2.5).
+- Manual install: a zip with the mod's files on every release, for players who do not use the installer (1.2.6).
 
 **Now: multiplayer** (the [network brief](docs/SF2%20Network%20Layer%20%E2%80%94%20Claude%20Code%20Brief.md))
 

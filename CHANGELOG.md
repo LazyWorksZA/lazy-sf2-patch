@@ -5,8 +5,10 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 
 ## Unreleased
 
+## 1.2.6 (2027-01-01)
+
 - **Manual install:** each release now has `Lazy-SF2-Patch-<version>-Manual.zip`, with the mod's files to extract into the game folder and a README for installing, updating and removing by hand. It replaces the separate `winmm.dll` download. The installer can take over a manual install, and its uninstall then removes all the files.
-- **The installer needs Windows 10 or later.** Older versions use the manual install. The mod's DLL no longer needs two Windows functions that Windows 7 does not have. Windows 7 is best effort and untested: please report whether the mod works there.
+- **The installer needs Windows 10 or later.** Older versions use the manual install. The mod's DLL no longer needs a Windows function that Windows 7 does not have. Windows 7 is best effort and untested: please report whether the mod works there.
 
 ## 1.2.5 (2026-12-13)
 
