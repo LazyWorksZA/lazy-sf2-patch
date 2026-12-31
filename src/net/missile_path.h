@@ -296,7 +296,8 @@ public:
 
 private:
     void predict(double now, double pos[3], double vel[3]) const {
-        const double age = now > newest_.t ? now - newest_.t : 0.0;
+        // Under 0 when this PC's clock is behind the host's. Far under 0 the host's clock went back.
+        const double age = path_ahead(newest_.t, now) ? 0.0 : now - newest_.t;
         const double h = age < kPathAccelFor ? age : kPathAccelFor;
         for (int i = 0; i < 3; ++i) {
             vel[i] = newest_.vel[i] + accel_[i] * h;

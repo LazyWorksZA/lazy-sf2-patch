@@ -7448,6 +7448,14 @@ struct FakeHost {
     std::vector<double> frame_wall;                  // wall time of each of those (seconds since the host started)
     std::vector<double> frame_host_time;             // the exact host time each of those was flown to (its ms stamp is this, rounded)
     double pump_prev = -1, max_pump_gap = 0, max_pump_gap_at = 0;
+    // If set, the frames leave this long (s) before the first client sends its States, which have the same rate. How far the
+    // client's prediction is off after a turn depends on it (10 to 17 m on `breaks`), and else the time of the connect sets it.
+    double frame_lead = 0;
+    double client_lag = 0;      // s that client holds what it sends
+    std::vector<double> sent_at;  // when it sent each of `states`, by their arrival: its own clock can be 25 ms off on a busy PC
+    double states_at = -1;      // a time on the 50 ms grid of those
+    long long frame_no = -1;
+    static constexpr double kFramePeriod = 1.0 / kSendHz;
     bool answer_hello = true, send_jet = false;  // send_jet: the host's jet, in the PeerFrames (v10)
     bot::Flight* flight = nullptr;  // if set, the host's jet flies this (started at host time 1000), not fh_jet's line
     bool welcomed = false, got_hello = false, got_disconnect = false;
@@ -7502,6 +7510,27 @@ struct FakeHost {
         peers.leave(slot, gen, kPeerLeftRemoved);
         welcomed = false;
     }
+    bool frame_due(double now) {
+        if (frame_lead <= 0 || states_at < 0) return tick.due(now);
+        const long long no = static_cast<long long>(std::floor((now - states_at + frame_lead) / kFramePeriod));
+        const bool due = frame_no >= 0 && no != frame_no;
+        frame_no = no;
+        return due;
+    }
+    /// How late (s) the PC made a frame or a State between two host times, against their grids: at most this.
+    double late_by(double from, double to) const {
+        if (states_at < 0) return to - from;
+        double most = 0, prev = 0;
+        const auto look = [&](double t, double grid) {
+            if (t >= from && prev <= to) most = (std::max)(most, t - prev - kFramePeriod);  // also a gap over all of it
+            if (t >= from && t <= to) most = (std::max)(most, std::fabs(std::remainder(t - grid, kFramePeriod)));
+            prev = t;
+        };
+        for (const double t : frame_host_time) look(t, states_at - frame_lead);
+        prev = 0;
+        for (const double t : sent_at) look(t, states_at);
+        return most;
+    }
     void pump() {  // one host step: drains at most 8 x 32 events, as host.cpp does
         const double wall_now = ClientCore::wall_now() - t0;
         if (pump_prev >= 0 && wall_now - pump_prev > max_pump_gap) {
@@ -7517,7 +7546,7 @@ struct FakeHost {
             for (size_t i = 0; i < n; ++i) handle(ev[i]);
         }
         const double now = time();
-        if (peers.count() > 0 && tick.due(now)) {
+        if (peers.count() > 0 && frame_due(now)) {
             if (send_jet) {
                 const JetFrame jf = frame_pack(host_jet(++seq, now), JetAnimMsg{});
                 if (keep_frames) {
@@ -7545,6 +7574,12 @@ struct FakeHost {
                 JetFrame f{};
                 if (decode(e.data, e.len, f) != Status::Ok || !peers.welcomed(e.slot)) return;
                 states.push_back(state_from_frame(f, f.seq, time()));
+                sent_at.push_back(time() - client_lag);
+                if (states.size() <= 20) {  // the earliest of a few: a State can be late, not early
+                    const double t = sent_at.back();
+                    if (states_at < 0) states_at = t;
+                    states_at += (std::min)(0.0, std::remainder(t - states_at, kFramePeriod));
+                }
                 peers.queue_frame(e.slot, f);
                 return;
             }
@@ -8809,6 +8844,15 @@ void bot_formation_logic_tests() {
     }
 }
 
+/// <summary>While it lives, busy programs of normal priority do not make this process wait for a CPU.</summary>
+struct HighPriority {
+    const DWORD before = GetPriorityClass(GetCurrentProcess());
+    HighPriority() { SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS); }
+    ~HighPriority() { SetPriorityClass(GetCurrentProcess(), before); }
+    HighPriority(const HighPriority&) = delete;
+    HighPriority& operator=(const HighPriority&) = delete;
+};
+
 struct FhBotRun {
     bot::BotResult res;
     double secs = 0;
@@ -8999,17 +9043,11 @@ void host_batches_one_datagram_per_client_per_tick() {
 // bot's States against the host's true path plus the offset.
 void bot_formation_tests() {
     tprintf("bot: formation on the host's jet, --lag 150\n");
+    const HighPriority priority;
     for (int k = 0; k < 2; ++k) {
         const bot::Script hs = k == 0 ? bot::Script::Breaks : bot::Script::Straight;
         const double bound = k == 0 ? 15.0 : 3.0, duration = k == 0 ? 11.0 : 4.0;
-        FakeHost h;
-        h.send_jet = true;
-        h.keep_frames = true;
         const double spawn[3] = {500.0, -300.0, 1200.0};
-        bot::Flight fly;
-        fly.start(hs, spawn, kFhHeading, 1000.0);
-        h.flight = &fly;
-        if (!h.start()) return expect(false, "host core running");
         bot::BotConfig cfg;
         cfg.password = kTestPassword;
         cfg.script = bot::Script::Formation;
@@ -9017,15 +9055,50 @@ void bot_formation_tests() {
         cfg.duration = duration;
         cfg.lag_ms = 150.0;
         cfg.log_remote = true;
-        const FhBotRun r = fh_run_bot(h, cfg, [] {});
+        // Breaks measures one reversal. If the PC was late then, that run says nothing: it flies again, at most twice.
+        // Only what is sent up to 0.45 s after the reversal changes the p95, and one frame or State 25 ms late by at most 2 m.
+        constexpr double kLate = 0.015;
+        constexpr int kTries = 3;
+        std::unique_ptr<FakeHost> owned;
+        bot::Flight fly;
+        FhBotRun r;
+        double late = 0, worst_late = 0;
+        for (int tries = 1; tries <= kTries; ++tries) {
+            owned = std::make_unique<FakeHost>();
+            owned->send_jet = true;
+            owned->keep_frames = true;
+            owned->client_lag = cfg.lag_ms * 0.001;
+            if (k == 0) owned->frame_lead = 0.020;
+            fly.start(hs, spawn, kFhHeading, 1000.0);
+            owned->flight = &fly;
+            if (!owned->start()) return expect(false, "host core running");
+            r = fh_run_bot(*owned, cfg, [] {});
+            const std::vector<StateMsg>& sent = owned->states;
+            const bool in_order = std::adjacent_find(sent.begin(), sent.end(), [](const StateMsg& a, const StateMsg& b) {
+                                      return a.game_time >= b.game_time;
+                                  }) == sent.end();
+            expect(r.res.code == 0 && owned->byes.size() == 1 && in_order, "the bot flies its time, exits 0 and says Bye");
+            if (k == 1) break;
+            const double reversal = 1000.0 + bot::kBreakPeriod;
+            late = owned->late_by(reversal - 0.05, reversal + 0.45);
+            worst_late = (std::max)(worst_late, late);
+            tprintf("    host breaks, try %d: at the reversal a frame or State was %.1f ms late at most\n", tries, late * 1000.0);
+            if (late <= kLate) break;
+            owned->core.stop();
+        }
+        if (late > kLate) {
+            char what[200];
+            std::snprintf(what, sizeof(what), "breaks: not measured: a frame or State was over %.0f ms late at the reversal in each of %d tries (up to %.0f ms): a stall of the PC, or slow code",
+                          kLate * 1000.0, kTries, worst_late * 1000.0);
+            expect(false, what);
+            continue;
+        }
+        FakeHost& h = *owned;
         bot::Flight truth;
         truth.start(hs, spawn, kFhHeading, 1000.0);
         std::vector<double> err, verr, vex, vey;
         const double skip = h.states.empty() ? 0.0 : h.states.front().game_time + 1.0;  // the join
-        bool mono = true;
-        for (size_t i = 0; i < h.states.size(); ++i) {
-            const StateMsg& s = h.states[i];
-            if (i > 0 && !(s.game_time > h.states[i - 1].game_time)) mono = false;
+        for (const StateMsg& s : h.states) {
             if (s.game_time < skip || s.game_time < truth.time()) continue;
             truth.advance_to(s.game_time);
             const bot::Flight::Sample t = truth.sample();
@@ -9097,7 +9170,6 @@ void bot_formation_tests() {
                     bot::script_name(hs), err.size(), p50, p95, mx, r.res.formation_p50, r.res.formation_p95,
                     r.res.formation_n, r.res.best_rtt * 1000.0, r.res.host_age_p90 * 1000.0, r.res.host_states, h.seq);
         char what[200];
-        expect(r.res.code == 0 && h.byes.size() == 1 && mono, "the bot flies its time, exits 0 and says Bye");
         std::snprintf(what, sizeof(what), "%s: the bot's States sit at the host's position + offset, p95 %.2f m <= %.0f m",
                       bot::script_name(hs), p95, bound);
         expect(err.size() > duration * 20 * 0.6 && p95 <= bound, what);
@@ -19251,6 +19323,37 @@ void missile_path_ahead_tests() {
     expect(relay->take(2, 10.2, nullptr, out) == 0, "missile path relay: a state far ahead of the clock does not go on");
 }
 
+// On a LAN a state can be newer than this PC's idea of the host's time.
+void missile_path_clock_behind_tests() {
+    double worst[2] = {};
+    for (const bool turns : {false, true}) {
+        MissileTruth sender{0.0, turns ? 1e9 : 0.0}, real = sender;
+        MissilePath path;
+        double p[3] = {1000.0, 2000.0, 3000.0}, v[3], next = 0.02;
+        for (double t = 0.02; t < 5.0; t += 1.0 / 120.0) {
+            const double now = t - 0.01;
+            for (; next <= t; next += 0.1) {
+                sender.advance_to(next);
+                path.push(sender.state(), now);
+            }
+            real.advance_to(now);
+            path.step(now, 1.0 / 120.0, p, p, v);
+            if (t < 0.5) continue;
+            worst[turns] = (std::max)(worst[turns], std::hypot(p[0] - real.pos[0], p[1] - real.pos[1], p[2] - real.pos[2]));
+        }
+    }
+    tprintf("    clock 10 ms behind: straight %.2f m, steady 20 g turn %.2f m\n", worst[0], worst[1]);
+    expect(worst[0] < 0.1, "missile path: with this PC's clock behind the host's, the copy is on the real path in straight flight");
+    expect(worst[1] < 0.5, "missile path: ... and in a steady 20 g turn");
+    MissilePath path;
+    const double own[3] = {};
+    double p[3], v[3];
+    path.push({10.0, {0, 9000.0, 0}, {0, 900.0, 0}}, 10.0);
+    path.step(10.0, 0.0, own, p, v);
+    path.step(5.0, 0.0, own, p, v);
+    expect(std::fabs(p[1] - 9000.0) < 0.01, "missile path: when the host's clock goes back, the copy does not fly back along the path");
+}
+
 // What a joined PC sends for five missiles, taken by the host: it flies four of them.
 void missile_path_host_tests() {
     LaunchFlyers f;
@@ -20086,6 +20189,7 @@ void missile_path_tests() {
     missile_path_traffic_tests();
     missile_path_off_tests();
     missile_path_ahead_tests();
+    missile_path_clock_behind_tests();
     missile_path_host_tests();
     missile_path_copy_tests();
     missile_path_silence_tests();
