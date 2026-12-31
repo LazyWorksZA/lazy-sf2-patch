@@ -68,10 +68,56 @@ std::string memory_place(std::uintptr_t address) {
     return out;
 }
 
+/// <summary>Addresses as a 32-bit process sees them.</summary>
+struct Range {
+    std::uintptr_t base = 0, size = 0;
+    bool has(std::uintptr_t a) const { return a >= base && a - base < size; }
+};
+
+/// <summary>The 64-bit ntdll in this 32-bit process, from the 64-bit loader's list, where it comes after the program. Empty if it was not found.
+/// The start address of a 64-bit thread is cut to its lower half here, so the base is too.</summary>
+Range ntdll64() {
+    static const Range range = [] {
+        struct ProcessBasicInformation64 { std::uint64_t status, peb, affinity, priority, id, parent; };
+        using Query = LONG(NTAPI*)(HANDLE, int, void*, ULONG, ULONG*);
+        using Read = LONG(NTAPI*)(HANDLE, std::uint64_t address, void*, std::uint64_t size, std::uint64_t* got);
+        const HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        const auto query = reinterpret_cast<Query>(GetProcAddress(ntdll, "NtWow64QueryInformationProcess64"));
+        const auto read = reinterpret_cast<Read>(GetProcAddress(ntdll, "NtWow64ReadVirtualMemory64"));
+        ProcessBasicInformation64 info{};
+        struct Process {  // the read refuses the pseudo handle of GetCurrentProcess
+            HANDLE h = OpenProcess(PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, GetCurrentProcessId());
+            ~Process() { if (h) CloseHandle(h); }
+        } process;
+        if (!query || !read || query(process.h, 0, &info, sizeof(info), nullptr) < 0) return Range{};
+        const auto value = [&](std::uint64_t address) {
+            std::uint64_t v = 0;
+            return address && read(process.h, address, &v, sizeof(v), nullptr) >= 0 ? v : 0;
+        };
+        const std::uint64_t loader = value(info.peb + 0x18), program = value(loader ? loader + 0x10 : 0), entry = value(program);
+        const std::uint64_t base = value(entry ? entry + 0x30 : 0), size = value(entry ? entry + 0x40 : 0), name = value(entry ? entry + 0x60 : 0);
+        wchar_t text[10] = {};
+        if (!base || !name || read(process.h, name, text, 9 * sizeof(wchar_t), nullptr) < 0 || _wcsicmp(text, L"ntdll.dll") != 0) return Range{};
+        return Range{static_cast<std::uintptr_t>(base), static_cast<std::uintptr_t>(size & 0xFFFFFFFF)};
+    }();
+    return range;
+}
+
+/// <summary>True for a start in the 64-bit ntdll, unless a 32-bit module is or was at that address.</summary>
+bool in_ntdll64(std::uintptr_t address) {
+    HMODULE m = nullptr;
+    return ntdll64().has(address) && unloaded_place(address).empty() &&
+           !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(address), &m);
+}
+
 /// <summary>module+0xoffset, or what is known of the address when no module is loaded there (any more).</summary>
 std::string place_of(std::uintptr_t address) {
     char text[MAX_PATH + 32], path[MAX_PATH] = {};
     HMODULE m = nullptr;
+    if (in_ntdll64(address)) {
+        std::snprintf(text, sizeof(text), "64-bit ntdll.dll+0x%X", static_cast<unsigned>(address - ntdll64().base));
+        return text;
+    }
     if (address && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
                                       reinterpret_cast<LPCSTR>(address), &m) && GetModuleFileNameA(m, path, MAX_PATH)) {
         const char* slash = std::strrchr(path, '\\');
@@ -130,7 +176,7 @@ std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, cons
     std::vector<ThreadInfo> left;
     for (const ThreadInfo& t : now) {
         const bool was_there = std::any_of(before.begin(), before.end(), [&](const ThreadInfo& b) { return b.id == t.id && b.created == t.created; });
-        const bool pool_worker = pool && t.start == pool;
+        const bool pool_worker = (pool && t.start == pool) || in_ntdll64(t.start);
         if (!was_there && !pool_worker) left.push_back(t);
     }
     return left;
@@ -200,6 +246,25 @@ void thread_list_tests() {
         note("%s", text.c_str());
         expect(start && text.find("LazySF2NetLifeTest.dll+0x") != std::string::npos && text.find("unloaded") != std::string::npos,
                "thread list: a start in a DLL that is unloaded names that DLL");
+    }
+    {  // the size is checked against the file, which a 32-bit process reaches as Sysnative
+        const Range range = ntdll64();
+        wchar_t windows[MAX_PATH] = {};
+        GetWindowsDirectoryW(windows, MAX_PATH);
+        unsigned char head[4096] = {};
+        DWORD got = 0;
+        HANDLE f = CreateFileW((std::wstring(windows) + L"\\Sysnative\\ntdll.dll").c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (f != INVALID_HANDLE_VALUE) {
+            ReadFile(f, head, sizeof(head), &got, nullptr);
+            CloseHandle(f);
+        }
+        const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(head + reinterpret_cast<const IMAGE_DOS_HEADER*>(head)->e_lfanew);
+        expect(got == sizeof(head) && range.size && range.size == nt->OptionalHeader.SizeOfImage, "thread list: the 64-bit ntdll of this process is found");
+        const ThreadInfo worker{104, 10, range.base + 0x1000}, after{105, 11, range.base + range.size};
+        note("%s; %s", describe_threads({worker}).c_str(), describe_threads({after}).c_str());
+        expect(range.size && threads_left({}, {worker}).empty() && describe_threads({worker}).find("64-bit ntdll.dll+0x1000") != std::string::npos,
+               "thread list: a thread that started in the 64-bit ntdll is not left behind, it is a worker of Windows' other pool");
+        expect(range.size && threads_left({}, {after}).size() == 1, "thread list: one that started just after it is");
     }
     const ThreadInfo old{100, 5, 0x1000};
     expect(threads_left({old}, {{100, 6, 0x1000}}).size() == 1, "thread list: a new thread with the id of an old one is left behind");
