@@ -7,7 +7,6 @@
 #include <cstdint>
 
 #include "hooks/replay_math.h"
-#include "net/ai_launch_logic.h"
 #include "net/hit_logic.h"
 #include "net/world_proto.h"
 
@@ -17,8 +16,6 @@ struct LaunchId {
     uint16_t peer = 0, seq = 0;  // WeaponLaunchMsg's
     bool operator==(const LaunchId&) const = default;
 };
-
-inline bool launch_end_sent(bool guided, int data_type) { return guided && data_type != kCruiseDataType; }
 
 /// <summary>The peer that flies the real missile, as the host decides it. target_client_slot: the client whose jet is
 /// the target, -1 none.</summary>
@@ -44,7 +41,6 @@ enum class LaunchSource : uint8_t { OwnHost, OwnClient, Ai, ReleasedForUs, Repla
 enum class MissileSide : uint8_t { None, Fly, Copy };
 struct LaunchFacts {
     bool guided = false;
-    int data_type = 0;
     bool sent = true;                  // Own*: the launch went out
     bool target_is_client_jet = false; // OwnHost
     bool pilot_decides = false;        // OwnClient: launch_pilot_decides
@@ -53,10 +49,10 @@ struct LaunchFacts {
     bool host = false;                 // Replayed
     uint16_t flyer = 0;                // Replayed, on the host: launch_flyer
 };
-/// <summary>Whether this PC flies a launch's real missile, shows a copy of it, or leaves it alone (a bomb, a cruise
-/// missile, an own launch that did not go out).</summary>
+/// <summary>Whether this PC flies a launch's real missile, shows a copy of it, or leaves it alone (a bomb, an own
+/// launch that did not go out).</summary>
 inline MissileSide launch_side(LaunchSource source, const LaunchFacts& f) {
-    if (!launch_end_sent(f.guided, f.data_type)) return MissileSide::None;
+    if (!f.guided) return MissileSide::None;
     bool fly = true;  // ReleasedForUs
     switch (source) {
         case LaunchSource::OwnHost:
@@ -75,17 +71,15 @@ inline MissileSide launch_side(LaunchSource source, const LaunchFacts& f) {
     return fly ? MissileSide::Fly : MissileSide::Copy;
 }
 
-/// <summary>The host's record of who flies each launch: the newest kEndLaunches.</summary>
+/// <summary>The host's record of who flies each launch. When full, the oldest that is over makes room: a cruise missile
+/// can fly for 990 s. Only when all kEndLaunches still fly, the oldest goes.</summary>
 class LaunchFlyers {
 public:
     /// <summary>A launch noted again (a new pilot in the slot restarts its numbers) replaces the old one.</summary>
     void note(LaunchId id, uint16_t flyer) {
         Entry* e = find(id);
-        if (!e) {
-            e = &entries_[next_];
-            next_ = (next_ + 1) % kEndLaunches;
-        }
-        *e = {id, flyer, true, false};
+        if (!e) e = &room();
+        *e = {id, flyer, true, false, ++stamp_};
     }
     /// <summary>Whether that peer flies the launch's real missile, which has not ended.</summary>
     EndVerdict flies(LaunchId id, uint16_t from) {
@@ -113,14 +107,23 @@ private:
         LaunchId id;
         uint16_t flyer = kNoFlyer;
         bool used = false, ended = false;
+        uint32_t stamp = 0;
     };
     Entry* find(LaunchId id) {
         for (Entry& e : entries_)
             if (e.used && e.id == id) return &e;
         return nullptr;
     }
+    /// <summary>A free entry (its stamp is 0), else the oldest that is over, else the oldest.</summary>
+    Entry& room() {
+        const auto flying = [](const Entry& e) { return e.used && !e.ended && e.flyer != kNoFlyer; };
+        Entry* best = &entries_[0];
+        for (Entry& e : entries_)
+            if (flying(e) != flying(*best) ? flying(*best) : e.stamp < best->stamp) best = &e;
+        return *best;
+    }
     Entry entries_[kEndLaunches];
-    int next_ = 0;
+    uint32_t stamp_ = 0;
 };
 
 /// <summary>A real missile this PC flies, as last read.</summary>
@@ -556,6 +559,12 @@ private:
     Item items_[kCap];
     size_t n_ = 0;
 };
+
+/// <summary>The host: a missile it flies itself ended.</summary>
+inline void host_own_end(LaunchId id, LaunchFlyers& flyers, PathRelay& relay) {
+    flyers.take(id, 0);
+    relay.drop(id);
+}
 
 /// <summary>A copy of another PC's missile that this PC shows.</summary>
 struct MissileCopy {

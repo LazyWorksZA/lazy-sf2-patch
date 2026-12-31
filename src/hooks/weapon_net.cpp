@@ -570,7 +570,7 @@ void send_ai_launch(const Released& r, void* missile) {
                           set_int(static_cast<BYTE*>(missile) + kMisNoDamage, 1);
     if (harmless) hits_note_ai_missile(at, m);
     const net::MissileSide side =
-        net::launch_side(net::LaunchSource::Ai, {.guided = r.guided, .data_type = in.data_type, .harmless = harmless});
+        net::launch_side(net::LaunchSource::Ai, {.guided = r.guided, .harmless = harmless});
     if (side != net::MissileSide::None)
         missile_end_note_flyer({0, m.seq}, static_cast<uint16_t>(harmless ? at + 1 : 0));
     missile_end_note(side, missile, {0, m.seq}, {m.target_kind, m.target_a, m.target_b});
@@ -684,10 +684,7 @@ void weapons_on_release(void* missile) {
         if (!p.unguided && net::needs_radar(guidance_type(static_cast<uint32_t>(p.weapon))))
             radar_missile_note(missile, r.name);
         if (!p.unguided)
-            missile_end_note(net::launch_side(net::LaunchSource::ReleasedForUs,
-                                              {.guided = r.guided,
-                                               .data_type = data_type_of(static_cast<uint32_t>(p.weapon))}),
-                             missile, {p.msg.peer, p.msg.seq}, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
+            missile_end_note(net::launch_side(net::LaunchSource::ReleasedForUs, {.guided = r.guided}), missile, {p.msg.peer, p.msg.seq}, {p.msg.target_kind, p.msg.target_a, p.msg.target_b});
         return;
     }
     Outgoing o;
@@ -720,7 +717,6 @@ void weapons_on_release(void* missile) {
     const net::MissileSide side = net::launch_side(
         host ? net::LaunchSource::OwnHost : net::LaunchSource::OwnClient,
         {.guided = r.guided,
-         .data_type = data_type_of(uwid),
          .sent = ok,
          .target_is_client_jet = at >= 0,
          .pilot_decides = decides});
@@ -820,7 +816,7 @@ void show_ai_launch(const net::WeaponLaunchMsg& m, double host_now) {
     const int sp = spawn_missile(s, ao, mo, &made);
     if (sp == 0)
         missile_end_note(net::launch_side(net::LaunchSource::AiShown,
-                                          {.guided = guided, .data_type = data_type_of(s.weapon), .live = s.live}),
+                                          {.guided = guided, .live = s.live}),
                          made, {m.peer, m.seq}, {m.target_kind, m.target_a, m.target_b});
     if (sp == 0 && s.live) {
         hits_note_ai_missile(-1, m);
@@ -906,7 +902,6 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now, const net::La
             missile_end_note(
                 net::launch_side(net::LaunchSource::Replayed,
                                  {.guided = guided,
-                                  .data_type = s.data_type,
                                   .live = plan.live,
                                   .host = host,
                                   .flyer = decision.flyer}),
@@ -946,7 +941,7 @@ net::LaunchDecision weapons_decide_launch(const net::WeaponLaunchMsg& m) {
     uint32_t tid = 0xffffffffu;
     const void* target = m.target_kind ? world_object_of_key(m.target_kind, m.target_a, m.target_b, &tid) : nullptr;
     const net::LaunchDecision d = net::decide_launch(m, known_guidance(weapon), launch_target(target, tid));
-    if (weapon >= 0 && net::launch_end_sent(d.guided, data_type_of(static_cast<uint32_t>(weapon))))
+    if (d.guided)
         missile_end_note_flyer({m.peer, m.seq}, d.flyer);
     log_held_back(m, d);
     return d;
