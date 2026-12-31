@@ -9173,6 +9173,10 @@ void bot_formation_tests() {
         std::snprintf(what, sizeof(what), "%s: the bot's States sit at the host's position + offset, p95 %.2f m <= %.0f m",
                       bot::script_name(hs), p95, bound);
         expect(err.size() > duration * 20 * 0.6 && p95 <= bound, what);
+        if (k == 0) {  // the p95 is the reversal; this is the steady turns
+            std::snprintf(what, sizeof(what), "breaks: in the steady turns they sit there too, p50 %.2f m <= 3 m", p50);
+            expect(p50 <= 3.0, what);
+        }
         std::snprintf(what, sizeof(what), "%s: the bot's velocity is the formation point's (p50 %.1f, p95 %.1f m/s <= %.1f; "
                       "the host sends body rates)", bot::script_name(hs), pct(verr, 0.5), pct(verr, 0.95), vbound);
         expect(pct(verr, 0.95) <= vbound, what);
