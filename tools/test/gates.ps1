@@ -5,7 +5,7 @@
 .DESCRIPTION
   Expects build\Release (run .\build.ps1 first), except with -SkipSlow. Every check runs, also after a failure. Each prints one
   line (name, ok or FAILED, seconds); the output of a failed check follows its line. The checks: no real user path in a tracked
-  text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, botflight-lib, project-objects, the self-test of net-tests-loop) in tools\test, the imports of the netcode DLL and winmm.dll, winmm.dll taking nothing from the
+  text file, tracked text files are valid UTF-8, the Python tests and the PowerShell tests (game-state, botflight-lib, project-objects, the self-test of net-tests-loop) in tools\test, the imports of the netcode DLL and winmm.dll, no shipped DLL importing what Windows 7 does not have, the manual install zip, winmm.dll taking nothing from the
   multiplayer objects, lazysf2-net-tests and the installer helper tests.
   The tests of the tools get a temp folder with a long path, under another name of it, as on CI.
 
@@ -84,6 +84,11 @@ try {
         $env:TEMP, $env:TMP = $temp   # the build tools and the net tests get the normal one
         Invoke-Check 'imports of the netcode DLL' { & $pwsh -NoProfile -File $imports (Join-Path $release 'net\LazySF2PatchNet.dll') }
         Invoke-Check 'imports of winmm.dll' { & $pwsh -NoProfile -File $imports (Join-Path $release 'winmm.dll') -Forbid ws2_32.dll }
+        Invoke-Check 'imports against Windows 7' {
+            & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'check-win7-imports.ps1') (Join-Path $release 'winmm.dll') `
+                (Join-Path $release 'LazySF2PatchTacview.dll') (Join-Path $release 'net\LazySF2PatchNet.dll')
+        }
+        Invoke-Check 'manual install zip' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_manual_zip.ps1') }
         Invoke-Check 'winmm without multiplayer' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'netdll-undefined.ps1') }
         Push-Location $release
         try {

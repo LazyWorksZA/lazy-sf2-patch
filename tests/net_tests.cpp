@@ -29159,6 +29159,7 @@ void runner_logic_tests();         // runner_tests.cpp
 void thread_list_tests();          // thread_list.cpp
 void aimed_gun_tests();            // aimed_gun_tests.cpp
 void flak_tests();                 // flak_tests.cpp
+void win7_import_tests();          // win7_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
 
 constexpr unsigned kAlone = 1;  // runs by itself after the parallel part: its checks are about timing
@@ -29324,6 +29325,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_mirror_tests, 1, 0),
     LZ_GROUP(aimed_gun_tests, 2, 0),
     LZ_GROUP(flak_tests, 3, 0),
+    LZ_GROUP(win7_import_tests, 1, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(hit_call_tests, 1, 0),
     LZ_GROUP(placed_key_tests, 1, 0),

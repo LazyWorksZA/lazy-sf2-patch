@@ -54,6 +54,8 @@ The test project is only for development: it is not published or shipped.
 - **Three DLLs:** `winmm.dll` (the proxy and all single-player features), `LazySF2PatchNet.dll` (all of multiplayer, ENet and ws2_32) and `LazySF2PatchTacview.dll` (the recorder, no hooks). They share no state (one export excepted, see `docs/agents/build.md`). Keep multiplayer code, ENet and ws2_32 out of `winmm.dll`, and hook a target from one DLL only; the gates check it.
 - **Runtime log:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when that is not writable. Use it to check that hooks were installed and what they did.
 - **`LAZYSF2_DISABLE=1`** runs the mod as a pure pass-through proxy; the netcode DLL then hooks and mounts nothing either.
+- **Windows 7 (best effort, untested):** every shipped DLL has `${LAZYSF2_WIN7_SOURCES}` in its target, and the gates check it (see `docs/agents/build.md`).
+- **A file that the mod adds to the game folder** goes in two lists: `$ManagedFiles` in `scripts/common.ps1` and `ManagedFiles` in `ModInstaller.cs`. The manual install zip needs it too (`installer/build-manual-zip.ps1`).
 
 ## Reference by area
 

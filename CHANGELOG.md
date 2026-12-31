@@ -41,6 +41,8 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **A joined pilot's laser or TV guided bomb now has the blast of the host's own.** At Weapon Effectiveness 0 and 1, a guided bomb that a joined pilot drops on a locked AI aircraft, vehicle or ship has the same blast as one the host drops with that setting (before, it was smaller).
 - **A guided missile that switches targets now does its damage.** A pilot's missile can pick another target in flight. Its hit now counts on the new target too, and the kill is credited to the pilot who fired it.
 - **Bombs and rockets of other pilots follow the real path.** A bomb another pilot dropped no longer lands long on your screen when the news of it arrives late: it starts with the position, the fall and the speed the real one has by then. It also keeps the small random scatter of the real release, so a rocket salvo flies the same pattern on every PC. Damage is still decided on the PC that fired. Guided weapons are unchanged.
+- **Manual install** (also in 1.2.6, see below). The zip for this version also has the multiplayer and Tacview files. For multiplayer you add one line to `StrikeFighters2.ini`; the README in the zip has the steps. It replaces the separate DLL downloads.
+- **No DLL of the mod needs a function that Windows 7 does not have** (for `winmm.dll` also in 1.2.6). Windows 7 is best effort and untested.
 
 ## 1.3.0-alpha
 
@@ -178,6 +180,11 @@ Newest first. Each release is tagged `vX.Y.Z`; its files are on the GitHub Relea
 - **Network: one message per jet per tick.** A player's jet now travels as one 54-byte message (position to 4 mm, velocity, attitude, rates, control inputs and the pilot's look) from the sim step, instead of a 78-byte State plus a separate 22-byte animation message on its own timer. The host's old State relay is gone: every jet travels in this message.
 - **`lazysf2-net-tests` names its failures.** A failed check prints one `[FAIL]` line with its text, test group, source line and the seconds since the run started, and the end of the run lists every failed check before `FAILED (n)`. The timing-sensitive tests (session rates, the formation velocity statistic, the silence and timeout windows, the sealed, junk and forged datagram sets) record their context (measured value against bound, sample counts, wall time per phase, the longest stall between steps or packets, ports and whether a client port was reused) and print it when a check in their group fails, or always with `LAZYSF2_TEST_VERBOSE=1`. A shared setup step that fails (the password handshake of the encryption tests) is logged once as `[ROOT]`, and later failures say they came after it. `tools	est
 et-tests-loop.ps1 [-Runs N] [-Out DIR]` runs the tests N times (default 20), keeps the output of each failing run, and prints which checks failed and how often.
+
+## 1.2.6 (2027-01-01)
+
+- **Manual install:** each release now has `Lazy-SF2-Patch-<version>-Manual.zip`, with the mod's files to extract into the game folder and a README for installing, updating and removing by hand. It replaces the separate `winmm.dll` download. The installer can take over a manual install, and its uninstall then removes all the files.
+- **The installer needs Windows 10 or later.** Older versions use the manual install. The mod's DLL no longer needs a Windows function that Windows 7 does not have. Windows 7 is best effort and untested: please report whether the mod works there.
 
 ## 1.2.5 (2026-12-13)
 

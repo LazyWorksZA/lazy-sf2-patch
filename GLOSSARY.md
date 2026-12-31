@@ -35,3 +35,7 @@ _Avoid_: friendly side, enemy side (each pilot's own side is friendly to them)
 **Pilot colour**:
 The colour a pilot picks to be known by: opponents see it when they target that pilot, and everyone sees it in the pilot list and on messages about them.
 _Avoid_: player colour, team colour
+
+**Manual install**:
+Putting the mod's files in the game folder from the zip, without the installer.
+_Avoid_: portable version
