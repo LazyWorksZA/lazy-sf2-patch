@@ -20,7 +20,55 @@ std::uintptr_t start_address(HANDLE thread) {
     return query && query(thread, kWin32StartAddress, &start, sizeof(start), nullptr) >= 0 ? start : 0;
 }
 
-/// <summary>module+0xoffset, or "no module, 0x..." when no image is loaded there (any more).</summary>
+/// <summary>The DLL that was last unloaded from this address, from the list of the last 64 that ntdll keeps, as name+0xoffset; empty if none.</summary>
+std::string unloaded_place(std::uintptr_t address) {
+    struct Event {  // RTL_UNLOAD_EVENT_TRACE
+        void* base;
+        SIZE_T size;
+        ULONG sequence, timestamp, checksum;
+        WCHAR name[32];
+        ULONG version[2];
+    };
+    using Trace = void(NTAPI*)(ULONG** element_size, ULONG** element_count, void** events);
+    const auto trace = reinterpret_cast<Trace>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetUnloadEventTraceEx"));
+    ULONG *size = nullptr, *count = nullptr;
+    void* events = nullptr;
+    if (trace) trace(&size, &count, &events);
+    const char* first = events ? *static_cast<const char**>(events) : nullptr;
+    if (!first || !size || !count) return {};
+    const Event* found = nullptr;
+    for (ULONG i = 0; i < *count; ++i) {
+        const auto* e = reinterpret_cast<const Event*>(first + i * *size);
+        const auto base = reinterpret_cast<std::uintptr_t>(e->base);
+        if (base && address >= base && address - base < e->size && (!found || e->sequence > found->sequence)) found = e;
+    }
+    if (!found) return {};
+    char text[64];
+    std::snprintf(text, sizeof(text), "%.32ls+0x%X", found->name, static_cast<unsigned>(address - reinterpret_cast<std::uintptr_t>(found->base)));
+    return text;
+}
+
+/// <summary>The memory at an address that is in no image: its kind, protection, place in the region and first bytes.</summary>
+std::string memory_place(std::uintptr_t address) {
+    MEMORY_BASIC_INFORMATION mbi{};
+    if (!VirtualQuery(reinterpret_cast<void*>(address), &mbi, sizeof(mbi)) || mbi.State != MEM_COMMIT) return "free memory";
+    char text[96];
+    std::snprintf(text, sizeof(text), "%s memory 0x%08X+0x%X, protection 0x%lX, bytes",
+                  mbi.Type == MEM_PRIVATE ? "private" : mbi.Type == MEM_MAPPED ? "mapped" : "image",
+                  static_cast<unsigned>(reinterpret_cast<std::uintptr_t>(mbi.AllocationBase)),
+                  static_cast<unsigned>(address - reinterpret_cast<std::uintptr_t>(mbi.AllocationBase)), mbi.Protect);
+    std::string out = text;
+    unsigned char bytes[16];
+    SIZE_T got = 0;
+    ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(address), bytes, sizeof(bytes), &got);
+    for (SIZE_T i = 0; i < got; ++i) {
+        std::snprintf(text, sizeof(text), " %02X", bytes[i]);
+        out += text;
+    }
+    return out;
+}
+
+/// <summary>module+0xoffset, or what is known of the address when no module is loaded there (any more).</summary>
 std::string place_of(std::uintptr_t address) {
     char text[MAX_PATH + 32], path[MAX_PATH] = {};
     HMODULE m = nullptr;
@@ -29,7 +77,9 @@ std::string place_of(std::uintptr_t address) {
         const char* slash = std::strrchr(path, '\\');
         std::snprintf(text, sizeof(text), "%s+0x%X", slash ? slash + 1 : path, static_cast<unsigned>(address - reinterpret_cast<std::uintptr_t>(m)));
     } else {
-        std::snprintf(text, sizeof(text), "no module, 0x%08X", static_cast<unsigned>(address));
+        std::snprintf(text, sizeof(text), "0x%08X, ", static_cast<unsigned>(address));
+        const std::string unloaded = unloaded_place(address);
+        return text + (unloaded.empty() ? "no module, " + memory_place(address) : unloaded + " (unloaded)");
     }
     return text;
 }
@@ -130,6 +180,27 @@ void thread_list_tests() {
         CloseThreadpoolWork(work);
     }
     CloseHandle(go);
+    {  // code that is in no image, as another program puts it into a process
+        void* code = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        const std::string text = describe_threads({{102, 8, reinterpret_cast<std::uintptr_t>(code) + 0x10}});
+        note("%s", text.c_str());
+        expect(text.find("private memory") != std::string::npos && text.find("+0x10") != std::string::npos,
+               "thread list: a start in memory of no module is described by that memory");
+        VirtualFree(code, 0, MEM_RELEASE);
+    }
+    {
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring dll = exe;
+        dll = dll.substr(0, dll.find_last_of(L'\\') + 1) + L"LazySF2NetLifeTest.dll";
+        HMODULE m = LoadLibraryW(dll.c_str());
+        const auto start = m ? reinterpret_cast<std::uintptr_t>(GetProcAddress(m, "life_hits")) : 0;
+        if (m) FreeLibrary(m);
+        const std::string text = describe_threads({{103, 9, start}});
+        note("%s", text.c_str());
+        expect(start && text.find("LazySF2NetLifeTest.dll+0x") != std::string::npos && text.find("unloaded") != std::string::npos,
+               "thread list: a start in a DLL that is unloaded names that DLL");
+    }
     const ThreadInfo old{100, 5, 0x1000};
     expect(threads_left({old}, {{100, 6, 0x1000}}).size() == 1, "thread list: a new thread with the id of an old one is left behind");
     expect(threads_left({old}, {old, {101, 7, 0}}).size() == 1, "thread list: so is a thread whose start is not known");
