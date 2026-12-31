@@ -20021,10 +20021,14 @@ void missile_path_loopback_tests() {
     }
 }
 
+// The number of copies if every one of them follows the real path, else -1.
 int copies_that_follow(const PathNet& g) {
     int n = 0;
     for (const auto& pc : g.shown)
-        for (const PathNet::Copy& c : pc) n += c.follow > 100 && c.lost == 0 && c.over < 3.0;
+        for (const PathNet::Copy& c : pc) {
+            if (c.follow <= 100 || c.lost != 0 || !(c.over < 3.0)) return -1;
+            ++n;
+        }
     return n;
 }
 
@@ -20033,7 +20037,7 @@ struct RealEnd {
     uint8_t kind;
     MissilePath::State at;
 };
-// Waits for the ends, and counts the copies that ended once, in the way and at the place of the real one.
+// Waits for the ends. The number of copies if every one ended once, in the way and at the place of the real one, else -1.
 int copies_that_end(PathNet& g, const std::vector<RealEnd>& ends) {
     g.until(8.0, [&] {
         for (const auto& pc : g.shown)
@@ -20042,13 +20046,15 @@ int copies_that_end(PathNet& g, const std::vector<RealEnd>& ends) {
         return true;
     });
     g.until(0.5, [] { return false; });  // a second end would show by now
-    int good = 0;
+    int good = 0, all = 0;
     for (const auto& pc : g.shown)
-        for (const PathNet::Copy& c : pc)
+        for (const PathNet::Copy& c : pc) {
+            ++all;
             for (const RealEnd& e : ends)
                 good += c.id == e.id && c.ends == 1 && c.end_kind == e.kind &&
                         std::hypot(c.end[0] - e.at.pos[0], c.end[1] - e.at.pos[1], c.end[2] - e.at.pos[2]) < 0.02;
-    return good;
+        }
+    return good == all ? all : -1;
 }
 
 // Three players fire a cruise missile each: a joined pilot and the host at a ship, the other joined pilot at nothing.
