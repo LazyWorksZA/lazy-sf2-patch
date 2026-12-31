@@ -22,7 +22,6 @@ The evidence files go at the end of the package: output, not claims. It is compl
 - **Red:** for each new check, the run in which it failed: against a stub or missing code, or from `tools/test/break_check.py`.
 - **Green:** the output of `.\tools\test\check.ps1` for the reviewed commit, with its last line, and the whole run of each net test group with new checks (`--group`), to its `ALL PASSED`.
 - **Checks that never failed:** the package lists them itself, from the red and green runs. Make each new one fail, or say in the brief why it cannot, before the review.
-- **Long proof** (many repeated runs): run it after the review, when no Critical or Important is left. A later change to the code it proves starts it again. Give its result with the report to the owner.
 - **Lists:** the search output for each class, vtable or module that the change lists.
 - **Live:** the folder of each flight, and what the flight did not show.
 
@@ -60,5 +59,7 @@ Do not edit code, commit or merge.
 1. The implementer fixes Critical and Important findings in new commits (no history rewriting) and answers each finding: fixed (commit) or disagreed (reason).
 2. Re-review only the fix range (`git diff -U10 <old HEAD>..HEAD`) against those findings. Do not reopen settled ground.
 3. Record every finding with its ruling (fixed, rejected with reason, deferred) in one comment on the ticket, the Minors from the scratch file included: nothing else keeps that file. Done when each finding of each round is in it.
-4. Repeat until no Critical or Important remain. Then report to the owner: spec status, rulings, open Minors, live-test status (see `live-test`).
-5. Stop reviewer and implementer agents once the work is merged or abandoned.
+4. Repeat until no Critical or Important remain.
+5. Run the **long proof** (many repeated runs) if the task needs one. It comes this late because a change to the code it proves starts it again; the reviewer's brief says that it is still to come.
+6. Report to the owner: spec status, rulings, open Minors, live-test status (see `live-test`).
+7. Stop reviewer and implementer agents once the work is merged or abandoned.

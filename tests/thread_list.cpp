@@ -4,6 +4,7 @@
 #include <tlhelp32.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <cstring>
 #include <thread>
@@ -196,14 +197,22 @@ ThreadWatch::ThreadWatch() {
     seen_ = list_threads();
 }
 
-std::vector<std::string> ThreadWatch::look() {
+std::vector<std::string> ThreadWatch::look(const std::vector<ThreadInfo>& now) {
+    if (now.empty()) return {describe_threads(threads_left({}, now))};
     std::vector<std::string> lines;
-    for (const ThreadInfo& t : list_threads()) {
+    for (const ThreadInfo& t : now) {
         if (std::any_of(seen_.begin(), seen_.end(), [&](const ThreadInfo& s) { return s.id == t.id && s.created == t.created; })) continue;
         seen_.push_back(t);
         lines.push_back((threads_left({}, {t}).empty() ? "pool worker: " : "left behind: ") + describe_threads({t}));
     }
     return lines;
+}
+
+unsigned parse_watch_seconds(const char* text) {
+    unsigned seconds = 0;
+    const char* end = text + std::strlen(text);
+    const auto [stop, error] = std::from_chars(text, end, seconds);
+    return error == std::errc{} && stop == end && seconds <= 86400 ? seconds : 0;
 }
 
 int watch_threads(unsigned seconds) {
@@ -315,6 +324,12 @@ void thread_list_tests() {
                "thread list: a thread that started in the 64-bit ntdll is not left behind, it is a worker of Windows' other pool");
         expect(range.size && threads_left({}, {after}).size() == 1, "thread list: one that started just after it is");
     }
+    const auto unlisted = watch.look({});
+    expect(unlisted.size() == 1 && unlisted[0].find("could not be listed") != std::string::npos, "thread watch: a look that could not list the threads says so");
+    expect(parse_watch_seconds("1") == 1 && parse_watch_seconds("86400") == 86400, "thread watch: takes 1 second to a day");
+    expect(!parse_watch_seconds("abc") && !parse_watch_seconds("5m") && !parse_watch_seconds("-1") && !parse_watch_seconds("0") && !parse_watch_seconds("") &&
+               !parse_watch_seconds("86401") && !parse_watch_seconds("99999999999"),
+           "thread watch: refuses other times");
     const ThreadInfo old{100, 5, 0x1000};
     expect(threads_left({old}, {{100, 6, 0x1000}}).size() == 1, "thread list: a new thread with the id of an old one is left behind");
     expect(threads_left({old}, {old, {101, 7, 0}}).size() == 1, "thread list: so is a thread whose start is not known");
