@@ -531,14 +531,13 @@ void send_ai_launch(const Released& r, void* missile) {
         }
     }
     const int wid = weapon_id_by_name(r.name);
-    const net::AiLaunchIn in{r.guided, wid >= 0 ? data_type_of(static_cast<uint32_t>(wid)) : 0, has_key, nearest_pilot(r.pos)};
+    const net::AiLaunchIn in{r.guided, has_key, nearest_pilot(r.pos)};
     const net::AiLaunch verdict = g_ai_gate.check(in, sim_game_time());
     if (verdict != net::AiLaunch::Send) {
         const net::AiLaunchCounts& c = g_ai_gate.counts();
         uint32_t n = c.no_key;
         const char* why = "its shooter has no mission key";
-        if (verdict == net::AiLaunch::Cruise) n = c.cruise, why = "a cruise missile";
-        else if (verdict == net::AiLaunch::TooFar) n = c.too_far, why = "no joined pilot within 40 km";
+        if (verdict == net::AiLaunch::TooFar) n = c.too_far, why = "no joined pilot within 40 km";
         else if (verdict == net::AiLaunch::TooMany) n = c.too_many, why = "over the limit of unguided launches a second";
         if (log_milestone(n)) LOG("weapons: AI launch of %s not sent: %s (%u so far)", r.name, why, n);
         return;
@@ -931,9 +930,9 @@ void replay_launch(const net::WeaponLaunchMsg& m, double host_now, const net::La
 void weapons_ai_launches_reset() {
     const net::AiLaunchCounts c = g_ai_gate.counts();
     if (c.total > 0)
-        LOG("weapons: AI launches: %u in all, %u sent, %u without a key, %u cruise, %u too far, %u over the limit, %u not "
-            "queued; peak %u in a second",
-            c.total, c.sent, c.no_key, c.cruise, c.too_far, c.too_many, c.not_queued, c.peak_per_second);
+        LOG("weapons: AI launches: %u in all, %u sent, %u without a key, %u too far, %u over the limit, %u not queued; "
+            "peak %u in a second",
+            c.total, c.sent, c.no_key, c.too_far, c.too_many, c.not_queued, c.peak_per_second);
     g_ai_gate.reset();
 }
 
