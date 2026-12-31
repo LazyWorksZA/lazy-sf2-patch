@@ -126,6 +126,29 @@ public sealed class ModInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Installer_takes_over_a_manual_install_and_uninstall_removes_all_of_it()
+    {
+        string dir = Path.Combine(_root, "manual");
+        foreach (string sub in new[] { "Core", "Menu" }) Directory.CreateDirectory(Path.Combine(dir, sub));
+        string[] zip = ["winmm.dll", @"Core\LazySF2PatchTacview.dll", @"Core\LazySF2PatchNet.dll", @"Menu\LazySF2PatchLobby.cat",
+            "LazySF2Patch-README.txt", "LazySF2Patch-LICENSE.txt", "LazySF2Patch-THIRD_PARTY_NOTICES.txt", ModInstaller.ManifestName];
+        foreach (string name in zip) File.WriteAllText(Path.Combine(dir, name), "from the zip");
+        File.WriteAllLines(Path.Combine(dir, ModInstaller.ManifestName), zip);
+        File.WriteAllText(Path.Combine(dir, "StrikeFighters2.exe"), "game");
+        string ini = Path.Combine(dir, "StrikeFighters2.ini");
+        File.WriteAllText(ini, "[System]\r\nNetworkLayerDLL=LazySF2PatchNet\r\n");
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "from the installer");
+
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, payload, payload, payload));
+        foreach (string name in zip[..4]) Assert.Equal("from the installer", File.ReadAllText(Path.Combine(dir, name)));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir));
+        Assert.Equal(["StrikeFighters2.exe", "StrikeFighters2.ini"],
+            Directory.GetFiles(dir, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(dir, f)).Order().ToArray());
+        Assert.Equal("[System]\r\nNetworkLayerDLL=\r\n", File.ReadAllText(ini));
+    }
+
+    [Fact]
     public void Install_with_dll_held_open_fails_without_asking_for_admin()
     {
         string dir = MakeGameDir();

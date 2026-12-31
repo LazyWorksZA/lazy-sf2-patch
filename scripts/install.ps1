@@ -45,9 +45,7 @@ Copy-Item $netSrc (Join-Path $GameDir $NetDllRelPath) -Force
 $menu = Join-Path $GameDir 'Menu'
 New-Item -ItemType Directory -Force $menu | Out-Null
 Copy-Item $catSrc (Join-Path $GameDir $LobbyCatRelPath) -Force
-# Everything the mod may create in the game folder; lazysf2.log is written by the DLL at runtime.
-# (lazysf2.ini held the mouse setting in older versions; listed so uninstall removes a leftover.)
-@('winmm.dll', 'lazysf2.ini', 'lazysf2.log', $ExporterRelPath, $NetDllRelPath, $LobbyCatRelPath, 'lazysf2-tacview.log', 'lazysf2-net.log', $ManifestName) | Set-Content -Path $manifest -Encoding utf8
+$ManagedFiles | Set-Content -Path $manifest -Encoding utf8
 Write-Host (Update-NetworkKey (Join-Path $GameDir 'StrikeFighters2.ini') $true)
 Write-Host "Installed $Config build to $GameDir"
 Write-Host "Log after a run: $(Join-Path $GameDir 'lazysf2.log')"

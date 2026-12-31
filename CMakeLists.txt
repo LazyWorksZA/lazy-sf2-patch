@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(lazysf2 LANGUAGES CXX)
+project(lazysf2 LANGUAGES CXX ASM_MASM)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "SF2 is a 32-bit game: configure with -A Win32 (use the x86 preset).")
@@ -8,7 +8,7 @@ endif()
 # Static CRT, to match the x86-windows-static vcpkg triplet and avoid runtime DLL dependencies.
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # Compile the files of a target in parallel; MSBuild gives cl.exe one at a time otherwise.
-add_compile_options(/MP)
+add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/MP>)
 
 find_package(minhook CONFIG REQUIRED)
 find_package(unofficial-enet CONFIG REQUIRED)
@@ -258,9 +258,15 @@ target_compile_options(lazysf2_mp_netdll PRIVATE /W4 /WX /permissive-)
 target_include_directories(lazysf2_mp_netdll PUBLIC src "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2_mp_netdll PUBLIC lazysf2_net lazysf2_shared minhook::minhook)
 
+# Stand-ins for the two functions that the static C++ library imports and Windows 7 does not have. They go into every DLL we
+# ship, as sources and not as a library: the linker must see the import slots before it looks in kernel32.lib.
+set(LAZYSF2_WIN7_SOURCES src/win7_imports.cpp src/win7_import_slots.asm)
+set_source_files_properties(src/win7_import_slots.asm PROPERTIES COMPILE_OPTIONS "/safeseh")
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     src/monitors.cpp
     src/proxy/proxy.cpp
     src/proxy/winmm.def
@@ -293,7 +299,7 @@ add_library(lazysf2 SHARED
 set_target_properties(lazysf2 PROPERTIES OUTPUT_NAME winmm)
 target_compile_features(lazysf2 PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(lazysf2 PRIVATE /W4 /WX /permissive-)
+target_compile_options(lazysf2 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /WX /permissive->)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # Multiplayer is not in this DLL: it is in the netcode DLL (LazySF2PatchNet.dll). winmm.dll links no ENet and no ws2_32.
 target_link_libraries(lazysf2 PRIVATE lazysf2_shared minhook::minhook shell32 ole32 uuid)
@@ -309,11 +315,12 @@ target_link_libraries(lazysf2-netdll-link-check PRIVATE lazysf2_mp_netdll ws2_32
 # The Tacview exporter: the game loads this DLL itself (Options.ini [MotionExporter] ExporterDLL). No MinHook.
 add_library(lazysf2_exporter SHARED
     src/exporter/exporter_main.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     src/exporter/recorder.cpp
     src/exporter/exporter.def
 )
 set_target_properties(lazysf2_exporter PROPERTIES OUTPUT_NAME LazySF2PatchTacview)
-target_compile_options(lazysf2_exporter PRIVATE /W4 /WX /permissive-)
+target_compile_options(lazysf2_exporter PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /WX /permissive->)
 target_include_directories(lazysf2_exporter PRIVATE $<TARGET_PROPERTY:minhook::minhook,INTERFACE_INCLUDE_DIRECTORIES>)
 target_link_libraries(lazysf2_exporter PRIVATE lazysf2_shared miniz::miniz)
 
@@ -323,6 +330,8 @@ add_executable(lazysf2-net-tests
     tests/runner_tests.cpp
     tests/aimed_gun_tests.cpp
     tests/flak_tests.cpp
+    tests/win7_tests.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     tests/test_checks.cpp
     tests/thread_list.cpp
     tools/bot/bot_client.cpp
@@ -344,7 +353,7 @@ add_executable(lazysf2-net-tests
     src/netdll/netdll_unload.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
-target_compile_options(lazysf2-net-tests PRIVATE /W4 /WX /permissive-)
+target_compile_options(lazysf2-net-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /WX /permissive->)
 target_include_directories(lazysf2-net-tests PRIVATE src src/netdll tools tools/bot "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2-net-tests PRIVATE lazysf2_net lazysf2_shared unofficial::enet::enet miniz::miniz ws2_32 winmm bcrypt dbghelp)
 # The developer tools go to their own folder (build\<Config>\tools): next to the proxy they would load it as their winmm.dll.
@@ -431,10 +440,11 @@ set(LAZYSF2_NETDLL_BODY
 )
 add_library(lazysf2-netdll SHARED
     src/netdll/netdll_main.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     ${LAZYSF2_NETDLL_BODY}
 )
 target_compile_features(lazysf2-netdll PRIVATE cxx_std_20)
-target_compile_options(lazysf2-netdll PRIVATE /W4 /WX /permissive-)
+target_compile_options(lazysf2-netdll PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /WX /permissive->)
 target_include_directories(lazysf2-netdll PRIVATE src src/netdll)
 # This DLL unloads: its menu code must not pin it (src/hooks/menu_code_pin.h). winmm.dll keeps the pin.
 target_compile_definitions(lazysf2-netdll PRIVATE LAZYSF2_NO_MENU_CODE_PIN)
