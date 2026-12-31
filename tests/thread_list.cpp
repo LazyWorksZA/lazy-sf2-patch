@@ -227,10 +227,13 @@ void thread_list_tests() {
     }
     CloseHandle(go);
     {  // code that is in no image, as another program puts it into a process
-        void* code = VirtualAlloc(nullptr, 4096, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-        const std::string text = describe_threads({{102, 8, reinterpret_cast<std::uintptr_t>(code) + 0x10}});
+        constexpr std::uintptr_t kHalf = 0x400000;  // larger than the 64-bit ntdll: one of the halves is outside it
+        void* code = VirtualAlloc(nullptr, 2 * kHalf, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        const auto base = reinterpret_cast<std::uintptr_t>(code);
+        const std::uintptr_t offset = ntdll64().has(base + 0x10) ? kHalf + 0x10 : 0x10;
+        const std::string text = describe_threads({{102, 8, base + offset}});
         note("%s", text.c_str());
-        expect(text.find("private memory") != std::string::npos && text.find("+0x10") != std::string::npos,
+        expect(text.find("private memory") != std::string::npos && text.find(offset == 0x10 ? "+0x10," : "+0x400010,") != std::string::npos,
                "thread list: a start in memory of no module is described by that memory");
         VirtualFree(code, 0, MEM_RELEASE);
     }
@@ -260,9 +263,12 @@ void thread_list_tests() {
         }
         const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS64*>(head + reinterpret_cast<const IMAGE_DOS_HEADER*>(head)->e_lfanew);
         expect(got == sizeof(head) && range.size && range.size == nt->OptionalHeader.SizeOfImage, "thread list: the 64-bit ntdll of this process is found");
-        const ThreadInfo worker{104, 10, range.base + 0x1000}, after{105, 11, range.base + range.size};
+        std::uintptr_t at = 0x1000;  // the first page that no 32-bit module covers: where Windows puts the two changes with each boot
+        while (at < range.size && !in_ntdll64(range.base + at)) at += 0x1000;
+        const ThreadInfo worker{104, 10, range.base + at}, after{105, 11, range.base + range.size};
         note("%s; %s", describe_threads({worker}).c_str(), describe_threads({after}).c_str());
-        expect(range.size && threads_left({}, {worker}).empty() && describe_threads({worker}).find("64-bit ntdll.dll+0x1000") != std::string::npos,
+        if (range.size && at >= range.size) tprintf("  (32-bit modules cover all of the 64-bit ntdll: its workers were not tested)\n");
+        else expect(range.size && threads_left({}, {worker}).empty() && describe_threads({worker}).find("64-bit ntdll.dll+0x") != std::string::npos,
                "thread list: a thread that started in the 64-bit ntdll is not left behind, it is a worker of Windows' other pool");
         expect(range.size && threads_left({}, {after}).size() == 1, "thread list: one that started just after it is");
     }
