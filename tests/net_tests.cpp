@@ -9173,6 +9173,10 @@ void bot_formation_tests() {
         std::snprintf(what, sizeof(what), "%s: the bot's States sit at the host's position + offset, p95 %.2f m <= %.0f m",
                       bot::script_name(hs), p95, bound);
         expect(err.size() > duration * 20 * 0.6 && p95 <= bound, what);
+        if (k == 0) {  // the p95 is the reversal; this is the steady turns
+            std::snprintf(what, sizeof(what), "breaks: in the steady turns they sit there too, p50 %.2f m <= 3 m", p50);
+            expect(p50 <= 3.0, what);
+        }
         std::snprintf(what, sizeof(what), "%s: the bot's velocity is the formation point's (p50 %.1f, p95 %.1f m/s <= %.1f; "
                       "the host sends body rates)", bot::script_name(hs), pct(verr, 0.5), pct(verr, 0.95), vbound);
         expect(pct(verr, 0.95) <= vbound, what);
@@ -11129,6 +11133,8 @@ void gun_state_tests() {
         uint32_t gen = 0;
         const ObjKey ai{1, 3, 1}, late{1, 4, 0}, old{1, 5, 0}, own{1, 1, 0}, site{3, 12, 40};
         std::vector<std::pair<ObjKey, ObjKey>> site_targets;  // of its guns 0 and 6, after each message
+        std::vector<std::pair<ObjKey, ObjKey>> ai_targets;    // of its guns 17 (fixed) and 30 (turret), the same
+        std::vector<uint64_t> refused_after;
         const auto player = [&](const ObjKey& k) { return k == own; };
         HeldGuns held;
         const GunStateRec before{old.kind, old.a, old.b, 1, 1, 0, 0, 0};
@@ -11136,7 +11142,7 @@ void gun_state_tests() {
         int starts = 0, stops = 0, messages = 0;
         std::vector<std::vector<std::pair<ObjKey, std::vector<int>>>> after;
         expect(c.core.start("127.0.0.1", host.port(), cc_hello(0), cc_client_log, test_auth()), "client start");
-        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && messages < 6;) {
+        for (const double end = ClientCore::wall_now() + 5.0; ClientCore::wall_now() < end && messages < 9;) {
             HostEvent ev[16];
             const size_t n = host.poll(ev, 16);
             for (size_t i = 0; i < n; ++i) {
@@ -11184,6 +11190,16 @@ void gun_state_tests() {
                 s.live[2].target = own;
                 s.step(w, 12.0);
                 wire(s.parts);
+                // An AI aircraft fires a fixed gun and a turret gun at the joined jet; then the turret stops.
+                s.live.push_back({ai, 17, true, {100, 0, 0}});
+                s.live.push_back({ai, 30, true, {100, 0, 0}, own, {0, 0, 0}});
+                s.step(w, 13.0);
+                wire(s.parts);
+                s.live.back().firing = false;
+                s.step(w, 14.0);
+                wire(s.parts);
+                const GunStateRec turret{own.kind, own.a, own.b, 30, 1, ai.kind, ai.a, ai.b};
+                wire({{{turret}, 0}});
                 sent = true;
             }
             WorldPacket wp[8];
@@ -11196,6 +11212,8 @@ void gun_state_tests() {
                 ++messages;
                 held.apply(h.flags, r, h.count, player);
                 site_targets.push_back({held.target(site, 0), held.target(site, 6)});
+                ai_targets.push_back({held.target(ai, 17), held.target(ai, 30)});
+                refused_after.push_back(held.refused());
                 after.emplace_back();
                 held.each([&](const ObjKey& key, const uint8_t* guns, size_t count) {
                     after.back().push_back({key, {guns, guns + count}});
@@ -11206,17 +11224,24 @@ void gun_state_tests() {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
         using Table = std::vector<std::pair<ObjKey, std::vector<int>>>;
-        expect(joined && messages == 6 && starts == 1 && stops == 1 && after[0] == Table{{ai, {2}}, {old, {1}}} &&
+        expect(joined && messages == 9 && starts == 1 && stops == 1 && after[0] == Table{{ai, {2}}, {old, {1}}} &&
                    after[1] == Table{{old, {1}}},
                "loopback: an AI gun that flickers on the host starts once and stops once on the joined PC");
-        expect(messages == 6 && after[2] == Table{{late, {0}}},
+        expect(messages == 9 && after[2] == Table{{late, {0}}},
                "loopback: the full list leaves the firing gun held and the old one gone");
-        expect(messages == 6 && after[3] == Table{{late, {0}}} && held.refused() == 1,
+        expect(messages == 9 && after[3] == Table{{late, {0}}} && refused_after[3] == 1,
                "loopback: a player's jet as shooter is refused on the joined PC");
-        expect(messages == 6 && after[4] == Table{{late, {0}}, {site, {0, 6}}} && site_targets[4] == std::pair{own, ai},
+        expect(messages == 9 && after[4] == Table{{late, {0}}, {site, {0, 6}}} && site_targets[4] == std::pair{own, ai},
                "loopback: two guns of one ground object arrive apart, each with its own target");
-        expect(messages == 6 && after[5] == after[4] && site_targets[5] == std::pair{own, own},
+        expect(messages == 9 && after[5] == after[4] && site_targets[5] == std::pair{own, own},
                "loopback: a gun's new target arrives while it fires");
+        expect(messages == 9 && after[6] == Table{{ai, {17, 30}}, {late, {0}}, {site, {0, 6}}} &&
+                   ai_targets[6] == std::pair{ObjKey{}, own},
+               "loopback: an AI aircraft's fixed gun and turret gun arrive apart, the turret alone with a target");
+        expect(messages == 9 && after[7] == Table{{ai, {17}}, {late, {0}}, {site, {0, 6}}},
+               "loopback: a turret that stops leaves the fixed gun of its aircraft firing");
+        expect(messages == 9 && after[8] == after[7] && refused_after[7] == 1 && refused_after[8] == 2,
+               "loopback: a turret gun of a player's jet is refused on the joined PC");
         c.core.stop();
         host.stop();
     }
@@ -28934,7 +28959,7 @@ void protocol_v2_helpers_group() {
 namespace testrun = LazyWorks::SF2Patch::testrun;
 
 void runner_logic_tests();         // runner_tests.cpp
-void ground_gun_tests();           // ground_gun_tests.cpp
+void aimed_gun_tests();            // aimed_gun_tests.cpp
 void flak_tests();                 // flak_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
 
@@ -29099,7 +29124,7 @@ const Group kGroups[] = {
     LZ_GROUP(jet_frame_tests, 1, 0),
     LZ_GROUP(peerframes_tests, 1, 0),
     LZ_GROUP(jet_mirror_tests, 1, 0),
-    LZ_GROUP(ground_gun_tests, 2, 0),
+    LZ_GROUP(aimed_gun_tests, 2, 0),
     LZ_GROUP(flak_tests, 3, 0),
     LZ_GROUP(hit_claim_tests, 5, 0),
     LZ_GROUP(hit_call_tests, 1, 0),
