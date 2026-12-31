@@ -15,7 +15,7 @@ Run in the task's worktree, with everything committed. `-Into` is `master` for a
 .\tools\test\review_package.ps1 -Into <master or release-X.Y> -Out <scratch>\review-<task>.diff -Evidence <file>, <file>
 ```
 
-Wrap the C++ lines that it lists as over 160 characters. Then queue `.\tools\test\check.ps1` for the commit, and start the reviewer when the last line says `package: <file>`: the review and the gates run side by side.
+If it lists C++ lines over 160 characters, wrap them, commit, and write the package again under a new name. Then queue `.\tools\test\check.ps1` for the commit, and start the reviewer when the last line says `package: <file>`: the review and the gates run side by side.
 
 The evidence files go at the end of the package: output, not claims. It is complete when each new check is accounted for:
 

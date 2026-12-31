@@ -52,7 +52,7 @@ if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
 $added = @($text | Where-Object { $_ -match '^\+' }) -join "`n"
 $long = @()
 $left = 0   # lines of the hunk still to come: an added line can look like a header
-foreach ($line in git diff -U0 --no-color --no-ext-diff --dst-prefix=b/ $range -- ':/*.cpp' ':/*.h') {
+foreach ($line in git -c core.quotePath=false diff -U0 --inter-hunk-context=0 --no-color --no-ext-diff --dst-prefix=b/ $range -- ':/*.cpp' ':/*.h') {
     if ($left -gt 0) {
         if ($line -match '^\+') {
             $length = $line.TrimEnd("`r").Length - 1

@@ -342,7 +342,7 @@ class BreakCheck(unittest.TestCase):
         def one(group):
             ran.append(group)
             return f'  [ok] {group}: x\nALL PASSED\n'
-        self.assertEqual(bc.checks_of(bc.run_groups(['a', 'b'], one)), [('a: x', False), ('b: x', False)])
+        self.assertEqual(bc.checks_of(bc.run_groups(['a', 'b'], one)), [('a\0a: x', False), ('b\0b: x', False)])
         self.assertEqual(ran, ['a', 'b'])
 
     def test_a_group_that_stops_early_spoils_the_run_also_beside_a_finished_one(self):
@@ -352,7 +352,7 @@ class BreakCheck(unittest.TestCase):
 
     def test_a_red_check_of_the_first_group_counts(self):
         output = bc.run_groups(['a', 'b'], lambda g: '  [FAIL] x  {g}\nFAILED (1)\n' if g == 'a' else '  [ok] y\nALL PASSED\n')
-        self.assertEqual(bc.checks_of(output), [('x', True), ('y', False)])
+        self.assertEqual(bc.checks_of(output), [('a\0x', True), ('b\0y', False)])
 
     def test_several_texts_choose_the_checks_of_each(self):
         self.assertEqual(self.run_breaks(('minus', 'a + b', 'a - b'), checks=['two', 'other:']), 1)
@@ -361,6 +361,25 @@ class BreakCheck(unittest.TestCase):
     def test_each_text_must_match_a_check(self):
         with self.assertRaisesRegex(SystemExit, 'typo'):
             self.run_breaks(('minus', 'a + b', 'a - b'), checks=['two', 'typo'])
+
+    def test_the_same_words_in_two_groups_are_two_checks(self):
+        def test():
+            def one(group):
+                red = group == 'a' and b'a - b' in self.read()
+                return f"  [{'FAIL' if red else 'ok'}] stays up{'  {g}' if red else ''}\nALL PASSED\n"
+            return bc.run_groups(['a', 'b'], one)
+        item = {'name': 'minus', 'file': self.file, 'old': 'a + b', 'new': 'a - b'}
+        self.assertEqual(bc.run([item], 'stays', self.fake_build, test, self.lines.append), 1)
+        self.assertEqual(self.lines, ['minus: 1 red', '  stays up', 'never red (1):', '  stays up  (group b)'])
+
+    def test_checks_does_not_look_in_the_group_name(self):
+        with self.assertRaises(SystemExit):
+            bc.run([], 'missile', self.fake_build, lambda: bc.run_groups(['missile end', 'b'], lambda g: GREEN), self.lines.append)
+
+    def test_a_crash_after_the_last_line_is_no_finished_run(self):
+        self.assertEqual(bc.finished(GREEN, 0), GREEN)
+        self.assertEqual(bc.finished('FAILED (1)\n', 1), 'FAILED (1)\n')
+        self.assertEqual(bc.finished(GREEN, 0xC0000005), '')
 
 
 if __name__ == '__main__':

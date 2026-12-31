@@ -54,9 +54,23 @@ def checks_of(output):
 
 
 def run_groups(groups, run_one):
-    """The output of all groups, or '' if one of them did not reach its last line."""
+    """The output of all groups, or '' if one of them did not reach its last line. With several, each check's text starts
+    with its group and a NUL: the same words in two groups are two checks."""
     outputs = [run_one(group) for group in groups]
-    return '\n'.join(outputs) if all(checks_of(o) is not None for o in outputs) else ''
+    if any(checks_of(o) is None for o in outputs):
+        return ''
+    if len(groups) == 1:
+        return outputs[0]
+    return '\n'.join(re.sub(r'^(\s*\[(?:ok|FAIL)\] )', lambda m: f'{m[1]}{group}\0', o, flags=re.M) for group, o in zip(groups, outputs))
+
+
+def without_group(text):
+    return text.rpartition('\0')[2]
+
+
+def finished(output, code):
+    """The output, or '' if the exit code says that the test program crashed, also after its last line."""
+    return output if code in (0, 1) else ''
 
 
 def words(text):
@@ -199,7 +213,7 @@ def run(breaks, texts, build, test, say, one_build=False):
     texts = [texts] if isinstance(texts, str) else texts
 
     def wanted(check):
-        return any(text in check for text in texts)
+        return any(text in without_group(check) for text in texts)
 
     breaks = [dict(item, file=os.path.normcase(os.path.realpath(item['file']))) for item in breaks]
     for item in breaks:
@@ -214,14 +228,14 @@ def run(breaks, texts, build, test, say, one_build=False):
         raise SystemExit('the tests are not green as they are')
     never = {i: check for i, (check, _) in zip(identities(before), before) if wanted(check)}
     for text in texts:
-        if not any(text in check for check, _ in before):
+        if not any(text in without_group(check) for check, _ in before):
             raise SystemExit(f"no check contains '{text}'")
     good = True
     results = in_one_build(files, breaks, before, build, test) if one_build else one_at_a_time(breaks, build, test)
     try:
         for item, error, output in results:
             result = checks_of(output)
-            red = sorted({check for check, is_red in result or [] if is_red and wanted(check)})
+            red = sorted({without_group(check) for check, is_red in result or [] if is_red and wanted(check)})
             if error:
                 say(f"{item['name']}: DOES NOT BUILD")
                 for line in error.splitlines()[:5]:
@@ -247,7 +261,8 @@ def run(breaks, texts, build, test, say, one_build=False):
     if never:
         say(f'never red ({len(never)}):')
         for check in sorted(never.values()):
-            say('  ' + check)
+            group, _, text = check.rpartition('\0')
+            say(f'  {text}  (group {group})' if group else '  ' + text)
     return 0 if good and not never else 1
 
 
@@ -285,7 +300,7 @@ def main():
                                    env=dict(os.environ, LZ_BREAK=str(on)))
             except subprocess.TimeoutExpired:
                 return ''  # counts as stopped early
-            return r.stdout
+            return finished(r.stdout, r.returncode)
         return run_groups(a.group, one)
 
     return run(breaks, a.checks or [''], build, test, lambda line: print(line, flush=True), a.one_build)
