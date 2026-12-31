@@ -108,6 +108,25 @@ public sealed class ModInstallerTests : IDisposable
     }
 
     [Fact]
+    public void Installer_takes_over_a_manual_install_and_uninstall_removes_all_of_it()
+    {
+        string dir = Path.Combine(_root, "manual");
+        Directory.CreateDirectory(dir);
+        string[] zip = ["winmm.dll", "LazySF2Patch-README.txt", "LazySF2Patch-LICENSE.txt",
+            "LazySF2Patch-THIRD_PARTY_NOTICES.txt", ModInstaller.ManifestName];
+        foreach (string name in zip) File.WriteAllText(Path.Combine(dir, name), "from the zip");
+        File.WriteAllLines(Path.Combine(dir, ModInstaller.ManifestName), zip);
+        File.WriteAllText(Path.Combine(dir, "StrikeFighters2.exe"), "game");
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "from the installer");
+
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload));
+        Assert.Equal("from the installer", File.ReadAllText(Path.Combine(dir, "winmm.dll")));
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Uninstall(dir));
+        Assert.Equal(["StrikeFighters2.exe"], Directory.GetFiles(dir).Select(f => Path.GetFileName(f)!).ToArray());
+    }
+
+    [Fact]
     public void Install_with_dll_held_open_fails_without_asking_for_admin()
     {
         string dir = MakeGameDir();
