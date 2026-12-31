@@ -6,7 +6,7 @@ breaks.json is a list of {"name", "file", "old", "new"}; file is relative to the
 Keep it outside the repo. For each break it builds lazysf2-net-tests (warnings are not errors then), runs the group and
 restores the file; at the end it builds the restored code again. --checks limits the report to the checks whose text
 contains it. A measured value in a check's text may differ from run to run. A check that depends on timing can go red by
-chance, so leave those groups out. Exit code 0 only if every break built and turned a check red, and every check went red
+chance: leave those groups out, except one that runs at HighPriority. Exit code 0 only if every break built and turned a check red, and every check went red
 at least once.
 
 --one-build is for many breaks: it puts them all into one build, each behind a switch, and runs the group once per

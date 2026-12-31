@@ -6,6 +6,7 @@
   Runs build\Release\tools\lazysf2-net-tests.exe -Runs times from build\Release, with LAZYSF2_TEST_VERBOSE unset
   (a failed check prints its own context). Saves the full output of each failing run to -Out as run-NN.txt, and
   prints a table of the checks that failed and how often; crashes at the same place are one row. Does not touch the game or the desktop.
+  To find why a check fails, measure what it depends on in all runs (-Measure): the failing runs alone do not show what is normal.
 
 .PARAMETER Group
   Runs only the groups whose name contains this, as --group does: quick runs of one group, in one process.
@@ -20,6 +21,10 @@
   Goes on with an earlier loop at this run number: same -Runs (the last run), -Out and -Group. The table and the count include the
   runs before. It must be the run after the last one that ended. Without it, the saved runs of an earlier loop in -Out are deleted.
 
+.PARAMETER Measure
+  A regular expression with one group, a number in the output. Prints the spread of that number over all runs, and also saves the
+  runs that passed, as pass-NN.txt.
+
 .PARAMETER Load
   Keeps this many processes busy during the runs, for tests on a loaded PC. The number of hardware threads fills the CPU.
 
@@ -29,6 +34,9 @@
 .EXAMPLE
   .\tools\test\net-tests-loop.ps1 -Runs 25 -StopOnCrash -MaxMinutes 28 -Load 16
   .\tools\test\net-tests-loop.ps1 -Runs 25 -StopOnCrash -MaxMinutes 28 -Load 16 -First 10
+
+.EXAMPLE
+  .\tools\test\net-tests-loop.ps1 -Runs 25 -Load 16 -Group bot_formation_tests -Measure 'State was ([\d.]+) ms late'
 #>
 param(
     [int]$Runs = 20,
@@ -39,6 +47,7 @@ param(
     [double]$MaxMinutes = 0,
     [int]$First = 1,
     [int]$Load = 0,
+    [string]$Measure = '',
     [switch]$SelfTest
 )
 $ErrorActionPreference = 'Stop'
@@ -111,6 +120,8 @@ switch (($env:LAZYSF2_LOOP_FAKE -split ' ')[$n - 1]) {
     'failfast' { '  - child (a_tests) exit code 3221226505 does not match its closing line (0 failed), while running no group'; exit 1 }
     'crashword' { '  [FAIL] crashed jets are removed  {group: lobby; net_tests.cpp:98; t=1.0 s}'; exit 1 }
     'hold' { Start-Sleep 60 }
+    'comma' { 'try: 1,5 ms late' }
+    'late' { "try: $($n * 1.5) ms late" }
     'check' { '  [FAIL] host stays up  {group: lobby; net_tests.cpp:99; t=1.0 s; repeat: --group "lobby_loopback_tests"}'; exit 1 }
 }
 'ALL PASSED'
@@ -139,6 +150,15 @@ exit 0
         Test-Loop '-First refuses to go on with another -Group' 'pass' @('-Runs', 3, '-First', 2) @('ran with -Group ''a group''') @('runs failed')
         Test-Loop 'without -Group the program gets no arguments' 'arguments' @('-Runs', 1) @('<>')
         Test-Loop '-Load runs that many busy processes during the runs' 'busy' @('-Runs', 1, '-Load', 2) @('[busy 2]')
+        Test-Loop 'a run that passes is not saved' 'pass' @('-Runs', 1) @('run 1/1: passed') @('pass-01')
+        if (Test-Path (Join-Path $tmp 'out\pass-*.txt')) { Write-Host '  [FAIL] a passing run was saved'; $ok = $false }
+        Test-Loop '-Measure gives the spread of a number over all runs' 'late late late' @('-Runs', 3, '-Measure', 'try: ([\d.]+) ms') @('3 values in 3 of 3 runs: min 1.5, median 3, p90 4.5, max 4.5', '0 of 3 runs failed')
+        Test-Loop '-Measure goes on with -First, and saved passing runs are not failures' 'late' @('-Runs', 4, '-First', 4, '-Measure', 'try: ([\d.]+) ms') @('4 values in 4 of 4 runs: min 1.5', '0 of 4 runs failed')
+        Test-Loop '-Measure says when no run has the number' 'pass' @('-Runs', 1, '-Measure', 'try: ([\d.]+) ms') @('no run has a value')
+        Test-Loop '-Measure stops at a value that is not a number' 'comma' @('-Runs', 1, '-Measure', 'try: (\S+) ms') @('1,5') @('1 values')
+        Test-Loop 'a loop without -Measure' 'late' @('-Runs', 1) @('run 1/1: passed')
+        Test-Loop '-Measure refuses to go on when the runs before were not saved' 'late' @('-Runs', 2, '-First', 2, '-Measure', 'try: ([\d.]+) ms') @('did not save') @('runs failed')
+        Test-Loop '-Measure needs a group in its pattern' 'pass' @('-Runs', 1, '-Measure', 'try') @('needs one group') @('runs failed')
         $left = @(Get-Content (Join-Path $tmp 'busy.txt') | Where-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }).Count
         Write-Host ('  [{0}] -Load leaves no process behind' -f $(if ($left) { 'FAIL' } else { 'ok' }))
         if ($left) { $ok = $false }
@@ -160,6 +180,7 @@ exit 0
     }
     if ($ok) { Write-Host 'self-test passed'; exit 0 } else { Write-Host 'self-test FAILED'; exit 1 }
 }
+if ($Measure -and [regex]::new($Measure).GetGroupNumbers().Count -ne 2) { throw "-Measure needs one group, the number: $Measure" }
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $work = Join-Path $repo 'build\Release'
 if (-not $Exe) { $Exe = Join-Path $work 'tools\lazysf2-net-tests.exe' }
@@ -176,6 +197,10 @@ if ($First -gt 1) {
     if ($First -ne $last + 1) { throw "-First ${First}: the loop in $Out stopped after run $last" }
     $before = "$(Get-Content $groupFile -ErrorAction SilentlyContinue)"
     if ($before -ne $Group) { throw "-First ${First}: the loop ran with -Group '$before', not '$Group', in $Out" }
+    if ($Measure) {
+        $saved = @(Get-ChildItem $Out -Filter '*.txt' | Where-Object { $_.Name -match '^(run|pass)-(\d+)\.txt$' -and [int]$Matches[2] -lt $First }).Count
+        if ($saved -ne $last) { throw "-First ${First}: the loop in $Out ran without -Measure, so it did not save the runs that passed" }
+    }
     if ($First -gt $Runs) { throw "-First $First is after the last run ($Runs)" }
 }
 Set-Content $progress ($First - 1)
@@ -207,10 +232,11 @@ function Add-FailedRun([int]$Run, [object[]]$Fails, [string]$NoCheck) {
 }
 
 # The saved runs in -Out: those before -First belong to this loop, the others to an earlier one or to a run that was cut off.
-foreach ($file in Get-ChildItem $Out -Filter 'run-*.txt' | Sort-Object Name) {
-    if ($file.Name -notmatch '^run-(\d+)\.txt$') { continue }
-    $run = [int]$Matches[1]
+foreach ($file in Get-ChildItem $Out -Filter '*.txt' | Sort-Object Name) {
+    if ($file.Name -notmatch '^(run|pass)-(\d+)\.txt$') { continue }
+    $run = [int]$Matches[2]
     if ($run -ge $First) { Remove-Item -LiteralPath $file.FullName; continue }
+    if ($Matches[1] -eq 'pass') { continue }
     Add-FailedRun $run @(Get-Content -LiteralPath $file.FullName | ForEach-Object { Read-FailLine $_ } | Where-Object { $_ }) 'no check named' | Out-Null
 }
 $only = @(if ($Group) { '--group', $Group })
@@ -245,7 +271,7 @@ try {
                 break
             }
         } else {
-            Remove-Item $log
+            if ($Measure) { Move-Item $log (Join-Path $Out ('pass-{0:D2}.txt' -f $i)) } else { Remove-Item $log }
             Set-Content $progress $i
             Write-Host ('run {0}/{1}: passed ({2:N0} s)' -f $i, $Runs, $sw.Elapsed.TotalSeconds)
         }
@@ -272,5 +298,13 @@ if ($groups.Count) {
             Runs   = $_.Runs -join ','
         }
     } | Format-Table -AutoSize -Wrap
+}
+if ($Measure) {
+    $found = @(Get-ChildItem $Out -Filter '*.txt' | Where-Object Name -match '^(run|pass)-\d+\.txt$' | Select-String -Pattern $Measure -AllMatches)
+    $values = @($found | ForEach-Object { $_.Matches } | ForEach-Object { [double]::Parse($_.Groups[1].Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture) } | Sort-Object)
+    if ($values.Count) {
+        $at = { param($Part) $values[[Math]::Ceiling($Part * $values.Count) - 1].ToString([Globalization.CultureInfo]::InvariantCulture) }
+        Write-Host ('{0} values in {1} of {2} runs: min {3}, median {4}, p90 {5}, max {6}  ({7})' -f $values.Count, @($found.Path | Select-Object -Unique).Count, $done, (& $at 1e-9), (& $at 0.5), (& $at 0.9), (& $at 1), $Measure)
+    } else { Write-Host "no run has a value for $Measure" }
 }
 if ($failedRuns) { exit 1 }
