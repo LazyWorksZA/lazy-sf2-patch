@@ -44,6 +44,9 @@ try {
     }
 
     & (Join-Path $repo 'scripts\install.ps1') -GameDir $dev 6>$null | Out-Null
+    foreach ($f in $built.Keys) {
+        Test-Same (Get-FileHash (Join-Path $dev $f) -ErrorAction SilentlyContinue).Hash (Get-FileHash (Join-Path $manual $f)).Hash "install.ps1 installs the same $f"
+    }
     $listed = Get-Content (Join-Path $manual 'lazysf2.manifest.txt')
     Test-Same $listed (Get-Content (Join-Path $dev 'lazysf2.manifest.txt')) 'its manifest is the one install.ps1 writes'
     Test-Same @($files | Where-Object { $_ -ne 'StrikeFighters2.exe' -and $listed -notcontains $_ }) @() 'the manifest lists every file of the zip'

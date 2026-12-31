@@ -40,6 +40,12 @@ $catSrc = Join-Path (Split-Path $PSScriptRoot) "build\$Config\LazySF2PatchLobby.
 if (-not (Test-Path $catSrc)) { throw "Build output not found: $catSrc (run .\build.ps1 first)" }
 
 Copy-Item $src $dst -Force
+Copy-Item $exporterSrc $exporterDst -Force
+Copy-Item $netSrc (Join-Path $GameDir $NetDllRelPath) -Force
+$menu = Join-Path $GameDir 'Menu'
+New-Item -ItemType Directory -Force $menu | Out-Null
+Copy-Item $catSrc (Join-Path $GameDir $LobbyCatRelPath) -Force
 $ManagedFiles | Set-Content -Path $manifest -Encoding utf8
+Write-Host (Update-NetworkKey (Join-Path $GameDir 'StrikeFighters2.ini') $true)
 Write-Host "Installed $Config build to $GameDir"
 Write-Host "Log after a run: $(Join-Path $GameDir 'lazysf2.log')"
