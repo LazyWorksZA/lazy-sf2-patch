@@ -17,7 +17,7 @@ Never merge to `master`, tag or push without the owner's explicit OK for that st
 
 1. **Release branch.** A minor release is `release-X.Y`. Check that every feature branch for it is merged and was reviewed first (`review-task`), and that every fix merged into `master` since the last release is in it too. A patch release is `master` itself, with its reviewed fix branches merged. `git status` is clean, no game files staged.
 2. **CHANGELOG.md.** Rename `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)` (the workflow extracts the release notes by that heading), and add a fresh empty `## Unreleased` above it. Check every user-visible change is listed.
-3. **Build and tests.** `.\installer\build-installer.ps1 -Version X.Y.Z -Clean` with no warnings, then `build\Release\tools\lazysf2-net-tests.exe` and `dotnet test installer\LazyWorks.SF2Patch.Manager.Tests`.
+3. **Build and tests.** `.\installer\build-installer.ps1 -Version X.Y.Z -Clean` with no warnings, then `tools\test\check-win7-imports.ps1 build\Release\winmm.dll`, `tools\test\test_manual_zip.ps1`, `build\Release\tools\lazysf2-net-tests.exe` and `dotnet test installer\LazyWorks.SF2Patch.Manager.Tests`.
 4. **Live install test** (follow `live-test` rules; the owner must be present, because the MSI is per machine and needs UAC):
    - Install the previous published MSI (`gh release download vPREV --pattern '*.msi'`), start the game once, quit.
    - Install the new MSI over it (upgrade). Check `lazysf2.log` shows the new build with its hooks installed, and `lazysf2.manifest.txt` is right.
@@ -34,7 +34,7 @@ Never merge to `master`, tag or push without the owner's explicit OK for that st
    gh run list --workflow Release --limit 1
    gh run watch <run-id> --exit-status
    ```
-7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `winmm.dll` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
+7. **Verify the release.** `gh release view vX.Y.Z` must list `Lazy-SF2-Patch-X.Y.Z.msi`, `Lazy-SF2-Patch-X.Y.Z-Setup.exe`, `Lazy-SF2-Patch-X.Y.Z-Manual.zip`, `Lazy-SF2-Patch-X.Y.Z-Tacview-AddOn.zip` and `SHA256SUMS.txt`, with the changelog notes. Spot-check one file with `gh attestation verify <file> --repo <owner>/<repo>`.
 8. **Clean up.** Delete merged branches (local and remote) and their worktrees (`git worktree remove`, `git branch -d`). Merge the matching `lazy-sf2-recon` branches there (same flow, owner's OK). Stop any agents whose work landed.
 
 ## Report

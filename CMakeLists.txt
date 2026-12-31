@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(lazysf2 LANGUAGES CXX)
+project(lazysf2 LANGUAGES CXX ASM_MASM)
 
 if(NOT CMAKE_SIZEOF_VOID_P EQUAL 4)
     message(FATAL_ERROR "SF2 is a 32-bit game: configure with -A Win32 (use the x86 preset).")
@@ -86,9 +86,15 @@ lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_vs_full.h" VsFull vs_
 lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_mask.h" PsMask ps_4_0 g_ps_mask)
 lazysf2_fxc_header("${CMAKE_BINARY_DIR}/generated/hud_clip_ps_restore.h" PsRestore ps_4_0 g_ps_restore)
 
+# Stand-ins for the two functions that the static C++ library imports and Windows 7 does not have. They go into every DLL we
+# ship, as sources and not as a library: the linker must see the import slots before it looks in kernel32.lib.
+set(LAZYSF2_WIN7_SOURCES src/win7_imports.cpp src/win7_import_slots.asm)
+set_source_files_properties(src/win7_import_slots.asm PROPERTIES COMPILE_OPTIONS "/safeseh")
+
 # The mod is loaded as a winmm.dll proxy placed next to StrikeFighters2.exe.
 add_library(lazysf2 SHARED
     src/dllmain.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     src/config.cpp
     src/log.cpp
     src/monitors.cpp
@@ -152,7 +158,7 @@ add_library(lazysf2 SHARED
 set_target_properties(lazysf2 PROPERTIES OUTPUT_NAME winmm)
 target_compile_features(lazysf2 PRIVATE cxx_std_20)
 target_compile_definitions(lazysf2 PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX UNICODE _UNICODE)
-target_compile_options(lazysf2 PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /permissive->)
 target_include_directories(lazysf2 PRIVATE src "${CMAKE_BINARY_DIR}/generated")
 # ENet is linked statically. Do NOT link winmm here: this DLL is itself winmm.dll, and ENet's three winmm imports
 # are satisfied by src/net/enet_winmm_shim.cpp (they call the real system DLL).
@@ -164,6 +170,7 @@ target_link_options(lazysf2 PRIVATE /DELAYLOAD:ws2_32.dll)
 # Network protocol and host-core tests (console, not shipped, no game needed). ENet comes from vcpkg.
 add_executable(lazysf2-net-tests
     tests/net_tests.cpp
+    ${LAZYSF2_WIN7_SOURCES}
     src/net/protocol.cpp
     src/net/host_core.cpp
     src/net/stream_format.cpp
@@ -184,7 +191,7 @@ add_executable(lazysf2-net-tests
     src/hooks/options_gameplay_splice.cpp
 )
 target_compile_features(lazysf2-net-tests PRIVATE cxx_std_20)
-target_compile_options(lazysf2-net-tests PRIVATE /W4 /permissive-)
+target_compile_options(lazysf2-net-tests PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/W4 /permissive->)
 target_include_directories(lazysf2-net-tests PRIVATE src tools tools/bot "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(lazysf2-net-tests PRIVATE unofficial::enet::enet miniz::miniz ws2_32 winmm)
 # The developer tools go to their own folder (build\<Config>	ools): next to the proxy they would load it as their winmm.dll.

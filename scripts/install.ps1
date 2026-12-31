@@ -27,8 +27,6 @@ if ((Test-Path $dst) -and -not (Test-Path $manifest)) {
 }
 
 Copy-Item $src $dst -Force
-# Everything the mod may create in the game folder; lazysf2.log is written by the DLL at runtime.
-# (lazysf2.ini held the mouse setting in older versions; listed so uninstall removes a leftover.)
-@('winmm.dll', 'lazysf2.ini', 'lazysf2.log', $ManifestName) | Set-Content -Path $manifest -Encoding utf8
+$ManagedFiles | Set-Content -Path $manifest -Encoding utf8
 Write-Host "Installed $Config build to $GameDir"
 Write-Host "Log after a run: $(Join-Path $GameDir 'lazysf2.log')"

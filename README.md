@@ -34,7 +34,7 @@ The reverse-engineering notes are kept in a separate private repository.
 
 ## Quick start
 
-**Players:** download `Lazy-SF2-Patch-<version>.msi` from the [Releases](../../releases) page and run it. See [`INSTALL.md`](INSTALL.md), and [`MANUAL.md`](MANUAL.md) for the settings.
+**Players:** download `Lazy-SF2-Patch-<version>.msi` from the [Releases](../../releases) page and run it. The installer needs Windows 10 or later. For older versions there is a **manual install**, `Lazy-SF2-Patch-<version>-Manual.zip`; Windows 7 and 8 are best effort and untested, so please report whether it works. See [`INSTALL.md`](INSTALL.md), and [`MANUAL.md`](MANUAL.md) for the settings.
 
 Every release file is built by GitHub Actions from the tagged commit, never on a developer's machine. To confirm that a download came from this repository's code:
 

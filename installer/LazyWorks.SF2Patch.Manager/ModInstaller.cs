@@ -14,7 +14,9 @@ public static class ModInstaller
     public const string DllName = "winmm.dll";
     // lazysf2.ini held the mouse setting before it moved into the game's Options; it stays listed so
     // uninstall also removes one left by an older version.
-    static readonly string[] ManagedFiles = [DllName, "lazysf2.ini", "lazysf2.log", ManifestName];
+    // The three texts come with a manual install (installer/build-manual-zip.ps1). Same list as scripts/common.ps1.
+    static readonly string[] ManagedFiles = [DllName, "lazysf2.ini", "lazysf2.log", "LazySF2Patch-README.txt",
+        "LazySF2Patch-LICENSE.txt", "LazySF2Patch-THIRD_PARTY_NOTICES.txt", ManifestName];
 
     public enum State { GameNotFound, NotInstalled, Installed, Outdated, Foreign }
     public enum Result { Ok, AccessDenied, Foreign, GameNotFound, Failed }
