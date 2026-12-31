@@ -32,6 +32,7 @@
 
 #include "test_checks.h"
 #include "test_runner.h"
+#include "thread_list.h"
 #include "hooks/mp_hooks.h"
 #include "hooks/session_pin.h"
 #include "hooks/player_epoch.h"
@@ -28872,19 +28873,6 @@ void netdll_real_dll_tests() {
     }
 }
 
-/// <summary>The number of threads of this process (a snapshot).</summary>
-int process_thread_count() {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
-    if (snap == INVALID_HANDLE_VALUE) return -1;
-    int n = 0;
-    THREADENTRY32 e{};
-    e.dwSize = sizeof(e);
-    for (BOOL ok = Thread32First(snap, &e); ok; ok = Thread32Next(snap, &e))
-        if (e.th32OwnerProcessID == GetCurrentProcessId()) ++n;
-    CloseHandle(snap);
-    return n;
-}
-
 /// <summary>
 /// The multiplayer side of the netcode DLL, in-process and without the game, through the test DLL (the DLL's own body and the multiplayer
 /// group compiled for it): start and end multiplayer, a second InitDLL in the same image, an end with a session open, the hook seam, ENet's
@@ -28961,9 +28949,12 @@ void netdll_mp_tests() {
                a.popups && a.workers && a.closing && a.enet_clock && a.probe_make && a.probe_make_quiet && a.hooks && a.in_flight && a.entries;
         return a;
     };
-    const int base_threads = process_thread_count();
-    auto threads_settle = [&](int want) {
-        return pump_until([&] { return process_thread_count() <= want; }, 6000);
+    const auto base_threads = list_threads();
+    auto threads_settle = [&](const std::vector<ThreadInfo>& before) {
+        std::vector<ThreadInfo> left;
+        const bool settled = pump_until([&] { return (left = threads_left(before)).empty(); }, 6000);
+        if (!settled) note("threads left: %s", describe_threads(left).c_str());
+        return settled;
     };
     const int port0 = 20000 + static_cast<int>(GetTickCount() % 20000);
 
@@ -28994,9 +28985,9 @@ void netdll_mp_tests() {
     expect(a.enet_clock() == 1, "mp side: ENet's clock works through the shim (the system winmm.dll, or the performance counter)");
 
     // A session open, ExitDLL with it open.
-    const int before_session = process_thread_count();
+    const auto before_session = list_threads();
     expect(a.host(port0) == 1 && a.role() == 1, "mp side: a host session on the loopback address opens");
-    expect(process_thread_count() > before_session, "mp side: it runs threads of its own");
+    expect(!threads_left(before_session).empty(), "mp side: it runs threads of its own");
     {  // winmm.dll's lookup of the DLL's export (hooks/session_netdll.h)
         namespace hk = LazyWorks::SF2Patch::hooks;
         auto force = reinterpret_cast<void(__cdecl*)(int)>(GetProcAddress(h, "mp_force_live"));
@@ -29031,12 +29022,25 @@ void netdll_mp_tests() {
     a.exit_dll();  // twice: nothing happens
     expect(a.role() == 0, "mp side: a second ExitDLL changes nothing");
 
-    // The game loads the DLL again before the deferred unmap: multiplayer starts again in the same image.
+    FreeLibrary(h);
+    expect(pump_until(gone, 8000), "mp side: after the first visit the image goes");
+
+    // The game loads the DLL again before the deferred unmap: multiplayer starts again in the same image. The release worker needs an
+    // answer from this thread's window, so it cannot finish as long as nothing here pumps messages, from ExitDLL to the next InitDLL.
+    using LazyWorks::SF2Patch::netdll::Phase;
+    h = LoadLibraryW(dll.c_str());
+    a = bind(h);
+    expect(a.ok && a.init(1) == 1 && a.host(port0 + 3) == 1, "mp side: another visit with a host session");
+    if (!a.ok) return;
+    a.exit_dll();
     FreeLibrary(h);
     HMODULE h2 = LoadLibraryW(dll.c_str());
-    expect(h2 == h, "mp side: a second load before the deferred unmap gives the same image");
     a = bind(h2);
+    expect(a.ok && h2 == h && a.phase() == static_cast<int>(Phase::Exiting), "mp side: a second load before the deferred unmap gives the same image");
+    if (!a.ok) return;
     expect(a.init(1) == 1 && a.closing() == 0 && a.popups() == 2, "mp side: InitDLL again: open again, the popups are registered again");
+    expect(pump_until([&] { return a.workers() == 0; }, 8000) && a.phase() == static_cast<int>(Phase::Running),
+           "mp side: the release worker of the visit before stands down, multiplayer stays on");
     expect(a.host(port0 + 1) == 1 && a.role() == 1, "mp side: a host session starts again in the same image");
     a.close();
     expect(a.role() == 0, "mp side: and closes by itself");
@@ -29052,6 +29056,8 @@ void netdll_mp_tests() {
         Api b = bind(m);
         const bool started = b.ok && b.init(1) == 1 && b.slow_worker(4000) == 1 && b.workers() == 1;
         expect(started, "mp side: a slow worker is running");
+        expect(describe_threads(threads_left(before_session)).find("LazySF2NetMpTest.dll+0x") != std::string::npos,
+               "mp side: the thread check sees it and names the DLL");
         const DWORD t0 = GetTickCount();
         if (b.ok) b.exit_dll();
         const DWORD took = GetTickCount() - t0;
@@ -29093,7 +29099,7 @@ void netdll_mp_tests() {
     }
     expect(good == 20, "mp side: 20 visits in a row, an end with a session open each time, no crash and the image gone");
     expect(threads_settle(before_session), "mp side: no thread is left after the 20 visits");
-    expect(process_thread_count() <= base_threads + 1, "mp side: the process has the threads it had before");
+    expect(threads_settle(base_threads), "mp side: the process has the threads it had before");
     if (win) DestroyWindow(win);
 }
 
@@ -29150,6 +29156,7 @@ void protocol_v2_helpers_group() {
 namespace testrun = LazyWorks::SF2Patch::testrun;
 
 void runner_logic_tests();         // runner_tests.cpp
+void thread_list_tests();          // thread_list.cpp
 void aimed_gun_tests();            // aimed_gun_tests.cpp
 void flak_tests();                 // flak_tests.cpp
 int fake_child(const char* mode);  // runner_tests.cpp
@@ -29355,6 +29362,7 @@ const Group kGroups[] = {
     LZ_GROUP(ground_choice_tests, 1, 0),
     LZ_GROUP(bot_look_log_tests, 1, 0),
     LZ_GROUP(runner_logic_tests, 5, 0),
+    LZ_GROUP(thread_list_tests, 1, 0),
     LZ_GROUP(bot_lobby_loop_test, 1, kOptIn),
 };
 #undef LZ_GROUP
