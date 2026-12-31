@@ -13,7 +13,8 @@ struct ThreadInfo {
 
 std::vector<ThreadInfo> list_threads();
 
-/// <summary>The threads of now that are not in before, without the workers of the Windows thread pool: loading a DLL starts those, and they stay for as long as Windows likes.</summary>
+/// <summary>The threads of now that are not in before, without the workers of the Windows thread pool: loading a DLL starts those, and they stay for as long as Windows likes.
+/// Work of ours that hangs in the pool is therefore not seen; the mod uses no pool. If the threads could not be listed (now is empty), one thread with id 0 is left.</summary>
 std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, const std::vector<ThreadInfo>& now = list_threads());
 
 /// <summary>Each thread's id and the module+0xoffset where it started, for a note.</summary>

@@ -28760,8 +28760,9 @@ void netdll_mp_tests() {
     };
     const auto base_threads = list_threads();
     auto threads_settle = [&](const std::vector<ThreadInfo>& before) {
-        const bool settled = pump_until([&] { return threads_left(before).empty(); }, 6000);
-        if (!settled) note("threads left: %s", describe_threads(threads_left(before)).c_str());
+        std::vector<ThreadInfo> left;
+        const bool settled = pump_until([&] { return (left = threads_left(before)).empty(); }, 6000);
+        if (!settled) note("threads left: %s", describe_threads(left).c_str());
         return settled;
     };
     const int port0 = 20000 + static_cast<int>(GetTickCount() % 20000);
@@ -28839,11 +28840,13 @@ void netdll_mp_tests() {
     h = LoadLibraryW(dll.c_str());
     a = bind(h);
     expect(a.ok && a.init(1) == 1 && a.host(port0 + 3) == 1, "mp side: another visit with a host session");
+    if (!a.ok) return;
     a.exit_dll();
     FreeLibrary(h);
     HMODULE h2 = LoadLibraryW(dll.c_str());
     a = bind(h2);
-    expect(h2 == h && a.phase() == static_cast<int>(Phase::Exiting), "mp side: a second load before the deferred unmap gives the same image");
+    expect(a.ok && h2 == h && a.phase() == static_cast<int>(Phase::Exiting), "mp side: a second load before the deferred unmap gives the same image");
+    if (!a.ok) return;
     expect(a.init(1) == 1 && a.closing() == 0 && a.popups() == 2, "mp side: InitDLL again: open again, the popups are registered again");
     expect(pump_until([&] { return a.workers() == 0; }, 8000) && a.phase() == static_cast<int>(Phase::Running),
            "mp side: the release worker of the visit before stands down, multiplayer stays on");

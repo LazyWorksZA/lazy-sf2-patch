@@ -75,6 +75,7 @@ std::vector<ThreadInfo> list_threads() {
 }
 
 std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, const std::vector<ThreadInfo>& now) {
+    if (now.empty()) return {ThreadInfo{}};
     const std::uintptr_t pool = pool_worker_start();
     std::vector<ThreadInfo> left;
     for (const ThreadInfo& t : now) {
@@ -87,7 +88,10 @@ std::vector<ThreadInfo> threads_left(const std::vector<ThreadInfo>& before, cons
 
 std::string describe_threads(const std::vector<ThreadInfo>& threads) {
     std::string text;
-    for (const ThreadInfo& t : threads) text += (text.empty() ? "" : "; ") + std::to_string(t.id) + " started at " + place_of(t.start);
+    for (const ThreadInfo& t : threads) {
+        if (!text.empty()) text += "; ";
+        text += t.id ? std::to_string(t.id) + " started at " + place_of(t.start) : "the threads could not be listed";
+    }
     return text.empty() ? "none" : text;
 }
 
@@ -129,4 +133,7 @@ void thread_list_tests() {
     const ThreadInfo old{100, 5, 0x1000};
     expect(threads_left({old}, {{100, 6, 0x1000}}).size() == 1, "thread list: a new thread with the id of an old one is left behind");
     expect(threads_left({old}, {old, {101, 7, 0}}).size() == 1, "thread list: so is a thread whose start is not known");
+    const auto unread = threads_left({old}, {});
+    expect(unread.size() == 1 && describe_threads(unread).find("could not be listed") != std::string::npos,
+           "thread list: without a list of the threads now, something may be left behind, and the description says so");
 }
