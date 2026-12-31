@@ -8,10 +8,12 @@
 - `--group <text>`: the groups whose name contains the text. A failed check prints the `--group` that repeats it.
 - `--list`: the groups. `--jobs <n>`: the children at once (default 6). `--serial`: everything in one process.
 - The old modes still work: `latency`, `simclock`, `botloop`, `fetch16`, `loadout`, `route`, `briefv2`, `perf`, `lobby`.
+- Before you queue for the machine lease, build with `.\build.ps1 -Target lazysf2-net-tests` (about a minute, no lease): a compile error costs the turn.
 - `tools\test\net-tests-loop.ps1` repeats the run to catch checks that fail now and then. It saves the output of each failing run and counts the failures. Crashes at the same place are one row; for a place outside our code, that is the same place and first caller of ours.
 - `-Group <text>` repeats only those groups, in one process. With `-Load`, it shows in minutes how often a group fails on a busy PC, and `-Exe` runs a copy of the old test program to compare with.
 - To find why a check fails now and then, add `-Measure '<pattern with one group>'`: the spread of that number over all runs, also those that passed. Take a limit from that spread. To compare two programs or priorities, run them at the same time, each loop with an `-Out` folder of its own: how busy the PC is changes from minute to minute.
 - To hunt a rare failure, give the loop `-StopOnCrash`, `-Load <n>` (a busy PC) and `-MaxMinutes 28` (one machine lease). When it stops early it prints the `-First <n>` that goes on in the next lease, with one table over all batches. Give each hunt an `-Out` folder of its own: a new loop deletes the saved runs there.
+- To tell Windows from the mod, run a **control** beside the loop: a few copies of `.\tools\lazysf2-net-tests.exe watch <seconds>`, which run nothing of ours and print each thread that appears in them, with the time (they look twice a second). What shows up in the controls too does not come from the mod.
 
 Send the output of the gates to a file and read that: `.\tools\test\gates.ps1 *> <file>` (a plain `>` in PowerShell leaves the file empty). Read the file whole: what failed is lost if `tail` cuts it.
 

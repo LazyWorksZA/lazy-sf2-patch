@@ -59,5 +59,7 @@ Do not edit code, commit or merge.
 1. The implementer fixes Critical and Important findings in new commits (no history rewriting) and answers each finding: fixed (commit) or disagreed (reason).
 2. Re-review only the fix range (`git diff -U10 <old HEAD>..HEAD`) against those findings. Do not reopen settled ground.
 3. Record every finding with its ruling (fixed, rejected with reason, deferred) in one comment on the ticket, the Minors from the scratch file included: nothing else keeps that file. Done when each finding of each round is in it.
-4. Repeat until no Critical or Important remain. Then report to the owner: spec status, rulings, open Minors, live-test status (see `live-test`).
-5. Stop reviewer and implementer agents once the work is merged or abandoned.
+4. Repeat until no Critical or Important remain.
+5. Run the **long proof** (many repeated runs) if the task needs one. It comes this late because a change to the code it proves starts it again; the reviewer's brief says that it is still to come.
+6. Report to the owner: spec status, rulings, open Minors, live-test status (see `live-test`).
+7. Stop reviewer and implementer agents once the work is merged or abandoned.
