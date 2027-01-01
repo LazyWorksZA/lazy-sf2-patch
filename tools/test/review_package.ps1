@@ -69,7 +69,7 @@ foreach ($line in git -c core.quotePath=false diff -U0 --inter-hunk-context=0 --
 }
 if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
 $text += @('', '===== added C++ lines over 160 characters =====') + ($long ? $long : 'none')
-# The branch's own merges only. What a resolution dropped is in no other diff of the package.
+# The branch's own merges only. The diff above does not show what a resolution dropped from the side that was merged in.
 $merges = @(git log --first-parent --merges --remerge-diff --no-color --no-ext-diff --format='merge %h %s' $range)
 if ($LASTEXITCODE) { Stop-Here 'git log --remerge-diff failed' }
 $byHand = 0
