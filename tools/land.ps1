@@ -7,7 +7,8 @@
   in another worktree of this repo. It stops at the first problem with "STOPPED: <reason>" and exit code 1, and pushes nothing then;
   "LANDED" is its last line when all is pushed, and the line before gives the command that waits for CI. What it built and tested is exactly what it pushes: when the release branch moves
   during the gates, it stops, so run it again. On a PC that several agents share, run the whole script under the machine lease.
-  It builds and tests with tools\test\check.ps1.
+  It builds and tests with tools\test\check.ps1. A fetch that fails is tried again for a while, and a push once more, so that a
+  short loss of the network does not cost a run.
 
 .PARAMETER Into
   The branch to merge into, for example release-1.3 or master.
@@ -15,12 +16,16 @@
 .PARAMETER MessageFile
   A file with the message of the merge commit: "Merge branch '<name>': <what it does for the user>", then the trailers.
 
+.PARAMETER RetrySeconds
+  How long a fetch that fails is tried again.
+
 .EXAMPLE
   pwsh -NoProfile -File tools\land.ps1 -Into release-1.3 -MessageFile <scratch>\merge.txt
 #>
 param(
     [Parameter(Mandatory)] [string]$Into,
-    [Parameter(Mandatory)] [string]$MessageFile
+    [Parameter(Mandatory)] [string]$MessageFile,
+    [int]$RetrySeconds = 120
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -33,9 +38,18 @@ function Assert-Clean([string]$Folder) {
     $changes = git -C $Folder status --porcelain
     if ($LASTEXITCODE -or $changes) { Stop-Here "uncommitted changes in $Folder" }
 }
+function Update-Origin {
+    $until = (Get-Date).AddSeconds($RetrySeconds)
+    for ($wait = 1; ; $wait = [Math]::Min(15, 2 * $wait)) {
+        git -C $repo fetch -q origin
+        if (-not $LASTEXITCODE) { return $true }
+        if ((Get-Date).AddSeconds($wait) -gt $until) { return $false }
+        Write-Host "git fetch failed; trying again in $wait s"
+        Start-Sleep -Seconds $wait
+    }
+}
 function Assert-Pushed {
-    git -C $repo fetch -q origin
-    if ($LASTEXITCODE) { Stop-Here 'git fetch failed' }
+    if (-not (Update-Origin)) { Stop-Here 'git fetch failed' }
     $local = git -C $repo rev-parse --verify "refs/heads/$Into"
     if ($LASTEXITCODE -or $local -ne (git -C $repo rev-parse --verify "refs/remotes/origin/$Into")) { Stop-Here "$Into and origin/$Into differ" }
 }
@@ -81,6 +95,11 @@ if ($LASTEXITCODE) {
     Stop-Here "the merge into $Into failed"
 }
 git -C $target push origin $Into
+if ($LASTEXITCODE) {
+    # The push may have arrived although it failed: ask the remote, which also waits for the network, before the second try.
+    $arrived = (Update-Origin) -and (git -C $target rev-parse $Into) -eq (git -C $target rev-parse "refs/remotes/origin/$Into")
+    if (-not $arrived) { git -C $target push origin $Into } else { $global:LASTEXITCODE = 0 }
+}
 if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
 git -C $target log --oneline -1
 $sha = git -C $target rev-parse $Into
