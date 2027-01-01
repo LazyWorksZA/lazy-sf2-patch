@@ -54,8 +54,6 @@ The test project is only for development: it is not published or shipped.
 - **Three DLLs:** `winmm.dll` (the proxy and all single-player features), `LazySF2PatchNet.dll` (all of multiplayer, ENet and ws2_32) and `LazySF2PatchTacview.dll` (the recorder, no hooks). They share no state (one export excepted, see `docs/agents/build.md`). Keep multiplayer code, ENet and ws2_32 out of `winmm.dll`, and hook a target from one DLL only; the gates check it.
 - **Runtime log:** `lazysf2.log` in the game folder, or `%LOCALAPPDATA%\LazySF2Patch\lazysf2.log` when that is not writable. Use it to check that hooks were installed and what they did.
 - **`LAZYSF2_DISABLE=1`** runs the mod as a pure pass-through proxy; the netcode DLL then hooks and mounts nothing either.
-- **Windows 7 (best effort, untested):** every shipped DLL has `${LAZYSF2_WIN7_SOURCES}` in its target, and the gates check it (see `docs/agents/build.md`).
-- **A file that the mod adds to the game folder** goes in two lists: `$ManagedFiles` in `scripts/common.ps1` and `ManagedFiles` in `ModInstaller.cs`. The manual install zip needs it too (`installer/build-manual-zip.ps1`).
 
 ## Reference by area
 
@@ -121,7 +119,7 @@ Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `d
 - **Images go through Git LFS.** `docs/images/*.jpg` and `*.png` are tracked by LFS (`.gitattributes`). Run `git lfs install` once per clone. Add a new image type or folder to `.gitattributes` with `git lfs track` before you commit it.
 - **Scripts that contain Windows paths go in a file.** Write the script to a file, then run it. Don't inline it in a shell heredoc or a quoted `-Command` string: backslashes get mangled (`\\` collapses, `\L` turns into something else). The same applies to Python that edits paths.
 - **Live tests use the scripts in `tools/test/`** (`sf2drive.ps1`, `tvshot.ps1`), not ad-hoc input or screenshot code. Read the `-small.png` copies; the full-size shots are for the user.
-- Each branch adds its user-visible changes to `CHANGELOG.md` under **Unreleased**, in the same branch.
+- Each branch adds its user-visible changes to `CHANGELOG.md`, in the same branch: for `release-X.Y` under its pre-release heading (now `## 1.3.0-alpha`), for `master` under **Unreleased** (when such a fix is merged into `release-X.Y`, its entry moves to the heading there).
 - End commit messages with the `Co-Authored-By` lines given in your session instructions, if any.
 - Testing needs the live game. Ask for the user's OK, then drive it yourself with the `live-test` skill; ask the user only about what a script cannot judge, such as feel or mouse behaviour.
 - The user often works over RustDesk. Judge mouse behaviour at the machine, or with Cursor mode on.

@@ -66,6 +66,7 @@ jobs:
             $notesKey = $v
             $pre = 'false'
           }
+          ./tools/release_notes.ps1 -Key $notesKey | Out-Null   # stops here, before the build, when the changelog is not ready
           "version=$v" >> $env:GITHUB_OUTPUT
           "tag=v$v" >> $env:GITHUB_OUTPUT
           "notes_key=$notesKey" >> $env:GITHUB_OUTPUT
@@ -127,11 +128,7 @@ jobs:
       - name: Release notes
         shell: pwsh
         run: |
-          $key = '${{ steps.ver.outputs.notes_key }}'
-          $text = Get-Content CHANGELOG.md -Raw
-          # The whole version token must match: 1.2.0 never matches the heading 1.2.0-alpha, nor the other way round.
-          $m = [regex]::Match($text, "(?ms)^## \[?$([regex]::Escape($key))\]?(?=[ \t]|\r?$)[^\n]*\n(.*?)(?=^## |\z)")
-          $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "See CHANGELOG.md." }
+          $notes = (./tools/release_notes.ps1 -Key '${{ steps.ver.outputs.notes_key }}') -join "`n"
           $sums = (Get-Content dist/SHA256SUMS.txt) -join "`n"
           $notes += "`n`n## Checking a download`n`nEach file was built by GitHub Actions from the tag ${{ steps.ver.outputs.tag }}. To confirm that:`n`n" +
                     '```' + "`ngh attestation verify <file> --repo ${{ github.repository }}`n" + '```' +
