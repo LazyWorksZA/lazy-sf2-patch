@@ -40,6 +40,9 @@ class ReleaseNotes(unittest.TestCase):
                 text = HEAD + '## Unreleased\n\n- forgotten\n\n## 1.3.0-alpha\n\n- a fix\n'
                 self.refused('Unreleased still has entries', '1.3.0-alpha', text.replace('\n', newline))
 
+    def test_a_paragraph_is_an_entry_too(self):
+        self.refused('Unreleased still has entries', '1.3.0', HEAD + '## Unreleased\n\n**Protocol version 29.**\n\n## 1.3.0\n\n- a fix\n')
+
     def test_refuses_a_missing_heading(self):
         self.refused('no entries under "## 1.3.0"', '1.3.0', HEAD + '## Unreleased\n\n## 1.3.0-alpha\n\n- a fix\n')
 

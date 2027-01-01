@@ -14,7 +14,7 @@ $text = Get-Content -Raw -LiteralPath $Changelog
 function Get-Sections([string]$Heading) {
     [regex]::Matches($text, "(?msi)^## \[?$([regex]::Escape($Heading))\]?(?=[ \t]|\r?$)[^\n]*(?:\n|\z)(.*?)(?=^## |\z)") | ForEach-Object { $_.Groups[1].Value.Trim() }
 }
-$entry = '(?m)^\s*[-*] '
+$entry = '(?m)^[ \t]*[^#\s]'   # any text but a subheading
 if (@(Get-Sections 'Unreleased') -match $entry) { throw "Unreleased still has entries: move them under ""## $Key"" in CHANGELOG.md" }
 $notes = @(Get-Sections $Key)
 if ($notes.Count -gt 1) { throw "CHANGELOG.md has more than one ""## $Key""" }
