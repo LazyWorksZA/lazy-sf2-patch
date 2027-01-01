@@ -7,18 +7,16 @@ namespace LazyWorks::SF2Patch::net {
 
 inline constexpr double kAiUnguidedRange = 40000.0;  // m, joined pilot's jet to the release
 inline constexpr int kAiUnguidedPerSecond = 30;
-inline constexpr int kCruiseDataType = 7;  // WeaponDataType of a cruise missile
 
-enum class AiLaunch : uint8_t { Send, NoKey, Cruise, TooFar, TooMany };
+enum class AiLaunch : uint8_t { Send, NoKey, TooFar, TooMany };
 struct AiLaunchIn {
     bool guided;
-    int data_type;
     bool has_key;
     double nearest_pilot;  // m
 };
 /// <summary>peak_per_second: the most calls in one whole game second, whatever their verdict.</summary>
 struct AiLaunchCounts {
-    uint32_t total, sent, no_key, cruise, too_far, too_many, peak_per_second, not_queued;
+    uint32_t total, sent, no_key, too_far, too_many, peak_per_second, not_queued;
 };
 
 /// <summary>Whether the host's AI missile still does damage here: not once the joined pilot it is aimed at has been sent
@@ -35,7 +33,6 @@ public:
         if (const double second = std::floor(now); second != second_) second_ = second, in_second_ = 0;
         if (++in_second_ > counts_.peak_per_second) counts_.peak_per_second = in_second_;
         if (!in.has_key) return ++counts_.no_key, AiLaunch::NoKey;
-        if (in.data_type == kCruiseDataType) return ++counts_.cruise, AiLaunch::Cruise;
         if (!in.guided) {
             if (in.nearest_pilot > kAiUnguidedRange) return ++counts_.too_far, AiLaunch::TooFar;
             // The ring holds the times of the last sent unguided launches; next_ is the oldest once it is full.

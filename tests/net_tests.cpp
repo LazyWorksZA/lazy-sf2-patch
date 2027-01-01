@@ -9556,13 +9556,12 @@ void ai_launch_tests() {
     tprintf("ai launches: which ones the host sends\n");
     {
         AiLaunchGate g;
-        expect(g.check({true, 1, true, 200000.0}, 0) == AiLaunch::Send, "ai launch: a guided one is sent at any distance");
-        expect(g.check({true, 1, false, 100.0}, 0) == AiLaunch::NoKey, "ai launch: no key, not sent");
-        expect(g.check({true, 7, true, 100.0}, 0) == AiLaunch::Cruise, "ai launch: a cruise missile is not sent");
-        expect(g.check({false, 0, true, 40001.0}, 0) == AiLaunch::TooFar, "ai launch: a bomb beyond 40 km is not");
-        expect(g.check({false, 0, true, 40000.0}, 0) == AiLaunch::Send, "ai launch: a bomb at 40 km is sent");
+        expect(g.check({true, true, 200000.0}, 0) == AiLaunch::Send, "ai launch: a guided one is sent at any distance, a cruise missile too");
+        expect(g.check({true, false, 100.0}, 0) == AiLaunch::NoKey, "ai launch: no key, not sent");
+        expect(g.check({false, true, 40001.0}, 0) == AiLaunch::TooFar, "ai launch: a bomb beyond 40 km is not");
+        expect(g.check({false, true, 40000.0}, 0) == AiLaunch::Send, "ai launch: a bomb at 40 km is sent");
     }
-    const AiLaunchIn rocket{false, 2, true, 1000.0}, missile{true, 1, true, 1000.0};
+    const AiLaunchIn rocket{false, true, 1000.0}, missile{true, true, 1000.0};
     {
         AiLaunchGate g;
         bool all = true;
@@ -9583,18 +9582,17 @@ void ai_launch_tests() {
         g.check(missile, 5.0);
         g.check(rocket, 6.1);
         const AiLaunchCounts c = g.counts();
-        expect(c.total == 33 && c.sent == 32 && c.too_many == 1 && c.no_key == 0 && c.cruise == 0 && c.too_far == 0,
+        expect(c.total == 33 && c.sent == 32 && c.too_many == 1 && c.no_key == 0 && c.too_far == 0,
                "ai launch: the counts match the calls");
-        g.check({true, 1, false, 100.0}, 7.0);
-        g.check({true, 7, true, 100.0}, 7.0);
-        g.check({false, 0, true, 50000.0}, 7.0);
+        g.check({true, false, 100.0}, 7.0);
+        g.check({false, true, 50000.0}, 7.0);
         const AiLaunchCounts left = g.counts();
-        expect(left.total == 36 && left.sent == 32 && left.no_key == 1 && left.cruise == 1 && left.too_far == 1,
+        expect(left.total == 35 && left.sent == 32 && left.no_key == 1 && left.too_far == 1,
                "ai launch: those left out are counted by reason");
         expect(left.peak_per_second == 32, "ai launch: the peak is the calls in one whole second, sent or not");
         g.reset();
         const AiLaunchCounts z = g.counts();
-        expect(z.total == 0 && z.sent == 0 && z.no_key == 0 && z.cruise == 0 && z.too_far == 0 && z.too_many == 0 &&
+        expect(z.total == 0 && z.sent == 0 && z.no_key == 0 && z.too_far == 0 && z.too_many == 0 &&
                    z.peak_per_second == 0,
                "ai launch: reset clears the counts");
         for (int i = 0; i < 30; ++i) g.check(rocket, 8.0);
@@ -9646,8 +9644,8 @@ void ai_launch_tests() {
     }
     {
         AiLaunchGate g;
-        g.check({true, 1, true, 100.0}, 0);
-        g.check({true, 1, true, 100.0}, 0);
+        g.check({true, true, 100.0}, 0);
+        g.check({true, true, 100.0}, 0);
         g.not_queued();
         const AiLaunchCounts c = g.counts();
         expect(c.total == 2 && c.sent == 1 && c.not_queued == 1, "ai launch: one that could not be queued is not counted as sent");
@@ -19659,6 +19657,15 @@ struct PathNet {
     std::vector<Copy> shown[3];
     std::vector<std::pair<LaunchId, NetTruth>> flown[3];
     SendTicker tick[3] = {SendTicker{kPathHz}, SendTicker{kPathHz}, SendTicker{kPathHz}};
+    struct AiShot {
+        LaunchId id;
+        int at;  // the joined PC whose jet is the target, 0 none
+        uint8_t mark;
+        NetTruth truth;
+    };
+    AiLaunchGate gate;
+    std::vector<AiShot> ai;
+    std::vector<std::pair<int, int>> ai_damage;  // PC and launch number of each AI missile that does damage there
     char mem[64] = {};
     bool jets = false;  // the host knows where the pilots' jets are
     double jet[3][3] = {};
@@ -19708,6 +19715,35 @@ struct PathNet {
             place(k, launch_side(source, f), id, mark, truth);
         }
         return damage;
+    }
+    /// A launch by the host's AI, guided, at an object of the host or at the jet of joined PC `at`. The host sends it by the rules
+    /// that weapon_net.cpp uses; each joined PC places its part when the launch arrives.
+    void ai_fire(uint16_t seq, int at, uint8_t mark, const NetTruth& truth) {
+        if (gate.check({true, true, 200000.0}, now_of(0)) != AiLaunch::Send) return;
+        WeaponLaunchMsg m{};
+        m.seq = seq;
+        m.flags = kLaunchGuided | kLaunchAi;
+        ai.push_back({{0, seq}, at, mark, truth});
+        uint8_t b[sizeof(m)];
+        const size_t len = encode(m, b, sizeof(b));
+        bool at_sent = false;
+        for (const auto& [slot, gen] : conns)
+            if (host.send_world(slot, gen, b, len, true)) at_sent = at_sent || slot + 1 == at;
+        const bool live = ai_launch_stays_live(true, at > 0, at_sent);
+        flyers.note({0, seq}, static_cast<uint16_t>(live ? 0 : at));
+        place_ai(0, ai.back(), live, launch_side(LaunchSource::Ai, {.guided = true, .harmless = !live}));
+    }
+    void place_ai(int pc, const AiShot& shot, bool live, MissileSide side) {
+        if (live) ai_damage.push_back({pc, shot.id.seq});
+        place(pc, side, shot.id, shot.mark, shot.truth);
+    }
+    void ai_arrived(int pc, const WeaponLaunchMsg& m) {
+        if (!launch_by_ai(m)) return;
+        for (const AiShot& shot : ai) {
+            if (!(shot.id == LaunchId{m.peer, m.seq})) continue;
+            const bool guided = (m.flags & kLaunchGuided) != 0, live = ai_copy(guided, shot.at == pc).plan.live;
+            place_ai(pc, shot, live, launch_side(LaunchSource::AiShown, {.guided = guided, .live = live}));
+        }
     }
     /// The end of a launch arrives at a PC.
     void ended(int pc, const MissileEndMsg& m) {
@@ -19808,6 +19844,11 @@ struct PathNet {
                 MissileEndMsg end{};
                 if (decode(wp[i].data, wp[i].len, end) == Status::Ok) {
                     ended(k + 1, end);
+                    continue;
+                }
+                WeaponLaunchMsg launched{};
+                if (decode(wp[i].data, wp[i].len, launched) == Status::Ok) {
+                    ai_arrived(k + 1, launched);
                     continue;
                 }
                 MissilePathHead h{};
@@ -19980,6 +20021,42 @@ void missile_path_loopback_tests() {
     }
 }
 
+// The number of copies if every one of them follows the real path, else -1.
+int copies_that_follow(const PathNet& g) {
+    int n = 0;
+    for (const auto& pc : g.shown)
+        for (const PathNet::Copy& c : pc) {
+            if (c.follow <= 100 || c.lost != 0 || !(c.over < 3.0)) return -1;
+            ++n;
+        }
+    return n;
+}
+
+struct RealEnd {
+    LaunchId id;
+    uint8_t kind;
+    MissilePath::State at;
+};
+// Waits for the ends. The number of copies if every one ended once, in the way and at the place of the real one, else -1.
+int copies_that_end(PathNet& g, const std::vector<RealEnd>& ends) {
+    g.until(8.0, [&] {
+        for (const auto& pc : g.shown)
+            for (const PathNet::Copy& c : pc)
+                if (!c.ended) return false;
+        return true;
+    });
+    g.until(0.5, [] { return false; });  // a second end would show by now
+    int good = 0, all = 0;
+    for (const auto& pc : g.shown)
+        for (const PathNet::Copy& c : pc) {
+            ++all;
+            for (const RealEnd& e : ends)
+                good += c.id == e.id && c.ends == 1 && c.end_kind == e.kind &&
+                        std::hypot(c.end[0] - e.at.pos[0], c.end[1] - e.at.pos[1], c.end[2] - e.at.pos[2]) < 0.02;
+        }
+    return good == all ? all : -1;
+}
+
 // Three players fire a cruise missile each: a joined pilot and the host at a ship, the other joined pilot at nothing.
 void missile_path_cruise_loopback_tests() {
     const auto owned = std::make_unique<PathNet>();
@@ -20004,42 +20081,43 @@ void missile_path_cruise_loopback_tests() {
            "cruise missile loopback: only the PC that flies the missile does its damage");
     if (!flyers) return;
     g.until(3.2, [] { return false; });
-    int copies = 0;
-    bool follow = true;
-    for (const auto& pc : g.shown)
-        for (const PathNet::Copy& c : pc) {
-            ++copies;
-            follow = follow && c.follow > 100 && c.lost == 0 && c.over < 3.0;
-        }
-    expect(copies == 6 && follow, "cruise missile loopback: every copy follows the real path, the shooter's own too");
+    expect(copies_that_follow(g) == 6, "cruise missile loopback: every copy follows the real path, the shooter's own too");
 
     // The host's ships shoot the pilot's down; the others hit and fall in the water.
-    struct End {
-        LaunchId id;
-        uint8_t kind;
-        MissilePath::State at;
-    };
     const double at_host = g.now_of(0), at_pilot = g.now_of(2);
-    const End ends[] = {{{1, 1}, kEndSelfDestruct, g.flown[0][0].second.at(at_host)},
-                        {{0, 1}, kEndHit, g.flown[0][1].second.at(at_host)},
-                        {{2, 1}, kEndWater, g.flown[2][0].second.at(at_pilot)}};
+    const std::vector<RealEnd> ends = {{{1, 1}, kEndSelfDestruct, g.flown[0][0].second.at(at_host)},
+                                       {{0, 1}, kEndHit, g.flown[0][1].second.at(at_host)},
+                                       {{2, 1}, kEndWater, g.flown[2][0].second.at(at_pilot)}};
     g.say_end(0, 1, kEndHit, at_host);
     g.say_end(0, 0, kEndSelfDestruct, at_host);
     g.say_end(2, 0, kEndWater, at_pilot);
-    g.until(8.0, [&] {
-        for (const auto& pc : g.shown)
-            for (const PathNet::Copy& c : pc)
-                if (!c.ended) return false;
-        return true;
-    });
-    g.until(0.5, [] { return false; });  // a second end would show by now
-    int good = 0;
-    for (const auto& pc : g.shown)
-        for (const PathNet::Copy& c : pc)
-            for (const End& e : ends)
-                good += c.id == e.id && c.ends == 1 && c.end_kind == e.kind &&
-                        std::hypot(c.end[0] - e.at.pos[0], c.end[1] - e.at.pos[1], c.end[2] - e.at.pos[2]) < 0.02;
-    expect(good == 6, "cruise missile loopback: every copy ends once, at the real one's place and in its way");
+    expect(copies_that_end(g, ends) == 6, "cruise missile loopback: every copy ends once, at the real one's place and in its way");
+}
+
+// The host's AI fires two cruise missiles, 200 km from every joined pilot: one at a ship, one at the first pilot's jet.
+void missile_path_ai_cruise_loopback_tests() {
+    const auto owned = std::make_unique<PathNet>();
+    PathNet& g = *owned;
+    if (!g.start(50)) return expect(false, "AI cruise missile loopback: host and clients set up");
+    const double t = g.now_of(0);
+    g.ai_fire(1, 0, 1, {t, t + 1.2, t + 2.0});
+    g.ai_fire(2, 1, 2, {t, 1e9, 1e9, 2000.0});
+    const auto count = [&](int pc) { return g.flown[pc].size() * 10 + g.shown[pc].size(); };  // flown, copies
+    g.until(3.0, [&] { return count(1) == 11 && count(2) == 2; });
+    const bool sides = count(0) == 11 && count(1) == 11 && count(2) == 2;
+    expect(sides, "AI cruise missile loopback: the host flies the one at a ship, a pilot the one at their jet, the others show copies");
+    std::sort(g.ai_damage.begin(), g.ai_damage.end());
+    expect(g.ai_damage == std::vector<std::pair<int, int>>{{0, 1}, {1, 2}},
+           "AI cruise missile loopback: a copy does no damage, only the real one");
+    if (!sides) return;
+    g.until(3.2, [] { return false; });
+    expect(copies_that_follow(g) == 4, "AI cruise missile loopback: every copy follows the real path");
+    const double at_host = g.now_of(0), at_pilot = g.now_of(1);
+    const std::vector<RealEnd> ends = {{{0, 1}, kEndHit, g.flown[0][0].second.at(at_host)},
+                                       {{0, 2}, kEndSelfDestruct, g.flown[1][0].second.at(at_pilot)}};
+    g.say_end(0, 0, kEndHit, at_host);
+    g.say_end(1, 0, kEndSelfDestruct, at_pilot);
+    expect(copies_that_end(g, ends) == 4, "AI cruise missile loopback: every copy ends once, at the real one's place and in its way");
 }
 
 // Two cruise missiles of the pilots, one flown by its pilot and one by the host, fly for 990 s. Meanwhile the PCs
@@ -20373,6 +20451,7 @@ void missile_path_tests() {
     tprintf("the path of a guided missile\n");
     missile_path_loopback_tests();
     missile_path_cruise_loopback_tests();
+    missile_path_ai_cruise_loopback_tests();
     missile_path_long_flight_tests();
     missile_path_target_loopback_tests();
     missile_path_nearest_loopback_tests();
