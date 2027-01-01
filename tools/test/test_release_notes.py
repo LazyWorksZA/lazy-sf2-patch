@@ -1,0 +1,51 @@
+"""Tests for tools/release_notes.ps1.
+
+Run: python -I tools/test/test_release_notes.py   (needs pwsh)
+"""
+import os
+import subprocess
+import tempfile
+import unittest
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'release_notes.ps1')
+HEAD = '# Changelog\n\nAll changes.\n\n'
+
+
+class ReleaseNotes(unittest.TestCase):
+    def notes(self, key, changelog):
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, 'CHANGELOG.md')
+            with open(path, 'w', encoding='utf-8', newline='') as f:
+                f.write(changelog)
+            r = subprocess.run(['pwsh', '-NoProfile', '-File', SCRIPT, '-Key', key, '-Changelog', path], stdin=subprocess.DEVNULL,
+                               capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=60)
+        return r.returncode, r.stdout + r.stderr
+
+    def refused(self, reason, key, changelog):
+        code, said = self.notes(key, changelog)
+        self.assertEqual(code, 1, said)
+        self.assertIn(reason, said)
+
+    def test_gives_the_section_of_the_whole_version(self):
+        text = HEAD + '## Unreleased\n\n## 1.3.0-alpha\n\n### Fixed\n\n- an alpha fix\n\n## 1.3.0 (2027-02-01)\n\n- the final\n\n## 1.2.0\n\n- old\n'
+        for newline in ('\n', '\r\n'):
+            for key, want in (('1.3.0-alpha', '### Fixed\n\n- an alpha fix'), ('1.3.0', '- the final'), ('1.2.0', '- old')):
+                with self.subTest(key=key, newline=newline):
+                    code, said = self.notes(key, text.replace('\n', newline))
+                    self.assertEqual((code, said.replace('\r\n', '\n').strip()), (0, want))
+
+    def test_refuses_entries_under_unreleased(self):
+        for newline in ('\n', '\r\n'):
+            with self.subTest(newline=newline):
+                text = HEAD + '## Unreleased\n\n- forgotten\n\n## 1.3.0-alpha\n\n- a fix\n'
+                self.refused('Unreleased still has entries', '1.3.0-alpha', text.replace('\n', newline))
+
+    def test_refuses_a_missing_heading(self):
+        self.refused('no entries under "## 1.3.0"', '1.3.0', HEAD + '## Unreleased\n\n## 1.3.0-alpha\n\n- a fix\n')
+
+    def test_refuses_an_empty_section(self):
+        self.refused('no entries under "## 1.3.0"', '1.3.0', HEAD + '## Unreleased\n\n## 1.3.0\n\n## 1.2.0\n\n- old\n')
+
+
+if __name__ == '__main__':
+    unittest.main()

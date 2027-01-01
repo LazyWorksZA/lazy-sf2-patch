@@ -1,0 +1,20 @@
+<#
+.SYNOPSIS
+  Gives the changelog's entries for one release. Exit code 1 when there are none, or when "## Unreleased" still has entries.
+
+.PARAMETER Key
+  The whole version token of the heading: 1.3.0 never finds 1.3.0-alpha, nor the other way round.
+
+.EXAMPLE
+  .\tools\release_notes.ps1 -Key 1.3.0-alpha
+#>
+param([Parameter(Mandatory)] [string]$Key, [string]$Changelog = (Join-Path $PSScriptRoot '..\CHANGELOG.md'))
+$ErrorActionPreference = 'Stop'
+$text = Get-Content -Raw -LiteralPath $Changelog
+function Get-Section([string]$Heading) {
+    [regex]::Match($text, "(?ms)^## \[?$([regex]::Escape($Heading))\]?(?=[ \t]|\r?$)[^\n]*(?:\n|\z)(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+}
+if (Get-Section 'Unreleased') { throw "Unreleased still has entries: move them under ""## $Key"" in CHANGELOG.md" }
+$notes = Get-Section $Key
+if (-not $notes) { throw "CHANGELOG.md has no entries under ""## $Key""" }
+$notes
