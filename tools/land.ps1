@@ -94,14 +94,25 @@ if ($LASTEXITCODE) {
     git -C $target merge --abort
     Stop-Here "the merge into $Into failed"
 }
-git -C $target push origin $Into
-if ($LASTEXITCODE) {
-    # The push may have arrived although it failed: ask the remote, which also waits for the network, before the second try.
-    $arrived = (Update-Origin) -and (git -C $target rev-parse $Into) -eq (git -C $target rev-parse "refs/remotes/origin/$Into")
-    if (-not $arrived) { git -C $target push origin $Into } else { $global:LASTEXITCODE = 0 }
+# From here on only this commit counts: $Into can move while the network is away.
+$sha = git -C $target rev-parse --verify HEAD
+if ($LASTEXITCODE -or (git -C $repo rev-parse "$sha^{tree}") -ne (git -C $repo rev-parse "$tested^{tree}")) {
+    Stop-Here "the merge in $target is not what was tested; it is not pushed"
 }
-if ($LASTEXITCODE) { Stop-Here "the push failed; $Into holds the merge, only locally" }
-git -C $target log --oneline -1
-$sha = git -C $target rev-parse $Into
+$landed = $false
+for ($try = 1; $try -le 2 -and -not $landed; $try++) {
+    git -C $target push origin "${sha}:refs/heads/$Into"
+    $landed = $LASTEXITCODE -eq 0
+    if (-not $landed) {
+        # It may have arrived all the same: ask the remote, which also waits for the network.
+        $asked = Update-Origin
+        git -C $repo merge-base --is-ancestor $sha "refs/remotes/origin/$Into"
+        $landed = $LASTEXITCODE -eq 0
+    }
+}
+if (-not $landed) {
+    Stop-Here "the push failed; $Into holds the merge, $($asked ? 'only locally' : 'and origin could not be asked whether it arrived')"
+}
+git -C $repo log --oneline -1 $sha
 Write-Host "next: wait for CI, in the background and without the lease: pwsh -NoProfile -File `"$("$target/tools/wait_ci.ps1" -replace '\\', '/')`" $sha"
 Write-Host 'LANDED'
