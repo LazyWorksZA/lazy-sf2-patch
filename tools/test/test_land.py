@@ -87,9 +87,9 @@ class Land(unittest.TestCase):
         self.git('add', '-A', cwd=cwd)
         self.git('commit', '-q', '-m', message, cwd=cwd)
 
-    def land(self):
+    def land(self, *more):
         r = subprocess.run([shutil.which('pwsh'), '-NoProfile', '-File', os.path.join(self.work, 'tools', 'land.ps1'), '-Into', 'rel',
-                            '-MessageFile', self.message], cwd=self.dir, env=self.env, capture_output=True, text=True, encoding='utf-8')
+                            '-MessageFile', self.message, *more], cwd=self.dir, env=self.env, capture_output=True, text=True, encoding='utf-8')
         return r.returncode, r.stdout + r.stderr
 
     def check(self):
@@ -249,6 +249,108 @@ class Land(unittest.TestCase):
         self.assertIn('STOPPED: rel and origin/rel differ', text)
         self.assertEqual(self.git('rev-parse', 'rel'), local)
         self.assertEqual(self.git('log', '-1', '--format=%s', self.remote_head(), cwd=other), 'moved')
+
+    def break_calls(self, service, calls, at=0, action='', after=False):
+        """Makes these calls (from 1) of the remote's git-upload-pack or git-receive-pack fail, as when GitHub cannot be reached.
+        The fetches of land.ps1 use the first, its push the second. Call number `at` runs the shell command `action` first. after: the
+        calls do their work and then fail. Returns a function that counts the calls and ends this."""
+        log = os.path.join(self.dir, service + '.txt').replace('\\', '/')
+        script = os.path.join(self.dir, service + '.sh').replace('\\', '/')
+        self.write(script, f'#!/bin/sh\necho call >> "{log}"\nn=$(wc -l < "{log}")\n'
+                           f'if [ "$((n))" = {at} ]; then ( unset $(git rev-parse --local-env-vars); {action or ":"} ) >&2; fi\n'
+                           f'case " {" ".join(map(str, calls))} " in *" "$((n))" "*) '
+                           f'{f"git {service} " + chr(34) + "$@" + chr(34) + ";" if after else ""} echo "no network" >&2; exit 1 ;; esac\n'
+                           f'exec git {service} "$@"\n', '')
+        key = {'upload-pack': 'remote.origin.uploadpack', 'receive-pack': 'remote.origin.receivepack'}[service]
+        self.git('config', key, f"sh '{script}'")
+
+        def done():
+            self.git('config', '--unset', key)
+            with open(log, encoding='utf-8') as fh:
+                return len(fh.readlines())
+        return done
+
+    def test_a_fetch_that_fails_for_a_moment_does_not_waste_the_gates(self):
+        done = self.break_calls('upload-pack', [2, 3])
+        code, text = self.land('-RetrySeconds', '60')
+        self.assertEqual(done(), 4)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.steps(), ['build', 'gates'])
+        self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel'))
+
+    def test_stops_when_the_fetch_keeps_failing(self):
+        before = self.remote_head()
+        done = self.break_calls('upload-pack', range(2, 50))
+        code, text = self.land('-RetrySeconds', '3')
+        self.assertGreater(done(), 2)
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: git fetch failed', text)
+        self.assertEqual((self.remote_head(), self.git('rev-parse', 'rel')), (before, before))
+
+    def test_a_push_that_fails_for_a_moment_is_tried_once_more(self):
+        done = self.break_calls('receive-pack', [1])
+        code, text = self.land()
+        self.assertEqual(done(), 2)
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel'))
+
+    def test_a_push_that_arrived_although_it_failed_is_not_repeated(self):
+        done = self.break_calls('receive-pack', [1], after=True)
+        code, text = self.land()
+        self.assertEqual(code, 0, text)
+        self.assertEqual(done(), 1)
+        self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel'))
+
+    def test_a_push_that_arrived_counts_also_when_another_session_pushed_on_top(self):
+        other, remote = os.path.join(self.dir, 'other').replace('\\', '/'), os.path.join(self.dir, 'remote').replace('\\', '/')
+        pushed = self.break_calls('receive-pack', [1], after=True)
+        self.break_calls('upload-pack', [], 3, f'git clone -q -b rel "{remote}" "{other}" && git -C "{other}" commit -q --allow-empty '
+                                               f'-m other && git -C "{other}" push -q origin rel')
+        code, text = self.land()
+        self.assertEqual(self.git('log', '-1', '--format=%s', 'refs/remotes/origin/rel'), 'other')
+        self.assertEqual(code, 0, text)
+        self.assertEqual(pushed(), 1)
+        self.assertIn('LANDED', text)
+
+    def test_the_second_push_has_only_what_was_tested(self):
+        pushed = self.break_calls('receive-pack', [1])
+        asked = self.break_calls('upload-pack', [], 3, f'git -C "{self.main}" commit -q --allow-empty -m untested')
+        code, text = self.land()
+        self.assertEqual((pushed(), asked()), (2, 3))
+        self.assertEqual(code, 0, text)
+        self.assertEqual(self.git('log', '-1', '--format=%s', 'rel'), 'untested')
+        self.assertEqual(self.remote_head(), self.git('rev-parse', 'rel~1'))
+
+    def test_is_not_landed_when_the_release_checkout_went_away(self):
+        release = os.path.join(self.dir, 'release').replace('\\', '/')
+        self.git('checkout', '-q', '--detach')
+        self.git('worktree', 'add', '-q', release, 'rel')
+        before = self.remote_head()
+        self.break_calls('receive-pack', range(1, 9))
+        asked = self.break_calls('upload-pack', [], 3, f'git -C "{self.main}" worktree move "{release}" "{release}2"')
+        code, text = self.land()
+        self.assertGreaterEqual(asked(), 3)
+        self.assertEqual(self.git('ls-remote', os.path.join(self.dir, 'remote'), 'refs/heads/rel').split()[0], before)
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: the push failed', text)
+        self.assertNotIn('LANDED', text)
+
+    def test_a_merge_that_is_not_what_was_tested_is_not_pushed(self):
+        self.write('.git/hooks/post-merge', "#!/bin/sh\n[ -e topic.txt ] && [ ! -e late.txt ] && [ \"$(git branch --show-current)\" = rel ] && "
+                                            "echo late > late.txt && git add late.txt && git commit -q -m late\nexit 0\n")
+        before = self.remote_head()
+        code, text = self.land()
+        self.assertEqual(self.git('log', '-1', '--format=%s', 'rel'), 'late')
+        self.assertEqual(code, 1, text)
+        self.assertIn('is not what was tested', text)
+        self.assertEqual(self.remote_head(), before)
+
+    def test_says_so_when_it_cannot_know_whether_the_push_arrived(self):
+        self.break_calls('receive-pack', range(1, 9))
+        self.break_calls('upload-pack', range(3, 50))
+        code, text = self.land('-RetrySeconds', '1')
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: the push failed; rel holds the merge, and origin could not be asked whether it arrived', text)
 
     def test_a_refused_push_is_not_landed(self):
         self.write('.git/hooks/pre-push', '#!/bin/sh\nexit 1\n')

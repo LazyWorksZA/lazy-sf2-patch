@@ -410,17 +410,24 @@ struct TestClient {
     AuthAnswerMsg last_answer{};
     AuthKey last_key{};
     int challenges = 0, proofs = 0;
+    int proof_waits = 0;  // rounds that send() waited for the host's proof
     void answer(const AuthChallengeMsg& ch, const char* password = kTestPassword) {
         AuthClient ac(password);
         ac.key_for(ch, &last_key);
         auth_answer(last_key, ch, &last_answer);
         uint8_t b[sizeof(last_answer)];
-        send(b, encode(last_answer, b, sizeof(b)), kChannelReliable);
+        send_now(b, encode(last_answer, b, sizeof(b)), kChannelReliable);  // the proof comes only after this
     }
     bool throttle_off = false;
     void send(const uint8_t* d, size_t n, uint8_t channel) {
         // The host's proof arrives a moment before its Connect event reaches the game side: wait for it.
-        for (int i = 0; i < 500 && auto_auth && seal_enabled && challenges > 0 && proofs == 0 && !link.active(); ++i) service(1);
+        for (int i = 0; i < 500 && auto_auth && seal_enabled && challenges > 0 && proofs == 0 && !link.active(); ++i) {
+            ++proof_waits;
+            service(1);
+        }
+        send_now(d, n, channel);
+    }
+    void send_now(const uint8_t* d, size_t n, uint8_t channel) {
         if (connected && !throttle_off) {  // a starved machine inflates the RTT, and ENet's throttle would then drop unreliable States
             enet_peer_throttle_configure(peer, 5000, 0, 0);
             throttle_off = true;
@@ -23937,6 +23944,8 @@ void player_epoch_tests() {
 // rows and seats hold through a flight; a 16th session is refused; a row with an open session never expires.
 void full_session_fetch_tests() {
     tprintf("15 sessions and their mission fetches\n");
+    AuthLimits patient;  // the checks are about slots and seats: on a busy PC the many keys can take longer than the 3 s
+    patient.deadline_ms = kNeverMs;
     {  // the book: a tag with an open session stays, whatever its fetch rounds do
         LobbyBook b;
         b.set_host("HOST", -1);
@@ -23965,12 +23974,13 @@ void full_session_fetch_tests() {
     }
     {  // every session slot held by a connection without a Hello: a session that lands in a fetch slot moves into one
         FakeHost sh;
+        sh.core.set_auth_limits(patient);
         if (!sh.start()) return expect(false, "host core running");
         ENetAddress a{};
         enet_address_set_host_ip(&a, "127.0.0.1");
         a.port = sh.core.port();
         TestClient hold[kMaxClients];
-        int proven = 0;
+        int proven = 0, answer_waits = 0;
         double next_ping = 0;
         auto keep_alive = [&] {  // without a Hello they would be quiet, and the host ends a connection quiet for 5 s
             if (ClientCore::wall_now() < next_ping) return;
@@ -23990,7 +24000,9 @@ void full_session_fetch_tests() {
                 keep_alive();
             }
             proven += t.proofs;
+            answer_waits += t.proof_waits;
         }
+        expect(answer_waits == 0, "the test's connections answer the password at once, not after a wait for the host's proof");
         auto cc = std::make_unique<ClientCore>();
         CcRx crx;
         HelloMsg hello = cc_hello(0);
@@ -24017,6 +24029,7 @@ void full_session_fetch_tests() {
         sh.core.stop();
     }
     FakeHost h;
+    h.core.set_auth_limits(patient);
     h.core.enable_lobby(0x1234u);
     if (!h.start()) return expect(false, "host core running");
     h.core.lobby_host("HOST", -1);
