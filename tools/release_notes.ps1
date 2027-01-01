@@ -11,10 +11,12 @@
 param([Parameter(Mandatory)] [string]$Key, [string]$Changelog = (Join-Path $PSScriptRoot '..\CHANGELOG.md'))
 $ErrorActionPreference = 'Stop'
 $text = Get-Content -Raw -LiteralPath $Changelog
-function Get-Section([string]$Heading) {
-    [regex]::Match($text, "(?ms)^## \[?$([regex]::Escape($Heading))\]?(?=[ \t]|\r?$)[^\n]*(?:\n|\z)(.*?)(?=^## |\z)").Groups[1].Value.Trim()
+function Get-Sections([string]$Heading) {
+    [regex]::Matches($text, "(?msi)^## \[?$([regex]::Escape($Heading))\]?(?=[ \t]|\r?$)[^\n]*(?:\n|\z)(.*?)(?=^## |\z)") | ForEach-Object { $_.Groups[1].Value.Trim() }
 }
-if (Get-Section 'Unreleased') { throw "Unreleased still has entries: move them under ""## $Key"" in CHANGELOG.md" }
-$notes = Get-Section $Key
-if (-not $notes) { throw "CHANGELOG.md has no entries under ""## $Key""" }
-$notes
+$entry = '(?m)^\s*[-*] '
+if (@(Get-Sections 'Unreleased') -match $entry) { throw "Unreleased still has entries: move them under ""## $Key"" in CHANGELOG.md" }
+$notes = @(Get-Sections $Key)
+if ($notes.Count -gt 1) { throw "CHANGELOG.md has more than one ""## $Key""" }
+if ("$notes" -notmatch $entry) { throw "CHANGELOG.md has no entries under ""## $Key""" }
+$notes[0]

@@ -46,6 +46,21 @@ class ReleaseNotes(unittest.TestCase):
     def test_refuses_an_empty_section(self):
         self.refused('no entries under "## 1.3.0"', '1.3.0', HEAD + '## Unreleased\n\n## 1.3.0\n\n## 1.2.0\n\n- old\n')
 
+    def test_refuses_a_section_with_subheadings_only(self):
+        self.refused('no entries under "## 1.3.0"', '1.3.0', HEAD + '## Unreleased\n\n## 1.3.0\n\n### Fixed\n\n## 1.2.0\n\n- old\n')
+
+    def test_finds_entries_under_any_unreleased_heading(self):
+        for second in ('## Unreleased', '## unreleased'):
+            with self.subTest(second):
+                self.refused('Unreleased still has entries', '1.3.0', HEAD + f'## Unreleased\n\n## 1.3.0\n\n- a fix\n\n{second}\n\n- forgotten\n')
+
+    def test_refuses_a_heading_that_is_there_twice(self):
+        self.refused('more than one "## 1.3.0"', '1.3.0', HEAD + '## 1.3.0\n\n- a fix\n\n## 1.3.0\n\n- another\n')
+
+    def test_an_empty_subheading_under_unreleased_is_no_entry(self):
+        code, said = self.notes('1.3.0', HEAD + '## Unreleased\n\n### Fixed\n\n## 1.3.0\n\n- a fix\n')
+        self.assertEqual((code, said.strip()), (0, '- a fix'))
+
 
 if __name__ == '__main__':
     unittest.main()

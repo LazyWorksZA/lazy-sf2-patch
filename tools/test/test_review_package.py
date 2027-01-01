@@ -121,6 +121,25 @@ class ReviewPackage(unittest.TestCase):
         self.assertIn('\n-release line', part)
         self.assertIn('merges resolved by hand: 1', said)
 
+    def test_shows_a_resolution_made_on_a_branch_that_was_merged_in(self):
+        self.git('branch', 'outer')
+        self.merge_release('topic line')
+        self.git('checkout', '-q', '-B', 'outer', 'outer')
+        self.commit('outer.txt', 'outer', 'outer work')
+        self.git('merge', '-q', '--no-edit', 'topic')
+        self.commit('last.txt', 'merge abc123 x', 'more work')
+        self.git('checkout', '-q', '-b', 'side', 'HEAD~1')
+        self.commit('last.txt', 'side line', 'side work')
+        self.git('checkout', '-q', 'outer')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git('merge', '-q', '--no-edit', 'side')
+        self.commit('last.txt', 'merge abc123 x', 'the second merge')
+        part, said = self.merges()
+        self.assertIn('\n-release line', part)
+        self.assertIn('\n-side line', part)
+        self.assertNotIn("Merge branch 'topic'", part)
+        self.assertIn('merges resolved by hand: 2', said)
+
     def test_a_merge_without_conflicts_is_not_listed(self):
         self.merge_release()
         part, said = self.merges()

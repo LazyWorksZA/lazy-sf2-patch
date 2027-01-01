@@ -119,7 +119,7 @@ Single-context. Game-engine terms and decisions stay in `lazy-sf2-recon`. See `d
 - **Images go through Git LFS.** `docs/images/*.jpg` and `*.png` are tracked by LFS (`.gitattributes`). Run `git lfs install` once per clone. Add a new image type or folder to `.gitattributes` with `git lfs track` before you commit it.
 - **Scripts that contain Windows paths go in a file.** Write the script to a file, then run it. Don't inline it in a shell heredoc or a quoted `-Command` string: backslashes get mangled (`\\` collapses, `\L` turns into something else). The same applies to Python that edits paths.
 - **Live tests use the scripts in `tools/test/`** (`sf2drive.ps1`, `tvshot.ps1`), not ad-hoc input or screenshot code. Read the `-small.png` copies; the full-size shots are for the user.
-- Each branch adds its user-visible changes to `CHANGELOG.md`, in the same branch: for `release-X.Y` under its pre-release heading (now `## 1.3.0-alpha`), for `master` under **Unreleased**.
+- Each branch adds its user-visible changes to `CHANGELOG.md`, in the same branch: for `release-X.Y` under its pre-release heading (now `## 1.3.0-alpha`), for `master` under **Unreleased** (when such a fix is merged into `release-X.Y`, its entry moves to the heading there).
 - End commit messages with the `Co-Authored-By` lines given in your session instructions, if any.
 - Testing needs the live game. Ask for the user's OK, then drive it yourself with the `live-test` skill; ask the user only about what a script cannot judge, such as feel or mouse behaviour.
 - The user often works over RustDesk. Judge mouse behaviour at the machine, or with Cursor mode on.

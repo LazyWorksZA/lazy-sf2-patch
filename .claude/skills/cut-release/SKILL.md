@@ -29,7 +29,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 ### Alpha checklist
 
 1. The work is on its own branch off `release-X.Y`, reviewed (`review-task`), and its entries are under `## X.Y.Z-alpha` (Player features, Fixed or Known issues). A protocol bump is named in its entry ("**Protocol version N:** every PC in a session needs this build").
-2. After `.\build.ps1`, `.\tools\test\gates.ps1` ends `all checks ok` on the branch head. A protocol bump also changes the tests that pin `kVersion`.
+2. `.\tools\release_notes.ps1 -Key X.Y.Z-alpha` prints the notes. A protocol bump also changes the tests that pin `kVersion`.
 3. With the owner's OK: `tools\land.ps1 -Into release-X.Y -MessageFile <file>` from the branch's worktree, then `gh workflow run Release -f base=X.Y.0 -f stage=alpha --ref release-X.Y`.
 4. `gh run watch <id> --exit-status`, then `gh release view vX.Y.0-alpha.N`: the MSI, Setup.exe, the Manual zip, the Tacview add-on zip and `SHA256SUMS.txt`, with the alpha notes.
 5. A fix that also concerns the production version goes to `master` as well (patch release), from a branch off `master`.
@@ -38,7 +38,7 @@ A pre-release is started by hand, never by pushing a tag. Pushing `vX.Y.Z-alpha.
 ## Checklist
 
 1. **Release branch.** A minor release is `release-X.Y`. Check that every feature branch for it is merged and was reviewed first (`review-task`), and that every fix merged into `master` since the last release is in it too. A patch release is `master` itself, with its reviewed fix branches merged. `git status` is clean, no game files staged.
-2. **CHANGELOG.md.** Rename `## Unreleased` to `## X.Y.Z (YYYY-MM-DD)` (the workflow extracts the release notes by that heading; pre-releases use `## X.Y.Z-stage`, see above), and add a fresh empty `## Unreleased` above it. Check every user-visible change is listed.
+2. **CHANGELOG.md.** The release notes come from `## X.Y.Z (YYYY-MM-DD)`. For a minor release, fold the pre-release headings into it; for a patch release, rename `## Unreleased` to it. Leave an empty `## Unreleased` above it. Done when `.\tools\release_notes.ps1 -Key X.Y.Z` prints the notes and every user-visible change is in them.
 3. **Build and tests.** `.\installer\build-installer.ps1 -Version X.Y.Z -Clean` with no warnings, then `.\tools\test\gates.ps1`.
 4. **Live install test** (follow `live-test` rules; the owner must be present, because the MSI is per machine and needs UAC):
    - Install the previous published MSI (`gh release download vPREV --pattern '*.msi'`), start the game once, quit.
