@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
   Writes the review package of this checkout's branch: its commits, the files changed, the diff,
-  the added C++ lines over 160 characters, the net test checks that never failed, then the evidence.
+  the added C++ lines over 160 characters, the merges resolved by hand, the net test checks that never failed, then the evidence.
 
 .DESCRIPTION
   Run it in the branch's own worktree with everything committed. The last line is "package: <file> ..." or, with exit code 1 and
@@ -69,6 +69,19 @@ foreach ($line in git -c core.quotePath=false diff -U0 --inter-hunk-context=0 --
 }
 if ($LASTEXITCODE) { Stop-Here 'git diff failed' }
 $text += @('', '===== added C++ lines over 160 characters =====') + ($long ? $long : 'none')
+# The diff above does not show what a resolution dropped from the side that was merged in.
+$merges = @(git log --merges --remerge-diff --no-color --no-ext-diff --format='merge %h %s' $range)
+if ($LASTEXITCODE) { Stop-Here 'git log --remerge-diff failed' }
+$byHand = 0
+$shown = @()
+for ($i = 0; $i -lt $merges.Count; $i++) {
+    if ($merges[$i] -match '^merge [0-9a-f]+ ') {
+        $keep = $i + 1 -lt $merges.Count -and $merges[$i + 1] -notmatch '^merge [0-9a-f]+ '   # a clean merge is its heading alone
+        if ($keep) { $byHand++ }
+    }
+    if ($keep) { $shown += $merges[$i] }
+}
+$text += @('', '===== merges resolved by hand =====') + ($shown ? $shown : 'none')
 $green = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
 $red = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 $failed = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)   # by a [FAIL] line: the full name
@@ -107,5 +120,6 @@ if ($unseen.Count) { $text += @("failed, and in no passing run ($($unseen.Count)
 $text += $evidenceText
 $text | Out-File -LiteralPath $Out -Encoding utf8 -NoClobber
 Write-Host "added C++ lines over 160 characters: $($long.Count)"
+Write-Host "merges resolved by hand: $byHand"
 Write-Host $summary
 Write-Host "package: $Out ($($commits.Count) commits, $((Get-Item -LiteralPath $Out).Length) bytes)"

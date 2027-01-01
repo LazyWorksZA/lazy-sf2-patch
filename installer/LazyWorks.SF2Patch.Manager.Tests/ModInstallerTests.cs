@@ -125,6 +125,27 @@ public sealed class ModInstallerTests : IDisposable
         Assert.Contains("winmm.dll", File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)));
     }
 
+    /// <summary>The scripts and the helper must remove each other's installs, so both lists hold the same files.</summary>
+    [Fact]
+    public void Installer_and_scripts_know_the_same_files()
+    {
+        string dir = Path.Combine(_root, "same");
+        Directory.CreateDirectory(dir);
+        string payload = Path.Combine(_root, "payload.dll");
+        File.WriteAllText(payload, "new");
+        Assert.Equal(ModInstaller.Result.Ok, ModInstaller.Install(dir, payload, Exporter()));
+
+        var start = new ProcessStartInfo("pwsh") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true };
+        foreach (string a in new[] { "-NoProfile", "-Command", $". '{CommonScript()}'; $ManagedFiles" }) start.ArgumentList.Add(a);
+        using var p = Process.Start(start)!;
+        string[] scripts = p.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        p.WaitForExit();
+        Assert.Equal(scripts.Order(StringComparer.Ordinal), File.ReadAllLines(Path.Combine(dir, ModInstaller.ManifestName)).Order(StringComparer.Ordinal));
+    }
+
+    static string CommonScript([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", "scripts", "common.ps1"));
+
     [Fact]
     public void Installer_takes_over_a_manual_install_and_uninstall_removes_all_of_it()
     {

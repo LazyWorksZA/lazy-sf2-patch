@@ -15,7 +15,7 @@ Run in the task's worktree, with everything committed. `-Into` is `master` for a
 .\tools\test\review_package.ps1 -Into <master or release-X.Y> -Out <scratch>\review-<task>.diff -Evidence <file>, <file>
 ```
 
-If it lists C++ lines over 160 characters, wrap them, commit, and write the package again under a new name. Then queue `.\tools\test\check.ps1` for the commit, and start the reviewer when the last line says `package: <file>`: the review and the gates run side by side.
+If it lists C++ lines over 160 characters, wrap them, commit, and write the package again under a new name. Then queue `.\tools\test\check.ps1` for the commit, and start the reviewer when the last line says `package: <file>`: the review and the gates run side by side. If the owner has already approved the merge, leave `check.ps1` out: `tools\land.ps1` runs it on the merged code, so queue that once the review is clean.
 
 The evidence files go at the end of the package: output, not claims. It is complete when each new check is accounted for:
 
@@ -43,8 +43,9 @@ Read AGENTS.md first; it is binding (no game files, RVA build checks, minimal co
 5. For each changelog claim, name the test or live check that shows it. A claim with neither is an Important finding: cut it or test it.
 6. Read the package's list of checks that never failed. Each new check in it, a check that is in no passing run, or `NOT LOOKED FOR` for a change with net tests, is an Important finding unless the brief explains it.
 7. For a check, a test or a report, look for an input where it says success after a failure. If a test repeats a measurement, a failure in a discarded try must still turn it red. For code that deletes, renames or overwrites a file, try that file under another path (a link, a short 8.3 name).
-8. Prove a suspected race, hang or crash with a small experiment in <scratch>. The machine is shared: no full builds or test suites.
-9. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
+8. For each merge under "merges resolved by hand", account for every dropped line: it is elsewhere in the result, or its removal is meant. A line with neither is an Important finding.
+9. Prove a suspected race, hang or crash with a small experiment in <scratch>. The machine is shared: no full builds or test suites.
+10. Reply in under 200 words. Write Minor findings to <scratch>\review-<task>-minors.md, not in the reply.
 Do not edit code, commit or merge.
 ```
 
@@ -60,7 +61,7 @@ Do not edit code, commit or merge.
 2. The implementer fixes Critical and Important findings in new commits (no history rewriting) and answers each finding: fixed (commit) or disagreed (reason).
 3. Re-review only the fix range (`git diff -U10 <old HEAD>..HEAD`) against those findings. Do not reopen settled ground.
 4. Record every finding with its ruling (fixed, rejected with reason, deferred) in one comment on the ticket, the Minors from the scratch file included: nothing else keeps that file. Done when each finding of each round is in it.
-5. Repeat until no Critical or Important remain and `check.ps1` has passed on a commit of this branch. For fixes made after that pass, run the net test groups they affect: `tools\land.ps1` runs the full check on the merged code.
+5. Repeat until no Critical or Important remain and `check.ps1` has passed on a commit of this branch (not needed when the merge is already approved, see step 1). For fixes made after that pass, run the net test groups they affect: `tools\land.ps1` runs the full check on the merged code.
 6. Run the **long proof** (many repeated runs) if the task needs one. It comes this late because a change to the code it proves starts it again; the reviewer's brief says that it is still to come.
 7. Report to the owner: spec status, rulings, open Minors, the commit that passed the full check and what came after it, live-test status (see `live-test`).
 8. Stop reviewer and implementer agents once the work is merged or abandoned.

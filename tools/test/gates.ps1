@@ -72,6 +72,7 @@ try {
     Invoke-Check 'test_pre_push.py' { python -I tools/test/test_pre_push.py }
     Invoke-Check 'test_wait_ci.py' { python -I tools/test/test_wait_ci.py }
     Invoke-Check 'test_review_package.py' { python -I tools/test/test_review_package.py }
+    Invoke-Check 'test_release_notes.py' { python -I tools/test/test_release_notes.py }
     Invoke-Check 'test_game_state.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_game_state.ps1') }
     Invoke-Check 'test_botflight_lib.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_botflight_lib.ps1') }
     Invoke-Check 'test_project_objects.ps1' { & $pwsh -NoProfile -File (Join-Path $PSScriptRoot 'test_project_objects.ps1') }
