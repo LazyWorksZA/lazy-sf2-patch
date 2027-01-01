@@ -345,6 +345,13 @@ class Land(unittest.TestCase):
         self.assertIn('is not what was tested', text)
         self.assertEqual(self.remote_head(), before)
 
+    def test_says_so_when_it_cannot_know_whether_the_push_arrived(self):
+        self.break_calls('receive-pack', range(1, 9))
+        self.break_calls('upload-pack', range(3, 50))
+        code, text = self.land('-RetrySeconds', '1')
+        self.assertEqual(code, 1, text)
+        self.assertIn('STOPPED: the push failed; rel holds the merge, and origin could not be asked whether it arrived', text)
+
     def test_a_refused_push_is_not_landed(self):
         self.write('.git/hooks/pre-push', '#!/bin/sh\nexit 1\n')
         os.chmod(os.path.join(self.main, '.git', 'hooks', 'pre-push'), 0o755)
