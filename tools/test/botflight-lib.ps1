@@ -60,6 +60,17 @@ function Get-DueKeys {
     while ($Plan.Count -and $Plan[0].At -le $Now) { $Plan[0]; $Plan.RemoveAt(0) }
 }
 
+# The points of -SeatClicks ("x,y;x,y", on the 1024 x 768 menu).
+function Get-ClickPoints {
+    param([string]$Clicks)
+    foreach ($c in $Clicks -split ';') {
+        if ($c -notmatch '^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\s*$') { throw "-SeatClicks: '$c' is not x,y" }
+        $x, $y = $Matches[1, 2] | ForEach-Object { [double]::Parse($_, [cultureinfo]::InvariantCulture) }
+        if ($x -ge 1024 -or $y -ge 768) { throw "-SeatClicks: '$c' is outside 1024 x 768" }
+        [pscustomobject]@{ X = $x; Y = $y }
+    }
+}
+
 # Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was
 # running already: that one is the user's, and the clean-up must leave it alone.
 function Start-OwnGame {

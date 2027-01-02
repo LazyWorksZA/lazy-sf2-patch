@@ -68,6 +68,14 @@ foreach ($bad in '7:alt+left/', '7:alt+left/3s', '7:/300', '7:f5/0', '7:f5/20000
     Assert-That ($err -match 'is not seconds:key') "$bad is refused: $err"
 }
 
+# The clicks of -SeatClicks, in order.
+$got = (Get-ClickPoints '400,284;108,348.5' | ForEach-Object { "$($_.X)/$($_.Y)" }) -join '|'
+Assert-That ($got -eq '400/284|108/348.5') "the seat clicks: $got"
+foreach ($bad in '', '400', '400,284;', '1100,10', '10,800') {
+    $err = ''; try { $null = Get-ClickPoints $bad } catch { $err = "$_" }
+    Assert-That ($err -match '^-SeatClicks') "'$bad' is refused: $err"
+}
+
 # The game is ours only when our start did it: a user's game must never be stopped.
 $refusal = "a game is already running (pid 7, started now); close it, or pass -Force"
 Assert-That ((Get-Content -Raw (Join-Path $PSScriptRoot 'sf2drive.ps1')) -match 'throw "a game is already running') 'sf2drive.ps1 still refuses with this text'

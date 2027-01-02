@@ -67,6 +67,7 @@ try {
     Invoke-Check 'test_catx_pack.py' { python -I tools/test/test_catx_pack.py }
     Invoke-Check 'test_flight_log.py' { python -I tools/test/test_flight_log.py }
     Invoke-Check 'test_flight_compare.py' { python -I tools/test/test_flight_compare.py }
+    Invoke-Check 'test_pilot_record.py' { python -I tools/test/test_pilot_record.py }
     Invoke-Check 'test_break_check.py' { python -I tools/test/test_break_check.py }
     Invoke-Check 'test_close_ticket.py' { python -I tools/test/test_close_ticket.py }
     Invoke-Check 'test_pre_push.py' { python -I tools/test/test_pre_push.py }
