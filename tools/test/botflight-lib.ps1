@@ -60,6 +60,41 @@ function Get-DueKeys {
     while ($Plan.Count -and $Plan[0].At -le $Now) { $Plan[0]; $Plan.RemoveAt(0) }
 }
 
+# The points of -SeatClicks ("x,y;x,y", on the 1024 x 768 menu).
+function Get-ClickPoints {
+    param([string]$Clicks)
+    foreach ($c in $Clicks -split ';') {
+        if ($c -notmatch '^\s*(\d+(?:\.\d+)?),(\d+(?:\.\d+)?)\s*$') { throw "-SeatClicks: '$c' is not x,y" }
+        $x, $y = $Matches[1, 2] | ForEach-Object { [double]::Parse($_, [cultureinfo]::InvariantCulture) }
+        if ($x -ge 1024 -or $y -ge 768) { throw "-SeatClicks: '$c' is outside 1024 x 768" }
+        [pscustomobject]@{ X = $x; Y = $y }
+    }
+}
+
+# Throws unless the newest seat check in these log lines is "ok" for the seat "flight,member". The lobby can miss a click, and the pilot
+# then flies from another seat than the run says.
+function Assert-Seat {
+    param([string[]]$Lines, [string]$Seat)
+    $check = $Lines | Where-Object { $_ -match 'world: seat check: ' } | Select-Object -Last 1
+    if (-not $check) { throw 'no seat check in the log' }
+    if ($check -notmatch 'flight (\d+) member (\d+) .*: ok$' -or "$($Matches[1]),$($Matches[2])" -ne $Seat) {
+        throw "the log says '$($check -replace '^.*seat check: ')', not seat $Seat"
+    }
+}
+
+# What changed between two folders with copies of the pilot records. Throws unless exactly one record got new results.
+function Show-RecordChange {
+    param([string]$Before, [string]$After)
+    $changed = @(foreach ($f in Get-ChildItem $After -Filter *.plt) {
+            $was = Join-Path $Before $f.Name
+            if (-not (Test-Path -LiteralPath $was)) { throw "$($f.Name) is new: no record to compare it with" }
+            if ((Get-FileHash -LiteralPath $was).Hash -ne (Get-FileHash -LiteralPath $f.FullName).Hash) { $f }
+        })
+    if ($changed.Count -ne 1) { throw "$($changed.Count) pilot records changed at Accept, not 1" }
+    python -I (Join-Path $PSScriptRoot 'pilot_record.py') (Join-Path $Before $changed[0].Name) $changed[0].FullName 2>&1 | ForEach-Object { "$_" }
+    if ($LASTEXITCODE) { throw "pilot_record.py could not show what $($changed[0].Name) got" }
+}
+
 # Starts the game and puts its process id in $Id, also when the start fails half-way. 0 when sf2drive.ps1 refused because a game was
 # running already: that one is the user's, and the clean-up must leave it alone.
 function Start-OwnGame {

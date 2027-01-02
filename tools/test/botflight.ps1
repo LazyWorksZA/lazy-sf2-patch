@@ -28,6 +28,18 @@
   'seconds:key/milliseconds' holds the key; no shot is taken meanwhile, and each press costs about 0.4 s of shots too. In the chase
   view (F5), Alt+arrows turn the camera round the jet; about 1 s after the last one it swings back to look forward.
 
+.PARAMETER SeatClicks
+  Where to click in the lobby to take a seat, as "x,y;x,y" on the 1024 x 768 menu. The default is the second seat of the first
+  flight. For another flight click its row first, twice because the lobby can miss a click, and give its -Seat:
+  '400,284;400,284;108,348' with -Seat '5,0' is the first seat of AUSTIN in the missions made from f4.
+
+.PARAMETER Seat
+  The seat that the clicks must give, as "flight,member" in the log's "seat check" line. The run stops when the log names another.
+
+.PARAMETER Accept
+  Presses Accept in the Debrief after each flight, takes a shot before and after it, and prints what the flight added to the pilot
+  record (pilot_record.py). Without it the game never writes the record.
+
 .PARAMETER Idle
   Seconds without keyboard or mouse input before it starts. 0 starts at once: only when the user said that they will keep their
   hands off.
@@ -52,6 +64,9 @@ param(
     [Parameter(Mandatory)] [string[]]$Runs,
     [int]$Seconds = 62,
     [string]$Keys = '',
+    [string]$SeatClicks = '108,362',
+    [ValidatePattern('^\d+,\d+$')] [string]$Seat = '0,1',
+    [switch]$Accept,
     [int]$Idle = 45,
     [int]$IdleMinutes = 0,
     [string]$Lease = '',
@@ -132,14 +147,28 @@ function Stop-BotHost {
     $script:bot = $null
 }
 function Get-GameId { [int](Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1).Id }
-function Stop-Game([string]$Name) {
+# Accepts the Debrief of the flight that just ended.
+function Complete-Debrief([string]$Name) {
+    $pilots = Join-Path $saved 'PilotData'
+    $old = New-Item -ItemType Directory -Force "$Out\$Name-pilots\before", "$Out\$Name-pilots\after"
+    Copy-Item "$pilots\*.plt" $old[0]
+    Click 512 520 1   # the second Esc opens the system menu when the first one ended the flight; an empty spot closes it
+    Save-Shot "$Name-debrief"
+    Click 950 694 4
+    Save-Shot "$Name-accepted"
+    Copy-Item "$pilots\*.plt" $old[1]
+    Show-RecordChange $old[0].FullName $old[1].FullName | Out-Host
+}
+function Stop-Game([string]$Name, [switch]$Accept) {
     $running = Get-GameId
     if ($running -and $running -ne $gameId) { $script:gameId = 0; throw 'the game that runs now is not the one this script started: left alone' }
     if ($running) {
+        $mark = (Get-Item $log).Length
         Press esc; Start-Sleep 1; Press esc; Start-Sleep 9
+        if ($Accept) { Wait-Log 'lobby: Debrief: \S+ opens' 30 $mark; Complete-Debrief $Name }
         & $drive stop | Out-Null
         Start-Sleep 5
-    }
+    } elseif ($Accept) { throw 'the game is gone: there is no Debrief to accept' }
     $script:gameId = 0
     Copy-Item $log "$Out\lazysf2-$Name.log"
 }
@@ -159,6 +188,7 @@ $flights = foreach ($r in $Runs) {
     [pscustomobject]@{ Name = $name; Files = $files; Extra = $extra }
 }
 [void](Get-KeyPlan $Keys -Seconds $Seconds)   # a wrong one stops here, not in the flight
+$seatPoints = @(Get-ClickPoints $SeatClicks)
 $queue = @{}
 if ($Lease) {
     if (-not $LeaseWho) { throw '-Lease needs -LeaseWho' }
@@ -203,11 +233,12 @@ try {
         Click 257 350 1   # Join
         Wait-Log 'lobby: join screen opened' 30 $mark
         Start-Sleep 6
-        Click 108 362 3   # the first free seat
+        foreach ($p in $seatPoints) { Click $p.X $p.Y 3 }
         Save-Shot "$($f.Name)-lobby"
         Click 298 576 5; Click 950 694 2   # to the briefing, then Ready
         Wait-Log 'the host launched' 60 $mark
         Wait-Log 'join: welcomed into mission' 90 $mark
+        Assert-Seat (Read-LogFrom $mark) $Seat   # the game logs the seat before the welcome
         Press shift+a   # autopilot
         $sound = $null
         if ($SoundPython) {
@@ -226,7 +257,7 @@ try {
         }
         foreach ($k in $plan) { Write-Warning "$($f.Name): the flight ended before $($k.At):$($k.Key) was pressed" }
         if ($sound -and -not $sound.WaitForExit(8000)) { $sound.Kill() }
-        Stop-Game $f.Name
+        Stop-Game $f.Name -Accept:$Accept
         Stop-BotHost
         python -I (Join-Path $PSScriptRoot 'flight_log.py') "--bot-options=$($f.Extra)" "$Out\lazysf2-$($f.Name).log"
         if ($LASTEXITCODE -ne 0) {
