@@ -30,7 +30,7 @@ inline std::wstring lobby_cat_path_for_exe(const std::wstring& exe) {
 inline constexpr const wchar_t* kGameModules[] = {
     L"MenuSystem.dll", L"SingleMission.dll", L"SingleMissionScreen.dll", L"MissionEditor.dll", L"ObjectManager.dll",
     L"AircraftObject.dll", L"MissileObject.dll", L"GroundObject.dll", L"GroundMobileObject.dll", L"NavalObject.dll",
-    L"AircraftFormation.dll", L"GroundFormation.dll", L"FlightEngine.dll",
+    L"AircraftFormation.dll", L"GroundFormation.dll", L"FlightEngine.dll", L"CruiseMissile.dll",
 };
 
 /// <summary>The file part of a module name or path, in lower case.</summary>

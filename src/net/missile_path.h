@@ -637,6 +637,9 @@ public:
         if (e->copy.held_at < 0) e->copy.held_at = now;
         return true;
     }
+    /// <summary>A hit on the second object of a cruise missile on this PC. True: the missile is a copy, which only the
+    /// real one's end ends, so the hit does nothing.</summary>
+    bool ignores_hit(const void* missile, uint32_t object) { return shown(missile, object) != nullptr; }
     /// <summary>The copy is destroyed.</summary>
     void drop(const void* missile, uint32_t object) {
         if (Entry* e = shown_entry(missile, object)) e->state = State::Done;
