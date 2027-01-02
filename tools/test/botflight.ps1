@@ -147,6 +147,7 @@ function Complete-Debrief([string]$Name) {
     $pilots = Join-Path $saved 'PilotData'
     $old = New-Item -ItemType Directory -Force "$Out\$Name-pilots\before", "$Out\$Name-pilots\after"
     Copy-Item "$pilots\*.plt" $old[0]
+    Click 512 520 1   # the second Esc opens the system menu when the first one ended the flight; an empty spot closes it
     Save-Shot "$Name-debrief"
     Click 950 694 4
     Save-Shot "$Name-accepted"
