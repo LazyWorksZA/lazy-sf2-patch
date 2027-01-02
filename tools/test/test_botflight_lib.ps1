@@ -100,5 +100,42 @@ Assert-That $flag 'a failed step sets the flag'
 $flag = $false; [void](Invoke-EachStep ([ordered]@{ a = { 'fine' } }) -Failed ([ref]$flag))
 Assert-That (-not $flag) 'no failed step, no flag'
 
+# What a script block throws, or '' when it does not.
+function Get-Stop([scriptblock]$Do) { try { $null = & $Do } catch { return "$_" }; '' }
+$line = '12:51:29.839 [15800] world: seat check: flight 5 member 0 (seat 20), player object 0x09000014, member 0 of slot 5 is 0x09000014: '
+Assert-That ((Get-Stop { Assert-Seat "${line}ok" '5,0' }) -eq '') 'the seat that was asked for'
+$got = Get-Stop { Assert-Seat "${line}ok" '0,1' }
+Assert-That ($got -match 'flight 5 member 0.*not.*0,1') "another seat stops the run: $got"
+Assert-That ((Get-Stop { Assert-Seat "${line}MISMATCH" '5,0' }) -ne '') 'a mismatch stops the run'
+Assert-That ((Get-Stop { Assert-Seat 'another line' '5,0' }) -match 'no seat check') 'no seat line stops the run'
+Assert-That ((Get-Stop { Assert-Seat ("${line}ok" -replace 'flight 5', 'flight 15') '5,0' }) -ne '') 'flight 15 is not flight 5'
+
+$dir = Join-Path ([IO.Path]::GetTempPath()) "lazysf2-records-$PID"
+function Set-Record([string]$Path, [int]$Missions, [int]$Version = 4, [int]$Tail = 0) {
+    $b = [byte[]]::new(0x3e4); $b[0] = $Version; $b[0x294] = $Missions; $b[0x3e0] = $Tail
+    [IO.File]::WriteAllBytes($Path, $b)
+}
+try {
+    $old, $new = (New-Item -ItemType Directory "$dir\before", "$dir\after").FullName
+    foreach ($d in $old, $new) { Set-Record "$d\Pilot001.plt" 1; Set-Record "$d\Pilot002.plt" 7 }
+    $got = Get-Stop { Show-RecordChange $old $new }
+    Assert-That ($got -match '^0 pilot records changed') "no change stops the run: $got"
+    Set-Record "$new\Pilot001.plt" 2
+    $got = "$(Show-RecordChange $old $new)"
+    Assert-That ($got -match 'pilot record: missions \+1, ') "the one changed record is shown: $got"
+    Set-Record "$new\Pilot001.plt" 1 -Tail 1
+    $got = Get-Stop { Show-RecordChange $old $new }
+    Assert-That ($got -match 'pilot_record.py') "a record with the same results stops the run: $got"
+    Set-Record "$new\Pilot001.plt" 2 -Version 3
+    $got = Get-Stop { Show-RecordChange $old $new }
+    Assert-That ($got -match 'pilot_record.py') "a record that cannot be read stops the run: $got"
+    Set-Record "$new\Pilot001.plt" 2; Set-Record "$new\Pilot002.plt" 8
+    $got = Get-Stop { Show-RecordChange $old $new }
+    Assert-That ($got -match '^2 pilot records changed') "two changed records stop the run: $got"
+    Set-Record "$new\Pilot001.plt" 1; Set-Record "$new\Pilot002.plt" 7; Set-Record "$new\Pilot003.plt" 1
+    $got = Get-Stop { Show-RecordChange $old $new }
+    Assert-That ($got -match 'Pilot003.plt is new') "a new record stops the run: $got"
+} finally { Remove-Item -Recurse -Force $dir -ErrorAction SilentlyContinue }
+
 if ($script:failures) { Write-Host "$($script:failures) FAILED"; exit 1 }
 Write-Host 'ALL PASSED'

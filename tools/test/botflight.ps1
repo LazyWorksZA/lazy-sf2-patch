@@ -30,7 +30,11 @@
 
 .PARAMETER SeatClicks
   Where to click in the lobby to take a seat, as "x,y;x,y" on the 1024 x 768 menu. The default is the second seat of the first
-  flight. For another flight click its row first: '400,284;108,348' is the first seat of AUSTIN in the missions made from f4.
+  flight. For another flight click its row first, twice because the lobby can miss a click, and give its -Seat:
+  '400,284;400,284;108,348' with -Seat 5,0 is the first seat of AUSTIN in the missions made from f4.
+
+.PARAMETER Seat
+  The seat that the clicks must give, as "flight,member" in the log's "seat check" line. The run stops when the log names another.
 
 .PARAMETER Accept
   Presses Accept in the Debrief after each flight, takes a shot before and after it, and prints what the flight added to the pilot
@@ -61,6 +65,7 @@ param(
     [int]$Seconds = 62,
     [string]$Keys = '',
     [string]$SeatClicks = '108,362',
+    [ValidatePattern('^\d+,\d+$')] [string]$Seat = '0,1',
     [switch]$Accept,
     [int]$Idle = 45,
     [int]$IdleMinutes = 0,
@@ -142,7 +147,7 @@ function Stop-BotHost {
     $script:bot = $null
 }
 function Get-GameId { [int](Get-Process StrikeFighters2 -ErrorAction SilentlyContinue | Select-Object -First 1).Id }
-# Accepts the Debrief of the flight that just ended. The record is the one file that the Accept changes among the pilots.
+# Accepts the Debrief of the flight that just ended.
 function Complete-Debrief([string]$Name) {
     $pilots = Join-Path $saved 'PilotData'
     $old = New-Item -ItemType Directory -Force "$Out\$Name-pilots\before", "$Out\$Name-pilots\after"
@@ -152,11 +157,7 @@ function Complete-Debrief([string]$Name) {
     Click 950 694 4
     Save-Shot "$Name-accepted"
     Copy-Item "$pilots\*.plt" $old[1]
-    $changed = @(Get-ChildItem $old[1] | Where-Object {
-            $was = Join-Path $old[0] $_.Name
-            -not (Test-Path $was) -or (Get-FileHash $was).Hash -ne (Get-FileHash $_.FullName).Hash })
-    if ($changed.Count -ne 1) { throw "$($changed.Count) pilot records changed at Accept, not 1" }
-    python -I (Join-Path $PSScriptRoot 'pilot_record.py') (Join-Path $old[0] $changed[0].Name) $changed[0].FullName | Out-Host
+    Show-RecordChange $old[0].FullName $old[1].FullName | Out-Host
 }
 function Stop-Game([string]$Name, [switch]$Accept) {
     $running = Get-GameId
@@ -167,7 +168,7 @@ function Stop-Game([string]$Name, [switch]$Accept) {
         if ($Accept) { Wait-Log 'lobby: Debrief: \S+ opens' 30 $mark; Complete-Debrief $Name }
         & $drive stop | Out-Null
         Start-Sleep 5
-    }
+    } elseif ($Accept) { throw 'the game is gone: there is no Debrief to accept' }
     $script:gameId = 0
     Copy-Item $log "$Out\lazysf2-$Name.log"
 }
@@ -237,6 +238,7 @@ try {
         Click 298 576 5; Click 950 694 2   # to the briefing, then Ready
         Wait-Log 'the host launched' 60 $mark
         Wait-Log 'join: welcomed into mission' 90 $mark
+        Assert-Seat (Read-LogFrom $mark) $Seat   # the game logs the seat before the welcome
         Press shift+a   # autopilot
         $sound = $null
         if ($SoundPython) {
