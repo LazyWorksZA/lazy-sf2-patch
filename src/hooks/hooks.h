@@ -1015,6 +1015,9 @@ void missile_end_destroyed(const void* missile);
 /// <summary>Once per simulation step: reads the flown missiles again, sends their path, and gives up copies held too
 /// long.</summary>
 void missile_end_tick(double now);
+/// <summary>A hit on a CruiseMissileObject, the aircraft-like object that stands for a cruise missile in flight. True: it
+/// stands for a copy, so the hit must do nothing here.</summary>
+bool missile_end_ignores_hit(const void* cruise_object);
 /// <summary>The other PCs are gone: the copies that wait for their end go, the others fly and end by themselves
 /// again.</summary>
 void missile_end_session_over();

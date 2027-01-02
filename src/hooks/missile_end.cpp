@@ -34,6 +34,7 @@ constexpr size_t kObjActive = 0x04, kObjId = 0x08, kMisFlags = 0x0c, kMisPos = 0
 constexpr size_t kMisBvel = 0xa0, kMisRates = 0xb8, kMisMatrix = 0xc4, kMisAng = 0xe8;  // float[3], [3], [9], [3]
 constexpr size_t kEvKind = 0x00, kEvPos = 0x08, kEvVel = 0x20, kEvObject = 0x2c, kEventSize = 0x30;
 constexpr int kEventVisualEnd = 0xb;
+constexpr size_t kCruiseMissile = 0x24;  // CruiseMissileObject: the missile it stands for, null once it has ended that
 constexpr uint32_t kNoObject = 0xffffffffu;
 
 using VisualEnd_t = void(__fastcall*)(void* missile, void* edx, uint32_t* event);
@@ -50,7 +51,7 @@ uint32_t g_epoch = 0;
 const void* g_in_update = nullptr;  // the missile whose update runs
 bool g_revive = false;              // that missile's own end was held back
 bool g_showing = false;             // our own showing of an end
-uint64_t g_held = 0, g_gone = 0, g_refused = 0, g_early = 0;
+uint64_t g_held = 0, g_gone = 0, g_refused = 0, g_early = 0, g_hits = 0;
 
 net::SendTicker g_path_tick{net::kPathHz};
 net::PathRelay g_relay;    // the host's
@@ -650,6 +651,23 @@ void missile_end_peer_left(int peer) {
 void missile_end_destroyed(const void* missile) {
     Now n;
     if (read_now(missile, &n)) g_copies.drop(missile, n.id);
+}
+
+bool missile_end_ignores_hit(const void* cruise_object) {
+    const void* missile = nullptr;
+    __try {
+        std::memcpy(&missile, static_cast<const BYTE*>(cruise_object) + kCruiseMissile, sizeof(missile));
+    } __except (EXCEPTION_EXECUTE_HANDLER) {
+        return false;
+    }
+    Now n;
+    if (!missile || !read_now(missile, &n)) return false;
+    check_epoch();
+    if (!g_copies.ignores_hit(missile, n.id)) return false;
+    if (log_milestone(++g_hits))
+        LOG("missile end: a copy (%s) was hit here; it flies on until the real one ends (%llu so far)",
+            weapon_text(n.weapon).s, static_cast<unsigned long long>(g_hits));
+    return true;
 }
 
 void missile_end_tick(double now) {

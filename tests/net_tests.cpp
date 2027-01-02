@@ -9888,6 +9888,11 @@ void missile_end_copy_tests() {
            "missile end: ... which is then not kept");
 
     c.add({{1, 3}, &mem[2], 300}, &early);
+    expect(c.ignores_hit(&mem[2], 300) && c.ignores_hit(&mem[2], 300),
+           "missile end: a hit on a copy's second object does nothing on this PC, however often");
+    expect(!c.ignores_hit(&mem[3], 300) && !c.ignores_hit(&mem[2], 301),
+           "missile end: ... on any other missile it counts, also one at a copy's old address");
+    expect(!c.ignores_hit(&mem[0], 100), "missile end: ... and on a copy that ended");
     expect(!c.hold(&mem[2], 301, 10.0) && !c.hold(&mem[3], 300, 10.0), "missile end: another object is not held");
     expect(c.hold(&mem[2], 300, 10.0) && c.hold(&mem[2], 300, 25.0), "missile end: a copy that ends by itself waits");
     {
@@ -9927,6 +9932,7 @@ void missile_end_copy_tests() {
         s.give_up([&](const MissileCopy& m) { given_up.push_back(m.id.seq); }, [](const MissileCopy&) {});
         expect(given_up == std::vector<int>{1}, "missile end: at the session's end the copies that wait are given up");
         expect(!s.hold(&mem[1], 200, 11.0), "missile end: ... and the others end by themselves again");
+        expect(!s.ignores_hit(&mem[1], 200), "missile end: ... or when they are hit");
     }
 
     expect(!c.add({{1, 1}, &mem[0], 500}, &early) && c.end(ends(1, 1, kEndLand), &out) == CopyEnd::Show &&
@@ -19799,6 +19805,14 @@ struct PathNet {
         uint8_t b[sizeof(m)];
         client[pc - 1].core.send_world(b, encode(m, b, sizeof(b)), true);
     }
+    /// Something on one PC hits the second object of a launch's missile there, as missile_end.cpp takes it.
+    void hit(int pc, LaunchId id, uint8_t mark, double now) {
+        if (copies[pc]->ignores_hit(&mem[mark], mark)) return;
+        for (size_t i = 0; i < flown[pc].size(); ++i)
+            if (flown[pc][i].first == id) return say_end(pc, i, kEndSelfDestruct, now);
+        for (Copy& c : shown[pc])
+            if (c.id == id) c.ended = true, ++c.ends;
+    }
     NetTarget target_of(const LaunchId& id) const {
         for (const auto& pc : shown)
             for (const Copy& c : pc)
@@ -20125,6 +20139,40 @@ void missile_path_ai_cruise_loopback_tests() {
     g.say_end(0, 0, kEndHit, at_host);
     g.say_end(1, 0, kEndSelfDestruct, at_pilot);
     expect(copies_that_end(g, ends) == 4, "AI cruise missile loopback: every copy ends once, at the real one's place and in its way");
+}
+
+// Two cruise missiles of the AI, one flown by the host and one by the first pilot, are hit on every PC that shows a copy,
+// and then on the PC that flies them.
+void missile_path_cruise_hit_loopback_tests() {
+    const auto owned = std::make_unique<PathNet>();
+    PathNet& g = *owned;
+    if (!g.start(50)) return expect(false, "cruise missile hit loopback: host and clients set up");
+    const double t = g.now_of(0);
+    g.ai_fire(1, 0, 1, {t, t + 1.2, t + 2.0});
+    g.ai_fire(2, 1, 2, {t, 1e9, 1e9, 2000.0});
+    const bool placed = g.until(3.0, [&] {
+        return g.shown[0].size() == 1 && g.shown[1].size() == 1 && g.shown[2].size() == 2 && g.flown[1].size() == 1;
+    });
+    expect(placed, "cruise missile hit loopback: every PC flies or shows both");
+    if (!placed) return;
+    g.until(1.5, [] { return false; });
+    g.hit(0, {0, 2}, 2, g.now_of(0));
+    g.hit(1, {0, 1}, 1, g.now_of(1));
+    g.hit(2, {0, 1}, 1, g.now_of(2));
+    g.hit(2, {0, 2}, 2, g.now_of(2));
+    g.until(2.0, [] { return false; });
+    bool none_ended = true;
+    for (const auto& pc : g.shown)
+        for (const PathNet::Copy& c : pc) none_ended = none_ended && c.ends == 0;
+    expect(none_ended && copies_that_follow(g) == 4,
+           "cruise missile hit loopback: a copy that is hit flies on along the real path");
+    const double at_host = g.now_of(0), at_pilot = g.now_of(1);
+    const std::vector<RealEnd> ends = {{{0, 1}, kEndSelfDestruct, g.flown[0][0].second.at(at_host)},
+                                       {{0, 2}, kEndSelfDestruct, g.flown[1][0].second.at(at_pilot)}};
+    g.hit(0, {0, 1}, 1, at_host);
+    g.hit(1, {0, 2}, 2, at_pilot);
+    expect(copies_that_end(g, ends) == 4,
+           "cruise missile hit loopback: the real one ends when it is hit, and every copy with it, once");
 }
 
 // Two cruise missiles of the pilots, one flown by its pilot and one by the host, fly for 990 s. Meanwhile the PCs
@@ -20459,6 +20507,7 @@ void missile_path_tests() {
     missile_path_loopback_tests();
     missile_path_cruise_loopback_tests();
     missile_path_ai_cruise_loopback_tests();
+    missile_path_cruise_hit_loopback_tests();
     missile_path_long_flight_tests();
     missile_path_target_loopback_tests();
     missile_path_nearest_loopback_tests();
@@ -26309,10 +26358,10 @@ void netdll_logic_tests() {
             seen.push_back(lower);
         }
         const auto listed = [&](const wchar_t* n) { return nd::is_game_module(n); };
-        expect(sizeof(nd::kGameModules) / sizeof(nd::kGameModules[0]) == 13 && listed(L"MenuSystem.dll") && listed(L"menusystem.DLL") &&
+        expect(sizeof(nd::kGameModules) / sizeof(nd::kGameModules[0]) == 14 && listed(L"MenuSystem.dll") && listed(L"menusystem.DLL") &&
                    listed(L"C:\\Game\\Flight\\SingleMission.dll") && listed(L"FlightEngine.dll") && listed(L"ObjectManager.dll") &&
                    listed(L"MissionEditor.dll") && listed(L"SingleMissionScreen.dll") && listed(L"AircraftFormation.dll") &&
-                   listed(L"GroundFormation.dll") && listed(L"NavalObject.dll") && listed(L"GroundMobileObject.dll"),
+                   listed(L"GroundFormation.dll") && listed(L"CruiseMissile.dll") && listed(L"NavalObject.dll") && listed(L"GroundMobileObject.dll"),
                "netdll: the game modules multiplayer needs are listed, matched without case and folders");
         expect(!listed(L"ViewManager.dll") && !listed(L"TerrainEngine.dll") && !listed(L"kernel32.dll") && !listed(L""),
                "netdll: the modules only winmm needs and the system DLLs are not listed");
