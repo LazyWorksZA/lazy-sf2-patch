@@ -2188,7 +2188,7 @@ std::atomic<bool> g_remote_on{false};          // set after the marking pass, cl
 std::atomic<uint32_t> g_mask_air{0}, g_mask_ground{0};
 std::atomic<uint64_t> g_blocked{0};
 HMODULE g_ao = nullptr, g_ao_bad = nullptr, g_go = nullptr, g_go_bad = nullptr, g_gm = nullptr, g_gm_bad = nullptr,
-        g_nv = nullptr, g_nv_bad = nullptr;  // guarded by g_hook_lock
+        g_nv = nullptr, g_nv_bad = nullptr, g_cm = nullptr, g_cm_bad = nullptr;  // guarded by g_hook_lock
 
 bool read_mask(const wchar_t* module, DWORD stamp, DWORD size, const char* name, DWORD rva, uint32_t* out) {
     HMODULE m = GetModuleHandleW(module);
@@ -2328,8 +2328,9 @@ void remote_after_start(void* msn) {
 }
 
 // Damage interface slots 4 (kinetic, 5 args), 5 (directed, 8) and 6 (blast, 6), per class DLL; the shooter id is the
-// fourth argument in each. Index: class * 3 + (slot - 4); classes aircraft, ground, vehicle, ship.
-void* g_dmg_orig[12] = {};
+// fourth argument in each. Index: class * 3 + (slot - 4); classes aircraft, ground, vehicle, ship, cruise missile.
+constexpr int kDmgCruise = 12;  // the first index of the last class
+void* g_dmg_orig[kDmgCruise + 3] = {};
 const char* const kDmgClass[4] = {"aircraft", "ground object", "vehicle", "ship"};
 
 // args are the call's arguments (5, 8 or 6 of them); the shooter id is args[3]. A hit the hit claims take (a
@@ -2337,6 +2338,7 @@ const char* const kDmgClass[4] = {"aircraft", "ground object", "vehicle", "ship"
 bool damage_blocked(void* iface, int k, const uint32_t* args) {
     const uint32_t shooter = args[3];
     BYTE* obj = static_cast<BYTE*>(iface) - kDamageIface;
+    if (k >= kDmgCruise) return missile_end_ignores_hit(obj);
     bool remote = false;
     if (g_remote_on.load(std::memory_order_acquire)) {
         const uint32_t mask =
@@ -2393,6 +2395,15 @@ int __fastcall h_dmg6(void* i, void* e, uint32_t a, uint32_t b, uint32_t c, uint
     return reinterpret_cast<Dmg6_t>(g_dmg_orig[K])(i, e, a, b, c, d, f, g);
 }
 
+// CruiseMissileObject's damage interface slot 2 (the damage level): a guided missile that hits its target calls it, also
+// one that does no damage here. See lazy-sf2-recon: kb/missile-flight.md section 10.
+using CruiseLevel_t = int(__fastcall*)(void*, void*, int);
+CruiseLevel_t o_CruiseLevel = nullptr;
+int __fastcall h_CruiseLevel(void* i, void* e, int level) {
+    DetourGuard guard;
+    if (!guard.closing() && level && missile_end_ignores_hit(static_cast<BYTE*>(i) - kDamageIface)) return 0;
+    return o_CruiseLevel(i, e, level);
+}
 
 bool read_flags(const BYTE* obj, uint32_t* f) {
     __try {
@@ -5343,11 +5354,20 @@ void world_on_modules_loaded() {
         {0x12620, reinterpret_cast<void*>(&h_ground_kill_event<2>), &g_o_ground_kill_event[2],
          "world: ship kill event (remote copies on a client)", {0x55, 0x8b, 0xec, 0x83, 0xec, 0x38, 0x56, 0x8b, 0xf1}, 9},
     };
+    static const HookDef kCm[] = {
+        LZ_DMG(12, 5, 0x1760, 0x55, 0x8b, 0xec, 0x56, 0x6a, 0x14, 0x8b, 0xf1, 0xe8),
+        LZ_DMG(13, 8, 0x1800, 0x55, 0x8b, 0xec, 0x51, 0x56, 0x8b, 0xf1, 0x83, 0x7e),
+        LZ_DMG(14, 6, 0x17a0, 0x55, 0x8b, 0xec, 0x51, 0x56, 0x8b, 0xf1, 0x83, 0x7e),
+        {0x1700, reinterpret_cast<void*>(&h_CruiseLevel), reinterpret_cast<void**>(&o_CruiseLevel),
+         "world: cruise missile damage level", {0x55, 0x8b, 0xec, 0x83, 0x7d, 0x08, 0x00, 0x74, 0x07}, 9},
+    };
 #undef LZ_DMG
     hook_image(L"AircraftObject.dll", "AircraftObject.dll", kAoStamp, kAoSize, kAo, 6, g_ao, g_ao_bad);
     hook_image(L"GroundObject.dll", "GroundObject.dll", kGoStamp, kGoSize, kGo, 4, g_go, g_go_bad);
     hook_image(L"GroundMobileObject.dll", "GroundMobileObject.dll", kGmStamp, kGmSize, kGm, 4, g_gm, g_gm_bad);
     hook_image(L"NavalObject.dll", "NavalObject.dll", kNvStamp, kNvSize, kNv, 4, g_nv, g_nv_bad);
+    hook_image(L"CruiseMissile.dll", "CruiseMissile.dll", 0x51d220fa, 0x1c000, kCm, 4, g_cm, g_cm_bad,
+               "a copy of a cruise missile that is hit here ends here");
 }
 
 }  // namespace LazyWorks::SF2Patch::hooks
