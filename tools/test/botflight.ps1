@@ -31,7 +31,7 @@
 .PARAMETER SeatClicks
   Where to click in the lobby to take a seat, as "x,y;x,y" on the 1024 x 768 menu. The default is the second seat of the first
   flight. For another flight click its row first, twice because the lobby can miss a click, and give its -Seat:
-  '400,284;400,284;108,348' with -Seat 5,0 is the first seat of AUSTIN in the missions made from f4.
+  '400,284;400,284;108,348' with -Seat '5,0' is the first seat of AUSTIN in the missions made from f4.
 
 .PARAMETER Seat
   The seat that the clicks must give, as "flight,member" in the log's "seat check" line. The run stops when the log names another.
